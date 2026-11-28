@@ -261,14 +261,25 @@ class Client:
     def login_required(self) -> bool:
         return bool(self.enterprise_info().get("login_required"))
 
-    def login_password(self, username: str, password: str, client: str = "fksync") -> dict:
+    def login_password(self, username: str, password: str, client: str = "fksync",
+                       mfa_token: str | None = None) -> dict:
+        payload: dict[str, object] = {"username": username, "password": password, "client": client}
+        if mfa_token:
+            payload["mfa_token"] = mfa_token
         res = self._request(
             "POST",
             "/api/auth/login",
-            json.dumps({"username": username, "password": password, "client": client}).encode(),
+            json.dumps(payload).encode(),
             "application/json",
             auth=False,
         )
+        if isinstance(res, dict):
+            if res.get("mfa_required"):
+                raise ApiError(200, "mfa_required",
+                               str(res.get("message") or "multi-factor authentication required; provide mfa_token"))
+            if res.get("must_change_password") or res.get("password_change_required"):
+                raise ApiError(200, "password_change_required",
+                               str(res.get("message") or "password change required before signing in"))
         token = res.get("token") if isinstance(res, dict) else None
         if not isinstance(token, str) or not token:
             raise ApiError(200, "bad_response", "the Hub did not return a token")

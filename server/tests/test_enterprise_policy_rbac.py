@@ -27,6 +27,15 @@ def test_default_policy_toggles(enterprise_env):
         "saml_sso": False,
         "activity_audit": True,
         "cert_management": True,
+        "allow_legacy_device_tokens": True,
+        "mfa_enabled": False,
+        "mfa_require_admins": False,
+        "mfa_require_all_local": False,
+        "siem_forwarding": False,
+        "oidc_sso": False,
+        "scim_enabled": False,
+        "acme_enabled": False,
+        "mtls_enabled": False,
     }
     assert policy.DEFAULTS["toggles"] == expected_toggles
     loaded = policy.load_policy()
@@ -46,16 +55,32 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "saml_sso": False,
             "activity_audit": False,
             "cert_management": True,
+            "allow_legacy_device_tokens": False,
+            "mfa_enabled": True,
+            "mfa_require_admins": True,
+            "mfa_require_all_local": False,
+            "siem_forwarding": True,
+            "oidc_sso": True,
+            "scim_enabled": True,
+            "acme_enabled": True,
+            "mtls_enabled": False,
         },
         "sessions": {
             "browser_idle_s": 3600,
             "browser_abs_s": 43200,
             "client_sliding_s": 604800,
+            "client_abs_s": 2592000,
+            "max_sessions_per_user": 5,
         },
         "password": {
             "min_length": 16,
             "lock_max": 3,
             "lock_window_s": 300,
+            "history_count": 3,
+            "check_common": False,
+            "max_age_days": 90,
+            "ip_rate_max": 10,
+            "ip_rate_window_s": 120,
         },
         "ldap": {
             "url": "ldaps://ldap.example.com:636",
@@ -65,6 +90,9 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "user_filter": "(uid={username})",
             "group_attr": "memberOf",
             "group_map": {"cn=admins,dc=example,dc=com": "administrator"},
+            "group_rules": [{"group": "cn=ops,dc=example,dc=com", "role": "operator"}],
+            "nested_groups": True,
+            "sync_interval_s": 3600,
             "default_role": "operator",
             "jit_provision": False,
             "verify_tls": True,
@@ -75,10 +103,45 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "idp_sso_url": "https://idp.example.com/sso",
             "idp_slo_url": "https://idp.example.com/slo",
             "idp_cert_pem": "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----",
+            "idp_certs_pem": [
+                "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----",
+                "-----BEGIN CERTIFICATE-----\nNEXT\n-----END CERTIFICATE-----",
+            ],
+            "sign_requests": True,
             "role_attr": "roles",
             "group_map": {"hub-viewers": "viewer"},
+            "group_rules": [{"group": "hub-ops", "role": "operator"}],
             "default_role": "viewer",
             "jit_provision": True,
+        },
+        "oidc": {
+            "enabled": True,
+            "issuer_url": "https://oidc.example.com",
+            "client_id": "spoolwarden-hub",
+            "redirect_uri": "https://hub.example.com/auth/oidc/callback",
+            "scopes": "openid profile email",
+            "groups_claim": "roles",
+            "group_rules": [{"group": "admins", "role": "administrator"}],
+            "default_role": "viewer",
+            "jit_provision": True,
+        },
+        "siem": {
+            "syslog_host": "siem.example.com",
+            "syslog_port": 6514,
+            "syslog_tls": True,
+            "webhook_url": "https://siem.example.com/ingest",
+            "format": "cef",
+            "retention_days": 365,
+        },
+        "acme": {
+            "directory_url": "https://acme-staging-v02.api.letsencrypt.org/directory",
+            "email": "ops@example.com",
+            "domains": ["hub.example.com"],
+            "renew_days_before": 15,
+        },
+        "network": {
+            "trusted_proxies": ["10.0.0.1/32"],
+            "admin_allowlist": ["192.168.1.0/24"],
         },
     }
 
@@ -90,6 +153,10 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
     assert loaded["password"] == desired["password"]
     assert loaded["ldap"] == desired["ldap"]
     assert loaded["saml"] == desired["saml"]
+    assert loaded["oidc"] == desired["oidc"]
+    assert loaded["siem"] == desired["siem"]
+    assert loaded["acme"] == desired["acme"]
+    assert loaded["network"] == desired["network"]
     assert policy.get_toggles() == desired["toggles"]
 
     xml_path = etc / "enterprise" / "enterprise.xml"
@@ -306,3 +373,101 @@ def test_custom_role_crud_and_protections(enterprise_env):
 )
 def test_route_permission_mappings(method, path, expected):
     assert rbac.route_permission(method, path) == expected
+
+
+def test_rbac_is_subset_of(enterprise_env):
+    assert rbac.is_subset_of("viewer", "operator") is True
+    assert rbac.is_subset_of("operator", "operator") is True
+    assert rbac.is_subset_of("administrator", "operator") is False
+    assert rbac.is_subset_of("operator", "administrator") is True
+    assert rbac.is_subset_of("sync", "operator") is True
+    assert rbac.is_subset_of("operator", "sync") is False
+
+    # Dict of effective permissions
+    assert rbac.is_subset_of({"spools.inventory": rbac.RO}, "viewer") is True
+    assert rbac.is_subset_of({"spools.inventory": rbac.RW}, "viewer") is False
+    assert rbac.is_subset_of({"enterprise.users": rbac.RO}, "operator") is False
+
+    # Unknown / invalid inputs fail closed
+    assert rbac.is_subset_of("nonexistent", "administrator") is False
+    assert rbac.is_subset_of("viewer", "nonexistent") is False
+    assert rbac.is_subset_of(["not-a-dict"], "administrator") is False  # type: ignore[arg-type]
+
+
+def test_users_create_and_roles_upsert_reject_privilege_escalation(enterprise_env):
+    import asyncio
+    from types import SimpleNamespace
+
+    from filament_kit.setup_console import enterprise_tab
+    from filament_kit.setup_page import Refused
+
+    class _FakePage:
+        def guard(self, fn, write=False):
+            return fn
+
+    route_map = {(method, path): fn for path, fn, method in enterprise_tab.routes(_FakePage())}
+    users_create = route_map[("POST", "/enterprise/users")]
+    roles_upsert = route_map[("POST", "/enterprise/roles")]
+
+    operator_req = SimpleNamespace(state=SimpleNamespace(enterprise_user={"username": "op", "role": "operator"}))
+
+    with pytest.raises(Refused) as exc_user:
+        asyncio.run(users_create(operator_req, {"username": "escalated", "role": "administrator"}))
+    assert exc_user.value.status == 403
+
+    with pytest.raises(Refused) as exc_role:
+        asyncio.run(
+            roles_upsert(
+                operator_req,
+                {
+                    "id": "super_op",
+                    "name": "Super Op",
+                    "sections": {"enterprise": "RW"},
+                },
+            )
+        )
+    assert exc_role.value.status == 403
+
+
+def test_api_rbac_denied_fail_closed(enterprise_env):
+    from filament_kit import api
+
+    pol = policy.load_policy()
+    pol["toggles"]["rbac"] = True
+    policy.save_policy(pol)
+
+    operator = {"username": "op", "role": "operator"}
+    admin = {"username": "admin", "role": "administrator"}
+
+    # Auth endpoints are always exempt
+    assert api._rbac_denied(operator, "POST", "/api/auth/login") is None
+
+    # Mapped route allowed vs denied
+    assert api._rbac_denied(operator, "GET", "/api/spools") is None
+    assert api._rbac_denied(operator, "POST", "/setup/api/enterprise/users") == "enterprise.users"
+    assert api._rbac_denied(admin, "POST", "/setup/api/enterprise/users") is None
+
+    # Unmapped route fails closed
+    assert api._rbac_denied(admin, "GET", "/api/unmapped/nonexistent") == "unmapped"
+
+
+def test_api_legacy_device_tokens_disabled(enterprise_env, monkeypatch):
+    from filament_kit import api, config, modules
+
+    monkeypatch.setattr(config, "load", lambda: {})
+    monkeypatch.setattr(modules, "enabled", lambda _cfg: {"enterprise"})
+
+    pol = policy.load_policy()
+    pol["toggles"]["multiuser_login"] = True
+    pol["toggles"]["allow_legacy_device_tokens"] = False
+    policy.save_policy(pol)
+    assert api._legacy_device_tokens_disabled() is True
+
+    pol["toggles"]["allow_legacy_device_tokens"] = True
+    policy.save_policy(pol)
+    assert api._legacy_device_tokens_disabled() is False
+
+    pol["toggles"]["multiuser_login"] = False
+    pol["toggles"]["allow_legacy_device_tokens"] = False
+    policy.save_policy(pol)
+    assert api._legacy_device_tokens_disabled() is False

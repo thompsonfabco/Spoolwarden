@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import hmac
 import secrets
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -15,11 +16,44 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from .. import config, demo
+from . import secrets_store
 from .policy import _locked_file, _read_nofollow, _write_atomic, load_policy
 
 SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1, "maxmem": 2 ** 26}
-SECRET_KEYS = frozenset({"ldap_bind_pw", "saml_sp_key", "saml_sp_cert", "ca_bundle"})
-VALID_SOURCES = frozenset({"local", "ldap", "saml"})
+SECRET_KEYS = frozenset(
+    {
+        "ldap_bind_pw",
+        "saml_sp_key",
+        "saml_sp_cert",
+        "ca_bundle",
+        "siem_webhook_secret",
+        "oidc_client_secret",
+        "scim_token",
+        "acme_account_key",
+    }
+)
+VALID_SOURCES = frozenset({"local", "ldap", "saml", "oidc"})
+_COMMON_PASSWORDS = frozenset(
+    {
+        "password1234",
+        "password12345",
+        "password123456",
+        "admin1234567",
+        "admin12345678",
+        "administrator",
+        "123456789012",
+        "1234567890123",
+        "qwertyuiopas",
+        "qwerty123456",
+        "letmein12345",
+        "welcome12345",
+        "changeme1234",
+        "spoolwarden1",
+        "filamentkit1",
+    }
+)
+_DUMMY_HASH_LOCK = threading.Lock()
+_DUMMY_HASH: str | None = None
 
 
 class UserError(ValueError):
@@ -28,6 +62,10 @@ class UserError(ValueError):
 
 class AuthError(UserError):
     """Raised on authentication or lockout failures."""
+
+    def __init__(self, message: str, *, reason: str = "auth_failed") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 def _users_path() -> Path:
@@ -65,10 +103,40 @@ def _verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(got, digest_hex)
 
 
+def _get_dummy_hash() -> str:
+    global _DUMMY_HASH
+    with _DUMMY_HASH_LOCK:
+        if _DUMMY_HASH is None:
+            _DUMMY_HASH = _hash_password("dummy-constant-time-password-0000")
+        return _DUMMY_HASH
+
+
+def _validate_new_password(
+    password: object,
+    pw_cfg: dict,
+    *,
+    min_len_override: int | None = None,
+    history_hashes: list[str] | tuple[str, ...] = (),
+) -> None:
+    min_len = int(min_len_override if min_len_override is not None else pw_cfg.get("min_length", 12))
+    if not isinstance(password, str) or len(password) < min_len:
+        raise UserError(f"Password must be at least {min_len} characters")
+    if bool(pw_cfg.get("check_common", True)) and password.strip().lower() in _COMMON_PASSWORDS:
+        raise UserError("Password is too common; choose a stronger password")
+    history_count = max(0, int(pw_cfg.get("history_count", 5)))
+    if history_count > 0 and history_hashes:
+        for old_hash in history_hashes[:history_count]:
+            if old_hash and _verify_password(password, old_hash):
+                raise UserError("Password was used recently; choose a different password")
+
+
 def _public_user(user: dict) -> dict:
     out = copy.deepcopy(user)
     out.pop("password_hash", None)
     out.pop("fails", None)
+    out.pop("mfa_secret_enc", None)
+    out.pop("mfa_recovery_hashes", None)
+    out.pop("password_history", None)
     return out
 
 
@@ -90,6 +158,15 @@ def _parse_users_xml(raw: bytes) -> list[dict]:
                 fails.append(float(f_el.attrib.get("t", "0")))
             except ValueError:
                 continue
+        pw_history: list[str] = [
+            h_el.attrib.get("h", "")
+            for h_el in el.findall("pw_hist")
+            if h_el.attrib.get("h", "")
+        ]
+        try:
+            mfa_last_step = int(el.attrib.get("mfa_last_step", "0") or "0")
+        except ValueError:
+            mfa_last_step = 0
         users.append(
             {
                 "id": el.attrib.get("id", ""),
@@ -102,10 +179,16 @@ def _parse_users_xml(raw: bytes) -> list[dict]:
                 "active": el.attrib.get("active", "true").lower() == "true",
                 "must_change_password": el.attrib.get("must_change_password", "false").lower() == "true",
                 "password_hash": el.attrib.get("password_hash", ""),
+                "password_changed_at": el.attrib.get("password_changed_at", ""),
+                "mfa_enabled": el.attrib.get("mfa_enabled", "false").lower() == "true",
+                "mfa_secret_enc": el.attrib.get("mfa_secret_enc", ""),
+                "mfa_recovery_hashes": el.attrib.get("mfa_recovery_hashes", ""),
+                "mfa_last_step": mfa_last_step,
                 "created_at": el.attrib.get("created_at", ""),
                 "updated_at": el.attrib.get("updated_at", ""),
                 "last_login_at": el.attrib.get("last_login_at", ""),
                 "fails": fails,
+                "password_history": pw_history,
             }
         )
     return users
@@ -125,15 +208,24 @@ def _render_users_xml(users: list[dict]) -> bytes:
             f"active={quoteattr('true' if u.get('active', True) else 'false')} "
             f"must_change_password={quoteattr('true' if u.get('must_change_password') else 'false')} "
             f"password_hash={quoteattr(_strip_ctrl(u.get('password_hash', '')))} "
+            f"password_changed_at={quoteattr(_strip_ctrl(u.get('password_changed_at', '')))} "
+            f"mfa_enabled={quoteattr('true' if u.get('mfa_enabled') else 'false')} "
+            f"mfa_secret_enc={quoteattr(_strip_ctrl(u.get('mfa_secret_enc', '')))} "
+            f"mfa_recovery_hashes={quoteattr(_strip_ctrl(u.get('mfa_recovery_hashes', '')))} "
+            f"mfa_last_step={quoteattr(str(int(u.get('mfa_last_step', 0))))} "
             f"created_at={quoteattr(_strip_ctrl(u.get('created_at', '')))} "
             f"updated_at={quoteattr(_strip_ctrl(u.get('updated_at', '')))} "
             f"last_login_at={quoteattr(_strip_ctrl(u.get('last_login_at', '')))}"
         )
         fails = u.get("fails") or []
-        if fails:
+        pw_history = u.get("password_history") or []
+        if fails or pw_history:
             lines.append(f"  <user {attrs}>")
             for t in fails:
                 lines.append(f"    <fail t={quoteattr(repr(float(t)))}/>")
+            for h in pw_history:
+                if h:
+                    lines.append(f"    <pw_hist h={quoteattr(_strip_ctrl(h))}/>")
             lines.append("  </user>")
         else:
             lines.append(f"  <user {attrs}/>")
@@ -204,9 +296,8 @@ def create_user(
 
     pw_hash = ""
     if password is not None:
-        min_len = int(load_policy()["password"].get("min_length", 12))
-        if not isinstance(password, str) or len(password) < min_len:
-            raise UserError(f"Password must be at least {min_len} characters")
+        pw_cfg = load_policy().get("password", {})
+        _validate_new_password(password, pw_cfg)
         pw_hash = _hash_password(password)
 
     now = _now_iso()
@@ -226,10 +317,16 @@ def create_user(
             "active": True,
             "must_change_password": bool(must_change_password),
             "password_hash": pw_hash,
+            "password_changed_at": now if pw_hash else "",
+            "mfa_enabled": False,
+            "mfa_secret_enc": "",
+            "mfa_recovery_hashes": "",
+            "mfa_last_step": 0,
             "created_at": now,
             "updated_at": now,
             "last_login_at": "",
             "fails": [],
+            "password_history": [],
         }
         users.append(user)
         _write_atomic(path, _render_users_xml(users), 0o600)
@@ -264,9 +361,9 @@ def update_user(
         target["role"] = new_role
         target["active"] = new_active
         if display_name is not None:
-            target["display_name"] = str(display_name)
+            target["display_name"] = _strip_ctrl(str(display_name))
         if email is not None:
-            target["email"] = str(email)
+            target["email"] = _strip_ctrl(str(email))
         if must_change_password is not None:
             target["must_change_password"] = bool(must_change_password)
         target["updated_at"] = _now_iso()
@@ -296,54 +393,94 @@ def delete_user(user_id: str) -> None:
     sessions.revoke_user_sessions(user_id)
 
 
-def set_password(user_id: str, password: str, min_length: int = 12) -> None:
-    """Set or replace a user's local password."""
-    if not isinstance(password, str) or len(password) < int(min_length):
-        raise UserError(f"Password must be at least {int(min_length)} characters")
-    pw_hash = _hash_password(password)
+def set_password(
+    user_id: str,
+    password: str,
+    min_length: int | None = None,
+    *,
+    keep_session_id: str | None = None,
+) -> None:
+    """Set or replace a user's local password, enforcing policy and revoking other sessions."""
+    pw_cfg = load_policy().get("password", {})
+    history_count = max(0, int(pw_cfg.get("history_count", 5)))
     path = _users_path()
     with _locked_file(path):
         users = _parse_users_xml(_read_nofollow(path))
         target = next((u for u in users if u["id"] == user_id), None)
         if target is None:
             raise UserError(f"User {user_id!r} not found")
+        recent_hashes = (
+            ([target["password_hash"]] if target.get("password_hash") else [])
+            + list(target.get("password_history", []))
+        )
+        _validate_new_password(
+            password,
+            pw_cfg,
+            min_len_override=min_length,
+            history_hashes=recent_hashes,
+        )
+        pw_hash = _hash_password(password)
+        if target.get("password_hash") and history_count > 0:
+            new_history = [target["password_hash"]] + list(target.get("password_history", []))
+            target["password_history"] = new_history[:history_count]
+        elif history_count == 0:
+            target["password_history"] = []
+        now = _now_iso()
         target["password_hash"] = pw_hash
+        target["password_changed_at"] = now
         target["must_change_password"] = False
         target["fails"] = []
-        target["updated_at"] = _now_iso()
+        target["updated_at"] = now
         _write_atomic(path, _render_users_xml(users), 0o600)
+
+    from . import sessions
+
+    sessions.revoke_user_sessions(user_id, except_session_id=keep_session_id)
 
 
 def authenticate_local(username: str, password: str, policy: dict | None = None) -> dict:
-    """Authenticate a local user with per-user lockout enforcement."""
+    """Authenticate a local user with constant-time dummy verification and per-user lockout."""
     pol = policy if policy is not None else load_policy()
     pw_cfg = pol.get("password", {})
     lock_max = int(pw_cfg.get("lock_max", 5))
     lock_window = int(pw_cfg.get("lock_window_s", 600))
 
     clean_user = (username or "").strip().lower()
-    if not clean_user or not isinstance(password, str) or not password:
-        raise AuthError("Invalid username or password")
+    pw_str = password if isinstance(password, str) else ""
+    if not clean_user or not pw_str:
+        _verify_password(pw_str, _get_dummy_hash())
+        raise AuthError("Invalid username or password", reason="bad_input")
 
     path = _users_path()
     with _locked_file(path):
         users = _parse_users_xml(_read_nofollow(path))
         target = next((u for u in users if u["username"].lower() == clean_user), None)
-        if target is None or not target["active"] or target["source"] != "local" or not target["password_hash"]:
-            raise AuthError("Invalid username or password")
+        if target is None:
+            _verify_password(pw_str, _get_dummy_hash())
+            raise AuthError("Invalid username or password", reason="not_found")
+        if not target["active"]:
+            _verify_password(pw_str, _get_dummy_hash())
+            raise AuthError("Invalid username or password", reason="inactive")
+        if target["source"] != "local":
+            _verify_password(pw_str, _get_dummy_hash())
+            raise AuthError("Invalid username or password", reason="non_local")
+        if not target["password_hash"]:
+            _verify_password(pw_str, _get_dummy_hash())
+            raise AuthError("Invalid username or password", reason="no_password")
 
         now = time.time()
         fails = [t for t in target.get("fails", []) if t > now - lock_window]
         target["fails"] = fails
         if len(fails) >= lock_max:
+            _verify_password(pw_str, _get_dummy_hash())
             _write_atomic(path, _render_users_xml(users), 0o600)
-            raise AuthError("Account temporarily locked due to too many failed attempts")
+            raise AuthError("Invalid username or password", reason="locked")
 
-        if not _verify_password(password, target["password_hash"]):
+        if not _verify_password(pw_str, target["password_hash"]):
             fails.append(now)
             target["fails"] = fails
             _write_atomic(path, _render_users_xml(users), 0o600)
-            raise AuthError("Invalid username or password")
+            raise AuthError("Invalid username or password", reason="bad_password")
 
         target["fails"] = []
         target["last_login_at"] = _now_iso()
@@ -359,8 +496,8 @@ def upsert_external_user(
     display_name: str = "",
     email: str = "",
 ) -> dict:
-    """Create or update a JIT-provisioned external (LDAP/SAML) user."""
-    if source not in ("ldap", "saml"):
+    """Create or update a JIT-provisioned external (LDAP/SAML/OIDC) user."""
+    if source not in ("ldap", "saml", "oidc"):
         raise UserError(f"Invalid external source: {source!r}")
     clean_user = _strip_ctrl(username).strip()
     if not clean_user:
@@ -409,15 +546,93 @@ def upsert_external_user(
                 "active": True,
                 "must_change_password": False,
                 "password_hash": "",
+                "password_changed_at": "",
+                "mfa_enabled": False,
+                "mfa_secret_enc": "",
+                "mfa_recovery_hashes": "",
+                "mfa_last_step": 0,
                 "created_at": now,
                 "updated_at": now,
                 "last_login_at": now,
                 "fails": [],
+                "password_history": [],
             }
             users.append(target)
 
         _write_atomic(path, _render_users_xml(users), 0o600)
         return _public_user(target)
+
+
+def get_user_internal(user_id: str) -> dict | None:
+    """Return a user dict including MFA fields (for internal MFA module use only)."""
+    path = _users_path()
+    with _locked_file(path):
+        users = _parse_users_xml(_read_nofollow(path))
+    for u in users:
+        if u["id"] == user_id:
+            out = copy.deepcopy(u)
+            out.pop("password_hash", None)
+            out.pop("fails", None)
+            out.pop("password_history", None)
+            return out
+    return None
+
+
+def set_user_mfa(
+    user_id: str,
+    enabled: bool,
+    secret_enc: str,
+    recovery_hashes: str | list[str] | tuple[str, ...],
+    last_step: int = 0,
+) -> dict:
+    """Update a user's MFA enrollment state and return the public user dict."""
+    if isinstance(recovery_hashes, (list, tuple, set)):
+        rec_str = ",".join(_strip_ctrl(str(h)) for h in recovery_hashes if str(h))
+    else:
+        rec_str = _strip_ctrl(str(recovery_hashes or ""))
+    path = _users_path()
+    with _locked_file(path):
+        users = _parse_users_xml(_read_nofollow(path))
+        target = next((u for u in users if u["id"] == user_id), None)
+        if target is None:
+            raise UserError(f"User {user_id!r} not found")
+        target["mfa_enabled"] = bool(enabled)
+        target["mfa_secret_enc"] = _strip_ctrl(secret_enc)
+        target["mfa_recovery_hashes"] = rec_str
+        target["mfa_last_step"] = int(last_step)
+        target["updated_at"] = _now_iso()
+        _write_atomic(path, _render_users_xml(users), 0o600)
+        return _public_user(target)
+
+
+def verify_local_password(user_id: str, password: str) -> bool:
+    """Verify `password` against `user_id`'s stored local scrypt hash without altering lockout state."""
+    if not isinstance(password, str) or not password:
+        return False
+    path = _users_path()
+    with _locked_file(path):
+        users = _parse_users_xml(_read_nofollow(path))
+    target = next((u for u in users if u["id"] == user_id), None)
+    if target is None or not target["active"] or target["source"] != "local" or not target["password_hash"]:
+        return False
+    return _verify_password(password, target["password_hash"])
+
+
+def is_password_expired(user: dict, max_age_days: int) -> bool:
+    """Return True if a local user's password age meets or exceeds `max_age_days`."""
+    if max_age_days <= 0 or user.get("source", "local") != "local":
+        return False
+    stamp = str(user.get("password_changed_at") or user.get("created_at") or "").strip()
+    if not stamp:
+        return False
+    try:
+        changed_dt = dt.datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if changed_dt.tzinfo is None:
+        changed_dt = changed_dt.replace(tzinfo=dt.timezone.utc)
+    age_s = (dt.datetime.now(dt.timezone.utc) - changed_dt).total_seconds()
+    return age_s >= max_age_days * 86400
 
 
 def _parse_secrets_xml(raw: bytes) -> dict[str, str]:
@@ -446,24 +661,57 @@ def _render_secrets_xml(data: dict[str, str]) -> bytes:
 
 
 def get_secret(key: str) -> str | None:
-    """Return a stored enterprise secret by key, or None."""
+    """Return a decrypted enterprise secret by key, or None."""
     if key not in SECRET_KEYS:
         raise UserError(f"Unknown secret key: {key!r}")
     path = _secrets_path()
     with _locked_file(path):
         data = _parse_secrets_xml(_read_nofollow(path))
-    return data.get(key)
+    raw = data.get(key)
+    if raw is None:
+        return None
+    return secrets_store.decrypt_secret(key, raw)
 
 
 def set_secret(key: str, value: str) -> None:
-    """Store or overwrite an enterprise secret."""
+    """Encrypt and store or overwrite an enterprise secret."""
     if key not in SECRET_KEYS:
         raise UserError(f"Unknown secret key: {key!r}")
+    encrypted = secrets_store.encrypt_secret(key, str(value))
     path = _secrets_path()
     with _locked_file(path):
         data = _parse_secrets_xml(_read_nofollow(path))
-        data[key] = str(value)
+        data[key] = encrypted
         _write_atomic(path, _render_secrets_xml(data), 0o600)
+
+
+def rotate_secrets_master_key() -> int:
+    """Rotate the enterprise master KEK and re-encrypt all stored secrets and user MFA secrets."""
+    users_path = _users_path()
+    secrets_path = _secrets_path()
+    with _locked_file(users_path):
+        all_users = _parse_users_xml(_read_nofollow(users_path))
+        mfa_plaintexts: dict[str, str] = {}
+        for u in all_users:
+            enc = u.get("mfa_secret_enc") or ""
+            if enc:
+                mfa_plaintexts[u["id"]] = secrets_store.decrypt_secret(f"mfa:{u['id']}", enc)
+
+        with _locked_file(secrets_path):
+            data = _parse_secrets_xml(_read_nofollow(secrets_path))
+            rotated = secrets_store.rotate_master_key(data)
+            if rotated:
+                _write_atomic(secrets_path, _render_secrets_xml(rotated), 0o600)
+
+        if mfa_plaintexts:
+            for u in all_users:
+                if u["id"] in mfa_plaintexts:
+                    u["mfa_secret_enc"] = secrets_store.encrypt_secret(
+                        f"mfa:{u['id']}", mfa_plaintexts[u["id"]]
+                    )
+            _write_atomic(users_path, _render_users_xml(all_users), 0o600)
+
+        return len(rotated) + len(mfa_plaintexts)
 
 
 def delete_secret(key: str) -> None:

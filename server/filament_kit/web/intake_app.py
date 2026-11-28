@@ -570,9 +570,21 @@ class IntakeApp:
             u = users.get_user(sess["user_id"])
             if u is None or u.get("active") is not True:
                 return None
-            return {"id": u["id"], "username": u["username"], "role": u["role"]}
+            return {
+                "id": u["id"],
+                "username": u["username"],
+                "role": u["role"],
+                "must_change_password": bool(u.get("must_change_password")) or bool(sess.get("must_change_password")),
+            }
         except Exception:  # noqa: BLE001 - invalid/expired session cookie -> None
             return None
+
+    @staticmethod
+    def _emit_auth_denied(path: str, method: str, actor: dict) -> None:
+        try:
+            event_sink.emit("auth.denied", {"type": "hub", "id": path}, {"method": method, "path": path}, actor=actor)
+        except Exception:
+            pass
 
     @staticmethod
     def _rbac_denied(user: dict, method: str, path: str) -> bool:
@@ -745,7 +757,12 @@ class IntakeApp:
                 if user is None:
                     return JSONResponse({"error": "session_expired", "code": "session_expired",
                                          "message": "sign in required"}, 401)
-                if await anyio.to_thread.run_sync(self._rbac_denied, user, request.method, request.scope["path"]):
+                if user.get("must_change_password"):
+                    return JSONResponse({"error": "password_change_required"}, 403)
+                path = request.scope["path"]
+                if await anyio.to_thread.run_sync(self._rbac_denied, user, request.method, path):
+                    actor = {"type": "user", "id": user["id"], "name": user["username"]}
+                    await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
                     return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
                 request.state.user = user
             try:

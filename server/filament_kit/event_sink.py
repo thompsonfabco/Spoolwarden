@@ -123,7 +123,22 @@ def held():
             _write(kind, subject, actor, data, kw)
 
 
+def _should_audit(kind: str) -> bool:
+    if kind == "enterprise.policy_changed" or str(kind).startswith("auth."):
+        return True
+    try:
+        from . import enterprise
+
+        if enterprise.is_enabled() and not enterprise.policy.get_toggles().get("activity_audit", True):
+            return False
+    except Exception:  # noqa: BLE001 - never block event emission on policy read error
+        pass
+    return True
+
+
 def _write(kind, subject, actor, data, kw):
+    if not _should_audit(kind):
+        return None
     try:
         ev = _sink.write(kind, subject, actor, data, **kw)
     except Exception:  # noqa: BLE001
@@ -133,6 +148,14 @@ def _write(kind, subject, actor, data, kw):
         buf = _captured.get()
         if buf is not None:
             buf.append(ev)
+        try:
+            from . import enterprise
+            from .enterprise import siem
+
+            if enterprise.is_enabled() and enterprise.policy.get_toggles().get("siem_forwarding", False):
+                siem.enqueue(ev)
+        except Exception:  # noqa: BLE001
+            pass
     return ev
 
 

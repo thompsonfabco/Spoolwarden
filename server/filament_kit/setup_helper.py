@@ -1292,7 +1292,7 @@ def _enterprise_get(req: dict) -> dict:
 
 def _enterprise_policy_set(req: dict) -> dict:
     from .enterprise import policy, users
-    section_keys = ("toggles", "sessions", "password", "ldap", "saml")
+    section_keys = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network")
     updates: dict[str, dict] = {}
     pol_arg = req.get("policy")
     if pol_arg is not None:
@@ -1383,8 +1383,11 @@ def _enterprise_user_op(req: dict) -> dict:
         pw = req.get("password")
         if not isinstance(pw, str) or not pw:
             raise Refused(400, "password is required", field="password")
+        keep_session_id = req.get("keep_session_id")
+        if keep_session_id is not None and not isinstance(keep_session_id, str):
+            raise Refused(400, "keep_session_id must be a string", field="keep_session_id")
         min_len = int(policy.load_policy()["password"].get("min_length", 12))
-        users.set_password(uid, pw, min_length=min_len)
+        users.set_password(uid, pw, min_length=min_len, keep_session_id=keep_session_id)
         return {}
     except (users.UserError, ValueError, KeyError) as e:
         raise Refused(400, str(e)) from e
@@ -1431,7 +1434,74 @@ def _enterprise_role_op(req: dict) -> dict:
         raise Refused(400, str(e)) from e
 
 
-_ENTERPRISE_SECRETS = frozenset({"ldap_bind_pw", "saml_sp_key", "saml_sp_cert", "ca_bundle"})
+_ENTERPRISE_SECRETS = frozenset({
+    "ldap_bind_pw",
+    "saml_sp_key",
+    "saml_sp_cert",
+    "ca_bundle",
+    "siem_webhook_secret",
+    "oidc_client_secret",
+    "scim_token",
+    "acme_account_key",
+})
+
+
+def _enterprise_mfa_reset(req: dict) -> dict:
+    from .enterprise import sessions, users
+    uid = _resolve_enterprise_user_id(users, req)
+    demo.stop()
+    try:
+        user = users.set_user_mfa(uid, False, "", [], 0)
+    except (users.UserError, ValueError, KeyError) as e:
+        raise Refused(400, str(e)) from e
+    sessions.revoke_user_sessions(uid)
+    return {"user": _strip_hash(user)}
+
+
+def _enterprise_service_account_op(req: dict) -> dict:
+    from .enterprise import service_accounts
+    action = _text(req, "action", 32, word=True)
+    if action not in ("list", "create", "revoke"):
+        raise Refused(400, f"unknown service account action {action!r}", field="action")
+    if action == "list":
+        return {"service_accounts": service_accounts.list_service_accounts()}
+    demo.stop()
+    try:
+        if action == "create":
+            name = _text(req, "name", 128)
+            role = req.get("role") or "viewer"
+            if not isinstance(role, str) or not role.strip():
+                raise Refused(400, "role must be a string", field="role")
+            raw_exp = req.get("expires_in_days") if req.get("expires_in_days") is not None else req.get("expires_days")
+            if raw_exp is None:
+                expires_in_days = 90
+            elif isinstance(raw_exp, bool) or not isinstance(raw_exp, int) or raw_exp < 1:
+                raise Refused(400, "expires_in_days must be a positive integer", field="expires_in_days")
+            else:
+                expires_in_days = raw_exp
+            raw_cidrs = req.get("allowed_cidrs") if req.get("allowed_cidrs") is not None else req.get("cidr_allowlist")
+            if raw_cidrs is not None and not isinstance(raw_cidrs, (list, tuple)):
+                raise Refused(400, "allowed_cidrs must be a list", field="allowed_cidrs")
+            created_by = req.get("created_by")
+            if created_by is not None and not isinstance(created_by, str):
+                raise Refused(400, "created_by must be a string", field="created_by")
+            raw_token, pub = service_accounts.create_service_account(
+                name,
+                role.strip(),
+                expires_in_days=expires_in_days,
+                allowed_cidrs=list(raw_cidrs) if raw_cidrs is not None else None,
+                created_by=created_by or "",
+            )
+            return {"token": raw_token, "service_account": pub}
+        sa_id = _text(req, "sa_id", 128, word=True)
+        revoked = service_accounts.revoke_service_account(sa_id)
+        if not revoked:
+            raise Refused(404, f"service account {sa_id!r} not found", field="sa_id")
+        return {"revoked": True}
+    except Refused:
+        raise
+    except (service_accounts.ServiceAccountError, ValueError, KeyError) as e:
+        raise Refused(400, str(e)) from e
 
 
 def _enterprise_secret_set(req: dict) -> dict:
@@ -1468,6 +1538,29 @@ def _enterprise_auth_local(req: dict) -> dict:
     return {"user": _strip_hash(user)}
 
 
+def _enterprise_change_password(req: dict) -> dict:
+    from .enterprise import policy, users
+    uid = _resolve_enterprise_user_id(users, req)
+    current_pw = req.get("current_password")
+    if not isinstance(current_pw, str) or not current_pw:
+        raise Refused(400, "current_password is required", field="current_password")
+    new_pw = req.get("new_password") if req.get("new_password") is not None else req.get("password")
+    if not isinstance(new_pw, str) or not new_pw:
+        raise Refused(400, "new_password is required", field="new_password")
+    keep_session_id = req.get("keep_session_id")
+    if keep_session_id is not None and not isinstance(keep_session_id, str):
+        raise Refused(400, "keep_session_id must be a string", field="keep_session_id")
+    demo.stop()
+    if not users.verify_local_password(uid, current_pw):
+        raise Refused(401, "current password is incorrect", field="current_password")
+    min_len = int(policy.load_policy()["password"].get("min_length", 12))
+    try:
+        users.set_password(uid, new_pw, min_length=min_len, keep_session_id=keep_session_id)
+    except (users.UserError, ValueError, KeyError) as e:
+        raise Refused(400, str(e)) from e
+    return {}
+
+
 def _cert_info(req: dict) -> dict:
     from .enterprise import certs
     try:
@@ -1485,7 +1578,7 @@ def _cert_renew_self(req: dict) -> dict:
         raise Refused(400, "extra_dns must be a list", field="extra_dns")
     days = req.get("days")
     if days is None:
-        days_val = 3650
+        days_val = 398
     elif isinstance(days, int) and not isinstance(days, bool) and days >= 1:
         days_val = days
     else:
@@ -1556,6 +1649,25 @@ def _cert_ca_bundle(req: dict) -> dict:
     return {}
 
 
+def _cert_acme_renew(req: dict) -> dict:
+    from .enterprise import acme_client, policy
+    pol = policy.load_policy()
+    cfg = dict(pol.get("acme") or {})
+    directory_url = str(req.get("directory_url") or cfg.get("directory_url") or "").strip()
+    domains = req.get("domains") if req.get("domains") is not None else cfg.get("domains") or []
+    if not isinstance(domains, (list, tuple)) or not all(isinstance(d, str) for d in domains):
+        raise Refused(400, "domains must be a list of hostnames", field="domains")
+    email = str(req.get("email") if req.get("email") is not None else cfg.get("email") or "").strip()
+    ca_pem = str(req.get("ca_pem") or "")
+    demo.stop()
+    try:
+        info = acme_client.obtain_certificate(directory_url, list(domains), email=email, ca_pem=ca_pem)
+    except (acme_client.AcmeError, ValueError) as e:
+        raise Refused(400, str(e)) from e
+    _restart_kit()
+    return {"cert": info}
+
+
 OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphrase_set": _passphrase_set,
        "local_intake_token_set": _local_intake_token_set, "local_intake_token_remove": _local_intake_token_remove,
        "module": _module, "setting": _setting, "general": _general, "general_group": _general_group, "backup_last": lambda req: _backup_last(), "spoolman_url": _spoolman_url, "apply": _apply, "mode": _mode, "job": _job,
@@ -1570,15 +1682,20 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_get": _enterprise_get, "enterprise_policy_set": _enterprise_policy_set,
        "enterprise_user_op": _enterprise_user_op, "enterprise_role_op": _enterprise_role_op,
        "enterprise_secret_set": _enterprise_secret_set, "enterprise_auth_local": _enterprise_auth_local,
+       "enterprise_change_password": _enterprise_change_password,
+       "enterprise_mfa_reset": _enterprise_mfa_reset,
+       "enterprise_service_account_op": _enterprise_service_account_op,
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
-       "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle}
+       "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
+       "cert_acme_renew": _cert_acme_renew}
 
 
 # what may save a setting and start a job: these run under _job_lock, whole
 LOCKED_OPS = ("module", "setting", "general", "general_group", "spoolman_url", "mode", "backup_keep", "apply", "job", "reader_usb", "port_change")
-NO_CODE_OPS = ("trust_status",          # it answers only about the token it was given
-               "backup_last",           # the time of the newest backup, and nothing else (N12)
-               "enterprise_auth_local") # kit server verifies local user passwords without reading scrypt hashes
+NO_CODE_OPS = ("trust_status",              # it answers only about the token it was given
+               "backup_last",               # the time of the newest backup, and nothing else (N12)
+               "enterprise_auth_local",     # kit server verifies local user passwords without reading scrypt hashes
+               "enterprise_change_password") # authenticated user self-service password change without setup code
 
 
 def handle(req) -> dict:

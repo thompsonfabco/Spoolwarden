@@ -1,17 +1,39 @@
-"""Filament Kit Enterprise package: policy, RBAC, users, sessions, certificates, LDAP, and SAML."""
+"""Filament Kit Enterprise package: policy, RBAC, users, sessions, certificates, LDAP, SAML, OIDC, MFA, SIEM, SCIM, ACME, and service accounts."""
 from __future__ import annotations
 
 from .. import config, modules
-from . import certs, ldap_auth, policy, rbac, saml_auth, sessions, users
+from . import (
+    acme_client,
+    certs,
+    ldap_auth,
+    mfa,
+    oidc_auth,
+    policy,
+    rbac,
+    saml_auth,
+    scim,
+    secrets_store,
+    service_accounts,
+    sessions,
+    siem,
+    users,
+)
 
 __all__ = [
-    "policy",
-    "rbac",
-    "users",
-    "sessions",
+    "acme_client",
     "certs",
     "ldap_auth",
+    "mfa",
+    "oidc_auth",
+    "policy",
+    "rbac",
     "saml_auth",
+    "scim",
+    "secrets_store",
+    "service_accounts",
+    "sessions",
+    "siem",
+    "users",
     "is_enabled",
 ]
 

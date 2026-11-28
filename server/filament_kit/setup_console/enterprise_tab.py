@@ -42,6 +42,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import secrets
 import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -67,6 +68,42 @@ _MAX_SAML_BYTES = 512 * 1024
 
 _SAML_PKCE_LOCK = threading.Lock()
 _SAML_PKCE_STATE: dict[str, tuple[str, str, str, str, float]] = {}
+_MFA_ENROLL_LOCK = threading.Lock()
+_MFA_ENROLL_PENDING: dict[str, tuple[str, float]] = {}
+_OIDC_STATE_LOCK = threading.Lock()
+_OIDC_STATE: dict[str, tuple[str, str, str, str, str, str, float]] = {}
+
+
+def _check_rate_limit(page, request: Request, bucket: str) -> JSONResponse | None:
+    """Return a 429 JSONResponse with Retry-After header when per-IP rate limit is exceeded."""
+    pol = policy.load_policy()
+    pw_cfg = pol.get("password") or {}
+    max_hits = int(pw_cfg.get("ip_rate_max", 20))
+    window_s = int(pw_cfg.get("ip_rate_window_s", 300))
+    retry_after = sessions.check_ip_rate_limit(page._client_key(request), bucket, max_hits, window_s)
+    if retry_after > 0:
+        return JSONResponse(
+            {"error": "rate limit exceeded", "retry_after": retry_after},
+            429,
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+    return None
+
+
+def _effective_candidate_perms(sections: dict, functions: dict | None) -> dict[str, int]:
+    """Expand role section + function permissions into a flat `{fn_key: level}` map."""
+    perms: dict[str, int] = {fn: rbac.NA for fn in rbac.ALL_FUNCTIONS}
+    for sec, fns in rbac.SECTIONS.items():
+        if sec in sections:
+            raw = sections[sec]
+            lvl = rbac.NAME_LEVELS[raw.upper()] if isinstance(raw, str) else int(raw)
+            for fn in fns:
+                perms[fn] = lvl
+    if functions:
+        for fn, raw in functions.items():
+            if fn in perms:
+                perms[fn] = rbac.NAME_LEVELS[raw.upper()] if isinstance(raw, str) else int(raw)
+    return perms
 
 
 def verify_session(token: str) -> dict | None:
@@ -226,7 +263,16 @@ def _extract_in_response_to(saml_response_b64: str) -> str:
         root = DET.fromstring(raw_xml)
     except (ValueError, DefusedXmlException):
         return ""
-    return root.attrib.get("InResponseTo", "").strip()
+    val = root.attrib.get("InResponseTo", "").strip()
+    if val:
+        return val
+    for elem in root.iter():
+        tag = elem.tag.rsplit("}", 1)[-1] if "}" in elem.tag else elem.tag
+        if tag == "SubjectConfirmationData":
+            sub_val = elem.attrib.get("InResponseTo", "").strip()
+            if sub_val:
+                return sub_val
+    return ""
 
 
 def _redacted_sso(pol: dict | None = None) -> dict:
@@ -235,6 +281,7 @@ def _redacted_sso(pol: dict | None = None) -> dict:
     toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
     ldap_cfg = pol.get("ldap") if isinstance(pol.get("ldap"), dict) else {}
     saml_cfg = pol.get("saml") if isinstance(pol.get("saml"), dict) else {}
+    oidc_cfg = pol.get("oidc") if isinstance(pol.get("oidc"), dict) else {}
     known = redact.known_values()
     return {
         "ldap": {
@@ -264,6 +311,22 @@ def _redacted_sso(pol: dict | None = None) -> dict:
             "default_role": str(saml_cfg.get("default_role") or "viewer"),
             "jit_provision": bool(saml_cfg.get("jit_provision", True)),
         },
+        "oidc": {
+            "enabled": bool(toggles.get("oidc_sso", False)),
+            "issuer_url": redact.text(str(oidc_cfg.get("issuer_url") or ""), known),
+            "client_id": str(oidc_cfg.get("client_id") or ""),
+            "client_secret_set": bool(users.get_secret("oidc_client_secret")),
+            "redirect_uri": redact.text(str(oidc_cfg.get("redirect_uri") or ""), known),
+            "scopes": str(oidc_cfg.get("scopes") or "openid profile email groups"),
+            "groups_claim": str(oidc_cfg.get("groups_claim") or "groups"),
+            "group_map": dict(oidc_cfg.get("group_map") or {}),
+            "default_role": str(oidc_cfg.get("default_role") or "viewer"),
+            "jit_provision": bool(oidc_cfg.get("jit_provision", True)),
+        },
+        "scim": {
+            "enabled": bool(toggles.get("scim_enabled", False)),
+            "token_set": bool(users.get_secret("scim_token")),
+        },
     }
 
 
@@ -279,7 +342,7 @@ def _external_user_login(source: str, ext: dict, cfg: dict) -> dict:
             email=ext.get("email", ""),
         )
     existing = users.get_by_username(ext["username"])
-    if existing is None or not existing.get("active", True):
+    if existing is None or not existing.get("active", True) or existing.get("source") != source:
         raise Refused(401, "Account not provisioned or disabled")
     return existing
 
@@ -348,9 +411,19 @@ def routes(page) -> list[tuple]:
         r = await page._helper(req)
         saved_pol = r.get("policy") or {}
         _emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
-              {"toggles": toggles or {}, "policy_keys": sorted(sections_arg.keys())})
+              {"setting": "policy", "state": "updated"})
         page.audit(request, "enterprise policy updated")
         return {"ok": True, "toggles": saved_pol.get("toggles", toggles or {}), "policy": saved_pol}
+
+    async def _check_target_user_subset(request, uid: str) -> None:
+        caller = getattr(request.state, "enterprise_user", None)
+        if caller is None:
+            return
+        target = await anyio.to_thread.run_sync(users.get_user, uid)
+        if target is None:
+            raise Refused(404, f"user {uid!r} not found")
+        if not await anyio.to_thread.run_sync(rbac.is_subset_of, target.get("role", ""), caller.get("role", "")):
+            raise Refused(403, "cannot modify a user with higher permissions than your own")
 
     # ---------- users ----------
     async def users_list(request, body):
@@ -364,6 +437,11 @@ def routes(page) -> list[tuple]:
         username = _str_field(body, "username", required=True, max_len=64)
         display_name = _str_field(body, "display_name", max_len=128)
         role = _str_field(body, "role", max_len=64)
+        caller = getattr(request.state, "enterprise_user", None)
+        if caller is not None:
+            target_role = role or "viewer"
+            if not await anyio.to_thread.run_sync(rbac.is_subset_of, target_role, caller.get("role", "")):
+                raise Refused(403, "cannot assign a role with higher permissions than your own")
         email = _str_field(body, "email", max_len=256)
         active = _bool_field(body, "active")
         if active is None:
@@ -380,15 +458,20 @@ def routes(page) -> list[tuple]:
             "active": True if active is None else active,
             "password": password,
         })
-        _emit("enterprise.user_changed", {"type": "hub", "id": username}, {"action": "created", "username": username})
+        _emit("enterprise.user_changed", {"type": "hub", "id": username}, {"target": username, "action": "created", "role": role or "viewer"})
         page.audit(request, f"enterprise user {username} created")
         return {"ok": True, "user": r.get("user")}
 
     async def users_update(request, body):
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
+        await _check_target_user_subset(request, uid)
         display_name = _str_field(body, "display_name", max_len=128)
         role = _str_field(body, "role", max_len=64)
+        caller = getattr(request.state, "enterprise_user", None)
+        if caller is not None and role is not None:
+            if not await anyio.to_thread.run_sync(rbac.is_subset_of, role, caller.get("role", "")):
+                raise Refused(403, "cannot assign a role with higher permissions than your own")
         email = _str_field(body, "email", max_len=256)
         active = _bool_field(body, "active")
         if active is None:
@@ -403,13 +486,14 @@ def routes(page) -> list[tuple]:
             "email": email,
             "active": active,
         })
-        _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"action": "updated", "user_id": uid})
+        _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "updated", "role": role or ""})
         page.audit(request, f"enterprise user {uid} updated")
         return {"ok": True, "user": r.get("user")}
 
     async def users_password(request, body):
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
+        await _check_target_user_subset(request, uid)
         password = _str_field(body, "password", required=True, max_len=256)
         await page._helper({
             "op": "enterprise_user_op",
@@ -418,20 +502,21 @@ def routes(page) -> list[tuple]:
             "user_id": uid,
             "password": password,
         })
-        _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"action": "password_changed", "user_id": uid})
+        _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "password_changed", "role": ""})
         page.audit(request, f"enterprise user {uid} password changed")
         return {"ok": True}
 
     async def users_delete(request, body):
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
+        await _check_target_user_subset(request, uid)
         await page._helper({
             "op": "enterprise_user_op",
             "action": "delete",
             "code": body.get("code", ""),
             "user_id": uid,
         })
-        _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"action": "deleted", "user_id": uid})
+        _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "deleted", "role": ""})
         page.audit(request, f"enterprise user {uid} deleted")
         return {"ok": True}
 
@@ -460,6 +545,11 @@ def routes(page) -> list[tuple]:
             raise Refused(400, "sections must map section ids to NA, RO, or RW", field="sections")
         raw_fns = body.get("functions") if "functions" in body else body.get("overrides")
         functions = _valid_perm_map(raw_fns, "functions")
+        caller = getattr(request.state, "enterprise_user", None)
+        if caller is not None:
+            cand_perms = _effective_candidate_perms(sections, functions)
+            if not await anyio.to_thread.run_sync(rbac.is_subset_of, cand_perms, caller.get("role", "")):
+                raise Refused(403, "cannot grant permissions exceeding your own role")
         existing = await anyio.to_thread.run_sync(rbac.get_role, role_id)
         action = "update" if existing is not None and not existing.get("builtin") else "create"
         r = await page._helper({
@@ -471,6 +561,7 @@ def routes(page) -> list[tuple]:
             "sections": sections,
             "functions": functions or {},
         })
+        _emit("enterprise.role_changed", {"type": "hub", "id": role_id}, {"role": role_id, "action": action})
         page.audit(request, f"enterprise role {name} saved")
         return {"ok": True, "role": r.get("role")}
 
@@ -483,6 +574,7 @@ def routes(page) -> list[tuple]:
             "code": body.get("code", ""),
             "id": rid,
         })
+        _emit("enterprise.role_changed", {"type": "hub", "id": rid}, {"role": rid, "action": "deleted"})
         page.audit(request, f"enterprise role {rid} deleted")
         return {"ok": True}
 
@@ -497,8 +589,37 @@ def routes(page) -> list[tuple]:
         demo.stop()
         sid = _valid_id(request.path_params.get("session_id", ""), "session_id")
         await anyio.to_thread.run_sync(sessions.revoke_session, sid)
+        _emit(
+            "enterprise.session_revoked",
+            {"type": "hub", "id": sid},
+            {"target": sid, "session_id": sid, "reason": "admin_revoke"},
+        )
         page.audit(request, f"enterprise session {sid} revoked")
         return {"ok": True}
+
+    async def sessions_revoke_all(request, body):
+        demo.stop()
+        count = await anyio.to_thread.run_sync(sessions.revoke_all_sessions)
+        _emit(
+            "enterprise.session_revoked",
+            {"type": "hub", "id": "all"},
+            {"target": "all", "session_id": "all", "reason": "admin_revoke_all"},
+        )
+        page.audit(request, f"all enterprise sessions revoked ({count})")
+        return {"ok": True, "revoked": count}
+
+    async def users_reset_mfa(request, body):
+        demo.stop()
+        uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
+        await _check_target_user_subset(request, uid)
+        r = await page._helper({
+            "op": "enterprise_mfa_reset",
+            "code": body.get("code", ""),
+            "user_id": uid,
+        })
+        _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_reset", "role": ""})
+        page.audit(request, f"enterprise user {uid} MFA reset")
+        return {"ok": True, "user": r.get("user")}
 
     # ---------- SSO (LDAP & SAML) ----------
     async def sso_get(request, body):
@@ -548,6 +669,7 @@ def routes(page) -> list[tuple]:
             else:
                 secret_req["value"] = bind_password
             await page._helper(secret_req)
+        _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"}, {"provider": "ldap", "action": "saved"})
         page.audit(request, "enterprise LDAP configuration saved")
         return {"ok": True}
 
@@ -623,6 +745,7 @@ def routes(page) -> list[tuple]:
             req["toggles"] = {"saml_sso": enabled}
         if saml_patch or enabled is not None:
             await page._helper(req)
+        _emit("enterprise.sso_changed", {"type": "hub", "id": "saml"}, {"provider": "saml", "action": "saved"})
         page.audit(request, "enterprise SAML configuration saved")
         return {"ok": True}
 
@@ -640,22 +763,28 @@ def routes(page) -> list[tuple]:
             "code": body.get("code", ""),
             "saml": parsed,
         })
+        _emit("enterprise.sso_changed", {"type": "hub", "id": "saml"}, {"provider": "saml", "action": "idp_metadata_imported"})
         page.audit(request, "enterprise SAML IdP metadata imported")
         return {"ok": True, "idp_entity_id": parsed.get("idp_entity_id"), "idp_sso_url": parsed.get("idp_sso_url")}
 
     async def saml_sp_key(request, body):
         demo.stop()
         await anyio.to_thread.run_sync(saml_auth.ensure_sp_keypair)
+        _emit("enterprise.sso_changed", {"type": "hub", "id": "saml"}, {"provider": "saml", "action": "sp_key_generated"})
         page.audit(request, "enterprise SAML SP key generated")
         return {"ok": True, "sp_key_set": True}
 
     # ---------- certs ----------
     async def certs_get(request, body):
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
+        acme_cfg = dict(pol.get("acme") or {})
+        acme_out = {**acme_cfg, "enabled": bool(toggles.get("acme_enabled", False))}
         if demo.is_on():
-            return {"cert": None, "ca_installed": False, "demo": True}
+            return {"cert": None, "ca_installed": False, "acme": acme_out, "demo": True}
         r = await page._helper({"op": "cert_info"})
         ca_installed = await anyio.to_thread.run_sync(lambda: bool(users.get_secret("ca_bundle")))
-        return {"cert": r.get("cert"), "ca_installed": ca_installed}
+        return {"cert": r.get("cert"), "ca_installed": ca_installed, "acme": acme_out}
 
     async def certs_renew(request, body):
         demo.stop()
@@ -671,6 +800,17 @@ def routes(page) -> list[tuple]:
             "extra_dns": extra_dns or [],
             "days": days,
         })
+        cert_info = r.get("cert") or {}
+        _emit(
+            "cert.changed",
+            {"type": "hub", "id": "tls"},
+            {
+                "action": "renewed",
+                "subject": str(cert_info.get("subject") or ""),
+                "expires": str(cert_info.get("not_after") or ""),
+                "fingerprint": str(cert_info.get("sha256_fingerprint") or cert_info.get("fingerprint") or ""),
+            },
+        )
         page.audit(request, "Hub TLS certificate renewed")
         return {"ok": True, "cert": r.get("cert")}
 
@@ -690,6 +830,11 @@ def routes(page) -> list[tuple]:
             "sans": sans or [],
             "key_type": key_type,
         })
+        _emit(
+            "cert.changed",
+            {"type": "hub", "id": "tls"},
+            {"action": "csr_generated", "subject": cn, "expires": "", "fingerprint": ""},
+        )
         page.audit(request, "Hub TLS CSR generated")
         return {"ok": True, "csr": r.get("csr", "")}
 
@@ -705,6 +850,17 @@ def routes(page) -> list[tuple]:
             "key": key_pem,
             "chain": chain_pem,
         })
+        cert_info = r.get("cert") or {}
+        _emit(
+            "cert.changed",
+            {"type": "hub", "id": "tls"},
+            {
+                "action": "uploaded",
+                "subject": str(cert_info.get("subject") or ""),
+                "expires": str(cert_info.get("not_after") or ""),
+                "fingerprint": str(cert_info.get("sha256_fingerprint") or cert_info.get("fingerprint") or ""),
+            },
+        )
         page.audit(request, "Hub TLS certificate uploaded")
         return {"ok": True, "cert": r.get("cert")}
 
@@ -720,6 +876,11 @@ def routes(page) -> list[tuple]:
             "delete": remove,
             "bundle": None if remove else ca_pem,
         })
+        _emit(
+            "cert.changed",
+            {"type": "hub", "id": "ca"},
+            {"action": "ca_removed" if remove else "ca_installed", "subject": "", "expires": "", "fingerprint": ""},
+        )
         page.audit(request, "Enterprise CA bundle updated")
         return {"ok": True, "ca_installed": not remove}
 
@@ -732,12 +893,295 @@ def routes(page) -> list[tuple]:
             raise Refused(400, "give since or newest, not both", field="newest")
         limit = newest or _int_field(q.get("limit"), "limit", minimum=1) or events.LIMIT_DEFAULT
         user = (q.get("user") or "").strip() or None
+        actor = f"user:{user}" if user and ":" not in user else user
         category = (q.get("category") or "").strip() or None
-        kinds = f"{category}.*" if category and "." not in category and "*" not in category else category
+        kinds = category[:-2] if category and category.endswith(".*") else category
         window = {"since": since, "limit": limit} if since is not None else {"newest": limit}
         return await anyio.to_thread.run_sync(
-            lambda: alerts_api.events_answer(**window, kinds=kinds, activity=True, actor=user)
+            lambda: alerts_api.events_answer(**window, kinds=kinds, activity=True, actor=actor)
         )
+
+    # ---------- SIEM ----------
+    async def siem_get(request, body):
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
+        siem_cfg = dict(pol.get("siem") or {})
+        known = redact.known_values()
+        if siem_cfg.get("webhook_url"):
+            siem_cfg["webhook_url"] = redact.text(str(siem_cfg["webhook_url"]), known)
+        webhook_secret_set = await anyio.to_thread.run_sync(lambda: bool(users.get_secret("siem_webhook_secret")))
+        return {
+            "enabled": bool(toggles.get("siem_forwarding", False)),
+            "siem": siem_cfg,
+            "webhook_secret_set": webhook_secret_set,
+        }
+    async def siem_save(request, body):
+        demo.stop()
+        enabled = _bool_field(body, "enabled")
+        syslog_host = _str_field(body, "syslog_host", max_len=256)
+        syslog_port = _int_field(body.get("syslog_port"), "syslog_port", minimum=1)
+        syslog_tls = _bool_field(body, "syslog_tls")
+        webhook_url = _str_field(body, "webhook_url", max_len=512)
+        webhook_secret = _str_field(body, "webhook_secret", max_len=512)
+        fmt = _str_field(body, "format", max_len=32)
+        retention_days = _int_field(body.get("retention_days"), "retention_days", minimum=1)
+        siem_patch: dict = {}
+        for k, v in (
+            ("syslog_host", syslog_host),
+            ("syslog_port", syslog_port),
+            ("syslog_tls", syslog_tls),
+            ("webhook_url", webhook_url),
+            ("format", fmt),
+            ("retention_days", retention_days),
+        ):
+            if v is not None:
+                siem_patch[k] = v
+        req: dict = {"op": "enterprise_policy_set", "code": body.get("code", "")}
+        if siem_patch:
+            req["siem"] = siem_patch
+        if enabled is not None:
+            req["toggles"] = {"siem_forwarding": enabled}
+        if siem_patch or enabled is not None:
+            await page._helper(req)
+        if webhook_secret is not None:
+            s_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "siem_webhook_secret"}
+            if webhook_secret == "":
+                s_req["delete"] = True
+            else:
+                s_req["value"] = webhook_secret
+            await page._helper(s_req)
+        _emit("enterprise.policy_changed", {"type": "hub", "id": "siem"}, {"setting": "siem", "state": "saved"})
+        page.audit(request, "enterprise SIEM configuration saved")
+        return {"ok": True}
+
+    async def siem_test(request, body):
+        demo.stop()
+        from ..enterprise import siem
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        cfg = dict(pol.get("siem") or {})
+        for k in ("syslog_host", "webhook_url", "format"):
+            v = _str_field(body, k, max_len=512)
+            if v is not None:
+                cfg[k] = v
+        if "syslog_port" in body and body["syslog_port"] is not None:
+            cfg["syslog_port"] = _int_field(body.get("syslog_port"), "syslog_port", minimum=1)
+        if "syslog_tls" in body and body["syslog_tls"] is not None:
+            cfg["syslog_tls"] = _bool_field(body, "syslog_tls")
+        try:
+            details = await anyio.to_thread.run_sync(lambda: siem.test_siem(cfg))
+        except Exception as e:  # noqa: BLE001
+            raise Refused(400, str(e)) from e
+        return {"ok": True, "details": details}
+
+    # ---------- service accounts ----------
+    async def service_accounts_list(request, body):
+        if demo.is_on():
+            return {"service_accounts": []}
+        r = await page._helper({"op": "enterprise_service_account_op", "action": "list"})
+        return {"service_accounts": r.get("service_accounts", [])}
+
+    async def service_accounts_create(request, body):
+        demo.stop()
+        name = _str_field(body, "name", required=True, max_len=128)
+        role = _str_field(body, "role", max_len=64) or "viewer"
+        expires_days = _int_field(
+            body.get("expires_in_days") if "expires_in_days" in body else body.get("expires_days"),
+            "expires_in_days",
+            minimum=1,
+        )
+        raw_cidrs = body.get("allowed_cidrs") if "allowed_cidrs" in body else body.get("cidr_allowlist")
+        if raw_cidrs is not None and (not isinstance(raw_cidrs, list) or not all(isinstance(x, str) for x in raw_cidrs)):
+            raise Refused(400, "allowed_cidrs must be a list of IP/CIDR strings", field="allowed_cidrs")
+        caller = getattr(request.state, "enterprise_user", None)
+        if caller is not None:
+            if not await anyio.to_thread.run_sync(rbac.is_subset_of, role, caller.get("role", "")):
+                raise Refused(403, "cannot assign a role with higher permissions than your own")
+        req: dict = {
+            "op": "enterprise_service_account_op",
+            "action": "create",
+            "code": body.get("code", ""),
+            "name": name,
+            "role": role,
+            "created_by": caller.get("username", "") if caller else "",
+        }
+        if expires_days is not None:
+            req["expires_in_days"] = expires_days
+        if raw_cidrs is not None:
+            req["allowed_cidrs"] = raw_cidrs
+        r = await page._helper(req)
+        _emit(
+            "enterprise.service_account_changed",
+            {"type": "hub", "id": name},
+            {"target": name, "action": "created", "role": role},
+        )
+        page.audit(request, f"service account {name} created")
+        return {"ok": True, **r}
+
+    async def service_accounts_revoke(request, body):
+        demo.stop()
+        sa_id = _valid_id(request.path_params.get("sa_id", ""), "sa_id")
+        await page._helper({
+            "op": "enterprise_service_account_op",
+            "action": "revoke",
+            "code": body.get("code", ""),
+            "sa_id": sa_id,
+        })
+        _emit(
+            "enterprise.service_account_changed",
+            {"type": "hub", "id": sa_id},
+            {"target": sa_id, "action": "revoked", "role": ""},
+        )
+        page.audit(request, f"service account {sa_id} revoked")
+        return {"ok": True}
+
+    # ---------- OIDC ----------
+    async def oidc_save(request, body):
+        demo.stop()
+        enabled = _bool_field(body, "enabled")
+        issuer_url = _str_field(body, "issuer_url", max_len=512)
+        client_id = _str_field(body, "client_id", max_len=256)
+        client_secret = _str_field(body, "client_secret", max_len=512)
+        redirect_uri = _str_field(body, "redirect_uri", max_len=512)
+        scopes = _str_field(body, "scopes", max_len=256)
+        groups_claim = _str_field(body, "groups_claim", max_len=128)
+        default_role = _str_field(body, "default_role", max_len=64)
+        jit_provision = _bool_field(body, "jit_provision")
+        if enabled is True and not issuer_url:
+            raise Refused(400, "issuer_url is required when OIDC is enabled", field="issuer_url")
+        oidc_patch: dict = {}
+        for k, v in (
+            ("issuer_url", issuer_url),
+            ("client_id", client_id),
+            ("redirect_uri", redirect_uri),
+            ("scopes", scopes),
+            ("groups_claim", groups_claim),
+            ("default_role", default_role),
+            ("jit_provision", jit_provision),
+        ):
+            if v is not None:
+                oidc_patch[k] = v
+        req: dict = {"op": "enterprise_policy_set", "code": body.get("code", "")}
+        if oidc_patch:
+            req["oidc"] = oidc_patch
+        if enabled is not None:
+            req["toggles"] = {"oidc_sso": enabled}
+        if oidc_patch or enabled is not None:
+            await page._helper(req)
+        if client_secret is not None:
+            s_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "oidc_client_secret"}
+            if client_secret == "":
+                s_req["delete"] = True
+            else:
+                s_req["value"] = client_secret
+            await page._helper(s_req)
+        _emit("enterprise.sso_changed", {"type": "hub", "id": "oidc"}, {"provider": "oidc", "action": "saved"})
+        page.audit(request, "enterprise OIDC configuration saved")
+        return {"ok": True}
+
+    # ---------- SCIM ----------
+    async def scim_save(request, body):
+        demo.stop()
+        enabled = _bool_field(body, "enabled")
+        if enabled is not None:
+            await page._helper({
+                "op": "enterprise_policy_set",
+                "code": body.get("code", ""),
+                "toggles": {"scim_enabled": enabled},
+            })
+        _emit("enterprise.policy_changed", {"type": "hub", "id": "scim"}, {"setting": "scim_enabled", "state": str(bool(enabled))})
+        page.audit(request, "enterprise SCIM configuration saved")
+        return {"ok": True}
+
+    async def scim_token(request, body):
+        demo.stop()
+        raw_token = f"fkscim_{secrets.token_urlsafe(32)}"
+        await page._helper({
+            "op": "enterprise_secret_set",
+            "code": body.get("code", ""),
+            "name": "scim_token",
+            "value": raw_token,
+        })
+        _emit("enterprise.policy_changed", {"type": "hub", "id": "scim"}, {"setting": "scim_token", "state": "rotated"})
+        page.audit(request, "enterprise SCIM bearer token rotated")
+        return {"ok": True, "token": raw_token}
+
+    # ---------- ACME ----------
+    async def acme_save(request, body):
+        demo.stop()
+        enabled = _bool_field(body, "enabled")
+        directory_url = _str_field(body, "directory_url", max_len=512)
+        email = _str_field(body, "email", max_len=256)
+        domains = body.get("domains")
+        if domains is not None and (not isinstance(domains, list) or not all(isinstance(d, str) for d in domains)):
+            raise Refused(400, "domains must be a list of hostnames", field="domains")
+        renew_days = _int_field(body.get("renew_days_before"), "renew_days_before", minimum=1)
+        acme_patch: dict = {}
+        for k, v in (
+            ("directory_url", directory_url),
+            ("email", email),
+            ("domains", domains),
+            ("renew_days_before", renew_days),
+        ):
+            if v is not None:
+                acme_patch[k] = v
+        req: dict = {"op": "enterprise_policy_set", "code": body.get("code", "")}
+        if acme_patch:
+            req["acme"] = acme_patch
+        if enabled is not None:
+            req["toggles"] = {"acme_enabled": enabled}
+        if acme_patch or enabled is not None:
+            await page._helper(req)
+        page.audit(request, "enterprise ACME configuration saved")
+        return {"ok": True}
+
+    async def acme_renew(request, body):
+        demo.stop()
+        r = await page._helper({"op": "cert_acme_renew", "code": body.get("code", "")})
+        info = r.get("cert") or {}
+        _emit(
+            "cert.changed",
+            {"type": "hub", "id": "tls"},
+            {
+                "action": "acme_renewed",
+                "subject": str(info.get("subject") or ""),
+                "expires": str(info.get("not_after") or ""),
+                "fingerprint": str(info.get("sha256_fingerprint") or info.get("fingerprint") or ""),
+            },
+        )
+        page.audit(request, "Hub TLS certificate renewed via ACME")
+        return {"ok": True, "cert": info}
+
+    # ---------- network ----------
+    async def network_get(request, body):
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        net_cfg = dict(pol.get("network") or {})
+        return {
+            "network": net_cfg,
+            "trusted_proxies": list(net_cfg.get("trusted_proxies") or []),
+            "admin_allowlist": list(net_cfg.get("admin_allowlist") or []),
+        }
+    async def network_save(request, body):
+        demo.stop()
+        trusted_proxies = body.get("trusted_proxies")
+        admin_allowlist = body.get("admin_allowlist")
+        for fname, val in (("trusted_proxies", trusted_proxies), ("admin_allowlist", admin_allowlist)):
+            if val is not None and (not isinstance(val, list) or not all(isinstance(x, str) for x in val)):
+                raise Refused(400, f"{fname} must be a list of IP/CIDR strings", field=fname)
+        net_patch: dict = {}
+        if trusted_proxies is not None:
+            net_patch["trusted_proxies"] = trusted_proxies
+        if admin_allowlist is not None:
+            net_patch["admin_allowlist"] = admin_allowlist
+        if not net_patch:
+            raise Refused(400, "trusted_proxies or admin_allowlist is required")
+        await page._helper({
+            "op": "enterprise_policy_set",
+            "code": body.get("code", ""),
+            "network": net_patch,
+        })
+        _emit("enterprise.policy_changed", {"type": "hub", "id": "network"}, {"setting": "network", "state": "saved"})
+        page.audit(request, "enterprise network policy saved")
+        return {"ok": True}
 
     return [
         ("/enterprise/overview", g(overview), "GET"),
@@ -746,11 +1190,13 @@ def routes(page) -> list[tuple]:
         ("/enterprise/users", w(users_create), "POST"),
         ("/enterprise/users/{user_id}", w(users_update), "POST"),
         ("/enterprise/users/{user_id}/password", w(users_password), "POST"),
+        ("/enterprise/users/{user_id}/reset-mfa", w(users_reset_mfa), "POST"),
         ("/enterprise/users/{user_id}/delete", w(users_delete), "POST"),
         ("/enterprise/roles", g(roles_list), "GET"),
         ("/enterprise/roles", w(roles_upsert), "POST"),
         ("/enterprise/roles/{role_id}/delete", w(roles_delete), "POST"),
         ("/enterprise/sessions", g(sessions_list), "GET"),
+        ("/enterprise/sessions/revoke-all", w(sessions_revoke_all), "POST"),
         ("/enterprise/sessions/{session_id}/revoke", w(sessions_revoke), "POST"),
         ("/enterprise/sso", g(sso_get), "GET"),
         ("/enterprise/ldap", w(ldap_save), "POST"),
@@ -758,11 +1204,24 @@ def routes(page) -> list[tuple]:
         ("/enterprise/saml", w(saml_save), "POST"),
         ("/enterprise/saml/idp-metadata", w(saml_idp_metadata), "POST"),
         ("/enterprise/saml/sp-key", w(saml_sp_key), "POST"),
+        ("/enterprise/oidc", w(oidc_save), "POST"),
+        ("/enterprise/scim", w(scim_save), "POST"),
+        ("/enterprise/scim/token", w(scim_token), "POST"),
+        ("/enterprise/siem", g(siem_get), "GET"),
+        ("/enterprise/siem", w(siem_save), "POST"),
+        ("/enterprise/siem/test", w(siem_test), "POST"),
+        ("/enterprise/service-accounts", g(service_accounts_list), "GET"),
+        ("/enterprise/service-accounts", w(service_accounts_create), "POST"),
+        ("/enterprise/service-accounts/{sa_id}/revoke", w(service_accounts_revoke), "POST"),
         ("/enterprise/certs", g(certs_get), "GET"),
         ("/enterprise/certs/renew", w(certs_renew), "POST"),
         ("/enterprise/certs/csr", w(certs_csr), "POST"),
         ("/enterprise/certs/upload", w(certs_upload), "POST"),
         ("/enterprise/certs/ca", w(certs_ca), "POST"),
+        ("/enterprise/acme", w(acme_save), "POST"),
+        ("/enterprise/acme/renew", w(acme_renew), "POST"),
+        ("/enterprise/network", g(network_get), "GET"),
+        ("/enterprise/network", w(network_save), "POST"),
         ("/enterprise/activity", g(activity), "GET"),
     ] + _auth_endpoints(page)
 
@@ -779,6 +1238,11 @@ def _auth_endpoints(page) -> list[tuple]:
                 return JSONResponse({"error": BAD_HOST}, 403)
             if check_origin and request.method == "POST" and not page._origin_ok(request):
                 return JSONResponse({"error": "bad origin"}, 403)
+            if request.url.path.endswith("/auth/login"):
+                pol = await anyio.to_thread.run_sync(policy.load_policy)
+                allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+                if allowlist and not page._admin_ip_allowed(request, allowlist):
+                    return JSONResponse({"error": "admin_ip_denied"}, 403)
             try:
                 return await fn(request)
             except Refused as e:
@@ -803,6 +1267,9 @@ def _auth_endpoints(page) -> list[tuple]:
 
     async def login_post(request: Request):
         demo.stop()
+        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "auth_login")
+        if limited is not None:
+            return limited
         try:
             body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -815,6 +1282,7 @@ def _auth_endpoints(page) -> list[tuple]:
         if provider not in _VALID_PROVIDERS:
             raise Refused(400, "provider must be local or ldap", field="provider")
 
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
         if provider == "local":
             try:
                 r = await page._helper({
@@ -824,14 +1292,16 @@ def _auth_endpoints(page) -> list[tuple]:
                 })
             except Refused as e:
                 if e.status in (401, 403):
-                    _emit("auth.login_failed", {"type": "hub", "id": username},
-                          {"username": username, "provider": provider})
+                    _emit(
+                        "auth.login_failed",
+                        {"type": "hub", "id": username},
+                        {"username": username, "method": provider, "ip": page._client_key(request), "reason": "bad_credentials"},
+                    )
                 raise
             user = r.get("user")
             if not isinstance(user, dict):
                 raise Refused(401, "invalid username or password")
         else:
-            pol = await anyio.to_thread.run_sync(policy.load_policy)
             if not pol.get("toggles", {}).get("ldap_sso"):
                 raise Refused(403, "LDAP authentication is disabled")
             bind_pw = await anyio.to_thread.run_sync(users.get_secret, "ldap_bind_pw") or ""
@@ -841,13 +1311,35 @@ def _auth_endpoints(page) -> list[tuple]:
                     lambda: ldap_auth.authenticate_ldap(username, password, pol["ldap"], bind_pw=bind_pw, ca_pem=ca_pem)
                 )
             except ldap_auth.LdapError as e:
-                _emit("auth.login_failed", {"type": "hub", "id": username},
-                      {"username": username, "provider": provider})
+                _emit(
+                    "auth.login_failed",
+                    {"type": "hub", "id": username},
+                    {"username": username, "method": provider, "ip": page._client_key(request), "reason": "ldap_error"},
+                )
                 raise Refused(401, str(e)) from e
             try:
                 user = await anyio.to_thread.run_sync(lambda: _external_user_login("ldap", ext, pol["ldap"]))
             except (users.UserError, users.AuthError) as e:
                 raise Refused(401, str(e)) from e
+
+        toggles = pol.get("toggles") or {}
+        mfa_enrolled = bool(user.get("mfa_enabled"))
+        mfa_required = (
+            bool(toggles.get("mfa_enabled"))
+            or mfa_enrolled
+            or (bool(toggles.get("mfa_require_admins")) and user.get("role") == "administrator")
+            or (bool(toggles.get("mfa_require_all_local")) and provider == "local")
+        )
+        if mfa_required and mfa_enrolled:
+            mfa_token = await anyio.to_thread.run_sync(lambda: sessions.create_mfa_challenge(user, provider))
+            return JSONResponse(
+                {"ok": True, "mfa_required": True, "mfa_token": mfa_token},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        max_age_days = int((pol.get("password") or {}).get("max_age_days") or 0)
+        expired = await anyio.to_thread.run_sync(lambda: users.is_password_expired(user, max_age_days))
+        must_change = bool(user.get("must_change_password")) or expired
 
         raw_token, sess = await anyio.to_thread.run_sync(
             lambda: sessions.create_session(
@@ -856,11 +1348,21 @@ def _auth_endpoints(page) -> list[tuple]:
                 auth_method=provider,
                 client_ip=page._client_key(request),
                 user_agent=request.headers.get("user-agent", ""),
+                must_change_password=must_change,
             )
         )
-        _emit("auth.login", {"type": "hub", "id": username}, {"username": username, "provider": provider})
+        _emit(
+            "auth.login",
+            {"type": "hub", "id": username},
+            {"method": provider, "ip": page._client_key(request), "surface": "setup"},
+        )
         page.audit(request, f"user {username} signed in")
-        resp = JSONResponse({"ok": True, "user": user}, headers={"Cache-Control": "no-store"})
+        payload: dict = {"ok": True, "user": user}
+        if mfa_required and not mfa_enrolled:
+            payload["mfa_enroll_required"] = True
+        if must_change:
+            payload["must_change_password"] = True
+        resp = JSONResponse(payload, headers={"Cache-Control": "no-store"})
         _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
         return resp
 
@@ -870,6 +1372,7 @@ def _auth_endpoints(page) -> list[tuple]:
             sess = await anyio.to_thread.run_sync(lambda: sessions.validate_session(token, touch=False))
             if sess:
                 await anyio.to_thread.run_sync(sessions.revoke_session, sess["id"])
+                _emit("auth.logout", {"type": "hub", "id": sess.get("username") or ""}, {"surface": "setup"})
         resp = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
         _clear_session_cookie(resp)
         return resp
@@ -909,6 +1412,19 @@ def _auth_endpoints(page) -> list[tuple]:
         if not sess:
             next_qs = urlencode({k: v for k, v in q.items() if isinstance(v, str)})
             return RedirectResponse(f"/auth/login?{next_qs}" if next_qs else "/auth/login", status_code=302)
+        if sess.get("must_change_password"):
+            raise Refused(403, "password_change_required")
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        toggles = pol.get("toggles") or {}
+        pub_user = await anyio.to_thread.run_sync(users.get_user, sess["user_id"])
+        if pub_user and not pub_user.get("mfa_enabled"):
+            need_mfa = (
+                bool(toggles.get("mfa_enabled"))
+                or (bool(toggles.get("mfa_require_admins")) and pub_user.get("role") == "administrator")
+                or (bool(toggles.get("mfa_require_all_local")) and pub_user.get("source", "local") == "local")
+            )
+            if need_mfa:
+                raise Refused(403, "mfa_enroll_required")
         try:
             code = await anyio.to_thread.run_sync(
                 lambda: sessions.create_pkce_code(
@@ -947,6 +1463,8 @@ def _auth_endpoints(page) -> list[tuple]:
             if not isinstance(code_challenge, str) or not code_challenge.strip():
                 raise Refused(400, "code_challenge is required", field="code_challenge")
         pol = await anyio.to_thread.run_sync(policy.load_policy)
+        if not (pol.get("toggles") or {}).get("saml_sso"):
+            raise Refused(403, "SAML SSO is disabled")
         try:
             url, req_id = await anyio.to_thread.run_sync(saml_auth.build_authn_request, pol["saml"])
         except saml_auth.SamlError as e:
@@ -962,6 +1480,9 @@ def _auth_endpoints(page) -> list[tuple]:
 
     async def saml_acs(request: Request):
         demo.stop()
+        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "saml_acs")
+        if limited is not None:
+            return limited
         try:
             raw_body = await http_body.read_bytes(request, _MAX_SAML_BYTES)
         except http_body.BodyTooLarge:
@@ -980,6 +1501,8 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "SAMLResponse is required", field="SAMLResponse")
 
         pol = await anyio.to_thread.run_sync(policy.load_policy)
+        if not (pol.get("toggles") or {}).get("saml_sso"):
+            raise Refused(403, "SAML SSO is disabled")
         try:
             ext = await anyio.to_thread.run_sync(
                 saml_auth.process_acs_response, saml_response.strip(), pol["saml"]
@@ -996,7 +1519,7 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(401, str(e)) from e
 
         username = str(user.get("username") or "saml")
-        _emit("auth.login", {"type": "hub", "id": username}, {"username": username, "provider": "saml"})
+        _emit("auth.login", {"type": "hub", "id": username}, {"method": "saml", "ip": page._client_key(request), "surface": "setup"})
         page.audit(request, f"user {username} signed in via SAML")
 
         if pkce_entry is not None:
@@ -1018,6 +1541,8 @@ def _auth_endpoints(page) -> list[tuple]:
                 auth_method="saml",
                 client_ip=page._client_key(request),
                 user_agent=request.headers.get("user-agent", ""),
+                saml_name_id=str(ext.get("external_id") or ""),
+                saml_session_index=str(ext.get("session_index") or ""),
             )
         )
         target = _safe_relay_state(relay_state)
@@ -1027,13 +1552,400 @@ def _auth_endpoints(page) -> list[tuple]:
 
     async def saml_logout(request: Request):
         demo.stop()
+        saml_req = request.query_params.get("SAMLRequest")
+        if not saml_req and request.method == "POST":
+            try:
+                raw_body = await http_body.read_bytes(request, _MAX_SAML_BYTES)
+                form = parse_qs(raw_body.decode("utf-8"), keep_blank_values=True)
+                vals = form.get("SAMLRequest") or []
+                saml_req = vals[0] if vals else ""
+            except (http_body.BodyTooLarge, UnicodeDecodeError, ValueError):
+                saml_req = ""
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        saml_cfg = pol.get("saml") or {}
+        if isinstance(saml_req, str) and saml_req.strip():
+            try:
+                info = await anyio.to_thread.run_sync(
+                    saml_auth.process_logout_request, saml_req.strip(), saml_cfg
+                )
+            except saml_auth.SamlError as e:
+                raise Refused(400, str(e)) from e
+            revoked = await anyio.to_thread.run_sync(
+                sessions.revoke_sessions_by_saml,
+                info["name_id"],
+                info.get("session_index", ""),
+            )
+            _emit(
+                "enterprise.session_revoked",
+                {"type": "hub", "id": info["name_id"]},
+                {"target": info["name_id"], "session_id": info.get("session_index", ""), "reason": "saml_slo"},
+            )
+            resp = JSONResponse({"ok": True, "revoked": revoked}, headers={"Cache-Control": "no-store"})
+            _clear_session_cookie(resp)
+            return resp
+
         token = request.cookies.get(SESSION_COOKIE)
+        sess = None
         if isinstance(token, str) and token:
             sess = await anyio.to_thread.run_sync(lambda: sessions.validate_session(token, touch=False))
             if sess:
                 await anyio.to_thread.run_sync(sessions.revoke_session, sess["id"])
+                _emit(
+                    "auth.logout",
+                    {"type": "hub", "id": sess.get("username") or ""},
+                    {"surface": "saml_slo"},
+                )
+        idp_slo_url = str(saml_cfg.get("idp_slo_url") or "").strip()
+        if idp_slo_url and sess and sess.get("saml_name_id"):
+            try:
+                slo_url, _ = await anyio.to_thread.run_sync(
+                    saml_auth.build_logout_request,
+                    saml_cfg,
+                    sess["saml_name_id"],
+                    sess.get("saml_session_index", ""),
+                )
+                resp = RedirectResponse(slo_url, status_code=302)
+                _clear_session_cookie(resp)
+                return resp
+            except saml_auth.SamlError as e:
+                raise Refused(400, str(e)) from e
+
         resp = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
         _clear_session_cookie(resp)
+        return resp
+
+    async def change_password_post(request: Request):
+        demo.stop()
+        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "change_password")
+        if limited is not None:
+            return limited
+        token = request.cookies.get(SESSION_COOKIE)
+        sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
+        if not sess:
+            raise Refused(401, "authentication required")
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        current_pw = _str_field(body, "current_password", required=True, max_len=256)
+        new_pw = _str_field(body, "new_password", required=True, max_len=256)
+        await page._helper({
+            "op": "enterprise_change_password",
+            "user_id": sess["user_id"],
+            "current_password": current_pw,
+            "new_password": new_pw,
+            "keep_session_id": sess["id"],
+        })
+        await anyio.to_thread.run_sync(sessions.clear_must_change_password, sess["user_id"])
+        _emit("enterprise.user_changed", {"type": "hub", "id": sess["username"]}, {"target": sess["username"], "action": "password_changed", "role": sess.get("role", "")})
+        page.audit(request, f"user {sess['username']} changed password")
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+    async def mfa_enroll_post(request: Request):
+        demo.stop()
+        token = request.cookies.get(SESSION_COOKIE)
+        sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
+        if not sess:
+            raise Refused(401, "authentication required")
+        from ..enterprise import mfa
+        info = await anyio.to_thread.run_sync(mfa.begin_enrollment, sess["user_id"], sess["username"])
+        secret = info["secret"]
+        now = time.time()
+        with _MFA_ENROLL_LOCK:
+            expired = [k for k, v in _MFA_ENROLL_PENDING.items() if v[1] <= now]
+            for k in expired:
+                del _MFA_ENROLL_PENDING[k]
+            _MFA_ENROLL_PENDING[sess["user_id"]] = (secret, now + 600)
+        return JSONResponse(
+            {
+                "ok": True,
+                "secret": secret,
+                "uri": info["uri"],
+                "qr_svg": info["qr_svg"],
+                "recovery_codes": info["recovery_codes"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def mfa_confirm_post(request: Request):
+        demo.stop()
+        token = request.cookies.get(SESSION_COOKIE)
+        sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
+        if not sess:
+            raise Refused(401, "authentication required")
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        code = _str_field(body, "code", required=True, max_len=32)
+        secret = _str_field(body, "secret", max_len=128)
+        if not secret:
+            with _MFA_ENROLL_LOCK:
+                entry = _MFA_ENROLL_PENDING.get(sess["user_id"])
+                if entry and entry[1] > time.time():
+                    secret = entry[0]
+        if not secret:
+            raise Refused(400, "no pending MFA enrollment; call /auth/mfa/enroll first")
+        from ..enterprise import mfa, secrets_store
+        ok, step = await anyio.to_thread.run_sync(lambda: mfa.verify_totp(secret, code, last_step=0))
+        if not ok:
+            raise Refused(400, "invalid TOTP verification code", field="code")
+        recovery_codes, recovery_hashes = await anyio.to_thread.run_sync(mfa.generate_recovery_codes)
+        secret_enc = await anyio.to_thread.run_sync(secrets_store.encrypt_secret, f"mfa:{sess['user_id']}", secret)
+        await anyio.to_thread.run_sync(
+            users.set_user_mfa, sess["user_id"], True, secret_enc, recovery_hashes, step
+        )
+        with _MFA_ENROLL_LOCK:
+            _MFA_ENROLL_PENDING.pop(sess["user_id"], None)
+        _emit("auth.mfa_enrolled", {"type": "hub", "id": sess["username"]}, {"username": sess["username"], "method": "totp"})
+        page.audit(request, f"user {sess['username']} enrolled in MFA")
+        return JSONResponse({"ok": True, "recovery_codes": recovery_codes}, headers={"Cache-Control": "no-store"})
+
+    async def mfa_verify_post(request: Request):
+        demo.stop()
+        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_verify")
+        if limited is not None:
+            return limited
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        mfa_token = _str_field(body, "mfa_token", required=True, max_len=256)
+        code = _str_field(body, "code", max_len=32)
+        recovery_code = _str_field(body, "recovery_code", max_len=64)
+        if not code and not recovery_code:
+            raise Refused(400, "code or recovery_code is required", field="code")
+        challenge = await anyio.to_thread.run_sync(sessions.consume_mfa_challenge, mfa_token)
+        if challenge is None:
+            _emit(
+                "auth.mfa_failed",
+                {"type": "hub", "id": "mfa"},
+                {"username": "", "method": "totp", "ip": page._client_key(request), "reason": "invalid_token"},
+            )
+            raise Refused(401, "invalid or expired MFA challenge")
+
+        internal_user = await anyio.to_thread.run_sync(users.get_user_internal, challenge["user_id"])
+        if internal_user is None or not internal_user.get("mfa_enabled"):
+            raise Refused(401, "MFA is not enabled for this user")
+
+        from ..enterprise import mfa, secrets_store
+        verified = False
+        method_used = "totp"
+        raw_hashes = internal_user.get("mfa_recovery_hashes", "")
+        stored_hashes = (
+            [h for h in raw_hashes.split(",") if h]
+            if isinstance(raw_hashes, str)
+            else list(raw_hashes or [])
+        )
+        last_step = int(internal_user.get("mfa_last_step") or 0)
+        if code:
+            try:
+                secret = await anyio.to_thread.run_sync(
+                    secrets_store.decrypt_secret, f"mfa:{internal_user['id']}", internal_user.get("mfa_secret_enc", "")
+                )
+            except secrets_store.SecretsError as e:
+                raise Refused(400, str(e)) from e
+            ok, new_step = await anyio.to_thread.run_sync(
+                lambda: mfa.verify_totp(secret, code, last_step=last_step)
+            )
+            if ok:
+                verified = True
+                await anyio.to_thread.run_sync(
+                    users.set_user_mfa,
+                    internal_user["id"],
+                    True,
+                    internal_user.get("mfa_secret_enc", ""),
+                    stored_hashes,
+                    new_step,
+                )
+        elif recovery_code:
+            method_used = "recovery"
+            ok, remaining_hashes = await anyio.to_thread.run_sync(
+                mfa.verify_and_consume_recovery_code, recovery_code, stored_hashes
+            )
+            if ok:
+                verified = True
+                await anyio.to_thread.run_sync(
+                    users.set_user_mfa,
+                    internal_user["id"],
+                    True,
+                    internal_user.get("mfa_secret_enc", ""),
+                    remaining_hashes,
+                    last_step,
+                )
+
+        if not verified:
+            _emit(
+                "auth.mfa_failed",
+                {"type": "hub", "id": challenge["username"]},
+                {"username": challenge["username"], "method": method_used, "ip": page._client_key(request), "reason": "bad_code"},
+            )
+            raise Refused(401, "invalid MFA code")
+
+        pub_user = await anyio.to_thread.run_sync(users.get_user, internal_user["id"]) or {
+            "id": challenge["user_id"],
+            "username": challenge["username"],
+            "role": challenge["role"],
+        }
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        max_age_days = int((pol.get("password") or {}).get("max_age_days") or 0)
+        expired = await anyio.to_thread.run_sync(lambda: users.is_password_expired(pub_user, max_age_days))
+        must_change = bool(pub_user.get("must_change_password")) or expired
+
+        raw_token, sess = await anyio.to_thread.run_sync(
+            lambda: sessions.create_session(
+                pub_user,
+                kind="browser",
+                auth_method=challenge.get("auth_method") or "local",
+                client_ip=page._client_key(request),
+                user_agent=request.headers.get("user-agent", ""),
+                must_change_password=must_change,
+            )
+        )
+        _emit(
+            "auth.login",
+            {"type": "hub", "id": pub_user["username"]},
+            {"method": challenge.get("auth_method") or "local", "ip": page._client_key(request), "surface": "setup"},
+        )
+        page.audit(request, f"user {pub_user['username']} signed in (MFA)")
+        payload: dict = {"ok": True, "user": pub_user}
+        if must_change:
+            payload["must_change_password"] = True
+        resp = JSONResponse(payload, headers={"Cache-Control": "no-store"})
+        _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
+        return resp
+
+    async def mfa_disable_post(request: Request):
+        demo.stop()
+        token = request.cookies.get(SESSION_COOKIE)
+        sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
+        if not sess:
+            raise Refused(401, "authentication required")
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        code = _str_field(body, "code", max_len=64)
+        password = _str_field(body, "password", max_len=256)
+        if not code and not password:
+            raise Refused(400, "code or password is required", field="code")
+        if code:
+            from ..enterprise import mfa
+            ok = await anyio.to_thread.run_sync(mfa.verify_user_mfa, sess["user_id"], code)
+            if not ok:
+                raise Refused(401, "invalid MFA code", field="code")
+        else:
+            pub_user = await anyio.to_thread.run_sync(users.get_user, sess["user_id"])
+            if pub_user and pub_user.get("source", "local") != "local":
+                raise Refused(400, "MFA code is required for external accounts", field="code")
+            if not await anyio.to_thread.run_sync(users.verify_local_password, sess["user_id"], password):
+                raise Refused(401, "password is incorrect", field="password")
+        await anyio.to_thread.run_sync(users.set_user_mfa, sess["user_id"], False, "", [], 0)
+        _emit("enterprise.user_changed", {"type": "hub", "id": sess["username"]}, {"target": sess["username"], "action": "mfa_disabled", "role": sess.get("role", "")})
+        page.audit(request, f"user {sess['username']} disabled MFA")
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+    async def oidc_login(request: Request):
+        demo.stop()
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        if not (pol.get("toggles") or {}).get("oidc_sso"):
+            raise Refused(403, "OIDC SSO is disabled")
+        from ..enterprise import oidc_auth
+        q = request.query_params
+        next_path = _safe_relay_state(q.get("next"))
+        redirect_uri = q.get("redirect_uri") or ""
+        code_challenge = q.get("code_challenge") or ""
+        pkce_state = q.get("state") or ""
+        client_type = (q.get("client_type") or "client").strip()
+        if redirect_uri or code_challenge:
+            if not _safe_redirect_uri(redirect_uri):
+                raise Refused(400, "invalid redirect_uri", field="redirect_uri")
+            if not isinstance(code_challenge, str) or not code_challenge.strip():
+                raise Refused(400, "code_challenge is required", field="code_challenge")
+        oidc_cfg = pol.get("oidc") or {}
+        oidc_redirect = str(oidc_cfg.get("redirect_uri") or "").strip() or (
+            f"{request.url.scheme}://{request.url.netloc}/auth/oidc/callback"
+        )
+        ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
+        try:
+            url, meta = await anyio.to_thread.run_sync(
+                lambda: oidc_auth.build_auth_url(oidc_cfg, oidc_redirect, ca_pem=ca_pem)
+            )
+        except Exception as e:  # noqa: BLE001
+            raise Refused(400, str(e)) from e
+        oidc_state = meta["state"]
+        now = time.time()
+        with _OIDC_STATE_LOCK:
+            expired = [k for k, v in _OIDC_STATE.items() if v[6] <= now]
+            for k in expired:
+                del _OIDC_STATE[k]
+            _OIDC_STATE[oidc_state] = (next_path, redirect_uri, code_challenge, pkce_state, client_type, oidc_redirect, now + 600)
+        return RedirectResponse(url, status_code=302)
+
+    async def oidc_callback(request: Request):
+        demo.stop()
+        q = request.query_params
+        code = q.get("code") or ""
+        oidc_state = q.get("state") or ""
+        if not code or not oidc_state:
+            raise Refused(400, "code and state are required")
+        now = time.time()
+        with _OIDC_STATE_LOCK:
+            entry = _OIDC_STATE.pop(oidc_state, None)
+        if entry is None or entry[6] <= now:
+            raise Refused(400, "invalid or expired OIDC state")
+        next_path, redirect_uri, code_challenge, pkce_state, client_type, oidc_redirect, _ = entry
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        oidc_cfg = pol.get("oidc") or {}
+        client_secret = await anyio.to_thread.run_sync(users.get_secret, "oidc_client_secret") or ""
+        ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
+        from ..enterprise import oidc_auth
+        try:
+            ext = await anyio.to_thread.run_sync(
+                lambda: oidc_auth.exchange_and_verify(
+                    code,
+                    oidc_state,
+                    oidc_cfg,
+                    client_secret=client_secret,
+                    redirect_uri=oidc_redirect,
+                    ca_pem=ca_pem,
+                )
+            )
+        except Exception as e:  # noqa: BLE001
+            raise Refused(401, str(e)) from e
+        try:
+            user = await anyio.to_thread.run_sync(lambda: _external_user_login("oidc", ext, oidc_cfg))
+        except (users.UserError, users.AuthError) as e:
+            raise Refused(401, str(e)) from e
+        username = str(user.get("username") or "oidc")
+        _emit("auth.login", {"type": "hub", "id": username}, {"method": "oidc", "ip": page._client_key(request), "surface": "setup"})
+        page.audit(request, f"user {username} signed in via OIDC")
+        if redirect_uri and code_challenge:
+            pkce_code = await anyio.to_thread.run_sync(
+                lambda: sessions.create_pkce_code(user, client_type, code_challenge, redirect_uri)
+            )
+            sep = "&" if "?" in redirect_uri else "?"
+            params = urlencode({"code": pkce_code, **({"state": pkce_state} if pkce_state else {})})
+            return RedirectResponse(f"{redirect_uri}{sep}{params}", status_code=302)
+        raw_token, sess = await anyio.to_thread.run_sync(
+            lambda: sessions.create_session(
+                user,
+                kind="browser",
+                auth_method="oidc",
+                client_ip=page._client_key(request),
+                user_agent=request.headers.get("user-agent", ""),
+            )
+        )
+        resp = RedirectResponse(next_path, status_code=302)
+        _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
         return resp
 
     return [
@@ -1041,14 +1953,127 @@ def _auth_endpoints(page) -> list[tuple]:
         ("/auth/login", guard_auth(login_post, check_origin=True), "POST"),
         ("/auth/logout", guard_auth(logout_post, check_origin=True), "POST"),
         ("/auth/me", guard_auth(me_get), "GET"),
+        ("/auth/change-password", guard_auth(change_password_post, check_origin=True), "POST"),
+        ("/auth/mfa/enroll", guard_auth(mfa_enroll_post, check_origin=True), "POST"),
+        ("/auth/mfa/confirm", guard_auth(mfa_confirm_post, check_origin=True), "POST"),
+        ("/auth/mfa/verify", guard_auth(mfa_verify_post, check_origin=True), "POST"),
+        ("/auth/mfa/disable", guard_auth(mfa_disable_post, check_origin=True), "POST"),
         ("/auth/client-login", guard_auth(client_login), "GET"),
+        ("/auth/oidc/login", guard_auth(oidc_login), "GET"),
+        ("/auth/oidc/callback", guard_auth(oidc_callback), "GET"),
         ("/auth/saml/metadata.xml", guard_auth(saml_metadata), "GET"),
         ("/auth/saml/login", guard_auth(saml_login), "GET"),
         ("/auth/saml/acs", guard_auth(saml_acs, check_origin=False), "POST"),
+        ("/auth/saml/logout", guard_auth(saml_logout, check_origin=False), "GET"),
         ("/auth/saml/logout", guard_auth(saml_logout, check_origin=True), "POST"),
     ]
 
 
 def auth_routes(page) -> list[Route]:
-    """Root-level `/auth/*` routes mounted by setup_page.py, with LAN/Host/Origin guards."""
-    return [Route(path, fn, methods=[method]) for path, fn, method in _auth_endpoints(page)]
+    """Root-level `/auth/*`, `/api/auth/saml/*`, ACME challenge, and SCIM v2 routes mounted by setup_page.py."""
+    from ..setup_page import MAX_BODY, Refused
+
+    base = [Route(path, fn, methods=[method]) for path, fn, method in _auth_endpoints(page)]
+    by_key = {(path, method): fn for path, fn, method in _auth_endpoints(page)}
+    aliases = [
+        Route("/api/auth/saml/metadata", by_key[("/auth/saml/metadata.xml", "GET")], methods=["GET"]),
+        Route("/api/auth/saml/acs", by_key[("/auth/saml/acs", "POST")], methods=["POST"]),
+        Route("/api/auth/saml/slo", by_key[("/auth/saml/logout", "GET")], methods=["GET"]),
+        Route("/api/auth/saml/slo", by_key[("/auth/saml/logout", "POST")], methods=["POST"]),
+    ]
+
+    async def acme_challenge(request: Request):
+        from ..enterprise import acme_client
+        token = request.path_params.get("token", "")
+        key_auth = await anyio.to_thread.run_sync(acme_client.get_challenge, token)
+        if key_auth is None:
+            return Response("not found", status_code=404, media_type="text/plain")
+        return Response(key_auth, status_code=200, media_type="text/plain")
+
+    async def _scim_gate(request: Request):
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        if not (pol.get("toggles") or {}).get("scim_enabled"):
+            return JSONResponse({"detail": "SCIM is disabled"}, 404)
+        from ..enterprise import scim
+        auth = request.headers.get("authorization", "")
+        if not await anyio.to_thread.run_sync(scim.authenticate_scim, auth):
+            return JSONResponse({"detail": "Unauthorized"}, 401, headers={"WWW-Authenticate": "Bearer"})
+        return scim
+
+    async def scim_users(request: Request):
+        gate = await _scim_gate(request)
+        if isinstance(gate, JSONResponse):
+            return gate
+        scim = gate
+        try:
+            if request.method == "GET":
+                q = request.query_params
+                start = _int_field(q.get("startIndex"), "startIndex", minimum=1) or 1
+                count = _int_field(q.get("count"), "count", minimum=1) or 100
+                res = await anyio.to_thread.run_sync(lambda: scim.list_users_response(start_index=start, count=count))
+                return JSONResponse(res, status_code=200)
+            try:
+                body = await http_body.read_json_object(request, MAX_BODY, allow_empty=False)
+            except http_body.BodyTooLarge:
+                return JSONResponse({"detail": http_body.too_large_text()}, 413)
+            except http_body.BadBody as e:
+                return JSONResponse({"detail": str(e)}, 400)
+            try:
+                created = await anyio.to_thread.run_sync(scim.create_user_from_scim, body)
+            except (scim.ScimError, users.UserError) as e:
+                return JSONResponse({"detail": str(e)}, 400)
+            return JSONResponse(created, status_code=201)
+        except Refused as e:
+            return JSONResponse({"detail": e.message}, 400)
+
+    async def scim_user_item(request: Request):
+        gate = await _scim_gate(request)
+        if isinstance(gate, JSONResponse):
+            return gate
+        scim = gate
+        try:
+            uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
+            if request.method == "GET":
+                item = await anyio.to_thread.run_sync(scim.get_user_response, uid)
+                if item is None:
+                    return JSONResponse({"detail": "Not found"}, 404)
+                return JSONResponse(item, status_code=200)
+            if request.method == "DELETE":
+                try:
+                    deleted = await anyio.to_thread.run_sync(scim.delete_user_from_scim, uid)
+                except (scim.ScimError, users.UserError) as e:
+                    return JSONResponse({"detail": str(e)}, 400)
+                if not deleted:
+                    return JSONResponse({"detail": "Not found"}, 404)
+                return Response(status_code=204)
+            try:
+                body = await http_body.read_json_object(request, MAX_BODY, allow_empty=False)
+            except http_body.BodyTooLarge:
+                return JSONResponse({"detail": http_body.too_large_text()}, 413)
+            except http_body.BadBody as e:
+                return JSONResponse({"detail": str(e)}, 400)
+            try:
+                updated = await anyio.to_thread.run_sync(scim.patch_user_from_scim, uid, body)
+            except (scim.ScimError, users.UserError) as e:
+                return JSONResponse({"detail": str(e)}, 400)
+            if updated is None:
+                return JSONResponse({"detail": "Not found"}, 404)
+            return JSONResponse(updated, status_code=200)
+        except Refused as e:
+            return JSONResponse({"detail": e.message}, 400)
+
+    async def scim_groups(request: Request):
+        gate = await _scim_gate(request)
+        if isinstance(gate, JSONResponse):
+            return gate
+        scim = gate
+        res = await anyio.to_thread.run_sync(scim.list_groups_response)
+        return JSONResponse(res, status_code=200)
+
+    extra = [
+        Route("/.well-known/acme-challenge/{token}", acme_challenge, methods=["GET"]),
+        Route("/scim/v2/Users", scim_users, methods=["GET", "POST"]),
+        Route("/scim/v2/Users/{user_id}", scim_user_item, methods=["GET", "PUT", "PATCH", "DELETE"]),
+        Route("/scim/v2/Groups", scim_groups, methods=["GET"]),
+    ]
+    return base + aliases + extra

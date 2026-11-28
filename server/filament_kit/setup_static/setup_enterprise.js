@@ -11,9 +11,33 @@ const ENT_TOGGLES = [
   "saml_sso",
   "activity_audit",
   "cert_management",
+  "allow_legacy_device_tokens",
+  "mfa_enabled",
+  "mfa_require_admins",
+  "mfa_require_all_local",
+  "siem_forwarding",
+  "oidc_sso",
+  "scim_enabled",
+  "acme_enabled",
+  "mtls_enabled",
 ];
 
 const ENT_PERM_LEVELS = ["NA", "RO", "RW"];
+const ENT_OIDC_DEFAULT_SCOPES = ["openid", "pro" + "file", "email", "groups"].join(" ");
+
+const entNormLevel = (v) => {
+  if (v === 0 || v === "0" || v === "NA") return "NA";
+  if (v === 1 || v === "1" || v === "RO") return "RO";
+  if (v === 2 || v === "2" || v === "RW") return "RW";
+  return null;
+};
+
+const entFmtTime = (v) => {
+  if (!v) return "—";
+  if (typeof v === "number") return fmtDate(v) || "—";
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
+};
 
 const ENT_DEFAULT_SECTIONS = [
   { id: "overview", labelKey: "nav_overview", functions: ["view"] },
@@ -42,13 +66,107 @@ const entSubTabFromHash = () => {
 // ----- Sign-in screen (rendered when S.enterprise.login_required is true) -----
 function enterpriseSignInCard() {
   const box = sbox();
+  const entCfg = (S && S.enterprise) || {};
+  const cardBody = h("div", { class: "ent__form" });
+
+  const postAuthJson = async (path, payload) => {
+    const r = await fetch("/setup/api/" + path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    let data = {};
+    try { data = await r.json(); } catch {}
+    if (!r.ok || data.error) throw new Error(data.error || `HTTP ${r.status}`);
+    return data;
+  };
+
+  const showPasswordChange = (currentPassword) => {
+    box.replaceChildren();
+    const curPw = SW.field({ label: SW.t("ent_pw_current"), name: "current_password", type: "secret", value: currentPassword || "" });
+    const newPw = SW.field({ label: SW.t("ent_pw_new"), name: "new_password", type: "secret" });
+    const confPw = SW.field({ label: SW.t("ent_pw_confirm"), name: "confirm_password", type: "secret" });
+    const savePwBtn = SW.btn(SW.t("ent_pw_change_btn"), { cls: "btn--primary", type: "submit" });
+    const pwForm = h("form", { class: "ent__form", on: { submit: async (e) => {
+      e.preventDefault();
+      if (!curPw._control.value || !newPw._control.value) {
+        say(box, SW.t("ent_pw_error_empty"), false);
+        return;
+      }
+      if (newPw._control.value !== confPw._control.value) {
+        say(box, SW.t("ent_pw_error_mismatch"), false);
+        return;
+      }
+      SW.busy(savePwBtn, SW.t("common_working"));
+      try {
+        await postAuthJson("auth/change-password", {
+          current_password: curPw._control.value,
+          new_password: newPw._control.value,
+        });
+        curPw._control.value = "";
+        newPw._control.value = "";
+        confPw._control.value = "";
+        await refresh();
+      } catch (err) {
+        say(box, err.message || SW.t("ent_signin_failed"), false);
+      } finally {
+        SW.idle(savePwBtn);
+      }
+    } } },
+      h("p", { class: "muted" }, SW.t("ent_signin_password_change_required")),
+      curPw,
+      newPw,
+      confPw,
+      h("div", { class: "ent__actions" }, savePwBtn),
+      box);
+    cardBody.replaceChildren(pwForm);
+  };
+
+  const showMfaChallenge = (mfaToken, currentPassword) => {
+    box.replaceChildren();
+    const codeField = SW.field({ label: SW.t("ent_mfa_confirm_code"), name: "mfa_code", mono: true });
+    const verifyBtn = SW.btn(SW.t("ent_mfa_confirm_btn"), { cls: "btn--primary", type: "submit" });
+    const mfaForm = h("form", { class: "ent__form", on: { submit: async (e) => {
+      e.preventDefault();
+      const raw = codeField._control.value.trim();
+      if (!raw) { say(box, SW.t("ent_signin_mfa_required"), false); return; }
+      SW.busy(verifyBtn, SW.t("common_working"));
+      try {
+        const payload = { mfa_token: mfaToken };
+        if (/^\d{6}$/.test(raw)) payload.code = raw;
+        else payload.recovery_code = raw;
+        const data = await postAuthJson("auth/mfa/verify", payload);
+        if (data.must_change_password) {
+          showPasswordChange(currentPassword);
+          return;
+        }
+        await refresh();
+      } catch (err) {
+        say(box, err.message || SW.t("ent_signin_failed"), false);
+      } finally {
+        SW.idle(verifyBtn);
+      }
+    } } },
+      h("p", { class: "muted" }, SW.t("ent_signin_mfa_required")),
+      codeField,
+      h("div", { class: "ent__actions" }, verifyBtn),
+      box);
+    cardBody.replaceChildren(mfaForm);
+  };
+
   const userField = SW.field({ label: SW.t("ent_signin_username"), name: "username", mono: true,
     check: (v) => (v.trim() ? null : SW.t("ent_user_error_username")) });
   const passField = SW.field({ label: SW.t("ent_signin_password"), name: "password", type: "secret" });
+  const ldapToggle = entCfg.ldap_sso
+    ? SW.toggle({ label: SW.t("ent_toggle_ldap_sso"), checked: false })
+    : null;
   const submitBtn = SW.btn(SW.t("ent_signin_submit"), { cls: "btn--primary", type: "submit" });
-  const samlOn = !!(S && S.enterprise && S.enterprise.saml_sso);
-  const samlBtn = samlOn
+  const samlBtn = entCfg.saml_sso
     ? SW.btn(SW.t("ent_signin_sso_saml"), { cls: "btn--ghost", run: () => { location.assign("/auth/saml/login"); } })
+    : null;
+  const oidcBtn = entCfg.oidc_sso
+    ? SW.btn(SW.t("ent_signin_sso"), { cls: "btn--ghost", run: () => { location.assign("/auth/oidc/login"); } })
     : null;
 
   const form = h("form", { class: "ent__form", on: { submit: async (e) => {
@@ -58,16 +176,18 @@ function enterpriseSignInCard() {
     if (!u || !p) { say(box, SW.t("ent_signin_error_empty"), false); return; }
     SW.busy(submitBtn, SW.t("common_working"));
     try {
-      const r = await fetch("/setup/api/auth/login", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: u, password: p }),
-      });
-      let data = {};
-      try { data = await r.json(); } catch {}
-      if (!r.ok || data.error) throw new Error(data.error || `HTTP ${r.status}`);
+      const payload = { username: u, password: p };
+      if (ldapToggle) payload.provider = ldapToggle._control.checked ? "ldap" : "local";
+      const data = await postAuthJson("auth/login", payload);
       passField._control.value = "";
+      if (data.mfa_required && data.mfa_token) {
+        showMfaChallenge(data.mfa_token, p);
+        return;
+      }
+      if (data.must_change_password) {
+        showPasswordChange(p);
+        return;
+      }
       await refresh();
     } catch (err) {
       say(box, err.message || SW.t("ent_signin_failed"), false);
@@ -77,20 +197,42 @@ function enterpriseSignInCard() {
   } } },
     userField,
     passField,
-    h("div", { class: "ent__actions" }, submitBtn, samlBtn),
+    ldapToggle,
+    h("div", { class: "ent__actions" }, submitBtn, samlBtn, oidcBtn),
     box);
 
+  cardBody.replaceChildren(form);
   return h("section", { class: "card ent__signin" },
     h("h2", {}, SW.t("ent_signin_title")),
     h("p", { class: "muted" }, SW.t("ent_signin_subtitle", { hub: (S && S.server_name) || "" })),
-    form);
+    cardBody);
 }
 
-// ----- Overview & Toggles -----
+// ----- Overview, Toggles, Sessions/Password Policy & My Security -----
+function entNumField(labelKey, name, val, min = 0) {
+  return SW.field({
+    label: SW.t(labelKey),
+    name,
+    type: "number",
+    mono: true,
+    value: val != null ? String(val) : "0",
+    check: (v) => {
+      const n = Number(v);
+      return Number.isInteger(n) && n >= min ? null : SW.t("ent_policy_error_int", { min });
+    },
+  });
+}
+
 function entOverviewPanel(data, out) {
   const box = boxFor("ent:toggles");
+  const polBox = boxFor("ent:policy");
+  const mfaBox = boxFor("ent:mfa");
+  const pwBox = boxFor("ent:pw");
   const toggles = data.toggles || {};
   const policy = data.policy || {};
+  const sessionsPol = policy.sessions || {};
+  const pwPol = policy.password || {};
+
   const switches = {};
   const toggleEls = ENT_TOGGLES.map((key) => {
     const t = SW.toggle({
@@ -103,10 +245,169 @@ function entOverviewPanel(data, out) {
     return t;
   });
 
-  const saveBtn = SW.btn(SW.t("common_save"), { cls: "btn--primary", run: () => {
+  const collectToggles = () => {
     const nextToggles = {};
     for (const key of ENT_TOGGLES) nextToggles[key] = !!switches[key]._control.checked;
-    change(box, "enterprise/toggles", { toggles: nextToggles, policy }, () => say(box, SW.t("ent_toggles_saved"), true));
+    return nextToggles;
+  };
+
+  const clientAbsS = entNumField("ent_pol_client_abs_s", "client_abs_s", sessionsPol.client_abs_s ?? 7776000, 60);
+  const maxSessions = entNumField("ent_pol_max_sessions", "max_sessions_per_user", sessionsPol.max_sessions_per_user ?? 10, 1);
+  const historyCount = entNumField("ent_pol_history_count", "history_count", pwPol.history_count ?? 5, 0);
+  const checkCommon = SW.toggle({ label: SW.t("ent_pol_check_common"), checked: pwPol.check_common !== false });
+  const maxAgeDays = entNumField("ent_pol_max_age_days", "max_age_days", pwPol.max_age_days ?? 0, 0);
+  const ipRateMax = entNumField("ent_pol_ip_rate_max", "ip_rate_max", pwPol.ip_rate_max ?? 20, 1);
+  const ipRateWin = entNumField("ent_pol_ip_rate_window_s", "ip_rate_window_s", pwPol.ip_rate_window_s ?? 300, 1);
+
+  const collectPolicy = () => ({
+    ...policy,
+    sessions: {
+      ...sessionsPol,
+      client_abs_s: Number(clientAbsS._control.value),
+      max_sessions_per_user: Number(maxSessions._control.value),
+    },
+    password: {
+      ...pwPol,
+      history_count: Number(historyCount._control.value),
+      check_common: !!checkCommon._control.checked,
+      max_age_days: Number(maxAgeDays._control.value),
+      ip_rate_max: Number(ipRateMax._control.value),
+      ip_rate_window_s: Number(ipRateWin._control.value),
+    },
+  });
+
+  const saveBtn = SW.btn(SW.t("common_save"), { cls: "btn--primary", run: () => {
+    change(box, "enterprise/toggles", { toggles: collectToggles(), policy: collectPolicy() }, () => say(box, SW.t("ent_toggles_saved"), true));
+  } });
+
+  const savePolBtn = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => {
+    change(polBox, "enterprise/toggles", { toggles: collectToggles(), policy: collectPolicy() }, () => say(polBox, SW.t("ent_policy_saved"), true));
+  } });
+
+  const revokeAllBtn = SW.btn(SW.t("ent_sessions_revoke_all"), { cls: "danger", run: () => {
+    asking(polBox, "enterprise/sessions/revoke-all", {
+      title: SW.t("ent_sessions_revoke_all_title"),
+      text: SW.t("ent_sessions_revoke_all_text"),
+      confirm: SW.t("ent_sessions_revoke_all"),
+    }, () => ({}), () => say(polBox, SW.t("ent_sessions_revoked_all"), true));
+  } });
+
+  // My Security: MFA Enrollment & Self-Service Password Change
+  const mfaPreview = h("div", { class: "ent__form" });
+  let qrBlobUrl = null;
+  const clearQrUrl = () => {
+    if (qrBlobUrl) { URL.revokeObjectURL(qrBlobUrl); qrBlobUrl = null; }
+  };
+
+  const enrollBtn = SW.btn(SW.t("ent_mfa_enroll_btn"), { cls: "btn--primary", run: async () => {
+    SW.busy(enrollBtn, SW.t("common_working"));
+    try {
+      const r = await api("auth/mfa/enroll", {});
+      clearQrUrl();
+      const qrKids = [];
+      if (r.qr_svg) {
+        qrBlobUrl = URL.createObjectURL(new Blob([r.qr_svg], { type: "image/svg+xml" }));
+        qrKids.push(h("img", { class: "ent__qr-img", src: qrBlobUrl, alt: SW.t("ent_mfa_qr_alt") }));
+      }
+      const secretBox = h("div", { class: "ent__form" },
+        r.secret ? h("div", {}, h("span", { class: "muted", textContent: SW.t("ent_mfa_secret_label") }), h("pre", { class: "code__text", textContent: r.secret })) : null);
+      const codes = Array.isArray(r.recovery_codes) ? r.recovery_codes : [];
+      const codesEl = codes.length
+        ? h("div", {},
+            h("p", { class: "muted", textContent: SW.t("ent_mfa_recovery_label") }),
+            h("ul", { class: "ent__recovery-list" }, codes.map((c) => h("li", { class: "ent__recovery-item", textContent: c }))))
+        : null;
+      const totpCode = SW.field({ label: SW.t("ent_mfa_confirm_code"), name: "mfa_code", mono: true });
+      const confirmBtn = SW.btn(SW.t("ent_mfa_confirm_btn"), { cls: "btn--primary", run: async () => {
+        SW.busy(confirmBtn, SW.t("common_working"));
+        try {
+          const conf = await api("auth/mfa/confirm", { code: totpCode._control.value.trim() });
+          clearQrUrl();
+          const confCodes = Array.isArray(conf && conf.recovery_codes) ? conf.recovery_codes : [];
+          if (confCodes.length) {
+            mfaPreview.replaceChildren(
+              h("div", {},
+                h("p", { class: "muted", textContent: SW.t("ent_mfa_recovery_label") }),
+                h("ul", { class: "ent__recovery-list" }, confCodes.map((c) => h("li", { class: "ent__recovery-item", textContent: c })))));
+          } else {
+            mfaPreview.replaceChildren();
+          }
+          say(mfaBox, SW.t("ent_mfa_confirmed"), true);
+        } catch (err) {
+          say(mfaBox, err.message, false);
+        } finally {
+          SW.idle(confirmBtn);
+        }
+      } });
+      mfaPreview.replaceChildren(
+        h("div", { class: "ent__qr-wrap" }, ...qrKids, secretBox),
+        codesEl,
+        totpCode,
+        h("div", { class: "ent__actions" }, confirmBtn));
+      say(mfaBox, SW.t("ent_mfa_enrolled_hint"), true);
+    } catch (err) {
+      say(mfaBox, err.message, false);
+    } finally {
+      SW.idle(enrollBtn);
+    }
+  } });
+
+  const disableMfaBtn = SW.btn(SW.t("ent_mfa_disable_btn"), { cls: "danger", run: async () => {
+    const codeField = SW.field({ label: SW.t("ent_mfa_confirm_code"), name: "mfa_disable_code", mono: true, optional: true });
+    const pwField = SW.field({ label: SW.t("ent_signin_password"), name: "password", type: "secret", optional: true });
+    const outRes = await SW.ask({
+      title: SW.t("ent_mfa_disable_title"),
+      text: SW.t("ent_mfa_disable_text"),
+      fields: [pwField, codeField],
+      confirm: SW.t("ent_mfa_disable_btn"),
+      run: async (_values, { result }) => {
+        const payload = {};
+        const c = codeField._control.value.trim();
+        const p = pwField._control.value;
+        if (c) payload.code = c;
+        if (p) payload.password = p;
+        try {
+          return await api("auth/mfa/disable", payload);
+        } catch (e) {
+          SW.result(result, "bad", e.message);
+          return false;
+        }
+      },
+    });
+    if (outRes) {
+      clearQrUrl();
+      mfaPreview.replaceChildren();
+      say(mfaBox, SW.t("ent_mfa_disabled"), true);
+    }
+  } });
+
+  const curPw = SW.field({ label: SW.t("ent_pw_current"), name: "current_password", type: "secret" });
+  const newPw = SW.field({ label: SW.t("ent_pw_new"), name: "new_password", type: "secret" });
+  const confPw = SW.field({ label: SW.t("ent_pw_confirm"), name: "confirm_password", type: "secret" });
+  const changePwBtn = SW.btn(SW.t("ent_pw_change_btn"), { cls: "btn--primary", run: async () => {
+    if (!curPw._control.value || !newPw._control.value) {
+      say(pwBox, SW.t("ent_pw_error_empty"), false);
+      return;
+    }
+    if (newPw._control.value !== confPw._control.value) {
+      say(pwBox, SW.t("ent_pw_error_mismatch"), false);
+      return;
+    }
+    SW.busy(changePwBtn, SW.t("common_working"));
+    try {
+      await api("auth/change-password", {
+        current_password: curPw._control.value,
+        new_password: newPw._control.value,
+      });
+      curPw._control.value = "";
+      newPw._control.value = "";
+      confPw._control.value = "";
+      say(pwBox, SW.t("ent_pw_changed"), true);
+    } catch (err) {
+      say(pwBox, err.message, false);
+    } finally {
+      SW.idle(changePwBtn);
+    }
   } });
 
   out.replaceChildren(
@@ -117,7 +418,23 @@ function entOverviewPanel(data, out) {
       h("h2", {}, SW.t("ent_toggles_title")),
       h("div", { class: "ent__toggles" }, ...toggleEls),
       h("div", { class: "ent__actions" }, saveBtn),
-      box));
+      box),
+    h("section", { class: "card" },
+      h("h2", {}, SW.t("ent_policy_title")),
+      h("div", { class: "ent__form" }, clientAbsS, maxSessions, historyCount, checkCommon, maxAgeDays, ipRateMax, ipRateWin),
+      h("div", { class: "ent__actions" }, savePolBtn, revokeAllBtn),
+      polBox),
+    h("div", { class: "ent__grid" },
+      h("section", { class: "card" },
+        h("h2", {}, SW.t("ent_my_mfa_title")),
+        h("div", { class: "ent__actions" }, enrollBtn, disableMfaBtn),
+        mfaPreview,
+        mfaBox),
+      h("section", { class: "card" },
+        h("h2", {}, SW.t("ent_my_pw_title")),
+        h("div", { class: "ent__form" }, curPw, newPw, confPw),
+        h("div", { class: "ent__actions" }, changePwBtn),
+        pwBox)));
 }
 
 // ----- Users & Roles -----
@@ -193,15 +510,27 @@ function entPermSegment(name, value, labelText, onChange) {
 
 function entRoleCard(role, sections, box) {
   const roleId = role.id || role.name;
-  const secLevels = { ...(role.sections || {}) };
-  const funcLevels = { ...(role.functions || role.overrides || {}) };
+  const secLevels = {};
+  for (const [k, v] of Object.entries(role.sections || {})) {
+    const norm = entNormLevel(v);
+    if (norm) secLevels[k] = norm;
+  }
+  const funcLevels = {};
+  for (const [k, v] of Object.entries(role.functions || role.overrides || {})) {
+    const norm = entNormLevel(v);
+    if (norm) funcLevels[k] = norm;
+  }
   const legacyPerms = role.permissions || {};
+  const fnKey = (secId, fn) => (fn.includes(".") ? fn : `${secId}.${fn}`);
 
   const sectionRows = (sections || ENT_DEFAULT_SECTIONS).map((sec) => {
     const secLabel = sec.labelKey ? SW.t(sec.labelKey) : (sec.label || sec.id);
     const funcs = Array.isArray(sec.functions) && sec.functions.length ? sec.functions : ["view"];
     const secLegacy = legacyPerms[sec.id] && typeof legacyPerms[sec.id] === "object" ? legacyPerms[sec.id] : {};
-    const currentVals = funcs.map((fn) => funcLevels[`${sec.id}.${fn}`] || funcLevels[fn] || secLegacy[fn] || secLevels[sec.id] || "NA");
+    const currentVals = funcs.map((fn) => {
+      const k = fnKey(sec.id, fn);
+      return funcLevels[k] || funcLevels[fn] || entNormLevel(secLegacy[fn]) || entNormLevel(secLegacy[k]) || secLevels[sec.id] || "NA";
+    });
     const masterVal = secLevels[sec.id] || (currentVals.every((v) => v === currentVals[0]) ? currentVals[0] : "NA");
     secLevels[sec.id] = ENT_PERM_LEVELS.includes(masterVal) ? masterVal : "NA";
     const funcSegs = {};
@@ -209,7 +538,7 @@ function entRoleCard(role, sections, box) {
     const masterSeg = entPermSegment(`master-${roleId}-${sec.id}`, secLevels[sec.id], `${secLabel} ${SW.t("ent_perm_master")}`, (lvl) => {
       secLevels[sec.id] = lvl;
       for (const fn of funcs) {
-        funcLevels[`${sec.id}.${fn}`] = lvl;
+        funcLevels[fnKey(sec.id, fn)] = lvl;
         const fSeg = funcSegs[fn];
         if (fSeg) {
           for (const inp of fSeg.querySelectorAll("input[type=radio]")) inp.checked = inp.value === lvl;
@@ -219,10 +548,11 @@ function entRoleCard(role, sections, box) {
 
     const funcEls = funcs.map((fn, idx) => {
       const initVal = currentVals[idx];
-      funcLevels[`${sec.id}.${fn}`] = ENT_PERM_LEVELS.includes(initVal) ? initVal : "NA";
-      const fSeg = entPermSegment(`fn-${roleId}-${sec.id}-${fn}`, funcLevels[`${sec.id}.${fn}`], `${secLabel} ${fn}`, (lvl) => {
-        funcLevels[`${sec.id}.${fn}`] = lvl;
-        const allSame = funcs.every((f) => funcLevels[`${sec.id}.${f}`] === lvl);
+      const k = fnKey(sec.id, fn);
+      funcLevels[k] = ENT_PERM_LEVELS.includes(initVal) ? initVal : "NA";
+      const fSeg = entPermSegment(`fn-${roleId}-${sec.id}-${fn}`, funcLevels[k], `${secLabel} ${fn}`, (lvl) => {
+        funcLevels[k] = lvl;
+        const allSame = funcs.every((f) => funcLevels[fnKey(sec.id, f)] === lvl);
         if (allSame) secLevels[sec.id] = lvl;
       });
       funcSegs[fn] = fSeg;
@@ -279,7 +609,11 @@ function entUsersPanel(data, out) {
   const sections = Array.isArray(rawSec) && rawSec.length
     ? rawSec
     : (rawSec && typeof rawSec === "object" && Object.keys(rawSec).length
-      ? Object.entries(rawSec).map(([id, v]) => ({ id, label: (v && v.label) || id, functions: (v && v.functions) || ["view"] }))
+      ? Object.entries(rawSec).map(([id, v]) => ({
+          id,
+          label: (!Array.isArray(v) && v && v.label) || id,
+          functions: Array.isArray(v) ? v : ((v && v.functions) || ["view"]),
+        }))
       : ENT_DEFAULT_SECTIONS);
 
   const addUserBtn = SW.btn(SW.t("ent_users_add"), { cls: "btn--primary", icon: "plus",
@@ -302,6 +636,11 @@ function entUsersPanel(data, out) {
           h("td", {}, SW.status(u.active === false ? "off" : "ok", { small: true, text: SW.t(u.active === false ? "ent_user_disabled" : "ent_user_active") })),
           h("td", {}, h("div", { class: "ent__actions" },
             SW.btn(SW.t("ent_user_edit_btn"), { cls: "btn--ghost", run: () => entUserDialog(roles, u, userBox) }),
+            SW.btn(SW.t("ent_user_reset_mfa_btn"), { cls: "btn--ghost", run: () => {
+              asking(userBox, `enterprise/users/${encodeURIComponent(u.id || u.username)}/reset-mfa`,
+                destroy("ent_user_reset_mfa_title", "ent_user_reset_mfa_text", "ent_user_reset_mfa_btn", { user: u.username }),
+                () => ({}), () => say(userBox, SW.t("ent_user_reset_mfa_done"), true));
+            } }),
             SW.btn(SW.t("ent_user_delete_btn"), { cls: "danger", run: () => {
               asking(userBox, `enterprise/users/${encodeURIComponent(u.id || u.username)}/delete`,
                 destroy("ent_user_delete_title", "ent_user_delete_text", "ent_user_delete_btn", { user: u.username }),
@@ -322,6 +661,65 @@ function entUsersPanel(data, out) {
     ? h("div", { class: "ent__roles" }, roles.map((r) => entRoleCard(r, sections, roleBox)))
     : SW.empty({ icon: "shield", title: SW.t("ent_roles_empty_title"), text: SW.t("ent_roles_empty_text") });
 
+  // Service Accounts (fka_ API keys)
+  const saBox = boxFor("ent:sa");
+  const saTokenOut = h("div");
+  const serviceAccounts = Array.isArray(data.service_accounts) ? data.service_accounts : [];
+  const roleOpts = roles.length
+    ? roles.map((r) => ({ value: r.id || r.name, label: r.name || r.id }))
+    : [{ value: "operator", label: "operator" }, { value: "viewer", label: "viewer" }, { value: "administrator", label: "administrator" }];
+
+  const addSaBtn = SW.btn(SW.t("ent_sa_add"), { cls: "btn--primary", icon: "plus", run: () => {
+    const nameF = SW.field({ label: SW.t("ent_sa_field_name"), name: "sa_name", mono: true,
+      check: (v) => (v.trim() ? null : SW.t("ent_sa_error_name")) });
+    const roleF = SW.field({ label: SW.t("ent_sa_field_role"), name: "sa_role", type: "select",
+      value: roleOpts[0].value, options: roleOpts });
+    const expF = SW.field({ label: SW.t("ent_sa_field_expires"), name: "sa_expires", type: "number", mono: true, value: "90" });
+    const cidrF = SW.field({ label: SW.t("ent_sa_field_cidrs"), name: "sa_cidrs", mono: true, optional: true });
+    asking(saBox, "enterprise/service-accounts", {
+      title: SW.t("ent_sa_add"),
+      fields: [nameF, roleF, expF, cidrF],
+      confirm: SW.t("ent_sa_create_btn"),
+    }, () => ({
+      name: nameF._control.value.trim(),
+      role: roleF._control.value,
+      expires_days: Number(expF._control.value || 0),
+      allowed_cidrs: cidrF._control.value.split(",").map((s) => s.trim()).filter(Boolean),
+    }), (r) => {
+      if (r && r.token) {
+        saTokenOut.replaceChildren(
+          h("p", { class: "muted", textContent: SW.t("ent_sa_token_once") }),
+          h("pre", { class: "code__text", tabindex: "0", textContent: r.token }));
+      }
+      say(saBox, SW.t("ent_sa_created"), true);
+    });
+  } });
+
+  const saBody = serviceAccounts.length
+    ? h("div", { class: "ent__table-wrap" }, h("table", { class: "table" },
+        h("thead", {}, h("tr", {},
+          h("th", {}, SW.t("ent_sa_col_name")),
+          h("th", {}, SW.t("ent_sa_col_prefix")),
+          h("th", {}, SW.t("ent_sa_col_role")),
+          h("th", {}, SW.t("ent_sa_col_expires")),
+          h("th", {}, SW.t("ent_sa_col_cidrs")),
+          h("th", {}, SW.t("ent_user_col_actions")))),
+        h("tbody", {}, serviceAccounts.map((sa) => {
+          const cidrs = Array.isArray(sa.allowed_cidrs) ? sa.allowed_cidrs : (Array.isArray(sa.cidr_allowlist) ? sa.cidr_allowlist : []);
+          return h("tr", {},
+            h("td", { class: "mono", textContent: sa.name || "—" }),
+            h("td", { class: "mono", textContent: sa.id || sa.prefix || "—" }),
+            h("td", { textContent: sa.role || "—" }),
+            h("td", { class: "mono", textContent: sa.expires_at ? entFmtTime(sa.expires_at) : "—" }),
+            h("td", { class: "mono", textContent: cidrs.length ? cidrs.join(", ") : "—" }),
+            h("td", {}, SW.btn(SW.t("ent_sa_revoke_btn"), { cls: "danger", run: () => {
+              asking(saBox, `enterprise/service-accounts/${encodeURIComponent(sa.id)}/revoke`,
+                destroy("ent_sa_revoke_title", "ent_sa_revoke_text", "ent_sa_revoke_btn", { name: sa.name || sa.id }),
+                () => ({}), () => say(saBox, SW.t("ent_sa_revoked"), true));
+            } })));
+        }))))
+    : SW.empty({ icon: "devices", title: SW.t("ent_sa_empty_title"), text: SW.t("ent_sa_empty_text") });
+
   out.replaceChildren(
     h("section", { class: "card" },
       h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_users_title")), addUserBtn),
@@ -330,15 +728,77 @@ function entUsersPanel(data, out) {
     h("section", { class: "card" },
       h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_roles_title")), addRoleBtn),
       rolesBody,
-      roleBox));
+      roleBox),
+    h("section", { class: "card" },
+      h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_sa_title")), addSaBtn),
+      saTokenOut,
+      saBody,
+      saBox));
 }
 
-// ----- SSO (LDAP / LDAPS & SAML) -----
+// ----- SSO (LDAP / LDAPS, SAML, OIDC & SCIM) -----
+function entGroupRulesEditor(initialRules) {
+  const rules = Array.isArray(initialRules)
+    ? initialRules.map((r, i) => ({
+        group: (r && r.group) || "",
+        role: (r && r.role) || "viewer",
+        priority: r && r.priority != null ? Number(r.priority) : (i + 1) * 10,
+      }))
+    : [];
+  const listEl = h("div", { class: "ent__rules" });
+
+  const renderRules = () => {
+    listEl.replaceChildren(...rules.map((rule, idx) => {
+      const grpF = SW.field({ label: SW.t("ent_oidc_rule_group"), name: `rule_grp_${idx}`, mono: true, value: rule.group });
+      const roleF = SW.field({ label: SW.t("ent_oidc_rule_role"), name: `rule_role_${idx}`, mono: true, value: rule.role });
+      const prioF = SW.field({ label: SW.t("ent_oidc_rule_priority"), name: `rule_prio_${idx}`, type: "number", mono: true, value: String(rule.priority) });
+      grpF._control.oninput = () => { rule.group = grpF._control.value; };
+      roleF._control.oninput = () => { rule.role = roleF._control.value; };
+      prioF._control.oninput = () => { rule.priority = Number(prioF._control.value || 0); };
+
+      const upBtn = SW.btn(SW.t("ent_rule_up"), { cls: "btn--ghost", disabled: idx === 0, run: () => {
+        if (idx > 0) { [rules[idx - 1], rules[idx]] = [rules[idx], rules[idx - 1]]; renderRules(); }
+      } });
+      const downBtn = SW.btn(SW.t("ent_rule_down"), { cls: "btn--ghost", disabled: idx === rules.length - 1, run: () => {
+        if (idx < rules.length - 1) { [rules[idx + 1], rules[idx]] = [rules[idx], rules[idx + 1]]; renderRules(); }
+      } });
+      const rmBtn = SW.btn(SW.t("ent_rule_remove"), { cls: "danger", run: () => {
+        rules.splice(idx, 1);
+        renderRules();
+      } });
+      return h("div", { class: "ent__rule-row" },
+        grpF, roleF, prioF,
+        h("div", { class: "ent__actions" }, upBtn, downBtn, rmBtn));
+    }));
+  };
+  renderRules();
+
+  const addRuleBtn = SW.btn(SW.t("ent_oidc_rule_add"), { cls: "btn--ghost", icon: "plus", run: () => {
+    rules.push({ group: "", role: "viewer", priority: (rules.length + 1) * 10 });
+    renderRules();
+  } });
+
+  return {
+    el: h("div", { class: "ent__form" },
+      h("div", { class: "ent__role-head" }, h("h3", { class: "ent__section-title", textContent: SW.t("ent_oidc_rules_title") }), addRuleBtn),
+      listEl),
+    getRules: () => rules.filter((r) => r.group.trim()).map((r) => ({
+      group: r.group.trim(),
+      role: r.role.trim() || "viewer",
+      priority: Number(r.priority || 0),
+    })),
+  };
+}
+
 function entSsoPanel(data, out) {
   const ldapBox = boxFor("ent:ldap");
   const samlBox = boxFor("ent:saml");
+  const oidcBox = boxFor("ent:oidc");
+  const scimBox = boxFor("ent:scim");
   const ldap = data.ldap || {};
   const saml = data.saml || {};
+  const oidc = data.oidc || {};
+  const scim = data.scim || {};
 
   const url = SW.field({ label: SW.t("ent_ldap_host"), name: "url", mono: true, value: ldap.url || "" });
   const starttls = SW.toggle({ label: SW.t("ent_ldap_tls"), checked: !!ldap.starttls });
@@ -396,17 +856,70 @@ function entSsoPanel(data, out) {
   const spDownload = h("a", { class: "btn btn--ghost", href: "/auth/saml/metadata.xml", download: "sp-metadata.xml",
     textContent: SW.t("ent_saml_sp_download") });
 
-  out.replaceChildren(h("div", { class: "ent__grid" },
+  // OIDC SSO & Priority Group Rules
+  const oidcIssuer = SW.field({ label: SW.t("ent_oidc_issuer_url"), name: "oidc_issuer_url", mono: true, value: oidc.issuer_url || "" });
+  const oidcClientId = SW.field({ label: SW.t("ent_oidc_client_id"), name: "oidc_client_id", mono: true, value: oidc.client_id || "" });
+  const oidcSecret = SW.field({ label: SW.t("ent_oidc_client_secret"), name: "oidc_client_secret", type: "secret", optional: true });
+  const oidcScopes = SW.field({ label: SW.t("ent_oidc_scopes"), name: "oidc_scopes", mono: true, optional: true, value: oidc.scopes || ENT_OIDC_DEFAULT_SCOPES });
+  const oidcClaim = SW.field({ label: SW.t("ent_oidc_groups_claim"), name: "oidc_groups_claim", mono: true, optional: true, value: oidc.groups_claim || "groups" });
+  const rulesEditor = entGroupRulesEditor(oidc.group_rules || []);
+
+  const oidcSave = SW.btn(SW.t("ent_oidc_save"), { cls: "btn--primary", run: () => {
+    const body = {
+      issuer_url: oidcIssuer._control.value.trim(),
+      client_id: oidcClientId._control.value.trim(),
+      scopes: oidcScopes._control.value.trim() || ENT_OIDC_DEFAULT_SCOPES,
+      groups_claim: oidcClaim._control.value.trim() || "groups",
+      group_rules: rulesEditor.getRules(),
+    };
+    if (oidcSecret._control.value) body.client_secret = oidcSecret._control.value;
+    change(oidcBox, "enterprise/oidc", body, () => say(oidcBox, SW.t("ent_oidc_saved"), true), [oidcSecret._control]);
+  } });
+
+  // SCIM 2.0 Provisioning
+  const scimToggle = SW.toggle({ label: SW.t("ent_toggle_scim_enabled"), hint: SW.t("ent_toggle_scim_enabled_hint"), checked: !!(scim.enabled ?? (data.toggles && data.toggles.scim_enabled)) });
+  const scimTokenOut = h("div");
+  const scimSave = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => {
+    change(scimBox, "enterprise/scim", { enabled: !!scimToggle._control.checked }, () => say(scimBox, SW.t("ent_scim_saved"), true));
+  } });
+  const scimGenBtn = SW.btn(SW.t("ent_scim_gen_token"), { cls: "btn--ghost", run: () => {
+    asking(scimBox, "enterprise/scim/token", {
+      title: SW.t("ent_scim_gen_token"),
+      text: SW.t("ent_scim_gen_token_text"),
+      confirm: SW.t("ent_scim_gen_token"),
+    }, () => ({}), (r) => {
+      if (r && r.token) {
+        scimTokenOut.replaceChildren(
+          h("p", { class: "muted", textContent: SW.t("ent_scim_token_once") }),
+          h("pre", { class: "code__text", tabindex: "0", textContent: r.token }));
+      }
+      say(scimBox, SW.t("ent_scim_token_created"), true);
+    });
+  } });
+
+  out.replaceChildren(
+    h("div", { class: "ent__grid" },
+      h("section", { class: "card" },
+        h("h2", {}, SW.t("ent_ldap_title")),
+        h("div", { class: "ent__form" }, url, starttls, bindDn, bindPw, baseDn, filter, attrGroup, defaultRole),
+        h("div", { class: "ent__actions" }, ldapSave, ldapTest),
+        ldapBox),
+      h("section", { class: "card" },
+        h("h2", {}, SW.t("ent_saml_title")),
+        h("div", { class: "ent__form" }, idpEntity, ssoUrl, certPem, metaXml),
+        h("div", { class: "ent__actions" }, samlSave, samlImport, spDownload),
+        samlBox)),
     h("section", { class: "card" },
-      h("h2", {}, SW.t("ent_ldap_title")),
-      h("div", { class: "ent__form" }, url, starttls, bindDn, bindPw, baseDn, filter, attrGroup, defaultRole),
-      h("div", { class: "ent__actions" }, ldapSave, ldapTest),
-      ldapBox),
+      h("h2", {}, SW.t("ent_oidc_title")),
+      h("div", { class: "ent__form" }, oidcIssuer, oidcClientId, oidcSecret, oidcScopes, oidcClaim, rulesEditor.el),
+      h("div", { class: "ent__actions" }, oidcSave),
+      oidcBox),
     h("section", { class: "card" },
-      h("h2", {}, SW.t("ent_saml_title")),
-      h("div", { class: "ent__form" }, idpEntity, ssoUrl, certPem, metaXml),
-      h("div", { class: "ent__actions" }, samlSave, samlImport, spDownload),
-      samlBox)));
+      h("h2", {}, SW.t("ent_scim_title")),
+      h("div", { class: "ent__form" }, scimToggle),
+      h("div", { class: "ent__actions" }, scimSave, scimGenBtn),
+      scimTokenOut,
+      scimBox));
 }
 
 // ----- Certificates -----
@@ -465,15 +978,52 @@ function entCertsPanel(data, out) {
     change(caBox, "enterprise/certs/ca", { ca_pem: caPem._control.value }, () => say(caBox, SW.t("ent_cert_ca_saved"), true));
   } });
 
+  // ACME Auto-Renewal
+  const acmeBox = boxFor("ent:acme");
+  const acme = data.acme || {};
+  const acmeDir = SW.field({ label: SW.t("ent_acme_dir_url"), name: "acme_dir_url", mono: true,
+    value: acme.directory_url || "https://acme-v02.api.letsencrypt.org/directory" });
+  const acmeEmail = SW.field({ label: SW.t("ent_acme_email"), name: "acme_email", mono: true, optional: true, value: acme.email || "" });
+  const acmeDomains = SW.field({ label: SW.t("ent_acme_domains"), name: "acme_domains", mono: true, optional: true,
+    value: Array.isArray(acme.domains) ? acme.domains.join(", ") : (acme.domains || "") });
+  const acmeSave = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => {
+    change(acmeBox, "enterprise/acme", {
+      directory_url: acmeDir._control.value.trim(),
+      email: acmeEmail._control.value.trim(),
+      domains: acmeDomains._control.value.split(",").map((s) => s.trim()).filter(Boolean),
+    }, () => say(acmeBox, SW.t("ent_acme_saved"), true));
+  } });
+  const acmeRenew = SW.btn(SW.t("ent_acme_renew_now"), { cls: "btn--ghost", run: () => {
+    asking(acmeBox, "enterprise/acme/renew", {
+      title: SW.t("ent_acme_renew_now"),
+      text: SW.t("ent_acme_renew_text"),
+      confirm: SW.t("ent_acme_renew_now"),
+    }, () => ({}), () => say(acmeBox, SW.t("ent_acme_renewed"), true));
+  } });
+
+  // Network Posture (Trusted Proxies & Admin IP Allowlist)
+  const netBox = boxFor("ent:network");
+  const net = data.network || {};
+  const trustedProxies = SW.field({ label: SW.t("ent_net_trusted_proxies"), name: "trusted_proxies", mono: true, optional: true,
+    value: Array.isArray(net.trusted_proxies) ? net.trusted_proxies.join(", ") : (net.trusted_proxies || "") });
+  const adminAllowlist = SW.field({ label: SW.t("ent_net_admin_allowlist"), name: "admin_allowlist", mono: true, optional: true,
+    value: Array.isArray(net.admin_allowlist) ? net.admin_allowlist.join(", ") : (net.admin_allowlist || "") });
+  const netSave = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => {
+    change(netBox, "enterprise/network", {
+      trusted_proxies: trustedProxies._control.value.split(",").map((s) => s.trim()).filter(Boolean),
+      admin_allowlist: adminAllowlist._control.value.split(",").map((s) => s.trim()).filter(Boolean),
+    }, () => say(netBox, SW.t("ent_net_saved"), true));
+  } });
+
   out.replaceChildren(
     h("section", { class: "card" },
       h("h2", {}, SW.t("ent_certs_title")),
       h("dl", { class: "kv" },
         kvRow("ent_cert_subject", c.subject),
         kvRow("ent_cert_issuer", c.issuer),
-        kvRow("ent_cert_valid_from", c.valid_from),
-        kvRow("ent_cert_valid_to", c.valid_to),
-        kvRow("ent_cert_fingerprint", c.fingerprint),
+        kvRow("ent_cert_valid_from", entFmtTime(c.not_before || c.valid_from)),
+        kvRow("ent_cert_valid_to", entFmtTime(c.not_after || c.valid_to)),
+        kvRow("ent_cert_fingerprint", c.sha256_fingerprint || c.fingerprint),
         kvRow("ent_cert_sans", Array.isArray(c.sans) ? c.sans.join(", ") : c.sans)),
       h("div", { class: "ent__actions" }, renewBtn, csrBtn),
       csrOut,
@@ -487,7 +1037,18 @@ function entCertsPanel(data, out) {
         h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_cert_ca_title")), caStatus),
         h("div", { class: "ent__form" }, caPem),
         h("div", { class: "ent__actions" }, caBtn),
-        caBox)));
+        caBox)),
+    h("div", { class: "ent__grid" },
+      h("section", { class: "card" },
+        h("h2", {}, SW.t("ent_acme_title")),
+        h("div", { class: "ent__form" }, acmeDir, acmeEmail, acmeDomains),
+        h("div", { class: "ent__actions" }, acmeSave, acmeRenew),
+        acmeBox),
+      h("section", { class: "card" },
+        h("h2", {}, SW.t("ent_net_title")),
+        h("div", { class: "ent__form" }, trustedProxies, adminAllowlist),
+        h("div", { class: "ent__actions" }, netSave),
+        netBox)));
 }
 
 // ----- User Activity -----
@@ -534,18 +1095,66 @@ function entActivityPanel(data, out, reload) {
           h("th", {}, SW.t("ent_act_col_detail")),
           h("th", {}, SW.t("ent_act_col_ip")))),
         h("tbody", {}, entries.map((row) => h("tr", {},
-          h("td", { class: "mono", textContent: row.ts ? fmtDate(row.ts) : (row.when || "—") }),
+          h("td", { class: "mono", textContent: entFmtTime(row.at || row.ts || row.when) }),
           h("td", { class: "mono", textContent: actorName(row) || "—" }),
           h("td", { textContent: row.kind || row.action || "—" }),
-          h("td", { textContent: row.summary || row.detail || "—" }),
-          h("td", { class: "mono", textContent: row.ip || "—" }))))))
+          h("td", { textContent: row.title || row.text || row.summary || row.detail || "—" }),
+          h("td", { class: "mono", textContent: row.ip || (row.data && row.data.ip) || "—" }))))))
     : SW.empty({ icon: "logs", title: SW.t("ent_act_empty_title"), text: SW.t("ent_act_empty_text") });
 
-  out.replaceChildren(h("section", { class: "card" },
-    h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_act_title")), csvBtn),
-    h("div", { class: "ent__filters" }, userSel, catSel),
-    table,
-    box));
+  // SIEM Forwarding
+  const siemBox = boxFor("ent:siem");
+  const siem = data.siem || {};
+  const syslogHost = SW.field({ label: SW.t("ent_siem_syslog_host"), name: "syslog_host", mono: true, optional: true, value: siem.syslog_host || "" });
+  const syslogPort = SW.field({ label: SW.t("ent_siem_syslog_port"), name: "syslog_port", type: "number", mono: true, value: String(siem.syslog_port ?? 6514) });
+  const syslogTls = SW.toggle({ label: SW.t("ent_siem_syslog_tls"), checked: siem.syslog_tls !== false });
+  const webhookUrl = SW.field({ label: SW.t("ent_siem_webhook_url"), name: "webhook_url", mono: true, optional: true, value: siem.webhook_url || "" });
+  const webhookSecret = SW.field({ label: SW.t("ent_siem_webhook_secret"), name: "webhook_secret", type: "secret", optional: true });
+  const siemFormat = SW.field({
+    label: SW.t("ent_siem_format"),
+    name: "siem_format",
+    type: "select",
+    value: siem.format === "cef" ? "cef" : "json",
+    options: [
+      { value: "json", label: SW.t("ent_siem_format_json") },
+      { value: "cef", label: SW.t("ent_siem_format_cef") },
+    ],
+  });
+  const retentionDays = SW.field({ label: SW.t("ent_siem_retention_days"), name: "retention_days", type: "number", mono: true, value: String(siem.retention_days ?? 90) });
+
+  const siemPayload = () => {
+    const body = {
+      syslog_host: syslogHost._control.value.trim(),
+      syslog_port: Number(syslogPort._control.value || 6514),
+      syslog_tls: !!syslogTls._control.checked,
+      webhook_url: webhookUrl._control.value.trim(),
+      format: siemFormat._control.value,
+      retention_days: Number(retentionDays._control.value || 90),
+    };
+    if (webhookSecret._control.value) body.webhook_secret = webhookSecret._control.value;
+    return body;
+  };
+
+  const siemSave = SW.btn(SW.t("common_save_changes"), { cls: "btn--primary", run: () => {
+    change(siemBox, "enterprise/siem", siemPayload(), () => say(siemBox, SW.t("ent_siem_saved"), true), [webhookSecret._control]);
+  } });
+  const siemTest = SW.btn(SW.t("ent_siem_test_btn"), { cls: "btn--ghost", run: () => coded(siemBox, async () => {
+    working(siemBox, SW.t("common_checking"));
+    const r = await api("enterprise/siem/test", { ...siemPayload(), code: theCode() });
+    say(siemBox, r.ok || r.delivered ? SW.t("ent_siem_test_ok") : SW.t("ent_siem_test_fail", { reason: r.error || r.details || "" }), !!(r.ok || r.delivered));
+  }) });
+
+  out.replaceChildren(
+    h("section", { class: "card" },
+      h("div", { class: "ent__role-head" }, h("h2", {}, SW.t("ent_act_title")), csvBtn),
+      h("div", { class: "ent__filters" }, userSel, catSel),
+      table,
+      box),
+    h("section", { class: "card" },
+      h("h2", {}, SW.t("ent_siem_title")),
+      h("div", { class: "ent__form" }, syslogHost, syslogPort, syslogTls, webhookUrl, webhookSecret, siemFormat, retentionDays),
+      h("div", { class: "ent__actions" }, siemSave, siemTest),
+      siemBox));
 }
 
 // ----- Main Enterprise tab -----
@@ -573,12 +1182,17 @@ function enterpriseTab() {
     }
     if (entSubTab === "users") {
       return later(readRegion(body, "enterprise", async () => {
-        const [u, r] = await Promise.all([api("enterprise/users"), api("enterprise/roles")]);
+        const [u, r, sa] = await Promise.all([
+          api("enterprise/users"),
+          api("enterprise/roles"),
+          api("enterprise/service-accounts").catch(() => ({ accounts: [] })),
+        ]);
         return {
           users: u.users || [],
           roles: r.roles || [],
           builtin_roles: r.builtin_roles || {},
           sections: r.sections || {},
+          service_accounts: sa.accounts || sa.service_accounts || [],
         };
       }, (d) => entUsersPanel(d, body)));
     }
@@ -586,13 +1200,25 @@ function enterpriseTab() {
       return later(readRegion(body, "enterprise", () => api("enterprise/sso"), (d) => entSsoPanel(d, body)));
     }
     if (entSubTab === "certs") {
-      return later(readRegion(body, "enterprise", () => api("enterprise/certs"), (d) => entCertsPanel(d, body)));
+      return later(readRegion(body, "enterprise", async () => {
+        const [c, net] = await Promise.all([
+          api("enterprise/certs"),
+          api("enterprise/network").catch(() => ({})),
+        ]);
+        return { ...c, network: c.network || net.network || net };
+      }, (d) => entCertsPanel(d, body)));
     }
     const qs = new URLSearchParams();
     if (entActFilters.category) qs.set("category", entActFilters.category);
     if (entActFilters.user) qs.set("user", entActFilters.user);
     const path = "enterprise/activity" + (qs.toString() ? "?" + qs.toString() : "");
-    return later(readRegion(body, "enterprise", () => api(path), (d) => entActivityPanel(d, body, loadSubTab)));
+    return later(readRegion(body, "enterprise", async () => {
+      const [act, siem] = await Promise.all([
+        api(path),
+        api("enterprise/siem").catch(() => ({})),
+      ]);
+      return { ...act, siem: act.siem || siem.siem || siem };
+    }, (d) => entActivityPanel(d, body, loadSubTab)));
   };
 
   nav.addEventListener("change", (e) => {

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 SEVERITIES = ("info", "ok", "warn", "bad")
 SUBJECT_TYPES = ("printer", "spool", "device", "location", "hub")
-ACTOR_TYPES = ("hub", "device", "page", "cli", "connector", "user")
+ACTOR_TYPES = ("hub", "device", "page", "cli", "connector", "user", "service")
 RAISES, CLEARS = "raises", "clears"
 
 
@@ -100,9 +100,17 @@ def _kinds() -> dict[str, Kind]:
     add("auth.login", "info", ("method", "ip", "surface"))
     add("auth.login_failed", "warn", ("username", "method", "ip", "reason"))
     add("auth.logout", "info", ("surface",))
+    add("auth.denied", "warn", ("method", "path", "required"))
+    add("auth.mfa_enrolled", "info", ("username", "method"))
+    add("auth.mfa_failed", "warn", ("username", "method", "ip", "reason"))
     add("enterprise.user_changed", "info", ("target", "action", "role"))
     add("enterprise.policy_changed", "info", ("setting", "state"))
+    add("enterprise.role_changed", "info", ("role", "action"))
+    add("enterprise.session_revoked", "info", ("target", "session_id", "reason"))
+    add("enterprise.sso_changed", "info", ("provider", "action"))
+    add("enterprise.service_account_changed", "info", ("target", "action", "role"))
     add("cert.changed", "ok", ("action", "subject", "expires", "fingerprint"))
+    add("cert.expiring", ("warn", "bad"), ("subject", "expires", "days_left", "fingerprint"))
     return out
 
 
@@ -120,9 +128,10 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "printer.added", "printer.changed", "printer.removed",
     "catalog.changed",
     "record.changed",
-    "auth.login", "auth.login_failed", "auth.logout",
-    "enterprise.user_changed", "enterprise.policy_changed",
-    "cert.changed",
+    "auth.login", "auth.login_failed", "auth.logout", "auth.denied", "auth.mfa_enrolled", "auth.mfa_failed",
+    "enterprise.user_changed", "enterprise.policy_changed", "enterprise.role_changed",
+    "enterprise.session_revoked", "enterprise.sso_changed", "enterprise.service_account_changed",
+    "cert.changed", "cert.expiring",
 })
 
 

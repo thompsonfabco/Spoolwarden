@@ -291,7 +291,7 @@ def hub_id() -> str:
         return hid
 
 
-def make_cert(hostname: str, ips: list[str], dest: Path, extra_dns: list[str] = ()) -> str:
+def make_cert(hostname: str, ips: list[str], dest: Path, extra_dns: list[str] = (), days: int = 3650) -> str:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -304,6 +304,7 @@ def make_cert(hostname: str, ips: list[str], dest: Path, extra_dns: list[str] = 
     sans: list[x509.GeneralName] = [x509.DNSName(n) for n in dns]
     sans += [x509.IPAddress(ipaddress.ip_address(ip)) for ip in dict.fromkeys(ips) if _usable(ip)]
     now = dt.datetime.now(dt.timezone.utc)
+    lifetime_days = max(1, min(3650, int(days)))
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -311,7 +312,7 @@ def make_cert(hostname: str, ips: list[str], dest: Path, extra_dns: list[str] = 
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - dt.timedelta(days=1))
-        .not_valid_after(now + dt.timedelta(days=3650))
+        .not_valid_after(now + dt.timedelta(days=lifetime_days))
         .add_extension(x509.SubjectAlternativeName(sans), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .sign(key, hashes.SHA256())

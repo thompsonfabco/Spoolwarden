@@ -6101,7 +6101,7 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
 
 
 def cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, disable-login, emergency-unlock."""
+    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, rotate-master-key, clear-allowlist, revoke-all-sessions."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
@@ -6184,6 +6184,50 @@ def cmd_enterprise(args) -> int:
                 sessions.revoke_session(sess["id"])
         output.emit({"unlocked": True})
         output.result("Emergency unlock complete.")
+        return 0
+
+    if sub == "reset-mfa":
+        target = users.get_by_username(args.username)
+        if target is None:
+            _err_line(f"User {args.username!r} not found; nothing was changed")
+            return 1
+        try:
+            users.set_user_mfa(target["id"], False, "", [], 0)
+        except (users.UserError, ValueError, KeyError) as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        sessions.revoke_user_sessions(target["id"])
+        output.emit({"username": args.username, "mfa_reset": True})
+        output.result(f"MFA reset for {args.username!r}.")
+        return 0
+
+    if sub == "rotate-master-key":
+        stop = _confirm("Rotate the enterprise secrets master key?", "rotating the master key", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        count = users.rotate_secrets_master_key()
+        output.emit({"rotated": True, "secrets_count": count})
+        output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
+        return 0
+
+    if sub == "clear-allowlist":
+        stop = _confirm("Clear the enterprise admin IP allowlist?", "clearing the admin allowlist", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        pol = policy.load_policy()
+        pol.setdefault("network", {})["admin_allowlist"] = []
+        policy.save_policy(pol)
+        output.emit({"admin_allowlist": []})
+        output.result("Enterprise admin IP allowlist cleared.")
+        return 0
+
+    if sub == "revoke-all-sessions":
+        stop = _confirm("Revoke all active enterprise sessions?", "revoking all sessions", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        count = sessions.revoke_all_sessions()
+        output.emit({"revoked": count})
+        output.result(f"Revoked {count} active session(s).")
         return 0
 
     return output.USAGE
@@ -6986,7 +7030,15 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
  ('`enterprise disable-login [-y]`',
   'Disable login requirement in enterprise policy (root)', '(none)'),
  ('`enterprise emergency-unlock [-y]`',
-  'Emergency recovery: disable login and revoke sessions (root)', '(none)')]
+  'Emergency recovery: disable login and revoke sessions (root)', '(none)'),
+ ('`enterprise reset-mfa <username>`',
+  'Clear MFA enrollment for a local or SSO user (root)', '(none)'),
+ ('`enterprise rotate-master-key [-y]`',
+  'Rotate the enterprise secrets master key (root)', '(none)'),
+ ('`enterprise clear-allowlist [-y]`',
+  'Clear the enterprise admin IP allowlist (root)', '(none)'),
+ ('`enterprise revoke-all-sessions [-y]`',
+  'Revoke all active enterprise sessions (root)', '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),
  ('pair --station', 'pair --weigh-station'),
@@ -7654,6 +7706,14 @@ def _build_parser():
     _add_yes(ent_dl)
     ent_eu = entsub.add_parser("emergency-unlock", help="emergency recovery: disable login and revoke sessions (root)")
     _add_yes(ent_eu)
+    ent_rm = entsub.add_parser("reset-mfa", help="clear MFA enrollment for a user (root)")
+    ent_rm.add_argument("username", help="username whose MFA to reset")
+    ent_rk = entsub.add_parser("rotate-master-key", help="rotate the enterprise secrets master key (root)")
+    _add_yes(ent_rk)
+    ent_ca_al = entsub.add_parser("clear-allowlist", help="clear the enterprise admin IP allowlist (root)")
+    _add_yes(ent_ca_al)
+    ent_ras = entsub.add_parser("revoke-all-sessions", help="revoke all active enterprise sessions (root)")
+    _add_yes(ent_ras)
     return ap, sub
 
 

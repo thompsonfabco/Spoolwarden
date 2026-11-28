@@ -83,6 +83,17 @@ def _entry_attr(entry, name: str) -> list[str]:
 
 
 def _map_role(groups: list[str], cfg: dict) -> str:
+    group_rules = cfg.get("group_rules") or []
+    lower_groups = {g.lower() for g in groups}
+    group_set = set(groups)
+    for rule in group_rules:
+        if not isinstance(rule, dict):
+            continue
+        r_grp = str(rule.get("group") or "").strip()
+        r_role = str(rule.get("role") or "").strip()
+        if r_grp and r_role and (r_grp in group_set or r_grp.lower() in lower_groups):
+            return r_role
+
     group_map = cfg.get("group_map") or {}
     lower_map = {str(k).lower(): str(v) for k, v in group_map.items()}
     for grp in groups:
@@ -91,6 +102,28 @@ def _map_role(groups: list[str], cfg: dict) -> str:
         if grp.lower() in lower_map:
             return lower_map[grp.lower()]
     return str(cfg.get("default_role") or "viewer")
+
+
+def _resolve_groups(conn, entry, user_dn: str, base_dn: str, cfg: dict) -> list[str]:
+    group_attr = (cfg.get("group_attr") or "memberOf").strip()
+    groups = _entry_attr(entry, group_attr)
+    if not cfg.get("nested_groups") or not user_dn:
+        return groups
+
+    escaped_dn = _escape_filter_chars(user_dn)
+    nested_filter = f"(member:1.2.840.113556.1.4.1941:={escaped_dn})"
+    conn.search(search_base=base_dn, search_filter=nested_filter, attributes=["cn", "distinguishedName"])
+    seen = set(groups)
+    for g_entry in list(conn.entries):
+        for val in _entry_attr(g_entry, "distinguishedName") or _entry_attr(g_entry, "cn"):
+            if val not in seen:
+                seen.add(val)
+                groups.append(val)
+        dn_val = str(getattr(g_entry, "entry_dn", "") or "").strip()
+        if dn_val and dn_val not in seen:
+            seen.add(dn_val)
+            groups.append(dn_val)
+    return groups
 
 
 def authenticate_ldap(
@@ -124,6 +157,16 @@ def authenticate_ldap(
         try:
             conn.search(search_base=base_dn, search_filter=search_filter, attributes=attrs)
             entries = list(conn.entries)
+            if not entries:
+                raise LdapError("User not found in LDAP directory")
+            if len(entries) > 1:
+                raise LdapError("Ambiguous LDAP user match")
+
+            entry = entries[0]
+            user_dn = str(entry.entry_dn or "").strip()
+            if not user_dn:
+                raise LdapError("invalid credentials")
+            groups = _resolve_groups(conn, entry, user_dn, base_dn, cfg)
         finally:
             conn.unbind()
     except LdapError:
@@ -131,15 +174,6 @@ def authenticate_ldap(
     except LDAPException as exc:
         raise LdapError(f"LDAP search failed: {exc}") from exc
 
-    if not entries:
-        raise LdapError("User not found in LDAP directory")
-    if len(entries) > 1:
-        raise LdapError("Ambiguous LDAP user match")
-
-    entry = entries[0]
-    user_dn = str(entry.entry_dn or "").strip()
-    if not user_dn:
-        raise LdapError("invalid credentials")
     try:
         user_conn = _open_connection(ldap3, server, use_ssl, starttls, bind_dn=user_dn, bind_pw=password)
         user_conn.unbind()
@@ -148,7 +182,6 @@ def authenticate_ldap(
     except LDAPException as exc:
         raise LdapError("Invalid LDAP credentials") from exc
 
-    groups = _entry_attr(entry, group_attr)
     display_vals = _entry_attr(entry, "displayName") or _entry_attr(entry, "cn")
     mail_vals = _entry_attr(entry, "mail")
 
@@ -159,6 +192,70 @@ def authenticate_ldap(
         "email": mail_vals[0] if mail_vals else "",
         "role": _map_role(groups, cfg),
         "groups": groups,
+    }
+
+
+def sync_user_status(
+    username: str,
+    cfg: dict,
+    bind_pw: str = "",
+    ca_pem: str = "",
+) -> dict | None:
+    """Check if an LDAP user still exists and is enabled, returning updated profile/role or None if removed."""
+    demo.stop()
+    clean_user = (username or "").strip()
+    if not clean_user:
+        raise LdapError("Username is required")
+
+    ldap3, LDAPException = _import_ldap3()
+    server, use_ssl = _build_server(ldap3, cfg, ca_pem=ca_pem)
+    starttls = bool(cfg.get("starttls", False))
+    bind_dn = (cfg.get("bind_dn") or "").strip()
+    base_dn = (cfg.get("base_dn") or "").strip()
+    if not base_dn:
+        raise LdapError("LDAP base_dn is not configured")
+
+    user_filter_tpl = cfg.get("user_filter") or "(&(objectClass=person)(uid={username}))"
+    search_filter = user_filter_tpl.replace("{username}", _escape_filter_chars(clean_user))
+    group_attr = (cfg.get("group_attr") or "memberOf").strip()
+    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", "userAccountControl"]))
+
+    try:
+        conn = _open_connection(ldap3, server, use_ssl, starttls, bind_dn=bind_dn, bind_pw=bind_pw)
+        try:
+            conn.search(search_base=base_dn, search_filter=search_filter, attributes=attrs)
+            entries = list(conn.entries)
+            if not entries:
+                return None
+            if len(entries) > 1:
+                raise LdapError("Ambiguous LDAP user match")
+
+            entry = entries[0]
+            user_dn = str(entry.entry_dn or "").strip()
+            groups = _resolve_groups(conn, entry, user_dn, base_dn, cfg)
+        finally:
+            conn.unbind()
+    except LdapError:
+        raise
+    except LDAPException as exc:
+        raise LdapError(f"LDAP user sync failed: {exc}") from exc
+
+    active = True
+    uac_vals = _entry_attr(entry, "userAccountControl")
+    if uac_vals:
+        try:
+            active = (int(uac_vals[0]) & 2) == 0
+        except ValueError:
+            pass
+
+    display_vals = _entry_attr(entry, "displayName") or _entry_attr(entry, "cn")
+    mail_vals = _entry_attr(entry, "mail")
+
+    return {
+        "active": active,
+        "role": _map_role(groups, cfg),
+        "display_name": display_vals[0] if display_vals else clean_user,
+        "email": mail_vals[0] if mail_vals else "",
     }
 
 

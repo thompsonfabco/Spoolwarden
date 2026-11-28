@@ -241,3 +241,86 @@ def test_demo_mode_blocks_cert_mutations(cert_env, mountable):
             certs.cert_upload(leaf_pem, key_pem=key_pem)
     finally:
         demo.leave()
+
+
+def test_cert_renew_default_398_and_warning_above_398(cert_env):
+    info_default = certs.cert_renew_self()
+    assert 396 <= info_default["days_left"] <= 398
+    assert "warning" not in info_default
+
+    info_long = certs.cert_renew_self(days=400)
+    assert info_long["days_left"] >= 399
+    assert "398" in info_long.get("warning", "")
+
+
+def test_cert_upload_rejects_weak_key_sha1_and_mismatched_chain(cert_env):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    ca_key, ca_cert = _make_ca()
+    other_ca_key, other_ca_cert = _make_ca()
+
+    # 1. Weak RSA-1024 key rejected
+    weak_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    weak_key_pem = weak_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    weak_leaf = _sign_leaf(ca_key, ca_cert, weak_key.public_key()).public_bytes(serialization.Encoding.PEM)
+    with pytest.raises(certs.CertError, match="Weak RSA key size"):
+        certs.cert_upload(weak_leaf, key_pem=weak_key_pem)
+
+    # 2. SHA-1 signed leaf rejected (verified via _verify_leaf_strength since OpenSSL 3 blocks SHA-1 signing)
+    from types import SimpleNamespace
+
+    good_key = ec.generate_private_key(ec.SECP256R1())
+    good_key_pem = good_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    sha1_stub = SimpleNamespace(
+        signature_hash_algorithm=hashes.SHA1(),
+        public_key=lambda: good_key.public_key(),
+    )
+    with pytest.raises(certs.CertError, match="Weak certificate signature"):
+        certs._verify_leaf_strength(sha1_stub)
+
+    # 3. Mismatched intermediate in chain_pem rejected; matching CA succeeds
+    valid_leaf_pem = _sign_leaf(ca_key, ca_cert, good_key.public_key()).public_bytes(serialization.Encoding.PEM)
+    wrong_chain_pem = other_ca_cert.public_bytes(serialization.Encoding.PEM)
+    with pytest.raises(certs.CertError):
+        certs.cert_upload(valid_leaf_pem, key_pem=good_key_pem, chain_pem=wrong_chain_pem)
+
+    good_chain_pem = ca_cert.public_bytes(serialization.Encoding.PEM)
+    uploaded = certs.cert_upload(valid_leaf_pem, key_pem=good_key_pem, chain_pem=good_chain_pem)
+    assert uploaded["chain_length"] == 2
+    assert uploaded["self_signed"] is False
+
+
+def test_check_cert_expiry_alerts_and_mtls_ssl_context(cert_env):
+    import ssl
+
+    certs.cert_renew_self(days=90)
+    assert certs.check_cert_expiry_alerts() is None
+
+    certs.cert_renew_self(days=20)
+    alert_20 = certs.check_cert_expiry_alerts()
+    assert alert_20 is not None
+    assert alert_20["threshold"] == 30
+    assert alert_20["days_left"] <= 20
+
+    certs.cert_renew_self(days=5)
+    alert_5 = certs.check_cert_expiry_alerts()
+    assert alert_5 is not None
+    assert alert_5["threshold"] == 7
+    assert alert_5["days_left"] <= 5
+
+    assert certs.mtls_ssl_context("") is None
+    assert certs.mtls_ssl_context("   ") is None
+
+    _, ca_cert = _make_ca()
+    ca_pem = ca_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+    ctx = certs.mtls_ssl_context(ca_pem)
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.verify_mode == ssl.CERT_OPTIONAL

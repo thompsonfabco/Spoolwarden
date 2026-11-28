@@ -374,6 +374,8 @@ def _enterprise_info(cfg: dict, on: frozenset[str]) -> dict:
         methods.append("ldap")
     if toggles.get("saml_sso"):
         methods.append("saml")
+    if toggles.get("oidc_sso"):
+        methods.append("oidc")
     return {
         "enabled": True,
         "login_required": bool(toggles.get("multiuser_login")),
@@ -402,17 +404,64 @@ def _verify_enterprise_token(token: str) -> tuple[dict | None, str | None]:
         "role": role_id,
         "permissions": [k for k, lvl in perms.items() if lvl > 0],
         "session_id": sess["id"],
+        "must_change_password": bool(u.get("must_change_password")) or bool(sess.get("must_change_password")),
     }, None
+
+
+def _verify_service_account_token(token: str, client_ip: str) -> dict | None:
+    """Verify an Enterprise `fka_` service account Bearer token."""
+    if "enterprise" not in modules.enabled(config.load()):
+        return None
+    from . import enterprise
+    sa_mod = getattr(enterprise, "service_accounts", None)
+    if sa_mod is None:
+        try:
+            from .enterprise import service_accounts as sa_mod
+        except ImportError:
+            return None
+    return sa_mod.verify_token(token, client_ip=client_ip)
+
+
+def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None = None) -> bool:
+    """True when Enterprise multi-user mode forbids legacy paired device tokens."""
+    if scope in ("station", "web"):
+        return False
+    if "enterprise" not in modules.enabled(config.load()):
+        return False
+    from . import enterprise
+    toggles = enterprise.policy.load_policy().get("toggles") or {}
+    if not (bool(toggles.get("multiuser_login")) and not bool(toggles.get("allow_legacy_device_tokens", True))):
+        return False
+    if device is not None and (
+        device in (INTAKE_DEVICE, CLI_DEVICE)
+        or any(d["id"] == device and d["name"] in (INTAKE_DEVICE, CLI_DEVICE) for d in pairing.devices())
+    ):
+        return False
+    return True
+
+
+def _emit_auth_denied(path: str, method: str, required: str, actor: dict) -> None:
+    try:
+        event_sink.emit(
+            "auth.denied",
+            {"type": "hub", "id": path},
+            {"method": method, "path": path, "required": required},
+            actor=actor,
+        )
+    except Exception:
+        pass
 
 
 def _rbac_denied(user: dict, method: str, path: str) -> str | None:
     """When `rbac` is on, return the required permission name if `user` lacks it, else None."""
+    if path.startswith("/api/auth/"):
+        return None
     from . import enterprise
     if not enterprise.policy.get_toggles().get("rbac"):
         return None
     req = enterprise.rbac.route_permission(method, path)
     if req is None:
-        return None
+        return "unmapped"
     fn_key, need_level = req
     if enterprise.rbac.allows(user.get("role", ""), fn_key, need_level):
         return None
@@ -432,6 +481,8 @@ def _authed(fn):
         path = request.scope["path"]
         if got is not None:
             device, scope = got
+            if await run_in_threadpool(_legacy_device_tokens_disabled, device, scope):
+                return _err(403, "legacy_tokens_disabled", "Enterprise multi-user mode requires user authentication")
             if scope == "station" and not request.url.path.startswith(STATION_PREFIX):
                 return _err(403, "forbidden", "the intake station's token is for the station's routes only")
             if (scope == "web" and not _web_may(request.method, path)
@@ -456,6 +507,25 @@ def _authed(fn):
                 return await fn(request)
 
         if raw_tok:
+            if raw_tok.startswith("fka_"):
+                from .setup_page import SetupPage
+                client_ip = await run_in_threadpool(SetupPage._effective_client_ip, request)
+                sa = await run_in_threadpool(_verify_service_account_token, raw_tok, client_ip)
+                if sa is not None:
+                    if path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS:
+                        return _err(403, "forbidden", "this route is for the web unit only")
+                    sa_user = {**sa, "username": sa.get("name") or sa["id"]}
+                    actor = {"type": "service", "id": sa["id"], "name": sa["name"]}
+                    denied = await run_in_threadpool(_rbac_denied, sa_user, request.method, path)
+                    if denied is not None:
+                        await run_in_threadpool(_emit_auth_denied, path, request.method, denied, actor)
+                        return _err(403, "forbidden", f"permission denied: {denied} required")
+                    request.state.user = sa_user
+                    request.state.device = f"service:{sa['id']}"
+                    request.state.token = raw_tok
+                    with event_sink.acting(actor):
+                        return await fn(request)
+                return _err(401, "unauthorized", "invalid or revoked service account token")
             user, err_code = await run_in_threadpool(_verify_enterprise_token, raw_tok)
             if err_code == "session_expired":
                 return JSONResponse(
@@ -463,15 +533,22 @@ def _authed(fn):
                     status_code=401,
                 )
             if user is not None:
+                if user.get("must_change_password") and path not in (
+                    "/api/auth/me",
+                    "/api/auth/logout",
+                    "/api/auth/change-password",
+                ):
+                    return _err(403, "password_change_required", "password change required")
                 if path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS:
                     return _err(403, "forbidden", "this route is for the web unit only")
+                actor = {"type": "user", "id": user["id"], "name": user["username"]}
                 denied = await run_in_threadpool(_rbac_denied, user, request.method, path)
                 if denied is not None:
+                    await run_in_threadpool(_emit_auth_denied, path, request.method, denied, actor)
                     return _err(403, "forbidden", f"permission denied: {denied} required")
                 request.state.user = user
                 request.state.device = f"user:{user['id']}"
                 request.state.token = raw_tok
-                actor = {"type": "user", "id": user["id"], "name": user["username"]}
                 with event_sink.acting(actor):
                     return await fn(request)
 
@@ -1391,49 +1468,118 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if not isinstance(password, str) or not password:
             raise BadRequest("password is required", "password")
         from . import enterprise
+        from .setup_page import SetupPage
 
-        def _do_login() -> dict:
+        def _do_login() -> dict | JSONResponse:
             pol = enterprise.policy.load_policy()
             toggles = pol.get("toggles") or {}
+            pw_cfg = pol.get("password") or {}
+            client_ip = SetupPage._effective_client_ip(request)
+            retry_after = enterprise.sessions.check_ip_rate_limit(
+                client_ip,
+                "auth_login",
+                int(pw_cfg.get("ip_rate_max", 20)),
+                int(pw_cfg.get("ip_rate_window_s", 300)),
+            )
+            if retry_after > 0:
+                return JSONResponse(
+                    {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                )
             uname = username.strip()
             user = None
             auth_method = "local"
-            if toggles.get("local_accounts"):
-                try:
-                    user = enterprise.users.authenticate_local(uname, password, policy=pol)
-                except demo.DemoError:
-                    raise
-                except Exception as local_err:  # noqa: BLE001 - fall back to LDAP if enabled
-                    if not toggles.get("ldap_sso"):
-                        raise local_err
-            elif not toggles.get("ldap_sso"):
-                raise enterprise.users.UserError("Local and LDAP login are disabled")
+            try:
+                if toggles.get("local_accounts"):
+                    try:
+                        user = enterprise.users.authenticate_local(uname, password, policy=pol)
+                    except demo.DemoError:
+                        raise
+                    except enterprise.users.AuthError as local_err:
+                        if not toggles.get("ldap_sso") or getattr(local_err, "reason", None) not in ("not_found", "non_local"):
+                            raise local_err
+                elif not toggles.get("ldap_sso"):
+                    raise enterprise.users.UserError("Local and LDAP login are disabled")
 
-            if user is None:
-                ldap_cfg = pol.get("ldap") or {}
-                bind_pw = enterprise.users.get_secret("ldap_bind_pw") or ""
-                ca_pem = enterprise.users.get_secret("ca_bundle") or ""
-                ext = enterprise.ldap_auth.authenticate_ldap(
-                    uname, password, ldap_cfg, bind_pw=bind_pw, ca_pem=ca_pem,
+                if user is None:
+                    ldap_cfg = pol.get("ldap") or {}
+                    bind_pw = enterprise.users.get_secret("ldap_bind_pw") or ""
+                    ca_pem = enterprise.users.get_secret("ca_bundle") or ""
+                    auth_method = "ldap"
+                    ext = enterprise.ldap_auth.authenticate_ldap(
+                        uname, password, ldap_cfg, bind_pw=bind_pw, ca_pem=ca_pem,
+                    )
+                    if ldap_cfg.get("jit_provision", True):
+                        user = enterprise.users.upsert_external_user(
+                            "ldap",
+                            ext["external_id"],
+                            ext["username"],
+                            ext["role"],
+                            display_name=ext.get("display_name", ""),
+                            email=ext.get("email", ""),
+                        )
+                    else:
+                        user = enterprise.users.get_by_username(ext["username"])
+                        if user is None or not user.get("active", True):
+                            raise enterprise.users.AuthError("Account not provisioned or disabled", reason="not_provisioned")
+            except demo.DemoError:
+                raise
+            except Exception as exc:
+                try:
+                    reason = getattr(exc, "reason", None) or getattr(exc, "code", None) or "bad_credentials"
+                    event_sink.emit(
+                        "auth.login_failed",
+                        {"type": "hub", "id": uname},
+                        {"username": uname, "method": auth_method, "ip": client_ip, "reason": str(reason)},
+                        actor={"type": "hub", "id": "", "name": ""},
+                    )
+                except Exception:
+                    pass
+                raise
+
+            mfa_enrolled = bool(user.get("mfa_enabled"))
+            mfa_required = (
+                bool(toggles.get("mfa_enabled"))
+                or mfa_enrolled
+                or (bool(toggles.get("mfa_require_admins")) and user.get("role") == "administrator")
+                or (bool(toggles.get("mfa_require_all_local")) and auth_method == "local")
+            )
+            if mfa_required and mfa_enrolled:
+                mfa_token = enterprise.sessions.create_mfa_challenge(user, auth_method, client_type=client)
+                return {"mfa_required": True, "mfa_token": mfa_token}
+
+            max_age_days = int(pw_cfg.get("max_age_days") or 0)
+            expired = enterprise.users.is_password_expired(user, max_age_days)
+            must_change = bool(user.get("must_change_password")) or expired
+            raw_token, _sess = enterprise.sessions.create_session(
+                user,
+                kind="client",
+                auth_method=auth_method,
+                client_ip=client_ip,
+                user_agent=request.headers.get("user-agent", ""),
+                must_change_password=must_change,
+            )
+            try:
+                event_sink.emit(
+                    "auth.login",
+                    {"type": "hub", "id": uname},
+                    {"method": auth_method, "ip": client_ip, "surface": client or "api"},
+                    actor={"type": "user", "id": user["id"], "name": user["username"]},
                 )
-                user = enterprise.users.upsert_external_user(
-                    "ldap",
-                    ext["external_id"],
-                    ext["username"],
-                    ext["role"],
-                    display_name=ext.get("display_name", ""),
-                    email=ext.get("email", ""),
-                )
-                auth_method = "ldap"
-            raw_token, _sess = enterprise.sessions.create_session(user, kind="client", auth_method=auth_method)
+            except Exception:
+                pass
             perms = enterprise.rbac.effective_permissions(user["role"])
-            return {
+            out: dict = {
                 "token": raw_token,
                 "user": {"id": user["id"], "username": user["username"]},
                 "role": user["role"],
                 "permissions": [k for k, lvl in perms.items() if lvl > 0],
                 "client": client,
             }
+            if must_change:
+                out["must_change_password"] = True
+            return out
 
         try:
             res = await run_in_threadpool(_do_login)
@@ -1442,6 +1588,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         except Exception as e:  # noqa: BLE001 - auth errors return 401
             code = getattr(e, "code", None) or "invalid_credentials"
             return _err(401, str(code), str(e) or "invalid username or password")
+        if isinstance(res, JSONResponse):
+            return res
         return JSONResponse(res)
 
     @_handle

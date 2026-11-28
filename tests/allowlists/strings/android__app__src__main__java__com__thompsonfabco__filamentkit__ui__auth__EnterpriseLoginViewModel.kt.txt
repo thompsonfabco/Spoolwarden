@@ -7,6 +7,10 @@ android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginV
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | code_challenge | wire identifier (PKCE query parameter), never shown
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | code_challenge_method | wire identifier (PKCE query parameter), never shown
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | error | wire identifier (OAuth/SAML callback query parameter), never shown
+android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | mfa_required | wire code (login MFA challenge), never shown
+android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | mfa_token_required | wire code (login MFA token required), never shown
+android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | must_change_password | wire code (login password change required), never shown
+android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | password_change_required | wire code (login password change required), never shown
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | pending_pkce_verifier | SavedStateHandle key for PKCE verifier, never shown
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | redirect_uri | wire identifier (PKCE query parameter), never shown
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/auth/EnterpriseLoginViewModel.kt | spoolwarden://auth/callback | Android deep-link callback URI, never shown

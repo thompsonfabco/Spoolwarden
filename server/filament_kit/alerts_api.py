@@ -535,6 +535,21 @@ def words(ev: dict) -> tuple[str, str]:
         surface = _d(ev, "surface")
         title = say("event_auth_logout", user=user)
         return title, ", ".join(p for p in (user, surface) if p)
+    if kind == "auth.denied":
+        user = _actor_name(ev)
+        method, path, required = _d(ev, "method"), _d(ev, "path"), _d(ev, "required")
+        title = f"Access denied for {user}" if user else "Access denied"
+        return title, ", ".join(p for p in (method, path, required) if p)
+    if kind == "auth.mfa_enrolled":
+        username = _d(ev, "username") or _actor_name(ev)
+        method = _d(ev, "method")
+        title = f"MFA enrolled for {username}" if username else "MFA enrolled"
+        return title, ", ".join(p for p in (username, method) if p)
+    if kind == "auth.mfa_failed":
+        username = _d(ev, "username") or _actor_name(ev)
+        method, ip, reason = _d(ev, "method"), _d(ev, "ip"), _d(ev, "reason")
+        title = f"MFA failed for {username}" if username else "MFA verification failed"
+        return title, ", ".join(p for p in (username, method, reason, ip) if p)
     if kind == "enterprise.user_changed":
         target = _d(ev, "target") or sub.get("name") or sub.get("id") or ""
         action, role = _d(ev, "action"), _d(ev, "role")
@@ -544,11 +559,33 @@ def words(ev: dict) -> tuple[str, str]:
         setting, state = _d(ev, "setting"), _d(ev, "state")
         title = say("event_enterprise_policy_changed", policy=setting)
         return title, ", ".join(p for p in (setting, state) if p)
+    if kind == "enterprise.role_changed":
+        role, action = _d(ev, "role"), _d(ev, "action")
+        title = f"Role {role} {action}".strip() if (role or action) else "Enterprise role changed"
+        return title, ", ".join(p for p in (role, action) if p)
+    if kind == "enterprise.session_revoked":
+        target = _d(ev, "target") or sub.get("name") or sub.get("id") or ""
+        sid, reason = _d(ev, "session_id"), _d(ev, "reason")
+        title = f"Session revoked for {target}" if target else "Enterprise session revoked"
+        return title, ", ".join(p for p in (target, sid, reason) if p)
+    if kind == "enterprise.sso_changed":
+        provider, action = _d(ev, "provider"), _d(ev, "action")
+        title = f"SSO {provider} {action}".strip() if (provider or action) else "Enterprise SSO updated"
+        return title, ", ".join(p for p in (provider, action) if p)
+    if kind == "enterprise.service_account_changed":
+        target = _d(ev, "target") or sub.get("name") or sub.get("id") or ""
+        action, role = _d(ev, "action"), _d(ev, "role")
+        title = f"Service account {target} {action}".strip() if (target or action) else "Service account changed"
+        return title, ", ".join(p for p in (target, action, role) if p)
     if kind == "cert.changed":
         action, subject = _d(ev, "action"), _d(ev, "subject")
         expires = _d(ev, "expires")
         title = say("event_cert_changed", action=action)
         return title, ", ".join(p for p in (action, subject, expires) if p)
+    if kind == "cert.expiring":
+        subject, expires, days_left = _d(ev, "subject"), _d(ev, "expires"), _d(ev, "days_left")
+        title = f"Certificate expiring for {subject}" if subject else "Certificate expiring"
+        return title, ", ".join(p for p in (subject, expires, days_left) if p)
     return kind, ""
 
 

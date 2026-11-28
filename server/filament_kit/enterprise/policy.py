@@ -36,6 +36,15 @@ TOGGLE_KEYS = (
     "saml_sso",
     "activity_audit",
     "cert_management",
+    "allow_legacy_device_tokens",
+    "mfa_enabled",
+    "mfa_require_admins",
+    "mfa_require_all_local",
+    "siem_forwarding",
+    "oidc_sso",
+    "scim_enabled",
+    "acme_enabled",
+    "mtls_enabled",
 )
 
 DEFAULTS: dict = {
@@ -48,16 +57,32 @@ DEFAULTS: dict = {
         "saml_sso": False,
         "activity_audit": True,
         "cert_management": True,
+        "allow_legacy_device_tokens": True,
+        "mfa_enabled": False,
+        "mfa_require_admins": False,
+        "mfa_require_all_local": False,
+        "siem_forwarding": False,
+        "oidc_sso": False,
+        "scim_enabled": False,
+        "acme_enabled": False,
+        "mtls_enabled": False,
     },
     "sessions": {
         "browser_idle_s": 28800,
         "browser_abs_s": 86400,
         "client_sliding_s": 2592000,
+        "client_abs_s": 7776000,
+        "max_sessions_per_user": 10,
     },
     "password": {
         "min_length": 12,
         "lock_max": 5,
         "lock_window_s": 600,
+        "history_count": 5,
+        "check_common": True,
+        "max_age_days": 0,
+        "ip_rate_max": 20,
+        "ip_rate_window_s": 300,
     },
     "ldap": {
         "url": "",
@@ -67,6 +92,9 @@ DEFAULTS: dict = {
         "user_filter": "(&(objectClass=person)(uid={username}))",
         "group_attr": "memberOf",
         "group_map": {},
+        "group_rules": [],
+        "nested_groups": False,
+        "sync_interval_s": 0,
         "default_role": "viewer",
         "jit_provision": True,
         "verify_tls": True,
@@ -77,10 +105,42 @@ DEFAULTS: dict = {
         "idp_sso_url": "",
         "idp_slo_url": "",
         "idp_cert_pem": "",
+        "idp_certs_pem": [],
+        "sign_requests": False,
         "role_attr": "groups",
         "group_map": {},
+        "group_rules": [],
         "default_role": "viewer",
         "jit_provision": True,
+    },
+    "oidc": {
+        "enabled": False,
+        "issuer_url": "",
+        "client_id": "",
+        "redirect_uri": "",
+        "scopes": "openid profile email groups",
+        "groups_claim": "groups",
+        "group_rules": [],
+        "default_role": "viewer",
+        "jit_provision": True,
+    },
+    "siem": {
+        "syslog_host": "",
+        "syslog_port": 6514,
+        "syslog_tls": True,
+        "webhook_url": "",
+        "format": "json",
+        "retention_days": 90,
+    },
+    "acme": {
+        "directory_url": "https://acme-v02.api.letsencrypt.org/directory",
+        "email": "",
+        "domains": [],
+        "renew_days_before": 30,
+    },
+    "network": {
+        "trusted_proxies": [],
+        "admin_allowlist": [],
     },
 }
 
@@ -192,6 +252,26 @@ def _parse_int(val: object, default: int, minimum: int = 1) -> int:
     return max(minimum, parsed)
 
 
+def _normalize_group_rules(raw_rules: object) -> list[dict[str, str]]:
+    if not isinstance(raw_rules, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in raw_rules:
+        if not isinstance(item, dict):
+            continue
+        grp = str(item.get("group", "")).strip()
+        role = str(item.get("role", "")).strip()
+        if grp and role:
+            out.append({"group": grp, "role": role})
+    return out
+
+
+def _normalize_str_list(raw_list: object) -> list[str]:
+    if not isinstance(raw_list, list):
+        return []
+    return [str(v).strip() for v in raw_list if v is not None and str(v).strip()]
+
+
 def _normalize_policy(data: dict | None) -> dict:
     out = copy.deepcopy(DEFAULTS)
     if not isinstance(data, dict):
@@ -207,40 +287,114 @@ def _normalize_policy(data: dict | None) -> dict:
     if isinstance(raw_sessions, dict):
         for key, default in DEFAULTS["sessions"].items():
             if key in raw_sessions:
-                out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=60)
+                minimum = 1 if key == "max_sessions_per_user" else 60
+                out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=minimum)
 
     raw_pw = data.get("password")
     if isinstance(raw_pw, dict):
         out["password"]["min_length"] = _parse_int(raw_pw.get("min_length"), DEFAULTS["password"]["min_length"], minimum=8)
         out["password"]["lock_max"] = _parse_int(raw_pw.get("lock_max"), DEFAULTS["password"]["lock_max"], minimum=1)
         out["password"]["lock_window_s"] = _parse_int(raw_pw.get("lock_window_s"), DEFAULTS["password"]["lock_window_s"], minimum=10)
+        out["password"]["history_count"] = _parse_int(raw_pw.get("history_count"), DEFAULTS["password"]["history_count"], minimum=0)
+        if "check_common" in raw_pw:
+            out["password"]["check_common"] = _parse_bool(raw_pw["check_common"], DEFAULTS["password"]["check_common"])
+        out["password"]["max_age_days"] = _parse_int(raw_pw.get("max_age_days"), DEFAULTS["password"]["max_age_days"], minimum=0)
+        out["password"]["ip_rate_max"] = _parse_int(raw_pw.get("ip_rate_max"), DEFAULTS["password"]["ip_rate_max"], minimum=1)
+        out["password"]["ip_rate_window_s"] = _parse_int(raw_pw.get("ip_rate_window_s"), DEFAULTS["password"]["ip_rate_window_s"], minimum=10)
 
     raw_ldap = data.get("ldap")
     if isinstance(raw_ldap, dict):
         for key in ("url", "bind_dn", "base_dn", "user_filter", "group_attr", "default_role"):
             if key in raw_ldap and raw_ldap[key] is not None:
                 out["ldap"][key] = str(raw_ldap[key])
-        for key in ("starttls", "jit_provision", "verify_tls"):
+        for key in ("starttls", "jit_provision", "verify_tls", "nested_groups"):
             if key in raw_ldap:
                 out["ldap"][key] = _parse_bool(raw_ldap[key], out["ldap"][key])
+        if "sync_interval_s" in raw_ldap:
+            out["ldap"]["sync_interval_s"] = _parse_int(raw_ldap["sync_interval_s"], DEFAULTS["ldap"]["sync_interval_s"], minimum=0)
         if isinstance(raw_ldap.get("group_map"), dict):
             out["ldap"]["group_map"] = {
                 str(k): str(v) for k, v in raw_ldap["group_map"].items() if str(k).strip() and str(v).strip()
             }
+        if "group_rules" in raw_ldap:
+            out["ldap"]["group_rules"] = _normalize_group_rules(raw_ldap["group_rules"])
 
     raw_saml = data.get("saml")
     if isinstance(raw_saml, dict):
         for key in ("sp_base_url", "idp_entity_id", "idp_sso_url", "idp_slo_url", "idp_cert_pem", "role_attr", "default_role"):
             if key in raw_saml and raw_saml[key] is not None:
                 out["saml"][key] = str(raw_saml[key])
-        if "jit_provision" in raw_saml:
-            out["saml"]["jit_provision"] = _parse_bool(raw_saml["jit_provision"], out["saml"]["jit_provision"])
+        for key in ("jit_provision", "sign_requests"):
+            if key in raw_saml:
+                out["saml"][key] = _parse_bool(raw_saml[key], out["saml"][key])
         if isinstance(raw_saml.get("group_map"), dict):
             out["saml"]["group_map"] = {
                 str(k): str(v) for k, v in raw_saml["group_map"].items() if str(k).strip() and str(v).strip()
             }
+        if "group_rules" in raw_saml:
+            out["saml"]["group_rules"] = _normalize_group_rules(raw_saml["group_rules"])
+        if "idp_certs_pem" in raw_saml:
+            out["saml"]["idp_certs_pem"] = _normalize_str_list(raw_saml["idp_certs_pem"])
+        if not out["saml"]["idp_certs_pem"] and out["saml"]["idp_cert_pem"].strip():
+            out["saml"]["idp_certs_pem"] = [out["saml"]["idp_cert_pem"].strip()]
+        elif out["saml"]["idp_certs_pem"] and not out["saml"]["idp_cert_pem"].strip():
+            out["saml"]["idp_cert_pem"] = out["saml"]["idp_certs_pem"][0]
+
+    raw_oidc = data.get("oidc")
+    if isinstance(raw_oidc, dict):
+        for key in ("issuer_url", "client_id", "redirect_uri", "scopes", "groups_claim", "default_role"):
+            if key in raw_oidc and raw_oidc[key] is not None:
+                out["oidc"][key] = str(raw_oidc[key])
+        for key in ("enabled", "jit_provision"):
+            if key in raw_oidc:
+                out["oidc"][key] = _parse_bool(raw_oidc[key], out["oidc"][key])
+        if "group_rules" in raw_oidc:
+            out["oidc"]["group_rules"] = _normalize_group_rules(raw_oidc["group_rules"])
+
+    raw_siem = data.get("siem")
+    if isinstance(raw_siem, dict):
+        for key in ("syslog_host", "webhook_url", "format"):
+            if key in raw_siem and raw_siem[key] is not None:
+                out["siem"][key] = str(raw_siem[key])
+        if "syslog_tls" in raw_siem:
+            out["siem"]["syslog_tls"] = _parse_bool(raw_siem["syslog_tls"], out["siem"]["syslog_tls"])
+        if "syslog_port" in raw_siem:
+            out["siem"]["syslog_port"] = _parse_int(raw_siem["syslog_port"], DEFAULTS["siem"]["syslog_port"], minimum=1)
+        if "retention_days" in raw_siem:
+            out["siem"]["retention_days"] = _parse_int(raw_siem["retention_days"], DEFAULTS["siem"]["retention_days"], minimum=1)
+
+    raw_acme = data.get("acme")
+    if isinstance(raw_acme, dict):
+        for key in ("directory_url", "email"):
+            if key in raw_acme and raw_acme[key] is not None:
+                out["acme"][key] = str(raw_acme[key])
+        if "renew_days_before" in raw_acme:
+            out["acme"]["renew_days_before"] = _parse_int(raw_acme["renew_days_before"], DEFAULTS["acme"]["renew_days_before"], minimum=1)
+        if "domains" in raw_acme:
+            out["acme"]["domains"] = _normalize_str_list(raw_acme["domains"])
+
+    raw_net = data.get("network")
+    if isinstance(raw_net, dict):
+        for key in ("trusted_proxies", "admin_allowlist"):
+            if key in raw_net:
+                out["network"][key] = _normalize_str_list(raw_net[key])
 
     return out
+
+
+def _parse_group_rules_xml(parent: ET.Element) -> list[dict[str, str]]:
+    gr_el = parent.find("group_rules")
+    if gr_el is None:
+        return []
+    rules: list[dict[str, str]] = []
+    for e in gr_el:
+        if e.tag not in ("rule", "entry"):
+            continue
+        grp = e.attrib.get("group", "").strip()
+        role = e.attrib.get("role", "").strip()
+        if grp and role:
+            rules.append({"group": grp, "role": role})
+    return rules
 
 
 def _parse_xml(raw: bytes) -> dict:
@@ -253,7 +407,17 @@ def _parse_xml(raw: bytes) -> dict:
     if root.tag != "enterprise-policy":
         raise PolicyError("Invalid enterprise policy root element")
 
-    data: dict = {"toggles": {}, "sessions": {}, "password": {}, "ldap": {}, "saml": {}}
+    data: dict = {
+        "toggles": {},
+        "sessions": {},
+        "password": {},
+        "ldap": {},
+        "saml": {},
+        "oidc": {},
+        "siem": {},
+        "acme": {},
+        "network": {},
+    }
 
     toggles_el = root.find("toggles")
     if toggles_el is not None:
@@ -276,7 +440,7 @@ def _parse_xml(raw: bytes) -> dict:
 
     ldap_el = root.find("ldap")
     if ldap_el is not None:
-        for key in ("url", "starttls", "bind_dn", "base_dn", "user_filter", "group_attr", "default_role", "jit_provision", "verify_tls"):
+        for key in ("url", "starttls", "bind_dn", "base_dn", "user_filter", "group_attr", "nested_groups", "sync_interval_s", "default_role", "jit_provision", "verify_tls"):
             if key in ldap_el.attrib:
                 data["ldap"][key] = ldap_el.attrib[key]
         gm_el = ldap_el.find("group_map")
@@ -286,15 +450,22 @@ def _parse_xml(raw: bytes) -> dict:
                 for e in gm_el.findall("entry")
                 if e.attrib.get("group") and e.attrib.get("role")
             }
+        if ldap_el.find("group_rules") is not None:
+            data["ldap"]["group_rules"] = _parse_group_rules_xml(ldap_el)
 
     saml_el = root.find("saml")
     if saml_el is not None:
-        for key in ("sp_base_url", "idp_entity_id", "idp_sso_url", "idp_slo_url", "role_attr", "default_role", "jit_provision"):
+        for key in ("sp_base_url", "idp_entity_id", "idp_sso_url", "idp_slo_url", "sign_requests", "role_attr", "default_role", "jit_provision"):
             if key in saml_el.attrib:
                 data["saml"][key] = saml_el.attrib[key]
         cert_el = saml_el.find("idp_cert_pem")
         if cert_el is not None and cert_el.text is not None:
             data["saml"]["idp_cert_pem"] = cert_el.text
+        certs_el = saml_el.find("idp_certs_pem")
+        if certs_el is not None:
+            data["saml"]["idp_certs_pem"] = [
+                c.text.strip() for c in certs_el.findall("cert") if c.text and c.text.strip()
+            ]
         gm_el = saml_el.find("group_map")
         if gm_el is not None:
             data["saml"]["group_map"] = {
@@ -302,8 +473,53 @@ def _parse_xml(raw: bytes) -> dict:
                 for e in gm_el.findall("entry")
                 if e.attrib.get("group") and e.attrib.get("role")
             }
+        if saml_el.find("group_rules") is not None:
+            data["saml"]["group_rules"] = _parse_group_rules_xml(saml_el)
+
+    oidc_el = root.find("oidc")
+    if oidc_el is not None:
+        for key in ("enabled", "issuer_url", "client_id", "redirect_uri", "scopes", "groups_claim", "default_role", "jit_provision"):
+            if key in oidc_el.attrib:
+                data["oidc"][key] = oidc_el.attrib[key]
+        if oidc_el.find("group_rules") is not None:
+            data["oidc"]["group_rules"] = _parse_group_rules_xml(oidc_el)
+
+    siem_el = root.find("siem")
+    if siem_el is not None:
+        for key in DEFAULTS["siem"]:
+            if key in siem_el.attrib:
+                data["siem"][key] = siem_el.attrib[key]
+
+    acme_el = root.find("acme")
+    if acme_el is not None:
+        for key in ("directory_url", "email", "renew_days_before"):
+            if key in acme_el.attrib:
+                data["acme"][key] = acme_el.attrib[key]
+        domains_el = acme_el.find("domains")
+        if domains_el is not None:
+            data["acme"]["domains"] = [
+                d.text.strip() for d in domains_el.findall("domain") if d.text and d.text.strip()
+            ]
+
+    net_el = root.find("network")
+    if net_el is not None:
+        for key in ("trusted_proxies", "admin_allowlist"):
+            sub_el = net_el.find(key)
+            if sub_el is not None:
+                data["network"][key] = [
+                    e.text.strip() for e in sub_el.findall("entry") if e.text and e.text.strip()
+                ]
 
     return _normalize_policy(data)
+
+
+def _render_group_rules(lines: list[str], rules: list[dict], indent: str = "    ") -> None:
+    lines.append(f"{indent}<group_rules>")
+    for rule in rules:
+        lines.append(
+            f"{indent}  <rule group={quoteattr(str(rule['group']))} role={quoteattr(str(rule['role']))}/>"
+        )
+    lines.append(f"{indent}</group_rules>")
 
 
 def _render_xml(pol: dict) -> bytes:
@@ -318,14 +534,21 @@ def _render_xml(pol: dict) -> bytes:
     lines.append(
         f'  <sessions browser_idle_s={quoteattr(str(int(s["browser_idle_s"])))} '
         f'browser_abs_s={quoteattr(str(int(s["browser_abs_s"])))} '
-        f'client_sliding_s={quoteattr(str(int(s["client_sliding_s"])))}/>'
+        f'client_sliding_s={quoteattr(str(int(s["client_sliding_s"])))} '
+        f'client_abs_s={quoteattr(str(int(s["client_abs_s"])))} '
+        f'max_sessions_per_user={quoteattr(str(int(s["max_sessions_per_user"])))}/>'
     )
 
     p = pol["password"]
     lines.append(
         f'  <password min_length={quoteattr(str(int(p["min_length"])))} '
         f'lock_max={quoteattr(str(int(p["lock_max"])))} '
-        f'lock_window_s={quoteattr(str(int(p["lock_window_s"])))}/>'
+        f'lock_window_s={quoteattr(str(int(p["lock_window_s"])))} '
+        f'history_count={quoteattr(str(int(p["history_count"])))} '
+        f'check_common={quoteattr("true" if p["check_common"] else "false")} '
+        f'max_age_days={quoteattr(str(int(p["max_age_days"])))} '
+        f'ip_rate_max={quoteattr(str(int(p["ip_rate_max"])))} '
+        f'ip_rate_window_s={quoteattr(str(int(p["ip_rate_window_s"])))}/>'
     )
 
     ld = pol["ldap"]
@@ -336,6 +559,8 @@ def _render_xml(pol: dict) -> bytes:
         f'base_dn={quoteattr(str(ld["base_dn"]))} '
         f'user_filter={quoteattr(str(ld["user_filter"]))} '
         f'group_attr={quoteattr(str(ld["group_attr"]))} '
+        f'nested_groups={quoteattr("true" if ld["nested_groups"] else "false")} '
+        f'sync_interval_s={quoteattr(str(int(ld["sync_interval_s"])))} '
         f'default_role={quoteattr(str(ld["default_role"]))} '
         f'jit_provision={quoteattr("true" if ld["jit_provision"] else "false")} '
         f'verify_tls={quoteattr("true" if ld["verify_tls"] else "false")}>'
@@ -344,6 +569,7 @@ def _render_xml(pol: dict) -> bytes:
     for grp, role in ld.get("group_map", {}).items():
         lines.append(f"      <entry group={quoteattr(str(grp))} role={quoteattr(str(role))}/>")
     lines.append("    </group_map>")
+    _render_group_rules(lines, ld.get("group_rules", []))
     lines.append("  </ldap>")
 
     sm = pol["saml"]
@@ -352,16 +578,68 @@ def _render_xml(pol: dict) -> bytes:
         f'idp_entity_id={quoteattr(str(sm["idp_entity_id"]))} '
         f'idp_sso_url={quoteattr(str(sm["idp_sso_url"]))} '
         f'idp_slo_url={quoteattr(str(sm["idp_slo_url"]))} '
+        f'sign_requests={quoteattr("true" if sm["sign_requests"] else "false")} '
         f'role_attr={quoteattr(str(sm["role_attr"]))} '
         f'default_role={quoteattr(str(sm["default_role"]))} '
         f'jit_provision={quoteattr("true" if sm["jit_provision"] else "false")}>'
     )
     lines.append(f"    <idp_cert_pem>{escape(str(sm.get('idp_cert_pem', '')))}</idp_cert_pem>")
+    lines.append("    <idp_certs_pem>")
+    for cert in sm.get("idp_certs_pem", []):
+        lines.append(f"      <cert>{escape(str(cert))}</cert>")
+    lines.append("    </idp_certs_pem>")
     lines.append("    <group_map>")
     for grp, role in sm.get("group_map", {}).items():
         lines.append(f"      <entry group={quoteattr(str(grp))} role={quoteattr(str(role))}/>")
     lines.append("    </group_map>")
+    _render_group_rules(lines, sm.get("group_rules", []))
     lines.append("  </saml>")
+
+    oc = pol["oidc"]
+    lines.append(
+        f'  <oidc enabled={quoteattr("true" if oc["enabled"] else "false")} '
+        f'issuer_url={quoteattr(str(oc["issuer_url"]))} '
+        f'client_id={quoteattr(str(oc["client_id"]))} '
+        f'redirect_uri={quoteattr(str(oc["redirect_uri"]))} '
+        f'scopes={quoteattr(str(oc["scopes"]))} '
+        f'groups_claim={quoteattr(str(oc["groups_claim"]))} '
+        f'default_role={quoteattr(str(oc["default_role"]))} '
+        f'jit_provision={quoteattr("true" if oc["jit_provision"] else "false")}>'
+    )
+    _render_group_rules(lines, oc.get("group_rules", []))
+    lines.append("  </oidc>")
+
+    si = pol["siem"]
+    lines.append(
+        f'  <siem syslog_host={quoteattr(str(si["syslog_host"]))} '
+        f'syslog_port={quoteattr(str(int(si["syslog_port"])))} '
+        f'syslog_tls={quoteattr("true" if si["syslog_tls"] else "false")} '
+        f'webhook_url={quoteattr(str(si["webhook_url"]))} '
+        f'format={quoteattr(str(si["format"]))} '
+        f'retention_days={quoteattr(str(int(si["retention_days"])))}/>'
+    )
+
+    ac = pol["acme"]
+    lines.append(
+        f'  <acme directory_url={quoteattr(str(ac["directory_url"]))} '
+        f'email={quoteattr(str(ac["email"]))} '
+        f'renew_days_before={quoteattr(str(int(ac["renew_days_before"])))}>'
+    )
+    lines.append("    <domains>")
+    for dom in ac.get("domains", []):
+        lines.append(f"      <domain>{escape(str(dom))}</domain>")
+    lines.append("    </domains>")
+    lines.append("  </acme>")
+
+    nw = pol["network"]
+    lines.append("  <network>")
+    for key in ("trusted_proxies", "admin_allowlist"):
+        lines.append(f"    <{key}>")
+        for val in nw.get(key, []):
+            lines.append(f"      <entry>{escape(str(val))}</entry>")
+        lines.append(f"    </{key}>")
+    lines.append("  </network>")
+
     lines.append("</enterprise-policy>")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -369,6 +647,8 @@ def _render_xml(pol: dict) -> bytes:
 def load_policy() -> dict:
     """Load the enterprise policy from XML, returning defaults if not yet created."""
     path = _policy_path()
+    if not path.exists():
+        return copy.deepcopy(DEFAULTS)
     with _locked_file(path):
         return _parse_xml(_read_nofollow(path))
 
@@ -400,9 +680,9 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     if toggles["multiuser_login"]:
         if not active_admins:
             raise PolicyError("Cannot enable multiuser_login without at least one active administrator")
-        if not (toggles["local_accounts"] or toggles["ldap_sso"] or toggles["saml_sso"]):
+        if not (toggles["local_accounts"] or toggles["ldap_sso"] or toggles["saml_sso"] or toggles.get("oidc_sso")):
             raise PolicyError(
-                "Cannot enable multiuser_login when all authentication methods (local_accounts, ldap_sso, saml_sso) are disabled"
+                "Cannot enable multiuser_login when all authentication methods (local_accounts, ldap_sso, saml_sso, oidc_sso) are disabled"
             )
 
     if not toggles["setup_code_fallback"] and not active_admins:

@@ -22,8 +22,11 @@ SAML_NS = "urn:oasis:names:tc:SAML:2.0:assertion"
 SAMLP_NS = "urn:oasis:names:tc:SAML:2.0:protocol"
 MD_NS = "urn:oasis:names:tc:SAML:2.0:metadata"
 DS_NS = "http://www.w3.org/2000/09/xmldsig#"
+XENC_NS = "http://www.w3.org/2001/04/xmlenc#"
+XENC11_NS = "http://www.w3.org/2009/xmlenc11#"
 BINDING_REDIRECT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
 BINDING_POST = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
+SIG_ALG_RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 
 REQUEST_TTL_S = 600
 CLOCK_SKEW_S = 120
@@ -105,9 +108,9 @@ def _sp_urls(cfg: dict) -> tuple[str, str, str]:
     base = (cfg.get("sp_base_url") or "").strip().rstrip("/")
     if not base:
         raise SamlError("SAML sp_base_url is not configured")
-    entity_id = f"{base}/api/auth/saml/metadata"
-    acs_url = f"{base}/api/auth/saml/acs"
-    slo_url = f"{base}/api/auth/saml/slo"
+    entity_id = f"{base}/auth/saml/metadata.xml"
+    acs_url = f"{base}/auth/saml/acs"
+    slo_url = f"{base}/auth/saml/logout"
     return entity_id, acs_url, slo_url
 
 
@@ -115,13 +118,19 @@ def sp_metadata_xml(cfg: dict, sp_cert_pem: str) -> str:
     """Build SAML 2.0 Service Provider metadata XML."""
     entity_id, acs_url, slo_url = _sp_urls(cfg)
     cert_b64 = _strip_pem_headers(sp_cert_pem)
+    authn_signed = "true" if cfg.get("sign_requests") else "false"
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         f'<md:EntityDescriptor xmlns:md={quoteattr(MD_NS)} xmlns:ds={quoteattr(DS_NS)} '
         f'entityID={quoteattr(entity_id)}>\n'
-        '  <md:SPSSODescriptor AuthnRequestsSigned="false" WantAssertionsSigned="true" '
+        f'  <md:SPSSODescriptor AuthnRequestsSigned="{authn_signed}" WantAssertionsSigned="true" '
         f'protocolSupportEnumeration={quoteattr(SAMLP_NS)}>\n'
         '    <md:KeyDescriptor use="signing">\n'
+        "      <ds:KeyInfo><ds:X509Data>"
+        f"<ds:X509Certificate>{escape(cert_b64)}</ds:X509Certificate>"
+        "</ds:X509Data></ds:KeyInfo>\n"
+        "    </md:KeyDescriptor>\n"
+        '    <md:KeyDescriptor use="encryption">\n'
         "      <ds:KeyInfo><ds:X509Data>"
         f"<ds:X509Certificate>{escape(cert_b64)}</ds:X509Certificate>"
         "</ds:X509Data></ds:KeyInfo>\n"
@@ -135,7 +144,7 @@ def sp_metadata_xml(cfg: dict, sp_cert_pem: str) -> str:
 
 
 def parse_idp_metadata(xml_text: str) -> dict:
-    """Parse IdP metadata XML into `{idp_entity_id, idp_sso_url, idp_slo_url, idp_cert_pem}`."""
+    """Parse IdP metadata XML into `{idp_entity_id, idp_sso_url, idp_slo_url, idp_cert_pem, idp_certs_pem}`."""
     try:
         root = DET.fromstring((xml_text or "").encode("utf-8"))
     except (DefusedXmlException, ET.ParseError) as exc:
@@ -163,43 +172,52 @@ def parse_idp_metadata(xml_text: str) -> dict:
             slo_url = loc
             break
 
-    cert_pem = ""
+    certs_pem: list[str] = []
     for kd in idp_desc.findall(f"{{{MD_NS}}}KeyDescriptor"):
         use = kd.attrib.get("use", "signing")
         if use not in ("signing", ""):
             continue
         x509_el = kd.find(f".//{{{DS_NS}}}X509Certificate")
         if x509_el is not None and x509_el.text and x509_el.text.strip():
-            cert_pem = _wrap_cert_pem(x509_el.text)
-            break
+            pem = _wrap_cert_pem(x509_el.text)
+            if pem not in certs_pem:
+                certs_pem.append(pem)
 
     return {
         "idp_entity_id": entity_id,
         "idp_sso_url": sso_url,
         "idp_slo_url": slo_url,
-        "idp_cert_pem": cert_pem,
+        "idp_cert_pem": certs_pem[0] if certs_pem else "",
+        "idp_certs_pem": certs_pem,
     }
 
 
-def _parse_requests_xml(raw: bytes) -> dict[str, float]:
+def _parse_state_xml(raw: bytes) -> tuple[dict[str, float], dict[str, float]]:
     if not raw.strip():
-        return {}
+        return {}, {}
     try:
         root = DET.fromstring(raw)
     except (DefusedXmlException, ET.ParseError) as exc:
         raise SamlError(f"Malformed SAML request state XML: {exc}") from exc
-    out: dict[str, float] = {}
+    reqs: dict[str, float] = {}
     for el in root.findall("req"):
         rid = el.attrib.get("id", "")
         if rid:
-            out[rid] = float(el.attrib.get("expires_at", "0"))
-    return out
+            reqs[rid] = float(el.attrib.get("expires_at", "0"))
+    assertions: dict[str, float] = {}
+    for el in root.findall("assertion"):
+        aid = el.attrib.get("id", "")
+        if aid:
+            assertions[aid] = float(el.attrib.get("expires_at", "0"))
+    return reqs, assertions
 
 
-def _render_requests_xml(reqs: dict[str, float]) -> bytes:
+def _render_state_xml(reqs: dict[str, float], assertions: dict[str, float]) -> bytes:
     lines = ['<?xml version="1.0" encoding="utf-8"?>', '<saml-requests version="1">']
     for rid, exp in sorted(reqs.items()):
         lines.append(f"  <req id={quoteattr(rid)} expires_at={quoteattr(repr(float(exp)))}/>")
+    for aid, exp in sorted(assertions.items()):
+        lines.append(f"  <assertion id={quoteattr(aid)} expires_at={quoteattr(repr(float(exp)))}/>")
     lines.append("</saml-requests>")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -207,10 +225,11 @@ def _render_requests_xml(reqs: dict[str, float]) -> bytes:
 def _record_request_id(req_id: str, now: float) -> None:
     path = _requests_path()
     with _locked_file(path):
-        reqs = _parse_requests_xml(_read_nofollow(path))
+        reqs, assertions = _parse_state_xml(_read_nofollow(path))
         reqs = {k: v for k, v in reqs.items() if now < v}
+        assertions = {k: v for k, v in assertions.items() if now < v}
         reqs[req_id] = now + REQUEST_TTL_S
-        _write_atomic(path, _render_requests_xml(reqs), 0o600)
+        _write_atomic(path, _render_state_xml(reqs, assertions), 0o600)
 
 
 def _consume_request_id(req_id: str, now: float) -> bool:
@@ -218,11 +237,45 @@ def _consume_request_id(req_id: str, now: float) -> bool:
         return False
     path = _requests_path()
     with _locked_file(path):
-        reqs = _parse_requests_xml(_read_nofollow(path))
+        reqs, assertions = _parse_state_xml(_read_nofollow(path))
         exp = reqs.pop(req_id, None)
         reqs = {k: v for k, v in reqs.items() if now < v}
-        _write_atomic(path, _render_requests_xml(reqs), 0o600)
+        assertions = {k: v for k, v in assertions.items() if now < v}
+        _write_atomic(path, _render_state_xml(reqs, assertions), 0o600)
         return exp is not None and now < exp
+
+
+def _record_assertion_id(assertion_id: str, expires_at: float, now: float) -> None:
+    if not assertion_id:
+        return
+    path = _requests_path()
+    with _locked_file(path):
+        reqs, assertions = _parse_state_xml(_read_nofollow(path))
+        reqs = {k: v for k, v in reqs.items() if now < v}
+        assertions = {k: v for k, v in assertions.items() if now < v}
+        if assertion_id in assertions:
+            raise SamlError("SAML Assertion replay detected (duplicate AssertionID)")
+        assertions[assertion_id] = max(expires_at, now + CLOCK_SKEW_S)
+        _write_atomic(path, _render_state_xml(reqs, assertions), 0o600)
+
+
+def _build_redirect_url(target_url: str, param_name: str, xml_bytes: bytes, sign_requests: bool) -> str:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    deflated = compressor.compress(xml_bytes) + compressor.flush()
+    b64 = base64.b64encode(deflated).decode("ascii")
+    query = f"{param_name}={urllib.parse.quote(b64, safe='')}"
+    if sign_requests:
+        _, sp_key_pem = ensure_sp_keypair()
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        private_key = serialization.load_pem_private_key(sp_key_pem.encode("ascii"), password=None)
+        signed_payload = f"{query}&SigAlg={urllib.parse.quote(SIG_ALG_RSA_SHA256, safe='')}"
+        sig_bytes = private_key.sign(signed_payload.encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+        sig_b64 = base64.b64encode(sig_bytes).decode("ascii")
+        query = f"{signed_payload}&Signature={urllib.parse.quote(sig_b64, safe='')}"
+    sep = "&" if "?" in target_url else "?"
+    return f"{target_url}{sep}{query}"
 
 
 def build_authn_request(cfg: dict) -> tuple[str, str]:
@@ -246,15 +299,233 @@ def build_authn_request(cfg: dict) -> tuple[str, str]:
         "</samlp:AuthnRequest>"
     ).encode("utf-8")
 
-    compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
-    deflated = compressor.compress(xml) + compressor.flush()
-    b64 = base64.b64encode(deflated).decode("ascii")
-    sep = "&" if "?" in idp_sso_url else "?"
-    redirect_url = f"{idp_sso_url}{sep}SAMLRequest={urllib.parse.quote(b64)}"
+    redirect_url = _build_redirect_url(idp_sso_url, "SAMLRequest", xml, bool(cfg.get("sign_requests")))
     return redirect_url, req_id
 
 
+def build_logout_request(cfg: dict, name_id: str, session_index: str = "") -> tuple[str, str]:
+    """Generate a SAML LogoutRequest redirect URL to `idp_slo_url`."""
+    entity_id, _, _ = _sp_urls(cfg)
+    idp_slo_url = (cfg.get("idp_slo_url") or "").strip()
+    if not idp_slo_url:
+        raise SamlError("SAML idp_slo_url is not configured")
+    clean_name_id = (name_id or "").strip()
+    if not clean_name_id:
+        raise SamlError("SAML name_id is required for LogoutRequest")
+
+    now = time.time()
+    req_id = f"fk_slo_{secrets.token_hex(16)}"
+    issue_instant = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _record_request_id(req_id, now)
+
+    session_part = f"<samlp:SessionIndex>{escape(session_index.strip())}</samlp:SessionIndex>" if (session_index or "").strip() else ""
+    xml = (
+        f'<samlp:LogoutRequest xmlns:samlp={quoteattr(SAMLP_NS)} xmlns:saml={quoteattr(SAML_NS)} '
+        f'ID={quoteattr(req_id)} Version="2.0" IssueInstant={quoteattr(issue_instant)} '
+        f'Destination={quoteattr(idp_slo_url)}>'
+        f"<saml:Issuer>{escape(entity_id)}</saml:Issuer>"
+        f"<saml:NameID>{escape(clean_name_id)}</saml:NameID>"
+        f"{session_part}"
+        "</samlp:LogoutRequest>"
+    ).encode("utf-8")
+
+    redirect_url = _build_redirect_url(idp_slo_url, "SAMLRequest", xml, bool(cfg.get("sign_requests")))
+    return redirect_url, req_id
+
+
+def _idp_certs(cfg: dict) -> list[str]:
+    certs: list[str] = []
+    for c in cfg.get("idp_certs_pem") or []:
+        c_str = str(c).strip()
+        if c_str and c_str not in certs:
+            certs.append(c_str)
+    single_cert = (cfg.get("idp_cert_pem") or "").strip()
+    if single_cert and single_cert not in certs:
+        certs.append(single_cert)
+    return certs
+
+
+def _verify_xml_signature(root, certs: list[str], XMLVerifier):
+    last_exc: Exception | None = None
+    for cert_pem in certs:
+        try:
+            return XMLVerifier().verify(root, x509_cert=cert_pem)
+        except Exception as exc:
+            last_exc = exc
+    raise SamlError(f"SAML XML signature verification failed: {last_exc}") from last_exc
+
+
+def process_logout_request(saml_request_b64: str, cfg: dict) -> dict:
+    """Parse and validate an IdP-initiated SAML LogoutRequest."""
+    demo.stop()
+    try:
+        from lxml import etree
+        from signxml import XMLVerifier
+    except ImportError as exc:
+        raise SamlError("signxml and lxml packages are required for SAML") from exc
+
+    try:
+        raw_bytes = base64.b64decode(saml_request_b64, validate=True)
+        try:
+            xml_bytes = zlib.decompress(raw_bytes, -zlib.MAX_WBITS)
+        except zlib.error:
+            xml_bytes = raw_bytes
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+        root = etree.fromstring(xml_bytes, parser=parser)
+    except Exception as exc:
+        raise SamlError(f"Invalid SAML LogoutRequest payload: {exc}") from exc
+
+    if root.tag != f"{{{SAMLP_NS}}}LogoutRequest":
+        raise SamlError("Expected SAML LogoutRequest element")
+
+    certs = _idp_certs(cfg)
+    if not certs:
+        raise SamlError("SAML idp_cert_pem is not configured")
+    if root.find(f"{{{DS_NS}}}Signature") is None:
+        raise SamlError("SAML LogoutRequest signature missing")
+    verified = _verify_xml_signature(root, certs, XMLVerifier)
+    root = verified.signed_xml
+
+    idp_entity_id = (cfg.get("idp_entity_id") or "").strip()
+    if idp_entity_id:
+        issuer_el = root.find(f"{{{SAML_NS}}}Issuer")
+        if issuer_el is None or (issuer_el.text or "").strip() != idp_entity_id:
+            raise SamlError("SAML LogoutRequest Issuer mismatch")
+
+    name_id_el = root.find(f"{{{SAML_NS}}}NameID")
+    name_id = name_id_el.text.strip() if name_id_el is not None and name_id_el.text else ""
+    if not name_id:
+        raise SamlError("SAML LogoutRequest NameID missing")
+
+    sess_el = root.find(f"{{{SAMLP_NS}}}SessionIndex")
+    session_index = sess_el.text.strip() if sess_el is not None and sess_el.text else ""
+    request_id = root.attrib.get("ID", "").strip()
+
+    return {
+        "name_id": name_id,
+        "session_index": session_index,
+        "request_id": request_id,
+    }
+
+
+def _hash_from_uri(uri: str):
+    from cryptography.hazmat.primitives import hashes
+
+    low = (uri or "").lower()
+    if low.endswith("#sha256"):
+        return hashes.SHA256()
+    if low.endswith("#sha384"):
+        return hashes.SHA384()
+    if low.endswith("#sha512"):
+        return hashes.SHA512()
+    return hashes.SHA1()
+
+
+def _decrypt_encrypted_assertion(enc_assertion_el, parser, etree):
+    sp_key_pem = (users.get_secret("saml_sp_key") or "").strip()
+    if not sp_key_pem:
+        raise SamlError("SAML SP private key is not configured for EncryptedAssertion decryption")
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    private_key = serialization.load_pem_private_key(sp_key_pem.encode("ascii"), password=None)
+
+    enc_data = enc_assertion_el.find(f"{{{XENC_NS}}}EncryptedData")
+    if enc_data is None:
+        raise SamlError("EncryptedData missing in EncryptedAssertion")
+
+    data_method_el = enc_data.find(f"{{{XENC_NS}}}EncryptionMethod")
+    data_alg = data_method_el.attrib.get("Algorithm", "") if data_method_el is not None else ""
+
+    enc_key = enc_data.find(f".//{{{XENC_NS}}}EncryptedKey")
+    if enc_key is None:
+        enc_key = enc_assertion_el.find(f"{{{XENC_NS}}}EncryptedKey")
+    if enc_key is None:
+        raise SamlError("EncryptedKey missing in EncryptedAssertion")
+
+    key_method_el = enc_key.find(f"{{{XENC_NS}}}EncryptionMethod")
+    key_alg = key_method_el.attrib.get("Algorithm", "") if key_method_el is not None else ""
+    if key_alg not in (f"{XENC_NS}rsa-oaep-mgf1p", f"{XENC11_NS}rsa-oaep"):
+        raise SamlError(f"Unsupported SAML EncryptedKey algorithm: {key_alg}")
+
+    digest_el = key_method_el.find(f"{{{DS_NS}}}DigestMethod") if key_method_el is not None else None
+    oaep_hash = _hash_from_uri(digest_el.attrib.get("Algorithm", "") if digest_el is not None else "")
+    mgf_el = key_method_el.find(f"{{{XENC11_NS}}}MGF") if key_method_el is not None else None
+    mgf_hash = _hash_from_uri(mgf_el.attrib.get("Algorithm", "") if mgf_el is not None else "")
+
+    key_cipher_el = enc_key.find(f"{{{XENC_NS}}}CipherData/{{{XENC_NS}}}CipherValue")
+    if key_cipher_el is None or not key_cipher_el.text:
+        raise SamlError("EncryptedKey CipherValue missing")
+    try:
+        key_cipher_bytes = base64.b64decode(key_cipher_el.text.strip(), validate=True)
+        cek = private_key.decrypt(
+            key_cipher_bytes,
+            padding.OAEP(mgf=padding.MGF1(algorithm=mgf_hash), algorithm=oaep_hash, label=None),
+        )
+    except Exception as exc:
+        raise SamlError(f"Failed to decrypt SAML EncryptedKey: {exc}") from exc
+
+    data_cipher_el = enc_data.find(f"{{{XENC_NS}}}CipherData/{{{XENC_NS}}}CipherValue")
+    if data_cipher_el is None or not data_cipher_el.text:
+        raise SamlError("EncryptedData CipherValue missing")
+    try:
+        cipher_bytes = base64.b64decode(data_cipher_el.text.strip(), validate=True)
+    except Exception as exc:
+        raise SamlError(f"Invalid base64 in SAML EncryptedData CipherValue: {exc}") from exc
+
+    if data_alg in (f"{XENC11_NS}aes128-gcm", f"{XENC11_NS}aes256-gcm"):
+        expected_key_len = 16 if data_alg.endswith("aes128-gcm") else 32
+        if len(cek) != expected_key_len:
+            raise SamlError("Decrypted CEK length mismatch for AES-GCM")
+        if len(cipher_bytes) < 12:
+            raise SamlError("EncryptedData CipherValue too short for AES-GCM")
+        iv, ct_and_tag = cipher_bytes[:12], cipher_bytes[12:]
+        try:
+            pt_bytes = AESGCM(cek).decrypt(iv, ct_and_tag, None)
+        except Exception as exc:
+            raise SamlError(f"Failed to decrypt SAML AES-GCM EncryptedData: {exc}") from exc
+    elif data_alg in (f"{XENC_NS}aes128-cbc", f"{XENC_NS}aes256-cbc"):
+        expected_key_len = 16 if data_alg.endswith("aes128-cbc") else 32
+        if len(cek) != expected_key_len:
+            raise SamlError("Decrypted CEK length mismatch for AES-CBC")
+        if len(cipher_bytes) < 16:
+            raise SamlError("EncryptedData CipherValue too short for AES-CBC")
+        iv, ct = cipher_bytes[:16], cipher_bytes[16:]
+        try:
+            decryptor = Cipher(algorithms.AES(cek), modes.CBC(iv)).decryptor()
+            padded = decryptor.update(ct) + decryptor.finalize()
+        except Exception as exc:
+            raise SamlError(f"Failed to decrypt SAML AES-CBC EncryptedData: {exc}") from exc
+        if not padded:
+            raise SamlError("Empty decrypted SAML assertion")
+        pad_len = padded[-1]
+        if pad_len < 1 or pad_len > 16 or pad_len > len(padded):
+            raise SamlError("Invalid padding in decrypted SAML assertion")
+        pt_bytes = padded[:-pad_len]
+    else:
+        raise SamlError(f"Unsupported SAML EncryptedData algorithm: {data_alg}")
+
+    try:
+        return etree.fromstring(pt_bytes, parser=parser)
+    except Exception as exc:
+        raise SamlError(f"Invalid XML in decrypted SAML assertion: {exc}") from exc
+
+
 def _map_role(groups: list[str], cfg: dict) -> str:
+    group_rules = cfg.get("group_rules") or []
+    lower_groups = {g.lower() for g in groups}
+    group_set = set(groups)
+    for rule in group_rules:
+        if not isinstance(rule, dict):
+            continue
+        r_grp = str(rule.get("group") or "").strip()
+        r_role = str(rule.get("role") or "").strip()
+        if r_grp and r_role and (r_grp in group_set or r_grp.lower() in lower_groups):
+            return r_role
+
     group_map = cfg.get("group_map") or {}
     lower_map = {str(k).lower(): str(v) for k, v in group_map.items()}
     for grp in groups:
@@ -274,11 +545,10 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     except ImportError as exc:
         raise SamlError("signxml and lxml packages are required for SAML") from exc
 
-    idp_cert_pem = (cfg.get("idp_cert_pem") or "").strip()
-    if not idp_cert_pem:
+    certs = _idp_certs(cfg)
+    if not certs:
         raise SamlError("SAML idp_cert_pem is not configured")
     entity_id, acs_url, _ = _sp_urls(cfg)
-    sp_base = (cfg.get("sp_base_url") or "").strip().rstrip("/")
 
     try:
         raw_xml = base64.b64decode(saml_response_b64, validate=True)
@@ -287,11 +557,15 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     except Exception as exc:
         raise SamlError(f"Invalid SAMLResponse payload: {exc}") from exc
 
-    try:
-        verified = XMLVerifier().verify(root, x509_cert=idp_cert_pem)
-        signed_el = verified.signed_xml
-    except Exception as exc:
-        raise SamlError(f"SAML XML signature verification failed: {exc}") from exc
+    # If the Response itself is unsigned and contains an EncryptedAssertion, decrypt first so
+    # XMLVerifier can verify the inner Assertion's signature.
+    pre_enc = root.find(f"{{{SAML_NS}}}EncryptedAssertion")
+    if pre_enc is not None and root.find(f"{{{DS_NS}}}Signature") is None:
+        decrypted_el = _decrypt_encrypted_assertion(pre_enc, parser, etree)
+        root.replace(pre_enc, decrypted_el)
+
+    verified = _verify_xml_signature(root, certs, XMLVerifier)
+    signed_el = verified.signed_xml
 
     now = time.time()
     is_response_signed = signed_el.tag == f"{{{SAMLP_NS}}}Response"
@@ -303,6 +577,11 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         if status_val != "urn:oasis:names:tc:SAML:2.0:status:Success" and not status_val.endswith(":Success"):
             raise SamlError("SAML Response status is not Success")
         assertion = signed_el.find(f"{{{SAML_NS}}}Assertion")
+        if assertion is None:
+            enc_assertion = signed_el.find(f"{{{SAML_NS}}}EncryptedAssertion")
+            if enc_assertion is not None:
+                assertion = _decrypt_encrypted_assertion(enc_assertion, parser, etree)
+                signed_el.replace(enc_assertion, assertion)
     else:
         raise SamlError("Signed SAML element must be Assertion or Response")
 
@@ -347,8 +626,13 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         raise SamlError("SAML Conditions NotBefore/NotOnOrAfter missing")
     if now + CLOCK_SKEW_S < _parse_iso_utc(nb):
         raise SamlError("SAML Assertion is not yet valid (NotBefore)")
-    if now - CLOCK_SKEW_S >= _parse_iso_utc(nooa):
+    nooa_ts = _parse_iso_utc(nooa)
+    if now - CLOCK_SKEW_S >= nooa_ts:
         raise SamlError("SAML Assertion has expired (NotOnOrAfter)")
+
+    assertion_id = assertion.attrib.get("ID", "").strip()
+    if assertion_id:
+        _record_assertion_id(assertion_id, nooa_ts + CLOCK_SKEW_S, now)
 
     audiences = [el.text.strip() for el in conditions.findall(f".//{{{SAML_NS}}}Audience") if el.text and el.text.strip()]
     if entity_id not in audiences:
@@ -358,6 +642,9 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     name_id = name_id_el.text.strip() if name_id_el is not None and name_id_el.text else ""
     if not name_id:
         raise SamlError("SAML NameID missing")
+
+    authn_stmt = assertion.find(f"{{{SAML_NS}}}AuthnStatement")
+    session_index = authn_stmt.attrib.get("SessionIndex", "").strip() if authn_stmt is not None else ""
 
     attrs: dict[str, list[str]] = {}
     for attr_el in assertion.findall(f".//{{{SAML_NS}}}Attribute"):
@@ -384,4 +671,5 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         "email": email,
         "role": _map_role(groups, cfg),
         "groups": groups,
+        "session_index": session_index,
     }

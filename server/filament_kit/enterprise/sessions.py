@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import base64
+import collections
 import copy
 import hashlib
 import hmac
+import math
 import secrets
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -19,6 +22,12 @@ from .policy import DEFAULTS, _locked_file, _read_nofollow, _write_atomic, load_
 
 SESSION_COOKIE = "fk_session"
 PKCE_TTL_S = 120
+MFA_CHALLENGE_TTL_S = 180
+_DEFAULT_CLIENT_ABS_S = 7776000
+_DEFAULT_MAX_SESSIONS_PER_USER = 10
+
+_RATE_LIMIT_LOCK = threading.Lock()
+_RATE_LIMIT_BUCKETS: dict[tuple[str, str], collections.deque[float]] = {}
 
 
 class SessionError(ValueError):
@@ -47,14 +56,16 @@ def _public_session(s: dict) -> dict:
 def _is_expired(s: dict, now: float) -> bool:
     if now >= s["expires_at"]:
         return True
+    if s.get("abs_expires_at", 0.0) > 0 and now >= s["abs_expires_at"]:
+        return True
     if s["kind"] == "browser" and s["idle_expires_at"] > 0 and now >= s["idle_expires_at"]:
         return True
     return False
 
 
-def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict]]:
+def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict], list[dict]]:
     if not raw.strip():
-        return [], []
+        return [], [], []
     try:
         root = DET.fromstring(raw)
     except (DefusedXmlException, ET.ParseError) as exc:
@@ -78,9 +89,13 @@ def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict]]:
                 "created_at": float(el.attrib.get("created_at", "0")),
                 "last_seen_at": float(el.attrib.get("last_seen_at", "0")),
                 "expires_at": float(el.attrib.get("expires_at", "0")),
+                "abs_expires_at": float(el.attrib.get("abs_expires_at", "0")),
                 "idle_expires_at": float(el.attrib.get("idle_expires_at", "0")),
                 "idle_s": int(el.attrib.get("idle_s", str(DEFAULTS["sessions"]["browser_idle_s"]))),
                 "sliding_s": int(el.attrib.get("sliding_s", str(DEFAULTS["sessions"]["client_sliding_s"]))),
+                "saml_name_id": el.attrib.get("saml_name_id", ""),
+                "saml_session_index": el.attrib.get("saml_session_index", ""),
+                "must_change_password": el.attrib.get("must_change_password", "false").lower() == "true",
             }
         )
 
@@ -99,10 +114,31 @@ def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict]]:
             }
         )
 
-    return sessions, pkce_codes
+    mfa_challenges: list[dict] = []
+    for el in root.findall("mfa_challenge"):
+        mfa_challenges.append(
+            {
+                "token_hash": el.attrib.get("token_hash", ""),
+                "user_id": el.attrib.get("user_id", ""),
+                "username": el.attrib.get("username", ""),
+                "role": el.attrib.get("role", "viewer"),
+                "auth_method": el.attrib.get("auth_method", "local"),
+                "client_type": el.attrib.get("client_type", ""),
+                "redirect_uri": el.attrib.get("redirect_uri", ""),
+                "code_challenge": el.attrib.get("code_challenge", ""),
+                "state": el.attrib.get("state", ""),
+                "expires_at": float(el.attrib.get("expires_at", "0")),
+            }
+        )
+
+    return sessions, pkce_codes, mfa_challenges
 
 
-def _render_sessions_xml(sessions: list[dict], pkce_codes: list[dict]) -> bytes:
+def _render_sessions_xml(
+    sessions: list[dict],
+    pkce_codes: list[dict],
+    mfa_challenges: list[dict] | tuple[dict, ...] = (),
+) -> bytes:
     lines = ['<?xml version="1.0" encoding="utf-8"?>', '<enterprise-sessions version="1">']
     for s in sessions:
         lines.append(
@@ -119,9 +155,13 @@ def _render_sessions_xml(sessions: list[dict], pkce_codes: list[dict]) -> bytes:
             f"created_at={quoteattr(repr(float(s['created_at'])))} "
             f"last_seen_at={quoteattr(repr(float(s['last_seen_at'])))} "
             f"expires_at={quoteattr(repr(float(s['expires_at'])))} "
+            f"abs_expires_at={quoteattr(repr(float(s.get('abs_expires_at', 0.0))))} "
             f"idle_expires_at={quoteattr(repr(float(s['idle_expires_at'])))} "
             f"idle_s={quoteattr(str(int(s['idle_s'])))} "
-            f"sliding_s={quoteattr(str(int(s['sliding_s'])))}/>"
+            f"sliding_s={quoteattr(str(int(s['sliding_s'])))} "
+            f"saml_name_id={quoteattr(_strip_ctrl(s.get('saml_name_id', '')))} "
+            f"saml_session_index={quoteattr(_strip_ctrl(s.get('saml_session_index', '')))} "
+            f"must_change_password={quoteattr('true' if s.get('must_change_password') else 'false')}/>"
         )
     for p in pkce_codes:
         lines.append(
@@ -135,6 +175,20 @@ def _render_sessions_xml(sessions: list[dict], pkce_codes: list[dict]) -> bytes:
             f"redirect_uri={quoteattr(_strip_ctrl(p['redirect_uri']))} "
             f"expires_at={quoteattr(repr(float(p['expires_at'])))}/>"
         )
+    for c in mfa_challenges:
+        lines.append(
+            "  <mfa_challenge "
+            f"token_hash={quoteattr(c['token_hash'])} "
+            f"user_id={quoteattr(c['user_id'])} "
+            f"username={quoteattr(_strip_ctrl(c['username']))} "
+            f"role={quoteattr(_strip_ctrl(c['role']))} "
+            f"auth_method={quoteattr(_strip_ctrl(c['auth_method']))} "
+            f"client_type={quoteattr(_strip_ctrl(c.get('client_type', '')))} "
+            f"redirect_uri={quoteattr(_strip_ctrl(c.get('redirect_uri', '')))} "
+            f"code_challenge={quoteattr(_strip_ctrl(c.get('code_challenge', '')))} "
+            f"state={quoteattr(_strip_ctrl(c.get('state', '')))} "
+            f"expires_at={quoteattr(repr(float(c['expires_at'])))}/>"
+        )
     lines.append("</enterprise-sessions>")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -146,6 +200,10 @@ def create_session(
     client_ip: str = "",
     user_agent: str = "",
     policy: dict | None = None,
+    *,
+    saml_name_id: str = "",
+    saml_session_index: str = "",
+    must_change_password: bool | None = None,
 ) -> tuple[str, dict]:
     """Create a new browser or client session and return `(raw_token, session_dict)`."""
     if kind not in ("browser", "client"):
@@ -155,20 +213,26 @@ def create_session(
     idle_s = int(scfg.get("browser_idle_s", DEFAULTS["sessions"]["browser_idle_s"]))
     abs_s = int(scfg.get("browser_abs_s", DEFAULTS["sessions"]["browser_abs_s"]))
     sliding_s = int(scfg.get("client_sliding_s", DEFAULTS["sessions"]["client_sliding_s"]))
+    client_abs_s = int(scfg.get("client_abs_s", _DEFAULT_CLIENT_ABS_S))
+    max_sessions = int(scfg.get("max_sessions_per_user", _DEFAULT_MAX_SESSIONS_PER_USER))
 
     now = time.time()
     raw_token = f"fks_{secrets.token_urlsafe(32)}"
     if kind == "browser":
         expires_at = now + abs_s
+        abs_expires_at = expires_at
         idle_expires_at = min(expires_at, now + idle_s)
     else:
-        expires_at = now + sliding_s
+        abs_expires_at = now + client_abs_s
+        expires_at = min(abs_expires_at, now + sliding_s)
         idle_expires_at = 0.0
 
+    user_id = str(user.get("id") or user.get("user_id") or "")
+    must_chg = bool(user.get("must_change_password", False)) if must_change_password is None else bool(must_change_password)
     session = {
         "id": f"ses_{secrets.token_hex(8)}",
         "token_hash": _sha256_hex(raw_token),
-        "user_id": str(user.get("id") or user.get("user_id") or ""),
+        "user_id": user_id,
         "username": _strip_ctrl(user.get("username", "")),
         "role": _strip_ctrl(user.get("role", "viewer")),
         "kind": kind,
@@ -178,18 +242,29 @@ def create_session(
         "created_at": now,
         "last_seen_at": now,
         "expires_at": expires_at,
+        "abs_expires_at": abs_expires_at,
         "idle_expires_at": idle_expires_at,
         "idle_s": idle_s,
         "sliding_s": sliding_s,
+        "saml_name_id": _strip_ctrl(saml_name_id),
+        "saml_session_index": _strip_ctrl(saml_session_index),
+        "must_change_password": must_chg,
     }
 
     path = _sessions_path()
     with _locked_file(path):
-        sessions, pkce_codes = _parse_sessions_xml(_read_nofollow(path))
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         sessions = [s for s in sessions if not _is_expired(s, now)]
         pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
+        mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
+        if max_sessions > 0 and user_id:
+            user_sessions = [s for s in sessions if s["user_id"] == user_id]
+            if len(user_sessions) >= max_sessions:
+                user_sessions.sort(key=lambda s: (s["created_at"], s["last_seen_at"]))
+                evict_ids = {s["id"] for s in user_sessions[: len(user_sessions) - max_sessions + 1]}
+                sessions = [s for s in sessions if s["id"] not in evict_ids]
         sessions.append(session)
-        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes), 0o600)
+        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o600)
 
     return raw_token, _public_session(session)
 
@@ -203,7 +278,7 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
     path = _sessions_path()
 
     with _locked_file(path):
-        sessions, pkce_codes = _parse_sessions_xml(_read_nofollow(path))
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         before_count = len(sessions)
         active: list[dict] = []
         matched: dict | None = None
@@ -220,12 +295,16 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
             if matched["kind"] == "browser":
                 matched["idle_expires_at"] = min(matched["expires_at"], now + matched["idle_s"])
             else:
-                matched["expires_at"] = now + matched["sliding_s"]
+                new_exp = now + matched["sliding_s"]
+                if matched.get("abs_expires_at", 0.0) > 0:
+                    new_exp = min(matched["abs_expires_at"], new_exp)
+                matched["expires_at"] = new_exp
             changed = True
 
         if changed:
             pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
-            _write_atomic(path, _render_sessions_xml(active, pkce_codes), 0o600)
+            mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
+            _write_atomic(path, _render_sessions_xml(active, pkce_codes, mfa_challenges), 0o600)
 
         return _public_session(matched) if matched is not None else None
 
@@ -234,34 +313,71 @@ def revoke_session(session_id: str) -> bool:
     """Revoke a single session by its `id`."""
     path = _sessions_path()
     with _locked_file(path):
-        sessions, pkce_codes = _parse_sessions_xml(_read_nofollow(path))
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         kept = [s for s in sessions if s["id"] != session_id]
         if len(kept) == len(sessions):
             return False
-        _write_atomic(path, _render_sessions_xml(kept, pkce_codes), 0o600)
+        _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o600)
         return True
 
 
-def revoke_user_sessions(user_id: str) -> int:
-    """Revoke all sessions belonging to `user_id` and return the count removed."""
+def revoke_user_sessions(user_id: str, *, except_session_id: str | None = None) -> int:
+    """Revoke all sessions belonging to `user_id` (optionally sparing `except_session_id`) and return the count removed."""
     path = _sessions_path()
     with _locked_file(path):
-        sessions, pkce_codes = _parse_sessions_xml(_read_nofollow(path))
-        kept = [s for s in sessions if s["user_id"] != user_id]
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        kept = [
+            s
+            for s in sessions
+            if s["user_id"] != user_id or (except_session_id is not None and s["id"] == except_session_id)
+        ]
         removed = len(sessions) - len(kept)
         if removed:
-            _write_atomic(path, _render_sessions_xml(kept, pkce_codes), 0o600)
+            _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o600)
         return removed
+
+
+def revoke_sessions_by_saml(name_id: str, session_index: str = "") -> int:
+    """Revoke active sessions matching SAML `name_id` (and `session_index` if provided)."""
+    if not name_id:
+        return 0
+    path = _sessions_path()
+    with _locked_file(path):
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        kept: list[dict] = []
+        removed = 0
+        for s in sessions:
+            if s.get("saml_name_id") == name_id and (not session_index or s.get("saml_session_index") == session_index):
+                removed += 1
+            else:
+                kept.append(s)
+        if removed:
+            _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o600)
+        return removed
+
+
+def clear_must_change_password(user_id: str) -> None:
+    """Clear `must_change_password` on all active sessions for `user_id`."""
+    path = _sessions_path()
+    with _locked_file(path):
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        changed = False
+        for s in sessions:
+            if s["user_id"] == user_id and s.get("must_change_password"):
+                s["must_change_password"] = False
+                changed = True
+        if changed:
+            _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o600)
 
 
 def revoke_all_sessions() -> int:
     """Revoke all active sessions atomically and return the count removed."""
     path = _sessions_path()
     with _locked_file(path):
-        sessions, pkce_codes = _parse_sessions_xml(_read_nofollow(path))
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         removed = len(sessions)
         if removed:
-            _write_atomic(path, _render_sessions_xml([], pkce_codes), 0o600)
+            _write_atomic(path, _render_sessions_xml([], pkce_codes, mfa_challenges), 0o600)
         return removed
 
 
@@ -270,7 +386,7 @@ def list_sessions(user_id: str | None = None) -> list[dict]:
     now = time.time()
     path = _sessions_path()
     with _locked_file(path):
-        sessions, _ = _parse_sessions_xml(_read_nofollow(path))
+        sessions, _, _ = _parse_sessions_xml(_read_nofollow(path))
     return [
         _public_session(s)
         for s in sessions
@@ -300,10 +416,11 @@ def create_pkce_code(user: dict, client_type: str, code_challenge: str, redirect
 
     path = _sessions_path()
     with _locked_file(path):
-        sessions, pkce_codes = _parse_sessions_xml(_read_nofollow(path))
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
+        mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
         pkce_codes.append(entry)
-        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes), 0o600)
+        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o600)
 
     return raw_code
 
@@ -325,7 +442,7 @@ def exchange_pkce_code(
 
     matched: dict | None = None
     with _locked_file(path):
-        sessions, pkce_codes = _parse_sessions_xml(_read_nofollow(path))
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         remaining: list[dict] = []
         for p in pkce_codes:
             if now >= p["expires_at"]:
@@ -334,7 +451,8 @@ def exchange_pkce_code(
                 matched = p
                 continue  # single-use: always consume on lookup
             remaining.append(p)
-        _write_atomic(path, _render_sessions_xml(sessions, remaining), 0o600)
+        mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
+        _write_atomic(path, _render_sessions_xml(sessions, remaining, mfa_challenges), 0o600)
 
     if matched is None:
         raise SessionError("Invalid or expired authorization code")
@@ -355,3 +473,90 @@ def exchange_pkce_code(
         "role": matched["role"],
     }
     return create_session(user_stub, kind="client", auth_method="pkce")
+
+
+def create_mfa_challenge(
+    user: dict,
+    auth_method: str,
+    client_type: str = "",
+    redirect_uri: str = "",
+    code_challenge: str = "",
+    state: str = "",
+) -> str:
+    """Create a 180-second single-use MFA pending challenge token in `sessions.xml`."""
+    raw_token = f"mfa_{secrets.token_urlsafe(32)}"
+    now = time.time()
+    entry = {
+        "token_hash": _sha256_hex(raw_token),
+        "user_id": str(user.get("id") or user.get("user_id") or ""),
+        "username": _strip_ctrl(user.get("username", "")),
+        "role": _strip_ctrl(user.get("role", "viewer")),
+        "auth_method": _strip_ctrl(auth_method or "local"),
+        "client_type": _strip_ctrl(client_type),
+        "redirect_uri": _strip_ctrl(redirect_uri),
+        "code_challenge": _strip_ctrl(code_challenge),
+        "state": _strip_ctrl(state),
+        "expires_at": now + MFA_CHALLENGE_TTL_S,
+    }
+    path = _sessions_path()
+    with _locked_file(path):
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
+        mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
+        mfa_challenges.append(entry)
+        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o600)
+    return raw_token
+
+
+def consume_mfa_challenge(token: str) -> dict | None:
+    """Consume a single-use MFA challenge token, returning its payload or None if invalid/expired."""
+    if not isinstance(token, str) or not token:
+        return None
+    target_hash = _sha256_hex(token)
+    now = time.time()
+    path = _sessions_path()
+
+    matched: dict | None = None
+    with _locked_file(path):
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        remaining: list[dict] = []
+        for c in mfa_challenges:
+            if now >= c["expires_at"]:
+                continue
+            if matched is None and hmac.compare_digest(c["token_hash"], target_hash):
+                matched = c
+                continue
+            remaining.append(c)
+        if matched is not None or len(remaining) != len(mfa_challenges):
+            pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
+            _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, remaining), 0o600)
+
+    if matched is None:
+        return None
+    out = copy.deepcopy(matched)
+    out.pop("token_hash", None)
+    return out
+
+
+def check_ip_rate_limit(ip: str, bucket: str, max_hits: int, window_s: int) -> int:
+    """Sliding-window per-IP rate limiter; returns 0 if allowed or retry-after seconds >= 1."""
+    if max_hits <= 0 or window_s <= 0:
+        return max(1, int(window_s or 1))
+    now = time.monotonic()
+    cutoff = now - window_s
+    key = (str(bucket), str(ip or "unknown"))
+    with _RATE_LIMIT_LOCK:
+        dq = _RATE_LIMIT_BUCKETS.get(key)
+        if dq is None:
+            dq = collections.deque()
+            _RATE_LIMIT_BUCKETS[key] = dq
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        if len(dq) >= max_hits:
+            return max(1, int(math.ceil(dq[0] + window_s - now)))
+        dq.append(now)
+        if len(_RATE_LIMIT_BUCKETS) > 4096:
+            stale_keys = [k for k, v in _RATE_LIMIT_BUCKETS.items() if not v or v[-1] <= cutoff]
+            for k in stale_keys:
+                del _RATE_LIMIT_BUCKETS[k]
+        return 0

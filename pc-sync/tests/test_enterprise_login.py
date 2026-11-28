@@ -291,3 +291,46 @@ def test_cmd_unpair_clears_user_session(tmp_path, capsys):
         assert store.load_token(dirs) is None
         assert store.load_user_session(dirs) is None
         assert store.active_token(dirs) is None
+
+
+def test_client_login_password_mfa_and_must_change_password(tmp_path):
+    cert, key, fp = make_cert(tmp_path / "cert")
+
+    def respond(method, path, body):
+        if method == "POST" and path == "/api/auth/login":
+            payload = json.loads(body)
+            user = payload.get("username")
+            if user == "mfa-user":
+                if payload.get("mfa_token") == "654321":
+                    return 200, "application/json", {"token": USER_TOKEN, "user": {"username": "mfa-user"}}
+                return 200, "application/json", {"mfa_required": True, "message": "enter 2FA code"}
+            if user == "expired-pw-user":
+                return 200, "application/json", {"must_change_password": True}
+            if user == "pw-change-flag-user":
+                return 200, "application/json", {"password_change_required": True, "message": "rotate password"}
+        return 404, "application/json", {"error": "not_found"}
+
+    with TlsServer(cert, key, respond=respond) as srv:
+        cfg = {"host": srv.host, "port": srv.port, "fp": fp, "ips": []}
+        anon = client.Client(cfg, None, timeout=5)
+
+        with pytest.raises(client.ApiError) as ei_mfa:
+            anon.login_password("mfa-user", "pw")
+        assert ei_mfa.value.status == 200
+        assert ei_mfa.value.code == "mfa_required"
+        assert "2FA" in ei_mfa.value.message
+
+        res = anon.login_password("mfa-user", "pw", mfa_token="654321")
+        assert res["token"] == USER_TOKEN
+        assert json.loads(srv.requests[-1]["body"])["mfa_token"] == "654321"
+
+        with pytest.raises(client.ApiError) as ei_mcp:
+            anon.login_password("expired-pw-user", "pw")
+        assert ei_mcp.value.status == 200
+        assert ei_mcp.value.code == "password_change_required"
+
+        with pytest.raises(client.ApiError) as ei_pcr:
+            anon.login_password("pw-change-flag-user", "pw")
+        assert ei_pcr.value.status == 200
+        assert ei_pcr.value.code == "password_change_required"
+        assert "rotate password" in ei_pcr.value.message

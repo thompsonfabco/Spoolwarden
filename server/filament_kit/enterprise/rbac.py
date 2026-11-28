@@ -220,7 +220,7 @@ def create_role(
         raise RoleError("Invalid role_id: must match ^[a-z0-9][a-z0-9_-]{0,63}$")
     if rid in BUILTIN_ROLES:
         raise RoleError(f"Cannot create role with built-in id {rid!r}")
-    clean_name = (name or "").strip() or rid
+    clean_name = "".join(ch for ch in str(name or "") if ord(ch) >= 0x20).strip() or rid
     norm_sec = _normalize_sections(sections)
     norm_fn = _normalize_functions(functions)
 
@@ -257,7 +257,7 @@ def update_role(
             raise RoleError(f"Role {role_id!r} not found")
         role = custom[role_id]
         if name is not None:
-            clean_name = name.strip()
+            clean_name = "".join(ch for ch in str(name) if ord(ch) >= 0x20).strip()
             if not clean_name:
                 raise RoleError("Role name cannot be empty")
             role["name"] = clean_name
@@ -311,18 +311,40 @@ def allows(role_id: str, fn_key: str, need_level: int) -> bool:
     return effective_permissions(role_id).get(fn_key, NA) >= need_level
 
 
+def is_subset_of(candidate_role_or_perms: str | dict[str, int], caller_role_id: str) -> bool:
+    """Return True if every permission in `candidate_role_or_perms` is <= `caller_role_id`'s effective level."""
+    if get_role(caller_role_id) is None:
+        return False
+    caller_perms = effective_permissions(caller_role_id)
+    if isinstance(candidate_role_or_perms, str):
+        if get_role(candidate_role_or_perms) is None:
+            return False
+        candidate_perms = effective_permissions(candidate_role_or_perms)
+    elif isinstance(candidate_role_or_perms, dict):
+        candidate_perms = candidate_role_or_perms
+    else:
+        return False
+    return all(int(candidate_perms.get(fn, NA)) <= caller_perms.get(fn, NA) for fn in ALL_FUNCTIONS)
+
+
 _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/setup/api/enterprise/toggles", "enterprise.toggles"),
     ("/setup/api/enterprise/policy", "enterprise.toggles"),
+    ("/setup/api/enterprise/network", "enterprise.toggles"),
     ("/setup/api/enterprise/users", "enterprise.users"),
+    ("/setup/api/enterprise/service-accounts", "enterprise.users"),
     ("/setup/api/enterprise/sessions", "enterprise.users"),
     ("/setup/api/enterprise/roles", "enterprise.roles"),
     ("/setup/api/enterprise/sso", "enterprise.sso"),
     ("/setup/api/enterprise/ldap", "enterprise.sso"),
     ("/setup/api/enterprise/saml", "enterprise.sso"),
+    ("/setup/api/enterprise/oidc", "enterprise.sso"),
+    ("/setup/api/enterprise/scim", "enterprise.sso"),
     ("/setup/api/enterprise/certs", "enterprise.certs"),
     ("/setup/api/enterprise/cert", "enterprise.certs"),
+    ("/setup/api/enterprise/acme", "enterprise.certs"),
     ("/setup/api/enterprise/audit", "enterprise.audit"),
+    ("/setup/api/enterprise/siem", "enterprise.audit"),
     ("/setup/api/modules", "system.features"),
     ("/setup/api/features", "system.features"),
     ("/setup/api/settings", "system.settings"),
@@ -348,12 +370,17 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/setup/api/storage", "spools.storage"),
     ("/api/storage", "spools.storage"),
     ("/api/locations", "spools.storage"),
+    ("/api/library", "spools.inventory"),
+    ("/api/catalog", "spools.inventory"),
     ("/api/import", "spools.import_export"),
     ("/api/export", "spools.import_export"),
     ("/api/labels", "spools.labels"),
     ("/api/undo", "analytics.undo"),
     ("/api/alerts", "system.settings"),
     ("/api/label-reader/corrections", "recent.corrections"),
+    ("/api/readers", "devices.readers"),
+    ("/api/reader", "devices.readers"),
+    ("/api/stations", "devices.stations"),
     ("/api/station", "devices.stations"),
 )
 
@@ -377,12 +404,18 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("enterprise.toggles", RO)
     if clean_path == "/setup/api/enterprise/activity":
         return ("enterprise.audit", RO)
+    if clean_path in ("/api/info", "/api/health", "/api/hub", "/api/status"):
+        return ("spools.inventory", RO)
     if clean_path in ("/api/pair", "/setup/api/pair"):
         return ("devices.paired", RW)
     if clean_path in ("/setup/api/apply", "/setup/api/mode", "/setup/api/job"):
         return ("system.features", RW)
+    if clean_path == "/api/events/batch":
+        return ("recent.intake", RW)
     if clean_path.startswith("/api/events/") and clean_path.endswith("/undo") and len(clean_path) > len("/api/events//undo"):
         return ("analytics.undo", RW)
+    if clean_path == "/api/events" or clean_path.startswith("/api/events/"):
+        return ("analytics.view", RO)
 
     for prefix, fn_key in _EXACT_OR_PREFIX_ROUTES:
         if clean_path == prefix or clean_path.startswith(prefix + "/"):

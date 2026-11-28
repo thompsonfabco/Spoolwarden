@@ -89,8 +89,9 @@ def test_authenticate_local_success_and_lockout_after_5_failures():
         with pytest.raises(AuthError, match="Invalid username or password"):
             users.authenticate_local("carol", "wrong-password")
 
-    with pytest.raises(AuthError, match="locked"):
+    with pytest.raises(AuthError, match="Invalid username or password") as exc_info:
         users.authenticate_local("carol", "strong-password-123")
+    assert exc_info.value.reason == "locked"
 
 
 def test_last_active_admin_guard_on_update_and_delete():
@@ -409,3 +410,185 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     out = c.post("/auth/logout", headers=origin_hdr)
     assert out.status_code == 200
     assert c.get("/auth/me").json()["authenticated"] is False
+
+
+def test_password_history_and_common_password_denylist():
+    pol = policy.load_policy()
+    pol["password"]["history_count"] = 2
+    pol["password"]["check_common"] = True
+    policy.save_policy(pol)
+
+    # Common password rejected when check_common=True
+    with pytest.raises(UserError, match="common"):
+        users.create_user("histuser", "operator", password="password123456")
+
+    # Allowed when check_common=False
+    pol["password"]["check_common"] = False
+    policy.save_policy(pol)
+    u = users.create_user("histuser", "operator", password="first-unique-password-1")
+
+    pol["password"]["check_common"] = True
+    policy.save_policy(pol)
+
+    # Cannot reuse current password
+    with pytest.raises(UserError, match="used recently"):
+        users.set_password(u["id"], "first-unique-password-1")
+
+    # Rotate once -> first-unique-password-1 is in history[0], still blocked
+    users.set_password(u["id"], "second-unique-password-2")
+    with pytest.raises(UserError, match="used recently"):
+        users.set_password(u["id"], "first-unique-password-1")
+
+    # Rotate again -> history_count=2 retains [third, second], so first-unique-password-1 has aged out
+    users.set_password(u["id"], "third-unique-password-3")
+    users.set_password(u["id"], "first-unique-password-1")
+
+
+def test_set_password_revokes_other_sessions():
+    u = users.create_user("pwrev", "operator", password="initial-password-123")
+    tok1, s1 = sessions.create_session(u, kind="browser")
+    tok2, s2 = sessions.create_session(u, kind="browser")
+
+    users.set_password(u["id"], "rotated-password-123", keep_session_id=s1["id"])
+    assert sessions.validate_session(tok1) is not None
+    assert sessions.validate_session(tok2) is None
+
+    users.set_password(u["id"], "rotated-password-456")
+    assert sessions.validate_session(tok1) is None
+
+
+def test_client_abs_s_cap_max_sessions_and_revoke_all(monkeypatch):
+    pol = policy.load_policy()
+    pol["sessions"]["client_sliding_s"] = 1000
+    pol["sessions"]["client_abs_s"] = 1500
+    pol["sessions"]["max_sessions_per_user"] = 2
+    policy.save_policy(pol)
+
+    u = users.create_user("capuser", "operator", password="cap-password-1234")
+    now = 1_000_000.0
+    monkeypatch.setattr(sessions.time, "time", lambda: now)
+
+    tok1, s1 = sessions.create_session(u, kind="client")
+    assert s1["abs_expires_at"] == pytest.approx(now + 1500)
+    assert s1["expires_at"] == pytest.approx(now + 1000)
+
+    # Advance 800s: sliding extends expires_at, but capped at abs_expires_at (now + 1500)
+    now += 800.0
+    v1 = sessions.validate_session(tok1, touch=True)
+    assert v1 is not None
+    assert v1["expires_at"] == pytest.approx(s1["abs_expires_at"])
+
+    # Advance past abs_expires_at -> expired
+    now += 701.0
+    assert sessions.validate_session(tok1) is None
+
+    # max_sessions_per_user = 2 evicts oldest
+    now += 10.0
+    t_a, _ = sessions.create_session(u, kind="browser")
+    now += 1.0
+    t_b, _ = sessions.create_session(u, kind="browser")
+    now += 1.0
+    t_c, _ = sessions.create_session(u, kind="browser")
+    assert sessions.validate_session(t_a) is None
+    assert sessions.validate_session(t_b) is not None
+    assert sessions.validate_session(t_c) is not None
+
+    # revoke_all_sessions clears all remaining sessions
+    u2 = users.create_user("otheruser", "viewer", password="other-password-123")
+    t_d, _ = sessions.create_session(u2, kind="browser")
+    revoked_count = sessions.revoke_all_sessions()
+    assert revoked_count >= 3
+    assert sessions.validate_session(t_b) is None
+    assert sessions.validate_session(t_c) is None
+    assert sessions.validate_session(t_d) is None
+
+
+def test_must_change_password_and_ip_rate_limit(monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+
+    from filament_kit import config, modules, setup_page
+
+    monkeypatch.setattr(config, "load", lambda: {"modules": ["enterprise"]})
+    monkeypatch.setattr(modules, "enabled", lambda _cfg: {"enterprise"})
+
+    pol = policy.load_policy()
+    pol["toggles"]["multiuser_login"] = True
+    pol["toggles"]["local_accounts"] = True
+    pol["password"]["ip_rate_max"] = 3
+    pol["password"]["ip_rate_window_s"] = 60
+    policy.save_policy(pol)
+    sessions._RATE_LIMIT_BUCKETS.clear()
+
+    users.create_user(
+        "forcechg",
+        "operator",
+        password="initial-password-123",
+        must_change_password=True,
+    )
+
+    class _FakeHelper:
+        def __call__(self, req: dict) -> dict:
+            op = req.get("op")
+            if op == "enterprise_auth_local":
+                try:
+                    u = users.authenticate_local(req["username"], req["password"])
+                except AuthError as exc:
+                    raise setup_page.Refused(401, str(exc)) from None
+                return {"ok": True, "user": u}
+            if op == "enterprise_auth_login":
+                try:
+                    u = users.authenticate_local(req["username"], req["password"])
+                except AuthError as exc:
+                    raise setup_page.Refused(401, str(exc)) from None
+                tok, sess = sessions.create_session(u, kind="browser", auth_method="local")
+                return {"token": tok, "user": u, "max_age": sess["idle_s"]}
+            if op == "enterprise_user_op" and req.get("action") == "set_password":
+                users.set_password(req["user_id"], req["password"])
+                return {"ok": True}
+            if op == "enterprise_change_password":
+                if not users.verify_local_password(req["user_id"], req["current_password"]):
+                    raise setup_page.Refused(401, "current password is incorrect")
+                users.set_password(
+                    req["user_id"],
+                    req["new_password"],
+                    keep_session_id=req.get("keep_session_id"),
+                )
+                return {"ok": True}
+            return {"ok": True}
+
+    page = setup_page.SetupPage(helper=_FakeHelper(), hosts=lambda: {"workshop-hub"})
+    c = TestClient(
+        Starlette(routes=page.routes()),
+        client=("127.0.0.1", 1234),
+        base_url="https://workshop-hub:8710",
+    )
+    origin_hdr = {"Origin": "https://workshop-hub:8710"}
+
+    # Login succeeds with must_change_password=True
+    r = c.post("/auth/login", headers=origin_hdr, json={"username": "forcechg", "password": "initial-password-123"})
+    assert r.status_code == 200
+    assert r.json()["must_change_password"] is True
+
+    # /auth/change-password updates password and clears must_change_password
+    chg = c.post(
+        "/auth/change-password",
+        headers=origin_hdr,
+        json={"current_password": "initial-password-123", "new_password": "brand-new-password-456"},
+    )
+    assert chg.status_code == 200
+    assert chg.json()["ok"] is True
+
+    updated_u = users.get_by_username("forcechg")
+    assert updated_u is not None
+    assert updated_u["must_change_password"] is False
+    assert users.verify_local_password(updated_u["id"], "brand-new-password-456") is True
+
+    # check_ip_rate_limit direct + /auth/login 429 enforcement (ip_rate_max=3; 1 hit used above)
+    r2 = c.post("/auth/login", headers=origin_hdr, json={"username": "forcechg", "password": "wrong"})
+    assert r2.status_code == 401
+    r3 = c.post("/auth/login", headers=origin_hdr, json={"username": "forcechg", "password": "wrong"})
+    assert r3.status_code == 401
+    r4 = c.post("/auth/login", headers=origin_hdr, json={"username": "forcechg", "password": "wrong"})
+    assert r4.status_code == 429
+    assert int(r4.headers["Retry-After"]) >= 1

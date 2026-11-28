@@ -382,9 +382,7 @@ class SetupPage:
         return request.client.host if request.client else ""
 
     @classmethod
-    def _client_key(cls, request: Request) -> str:
-        """Whom the helper's lockout counts a wrong code against: the address, except that every local process
-        (loopback) is one client, so a local caller cannot spread its tries over made-up addresses."""
+    def _effective_client_ip(cls, request: Request) -> str:
         ip = cls._ip(request)
         try:
             addr = ipaddress.ip_address(ip)
@@ -392,7 +390,63 @@ class SetupPage:
             return ip
         if getattr(addr, "ipv4_mapped", None):
             addr = addr.ipv4_mapped
+        trusted_nets = []
+        try:
+            raw_proxies = (policy.load_policy().get("network") or {}).get("trusted_proxies") or []
+            for cidr in raw_proxies:
+                try:
+                    trusted_nets.append(ipaddress.ip_network(str(cidr).strip(), strict=False))
+                except ValueError:
+                    continue
+        except Exception:
+            trusted_nets = []
+        if trusted_nets and any(addr in net for net in trusted_nets):
+            xff = request.headers.get("x-forwarded-for", "")
+            for part in reversed(xff.split(",")):
+                cand_str = part.strip()
+                if not cand_str:
+                    return str(addr)
+                try:
+                    cand = ipaddress.ip_address(cand_str)
+                except ValueError:
+                    return str(addr)
+                if getattr(cand, "ipv4_mapped", None):
+                    cand = cand.ipv4_mapped
+                if not any(cand in net for net in trusted_nets):
+                    return str(cand)
+        return str(addr)
+
+    @classmethod
+    def _client_key(cls, request: Request) -> str:
+        """Whom the helper's lockout counts a wrong code against: the address, except that every local process
+        (loopback) is one client, so a local caller cannot spread its tries over made-up addresses."""
+        ip = cls._effective_client_ip(request)
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip
+        if getattr(addr, "ipv4_mapped", None):
+            addr = addr.ipv4_mapped
         return "loopback" if addr.is_loopback else ip
+
+    @classmethod
+    def _admin_ip_allowed(cls, request: Request, allowlist: list) -> bool:
+        if not allowlist:
+            return True
+        ip = cls._effective_client_ip(request)
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        if getattr(addr, "ipv4_mapped", None):
+            addr = addr.ipv4_mapped
+        for cidr in allowlist:
+            try:
+                if addr in ipaddress.ip_network(str(cidr).strip(), strict=False):
+                    return True
+            except ValueError:
+                continue
+        return False
 
     def _lan(self, request: Request) -> bool:
         nets = lan.parse_lan((config.load().get("web") or {}).get("lan") or ())
@@ -480,7 +534,10 @@ class SetupPage:
         u = users.get_user(sess["user_id"])
         if u is None or u.get("active") is not True:
             return None
-        return u
+        return {
+            **u,
+            "must_change_password": bool(u.get("must_change_password")) or bool(sess.get("must_change_password")),
+        }
 
     @staticmethod
     def _rbac_allowed(user: dict | None, method: str, path: str) -> bool:
@@ -495,6 +552,14 @@ class SetupPage:
             return False
         return bool(rbac.allows(role, fn_key, need))
 
+    @staticmethod
+    def _emit_auth_denied(path: str, method: str, actor: dict) -> None:
+        try:
+            from . import event_sink
+            event_sink.emit("auth.denied", {"type": "hub", "id": path}, {"method": method, "path": path}, actor=actor)
+        except Exception:
+            pass
+
     def guard(self, fn, write: bool | str = False, raw: bool = False):
         """`write`: True = a change the server makes itself (the helper's `check` first); "helper" = a change the
         helper makes, which checks the code in the same request. Either way a trusted computer's cookie may stand in for
@@ -508,6 +573,12 @@ class SetupPage:
             try:
                 cfg = await anyio.to_thread.run_sync(config.load)
                 ent_on = "enterprise" in modules.enabled(cfg)
+                path = request.url.path
+                if ent_on and path.startswith("/setup/api/"):
+                    pol = await anyio.to_thread.run_sync(policy.load_policy)
+                    allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+                    if allowlist and not self._admin_ip_allowed(request, allowlist):
+                        return JSONResponse({"error": "admin_ip_denied"}, 403)
                 toggles = await anyio.to_thread.run_sync(policy.get_toggles) if ent_on else {}
                 multiuser = ent_on and bool(toggles.get("multiuser_login"))
                 rbac_on = ent_on and bool(toggles.get("rbac"))
@@ -520,7 +591,6 @@ class SetupPage:
                         user = await anyio.to_thread.run_sync(self._verify_session, sid)
                     request.state.enterprise_user = user
 
-                path = request.url.path
                 is_auth_route = path.startswith("/setup/api/auth/")
                 is_state_get = request.method == "GET" and path == "/setup/api/state"
 
@@ -533,21 +603,31 @@ class SetupPage:
                     body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request)
 
                 if multiuser and user is not None:
+                    if user.get("must_change_password") and path not in (
+                        "/setup/api/auth/change-password",
+                        "/setup/api/auth/me",
+                        "/setup/api/auth/logout",
+                    ) and not is_state_get:
+                        return JSONResponse({"error": "password_change_required", "password_change_required": True}, 403)
                     if rbac_on and not is_auth_route and not is_state_get:
                         if not await anyio.to_thread.run_sync(self._rbac_allowed, user, request.method, path):
+                            actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
+                            await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
                             return JSONResponse({"error": "insufficient permission"}, 403)
                 elif multiuser and not is_auth_route and not is_state_get:
                     if not code_fallback:
                         return JSONResponse({"error": "login_required", "login_required": True}, 401)
                     if request.method == "POST" and write:
-                        token = self._trusted_token(request, body)
                         if write == "helper":
                             if not isinstance(body.get("code"), str) or not body["code"].strip():
                                 raise Refused(403, NEED_CODE, field="code")
                         else:
                             await self._code_ok(request, body)
-                    elif not await self._is_unlocked(request):
-                        return JSONResponse({"error": "login_required", "login_required": True}, 401)
+                    else:
+                        explicit_code = request.headers.get("x-setup-code", "").strip()
+                        if not explicit_code:
+                            return JSONResponse({"error": "login_required", "login_required": True}, 401)
+                        await self._helper({"op": "check", "code": explicit_code, "client": self._client_key(request)})
                 else:
                     if request.method == "POST" and write:
                         token = self._trusted_token(request, body)

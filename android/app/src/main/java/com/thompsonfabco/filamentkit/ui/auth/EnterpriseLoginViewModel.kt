@@ -24,6 +24,8 @@ data class EnterpriseLoginUiState(
     val busy: Boolean = false,
     val error: String? = null,
     val capabilities: EnterpriseCapabilities = EnterpriseCapabilities(),
+    val mfaRequired: Boolean = false,
+    val passwordChangeRequired: Boolean = false,
 )
 
 /**
@@ -70,16 +72,30 @@ class EnterpriseLoginViewModel(
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(busy = true, error = null) }
+            _state.update { it.copy(busy = true, error = null, mfaRequired = false, passwordChangeRequired = false) }
             try {
                 val res = api.login(cleanUser, password)
                 val resolvedName = res.user?.username?.ifBlank { cleanUser } ?: cleanUser
                 settings.saveUserSession(UserSession(resolvedName, res.role, res.permissions))
                 session.applyUserToken(res.token)
-                _state.update { it.copy(busy = false) }
+                _state.update { it.copy(busy = false, mfaRequired = false, passwordChangeRequired = false) }
                 onSuccess()
             } catch (e: ApiError) {
-                _state.update { it.copy(busy = false, error = e.message ?: getString(R.string.ent_signin_failed)) }
+                val isMfa = e.code == "mfa_required" || e.code == "mfa_token_required"
+                val isPwChange = e.code == "must_change_password" || e.code == "password_change_required"
+                val fallback = when {
+                    isMfa -> getString(R.string.ent_signin_mfa_required)
+                    isPwChange -> getString(R.string.ent_signin_password_change_required)
+                    else -> getString(R.string.ent_signin_failed)
+                }
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        error = e.message?.takeIf { msg -> msg.isNotBlank() } ?: fallback,
+                        mfaRequired = isMfa,
+                        passwordChangeRequired = isPwChange,
+                    )
+                }
             } catch (e: Exception) {
                 _state.update { it.copy(busy = false, error = e.message ?: getString(R.string.ent_signin_failed)) }
             }

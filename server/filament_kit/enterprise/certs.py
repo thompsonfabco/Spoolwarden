@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import ipaddress
 import re
+import ssl
 from pathlib import Path
 
 from .. import config, demo, pairing
@@ -142,10 +143,10 @@ def cert_info() -> dict:
     }
 
 
-def cert_renew_self(extra_dns: tuple[str, ...] | list[str] = (), days: int = 3650) -> dict:
+def cert_renew_self(extra_dns: tuple[str, ...] | list[str] = (), days: int = 398) -> dict:
     """Back up current cert/key and generate a fresh self-signed certificate."""
     demo.stop()
-    _ = days  # pairing.make_cert uses 3650-day lifetime
+    days = max(1, min(3650, int(days)))
     _backup_existing(_cert_path())
     _backup_existing(_key_path())
     pairing.make_cert(
@@ -153,8 +154,12 @@ def cert_renew_self(extra_dns: tuple[str, ...] | list[str] = (), days: int = 365
         pairing.local_ips(),
         config.paths().etc,
         extra_dns=list(extra_dns),
+        days=days,
     )
-    return cert_info()
+    info = cert_info()
+    if days > 398:
+        info["warning"] = "Lifetime exceeds 398 days; modern browsers may reject"
+    return info
 
 
 def cert_csr(cn: str, sans: tuple[str, ...] | list[str] = (), key_type: str = "ec256") -> str:
@@ -206,6 +211,56 @@ def cert_csr(cn: str, sans: tuple[str, ...] | list[str] = (), key_type: str = "e
     return csr.public_bytes(serialization.Encoding.PEM).decode("ascii")
 
 
+def _verify_leaf_strength(leaf) -> None:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+
+    sig_hash = leaf.signature_hash_algorithm
+    if isinstance(sig_hash, (hashes.SHA1, hashes.MD5)):
+        raise CertError(f"Weak certificate signature hash algorithm: {sig_hash.name}")
+
+    pub = leaf.public_key()
+    if isinstance(pub, rsa.RSAPublicKey) and pub.key_size < 2048:
+        raise CertError(f"Weak RSA key size: {pub.key_size} bits (minimum 2048)")
+    if isinstance(pub, ec.EllipticCurvePublicKey) and pub.curve.key_size < 224:
+        raise CertError(f"Weak EC curve size: {pub.curve.key_size} bits (minimum 224)")
+
+
+def _verify_chain_signatures(certs: list) -> None:
+    from cryptography import x509
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, padding, rsa
+
+    for idx in range(len(certs) - 1):
+        child = certs[idx]
+        issuer = certs[idx + 1]
+        try:
+            bc = issuer.extensions.get_extension_for_class(x509.BasicConstraints).value
+            if not bc.ca:
+                raise CertError(f"Chain certificate at index {idx + 1} is not a CA (BasicConstraints ca=False)")
+        except x509.ExtensionNotFound:
+            pass
+
+        pub = issuer.public_key()
+        try:
+            if isinstance(pub, rsa.RSAPublicKey):
+                pad = (
+                    child.signature_algorithm_parameters
+                    if isinstance(child.signature_algorithm_parameters, padding.PSS)
+                    else padding.PKCS1v15()
+                )
+                pub.verify(child.signature, child.tbs_certificate_bytes, pad, child.signature_hash_algorithm)
+            elif isinstance(pub, ec.EllipticCurvePublicKey):
+                pub.verify(child.signature, child.tbs_certificate_bytes, ec.ECDSA(child.signature_hash_algorithm))
+            elif isinstance(pub, (ed25519.Ed25519PublicKey, ed448.Ed448PublicKey)):
+                pub.verify(child.signature, child.tbs_certificate_bytes)
+            else:
+                raise CertError(f"Unsupported issuer public key type in chain: {type(pub).__name__}")
+        except CertError:
+            raise
+        except Exception as exc:
+            raise CertError(f"Certificate chain signature verification failed at index {idx}: {exc}") from exc
+
+
 def cert_upload(
     cert_pem: str | bytes,
     key_pem: str | bytes | None = None,
@@ -227,6 +282,9 @@ def cert_upload(
             certs.extend(_load_pem_certs(_to_bytes(chain_pem)))
 
     leaf = certs[0]
+    _verify_leaf_strength(leaf)
+    if len(certs) > 1:
+        _verify_chain_signatures(certs)
     now = dt.datetime.now(dt.timezone.utc)
     if _not_before_utc(leaf) > now:
         raise CertError("Certificate is not yet valid")
@@ -291,3 +349,30 @@ def cert_ca_bundle(pem_or_none: str | bytes | None) -> None:
         return
     _load_pem_certs(raw)
     users.set_secret("ca_bundle", text + "\n")
+
+
+def check_cert_expiry_alerts(thresholds: tuple[int, ...] = (30, 14, 7)) -> dict | None:
+    """Return an expiry alert dict if the active certificate is within `thresholds` days of expiry."""
+    if not thresholds:
+        return None
+    info = cert_info()
+    days_left = info["days_left"]
+    if days_left > max(thresholds):
+        return None
+    matched = next(t for t in sorted(thresholds) if days_left <= t)
+    return {
+        "days_left": days_left,
+        "threshold": matched,
+        "subject": info["subject"],
+        "not_after": info["not_after"],
+    }
+
+
+def mtls_ssl_context(ca_pem: str) -> ssl.SSLContext | None:
+    """Build an optional-client-cert SSLContext trusting `ca_pem`, or None if empty."""
+    if not ca_pem or not ca_pem.strip():
+        return None
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.verify_mode = ssl.CERT_OPTIONAL
+    ctx.load_verify_locations(cadata=ca_pem)
+    return ctx

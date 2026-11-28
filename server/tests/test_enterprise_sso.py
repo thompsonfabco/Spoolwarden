@@ -345,9 +345,9 @@ def test_saml_ensure_sp_keypair_and_sp_metadata():
 
     cfg = {"sp_base_url": "https://hub.example.com/"}
     md_xml = saml_auth.sp_metadata_xml(cfg, cert1)
-    assert 'entityID="https://hub.example.com/api/auth/saml/metadata"' in md_xml
-    assert 'Location="https://hub.example.com/api/auth/saml/acs"' in md_xml
-    assert 'Location="https://hub.example.com/api/auth/saml/slo"' in md_xml
+    assert 'entityID="https://hub.example.com/auth/saml/metadata.xml"' in md_xml
+    assert 'Location="https://hub.example.com/auth/saml/acs"' in md_xml
+    assert 'Location="https://hub.example.com/auth/saml/logout"' in md_xml
     assert "<ds:X509Certificate>" in md_xml
 
 
@@ -400,8 +400,8 @@ def test_saml_build_authn_request():
     xml_bytes = zlib.decompress(deflated, -zlib.MAX_WBITS)
     xml_str = xml_bytes.decode("utf-8")
     assert f'ID="{req_id}"' in xml_str
-    assert 'AssertionConsumerServiceURL="https://hub.example.com/api/auth/saml/acs"' in xml_str
-    assert "<saml:Issuer>https://hub.example.com/api/auth/saml/metadata</saml:Issuer>" in xml_str
+    assert 'AssertionConsumerServiceURL="https://hub.example.com/auth/saml/acs"' in xml_str
+    assert "<saml:Issuer>https://hub.example.com/auth/saml/metadata.xml</saml:Issuer>" in xml_str
 
 
 def _build_signed_saml_response_b64(
@@ -485,8 +485,8 @@ def test_saml_process_acs_response_success_and_replay_rejection():
         idp_cert_pem=idp_cert_pem,
         idp_key_pem=idp_key_pem,
         in_response_to=req_id,
-        recipient="https://hub.example.com/api/auth/saml/acs",
-        audience="https://hub.example.com/api/auth/saml/metadata",
+        recipient="https://hub.example.com/auth/saml/acs",
+        audience="https://hub.example.com/auth/saml/metadata.xml",
         groups=["FleetAdmins"],
     )
 
@@ -521,8 +521,8 @@ def test_saml_process_acs_response_rejections():
         idp_cert_pem=idp_cert_pem,
         idp_key_pem=idp_key_pem,
         in_response_to=req_expired,
-        recipient="https://hub.example.com/api/auth/saml/acs",
-        audience="https://hub.example.com/api/auth/saml/metadata",
+        recipient="https://hub.example.com/auth/saml/acs",
+        audience="https://hub.example.com/auth/saml/metadata.xml",
         not_before_offset_s=-600,
         not_on_or_after_offset_s=-300,
     )
@@ -535,7 +535,7 @@ def test_saml_process_acs_response_rejections():
         idp_cert_pem=idp_cert_pem,
         idp_key_pem=idp_key_pem,
         in_response_to=req_aud,
-        recipient="https://hub.example.com/api/auth/saml/acs",
+        recipient="https://hub.example.com/auth/saml/acs",
         audience="https://other-sp.example.com/metadata",
     )
     with pytest.raises(saml_auth.SamlError, match="Audience"):
@@ -548,7 +548,7 @@ def test_saml_process_acs_response_rejections():
         idp_key_pem=idp_key_pem,
         in_response_to=req_rec,
         recipient="https://evil.example.com/acs",
-        audience="https://hub.example.com/api/auth/saml/metadata",
+        audience="https://hub.example.com/auth/saml/metadata.xml",
     )
     with pytest.raises(saml_auth.SamlError, match="Recipient"):
         saml_auth.process_acs_response(wrong_rec_b64, cfg)
@@ -559,8 +559,8 @@ def test_saml_process_acs_response_rejections():
         idp_cert_pem=other_cert_pem,
         idp_key_pem=other_key_pem,
         in_response_to=req_sig,
-        recipient="https://hub.example.com/api/auth/saml/acs",
-        audience="https://hub.example.com/api/auth/saml/metadata",
+        recipient="https://hub.example.com/auth/saml/acs",
+        audience="https://hub.example.com/auth/saml/metadata.xml",
     )
     with pytest.raises(saml_auth.SamlError, match="signature"):
         saml_auth.process_acs_response(wrong_key_b64, cfg)
@@ -571,8 +571,8 @@ def test_saml_process_acs_response_rejections():
         idp_cert_pem=idp_cert_pem,
         idp_key_pem=idp_key_pem,
         in_response_to=req_tamper,
-        recipient="https://hub.example.com/api/auth/saml/acs",
-        audience="https://hub.example.com/api/auth/saml/metadata",
+        recipient="https://hub.example.com/auth/saml/acs",
+        audience="https://hub.example.com/auth/saml/metadata.xml",
         tamper_after_sign=True,
     )
     with pytest.raises(saml_auth.SamlError, match="signature"):
@@ -583,3 +583,259 @@ def test_saml_stops_when_demo_active(monkeypatch):
     monkeypatch.setattr(demo, "is_on", lambda: True)
     with pytest.raises(demo.NotInDemo):
         saml_auth.process_acs_response("ZHVtbXk=", {"sp_base_url": "https://hub.example.com", "idp_cert_pem": "x"})
+
+
+def test_saml_signed_authn_request_and_idp_certs_rollover():
+    pytest.importorskip("cryptography")
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    sp_cert_pem, _ = saml_auth.ensure_sp_keypair()
+    cfg = {
+        "sp_base_url": "https://hub.example.com",
+        "idp_sso_url": "https://idp.example.com/sso",
+        "sign_requests": True,
+    }
+    redirect_url, req_id = saml_auth.build_authn_request(cfg)
+    assert req_id.startswith("fk_")
+    parsed = urllib.parse.urlparse(redirect_url)
+    qs = urllib.parse.parse_qs(parsed.query)
+    assert "SigAlg" in qs
+    assert "Signature" in qs
+    assert qs["SigAlg"][0].endswith("#rsa-sha256")
+
+    # Verify HTTP-Redirect signature against SP public key
+    signed_query = (
+        f"SAMLRequest={urllib.parse.quote(qs['SAMLRequest'][0], safe='')}"
+        f"&SigAlg={urllib.parse.quote(qs['SigAlg'][0], safe='')}"
+    ).encode("ascii")
+    sp_cert = x509.load_pem_x509_certificate(sp_cert_pem.encode("ascii"))
+    sp_cert.public_key().verify(
+        base64.b64decode(qs["Signature"][0]),
+        signed_query,
+        padding.PKCS1v15(),
+        hashes.SHA256(),
+    )
+
+    # Multi-cert idp_certs_pem rollover deduplicates and preserves order
+    certs = saml_auth._idp_certs({"idp_certs_pem": ["CERT_A", "CERT_B", "CERT_A"], "idp_cert_pem": "CERT_C"})
+    assert certs == ["CERT_A", "CERT_B", "CERT_C"]
+
+    # If signxml is installed, verify process_acs_response accepts an assertion signed by secondary cert
+    try:
+        import signxml  # noqa: F401
+        import lxml.etree  # noqa: F401
+    except ImportError:
+        return
+    cert1, _ = _generate_self_signed_idp_keypair()
+    cert2, key2 = _generate_self_signed_idp_keypair()
+    rollover_cfg = {
+        "sp_base_url": "https://hub.example.com",
+        "idp_sso_url": "https://idp.example.com/sso",
+        "idp_certs_pem": [cert1, cert2],
+    }
+    _, rid = saml_auth.build_authn_request(rollover_cfg)
+    resp_b64 = _build_signed_saml_response_b64(
+        idp_cert_pem=cert2,
+        idp_key_pem=key2,
+        in_response_to=rid,
+        recipient="https://hub.example.com/auth/saml/acs",
+        audience="https://hub.example.com/auth/saml/metadata.xml",
+    )
+    info = saml_auth.process_acs_response(resp_b64, rollover_cfg)
+    assert info["username"] == "alice"
+
+
+def test_saml_encrypted_assertion_decryption():
+    etree = pytest.importorskip("lxml.etree")
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    import os
+
+    sp_cert_pem, _ = saml_auth.ensure_sp_keypair()
+    sp_cert = x509.load_pem_x509_certificate(sp_cert_pem.encode("ascii"))
+
+    assertion_xml = (
+        f'<saml:Assertion xmlns:saml="{saml_auth.SAML_NS}" ID="_enc_1" Version="2.0" '
+        'IssueInstant="2026-01-01T00:00:00Z">'
+        "<saml:Issuer>https://idp.example.com</saml:Issuer>"
+        "<saml:Subject><saml:NameID>bob</saml:NameID></saml:Subject>"
+        "</saml:Assertion>"
+    ).encode("utf-8")
+
+    cek = AESGCM.generate_key(bit_length=256)
+    iv = os.urandom(12)
+    ct = AESGCM(cek).encrypt(iv, assertion_xml, None)
+    enc_cek = sp_cert.public_key().encrypt(
+        cek,
+        padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None),
+    )
+
+    enc_assertion_xml = (
+        f'<saml:EncryptedAssertion xmlns:saml="{saml_auth.SAML_NS}" '
+        f'xmlns:xenc="{saml_auth.XENC_NS}" xmlns:xenc11="{saml_auth.XENC11_NS}" '
+        f'xmlns:ds="{saml_auth.DS_NS}">'
+        '<xenc:EncryptedData Type="http://www.w3.org/2001/04/xmlenc#Element">'
+        f'<xenc:EncryptionMethod Algorithm="{saml_auth.XENC11_NS}aes256-gcm"/>'
+        "<ds:KeyInfo>"
+        "<xenc:EncryptedKey>"
+        f'<xenc:EncryptionMethod Algorithm="{saml_auth.XENC11_NS}rsa-oaep">'
+        f'<ds:DigestMethod Algorithm="{saml_auth.DS_NS}sha256"/>'
+        f'<xenc11:MGF Algorithm="{saml_auth.XENC11_NS}mgf1sha256"/>'
+        "</xenc:EncryptionMethod>"
+        "<xenc:CipherData><xenc:CipherValue>"
+        f"{base64.b64encode(enc_cek).decode('ascii')}"
+        "</xenc:CipherValue></xenc:CipherData>"
+        "</xenc:EncryptedKey>"
+        "</ds:KeyInfo>"
+        "<xenc:CipherData><xenc:CipherValue>"
+        f"{base64.b64encode(iv + ct).decode('ascii')}"
+        "</xenc:CipherValue></xenc:CipherData>"
+        "</xenc:EncryptedData>"
+        "</saml:EncryptedAssertion>"
+    ).encode("utf-8")
+
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
+    enc_el = etree.fromstring(enc_assertion_xml, parser=parser)
+    decrypted = saml_auth._decrypt_encrypted_assertion(enc_el, parser, etree)
+    assert decrypted.tag == f"{{{saml_auth.SAML_NS}}}Assertion"
+    assert decrypted.attrib["ID"] == "_enc_1"
+    name_el = decrypted.find(f".//{{{saml_auth.SAML_NS}}}NameID")
+    assert name_el is not None and name_el.text == "bob"
+
+
+def test_saml_slo_build_and_process_logout_request():
+    cfg = {
+        "sp_base_url": "https://hub.example.com",
+        "idp_entity_id": "https://idp.example.com/meta",
+        "idp_slo_url": "https://idp.example.com/slo",
+    }
+    redirect_url, slo_id = saml_auth.build_logout_request(cfg, "alice@example.com", session_index="idx_42")
+    assert slo_id.startswith("fk_slo_")
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(redirect_url).query)
+    xml_str = zlib.decompress(base64.b64decode(qs["SAMLRequest"][0]), -zlib.MAX_WBITS).decode("utf-8")
+    assert "<saml:NameID>alice@example.com</saml:NameID>" in xml_str
+    assert "<samlp:SessionIndex>idx_42</samlp:SessionIndex>" in xml_str
+
+    pytest.importorskip("signxml")
+    idp_logout_xml = (
+        f'<samlp:LogoutRequest xmlns:samlp="{saml_auth.SAMLP_NS}" xmlns:saml="{saml_auth.SAML_NS}" '
+        'ID="_idp_slo_1" Version="2.0" IssueInstant="2026-01-01T00:00:00Z">'
+        "<saml:Issuer>https://idp.example.com/meta</saml:Issuer>"
+        "<saml:NameID>alice@example.com</saml:NameID>"
+        "<samlp:SessionIndex>idx_42</samlp:SessionIndex>"
+        "</samlp:LogoutRequest>"
+    ).encode("utf-8")
+    b64_req = base64.b64encode(idp_logout_xml).decode("ascii")
+    parsed_slo = saml_auth.process_logout_request(b64_req, cfg)
+    assert parsed_slo["name_id"] == "alice@example.com"
+    assert parsed_slo["session_index"] == "idx_42"
+    assert parsed_slo["request_id"] == "_idp_slo_1"
+
+
+def test_saml_assertion_id_replay_rejection():
+    now = 1_000_000.0
+    saml_auth._record_assertion_id("assert_unique_123", now + 300, now)
+    with pytest.raises(saml_auth.SamlError, match="replay"):
+        saml_auth._record_assertion_id("assert_unique_123", now + 300, now + 10)
+
+
+def test_group_rules_priority_ldap_and_saml():
+    rules = [
+        {"group": "admins", "role": "administrator"},
+        {"group": "operators", "role": "operator"},
+    ]
+    ldap_cfg = {"group_rules": rules, "group_map": {"operators": "viewer"}, "default_role": "viewer"}
+    saml_cfg = {"group_rules": rules, "group_map": {"operators": "viewer"}, "default_role": "viewer"}
+
+    # Even if "operators" is listed first in user's groups, "admins" rule has higher priority
+    assert ldap_auth._map_role(["operators", "admins"], ldap_cfg) == "administrator"
+    assert saml_auth._map_role(["operators", "admins"], saml_cfg) == "administrator"
+
+    # Falls back to second rule, then group_map, then default_role
+    assert ldap_auth._map_role(["operators"], ldap_cfg) == "operator"
+    assert saml_auth._map_role(["unmapped"], saml_cfg) == "viewer"
+
+
+def test_ldap_nested_groups_and_sync_user_status(monkeypatch):
+    user_entry = _FakeEntry(
+        "uid=alice,ou=users,dc=example,dc=com",
+        {
+            "uid": "alice",
+            "displayName": "Alice",
+            "mail": "alice@example.com",
+            "memberOf": ["cn=direct,ou=groups,dc=example,dc=com"],
+            "userAccountControl": "512",
+        },
+    )
+    nested_entry = _FakeEntry(
+        "cn=nested-admins,ou=groups,dc=example,dc=com",
+        {"cn": "nested-admins", "distinguishedName": "cn=nested-admins,ou=groups,dc=example,dc=com"},
+    )
+    disabled_entry = _FakeEntry(
+        "uid=bob,ou=users,dc=example,dc=com",
+        {"uid": "bob", "memberOf": [], "userAccountControl": "514"},
+    )
+
+    cfg = {
+        "url": "ldaps://ldap.example.com:636",
+        "bind_dn": "cn=svc,dc=example,dc=com",
+        "base_dn": "dc=example,dc=com",
+        "nested_groups": True,
+        "group_rules": [{"group": "cn=nested-admins,ou=groups,dc=example,dc=com", "role": "administrator"}],
+        "default_role": "viewer",
+    }
+
+    # Custom fake ldap3 that returns user_entry on first search and nested_entry on nested group search
+    search_calls = []
+
+    class FakeConn:
+        def __init__(self, server, **kwargs):
+            self.entries = []
+
+        def open(self):
+            return True
+
+        def bind(self):
+            return True
+
+        def unbind(self):
+            return True
+
+        def search(self, search_base, search_filter, attributes=None):
+            search_calls.append(search_filter)
+            if "1.2.840.113556.1.4.1941" in search_filter:
+                self.entries = [nested_entry]
+            elif "alice" in search_filter:
+                self.entries = [user_entry]
+            elif "bob" in search_filter:
+                self.entries = [disabled_entry]
+            else:
+                self.entries = []
+            return True
+
+    fake_ldap3 = SimpleNamespace(
+        Tls=lambda **kw: SimpleNamespace(**kw),
+        Server=lambda url, **kw: SimpleNamespace(url=url, **kw),
+        Connection=FakeConn,
+        NONE=0,
+    )
+    monkeypatch.setattr(ldap_auth, "_import_ldap3", lambda: (fake_ldap3, _FakeLDAPException))
+
+    res_alice = ldap_auth.sync_user_status("alice", cfg, bind_pw="svc-pw")
+    assert res_alice is not None
+    assert res_alice["active"] is True
+    assert res_alice["role"] == "administrator"
+    assert res_alice["display_name"] == "Alice"
+    assert res_alice["email"] == "alice@example.com"
+    assert any("1.2.840.113556.1.4.1941" in f for f in search_calls)
+
+    res_bob = ldap_auth.sync_user_status("bob", cfg, bind_pw="svc-pw")
+    assert res_bob is not None
+    assert res_bob["active"] is False
+
+    res_missing = ldap_auth.sync_user_status("nobody", cfg, bind_pw="svc-pw")
+    assert res_missing is None

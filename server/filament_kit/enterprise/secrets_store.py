@@ -1,0 +1,131 @@
+"""AES-256-GCM envelope encryption for enterprise secrets (`etc/enterprise/master.key`)."""
+from __future__ import annotations
+
+import base64
+import binascii
+import os
+import secrets
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from .. import config, demo
+from .policy import _locked_file, _read_nofollow, _write_atomic
+
+ENC_PREFIX = "enc:v1:"
+_NONCE_LEN = 12
+_KEY_LEN = 32
+
+
+class SecretsError(ValueError):
+    """Raised when master key loading, encryption, decryption, or rotation fails."""
+
+
+def _master_key_path() -> Path:
+    return demo.where(config.paths().etc / "enterprise" / "master.key", "enterprise/master.key")
+
+
+def _parse_kek_text(raw_text: str, source: str) -> bytes:
+    text = raw_text.strip()
+    if not text:
+        raise SecretsError(f"Empty master key in {source}")
+    if len(text) == _KEY_LEN * 2:
+        try:
+            key = bytes.fromhex(text)
+            if len(key) == _KEY_LEN:
+                return key
+        except ValueError:
+            pass
+    padded = text + ("=" * ((4 - len(text) % 4) % 4))
+    for decoder in (base64.urlsafe_b64decode, base64.b64decode):
+        try:
+            key = decoder(padded.encode("ascii"))
+            if len(key) == _KEY_LEN:
+                return key
+        except (binascii.Error, ValueError, UnicodeEncodeError):
+            continue
+    raise SecretsError(f"Invalid 32-byte master key in {source}")
+
+
+def _parse_kek_bytes(raw: bytes, source: str) -> bytes:
+    if len(raw) == _KEY_LEN:
+        return raw
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SecretsError(f"Invalid master key encoding in {source}") from exc
+    return _parse_kek_text(text, source)
+
+
+def _load_or_create_kek() -> bytes:
+    env_key = os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip()
+    if env_key:
+        return _parse_kek_text(env_key, "SPOOLWARDEN_SECRETS_KEY")
+
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir:
+        cred_path = Path(cred_dir) / "enterprise_master_key"
+        if cred_path.is_file():
+            return _parse_kek_bytes(cred_path.read_bytes(), str(cred_path))
+
+    path = _master_key_path()
+    with _locked_file(path):
+        raw = _read_nofollow(path)
+        if raw.strip():
+            return _parse_kek_bytes(raw, str(path))
+        kek = secrets.token_bytes(_KEY_LEN)
+        encoded = base64.b64encode(kek) + b"\n"
+        _write_atomic(path, encoded, 0o400)
+        return kek
+
+
+def _encrypt_with_kek(kek: bytes, key_name: str, plaintext: str) -> str:
+    nonce = secrets.token_bytes(_NONCE_LEN)
+    aes = AESGCM(kek)
+    ct = aes.encrypt(nonce, str(plaintext).encode("utf-8"), key_name.encode("utf-8"))
+    token = base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+    return f"{ENC_PREFIX}{token}"
+
+
+def encrypt_secret(key_name: str, plaintext: str) -> str:
+    """Encrypt `plaintext` with AES-256-GCM bound to `key_name` as AAD."""
+    kek = _load_or_create_kek()
+    return _encrypt_with_kek(kek, key_name, plaintext)
+
+
+def decrypt_secret(key_name: str, stored: str) -> str:
+    """Decrypt an `enc:v1:` secret, or return legacy plaintext as-is."""
+    if not isinstance(stored, str) or not stored.startswith(ENC_PREFIX):
+        return stored
+    payload = stored[len(ENC_PREFIX) :]
+    padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
+    try:
+        blob = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except (binascii.Error, ValueError, UnicodeEncodeError) as exc:
+        raise SecretsError(f"Malformed encrypted secret for {key_name!r}") from exc
+    if len(blob) < _NONCE_LEN + 16:
+        raise SecretsError(f"Truncated encrypted secret for {key_name!r}")
+    nonce, ct = blob[:_NONCE_LEN], blob[_NONCE_LEN:]
+    kek = _load_or_create_kek()
+    try:
+        pt = AESGCM(kek).decrypt(nonce, ct, key_name.encode("utf-8"))
+    except InvalidTag as exc:
+        raise SecretsError(f"Failed to decrypt secret {key_name!r}") from exc
+    return pt.decode("utf-8")
+
+
+def rotate_master_key(secrets_dict: dict[str, str]) -> dict[str, str]:
+    """Generate a new 32-byte KEK in `master.key` and re-encrypt all secrets."""
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip():
+        raise SecretsError("Cannot rotate master key while SPOOLWARDEN_SECRETS_KEY is set")
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir and (Path(cred_dir) / "enterprise_master_key").is_file():
+        raise SecretsError("Cannot rotate master key while systemd credential enterprise_master_key is active")
+
+    plaintext_map = {k: decrypt_secret(k, v) for k, v in secrets_dict.items()}
+    new_kek = secrets.token_bytes(_KEY_LEN)
+    path = _master_key_path()
+    with _locked_file(path):
+        _write_atomic(path, base64.b64encode(new_kek) + b"\n", 0o400)
+    return {k: _encrypt_with_kek(new_kek, k, pt) for k, pt in plaintext_map.items()}

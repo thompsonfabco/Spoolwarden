@@ -1,0 +1,247 @@
+"""Enterprise API service accounts (`fka_` bearer tokens in `etc/enterprise/service_accounts.xml`)."""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import hashlib
+import hmac
+import ipaddress
+import secrets
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+import defusedxml.ElementTree as DET
+from defusedxml import DefusedXmlException
+
+from .. import config, demo
+from . import rbac
+from .policy import _locked_file, _read_nofollow, _write_atomic
+
+
+class ServiceAccountError(ValueError):
+    """Raised on invalid service account creation or management operations."""
+
+
+def _accounts_path() -> Path:
+    return demo.where(config.paths().etc / "enterprise" / "service_accounts.xml", "enterprise/service_accounts.xml")
+
+
+def _now_utc() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _now_iso() -> str:
+    return _now_utc().isoformat(timespec="seconds")
+
+
+def _strip_ctrl(val: str | None) -> str:
+    return "".join(ch for ch in str(val or "") if ord(ch) >= 0x20)
+
+
+def _parse_iso_utc(raw: str) -> dt.datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
+
+
+def _public_account(acc: dict) -> dict:
+    out = copy.deepcopy(acc)
+    out.pop("token_hash", None)
+    return out
+
+
+def _parse_accounts_xml(raw: bytes) -> list[dict]:
+    if not raw.strip():
+        return []
+    try:
+        root = DET.fromstring(raw)
+    except (DefusedXmlException, ET.ParseError) as exc:
+        raise ServiceAccountError(f"Malformed service accounts XML: {exc}") from exc
+    if root.tag != "service-accounts":
+        raise ServiceAccountError("Invalid service accounts root element")
+
+    accounts: list[dict] = []
+    for el in root.findall("account"):
+        sa_id = el.attrib.get("id", "").strip()
+        if not sa_id:
+            continue
+        cidrs = [c.text.strip() for c in el.findall("cidr") if c.text and c.text.strip()]
+        accounts.append(
+            {
+                "id": sa_id,
+                "name": el.attrib.get("name", ""),
+                "role": el.attrib.get("role", ""),
+                "token_hash": el.attrib.get("token_hash", ""),
+                "active": el.attrib.get("active", "true").lower() == "true",
+                "created_at": el.attrib.get("created_at", ""),
+                "expires_at": el.attrib.get("expires_at", ""),
+                "last_used_at": el.attrib.get("last_used_at", ""),
+                "created_by": el.attrib.get("created_by", ""),
+                "allowed_cidrs": cidrs,
+            }
+        )
+    return accounts
+
+
+def _render_accounts_xml(accounts: list[dict]) -> bytes:
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<service-accounts version="1">']
+    for acc in accounts:
+        attrs = [
+            f'id={quoteattr(str(acc["id"]))}',
+            f'name={quoteattr(_strip_ctrl(acc["name"]))}',
+            f'role={quoteattr(_strip_ctrl(acc["role"]))}',
+            f'token_hash={quoteattr(str(acc["token_hash"]))}',
+            f'active={quoteattr("true" if acc.get("active", True) else "false")}',
+            f'created_at={quoteattr(str(acc.get("created_at", "")))}',
+            f'expires_at={quoteattr(str(acc.get("expires_at", "")))}',
+            f'last_used_at={quoteattr(str(acc.get("last_used_at", "")))}',
+            f'created_by={quoteattr(_strip_ctrl(acc.get("created_by", "")))}',
+        ]
+        cidrs = acc.get("allowed_cidrs") or []
+        if not cidrs:
+            lines.append(f'  <account {" ".join(attrs)}/>')
+        else:
+            lines.append(f'  <account {" ".join(attrs)}>')
+            for cidr in cidrs:
+                lines.append(f"    <cidr>{_strip_ctrl(cidr)}</cidr>")
+            lines.append("  </account>")
+    lines.append("</service-accounts>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def create_service_account(
+    name: str,
+    role: str,
+    *,
+    expires_in_days: int = 90,
+    allowed_cidrs: list[str] | None = None,
+    created_by: str = "",
+) -> tuple[str, dict]:
+    """Create a new service account and return `(raw_token, public_dict)`."""
+    clean_name = _strip_ctrl(name).strip()
+    if not clean_name:
+        raise ServiceAccountError("Service account name cannot be empty")
+
+    clean_role = _strip_ctrl(role).strip()
+    if not clean_role or rbac.get_role(clean_role) is None:
+        raise ServiceAccountError(f"Unknown role: {role!r}")
+
+    if isinstance(expires_in_days, bool) or not isinstance(expires_in_days, int) or not (1 <= expires_in_days <= 3650):
+        raise ServiceAccountError("expires_in_days must be an integer between 1 and 3650")
+
+    norm_cidrs: list[str] = []
+    for raw_cidr in allowed_cidrs or []:
+        text = str(raw_cidr or "").strip()
+        if not text:
+            continue
+        try:
+            net = ipaddress.ip_network(text, strict=False)
+        except ValueError as exc:
+            raise ServiceAccountError(f"Invalid CIDR {raw_cidr!r}: {exc}") from exc
+        norm_cidrs.append(str(net))
+
+    raw_token = f"fka_{secrets.token_urlsafe(32)}"
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now = _now_utc()
+    created_at = now.isoformat(timespec="seconds")
+    expires_at = (now + dt.timedelta(days=expires_in_days)).isoformat(timespec="seconds")
+
+    acc = {
+        "id": f"sa_{secrets.token_hex(8)}",
+        "name": clean_name,
+        "role": clean_role,
+        "token_hash": token_hash,
+        "active": True,
+        "created_at": created_at,
+        "expires_at": expires_at,
+        "last_used_at": "",
+        "created_by": _strip_ctrl(created_by).strip(),
+        "allowed_cidrs": norm_cidrs,
+    }
+
+    path = _accounts_path()
+    with _locked_file(path):
+        accounts = _parse_accounts_xml(_read_nofollow(path))
+        accounts.append(acc)
+        _write_atomic(path, _render_accounts_xml(accounts), 0o600)
+
+    return raw_token, _public_account(acc)
+
+
+def list_service_accounts() -> list[dict]:
+    """Return all service accounts without token hashes."""
+    path = _accounts_path()
+    with _locked_file(path):
+        accounts = _parse_accounts_xml(_read_nofollow(path))
+    return [_public_account(a) for a in accounts]
+
+
+def revoke_service_account(sa_id: str) -> bool:
+    """Deactivate a service account by id; return True if found."""
+    clean_id = (sa_id or "").strip()
+    if not clean_id:
+        return False
+    path = _accounts_path()
+    with _locked_file(path):
+        accounts = _parse_accounts_xml(_read_nofollow(path))
+        target = next((a for a in accounts if a["id"] == clean_id), None)
+        if target is None:
+            return False
+        target["active"] = False
+        _write_atomic(path, _render_accounts_xml(accounts), 0o600)
+    return True
+
+
+def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
+    """Verify a raw `fka_` token, enforce expiry/CIDR, update `last_used_at`, and return identity."""
+    if not isinstance(raw_token, str) or not raw_token.startswith("fka_"):
+        return None
+    digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now = _now_utc()
+
+    path = _accounts_path()
+    with _locked_file(path):
+        accounts = _parse_accounts_xml(_read_nofollow(path))
+        matched = None
+        for acc in accounts:
+            stored_hash = acc.get("token_hash") or ""
+            if stored_hash and hmac.compare_digest(stored_hash, digest):
+                matched = acc
+        if matched is None:
+            return None
+        if not matched.get("active"):
+            return None
+        exp = _parse_iso_utc(matched.get("expires_at", ""))
+        if exp is None or exp <= now:
+            return None
+
+        cidrs = matched.get("allowed_cidrs") or []
+        if cidrs:
+            if not client_ip:
+                return None
+            try:
+                addr = ipaddress.ip_address(client_ip.strip())
+            except ValueError:
+                return None
+            if not any(addr in ipaddress.ip_network(c, strict=False) for c in cidrs):
+                return None
+
+        matched["last_used_at"] = now.isoformat(timespec="seconds")
+        _write_atomic(path, _render_accounts_xml(accounts), 0o600)
+
+    return {
+        "id": matched["id"],
+        "name": matched["name"],
+        "role": matched["role"],
+        "type": "service",
+    }

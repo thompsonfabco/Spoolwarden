@@ -1,0 +1,456 @@
+"""Pure-cryptography ACME v2 (RFC 8555) HTTP-01 certificate client."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import ipaddress
+import json
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from cryptography.x509.oid import NameOID
+
+from . import certs, users
+
+_DEFAULT_TIMEOUT = 30
+_POLL_INTERVAL = 0.5
+_MAX_POLLS = 60
+
+_challenge_lock = threading.Lock()
+_challenges: dict[str, str] = {}
+
+
+class AcmeError(RuntimeError):
+    """Raised when an ACME v2 operation fails."""
+
+
+def register_challenge(token: str, key_auth: str) -> None:
+    """Store an HTTP-01 challenge token -> key authorization mapping in memory."""
+    with _challenge_lock:
+        _challenges[token] = key_auth
+
+
+def get_challenge(token: str) -> str | None:
+    """Return the key authorization for an HTTP-01 token, or None if not present."""
+    with _challenge_lock:
+        return _challenges.get(token)
+
+
+def clear_challenge(token: str) -> None:
+    """Remove an HTTP-01 challenge token from the in-memory store."""
+    with _challenge_lock:
+        _challenges.pop(token, None)
+
+
+def _b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64u_int(value: int, length: int) -> str:
+    return _b64u(value.to_bytes(length, "big"))
+
+
+def _jwk(account_key: ec.EllipticCurvePrivateKey) -> dict[str, str]:
+    nums = account_key.public_key().public_numbers()
+    return {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": _b64u_int(nums.x, 32),
+        "y": _b64u_int(nums.y, 32),
+    }
+
+
+def _jwk_thumbprint(account_key: ec.EllipticCurvePrivateKey) -> str:
+    canonical = json.dumps(_jwk(account_key), separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return _b64u(hashlib.sha256(canonical).digest())
+
+
+def ensure_account_key() -> ec.EllipticCurvePrivateKey:
+    """Load or generate and persist the ACME EC P-256 account key."""
+    raw = users.get_secret("acme_account_key")
+    if raw:
+        key = serialization.load_pem_private_key(raw.encode("utf-8"), password=None)
+        if not isinstance(key, ec.EllipticCurvePrivateKey):
+            raise AcmeError("Stored acme_account_key is not an EC private key")
+        return key
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("ascii")
+    users.set_secret("acme_account_key", pem)
+    return key
+
+
+def _build_ssl_context(ca_pem: str) -> ssl.SSLContext | None:
+    if ca_pem and ca_pem.strip():
+        return ssl.create_default_context(cadata=ca_pem)
+    return None
+
+
+def _http_request(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    ca_pem: str = "",
+    http_client: Any = None,
+) -> tuple[int, dict[str, str], bytes]:
+    req_headers = dict(headers or {})
+    if http_client is not None:
+        if callable(http_client):
+            status, resp_headers, resp_body = http_client(method, url, headers=req_headers, body=body)
+        elif hasattr(http_client, "request"):
+            status, resp_headers, resp_body = http_client.request(method, url, headers=req_headers, body=body)
+        else:
+            raise AcmeError("http_client must be callable or have a .request() method")
+        norm_headers = {str(k).lower(): str(v) for k, v in (resp_headers or {}).items()}
+        if isinstance(resp_body, str):
+            resp_body = resp_body.encode("utf-8")
+        return int(status), norm_headers, resp_body or b""
+
+    req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+    ctx = _build_ssl_context(ca_pem)
+    try:
+        with urllib.request.urlopen(req, timeout=_DEFAULT_TIMEOUT, context=ctx) as resp:
+            norm_headers = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, norm_headers, resp.read()
+    except urllib.error.HTTPError as exc:
+        norm_headers = {k.lower(): v for k, v in exc.headers.items()}
+        return exc.code, norm_headers, exc.read()
+    except urllib.error.URLError as exc:
+        raise AcmeError(f"ACME HTTP request to {url} failed: {exc.reason}") from exc
+
+
+def _parse_json(body: bytes, context: str) -> dict[str, Any]:
+    if not body:
+        return {}
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except Exception as exc:
+        raise AcmeError(f"Invalid JSON from ACME {context}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AcmeError(f"Expected JSON object from ACME {context}")
+    return data
+
+
+def _sign_es256(account_key: ec.EllipticCurvePrivateKey, signing_input: bytes) -> str:
+    der_sig = account_key.sign(signing_input, ec.ECDSA(hashes.SHA256()))
+    r, s = decode_dss_signature(der_sig)
+    raw_sig = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    return _b64u(raw_sig)
+
+
+def _jws_post(
+    url: str,
+    payload: dict[str, Any] | None,
+    account_key: ec.EllipticCurvePrivateKey,
+    nonce: str,
+    *,
+    kid: str | None = None,
+    ca_pem: str = "",
+    http_client: Any = None,
+) -> tuple[int, dict[str, str], bytes, str]:
+    """Send an RFC 8555 ES256-signed JWS POST (or POST-as-GET when payload is None)."""
+    current_nonce = nonce
+    for attempt in range(2):
+        protected: dict[str, Any] = {
+            "alg": "ES256",
+            "nonce": current_nonce,
+            "url": url,
+        }
+        if kid:
+            protected["kid"] = kid
+        else:
+            protected["jwk"] = _jwk(account_key)
+
+        protected_b64 = _b64u(json.dumps(protected, separators=(",", ":")).encode("utf-8"))
+        payload_b64 = "" if payload is None else _b64u(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        signing_input = f"{protected_b64}.{payload_b64}".encode("ascii")
+        jws_body = json.dumps(
+            {
+                "protected": protected_b64,
+                "payload": payload_b64,
+                "signature": _sign_es256(account_key, signing_input),
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+        status, headers, body = _http_request(
+            "POST",
+            url,
+            headers={"Content-Type": "application/jose+json"},
+            body=jws_body,
+            ca_pem=ca_pem,
+            http_client=http_client,
+        )
+        next_nonce = headers.get("replay-nonce", current_nonce)
+        if status == 400 and attempt == 0:
+            err = _parse_json(body, "error") if body else {}
+            if err.get("type") == "urn:ietf:params:acme:error:badNonce" and next_nonce:
+                current_nonce = next_nonce
+                continue
+        return status, headers, body, next_nonce
+    raise AcmeError(f"ACME JWS POST to {url} failed after badNonce retry")
+
+
+def _fetch_nonce(new_nonce_url: str, *, ca_pem: str = "", http_client: Any = None) -> str:
+    status, headers, _ = _http_request("HEAD", new_nonce_url, ca_pem=ca_pem, http_client=http_client)
+    nonce = headers.get("replay-nonce")
+    if not nonce:
+        status, headers, _ = _http_request("GET", new_nonce_url, ca_pem=ca_pem, http_client=http_client)
+        nonce = headers.get("replay-nonce")
+    if not nonce or status >= 400:
+        raise AcmeError(f"Failed to obtain ACME Replay-Nonce from {new_nonce_url} (status {status})")
+    return nonce
+
+
+def _build_csr(domains: list[str]) -> tuple[bytes, bytes]:
+    leaf_key = ec.generate_private_key(ec.SECP256R1())
+    builder = x509.CertificateSigningRequestBuilder().subject_name(
+        x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, domains[0])])
+    )
+    san_list: list[x509.GeneralName] = []
+    for raw in dict.fromkeys(d.strip() for d in domains if d.strip()):
+        try:
+            san_list.append(x509.IPAddress(ipaddress.ip_address(raw)))
+        except ValueError:
+            san_list.append(x509.DNSName(raw))
+    if san_list:
+        builder = builder.add_extension(x509.SubjectAlternativeName(san_list), critical=False)
+    csr = builder.sign(leaf_key, hashes.SHA256())
+    priv_pem = leaf_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return csr.public_bytes(serialization.Encoding.DER), priv_pem
+
+
+def _poll_order(
+    order_url: str,
+    account_key: ec.EllipticCurvePrivateKey,
+    nonce: str,
+    kid: str,
+    *,
+    target_statuses: tuple[str, ...],
+    ca_pem: str = "",
+    http_client: Any = None,
+) -> tuple[dict[str, Any], str]:
+    current_nonce = nonce
+    for _ in range(_MAX_POLLS):
+        status, _, body, current_nonce = _jws_post(
+            order_url,
+            None,
+            account_key,
+            current_nonce,
+            kid=kid,
+            ca_pem=ca_pem,
+            http_client=http_client,
+        )
+        if status >= 400:
+            raise AcmeError(f"ACME order poll failed ({status}): {body.decode('utf-8', 'ignore')}")
+        order = _parse_json(body, "order poll")
+        order_status = order.get("status")
+        if order_status == "invalid":
+            raise AcmeError(f"ACME order became invalid: {order}")
+        if order_status in target_statuses:
+            return order, current_nonce
+        time.sleep(_POLL_INTERVAL)
+    raise AcmeError(f"Timed out waiting for ACME order status {target_statuses}")
+
+
+def obtain_certificate(
+    directory_url: str,
+    domains: list[str],
+    email: str = "",
+    ca_pem: str = "",
+    *,
+    http_client: Any = None,
+) -> dict:
+    """Obtain and install a TLS certificate via ACME v2 HTTP-01."""
+    clean_domains = [str(d).strip() for d in domains if str(d).strip()]
+    if not directory_url or not clean_domains:
+        raise AcmeError("directory_url and at least one domain are required")
+
+    effective_ca = ca_pem if ca_pem else (users.get_secret("ca_bundle") or "")
+
+    status, _, dir_body = _http_request("GET", directory_url, ca_pem=effective_ca, http_client=http_client)
+    if status >= 400:
+        raise AcmeError(f"Failed to fetch ACME directory ({status})")
+    directory = _parse_json(dir_body, "directory")
+    for key in ("newNonce", "newAccount", "newOrder"):
+        if not directory.get(key):
+            raise AcmeError(f"ACME directory missing {key!r}")
+
+    nonce = _fetch_nonce(directory["newNonce"], ca_pem=effective_ca, http_client=http_client)
+    account_key = ensure_account_key()
+    thumbprint = _jwk_thumbprint(account_key)
+
+    acct_payload: dict[str, Any] = {"termsOfServiceAgreed": True}
+    if email and email.strip():
+        acct_payload["contact"] = [f"mailto:{email.strip()}"]
+
+    status, acct_headers, acct_body, nonce = _jws_post(
+        directory["newAccount"],
+        acct_payload,
+        account_key,
+        nonce,
+        ca_pem=effective_ca,
+        http_client=http_client,
+    )
+    if status >= 400:
+        raise AcmeError(f"ACME account registration failed ({status}): {acct_body.decode('utf-8', 'ignore')}")
+    kid = acct_headers.get("location")
+    if not kid:
+        raise AcmeError("ACME newAccount response missing Location header")
+
+    identifiers = []
+    for dom in clean_domains:
+        try:
+            ipaddress.ip_address(dom)
+            identifiers.append({"type": "ip", "value": dom})
+        except ValueError:
+            identifiers.append({"type": "dns", "value": dom})
+
+    status, order_headers, order_body, nonce = _jws_post(
+        directory["newOrder"],
+        {"identifiers": identifiers},
+        account_key,
+        nonce,
+        kid=kid,
+        ca_pem=effective_ca,
+        http_client=http_client,
+    )
+    if status >= 400:
+        raise AcmeError(f"ACME newOrder failed ({status}): {order_body.decode('utf-8', 'ignore')}")
+    order = _parse_json(order_body, "newOrder")
+    order_url = order_headers.get("location") or order.get("url")
+    if not order_url:
+        raise AcmeError("ACME newOrder response missing order Location")
+
+    registered_tokens: list[str] = []
+    try:
+        for authz_url in order.get("authorizations", []):
+            status, _, authz_body, nonce = _jws_post(
+                authz_url,
+                None,
+                account_key,
+                nonce,
+                kid=kid,
+                ca_pem=effective_ca,
+                http_client=http_client,
+            )
+            if status >= 400:
+                raise AcmeError(f"ACME authorization fetch failed ({status})")
+            authz = _parse_json(authz_body, "authorization")
+            if authz.get("status") == "valid":
+                continue
+
+            http_chal = next(
+                (c for c in authz.get("challenges", []) if c.get("type") == "http-01"),
+                None,
+            )
+            if not http_chal or not http_chal.get("token") or not http_chal.get("url"):
+                raise AcmeError(f"No http-01 challenge available for authorization {authz_url}")
+
+            token = str(http_chal["token"])
+            register_challenge(token, f"{token}.{thumbprint}")
+            registered_tokens.append(token)
+
+            status, _, chal_body, nonce = _jws_post(
+                http_chal["url"],
+                {},
+                account_key,
+                nonce,
+                kid=kid,
+                ca_pem=effective_ca,
+                http_client=http_client,
+            )
+            if status >= 400:
+                raise AcmeError(f"ACME challenge trigger failed ({status}): {chal_body.decode('utf-8', 'ignore')}")
+
+        if order.get("status") not in ("ready", "valid"):
+            order, nonce = _poll_order(
+                order_url,
+                account_key,
+                nonce,
+                kid,
+                target_statuses=("ready", "valid"),
+                ca_pem=effective_ca,
+                http_client=http_client,
+            )
+    finally:
+        for token in registered_tokens:
+            clear_challenge(token)
+
+    csr_der, priv_pem = _build_csr(clean_domains)
+    if order.get("status") != "valid" or not order.get("certificate"):
+        finalize_url = order.get("finalize")
+        if not finalize_url:
+            raise AcmeError("ACME order missing finalize URL")
+        status, _, fin_body, nonce = _jws_post(
+            finalize_url,
+            {"csr": _b64u(csr_der)},
+            account_key,
+            nonce,
+            kid=kid,
+            ca_pem=effective_ca,
+            http_client=http_client,
+        )
+        if status >= 400:
+            raise AcmeError(f"ACME order finalize failed ({status}): {fin_body.decode('utf-8', 'ignore')}")
+        fin_order = _parse_json(fin_body, "finalize")
+        if fin_order.get("status") == "valid" and fin_order.get("certificate"):
+            order = fin_order
+        else:
+            order, nonce = _poll_order(
+                order_url,
+                account_key,
+                nonce,
+                kid,
+                target_statuses=("valid",),
+                ca_pem=effective_ca,
+                http_client=http_client,
+            )
+
+    cert_url = order.get("certificate")
+    if not cert_url:
+        raise AcmeError("ACME valid order missing certificate URL")
+
+    status, _, cert_pem, _ = _jws_post(
+        cert_url,
+        None,
+        account_key,
+        nonce,
+        kid=kid,
+        ca_pem=effective_ca,
+        http_client=http_client,
+    )
+    if status >= 400 or not cert_pem:
+        raise AcmeError(f"ACME certificate download failed ({status})")
+
+    return certs.cert_upload(cert_pem, key_pem=priv_pem)
+
+
+def renew_if_needed(cfg: dict, ca_pem: str = "") -> dict | None:
+    """Renew the active certificate via ACME if `days_left <= renew_days_before`."""
+    threshold = int(cfg.get("renew_days_before", 30))
+    info = certs.cert_info()
+    if info["days_left"] > threshold:
+        return None
+    directory_url = str(cfg.get("directory_url", "")).strip()
+    domains = list(cfg.get("domains") or [])
+    email = str(cfg.get("email", "")).strip()
+    return obtain_certificate(directory_url, domains, email=email, ca_pem=ca_pem)

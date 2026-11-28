@@ -1,0 +1,451 @@
+"""OpenID Connect (OIDC) Authorization Code + PKCE discovery, auth URL, and ID token verification."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+import defusedxml.ElementTree as DET
+from defusedxml import DefusedXmlException
+
+from .. import config, demo
+from .policy import _locked_file, _read_nofollow, _write_atomic
+
+STATE_TTL_S = 600
+CLOCK_SKEW_S = 120
+SUPPORTED_ALGS = frozenset({"RS256", "ES256", "PS256"})
+
+
+class OidcError(Exception):
+    """Raised when OIDC discovery, token exchange, or ID token validation fails."""
+
+
+def _states_path() -> Path:
+    return demo.where(config.paths().state / "enterprise" / "oidc_states.xml", "enterprise/oidc_states.xml")
+
+
+def _b64url_decode(data: str) -> bytes:
+    if not isinstance(data, str) or not data:
+        raise OidcError("Invalid base64url segment")
+    pad = "=" * ((4 - len(data) % 4) % 4)
+    try:
+        return base64.urlsafe_b64decode(data + pad)
+    except Exception as exc:
+        raise OidcError(f"Invalid base64url encoding: {exc}") from exc
+
+
+def _b64url_int(data: str) -> int:
+    raw = _b64url_decode(data)
+    if not raw:
+        raise OidcError("Empty JWK integer field")
+    return int.from_bytes(raw, "big")
+
+
+def _ssl_context(ca_pem: str = "") -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    if (ca_pem or "").strip():
+        try:
+            ctx.load_verify_locations(cadata=ca_pem)
+        except Exception as exc:
+            raise OidcError(f"Invalid CA PEM bundle: {exc}") from exc
+    return ctx
+
+
+def _open_request(req: urllib.request.Request, *, ca_pem: str = "", opener=None, timeout: float = 10.0):
+    if opener is not None:
+        if hasattr(opener, "open"):
+            return opener.open(req, timeout=timeout)
+        return opener(req, timeout=timeout)
+    ctx = _ssl_context(ca_pem)
+    handler = urllib.request.HTTPSHandler(context=ctx)
+    return urllib.request.build_opener(handler).open(req, timeout=timeout)
+
+
+def _fetch_json(url: str, *, ca_pem: str = "", opener=None, data: bytes | None = None, headers: dict | None = None) -> dict:
+    req = urllib.request.Request(url, data=data, headers=headers or {"Accept": "application/json"})
+    try:
+        with _open_request(req, ca_pem=ca_pem, opener=opener, timeout=10.0) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        raise OidcError(f"OIDC HTTP {exc.code} from {url}: {body or exc.reason}") from exc
+    except Exception as exc:
+        raise OidcError(f"OIDC request failed for {url}: {exc}") from exc
+
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise OidcError(f"Invalid JSON from {url}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise OidcError(f"Expected JSON object from {url}")
+    return parsed
+
+
+def _parse_states_xml(raw: bytes) -> dict[str, dict]:
+    if not raw.strip():
+        return {}
+    try:
+        root = DET.fromstring(raw)
+    except (DefusedXmlException, ET.ParseError) as exc:
+        raise OidcError(f"Malformed OIDC state XML: {exc}") from exc
+    states: dict[str, dict] = {}
+    for el in root.findall("flow"):
+        st = el.attrib.get("state", "")
+        if not st:
+            continue
+        states[st] = {
+            "nonce": el.attrib.get("nonce", ""),
+            "code_verifier": el.attrib.get("code_verifier", ""),
+            "redirect_uri": el.attrib.get("redirect_uri", ""),
+            "expires_at": float(el.attrib.get("expires_at", "0")),
+        }
+    return states
+
+
+def _render_states_xml(states: dict[str, dict]) -> bytes:
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<oidc-states version="1">']
+    for st, info in sorted(states.items()):
+        lines.append(
+            "  <flow "
+            f"state={quoteattr(st)} "
+            f"nonce={quoteattr(str(info.get('nonce', '')))} "
+            f"code_verifier={quoteattr(str(info.get('code_verifier', '')))} "
+            f"redirect_uri={quoteattr(str(info.get('redirect_uri', '')))} "
+            f"expires_at={quoteattr(repr(float(info.get('expires_at', 0.0))))}/>"
+        )
+    lines.append("</oidc-states>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _store_flow(state: str, nonce: str, code_verifier: str, redirect_uri: str, now: float) -> None:
+    path = _states_path()
+    with _locked_file(path):
+        states = _parse_states_xml(_read_nofollow(path))
+        states = {k: v for k, v in states.items() if now < v["expires_at"]}
+        states[state] = {
+            "nonce": nonce,
+            "code_verifier": code_verifier,
+            "redirect_uri": redirect_uri,
+            "expires_at": now + STATE_TTL_S,
+        }
+        _write_atomic(path, _render_states_xml(states), 0o600)
+
+
+def _pop_flow(state: str, now: float) -> dict | None:
+    if not state:
+        return None
+    path = _states_path()
+    with _locked_file(path):
+        states = _parse_states_xml(_read_nofollow(path))
+        flow = states.pop(state, None)
+        states = {k: v for k, v in states.items() if now < v["expires_at"]}
+        _write_atomic(path, _render_states_xml(states), 0o600)
+    if flow is None or now >= flow["expires_at"]:
+        return None
+    return flow
+
+
+def discover(issuer_url: str, ca_pem: str = "", *, opener=None) -> dict:
+    """Fetch and validate `<issuer_url>/.well-known/openid-configuration`."""
+    base = (issuer_url or "").strip().rstrip("/")
+    if not base or not (base.startswith("https://") or base.startswith("http://")):
+        raise OidcError("OIDC issuer_url must start with https:// or http://")
+    doc = _fetch_json(f"{base}/.well-known/openid-configuration", ca_pem=ca_pem, opener=opener)
+    for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
+        val = doc.get(key)
+        if not isinstance(val, str) or not val.strip():
+            raise OidcError(f"OIDC discovery document missing {key}")
+    return doc
+
+
+def build_auth_url(
+    cfg: dict,
+    redirect_uri: str,
+    *,
+    discovery: dict | None = None,
+    ca_pem: str = "",
+) -> tuple[str, dict]:
+    """Generate OIDC Authorization Code + PKCE URL and persist single-use state."""
+    client_id = str(cfg.get("client_id") or "").strip()
+    if not client_id:
+        raise OidcError("OIDC client_id is not configured")
+    redirect = str(redirect_uri or cfg.get("redirect_uri") or "").strip()
+    if not redirect:
+        raise OidcError("OIDC redirect_uri is not configured")
+
+    disc = discovery
+    if disc is None:
+        if cfg.get("authorization_endpoint"):
+            disc = {"authorization_endpoint": cfg["authorization_endpoint"]}
+        else:
+            disc = discover(str(cfg.get("issuer_url") or ""), ca_pem=ca_pem)
+    auth_endpoint = str(disc.get("authorization_endpoint") or "").strip()
+    if not auth_endpoint:
+        raise OidcError("OIDC authorization_endpoint is missing")
+
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    code_verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+    _store_flow(state, nonce, code_verifier, redirect, time.time())
+
+    scopes = str(cfg.get("scopes") or "openid profile email groups").strip() or "openid"
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect,
+        "scope": scopes,
+        "state": state,
+        "nonce": nonce,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+    }
+    split = urllib.parse.urlsplit(auth_endpoint)
+    existing_q = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
+    merged_q = urllib.parse.urlencode(existing_q + list(params.items()))
+    auth_url = urllib.parse.urlunsplit((split.scheme, split.netloc, split.path, merged_q, split.fragment))
+    return auth_url, {"state": state, "nonce": nonce}
+
+
+def _select_jwk(jwks: dict, header: dict) -> dict:
+    keys = jwks.get("keys")
+    if not isinstance(keys, list) or not keys:
+        raise OidcError("JWKS contains no keys")
+    kid = header.get("kid")
+    alg = header.get("alg")
+    expected_kty = "EC" if alg == "ES256" else "RSA"
+    for k in keys:
+        if not isinstance(k, dict):
+            continue
+        if kid is not None and k.get("kid") != kid:
+            continue
+        if k.get("kty") and k.get("kty") != expected_kty:
+            continue
+        if k.get("use") and k.get("use") != "sig":
+            continue
+        return k
+    raise OidcError("No matching JWK found for ID token")
+
+
+def _verify_jwt_signature(id_token: str, jwks: dict) -> tuple[dict, dict]:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
+
+    parts = (id_token or "").split(".")
+    if len(parts) != 3:
+        raise OidcError("Malformed ID token JWT")
+    header_b64, payload_b64, sig_b64 = parts
+
+    try:
+        header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+        claims = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    except OidcError:
+        raise
+    except Exception as exc:
+        raise OidcError(f"Malformed ID token JSON: {exc}") from exc
+
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise OidcError("ID token header and payload must be JSON objects")
+
+    alg = header.get("alg")
+    if alg not in SUPPORTED_ALGS:
+        raise OidcError(f"Unsupported ID token signing algorithm: {alg!r}")
+
+    jwk = _select_jwk(jwks, header)
+    sig = _b64url_decode(sig_b64)
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+
+    try:
+        if alg in ("RS256", "PS256"):
+            n = _b64url_int(jwk.get("n", ""))
+            e = _b64url_int(jwk.get("e", ""))
+            pub = rsa.RSAPublicNumbers(e, n).public_key()
+            pad = (
+                padding.PKCS1v15()
+                if alg == "RS256"
+                else padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH)
+            )
+            pub.verify(sig, signing_input, pad, hashes.SHA256())
+        elif alg == "ES256":
+            if jwk.get("crv") not in (None, "P-256"):
+                raise OidcError(f"Unsupported EC curve for ES256: {jwk.get('crv')!r}")
+            x = _b64url_int(jwk.get("x", ""))
+            y = _b64url_int(jwk.get("y", ""))
+            pub = ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1()).public_key()
+            if len(sig) != 64:
+                raise OidcError("Invalid ES256 signature length")
+            r = int.from_bytes(sig[:32], "big")
+            s = int.from_bytes(sig[32:], "big")
+            der_sig = utils.encode_dss_signature(r, s)
+            pub.verify(der_sig, signing_input, ec.ECDSA(hashes.SHA256()))
+    except OidcError:
+        raise
+    except InvalidSignature as exc:
+        raise OidcError("ID token signature verification failed") from exc
+    except Exception as exc:
+        raise OidcError(f"ID token signature verification error: {exc}") from exc
+
+    return header, claims
+
+
+def _map_role(groups: list[str], cfg: dict) -> str:
+    group_rules = cfg.get("group_rules") or []
+    lower_groups = {g.lower() for g in groups}
+    group_set = set(groups)
+    for rule in group_rules:
+        if not isinstance(rule, dict):
+            continue
+        r_grp = str(rule.get("group") or "").strip()
+        r_role = str(rule.get("role") or "").strip()
+        if r_grp and r_role and (r_grp in group_set or r_grp.lower() in lower_groups):
+            return r_role
+
+    group_map = cfg.get("group_map") or {}
+    lower_map = {str(k).lower(): str(v) for k, v in group_map.items()}
+    for grp in groups:
+        if grp in group_map:
+            return str(group_map[grp])
+        if grp.lower() in lower_map:
+            return lower_map[grp.lower()]
+    return str(cfg.get("default_role") or "viewer")
+
+
+def exchange_and_verify(
+    code: str,
+    state: str,
+    cfg: dict,
+    client_secret: str = "",
+    redirect_uri: str = "",
+    ca_pem: str = "",
+    *,
+    opener=None,
+    jwks_override: dict | None = None,
+) -> dict:
+    """Exchange authorization code for tokens, verify ID token, and map OIDC claims."""
+    if not code or not state:
+        raise OidcError("Missing OIDC authorization code or state")
+
+    client_id = str(cfg.get("client_id") or "").strip()
+    if not client_id:
+        raise OidcError("OIDC client_id is not configured")
+
+    now = time.time()
+    flow = _pop_flow(state, now)
+    if flow is None:
+        raise OidcError("Invalid or expired OIDC state")
+
+    token_endpoint = str(cfg.get("token_endpoint") or "").strip()
+    jwks_uri = str(cfg.get("jwks_uri") or "").strip()
+    expected_issuer = str(cfg.get("issuer_url") or "").strip().rstrip("/")
+    if not token_endpoint or (jwks_override is None and not jwks_uri):
+        disc = discover(str(cfg.get("issuer_url") or ""), ca_pem=ca_pem, opener=opener)
+        token_endpoint = token_endpoint or str(disc["token_endpoint"])
+        jwks_uri = jwks_uri or str(disc["jwks_uri"])
+        if not expected_issuer and disc.get("issuer"):
+            expected_issuer = str(disc["issuer"]).strip().rstrip("/")
+
+    redirect = str(redirect_uri or flow.get("redirect_uri") or cfg.get("redirect_uri") or "").strip()
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect,
+        "client_id": client_id,
+        "code_verifier": flow["code_verifier"],
+    }
+    if client_secret:
+        form["client_secret"] = client_secret
+
+    token_resp = _fetch_json(
+        token_endpoint,
+        ca_pem=ca_pem,
+        opener=opener,
+        data=urllib.parse.urlencode(form).encode("utf-8"),
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    if token_resp.get("error"):
+        desc = token_resp.get("error_description") or token_resp["error"]
+        raise OidcError(f"OIDC token exchange error: {desc}")
+    id_token = token_resp.get("id_token")
+    if not isinstance(id_token, str) or not id_token:
+        raise OidcError("OIDC token response missing id_token")
+
+    jwks = jwks_override if jwks_override is not None else _fetch_json(jwks_uri, ca_pem=ca_pem, opener=opener)
+    _, claims = _verify_jwt_signature(id_token, jwks)
+
+    # Validate standard OIDC ID token claims
+    iss = str(claims.get("iss") or "").strip().rstrip("/")
+    if not iss or (expected_issuer and iss != expected_issuer):
+        raise OidcError(f"OIDC issuer mismatch: {iss!r} != {expected_issuer!r}")
+
+    aud = claims.get("aud")
+    if isinstance(aud, str):
+        aud_ok = aud == client_id
+    elif isinstance(aud, list):
+        aud_ok = client_id in aud and (len(aud) == 1 or claims.get("azp") in (None, client_id))
+    else:
+        aud_ok = False
+    if not aud_ok:
+        raise OidcError("OIDC audience mismatch")
+
+    exp = claims.get("exp")
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        raise OidcError("ID token missing numeric exp claim")
+    if now - CLOCK_SKEW_S >= float(exp):
+        raise OidcError("ID token is expired")
+
+    iat = claims.get("iat")
+    if not isinstance(iat, (int, float)) or isinstance(iat, bool):
+        raise OidcError("ID token missing numeric iat claim")
+    if float(iat) > now + CLOCK_SKEW_S:
+        raise OidcError("ID token iat is in the future")
+
+    tok_nonce = str(claims.get("nonce") or "")
+    if not hmac.compare_digest(tok_nonce, flow["nonce"]):
+        raise OidcError("ID token nonce mismatch")
+
+    sub = str(claims.get("sub") or "").strip()
+    if not sub:
+        raise OidcError("ID token missing sub claim")
+
+    groups_claim = str(cfg.get("groups_claim") or "groups").strip() or "groups"
+    raw_groups = claims.get(groups_claim)
+    if isinstance(raw_groups, str):
+        groups = [raw_groups] if raw_groups.strip() else []
+    elif isinstance(raw_groups, (list, tuple)):
+        groups = [str(g) for g in raw_groups if g is not None and str(g).strip()]
+    else:
+        groups = []
+
+    email = str(claims.get("email") or "").strip()
+    username = str(claims.get("preferred_username") or email or sub).strip()
+    display_name = str(claims.get("name") or "").strip()
+    role = _map_role(groups, cfg)
+
+    return {
+        "external_id": sub,
+        "username": username,
+        "display_name": display_name,
+        "email": email,
+        "role": role,
+        "groups": groups,
+    }
