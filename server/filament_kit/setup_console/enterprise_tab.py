@@ -54,7 +54,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from .. import alerts_api, config, demo, event_sink, events, http_body, modules, redact
+from .. import alerts_api, config, demo, event_sink, events, http_body, modules, pairing, redact
 from ..enterprise import certs, ldap_auth, policy, rbac, saml_auth, sessions, users
 
 log = logging.getLogger(__name__)
@@ -1232,6 +1232,16 @@ def _auth_endpoints(page) -> list[tuple]:
 
     def guard_auth(fn, *, check_origin: bool = False):
         async def route(request: Request):
+            if request.url.path.startswith("/api/"):
+                scheme, _, tok = request.headers.get("authorization", "").partition(" ")
+                raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else None
+                if raw_tok:
+                    got = await anyio.to_thread.run_sync(pairing.authorize, raw_tok)
+                    if got is not None and got[1] == "web":
+                        return JSONResponse(
+                            {"error": "forbidden", "message": "the web unit's token is for the web unit's routes only"},
+                            403,
+                        )
             if not page._lan(request):
                 return JSONResponse({"error": HOME_ONLY}, 403)
             if not page._host_ok(request):

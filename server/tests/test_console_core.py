@@ -1042,7 +1042,10 @@ def test_helper_ops_are_the_closed_list():
                                      "trust_revoke_all", "trust_enabled", "reader_usb", "port_change", "report_open",
                                      "enterprise_get", "enterprise_policy_set", "enterprise_user_op",
                                      "enterprise_role_op", "enterprise_secret_set", "enterprise_auth_local",
-                                     "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle"}
+                                     "enterprise_change_password", "enterprise_mfa_reset",
+                                     "enterprise_service_account_op",
+                                     "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle",
+                                     "cert_acme_renew"}
     assert set(setup_helper.JOBS) == {"apply", "update", "rollback", "check", "station_pair", "library_update",
                                       "library_rollback", "remote_issue",
                                       "backup", "restore", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change"}
