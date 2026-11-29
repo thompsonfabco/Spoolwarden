@@ -176,7 +176,7 @@ def test_f007_moving_forwarding_tells_the_old_target_and_then_the_new_one(collec
     old_notice = [e for e, url in sent if url == HOOK and e["data"].get("state") == "retargeting"]
     new_notice = [e for e, url in sent if url == new and e["kind"] == "enterprise.policy_changed"]
     assert old_notice, f"the old target never heard of the move: {sent}"
-    assert f"siem.webhook_url: {HOOK} -> {new}" in old_notice[0]["data"]["changes"]
+    assert "siem.webhook_url: https://siem.example.test -> https://siem2.example.test" in old_notice[0]["data"]["changes"]
     assert new_notice, f"the new target never heard of the move: {sent}"
 
 
@@ -631,7 +631,7 @@ def test_f007_r2_redaction_names_secret_fields_only():
     assert "toggles.allow_legacy_device_tokens: true -> false" in text
     assert re.search(r"saml\.idp_cert_pem: none -> sha256:[0-9a-f]{16}", text), text
     assert "ldap.bind_pw: (redacted) -> (redacted)" in text
-    assert "siem.webhook_url: https://a.example/x -> https://b.example/y" in text
+    assert "siem.webhook_url: https://a.example -> https://b.example" in text
     assert "s3" not in text and "pw@" not in text and "token=1" not in text
 
 
@@ -698,3 +698,82 @@ def test_f025_r2_turning_the_module_on_never_shortens_the_history():
     watch.Loop()._prune()
     assert month.exists(), "the module's default retention deleted inventory history"
     assert watch.keep_days_now(config.load()) == config.keep_days(config.load())
+
+
+# ---------------------------------------------------------------- round 3 (refuter report g7-R02)
+
+@pytest.mark.parametrize("forwarding", [False, True], ids=["forwarding-off", "forwarding-on"])
+def test_f007_r3_an_invalid_webhook_address_is_refused_and_the_attempt_recorded(collector, forwarding):
+    """R02 F-007-1: port 99999 gave a 500 and (forwarding off) a saved policy with no event."""
+    c = _admin_client()
+    _forwarding(forwarding)
+    before = policy.load_policy()["siem"]["webhook_url"]
+    r = c.post("/setup/api/enterprise/siem", headers=ORIGIN, json={"webhook_url": "https://siem.example.test:99999/x"})
+    assert r.status_code == 400, r.text
+    assert policy.load_policy()["siem"]["webhook_url"] == before, "an invalid address was saved"
+    refused = [e for e in _stored("enterprise.policy_changed") if e["data"].get("state") == "refused"]
+    assert refused and "99999" not in refused[0]["data"].get("changes", "")
+
+
+def test_f007_r3_webhook_paths_and_queries_never_go_into_events():
+    """R02 F-007-2: collectors carry the token in the path."""
+    text = siem.policy_changes({"siem": {"webhook_url": "https://hooks.example/services/T00/B00/s3cr3tPathToken?k=v"}},
+                               {"siem": {"webhook_url": "https://hooks.example:8443/services/T00/B00/n3wPathToken"}})
+    assert text == "siem.webhook_url: https://hooks.example -> https://hooks.example:8443", text
+    assert siem.policy_changes({"siem": {"webhook_url": "https://x.example:99999/a"}}, {"siem": {"webhook_url": ""}})
+
+
+def test_f007_r3_a_new_webhook_secret_is_announced_before_it_signs(collector, monkeypatch):
+    """R02 F-007-3: the secret changed after the save, and the only event was signed with the new one."""
+    sent, _ = collector
+    seen_secret = []
+    real = siem._send_webhook
+
+    def recording(event, cfg):
+        seen_secret.append((event["data"].get("setting"), users.get_secret("siem_webhook_secret")))
+        real(event, cfg)
+    monkeypatch.setattr(siem, "_send_webhook", recording)
+    c = _admin_client()
+    users.set_secret("siem_webhook_secret", "old-secret")
+    _forwarding(True)
+    r = c.post("/setup/api/enterprise/siem", headers=ORIGIN, json={"webhook_secret": "new-secret"})
+    assert r.status_code == 200, r.text
+    assert users.get_secret("siem_webhook_secret") == "new-secret"
+    assert ("siem_webhook_secret", "old-secret") in seen_secret, seen_secret
+    notice = [e for e, _u in sent if e["data"].get("setting") == "siem_webhook_secret"]
+    assert notice and "new-secret" not in json.dumps(notice[0]) and "old-secret" not in json.dumps(notice[0])
+
+
+def test_f007_r3_a_new_ca_bundle_is_announced_before_it_is_trusted(collector, tmp_path):
+    sent, _ = collector
+    c = _admin_client()
+    _forwarding(True)
+    pem = (tmp_path / "etc" / "cert.pem").read_text()
+    r = c.post("/setup/api/enterprise/certs/ca", headers=ORIGIN, json={"ca_pem": pem})
+    assert r.status_code == 200, r.text
+    notice = [e for e, _u in sent if e["kind"] == "enterprise.policy_changed" and e["data"].get("setting") == "ca_bundle"]
+    assert notice and notice[0]["data"]["state"] == "changing"
+
+
+def test_f007_r3_the_delivery_fields_are_one_list():
+    assert set(siem.DELIVERY_POLICY_FIELDS) >= {"syslog_host", "syslog_port", "syslog_tls", "webhook_url", "format"}
+    assert set(siem.DELIVERY_SECRETS) == {"siem_webhook_secret", "ca_bundle"}
+
+
+@pytest.mark.parametrize("column,value", [("actor_name", "mallory"), ("subject_name", "nobody"),
+                                          ("details", "nothing happened"), ("id", "99"), ("at", "2020-01-01T00:00:00Z"),
+                                          ("kind", "enterprise.role_changed")])
+def test_f015_r3_an_edit_to_any_shown_column_fails_verification(column, value):
+    """R02 F-015: actor_name, subject_name and details were not checked against the payload."""
+    _three_events()
+    rows = _export_rows()
+    assert siem.verify_chain(rows)
+    rows[1][column] = value
+    assert not siem.verify_chain(rows), f"an edited {column} still verifies"
+
+
+def test_f015_r3_a_column_the_hash_does_not_cover_fails():
+    _three_events()
+    rows = _export_rows()
+    rows[0]["note"] = "trust me"
+    assert not siem.verify_chain(rows)
