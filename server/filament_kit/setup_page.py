@@ -116,6 +116,14 @@ def _db_unavailable_banner() -> str:
     )
 
 
+def _grant_denied_text() -> str:
+    from .station.page import catalogue_text
+    return catalogue_text(
+        "ent_setup_code_grant_denied",
+        "This change is not allowed with the setup code. Sign in with an account that may make it.",
+    )
+
+
 def _is_store_unavailable(exc: BaseException) -> bool:
     try:
         from .enterprise.store.errors import StoreUnavailable
@@ -233,6 +241,39 @@ def _setup_code_principal(admin_level: bool):
     from .enterprise.auth.types import Principal
     perms = rbac.effective_permissions("administrator") if admin_level else {}
     return Principal.from_setup_code(bool(admin_level), perms)
+
+
+class GrantRefused(Exception):
+    """The database refused the request's setup-code grant (`ctx.begin_setup_code` false: unknown or expired)."""
+
+
+def run_under_setup_code_grant(grant_ref: str, fn, *, write: bool = True):
+    """`fn(tx)` in one transaction of the service's own roles, opened by `ctx.begin_setup_code(sha256(grant_ref))`
+    (store.write/read.setup_code). GrantRefused, before `fn` runs, when there is no grant or the database refuses it."""
+    import hashlib
+    from .enterprise import store
+    from .enterprise.store.errors import PermissionDenied
+    if not isinstance(grant_ref, str) or not grant_ref:
+        raise GrantRefused("no setup code grant for this request")
+    grant_hash = hashlib.sha256(grant_ref.encode("utf-8")).digest()
+    st = store.get("service")
+    entered = False
+    try:
+        if write:
+            if st.write is None:
+                raise GrantRefused("this process has no write handle")
+            with st.write.setup_code(grant_hash) as tx:
+                entered = True
+                return fn(tx)
+        with st.read.setup_code(grant_hash) as (tx, ok):
+            if not ok:
+                raise GrantRefused("setup code grant rejected by ctx.begin_setup_code")
+            entered = True
+            return fn(tx)
+    except PermissionDenied as exc:
+        if entered:
+            raise
+        raise GrantRefused(str(exc)) from exc
 
 
 class Refused(Exception):
@@ -651,7 +692,67 @@ class SetupPage:
     def _clear_grant(request: Request, grant_tok: contextvars.Token[str]) -> None:
         request.state.setup_code_grant_ref = None
         request.state.setup_code_admin_level = False
+        request.state.setup_code_grant_checked = None
         _SETUP_CODE_GRANT.reset(grant_tok)
+
+    async def code_grant(self, request: Request) -> str | None:
+        """Check, before any change is made, the grant this request's code-authorised Enterprise work runs under.
+        None: a signed-in Enterprise user, or Enterprise off (the path it always had). Otherwise this request's own grant
+        (current_setup_code_grant), administrator-level as the helper issued it and accepted by the database (which
+        checks its expiry); anything else, or a request the guard did not see: 401 and an `auth.denied` event."""
+        state = getattr(request, "state", None)
+        if state is None or not hasattr(state, "enterprise_on"):
+            return await self._refuse_grant(request, "the request did not pass the guard")
+        if not state.enterprise_on or getattr(state, "enterprise_user", None) is not None:
+            return None
+        grant = current_setup_code_grant()
+        if grant and grant == getattr(state, "setup_code_grant_checked", None):
+            return grant
+        if not grant or grant != getattr(state, "setup_code_grant_ref", None):
+            return await self._refuse_grant(request, "no grant for this request")
+        if not getattr(state, "setup_code_admin_level", False):
+            return await self._refuse_grant(request, "the grant is not administrator-level")
+        try:
+            await anyio.to_thread.run_sync(lambda: run_under_setup_code_grant(grant, lambda tx: None, write=False))
+        except GrantRefused:
+            return await self._refuse_grant(request, "grant refused by the database")
+        state.setup_code_grant_checked = grant
+        return grant
+
+    async def code_tx(self, request: Request, fn, *, write: bool = True):
+        """`fn(tx)` for an Enterprise database change (or read) the setup code authorises: `fn(None)` on the path it
+        always had (code_grant None), else one transaction opened with this request's grant, so the database checks the
+        proof itself. A refusal by the database, at the open or inside `fn`: 401 / 403 and an `auth.denied` event."""
+        from .enterprise.store.errors import PermissionDenied
+        grant = await self.code_grant(request)
+        if grant is None:
+            return await anyio.to_thread.run_sync(fn, None)
+        try:
+            return await anyio.to_thread.run_sync(lambda: run_under_setup_code_grant(grant, fn, write=write))
+        except GrantRefused:
+            return await self._refuse_grant(request, "grant refused by the database")
+        except PermissionDenied:
+            return await self._refuse_grant(request, "the database refused the change under the grant", status=403)
+
+    async def _refuse_grant(self, request: Request, reason: str, *, status: int = 401):
+        ip = self._effective_client_ip(request) if getattr(request, "client", None) is not None else ""
+        log.warning("setup: setup code grant refused (%s) from %s", reason, ip)
+        scope = getattr(request, "scope", None) or {}
+        await anyio.to_thread.run_sync(self._emit_grant_refused, scope.get("path", ""),
+                                       getattr(request, "method", ""), ip)
+        if status == 403:               # the code was good; the database refused the change under it
+            raise Refused(403, _grant_denied_text(), field="code")
+        raise Refused(status, NEED_CODE, field="code")
+
+    @staticmethod
+    def _emit_grant_refused(path: str, method: str, ip: str) -> None:
+        try:
+            from . import event_sink
+            event_sink.emit("auth.denied", {"type": "hub", "id": path},
+                            {"method": method, "path": path, "required": "setup_code_grant", "ip": ip},
+                            actor={"type": "page"})
+        except Exception:
+            pass
 
     async def _code_ok(self, request: Request, body: dict) -> dict:
         """The root helper checks the code (op `check`); a missing one is refused here and counts nowhere."""
@@ -804,6 +905,9 @@ class SetupPage:
             grant_tok = _SETUP_CODE_GRANT.set("")
             request.state.setup_code_grant_ref = None
             request.state.setup_code_admin_level = False
+            request.state.setup_code_grant_checked = None
+            request.state.enterprise_on = False
+            request.state.enterprise_user = None
             request.state.principal = None
             try:
                 if not self._lan(request):
@@ -812,6 +916,7 @@ class SetupPage:
                     return JSONResponse({"error": bad_host_text()}, 403)
                 cfg = await anyio.to_thread.run_sync(config.load)
                 ent_on = "enterprise" in modules.enabled(cfg)
+                request.state.enterprise_on = ent_on
                 path = request.scope["path"]
                 is_admin_allowlist_path = (
                     path.startswith((

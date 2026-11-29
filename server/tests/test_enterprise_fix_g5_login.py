@@ -14,7 +14,8 @@ from starlette.testclient import TestClient
 
 from filament_kit import api, cli, config, pairing, setup_helper, setup_page
 from filament_kit.enterprise import ldap_auth, login_gate, mfa, policy, root_mfa, secrets_store, sessions, users
-from filament_kit.enterprise.auth import helper_client, pending as auth_pending
+from filament_kit.enterprise.auth import helper_client, pending as auth_pending, signin
+from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store import get as get_store
 from filament_kit.enterprise.store.repos import signin as signin_repos
 from filament_kit.spoolman import Spoolman
@@ -129,6 +130,24 @@ def _attempt_count(pg_role_conn, key: str) -> int:
         return int(row[0]) if row else 0
 
 
+def _password_try(username: str, password: str, client: str = "127.0.0.1") -> signin.SignInOutcome:
+    """One password sign-in through the engine, as the Hub's login route makes it."""
+    return signin.begin(
+        "password", {"username": username, "password": password},
+        ClientContext(kind="browser", surface="hub", client_type="hub", client_ip=client),
+    )
+
+
+def _signed_in(out: signin.SignInOutcome) -> bool:
+    return out.state in ("COMPLETE", "RESTRICTED", "NEED")
+
+
+def _clear_delays(user_id: str) -> None:
+    """Lift the administrator's back-off delay markers (the delay is real time; the test does not wait it out)."""
+    with get_store("service").write.task("signin") as tx:
+        signin._clear_admin_markers(tx, user_id)
+
+
 def _wrong_code(secret: str) -> str:
     good = {mfa.totp_code(secret, time.time() + d * 30) for d in (-1, 0, 1)}
     return next(c for c in ("000000", "111111", "222222", "333333") if c not in good)
@@ -191,11 +210,13 @@ def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
 
 def test_f010_local_accounts_still_need_their_factor():
     """A local account's password sign-in still needs its factor: under mfa_enabled it has to enrol."""
-    _toggles(mfa_enabled=True)
+    _toggles(mfa_enabled=True, mfa_require_admins=True)
     u = users.create_user("carol", "operator", password="Kx4-orchid-harbor-52")
     tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     assert sessions.validate_session(tok)["mfa_enroll_required"] is True
-    assert sessions.local_mfa_required({"mfa_require_admins": True}, {"source": "ldap", "role": "administrator"}) is False
+    ldap_admin = users.upsert_external_user("ldap", DN, "carol-ldap", "administrator")
+    ltok, _ = enterprise_seal.mint_test_session(ldap_admin, kind="browser", auth_method="ldap")
+    assert sessions.validate_session(ltok)["mfa_enroll_required"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +224,7 @@ def test_f010_local_accounts_still_need_their_factor():
 # ---------------------------------------------------------------------------
 
 
-def test_f011_thirty_wrong_codes_over_six_challenges_from_three_ips_lock_the_account(api_app):
+def test_f011_thirty_wrong_codes_over_six_challenges_from_three_ips_lock_the_account(api_app, pg_role_conn):
     """Before: each correct password cleared the counter and wrong codes never counted; the account never locked."""
     u = users.create_user("dave", "operator", password="Lm2-violet-anchor-77")
     secret = _enrol(u["id"])
@@ -217,8 +238,7 @@ def test_f011_thirty_wrong_codes_over_six_challenges_from_three_ips_lock_the_acc
         tok = r.json()["mfa_token"]
         for _ in range(5):
             c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": _wrong_code(secret)})
-    with pytest.raises(users.AuthError):
-        users.check_lockout("dave")
+    assert _attempt_count(pg_role_conn, f"acct:{u['id']}") >= 5
     r = clients[0].post("/api/auth/login", json={"username": "dave", "password": "Lm2-violet-anchor-77"})
     assert r.status_code == 401 and "mfa_token" not in r.json()
 
@@ -374,7 +394,7 @@ def test_f030_api_denied_admin_gets_a_wrong_password_answer_and_keeps_failures(a
     admin = _admin_behind_allowlist()
     c = _api_client(api_app, "192.168.1.50")
     bad = c.post("/api/auth/login", json={"username": "root_admin", "password": "wrong-password-1"})
-    users.record_auth_failure("root_admin")
+    users.reserve_attempt(admin["id"], admin=True, sleep=False)          # one more failure on the account
     good = c.post("/api/auth/login", json={"username": "root_admin", "password": "Vn4-indigo-summit-19"})
     assert good.status_code == bad.status_code == 401
     assert good.json() == bad.json()
@@ -449,41 +469,39 @@ def test_f036_corrupt_state_is_not_overwritten_and_delete_prunes(pg_role_conn):
 # ---------------------------------------------------------------------------
 
 
-def test_f039_admin_is_delayed_not_locked(monkeypatch):
-    """Before: five wrong tries locked an administrator for the whole window."""
-    users.create_user("adm", "administrator", password="Yc5-tundra-beacon-88")
+def test_f039_admin_is_delayed_not_locked():
+    """Before: five wrong tries locked an administrator for the whole window. The delay starts with the try after
+    the fifth wrong one."""
+    admin = users.create_user("adm", "administrator", password="Yc5-tundra-beacon-88")
     _toggles()
-    for _ in range(5):
-        with pytest.raises(users.AuthError):
-            users.authenticate_local("adm", "wrong-password-1", client="192.0.2.10")
-    with pytest.raises(users.AuthError) as exc:  # inside the back-off delay, from the same address
-        users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="192.0.2.10")
-    assert exc.value.reason == "locked"
+    for _ in range(6):
+        out = _password_try("adm", "wrong-password-1", "192.0.2.10")
+        assert out.state == "REFUSED", out
+    # inside the back-off delay, from the same address
+    assert _password_try("adm", "Yc5-tundra-beacon-88", "192.0.2.10").state == "REFUSED"
     # another address in that network is not held up by it (F-068: the network counter has a larger limit)
-    assert users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="192.0.2.11")["username"] == "adm"
+    assert _signed_in(_password_try("adm", "Yc5-tundra-beacon-88", "192.0.2.11"))
     # another network is not held up by this one's delay
-    assert users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="198.51.100.20")["username"] == "adm"
+    assert _signed_in(_password_try("adm", "Yc5-tundra-beacon-88", "198.51.100.20"))
     for _ in range(5):
-        with pytest.raises(users.AuthError):
-            users.authenticate_local("adm", "wrong-password-1", client="192.0.2.10")
-    monkeypatch.setattr(users, "ADMIN_BACKOFF_BASE_S", 0)
-    assert users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="192.0.2.10")["username"] == "adm"
+        assert _password_try("adm", "wrong-password-1", "192.0.2.10").state == "REFUSED"
+    _clear_delays(admin["id"])                       # the delay ended: the right password gets in again
+    assert _signed_in(_password_try("adm", "Yc5-tundra-beacon-88", "192.0.2.10"))
     # an ordinary account stays hard-locked
     users.create_user("op", "operator", password="Ub3-saffron-delta-64")
     for _ in range(5):
-        with pytest.raises(users.AuthError):
-            users.authenticate_local("op", "wrong-password-1")
-    with pytest.raises(users.AuthError):
-        users.authenticate_local("op", "Ub3-saffron-delta-64")
+        assert _password_try("op", "wrong-password-1").state == "REFUSED"
+    assert _password_try("op", "Ub3-saffron-delta-64").state == "REFUSED"
 
 
 def test_f039_backoff_grows_and_is_capped():
-    now = 1000.0
-    assert users._must_wait([now] * 4, now, 5, admin=True) is False
-    assert users._must_wait([now] * 5, now + users.ADMIN_BACKOFF_BASE_S - 0.1, 5, admin=True) is True
-    assert users._must_wait([now] * 5, now + users.ADMIN_BACKOFF_BASE_S + 0.1, 5, admin=True) is False
-    assert users._must_wait([now] * 6, now + users.ADMIN_BACKOFF_BASE_S + 0.1, 5, admin=True) is True
-    assert users._must_wait([now] * 60, now + users.ADMIN_BACKOFF_CAP_S + 0.1, 5, admin=True) is False
+    base = signin.ADMIN_BACKOFF_BASE_S
+    assert signin._admin_delay_seconds(4, 5) == 0
+    assert signin._admin_delay_seconds(5, 5) == 0                    # up to lock_max tries: no delay
+    assert signin._admin_delay_seconds(6, 5) == base
+    assert signin._admin_delay_seconds(7, 5) == 2 * base             # and it doubles with every further failure
+    assert signin._admin_delay_seconds(8, 5) == 4 * base
+    assert signin._admin_delay_seconds(60, 5) == signin.ADMIN_BACKOFF_CAP_S
 
 
 # ---------------------------------------------------------------------------
@@ -683,24 +701,28 @@ def test_r2_admin_reset_still_lets_the_user_in():
     _enrol(u["id"])
     _toggles()
     mfa.reset_user_mfa_state(u["id"])
-    got = users.authenticate_local("tess", "Lr2-ochre-summit-84")
-    assert got["username"] == "tess" and got["mfa_enabled"] is False
+    out = _password_try("tess", "Lr2-ochre-summit-84")
+    assert out.state == "COMPLETE" and out.principal.username == "tess"       # no second step is asked for
 
 
 def _guesses_per_day(admin: bool) -> int:
     """One guesser trying every second for a day against one account, with the real delay rules."""
     lock_max, window = 5, 600
-    horizon_fn = getattr(users, "_horizon", lambda w, admin: w)
-    horizon = horizon_fn(window, admin=admin)
+    cap = lock_max
+    if admin:
+        window, cap = signin.ADMIN_ACCOUNT_WINDOW_S, signin.ADMIN_ACCOUNT_MAX_FAILS
     fails: list[float] = []
+    wait_until = 0.0
     tries = 0
     for t in range(86400):
-        while fails and fails[0] <= t - horizon:
+        while fails and fails[0] <= t - window:
             fails.pop(0)
-        if users._must_wait(fails, float(t), lock_max, admin=admin):
+        if t < wait_until or len(fails) >= cap:
             continue
         fails.append(float(t))
         tries += 1
+        if admin:
+            wait_until = t + signin._admin_delay_seconds(len(fails), lock_max)
     return tries
 
 
@@ -1068,7 +1090,10 @@ def test_z2_user_b_mfa_completes_while_admin_a_is_held_in_its_slow_down(api_app,
 
 def _dirty(key: str, ip: str) -> None:
     """One recent failure for `key` from `ip`'s network (that network is then not clean, and not yet delayed)."""
-    users.record_auth_failure(key, client=ip)
+    try:
+        users.reserve_attempt(key, admin=True, client=ip, sleep=False)
+    except users.AuthError:
+        pass
 
 
 async def _no_slow(name, seconds):
@@ -1431,7 +1456,7 @@ def test_w1_thousand_networks_on_three_admins_never_overflow_the_store():
     assert not (config.paths().state / "enterprise" / "lockouts.xml").exists()
     assert users.login_precheck(user_id=other["id"], client="10.55.0.20", policy=pol)[1] == "proven"
     with pytest.raises(users.AuthError):
-        users.check_lockout("plainy")
+        users.reserve_attempt(plain["id"], policy=pol)
 
 
 # ---------------------------------------------------------------------------

@@ -27,7 +27,8 @@ from starlette.testclient import TestClient
 from filament_kit import audit_read, cli, config, event_sink, events, pairing, setup_code, setup_helper, setup_page, trusted
 from filament_kit.enterprise import acme_client, certs, policy, root_mfa, scheduler, secrets_store, sessions, users
 from filament_kit.enterprise.auth import helper_client
-from filament_kit.enterprise.store import render
+from filament_kit.enterprise.store import get as get_store, render
+from filament_kit.enterprise.store.repos import ops as ops_repos
 
 CODE = "13572468"
 HOST = "workshop-hub"
@@ -452,39 +453,30 @@ def test_f035_scheduled_renewal_never_sends_a_key(monkeypatch):
 # ---------------------------------------------------------------- F-059(c)
 
 
-def test_f059c_account_key_is_never_stored_in_clear_in_the_state_folder(monkeypatch):
-    """When the kit server cannot write config secrets, the fallback stores the ACME account key encrypted."""
+def _acme_key_enc() -> str:
+    """The stored ACME account key of the default directory, as the database holds it (`ops.acme_account`)."""
+    with get_store("service").write.task("acme") as tx:
+        row = ops_repos.acme_account_get(tx, acme_client._DEFAULT_DIRECTORY_URL)
+    return row.key_enc if row is not None else ""
+
+
+def test_f059c_account_key_is_never_stored_in_clear_in_the_state_folder():
+    """The ACME account key lives in the database, encrypted under the master key; no file of it, clear or not, is in
+    the state folder."""
     secrets_store._load_or_create_kek(create=True)
-
-    def refuse(name, value):
-        raise PermissionError(13, "Permission denied", "policy.config_secret")
-
-    monkeypatch.setattr(users, "set_secret", refuse)
     key = acme_client.ensure_account_key()
     state_ent = config.paths().state / "enterprise"
     for f in state_ent.iterdir() if state_ent.is_dir() else ():
         if f.is_file():
             assert b"PRIVATE KEY" not in f.read_bytes(), f
-    stored = acme_client._encrypted_account_key_path().read_text(encoding="ascii").strip()
+            assert "acme" not in f.name, f
+    stored = _acme_key_enc().strip()
     assert stored.startswith(secrets_store.ENC_PREFIX)
+    assert "PRIVATE KEY" not in stored
     again = acme_client.ensure_account_key()
     pub = serialization.PublicFormat.SubjectPublicKeyInfo
     assert (again.public_key().public_bytes(serialization.Encoding.DER, pub)
             == key.public_key().public_bytes(serialization.Encoding.DER, pub))
-
-
-def test_f059c_a_clear_account_key_from_before_is_encrypted_and_removed(monkeypatch):
-    secrets_store._load_or_create_kek(create=True)
-    monkeypatch.setattr(users, "set_secret", lambda n, v: (_ for _ in ()).throw(PermissionError(13, "denied")))
-    old = ec.generate_private_key(ec.SECP256R1())
-    legacy = acme_client._fallback_account_key_path()
-    legacy.parent.mkdir(parents=True, exist_ok=True)
-    legacy.write_bytes(old.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                         serialization.NoEncryption()))
-    got = acme_client.ensure_account_key()
-    assert not legacy.exists()
-    assert got.private_numbers().private_value == old.private_numbers().private_value
-    assert acme_client._encrypted_account_key_path().read_text(encoding="ascii").startswith(secrets_store.ENC_PREFIX)
 
 
 # ---------------------------------------------------------------- second round: demo marker, revocation, feeds
@@ -666,11 +658,12 @@ def test_a9_events_feed_hides_signin_events_from_anonymous_callers(monkeypatch):
         assert "auth.login_failed" in [e["kind"] for e in unlocked.json().get("events", [])], feed
 
 
-def test_a6_master_key_rotation_keeps_the_acme_account_key(monkeypatch):
+def test_a6_master_key_rotation_keeps_the_acme_account_key():
     secrets_store._load_or_create_kek(create=True)
-    monkeypatch.setattr(users, "set_secret", lambda n, v: (_ for _ in ()).throw(PermissionError(13, "denied")))
     k1 = acme_client.ensure_account_key()
-    secrets_store.rotate_master_key({})
+    before = _acme_key_enc()
+    secrets_store.rotate_all_secrets()
+    assert _acme_key_enc() != before                  # re-encrypted under the new master key, in the same transaction
     k2 = acme_client.ensure_account_key()
     assert k1.private_numbers().private_value == k2.private_numbers().private_value
 
@@ -678,15 +671,12 @@ def test_a6_master_key_rotation_keeps_the_acme_account_key(monkeypatch):
 def test_a6b_the_command_line_rotation_keeps_the_acme_account_key_for_the_next_renewal(monkeypatch):
     """Rotation as `sudo spoolwarden enterprise rotate-master-key` does it, then the account key a renewal loads."""
     secrets_store._load_or_create_kek(create=True)
-    real_set = users.set_secret
-    monkeypatch.setattr(users, "set_secret", lambda n, v: (_ for _ in ()).throw(PermissionError(13, "denied")))
     k1 = acme_client.ensure_account_key()
-    monkeypatch.setattr(users, "set_secret", real_set)
     users.set_secret("ldap_bind_pw", "bind-secret")
-    before = acme_client._encrypted_account_key_path().read_text(encoding="ascii")
+    before = _acme_key_enc()
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     assert cli._main(["enterprise", "rotate-master-key", "--yes"]) == 0
-    assert acme_client._encrypted_account_key_path().read_text(encoding="ascii") != before
+    assert _acme_key_enc() != before
     assert users.get_secret("ldap_bind_pw") == "bind-secret"
     k2 = acme_client.ensure_account_key()
     assert k1.private_numbers().private_value == k2.private_numbers().private_value

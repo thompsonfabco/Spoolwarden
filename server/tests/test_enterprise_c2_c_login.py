@@ -140,8 +140,8 @@ class _Clock:
 
 def test_f064_reviewer_b_proof_password_token_before_enrolment_is_refused_after_it(api_app):
     """Before (B's proof): T1 PATCH /api/spools/1 -> 403 mfa_enroll_required; after the account enrolled elsewhere
-    (set_user_mfa + clear_mfa_enroll_required, as the confirm handler did) -> 404 from Spoolman: authorization
-    passed."""
+    (a second factor enrolled; the restriction is derived from the credentials on every request) -> refused, because
+    the password-only session never passed that factor."""
     u = users.create_user("op_u", "operator", password=OP_PW)
     _toggles(mfa_enabled=True)
     c = _api_client(api_app)
@@ -150,7 +150,6 @@ def test_f064_reviewer_b_proof_password_token_before_enrolment_is_refused_after_
     r = c.patch("/api/spools/1", headers=_h(t1), json={"remaining_weight": 500})
     assert r.status_code == 403 and r.json()["error"] == "mfa_enroll_required", r.text
     _enrol(u["id"])
-    sessions.clear_mfa_enroll_required(u["id"])
     r = c.patch("/api/spools/1", headers=_h(t1), json={"remaining_weight": 500})
     assert r.status_code in (401, 403), r.text
 
@@ -895,20 +894,24 @@ def test_f067_a_day_of_wrong_codes_from_17_networks_is_accepted_fewer_than_720_t
     assert accepted < 720, accepted
 
 
-def test_f067_wrong_passwords_share_the_same_ceiling(monkeypatch):
-    """Before (A): the same budget held for passwords: about 5,000 a day from 17 networks."""
+def _password_try(username: str, password: str, client: str) -> signin.SignInOutcome:
+    """One password sign-in through the engine, as the Hub's login route makes it."""
+    return signin.begin(
+        "password", {"username": username, "password": password},
+        ClientContext(kind="browser", surface="hub", client_type="hub", client_ip=client),
+    )
+
+
+def test_f067_wrong_passwords_share_the_same_ceiling():
+    """Before (A): the same budget held for passwords: about 5,000 a day from 17 networks. The tries the engine let
+    through to the password check are the ones its counters hold."""
     admin = users.create_user("chief_b", "administrator", password=ADMIN_PW)
     _toggles()
-    clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
-    start, accepted = clock.now, 0
-    for step in range(0, 6 * 3600, 30):
-        clock.now = start + step
-        try:
-            users.authenticate_local("chief_b", "wrong-password-1", client=f"198.51.{(step // 30) % 17}.7", tarpit=False)
-        except users.AuthError as e:
-            accepted += e.reason == "bad_password"
-    assert accepted <= 2 * getattr(users, "ADMIN_ACCOUNT_MAX_FAILS", 64) + 1, accepted
+    for step in range(6 * 3600 // 30):
+        out = _password_try("chief_b", "wrong-password-1", f"198.51.{step % 17}.7")
+        assert out.state == "REFUSED" and out.error_code == "invalid_credentials", out
+    accepted = sum(len(stamps) for key, stamps in _lockouts().items() if admin["id"] in key)
+    assert accepted <= 2 * users.ADMIN_ACCOUNT_MAX_FAILS + 1, accepted
 
 
 @pytest.mark.parametrize("admin_ip,attacker_ips", [
@@ -948,9 +951,8 @@ def test_f068_precheck_decides_as_the_reservation_does(monkeypatch):
     assert users.login_precheck(user_id=admin["id"], client="192.0.2.9", policy=pol)[0] is True
     assert users.login_precheck(user_id=admin["id"], client="192.0.2.10", policy=pol)[0] is False
     assert users.login_precheck(user_id=admin["id"], client="192.0.2.11", policy=pol)[0] is False
-    with pytest.raises(users.AuthError):
-        users.check_lockout("chief_d", "192.0.2.9")
-    users.check_lockout("chief_d", "192.0.2.10")
+    assert _reserve(admin["id"], pol, "192.0.2.9") is None
+    assert _reserve(admin["id"], pol, "192.0.2.10") is not None
 
 
 def test_f067_ceiling_spares_a_network_that_signed_in_and_raises_an_event(monkeypatch):
@@ -963,7 +965,7 @@ def test_f067_ceiling_spares_a_network_that_signed_in_and_raises_an_event(monkey
     clock = _Clock()
     monkeypatch.setattr(users, "time", clock)
     users.remember_network(admin["id"], "198.51.100.7")
-    for n in range(users._MAX_NET_KEYS_PER_ACCOUNT):               # 16 networks, 5 tries each: 80 > the ceiling
+    for n in range(16):                                            # 16 networks, 5 tries each: 80 > the ceiling
         for _ in range(5):
             clock.now += 1
             _reserve(admin["id"], pol, f"2001:db8:a:{n:x}::7")
@@ -975,35 +977,34 @@ def test_f067_ceiling_spares_a_network_that_signed_in_and_raises_an_event(monkey
     assert len(hits) == 1, seen
 
 
-def test_f106_networks_inside_web_lan_share_an_overflow_counter():
+def test_f106_networks_inside_web_lan_share_one_known_lane_counter():
     """Before: every /24 inside web.lan (10.0.0.0/8 by default) kept its own counter and never shared an overflow:
-    20 /24s gave 20 counters. Now past the 16 slots they share one (web.lan's own, so guessers outside it cannot
-    push the home networks onto a delayed counter); the explicit allow-list keeps its own counters."""
+    20 /24s gave 20 counters. Now every network inside web.lan or the administrator allow-list counts on one shared
+    known-lane counter, so guessers outside it (the account counter) cannot push the home networks onto a delayed
+    counter."""
     admin = users.create_user("chief_f", "administrator", password=ADMIN_PW)
     pol = _toggles()
     assert "10.0.0.0/8" in (config.load().get("web") or {}).get("lan", [])
+    lane_key = users._known_lane_key(admin["id"])
     for n in range(20):
         _reserve(admin["id"], pol, f"10.{n}.0.7")
-    shared_keys = (users._overflow_key(admin["id"]), admin["id"] + "|net:lan*")
-    own = [k for k in _lockouts() if k.startswith(admin["id"] + "|net:") and "|net:a:" not in k
-           and k not in shared_keys]
-    assert len(own) == users._MAX_NET_KEYS_PER_ACCOUNT, len(own)
-    shared = sum(len(_lockouts().get(k, [])) for k in shared_keys)
-    assert shared == 20 - users._MAX_NET_KEYS_PER_ACCOUNT
+    assert len(_lockouts().get(lane_key, [])) == 20
+    assert len(_lockouts().get(admin["id"], [])) == 0                       # not on the outside guessers' counter
     pol["network"]["admin_allowlist"] = ["10.200.0.0/16"]
     policy.save_policy(pol)
     pol = policy.load_policy()
     for n in range(4):
-        _reserve(admin["id"], pol, f"10.200.{n}.7")                        # the explicit allow-list keeps its own
-    assert sum(len(_lockouts().get(k, [])) for k in shared_keys) == shared
+        _reserve(admin["id"], pol, f"10.200.{n}.7")                        # the allow-list shares the same lane
+    assert len(_lockouts().get(lane_key, [])) == 24
+    assert len(_lockouts().get(admin["id"], [])) == 0
 
 
 def test_f106_outside_guessers_never_push_a_home_network_onto_their_delayed_overflow(api_app):
-    """test_v1 (g5) for web.lan with the shared overflow rule: 16 outside /64s and 10 more on the outside overflow
+    """test_v1 (g5) for web.lan with the shared known lane: outside /64s counted up to and past the outside ceiling
     still let an administrator in from a new network inside web.lan."""
     admin = users.create_user("chief_g", "administrator", password=ADMIN_PW)
     pol = _toggles()
-    for n in range(users._MAX_NET_KEYS_PER_ACCOUNT + 10):
+    for n in range(users.ADMIN_ACCOUNT_MAX_FAILS + 10):                  # past the outside ceiling
         _reserve(admin["id"], pol, f"2001:db8:5:{n:x}::7")
     r = _api_client(api_app, "10.60.0.5").post("/api/auth/login", json={"username": "chief_g", "password": ADMIN_PW})
     assert r.status_code == 200, r.text
@@ -1035,17 +1036,20 @@ def test_p9_every_admin_counter_decision_goes_through_one_function():
 
 
 def test_f105_no_session_bound_check_reads_the_lockout_then_records_after():
-    """Class check (AST): the kit API and the console never pair check_lockout with record_auth_failure; every
-    session-bound secret check reserves its try first (reserve_session_secret)."""
+    """Class check (AST): the kit API and the console never pair a lockout read with a failure record; every
+    secret check that verifies a session-bound code or password lives in the sign-in engine and reserves its try
+    first (`_reserve_attempt`)."""
     for rel in ("api.py", "setup_console/enterprise_tab.py", "setup_page.py", "web/intake_app.py"):
         tree = ast.parse((PKG / rel).read_text(encoding="utf-8"))
         for name in ("check_lockout", "record_auth_failure", "clear_auth_failures"):
             assert not _calls(tree, name), f"{rel} calls {name}"
-    def uses(rel: str) -> int:
-        tree = ast.parse((PKG / rel).read_text(encoding="utf-8"))
-        return sum(1 for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "reserve_session_secret")
-    assert uses("api.py") == 2                                   # re-enrolment code, password change
-    assert uses("setup_console/enterprise_tab.py") == 3          # password change, re-enrolment code, MFA disable
+    engine = ast.parse((PKG / "enterprise" / "auth" / "signin.py").read_text(encoding="utf-8"))
+    verifying = {fn.name for fn in ast.walk(engine) if isinstance(fn, ast.FunctionDef)
+                 and any(isinstance(n, ast.Attribute) and n.attr == "verify" for n in ast.walk(fn))}
+    reserving = {fn.name for fn in ast.walk(engine) if isinstance(fn, ast.FunctionDef) and fn.name != "_reserve_attempt"
+                 and any(isinstance(n, ast.Name) and n.id == "_reserve_attempt" for n in ast.walk(fn))}
+    assert verifying == {"begin", "continue_step", "step_up_verify"}, verifying     # sign-in, second step, re-check
+    assert reserving == verifying, reserving
 
 
 def _parallel(n: int, fn) -> list:
@@ -1207,6 +1211,9 @@ DN = "uid=lalice,ou=people,dc=example,dc=test"
 LDAP_PW = "AD-Password-2026!"
 
 
+_LDAP_BINDS: list[str] = []         # one entry per try the engine let through to the directory
+
+
 def _ldap_admin(monkeypatch) -> tuple[dict, dict]:
     pol = _toggles(ldap_sso=True)
     pol["ldap"].update({"url": "ldaps://dir.example.test", "base_dn": "dc=example,dc=test"})
@@ -1215,7 +1222,10 @@ def _ldap_admin(monkeypatch) -> tuple[dict, dict]:
     users.update_user(admin["id"], role="administrator")          # a Hub-given administrator role
     _keep_admin("ldap")
 
+    _LDAP_BINDS.clear()
+
     def fake(uname, password, cfg, bind_pw="", ca_pem="", before_bind=None):
+        _LDAP_BINDS.append(uname)
         if uname != "lalice":
             raise ldap_auth.LdapError("Invalid username or password")
         if before_bind is not None:
@@ -1228,14 +1238,17 @@ def _ldap_admin(monkeypatch) -> tuple[dict, dict]:
 
 
 def _ldap_try(pol: dict, client: str, password: str = "wrong-password-1") -> str:
-    """'in' (right password, reservations cleared as a full login does), 'wrong' (counted), 'locked' (refused)."""
-    try:
-        _ext, res = users.authenticate_ldap_locked("lalice", password, pol["ldap"], policy=pol, client=client,
-                                                   tarpit=False)
-    except users.AuthError as e:
-        return "locked" if e.reason == "locked" else "wrong"
-    users.clear_reservations(res, client)
-    return "in"
+    """'in' (right password, a full sign-in), 'wrong' (reached the directory and was counted), 'locked' (refused
+    before the directory was asked)."""
+    _ = pol
+    reached = len(_LDAP_BINDS)
+    out = signin.begin(
+        "ldap", {"username": "lalice", "password": password},
+        ClientContext(kind="browser", surface="hub", client_type="hub", client_ip=client),
+    )
+    if out.state in ("COMPLETE", "RESTRICTED", "NEED"):
+        return "in"
+    return "wrong" if len(_LDAP_BINDS) > reached else "locked"
 
 
 def test_f067_ldap_administrator_reaches_the_account_ceiling(monkeypatch):
@@ -1354,7 +1367,7 @@ def test_f068_device_marker_is_given_at_a_full_sign_in_and_honoured_on_every_int
 # ---------------------------------------------------------------------------
 
 SECRET_CHECKS = ("verify_user_mfa", "verify_local_password", "consume_enrol_code", "verify_totp", "check_passphrase")
-RESERVATIONS = ("reserve_attempt", "reserve_session_secret", "attempt")
+RESERVATIONS = ("reserve_attempt", "attempt")
 # secret checks with a reason not to reserve
 UNRESERVED_OK = {
     ("api.py", "_do_confirm", "verify_totp"): "the code of the secret this caller was just given (enrolment)",
@@ -1389,7 +1402,8 @@ def test_f105_every_secret_check_reserves_its_try_in_the_same_function_before_it
     """Class check (AST over the kit API, the Setup Console, the setup page and the web unit): each reference to a
     secret check (called, or handed to a thread) has a reservation earlier in its function or an enclosing one. A new
     route that verifies a code or a password without reserving fails here (shown on a made-up route below).
-    setup_helper.py is group b's (X-c-07)."""
+    setup_helper.py is group b's (X-c-07). The secret checks now sit behind the sign-in engine, so the surfaces hold
+    none themselves (the engine's own functions are checked in the test above)."""
     files = ["api.py", "setup_page.py", *[f"setup_console/{p.name}" for p in (PKG / "setup_console").glob("*.py")],
              *[f"web/{p.name}" for p in (PKG / "web").glob("*.py")]]
     total, bad = 0, []
@@ -1397,7 +1411,7 @@ def test_f105_every_secret_check_reserves_its_try_in_the_same_function_before_it
         seen, missing = _unreserved_checks((PKG / rel).read_text(encoding="utf-8"), rel)
         total += seen
         bad += missing
-    assert total >= 10, total
+    assert total == 0, total                                       # no surface verifies a secret on its own
     assert not bad, bad
     new_route = chr(10).join([
         "async def new_route(request):",

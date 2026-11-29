@@ -1061,7 +1061,7 @@ def test_service_account_disable_with_no_writable_store_is_reported(monkeypatch,
     def _never(*_a, **_kw):
         raise StoreUnavailable("database unavailable")
 
-    monkeypatch.setattr(sa_repos, "disable_owned_by", _never)
+    monkeypatch.setattr(sa_repos, "disable", _never)
     assert service_accounts.disable_owned_by(owner["id"], "nia") == []
     assert ("enterprise.service_account_changed",
             {"target": sa["id"], "action": "disable_failed", "role": "viewer"}) in emitted

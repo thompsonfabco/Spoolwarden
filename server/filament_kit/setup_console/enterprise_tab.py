@@ -720,6 +720,8 @@ def routes(page) -> list[tuple]:
         active = _bool_field(body, "active")
         if active is None:
             active = _bool_field(body, "enabled")
+        if active is False or role is not None:
+            await page.code_grant(request)          # checked before the helper changes anything
         r = await page._helper({
             "op": "enterprise_user_op",
             "action": "update",
@@ -731,7 +733,7 @@ def routes(page) -> list[tuple]:
             "active": active,
         })
         if active is False or role is not None:
-            await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
+            await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "updated", "role": role or ""})
         page.audit(request, f"enterprise user {uid} updated")
         return {"ok": True, "user": r.get("user")}
@@ -741,6 +743,7 @@ def routes(page) -> list[tuple]:
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
         password = _str_field(body, "password", required=True, max_len=256)
+        await page.code_grant(request)              # checked before the helper changes anything
         await page._helper({
             "op": "enterprise_user_op",
             "action": "set_password",
@@ -748,9 +751,13 @@ def routes(page) -> list[tuple]:
             "user_id": uid,
             "password": password,
         })
-        await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-        if hasattr(users, "clear_user_fails"):
-            await anyio.to_thread.run_sync(users.clear_user_fails, uid)
+
+        def _revoke(tx):
+            sessions.revoke_user_sessions(uid, tx=tx)
+            if hasattr(users, "clear_user_fails"):
+                users.clear_user_fails(uid, tx=tx)
+
+        await page.code_tx(request, _revoke)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "password_changed", "role": ""})
         page.audit(request, f"enterprise user {uid} password changed")
         return {"ok": True}
@@ -759,13 +766,14 @@ def routes(page) -> list[tuple]:
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
+        await page.code_grant(request)              # checked before the helper changes anything
         await page._helper({
             "op": "enterprise_user_op",
             "action": "delete",
             "code": body.get("code", ""),
             "user_id": uid,
         })
-        await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
+        await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "deleted", "role": ""})
         page.audit(request, f"enterprise user {uid} deleted")
         return {"ok": True}
@@ -879,14 +887,12 @@ def routes(page) -> list[tuple]:
     async def sessions_list(request, body):
         if demo.is_on():
             return {"sessions": []}
-        # a signed-in caller sees the sessions its own session may see (service role, RLS); the code alone: the
-        # helper's listing (enterprise_get), as before
+        # the code's grant transaction (service role under the setup-code context), or for a signed-in caller the
+        # service role under its own session (RLS): never the helper's role
         tok = request.cookies.get(SESSION_COOKIE) or ""
-        if getattr(request.state, "enterprise_user", None) is not None and tok:
-            sess_list = await anyio.to_thread.run_sync(lambda: sessions.list_sessions(session_token=tok))
-        else:
-            r = await page._helper({"op": "enterprise_get", "code": body.get("code", "")})
-            sess_list = r.get("sessions") or []
+        sess_list = await page.code_tx(
+            request, lambda tx: sessions.list_sessions(tx=tx, session_token=tok), write=False
+        )
         return {"sessions": sess_list}
 
     async def sessions_revoke(request, body):
@@ -899,10 +905,11 @@ def routes(page) -> list[tuple]:
             target_sess = next((s for s in all_sess if s.get("id") == sid), None)
             if target_sess is not None and target_sess.get("user_id"):
                 await _check_target_user_subset(request, target_sess["user_id"])
+        await page.code_grant(request)              # checked before the helper changes anything
         # F-002: the root seal of that session goes first (while the caller's own session still stands), or a
         # rewritten record would regain root operations
         await page._helper({"op": "session_seals_drop", "session_ids": [sid], "code": body.get("code", "")})
-        await anyio.to_thread.run_sync(sessions.revoke_session, sid)
+        await page.code_tx(request, lambda tx: sessions.revoke_session(sid, tx=tx))
         _emit(
             "enterprise.session_revoked",
             {"type": "hub", "id": sid},
@@ -931,11 +938,12 @@ def routes(page) -> list[tuple]:
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
+        await page.code_grant(request)              # checked before the helper changes anything
         r = await page._helper({"op": "enterprise_mfa_reset", "code": body.get("code", ""), "user_id": uid})
-        await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
+        await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
         tok = request.cookies.get(SESSION_COOKIE) or ""
-        pub_user = r.get("user") or (
-            await anyio.to_thread.run_sync(lambda: users.get_user(uid, session_token=tok)) if tok else None
+        pub_user = r.get("user") or await page.code_tx(
+            request, lambda tx: users.get_user(uid, tx=tx, session_token=tok), write=False
         )
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_reset", "role": ""})
         page.audit(request, f"enterprise user {uid} MFA reset")
@@ -1113,7 +1121,10 @@ def routes(page) -> list[tuple]:
         confirm = _bool_field(body, "confirm") is True
         from ..enterprise import scheduler
         pol = await anyio.to_thread.run_sync(policy.load_policy)
-        res = await anyio.to_thread.run_sync(lambda: scheduler.ldap_sync_pass(pol, confirm=confirm))
+        # the directory checks first, outside any transaction; then one short transaction under the request's grant
+        # (checked again there: checks that outlast the 60 s grant end in a 401) for the changes they call for
+        checked = await anyio.to_thread.run_sync(lambda: scheduler.ldap_sync_check(pol))
+        res = await page.code_tx(request, lambda tx: scheduler.ldap_sync_apply(pol, checked, confirm=confirm, tx=tx))
         _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"},
               {"provider": "ldap", "action": f"{'sync_confirmed' if confirm else 'sync_run'}:{res['gone']}/{res['checked']}"})
         page.audit(request, "enterprise LDAP sync " + ("confirmed" if confirm else "run"))

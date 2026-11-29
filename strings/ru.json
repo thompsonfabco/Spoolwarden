@@ -5698,6 +5698,7 @@
   "ent_db_check_bloat": "В базе данных Enterprise {percent} % устаревших кортежей",
   "ent_db_check_bloat_fix": "Выполните обслуживание базы данных: sudo {command} enterprise db maintain",
   "ent_db_unavailable_banner": "База данных Enterprise недоступна. Вход и изменения приостановлены до её восстановления.",
+  "ent_setup_code_grant_denied": "Это изменение нельзя внести с кодом настройки. Войдите с учётной записью, которой оно разрешено.",
   "ent_db_panel_title": "База данных",
   "ent_db_panel_mode_local": "Локальный PostgreSQL",
   "ent_db_panel_mode_remote": "Удалённый PostgreSQL",

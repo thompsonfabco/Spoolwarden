@@ -56,14 +56,12 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
     enterprise_seal.fast_scrypt(monkeypatch)
     monkeypatch.setattr(sessions, "_RATE_LIMIT_BUCKETS", {})
     helper_client.set_transport(setup_helper.handle)
-    enterprise_tab._SAML_PKCE_STATE.clear()
-    enterprise_tab._OIDC_STATE.clear()
+    enterprise_tab._SSO_UI_META.clear()
     enterprise_tab._CONSENT.clear()
     yield
     helper_client.set_transport(None)
     enterprise_tab._CONSENT.clear()
-    enterprise_tab._SAML_PKCE_STATE.clear()
-    enterprise_tab._OIDC_STATE.clear()
+    enterprise_tab._SSO_UI_META.clear()
 
 
 @pytest.fixture
@@ -807,7 +805,7 @@ def test_f086_the_pkce_and_oidc_stores_key_on_the_address_too(monkeypatch):
     for _ in range(saml_auth.MAX_PENDING_PER_CLIENT + 5):
         attacker.get("/auth/saml/login", params={"redirect_uri": "http://127.0.0.1:9998/cb",
                                                   "code_challenge": _s256("x" * 43)}, follow_redirects=False)
-    assert enterprise_tab._pop_saml_pkce(victim_id) is not None
+    assert enterprise_tab._pop_sso_ui_meta(victim_id).get("pkce") is not None
     now = time.time()
     oidc_auth._store_flow("victim", "n", "v", "r", now, "fd00:1::1")
     for n in range(oidc_auth.MAX_PENDING_PER_CLIENT + 5):
