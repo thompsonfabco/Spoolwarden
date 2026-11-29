@@ -6101,7 +6101,7 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
 
 
 def cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, rotate-master-key, clear-allowlist, revoke-all-sessions."""
+    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, rotate-master-key, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
@@ -6223,6 +6223,22 @@ def cmd_enterprise(args) -> int:
         policy.save_policy(pol)
         output.emit({"admin_allowlist": []})
         output.result("Enterprise admin IP allowlist cleared.")
+        return 0
+
+    if sub == "setup-code-fallback":
+        # break-glass (I4): the only way to let the setup code stand in for a login again once an administrator exists
+        on = args.state == "on"
+        if on:
+            stop = _confirm("Let the setup code stand in for an administrator login under multi-user login?",
+                            "turning the setup code fallback on", yes=getattr(args, "yes", False))
+            if stop is not None:
+                return stop
+        policy.set_setup_code_fallback_break_glass(on)
+        from . import event_sink
+        event_sink.emit("enterprise.setup_code_fallback", {"type": "hub", "id": "setup_code"},
+                        {"state": "on" if on else "off"}, actor={"type": "cli"})
+        output.emit({"setup_code_fallback": on})
+        output.result("Setup code fallback " + ("on: every use is recorded as a bad event." if on else "off."))
         return 0
 
     if sub == "revoke-all-sessions":
@@ -7042,7 +7058,9 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
  ('`enterprise clear-allowlist [-y]`',
   'Clear the enterprise admin IP allowlist (root)', '(none)'),
  ('`enterprise revoke-all-sessions [-y]`',
-  'Revoke all active enterprise sessions (root)', '(none)')]
+  'Revoke all active enterprise sessions (root)', '(none)'),
+ ('`enterprise setup-code-fallback on|off [-y]`',
+  'Let the setup code stand in for a login once an admin exists (break-glass), or stop it (root)', '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),
  ('pair --station', 'pair --weigh-station'),
@@ -7718,6 +7736,10 @@ def _build_parser():
     _add_yes(ent_ca_al)
     ent_ras = entsub.add_parser("revoke-all-sessions", help="revoke all active enterprise sessions (root)")
     _add_yes(ent_ras)
+    ent_scf = entsub.add_parser("setup-code-fallback",
+                                help="let the setup code stand in for a login once an admin exists, or stop it (root)")
+    ent_scf.add_argument("state", choices=("on", "off"), help="on (break-glass) or off")
+    _add_yes(ent_scf)
     return ap, sub
 
 

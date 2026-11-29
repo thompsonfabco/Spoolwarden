@@ -111,6 +111,9 @@ def _kinds() -> dict[str, Kind]:
     add("enterprise.service_account_changed", "info", ("target", "action", "role"))
     add("cert.changed", "ok", ("action", "subject", "expires", "fingerprint"))
     add("cert.expiring", ("warn", "bad"), ("subject", "expires", "days_left", "fingerprint"))
+    # F-006 / I4: the setup code taken in place of (or to confirm) an enterprise login, and its break-glass switch
+    add("auth.setup_code_used", "bad", ("op", "ip", "reason"))
+    add("enterprise.setup_code_fallback", "warn", ("state",))
     return out
 
 
@@ -132,6 +135,7 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "enterprise.user_changed", "enterprise.policy_changed", "enterprise.role_changed",
     "enterprise.session_revoked", "enterprise.sso_changed", "enterprise.service_account_changed",
     "cert.changed", "cert.expiring",
+    "auth.setup_code_used", "enterprise.setup_code_fallback",
 })
 
 

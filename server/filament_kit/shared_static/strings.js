@@ -4618,6 +4618,8 @@ window.SW_TEXT = Object.freeze({
   "event_enterprise_user_changed": "User {user} was {action}.",
   "event_enterprise_policy_changed": "Enterprise policy {policy} was updated.",
   "event_cert_changed": "Certificate was {action}.",
+  "event_auth_setup_code_used": "The setup code was used in place of a sign-in ({op}).",
+  "event_enterprise_setup_code_fallback": "The setup code fallback was turned {state} at the Hub.",
   "ent_subtab_legend": "Enterprise section",
   "ent_tab_overview": "Overview & Toggles",
   "ent_tab_users": "Users & Roles",

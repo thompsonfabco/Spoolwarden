@@ -496,7 +496,7 @@ class SetupPage:
         if multiuser:
             if getattr(request.state, "enterprise_user", None) is not None:
                 return True
-            if not bool(toggles.get("setup_code_fallback", True)):
+            if not await anyio.to_thread.run_sync(policy.setup_code_fallback_effective, toggles):
                 return False
             explicit = request.headers.get("x-setup-code", "")
             if not isinstance(explicit, str) or not explicit.strip():
@@ -594,7 +594,7 @@ class SetupPage:
             try:
                 cfg = await anyio.to_thread.run_sync(config.load)
                 ent_on = "enterprise" in modules.enabled(cfg)
-                path = request.url.path
+                path = request.scope["path"]
                 is_admin_allowlist_path = (
                     path.startswith((
                         "/setup/api/enterprise/",
@@ -638,7 +638,8 @@ class SetupPage:
                 toggles = await anyio.to_thread.run_sync(policy.get_toggles) if ent_on else {}
                 multiuser = ent_on and bool(toggles.get("multiuser_login"))
                 rbac_on = ent_on and bool(toggles.get("rbac"))
-                code_fallback = bool(toggles.get("setup_code_fallback", True))
+                code_fallback = (await anyio.to_thread.run_sync(policy.setup_code_fallback_effective, toggles)
+                                 if multiuser else bool(toggles.get("setup_code_fallback", True)))
 
                 user = None
                 if multiuser:
@@ -654,6 +655,20 @@ class SetupPage:
 
                 is_auth_route = path.startswith("/setup/api/auth/")
                 is_state_get = request.method == "GET" and path == "/setup/api/state"
+                # F-016: with multi-user login off, the Enterprise reads need the code (or an unlocked page)
+                is_enterprise_get = (request.method in ("GET", "HEAD")
+                                     and path.startswith("/setup/api/enterprise/"))
+                # F-048: with no user signed in, the admin allow-list covers every write and every read that needs
+                # the code, not only a list of paths
+                if ent_on and user is None and not is_auth_route and (
+                    request.method not in ("GET", "HEAD", "OPTIONS")
+                    or (multiuser and not is_state_get)
+                    or is_enterprise_get
+                ):
+                    pol = await anyio.to_thread.run_sync(policy.load_policy)
+                    allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+                    if allowlist and not self._admin_ip_allowed(request, allowlist):
+                        return JSONResponse({"error": "admin_ip_denied"}, 403)
 
                 body = {}
                 token = None
@@ -711,6 +726,8 @@ class SetupPage:
                             return JSONResponse({"error": "login_required", "login_required": True}, 401)
                         await self._helper({"op": "check", "code": explicit_code, "client": self._client_key(request)})
                 else:
+                    if ent_on and is_enterprise_get and not await self._is_unlocked(request):
+                        return JSONResponse({"error": NEED_CODE, "field": "code"}, 401)
                     if request.method == "POST" and write:
                         token = self._trusted_token(request, body)
                         if write == "helper":

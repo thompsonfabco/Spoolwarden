@@ -163,6 +163,8 @@ MESSAGES = {
     "event_enterprise_user_changed": "User {user} was {action}.",
     "event_enterprise_policy_changed": "Enterprise policy {policy} was updated.",
     "event_cert_changed": "Certificate was {action}.",
+    "event_auth_setup_code_used": "The setup code was used in place of a sign-in ({op}).",
+    "event_enterprise_setup_code_fallback": "The setup code fallback was turned {state} at the Hub.",
     # undo (the history: what undoing says, and why it cannot)
     "undo_why_changed_since": "This changed again since, so it cannot be undone.",
     "undo_why_too_old": "This is older than 7 days, so it cannot be undone.",
@@ -577,6 +579,11 @@ def words(ev: dict) -> tuple[str, str]:
         action, role = _d(ev, "action"), _d(ev, "role")
         title = f"Service account {target} {action}".strip() if (target or action) else "Service account changed"
         return title, ", ".join(p for p in (target, action, role) if p)
+    if kind == "auth.setup_code_used":
+        op, ip, reason = _d(ev, "op"), _d(ev, "ip"), _d(ev, "reason")
+        return say("event_auth_setup_code_used", op=op), ", ".join(p for p in (op, reason, ip) if p)
+    if kind == "enterprise.setup_code_fallback":
+        return say("event_enterprise_setup_code_fallback", state=_d(ev, "state")), ""
     if kind == "cert.changed":
         action, subject = _d(ev, "action"), _d(ev, "subject")
         expires = _d(ev, "expires")

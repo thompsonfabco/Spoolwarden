@@ -6463,6 +6463,10 @@
     <string name="event_enterprise_policy_changed">Enterprise policy %1$s was updated.</string>
     <!-- 1=action -->
     <string name="event_cert_changed">Certificate was %1$s.</string>
+    <!-- 1=op -->
+    <string name="event_auth_setup_code_used">The setup code was used in place of a sign-in (%1$s).</string>
+    <!-- 1=state -->
+    <string name="event_enterprise_setup_code_fallback">The setup code fallback was turned %1$s at the Hub.</string>
     <string name="ent_subtab_legend">Enterprise section</string>
     <string name="ent_tab_overview">Overview &amp; Toggles</string>
     <string name="ent_tab_users">Users &amp; Roles</string>

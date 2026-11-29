@@ -1204,6 +1204,11 @@ _BREAK_GLASS_OPS = frozenset({
     "key_set", "key_remove", "passphrase_set",
     "restore_pin", "restore_password", "restore_forget",
 })
+# Interim ruling I5 (F-002 part): removing the backup password, opening a backup and the backup job need the setup code
+# (or the root command line) even with an administrator's session. This list is the one place that choice lives.
+_CODE_ALWAYS_OPS = frozenset({"backup_password_remove", "backup_open"})
+_CODE_ALWAYS_JOBS = frozenset({"backup"})
+CONFIRM_CODE = "this change also needs the setup code (at the server: sudo spoolwarden setup-code)"
 _SECURITY_CRITICAL_TOGGLES = frozenset({
     "multiuser_login", "setup_code_fallback", "rbac", "local_accounts",
     "ldap_sso", "saml_sso", "oidc_sso", "scim_enabled",
@@ -1399,98 +1404,122 @@ def _enterprise_requires_admin(op: str, req: dict, policy_mod) -> bool:
     )
 
 
+def _root_user(user_id) -> dict | None:
+    """A local account as root wrote it (etc/enterprise/users.xml), never the kit server's own users file."""
+    from .enterprise import users
+    if not isinstance(user_id, str) or not user_id:
+        return None
+    return next((u for u in users._read_users_file(users._users_path()) if u.get("id") == user_id), None)
+
+
+def _emit_code_used(op, req: dict, reason: str) -> None:
+    """Every time the setup code stands in for (or confirms) an enterprise login: an audit event, severity bad (I4)."""
+    from . import event_sink
+    event_sink.emit("auth.setup_code_used", {"type": "hub", "id": "setup_code"},
+                    {"op": str(op), "ip": req["client"] if isinstance(req.get("client"), str) else "?",
+                     "reason": reason}, actor={"type": "page"})
+
+
+def _code_only_limits(op, req: dict) -> None:
+    """The setup code alone never gets around a local account's second factor (ruling 1, limit 2): it sets no
+    authenticator, and it neither resets the second factor nor sets the password of an account that has one."""
+    from .enterprise import users
+    if op == "enterprise_mfa_set":
+        raise Refused(401, "enterprise session required")
+    if op == "enterprise_mfa_reset" or (op == "enterprise_user_op" and req.get("action") == "set_password"):
+        target = _resolve_target_user_optional(users, req)
+        if target is not None and target.get("mfa_enabled"):
+            raise Refused(403, "the setup code cannot reset the second factor or the password of an account that "
+                               "has one; sign in as an administrator, or at the Hub: sudo spoolwarden enterprise "
+                               "reset-mfa / reset-password")
+
+
 def _access(req: dict) -> None:
     """Enterprise session, or the code, or a trusted computer's token in its place. A token that doesn't work counts
     against no lockout: 256 random bits are out of a guesser's reach, and a revoked browser's owner shouldn't be
-    locked out for it."""
+    locked out for it.
+
+    Under multi-user login a session counts here only when this helper sealed it (sessions.sealed_session_user: the
+    helper checked that local account's password); any other valid session (SSO, the kit API) needs the code as well.
+    The code alone stands in for a login only while policy.setup_code_fallback_effective allows it (I4)."""
     op = req.get("op")
     code = req.get("code")
     ent_tok = req.get("enterprise_session")
-    if op == "cert_upload" and isinstance(req.get("acme_internal_mac"), str) and req["acme_internal_mac"].strip():
-        import hashlib
-        import hmac
-        from .enterprise import policy, secrets_store
-        if not policy.get_toggles().get("acme_enabled"):
-            raise Refused(403, "invalid internal ACME certificate signature")
-        try:
-            kek = secrets_store._load_or_create_kek(create=False)
-        except (secrets_store.SecretsError, OSError):
-            raise Refused(403, "invalid internal ACME certificate signature") from None
-        payload = (str(req.get("cert") or "") + "\n" + str(req.get("key") or "")).encode("utf-8")
-        expected_mac = hmac.new(kek, payload, hashlib.sha256).hexdigest()
-        if hmac.compare_digest(req["acme_internal_mac"].strip(), expected_mac):
-            return
-        raise Refused(403, "invalid internal ACME certificate signature")
+    ent_on = "enterprise" in modules.enabled(config.load())
+    multiuser = False
+    toggles: dict = {}
+    if ent_on:
+        from .enterprise import policy
+        toggles = policy.get_toggles()
+        multiuser = bool(toggles.get("multiuser_login"))
+        if multiuser and isinstance(code, str) and code.startswith(trusted.PREFIX):
+            raise Refused(401, "a trusted computer does not stand in for a login under multi-user login: sign in",
+                          trust_gone=True)
     if op == "enterprise_mfa_set":
-        from .enterprise import policy, sessions, users
-        if "enterprise" in modules.enabled(config.load()):
-            toggles = policy.get_toggles()
-            if toggles.get("multiuser_login"):
-                fallback_allowed = bool(toggles.get("setup_code_fallback", True))
-                if isinstance(ent_tok, str) and ent_tok.strip():
-                    sess = sessions.validate_session(ent_tok.strip(), touch=False)
-                    if sess is not None:
-                        u = users.get_user(sess["user_id"])
-                        if u is not None and u.get("active") is True:
-                            return
-                if not fallback_allowed:
-                    raise Refused(401, "enterprise session required")
-    elif op not in _BREAK_GLASS_OPS and op in _ENTERPRISE_OP_PERMS:
+        from .enterprise import sessions, users
+        if multiuser:
+            if isinstance(ent_tok, str) and ent_tok.strip():
+                sess = sessions.validate_session(ent_tok.strip(), touch=False)
+                if sess is not None:
+                    u = users.get_user(sess["user_id"])
+                    if u is not None and u.get("active") is True:
+                        return
+            raise Refused(401, "enterprise session required")
+    elif op not in _BREAK_GLASS_OPS and op in _ENTERPRISE_OP_PERMS and multiuser:
         from .enterprise import policy, rbac, sessions, users
-        if "enterprise" in modules.enabled(config.load()):
-            toggles = policy.get_toggles()
-            if toggles.get("multiuser_login"):
-                rbac_on = bool(toggles.get("rbac"))
-                fallback_allowed = bool(toggles.get("setup_code_fallback", True))
-                if isinstance(ent_tok, str) and ent_tok.strip():
-                    sess = sessions.validate_session(ent_tok.strip(), touch=False)
-                    if sess is not None:
-                        u = users.get_user(sess["user_id"])
-                        if (
-                            u is not None
-                            and u.get("active") is True
-                            and not u.get("must_change_password")
-                            and not sess.get("must_change_password")
-                            and not sess.get("mfa_enroll_required")
+        rbac_on = bool(toggles.get("rbac"))
+        fallback_allowed = policy.setup_code_fallback_effective(toggles)
+        code_always = op in _CODE_ALWAYS_OPS or (op == "job" and req.get("name") in _CODE_ALWAYS_JOBS)
+        if isinstance(ent_tok, str) and ent_tok.strip():
+            tok = ent_tok.strip()
+            sess = sessions.validate_session(tok, touch=False)
+            if sess is not None:
+                root_u = _root_user(sess["user_id"]) if sessions.sealed_session_user(tok) == sess["user_id"] else None
+                u = root_u if root_u is not None else users.get_user(sess["user_id"])
+                if (
+                    u is not None
+                    and u.get("active") is True
+                    and not u.get("must_change_password")
+                    and not sess.get("must_change_password")
+                    and not sess.get("mfa_enroll_required")
+                ):
+                    denied = None
+                    if not rbac_on:
+                        if not (
+                            (sess.get("role") or "").strip().lower() == "administrator"
+                            and (u.get("role") or "").strip().lower() == "administrator"
                         ):
-                            if not rbac_on:
-                                if not (
-                                    (sess.get("role") or "").strip().lower() == "administrator"
-                                    and (u.get("role") or "").strip().lower() == "administrator"
-                                ):
-                                    if not code or not fallback_allowed:
-                                        raise Refused(403, "administrator role required")
-                                else:
-                                    return
-                            fn_key, need_level = (
-                                _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
-                                if op == "job"
-                                else _ENTERPRISE_OP_PERMS[op]
-                            )
-                            if not rbac.allows(u["role"], fn_key, need_level):
-                                if not code or not fallback_allowed:
-                                    raise Refused(403, f"role {u['role']!r} is not permitted to perform {op}")
-                            elif _enterprise_requires_admin(op, req, policy) and (u.get("role") or "").strip().lower() != "administrator":
-                                if not code or not fallback_allowed:
-                                    raise Refused(403, "administrator role required for security-critical policy or secret changes")
-                            else:
-                                violation = (
-                                    _enterprise_subset_violation(op, req, u["role"], rbac, users)
-                                    if op in (
-                                        "enterprise_user_op",
-                                        "enterprise_mfa_reset",
-                                        "enterprise_role_op",
-                                        "enterprise_service_account_op",
-                                    )
-                                    else None
-                                )
-                                if violation:
-                                    if not code or not fallback_allowed:
-                                        raise Refused(403, violation)
-                                else:
-                                    return
-                if not fallback_allowed:
-                    raise Refused(401, "enterprise session required")
+                            denied = "administrator role required"
+                    else:
+                        fn_key, need_level = (
+                            _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
+                            if op == "job"
+                            else _ENTERPRISE_OP_PERMS[op]
+                        )
+                        if not rbac.allows(u["role"], fn_key, need_level):
+                            denied = f"role {u['role']!r} is not permitted to perform {op}"
+                        elif _enterprise_requires_admin(op, req, policy) and (u.get("role") or "").strip().lower() != "administrator":
+                            denied = "administrator role required for security-critical policy or secret changes"
+                        elif op in (
+                            "enterprise_user_op",
+                            "enterprise_mfa_reset",
+                            "enterprise_role_op",
+                            "enterprise_service_account_op",
+                        ):
+                            denied = _enterprise_subset_violation(op, req, u["role"], rbac, users)
+                    if denied is None:
+                        if root_u is not None and not code_always:
+                            return
+                        # a session this helper did not seal, or an op that always needs it: the code confirms
+                        if not isinstance(code, str) or not code.strip():
+                            raise Refused(403, CONFIRM_CODE, field="code")
+                        _check_code(code, req.get("client"))
+                        _emit_code_used(op, req, "confirm" if root_u is not None else "unsealed_session")
+                        return
+                    if not code or not fallback_allowed:
+                        raise Refused(403, denied)
+        if not fallback_allowed:
+            raise Refused(401, "enterprise session required")
     if isinstance(code, str) and code.startswith(trusted.PREFIX):
         if op == "enterprise_mfa_set":
             raise Refused(403, "trusted browser token cannot be used to update MFA")
@@ -1498,8 +1527,12 @@ def _access(req: dict) -> None:
         if d is None:
             raise Refused(403, TRUST_GONE, trust_gone=True)
         req["device"] = d["id"]
-        return
-    _check_code(code, req.get("client"))
+    else:
+        _check_code(code, req.get("client"))
+    if ent_on:
+        _code_only_limits(op, req)
+        if multiuser:
+            _emit_code_used(op, req, "code_only")
 
 
 def _trust_status(req: dict) -> dict:
@@ -1839,7 +1872,38 @@ def _enterprise_auth_local(req: dict) -> dict:
         raise Refused(401, str(e)) from e
     except users.UserError as e:
         raise Refused(400, str(e)) from e
+    if _root_user(user.get("id")) is not None:
+        # the password of an account root wrote was checked here: one session may now be sealed for it (F-002)
+        from .enterprise import sessions
+        try:
+            sessions.grant_root_seal(user["id"])
+        except (OSError, sessions.SessionError):
+            log.warning("setup helper: could not record a session grant; that sign-in cannot reach root operations")
     return {"user": _strip_hash(user)}
+
+
+def _session_seal(req: dict) -> dict:
+    """The kit server's create_session, for a local browser session: seal it with a grant this helper left when it
+    checked the account's password (enterprise_auth_local). No grant, no seal."""
+    from .enterprise import policy, sessions
+    tok = req.get("token")
+    if not isinstance(tok, str) or not tok.strip() or len(tok) > 256:
+        raise Refused(400, "token is required", field="token")
+    if "enterprise" not in modules.enabled(config.load()):
+        raise Refused(409, "the enterprise module is off")
+    sess = sessions.validate_session(tok.strip(), touch=False)
+    if sess is None or sess.get("kind") != "browser" or sess.get("auth_method") != "local":
+        raise Refused(403, "no session to seal")
+    if _root_user(sess.get("user_id")) is None:
+        raise Refused(403, "no session to seal")
+    pol = policy.load_policy()
+    ttl = float((pol.get("sessions") or {}).get("browser_abs_s") or policy.DEFAULTS["sessions"]["browser_abs_s"])
+    abs_at = float(sess.get("abs_expires_at") or 0.0)
+    if abs_at > 0:
+        ttl = min(ttl, max(0.0, abs_at - time.time()))
+    if not sessions.seal_session(tok.strip(), sess["user_id"], ttl_s=ttl):
+        raise Refused(403, "no sign-in to seal")
+    return {}
 
 
 def _enterprise_change_password(req: dict) -> dict:
@@ -1851,7 +1915,7 @@ def _enterprise_change_password(req: dict) -> dict:
         if sess is None or sess.get("user_id") != uid:
             raise Refused(403, "valid enterprise session required for password change")
     else:
-        if not policy.get_toggles().get("setup_code_fallback", True):
+        if not policy.setup_code_fallback_effective():
             raise Refused(401, "enterprise session required")
         _check_code(req.get("code"), req.get("client"))
     current_pw = req.get("current_password")
@@ -1982,6 +2046,86 @@ def _cert_acme_renew(req: dict) -> dict:
     return {"cert": info}
 
 
+# Scheduled ACME renewal (F-035). The kit server answers the HTTP-01 challenges, so it runs the ACME order, but the
+# certificate's key never leaves root: acme_csr makes a fresh key here (root only, single use, ACME_CSR_TTL_S) and
+# hands out only its CSR; acme_install takes a certificate only for that pending key and only for the policy's own
+# ACME domains, then forgets the key. Nothing the service user holds lets it install a key of its choosing.
+ACME_CSR_TTL_S = 3600
+
+
+def _acme_key_path() -> Path:
+    return config.paths().etc / "enterprise" / "acme_csr_key.pem"
+
+
+def _acme_domains() -> list[str]:
+    from .enterprise import policy
+    if "enterprise" not in modules.enabled(config.load()):
+        raise Refused(409, "the enterprise module is off")
+    pol = policy.load_policy()
+    if not (pol.get("toggles") or {}).get("acme_enabled"):
+        raise Refused(403, "ACME certificates are turned off")
+    domains = [str(d).strip() for d in ((pol.get("acme") or {}).get("domains") or []) if str(d).strip()]
+    if not domains:
+        raise Refused(409, "no ACME domains are set")
+    return domains
+
+
+def _acme_csr(req: dict) -> dict:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from .enterprise import acme_client, policy
+    domains = _acme_domains()
+    demo.stop()
+    csr_der, key_pem = acme_client._build_csr(domains)
+    policy._write_atomic(_acme_key_path(), key_pem, 0o600)
+    csr = x509.load_der_x509_csr(csr_der).public_bytes(serialization.Encoding.PEM).decode("ascii")
+    return {"csr": csr}
+
+
+def _acme_install(req: dict) -> dict:
+    from cryptography import x509
+    from . import event_sink
+    from .enterprise import certs, policy
+    domains = {d.lower().rstrip(".") for d in _acme_domains()}
+    cert_pem = req.get("cert")
+    chain_pem = req.get("chain")
+    if not isinstance(cert_pem, str) or not cert_pem.strip() or len(cert_pem) > 256 * 1024:
+        raise Refused(400, "cert must be PEM text", field="cert")
+    if chain_pem is not None and (not isinstance(chain_pem, str) or len(chain_pem) > 256 * 1024):
+        raise Refused(400, "chain must be PEM text", field="chain")
+    path = _acme_key_path()
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        raise Refused(409, "no ACME key is waiting for a certificate") from None
+    if not stat.S_ISREG(st.st_mode) or time.time() - st.st_mtime > ACME_CSR_TTL_S:
+        path.unlink(missing_ok=True)
+        raise Refused(409, "the waiting ACME key has expired; the next renewal makes a new one")
+    try:
+        leaf = x509.load_pem_x509_certificate(cert_pem.encode("utf-8"))
+        san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except (ValueError, x509.ExtensionNotFound):
+        raise Refused(400, "cert must be a PEM certificate with subject alternative names", field="cert") from None
+    names = {str(n).lower().rstrip(".") for n in san.get_values_for_type(x509.DNSName)}
+    names |= {str(a) for a in san.get_values_for_type(x509.IPAddress)}
+    if not names or not names <= domains:
+        raise Refused(403, "the certificate names are not the ACME domains of the policy", field="cert")
+    key_pem = policy._read_nofollow(path)
+    demo.stop()
+    try:
+        info = certs.cert_upload(cert_pem, key_pem=key_pem, chain_pem=chain_pem)
+    except (certs.CertError, ValueError) as e:
+        raise Refused(400, str(e)) from e
+    path.unlink(missing_ok=True)
+    event_sink.emit("cert.changed", {"type": "hub", "id": "tls"},
+                    {"action": "acme_renewed", "subject": str(info.get("subject") or ""),
+                     "expires": str(info.get("not_after") or ""),
+                     "fingerprint": str(info.get("sha256_fingerprint") or "")},
+                    actor={"type": "service", "name": "acme"})
+    _restart_kit()
+    return {"cert": info}
+
+
 def _enterprise_saml_sp_key(req: dict) -> dict:
     from .enterprise import saml_auth
     demo.stop()
@@ -1998,7 +2142,7 @@ def _enterprise_mfa_set(req: dict) -> dict:
         if sess is None or sess.get("user_id") != uid:
             raise Refused(403, "valid enterprise session required for MFA update")
     else:
-        if not policy.get_toggles().get("setup_code_fallback", True):
+        if not policy.setup_code_fallback_effective():
             raise Refused(401, "enterprise session required")
         _check_code(req.get("code"), req.get("client"))
     enabled = bool(req.get("enabled"))
@@ -2088,7 +2232,8 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_scim_op": _enterprise_scim_op,
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
-       "cert_acme_renew": _cert_acme_renew}
+       "cert_acme_renew": _cert_acme_renew,
+       "session_seal": _session_seal, "acme_csr": _acme_csr, "acme_install": _acme_install}
 
 
 # what may save a setting and start a job: these run under _job_lock, whole
@@ -2097,7 +2242,9 @@ NO_CODE_OPS = ("trust_status",              # it answers only about the token it
                "backup_last",               # the time of the newest backup, and nothing else (N12)
                "enterprise_auth_local",     # kit server verifies local user passwords without reading scrypt hashes
                "enterprise_change_password", # authenticated user self-service password change without setup code
-               "enterprise_scim_op")        # SCIM bearer-token authenticated user provisioning
+               "enterprise_scim_op",        # SCIM bearer-token authenticated user provisioning
+               "session_seal",              # spends a grant left by enterprise_auth_local; no grant, no seal
+               "acme_csr", "acme_install")  # scheduled ACME renewal: only a cert for root's own pending key
 
 
 def handle(req) -> dict:

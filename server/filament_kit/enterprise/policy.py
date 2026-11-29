@@ -858,3 +858,60 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     if toggles.get("mtls_enabled") and not demo.is_on():
         if not (config.paths().etc / "enterprise" / "mtls_ca.pem").is_file():
             raise PolicyError("Cannot enable mtls_enabled without an installed Enterprise CA bundle (mtls_ca.pem)")
+
+
+# Interim ruling I4 (F-006): once an active administrator account exists, the setup code stops being an administrator
+# credential under multi-user login; only `sudo spoolwarden enterprise setup-code-fallback on` at the Hub turns it
+# back on (break-glass). This default is the one place that choice lives.
+SETUP_CODE_FALLBACK_AFTER_ADMIN = False
+
+
+def _setup_code_fallback_path() -> Path:
+    """The break-glass switch: written by root only (the command line), read by the kit server and the helper."""
+    return demo.where(config.paths().etc / "enterprise" / "setup_code_fallback", "enterprise/setup_code_fallback")
+
+
+def setup_code_fallback_break_glass() -> bool | None:
+    """True / False as the root command line last set it, None when it never did (the default applies)."""
+    try:
+        raw = _read_nofollow(_setup_code_fallback_path(), max_bytes=64)
+    except OSError:
+        return None
+    text = raw.decode("ascii", "replace").strip().lower()
+    return True if text == "on" else False if text == "off" else None
+
+
+def set_setup_code_fallback_break_glass(on: bool) -> None:
+    """Root command line only: the directory is root's, so the kit server cannot write this file."""
+    _write_atomic(_setup_code_fallback_path(), b"on\n" if on else b"off\n", 0o640)
+
+
+def _active_admin_exists(user_list: list[dict] | None = None) -> bool:
+    from . import rbac, users
+    try:
+        listed = users.list_users() if user_list is None else user_list
+    except Exception:  # noqa: BLE001 - an unreadable users store fails closed: as if an administrator existed
+        return True
+    for u in listed:
+        if u.get("active", True) is not True:
+            continue
+        role = str(u.get("role") or "")
+        try:
+            admin = role == "administrator" or rbac.is_admin_role(role)
+        except Exception:  # noqa: BLE001 - an unreadable roles store fails closed too
+            return True
+        if admin:
+            return True
+    return False
+
+
+def setup_code_fallback_effective(toggles: dict | None = None, user_list: list[dict] | None = None) -> bool:
+    """May the setup code stand in for an enterprise login (multi-user login)? The policy toggle can only turn it off;
+    while an active administrator exists it is on only when the root command line switched it on (I4)."""
+    tg = get_toggles() if toggles is None else toggles
+    if not bool(tg.get("setup_code_fallback", DEFAULTS["toggles"]["setup_code_fallback"])):
+        return False
+    if not _active_admin_exists(user_list):
+        return True
+    glass = setup_code_fallback_break_glass()
+    return SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else glass

@@ -231,6 +231,18 @@ def routes(page) -> list[tuple]:
                         if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
                             raise Refused(403, "insufficient permission")
                         hide_enterprise_audit = True
+        else:
+            from .. import enterprise
+            from ..enterprise import policy
+
+            # F-016: with multi-user login off, a caller who has not unlocked the page sees no sign-in, Enterprise or
+            # certificate events (user names, addresses, user agents)
+            if enterprise.is_enabled():
+                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+                if not toggles.get("multiuser_login") and not await page._is_unlocked(request):
+                    if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
+                        raise Refused(403, NEED_CODE, field="code")
+                    hide_enterprise_audit = True
         if category and not kinds:
             kinds = CATEGORY_KINDS.get(category, "__none__")
         res = await anyio.to_thread.run_sync(
