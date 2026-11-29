@@ -2304,6 +2304,17 @@ def _auth_endpoints(page) -> list[tuple]:
             )
         except (users.UserError, ValueError, KeyError) as e:
             raise Refused(400, str(e)) from e
+        try:  # the account record's MFA marker lives in /etc, which only the root helper writes
+            await page._helper({
+                "op": "enterprise_mfa_set",
+                "user_id": sess["user_id"],
+                "enabled": True,
+                "secret_enc": secret_enc,
+                "recovery_hashes": recovery_hashes,
+                "last_step": step,
+            })
+        except Refused:
+            log.warning("MFA marker for user %s not written by the setup helper", sess["user_id"])
         await anyio.to_thread.run_sync(sessions.clear_mfa_enroll_required, sess["user_id"])
         await anyio.to_thread.run_sync(
             lambda: sessions.sync_user_sessions(sess["user_id"], mfa_enrolled=True)

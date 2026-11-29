@@ -523,3 +523,162 @@ def test_local_account_without_mfa_logs_in_as_before(api_app):
     _toggles()
     r = _api_client(api_app).post("/api/auth/login", json={"username": "pat", "password": "Nc1-lilac-harbor-97"})
     assert r.status_code == 200 and r.json()["token"] and not r.json().get("mfa_enroll_required")
+
+
+# ---------------------------------------------------------------------------
+# Rework 02: bounded lockout store (F-027), MFA marker (F-036), admin horizon (F-039), LDAP timing (F-054)
+# ---------------------------------------------------------------------------
+
+
+def _lockouts() -> dict:
+    return users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path(), max_bytes=4 * 1024 * 1024))
+
+
+def test_r1_long_typed_names_cannot_break_every_login(api_app, monkeypatch):
+    """Before: 4 logins with 60,000-ampersand names grew lockouts.xml past 1 MiB; every login and emergency-unlock broke."""
+    users.create_user("quinn", "operator", password="Kv3-hollow-meadow-12")
+    _ldap_on()
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({}))
+    c = _api_client(api_app)
+    for i in range(4):
+        r = c.post("/api/auth/login", json={"username": str(i) + "&" * 60000, "password": "x"})
+        assert r.status_code in (400, 401)
+    ok = c.post("/api/auth/login", json={"username": "quinn", "password": "Kv3-hollow-meadow-12"})
+    assert ok.status_code == 200, ok.text
+    users.clear_user_fails()
+    assert users._lockouts_path().stat().st_size < 64 * 1024
+
+
+def test_r1_damaged_lockouts_file_is_set_aside_not_fatal(api_app):
+    """Before: an unreadable lockouts.xml made every local login answer 401 'Malformed lockouts XML' and unlock raise."""
+    users.create_user("rita", "operator", password="Jw5-scarlet-brook-61")
+    _toggles()
+    path = users._lockouts_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"<enterprise-lockouts>" + b"x" * (1024 * 1024 + 10))
+    ok = _api_client(api_app).post("/api/auth/login", json={"username": "rita", "password": "Jw5-scarlet-brook-61"})
+    assert ok.status_code == 200, ok.text
+    assert list(path.parent.glob("lockouts.xml.damaged-*"))
+    path.write_bytes(b"<not-closed")
+    users.clear_user_fails()
+    assert _lockouts() == {}
+
+
+def test_r1_typed_name_keys_are_capped_and_expire(api_app, monkeypatch):
+    """Before: every sprayed name left a key forever (no cap, no expiry)."""
+    _ldap_on()
+    monkeypatch.setattr(users, "_MAX_PREAUTH_KEYS", 10, raising=False)
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({}))
+    for i in range(25):
+        _api_client(api_app, f"192.168.2.{i + 1}").post("/api/auth/login", json={"username": f"spray{i}", "password": "x"})
+    c = _api_client(api_app, "192.168.3.1")
+    assert sum(1 for k in _lockouts() if k.startswith(("name:", "dn:"))) <= 10
+    # a key whose failures all lie outside the window is dropped on the next write
+    old = time.time() - 3600
+    stale = {"name:stale": [old], **_lockouts()}
+    users._write_atomic(users._lockouts_path(), users._render_lockouts_xml(stale), 0o640)
+    c.post("/api/auth/login", json={"username": "fresh-name", "password": "x"})
+    assert "name:stale" not in _lockouts()
+
+
+def test_r4_unlocking_an_ldap_user_clears_its_typed_name_key(api_app, monkeypatch):
+    """Before: clear_user_fails(uid) dropped the user and DN keys but not the name key, so the user stayed locked."""
+    _ldap_on()
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({"alice": (DN, "AD-Password-2026!")}))
+    c = _api_client(api_app)
+    first = c.post("/api/auth/login", json={"username": "alice", "password": "AD-Password-2026!"})
+    assert first.status_code == 200
+    for _ in range(5):
+        c.post("/api/auth/login", json={"username": "alice", "password": "nope"})
+    users.clear_user_fails(first.json()["user"]["id"])
+    again = c.post("/api/auth/login", json={"username": "alice", "password": "AD-Password-2026!"})
+    assert again.status_code == 200, again.text
+
+
+def test_r2_emptied_or_deleted_mfa_store_fails_closed_for_enrolled_accounts(api_app):
+    """Before: a zero-byte (or missing) mfa_state.xml let an enrolled user sign in by password alone."""
+    u = users.create_user("sam", "operator", password="Qe6-velvet-canyon-35")
+    _enrol(u["id"])
+    _toggles()
+    path = users._mfa_state_path()
+    c = _api_client(api_app)
+    path.write_bytes(b"")
+    r = c.post("/api/auth/login", json={"username": "sam", "password": "Qe6-velvet-canyon-35"})
+    assert r.status_code == 401, r.text
+    path.unlink()
+    r = c.post("/api/auth/login", json={"username": "sam", "password": "Qe6-velvet-canyon-35"})
+    assert r.status_code == 401, r.text
+
+
+def test_r2_admin_reset_still_lets_the_user_in():
+    """The marker does not lock out an account whose MFA an administrator reset (an explicit not-enrolled entry)."""
+    u = users.create_user("tess", "operator", password="Lr2-ochre-summit-84")
+    _enrol(u["id"])
+    _toggles()
+    users.set_user_mfa(u["id"], False, "", [], 0)
+    mfa.reset_user_mfa_state(u["id"])
+    if hasattr(users, "set_mfa_marker"):  # the kit service cannot clear the /etc marker: it stays set in production
+        users.set_mfa_marker(u["id"], True)
+    assert users.authenticate_local("tess", "Lr2-ochre-summit-84")["username"] == "tess"
+
+
+def _guesses_per_day(admin: bool) -> int:
+    """One guesser trying every second for a day against one account, with the real delay rules."""
+    lock_max, window = 5, 600
+    horizon_fn = getattr(users, "_horizon", lambda w, admin: w)
+    horizon = horizon_fn(window, admin=admin)
+    fails: list[float] = []
+    tries = 0
+    for t in range(86400):
+        while fails and fails[0] <= t - horizon:
+            fails.pop(0)
+        if users._must_wait(fails, float(t), lock_max, admin=admin):
+            continue
+        fails.append(float(t))
+        tries += 1
+    return tries
+
+
+def test_r3_admin_guess_budget_is_below_an_ordinary_accounts():
+    """Before: admin failures aged out of the 10-minute window, so the delay never climbed: 1,448 tries a day vs 720."""
+    admin, ordinary = _guesses_per_day(True), _guesses_per_day(False)
+    assert admin < ordinary, (admin, ordinary)
+
+
+def test_r5_ldap_on_existing_and_missing_local_names_cost_the_same_directory_work(api_app, monkeypatch):
+    """Before: a wrong password for an existing local name made 0 directory calls, a missing name 1."""
+    users.create_user("uma", "operator", password="Bt8-pewter-island-29")
+    _ldap_on()
+    calls: list[str] = []
+
+    def lookup(username, cfg, bind_pw="", ca_pem=""):
+        calls.append(username)
+
+    def fake_dir(uname, password, cfg, bind_pw="", ca_pem="", before_bind=None):
+        calls.append(uname)
+        raise ldap_auth.LdapError("Invalid username or password")
+
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", fake_dir)
+    monkeypatch.setattr(ldap_auth, "lookup_only", lookup, raising=False)
+    c = _api_client(api_app)
+    c.post("/api/auth/login", json={"username": "uma", "password": "wrong-password-1"})
+    existing = len(calls)
+    calls.clear()
+    c.post("/api/auth/login", json={"username": "nobody-here", "password": "wrong-password-1"})
+    missing = len(calls)
+    assert existing == missing == 1, (existing, missing)
+
+
+def test_r5_console_ldap_locked_exit_runs_a_dummy_verification(monkeypatch):
+    """The console LDAP path's locked exit does password-verification work (counted directly)."""
+    _ldap_on()
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({"alice": (DN, "right")}))
+    c = _setup_client()
+    for _ in range(5):
+        c.post("/auth/login", headers=ORIGIN, json={"username": "alice", "password": "bad", "provider": "ldap"})
+    seen: list[int] = []
+    real = users.dummy_verify
+    monkeypatch.setattr(users, "dummy_verify", lambda pw: seen.append(1) or real(pw))
+    r = c.post("/auth/login", headers=ORIGIN, json={"username": "alice", "password": "right", "provider": "ldap"})
+    assert r.status_code == 401
+    assert seen

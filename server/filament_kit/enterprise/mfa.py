@@ -198,13 +198,15 @@ def _render_mfa_state_xml(state: dict[str, dict]) -> bytes:
 
 
 def reset_user_mfa_state(user_id: str) -> None:
-    """Remove any mutable MFA state entry for `user_id` from `state/enterprise/mfa_state.xml`."""
+    """Reset `user_id`'s MFA state to "not enrolled" in `state/enterprise/mfa_state.xml`.
+
+    The entry is kept as an explicit not-enrolled record rather than removed, because an account whose record carries
+    the MFA marker but whose store entry is missing is refused (that is how a lost store fails closed)."""
     state_path = _mfa_state_path()
     with _locked_file(state_path):
         state = users.load_mfa_state_locked(state_path)
-        if user_id in state:
-            del state[user_id]
-            _write_atomic(state_path, _render_mfa_state_xml(state), 0o640)
+        state[user_id] = {"mfa_enabled": False, "mfa_secret_enc": "", "mfa_recovery_hashes": "", "mfa_last_step": 0}
+        _write_atomic(state_path, _render_mfa_state_xml(state), 0o640)
 
 
 def verify_user_mfa(user_id: str, code: str) -> bool:

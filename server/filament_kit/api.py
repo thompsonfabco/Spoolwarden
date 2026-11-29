@@ -1540,6 +1540,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             raise BadRequest("password is too long", "password")
         from . import enterprise
         from .setup_page import SetupPage
+        if len(username) > enterprise.users.MAX_USERNAME_LEN:
+            raise BadRequest("username is too long", "username")
 
         def _do_login() -> dict | JSONResponse:
             pol = enterprise.policy.load_policy()
@@ -1574,6 +1576,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                         and _admin_allowlist_denied_global(request) is not None
                     ):
                         enterprise.users.dummy_verify(password)
+                        enterprise.users.directory_lookup_only(uname, pol)
                         raise enterprise.users.AuthError("Invalid username or password", reason="admin_ip_denied")
                     try:
                         user = enterprise.users.authenticate_local(uname, password, policy=pol)
@@ -1581,6 +1584,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                         raise
                     except enterprise.users.AuthError as local_err:
                         if not toggles.get("ldap_sso") or getattr(local_err, "reason", None) not in ("not_found", "non_local"):
+                            # the login stops at a local account: spend the directory round trip a missing name costs
+                            enterprise.users.directory_lookup_only(uname, pol)
                             raise local_err
                 elif not toggles.get("ldap_sso"):
                     raise enterprise.users.UserError("Local and LDAP login are disabled")
@@ -2001,6 +2006,19 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             secret_enc = enterprise.secrets_store.encrypt_secret(f"mfa:{user['id']}", secret)
             try:
                 enterprise.users.set_user_mfa(user["id"], True, secret_enc, recovery_hashes, step)
+                # the account record's MFA marker lives in /etc, which only the root helper writes
+                try:
+                    _call_setup_helper({
+                        "op": "enterprise_mfa_set",
+                        "enterprise_session": getattr(request.state, "token", "") or "",
+                        "user_id": user["id"],
+                        "enabled": True,
+                        "secret_enc": secret_enc,
+                        "recovery_hashes": recovery_hashes,
+                        "last_step": step,
+                    })
+                except Exception:  # noqa: BLE001 - the store is written; the marker is set at the next console login
+                    log.warning("MFA marker for user %s not written by the setup helper", user["id"])
             except PermissionError:
                 raw_tok = getattr(request.state, "token", "") or ""
                 reply = _call_setup_helper({

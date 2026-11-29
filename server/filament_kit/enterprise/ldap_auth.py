@@ -256,6 +256,38 @@ def authenticate_ldap(
     }
 
 
+def lookup_only(username: str, cfg: dict, bind_pw: str = "", ca_pem: str = "") -> None:
+    """The directory work of a sign-in without trying any password: service bind and a search for the name.
+
+    Run when a login stops at a local account while LDAP is on, so that path costs the same directory round trip as
+    a name that falls through to the directory (no user bind, the typed password is never sent). Never raises.
+    """
+    try:
+        clean_user = (username or "").strip()
+        base_dn = (cfg.get("base_dn") or "").strip()
+        if not clean_user or not base_dn:
+            return
+        ldap3, _exc = _import_ldap3()
+        server, use_ssl = _build_server(ldap3, cfg, ca_pem=ca_pem)
+        conn = _open_connection(
+            ldap3,
+            server,
+            use_ssl,
+            bool(cfg.get("starttls", False)),
+            bind_dn=(cfg.get("bind_dn") or "").strip(),
+            bind_pw=bind_pw,
+            allow_insecure=bool(cfg.get("allow_insecure_ldap", False)),
+        )
+        try:
+            tpl = cfg.get("user_filter") or "(&(objectClass=person)(uid={username}))"
+            conn.search(search_base=base_dn, search_filter=tpl.replace("{username}", _escape_filter_chars(clean_user)),
+                        attributes=["uid"])
+        finally:
+            conn.unbind()
+    except Exception:  # noqa: BLE001 - timing filler only; its outcome is never used
+        return
+
+
 def sync_user_status(
     username: str,
     cfg: dict,

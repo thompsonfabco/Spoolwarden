@@ -113,6 +113,16 @@ _COMMON_PASSWORDS = frozenset(
 # after `lock_max` failures each further try waits a delay that starts at the base and doubles up to the cap.
 ADMIN_BACKOFF_BASE_S = 2
 ADMIN_BACKOFF_CAP_S = 300
+# An administrator's failures count this long (not just the lock window), so the delay keeps climbing to the cap
+# instead of resetting as failures age out: a steady guesser gets fewer tries a day than on an ordinary account.
+ADMIN_FAIL_HORIZON_S = 24 * 3600
+# lockouts.xml stays bounded: typed-name and directory-entry keys are capped (oldest evicted first), every key keeps
+# at most this many failures, and a file past the size cap (or unreadable) is set aside and started afresh.
+_MAX_PREAUTH_KEYS = 1000
+_MAX_FAILS_PER_KEY = 512
+_LOCKOUTS_MAX_BYTES = 1024 * 1024
+# The longest login name any login path accepts (the setup page's field limit).
+MAX_USERNAME_LEN = 64
 # The MFA state file is read whole; one this size or larger is taken as truncated, so refused (fail closed).
 _MFA_STATE_MAX_BYTES = 1024 * 1024
 _DUMMY_HASH_LOCK = threading.Lock()
@@ -224,19 +234,23 @@ def _render_mfa_state_xml(state: dict[str, dict]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def _read_mfa_state_raw(path: Path) -> bytes:
-    """The MFA state file's bytes; one byte past the cap is read so a truncated read is detectable."""
-    return _read_nofollow(path, max_bytes=_MFA_STATE_MAX_BYTES + 1)
+def _read_mfa_state_raw(path: Path, *, strict: bool = False) -> bytes:
+    """The MFA state file's bytes; one byte past the cap is read so a truncated read is detectable. Strict: a file
+    that exists but is empty is damage (a written file always holds its root element); only a missing one is empty."""
+    raw = _read_nofollow(path, max_bytes=_MFA_STATE_MAX_BYTES + 1)
+    if strict and not raw.strip() and path.exists():
+        raise MfaStateError("MFA state file is empty")
+    return raw
 
 
 def _read_mfa_state_file(path: Path, *, strict: bool = False) -> dict[str, dict]:
     with _locked_file(path, readonly=True):
-        return _parse_mfa_state_xml(_read_mfa_state_raw(path), strict=strict)
+        return _parse_mfa_state_xml(_read_mfa_state_raw(path, strict=strict), strict=strict)
 
 
 def load_mfa_state_locked(path: Path) -> dict[str, dict]:
     """Strict read of the MFA state for a writer that holds the file's lock; raises `MfaStateError` when corrupt."""
-    return _parse_mfa_state_xml(_read_mfa_state_raw(path), strict=True)
+    return _parse_mfa_state_xml(_read_mfa_state_raw(path, strict=True), strict=True)
 
 
 def _emit_mfa_state_unreadable(username: str) -> None:
@@ -501,6 +515,61 @@ def _render_lockouts_xml(lockouts: dict[str, list[float]]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _is_preauth_key(key: str) -> bool:
+    return key.startswith(("name:", "dn:"))
+
+
+def _horizon(lock_window: int, *, admin: bool) -> int:
+    return max(lock_window, ADMIN_FAIL_HORIZON_S) if admin else lock_window
+
+
+def _load_lockouts(path: Path, *, writable: bool = True) -> dict[str, list[float]]:
+    """The lockout counters; an oversized or unreadable file is set aside (when writable) and read as empty.
+
+    The counters are a rate limit, not an authorization: refusing every login (and `emergency-unlock`) because the
+    file is damaged would be an outage anyone with write access could cause, so the file is reset and the reset is an
+    audit event instead.
+    """
+    raw = _read_nofollow(path, max_bytes=_LOCKOUTS_MAX_BYTES + 1)
+    try:
+        if len(raw) > _LOCKOUTS_MAX_BYTES:
+            raise UserError("lockouts file is too large")
+        return _parse_lockouts_xml(raw)
+    except UserError:
+        if writable:
+            try:
+                path.replace(path.with_name(f"{path.name}.damaged-{int(time.time())}"))
+            except OSError:
+                pass
+            try:
+                from .. import event_sink
+
+                event_sink.emit(
+                    "enterprise.policy_changed",
+                    {"type": "hub", "id": "lockouts"},
+                    {"setting": "lockouts", "state": "reset_damaged"},
+                    actor={"type": "hub", "id": "", "name": ""},
+                )
+            except Exception:  # noqa: BLE001 - the reset stands whatever the sink does
+                pass
+        return {}
+
+
+def _prune_lockouts(lockouts: dict[str, list[float]], now: float, lock_window: int) -> dict[str, list[float]]:
+    """Drop expired failures and empty keys, cap each key's failures, and cap the typed-name and DN keys."""
+    out: dict[str, list[float]] = {}
+    for key, fails in lockouts.items():
+        keep = lock_window if key.startswith("name:") else max(lock_window, ADMIN_FAIL_HORIZON_S)
+        live = sorted(t for t in fails if t > now - keep)[-_MAX_FAILS_PER_KEY:]
+        if live:
+            out[key] = live
+    preauth = [k for k in out if _is_preauth_key(k)]
+    if len(preauth) > _MAX_PREAUTH_KEYS:
+        for key in sorted(preauth, key=lambda k: out[k][-1])[: len(preauth) - _MAX_PREAUTH_KEYS]:
+            del out[key]
+    return out
+
+
 def _lock_limits(pol: dict | None = None) -> tuple[int, int]:
     pw_cfg = (pol if pol is not None else load_policy()).get("password", {})
     return int(pw_cfg.get("lock_max", 5)), int(pw_cfg.get("lock_window_s", 600))
@@ -517,13 +586,15 @@ def _must_wait(fails: list[float], now: float, lock_max: int, *, admin: bool) ->
 
 
 def lockout_key_for_name(name: str) -> str:
-    """The pre-authentication lockout key of a typed directory login name (normalized)."""
-    return "name:" + _strip_ctrl(name).strip().casefold()
+    """The pre-authentication lockout key of a typed directory login name (normalized, hashed to a fixed size)."""
+    norm = _strip_ctrl(name).strip().casefold()
+    return "name:" + hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
 
 
 def lockout_key_for_dn(dn: str) -> str:
-    """The lockout key of a resolved directory entry (its DN, case-insensitive)."""
-    return "dn:" + _strip_ctrl(dn).strip().casefold()
+    """The lockout key of a resolved directory entry (its DN, case-insensitive, hashed to a fixed size)."""
+    norm = _strip_ctrl(dn).strip().casefold()
+    return "dn:" + hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
 
 
 def dummy_verify(password: object) -> None:
@@ -547,17 +618,13 @@ def reserve_attempt(
     path = _lockouts_path()
     with _locked_file(path):
         now = time.time()
-        lockouts = _parse_lockouts_xml(_read_nofollow(path))
+        lockouts = _load_lockouts(path)
         raw_fails = lockouts.get(key, []) or list(legacy_fails)
-        fails = [t for t in raw_fails if t > now - lock_window]
+        fails = [t for t in raw_fails if t > now - _horizon(lock_window, admin=admin)]
         if _must_wait(fails, now, lock_max, admin=admin):
-            if fails != lockouts.get(key, []):
-                lockouts[key] = fails
-                _write_atomic(path, _render_lockouts_xml(lockouts), 0o640)
             raise AuthError("Invalid username or password", reason="locked")
-        fails.append(now)
-        lockouts[key] = fails
-        _write_atomic(path, _render_lockouts_xml(lockouts), 0o640)
+        lockouts[key] = sorted(set(raw_fails) | {now})
+        _write_atomic(path, _render_lockouts_xml(_prune_lockouts(lockouts, now, lock_window)), 0o640)
         return now
 
 
@@ -565,7 +632,7 @@ def refund_attempt(key: str, stamp: float | None, *, clear: bool = False) -> Non
     """Take back the provisional failure `stamp` of `key` (the secret was right); `clear` drops every failure of it."""
     path = _lockouts_path()
     with _locked_file(path):
-        lockouts = _parse_lockouts_xml(_read_nofollow(path))
+        lockouts = _load_lockouts(path)
         fails = lockouts.get(key)
         if not fails:
             return
@@ -606,6 +673,9 @@ def authenticate_ldap_locked(
     """
     from . import ldap_auth
 
+    if len(username or "") > MAX_USERNAME_LEN:
+        dummy_verify(password)
+        raise AuthError("Invalid username or password", reason="bad_input")
     merged = _load_merged_users()
     clean_name = _strip_ctrl(username).strip().lower()
     name_admin = any(u["username"].lower() == clean_name and _is_admin_role(u.get("role", "")) for u in merged)
@@ -639,6 +709,22 @@ def authenticate_ldap_locked(
     except ldap_auth.LdapError as exc:
         raise AuthError("Invalid username or password", reason="ldap_error") from exc
     return ext, reservations
+
+
+def directory_lookup_only(username: str, policy: dict | None = None) -> None:
+    """With LDAP on, spend a directory search for `username` (no password sent): a login that stops at a local
+    account then costs the same directory round trip as one that falls through to the directory."""
+    from . import ldap_auth
+
+    pol = policy if policy is not None else load_policy()
+    if not (pol.get("toggles") or {}).get("ldap_sso"):
+        return
+    try:
+        bind_pw = get_secret("ldap_bind_pw") or ""
+        ca_pem = get_secret("ca_bundle") or ""
+    except Exception:  # noqa: BLE001 - timing filler only
+        return
+    ldap_auth.lookup_only(username, pol.get("ldap") or {}, bind_pw=bind_pw, ca_pem=ca_pem)
 
 
 def clear_reservations(reservations: list[tuple[str, float]]) -> None:
@@ -981,6 +1067,7 @@ def authenticate_local(
         user_id = ""
         stored_hash = ""
         is_admin = False
+        mfa_marker = False
         legacy_fails: list[float] = []
         with _locked_file(users_path, readonly=True):
             users = _parse_users_xml(_read_nofollow(users_path))
@@ -997,12 +1084,17 @@ def authenticate_local(
                 user_id = target["id"]
                 stored_hash = target["password_hash"]
                 is_admin = _is_admin_role(target.get("role", ""))
+                mfa_marker = bool(target.get("mfa_enabled"))
                 legacy_fails = list(target.get("fails", []))
 
         mfa_entry: dict = {}
         if fail_reason is None:
             try:
-                mfa_entry = _read_mfa_state_file(_mfa_state_path(), strict=True).get(user_id) or {}
+                state = _read_mfa_state_file(_mfa_state_path(), strict=True)
+                # the account record says a factor was enrolled: a store that no longer has the account is damage
+                if mfa_marker and user_id not in state:
+                    raise MfaStateError("MFA state of an enrolled account is missing")
+                mfa_entry = state.get(user_id) or {}
             except MfaStateError:
                 fail_reason = "mfa_state_unreadable"
                 _emit_mfa_state_unreadable(clean_user)
@@ -1018,11 +1110,11 @@ def authenticate_local(
             else:
                 try:
                     with _locked_file(lockouts_path, readonly=True):
-                        lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+                        lockouts = _load_lockouts(lockouts_path, writable=False)
                         raw_fails = lockouts.get(user_id, []) or legacy_fails
                 except OSError:
                     raw_fails = legacy_fails
-                fails = [t for t in raw_fails if t > now - lock_window]
+                fails = [t for t in raw_fails if t > now - _horizon(lock_window, admin=is_admin)]
                 if _must_wait(fails, now, lock_max, admin=is_admin):
                     fail_reason = "locked"
 
@@ -1048,6 +1140,8 @@ def authenticate_local(
                     raise AuthError("Invalid username or password", reason="inactive")
                 target["fails"] = []
                 target["last_login_at"] = login_ts
+                # keep the account record's MFA marker in step with the store (written where /etc is writable)
+                target["mfa_enabled"] = mfa_enrolled
                 _write_atomic(users_path, _render_users_xml(users), 0o640)
                 target_user = copy.deepcopy(target)
         except OSError:
@@ -1085,14 +1179,15 @@ def check_lockout(username: str) -> None:
         user_id = target["id"]
         legacy_fails = list(target.get("fails", []))
         now = time.time()
+        is_admin = _is_admin_role(target.get("role", ""))
         try:
             with _locked_file(lockouts_path, readonly=True):
-                lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+                lockouts = _load_lockouts(lockouts_path, writable=False)
                 raw_fails = lockouts.get(user_id, []) or legacy_fails
         except OSError:
             raw_fails = legacy_fails
-        fails = [t for t in raw_fails if t > now - lock_window]
-        if _must_wait(fails, now, lock_max, admin=_is_admin_role(target.get("role", ""))):
+        fails = [t for t in raw_fails if t > now - _horizon(lock_window, admin=is_admin)]
+        if _must_wait(fails, now, lock_max, admin=is_admin):
             raise AuthError("Invalid username or password", reason="locked")
 
 
@@ -1114,14 +1209,12 @@ def record_auth_failure(username: str) -> None:
         now = time.time()
         try:
             with _locked_file(lockouts_path):
-                lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+                lockouts = _load_lockouts(lockouts_path)
                 raw_fails = lockouts.get(user_id, [])
                 if not raw_fails and legacy_fails:
                     raw_fails = legacy_fails
-                fails = [t for t in raw_fails if t > now - lock_window]
-                fails.append(now)
-                lockouts[user_id] = fails
-                _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
+                lockouts[user_id] = list(raw_fails) + [now]
+                _write_atomic(lockouts_path, _render_lockouts_xml(_prune_lockouts(lockouts, now, lock_window)), 0o640)
         except OSError:
             pass
 
@@ -1140,7 +1233,7 @@ def clear_auth_failures(username: str) -> None:
         user_id = target["id"]
         try:
             with _locked_file(lockouts_path):
-                lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+                lockouts = _load_lockouts(lockouts_path)
                 if lockouts.pop(user_id, None) is not None:
                     _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
         except OSError:
@@ -1151,21 +1244,23 @@ def clear_user_fails(user_id: str | None = None) -> int:
     """Clear recorded failed login attempts for `user_id`, or for all users if `user_id` is None."""
     cleared_ids: set[str] = set()
     lockouts_path = _lockouts_path()
-    dn_key = ""
+    alias_keys: list[str] = []
     if user_id is not None:
         found = next((u for u in _load_merged_users() if u["id"] == user_id), None)
-        if found is not None and found.get("source") == "ldap" and found.get("external_id"):
-            dn_key = lockout_key_for_dn(found["external_id"])
+        if found is not None and found.get("source") == "ldap":
+            # a directory account is also counted under the name it signs in with and under its entry
+            alias_keys.append(lockout_key_for_name(found.get("username") or ""))
+            if found.get("external_id"):
+                alias_keys.append(lockout_key_for_dn(found["external_id"]))
     with _locked_file(lockouts_path):
-        lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+        lockouts = _load_lockouts(lockouts_path)
         if user_id is None:
             cleared_ids.update(uid for uid, fails in lockouts.items() if fails)
-            if lockouts:
-                _write_atomic(lockouts_path, _render_lockouts_xml({}), 0o640)
+            _write_atomic(lockouts_path, _render_lockouts_xml({}), 0o640)
         else:
             popped = lockouts.pop(user_id, None)
-            if dn_key:
-                popped = lockouts.pop(dn_key, None) or popped
+            for key in alias_keys:
+                popped = lockouts.pop(key, None) or popped
             if popped:
                 cleared_ids.add(user_id)
                 _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
@@ -1351,15 +1446,22 @@ def set_user_mfa(
         raise UserError(f"User {user_id!r} not found")
 
     mfa_path = _mfa_state_path()
-    with _locked_file(mfa_path):
-        state = load_mfa_state_locked(mfa_path)
-        state[user_id] = {
-            "mfa_enabled": bool(enabled),
-            "mfa_secret_enc": _strip_ctrl(secret_enc),
-            "mfa_recovery_hashes": rec_str,
-            "mfa_last_step": int(last_step),
-        }
-        _write_atomic(mfa_path, _render_mfa_state_xml(state), 0o640)
+    state_error: OSError | None = None
+    try:
+        with _locked_file(mfa_path):
+            state = load_mfa_state_locked(mfa_path)
+            state[user_id] = {
+                "mfa_enabled": bool(enabled),
+                "mfa_secret_enc": _strip_ctrl(secret_enc),
+                "mfa_recovery_hashes": rec_str,
+                "mfa_last_step": int(last_step),
+            }
+            _write_atomic(mfa_path, _render_mfa_state_xml(state), 0o640)
+    except OSError as exc:
+        state_error = exc
+    # the kit service writes the store, the root helper the account record's marker: each does the half it can
+    if not set_mfa_marker(user_id, bool(enabled)) and state_error is not None:
+        raise state_error
 
     target["mfa_enabled"] = bool(enabled)
     target["mfa_secret_enc"] = _strip_ctrl(secret_enc)
@@ -1374,6 +1476,25 @@ def set_user_mfa(
     except OSError:
         pass
     return pub
+
+
+def set_mfa_marker(user_id: str, enrolled: bool) -> bool:
+    """Set the "MFA enrolled" marker on a local account's record (users.xml), so a lost, emptied or damaged MFA store
+    fails closed for it. Returns False when the record cannot be written here (the kit service cannot write /etc; the
+    root helper does it) or the account is not a local one."""
+    path = _users_path()
+    try:
+        with _locked_file(path):
+            users = _parse_users_xml(_read_nofollow(path))
+            target = next((u for u in users if u["id"] == user_id), None)
+            if target is None:
+                return False
+            if bool(target.get("mfa_enabled")) != bool(enrolled):
+                target["mfa_enabled"] = bool(enrolled)
+                _write_atomic(path, _render_users_xml(users), 0o640)
+            return True
+    except OSError:
+        return False
 
 
 def update_user_mfa_atomic(
