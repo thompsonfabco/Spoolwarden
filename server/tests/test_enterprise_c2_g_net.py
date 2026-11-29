@@ -144,7 +144,7 @@ def test_the_drop_in_is_refreshed_hourly_by_a_root_timer_of_the_enterprise_modul
     assert "OnUnitActiveSec=1h" in timer and "WantedBy=timers.target" in timer
     assert "ExecStart=/opt/filament-kit/venv/bin/filament-kit enterprise egress --scheduled" in svc
     assert not re.search(r"^User=", svc, re.M)           # root: it writes the drop-in under /etc/systemd/system
-    assert modules.MODULES["enterprise"].units == ("filament-kit-egress.timer",)
+    assert modules.MODULES["enterprise"].units == ("filament-kit-egress.timer", "filament-kit-db-maint.timer")
     assert apply._unit_files("filament-kit-egress.timer") == ["filament-kit-egress.timer",
                                                               "filament-kit-egress.service"]
     hub = {n: n in modules.MODES["server"] for n in modules.MODULES}
@@ -238,6 +238,8 @@ ENTERPRISE_ALLOWED = {
 ENTERPRISE_PER_FILE = {
     "enterprise/scheduler.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},   # the root helper's unix socket
     "enterprise/sessions.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},    # the root helper's unix socket
+    "enterprise/auth/helper_client.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},  # the root helper's unix socket
+    "enterprise/store/drill.py": {"socket": {"socket", "AF_INET"}},            # binds 127.0.0.1:0 to pick a free port
     "enterprise/siem.py": {"socket": {"create_connection", "gethostname"},     # the test seam (compared, never
                            "urllib.request": {"urlopen"}},                     # called); the syslog HOSTNAME field
     "enterprise/acme_client.py": {"urllib.request": {"urlopen"}},              # the _ORIG_URLOPEN test seam
@@ -905,7 +907,8 @@ def test_an_administrator_class_device_role_meets_the_admin_allow_list_for_every
     assert r.status_code == 403 and r.json()["error"] == "admin_ip_denied", r.text
 
 
-@pytest.mark.parametrize("key", ["web_role", "intake_role", "station_role", "cli_role"])
+@pytest.mark.parametrize("key", ["legacy_role", "web_role", "intake_role", "station_role", "cli_role", "ha_role",
+                                 "reader_role"])
 def test_device_role_settings_refuse_an_administrator_class_role(key):
     """Reviewer A: devices.web_role=administrator was accepted (only the id's pattern was checked). The kinds are
     policy.NO_ADMIN_DEVICE_ROLE_KEYS."""
@@ -916,8 +919,8 @@ def test_device_role_settings_refuse_an_administrator_class_role(key):
         with pytest.raises(policy.PolicyError, match=f"devices.{key}"):
             policy.validate_policy_change(pol, admins)
     policy.validate_policy_change(_pol(devices={key: "viewer"}), admins)
-    policy.validate_policy_change(_pol(devices={"legacy_role": "administrator"}), admins)  # allow-listed instead
-    assert tuple(policy.NO_ADMIN_DEVICE_ROLE_KEYS) == ("web_role", "intake_role", "station_role", "cli_role")
+    # all seven device kinds are covered (design D-03 / section 16.2 #16), legacy_role included
+    assert tuple(policy.NO_ADMIN_DEVICE_ROLE_KEYS) == tuple(policy.DEVICE_ROLE_KEYS) and len(policy.DEVICE_ROLE_KEYS) == 7
 
 
 def test_the_command_line_refuses_an_administrator_class_device_role(monkeypatch, capsys):
