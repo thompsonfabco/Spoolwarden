@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import stat
+import sys
 import tarfile
 import types
 import xml.etree.ElementTree as ET
@@ -28,6 +29,11 @@ from filament_kit.enterprise import secrets_store, users
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "enterprise/master.key"
+# Windows (a development machine, never a Hub): safe_fs is not supported there, so backup_io falls back to plain path
+# calls by design (backup_io.py), and the file system has no POSIX modes, owners or links like those the checks make
+WINDOWS = sys.platform == "win32"
+posix_files = pytest.mark.skipif(WINDOWS, reason="Windows: no descriptor-anchored file calls, POSIX links or owners "
+                                                 "(backup_io uses plain paths there)")
 
 
 @pytest.fixture
@@ -111,7 +117,7 @@ def test_f052_on_a_host_with_systemd_creds_every_unit_loads_the_key_as_an_encryp
                 and f"Environment={secrets_store.MODE_ENV}=credential\n" in text), text
     assert not key_path.exists(), "the key file stays beside the credential"
     cred = secrets_store.credential_path()
-    assert stat.S_IMODE(os.stat(cred).st_mode) == 0o600
+    assert WINDOWS or stat.S_IMODE(os.stat(cred).st_mode) == 0o600
     # the root command line (no unit) decrypts the credential itself; a unit gets it in CREDENTIALS_DIRECTORY
     assert secrets_store.decrypt_secret("ldap_bind_pw", stored) == "bind-secret"
     loaded = kit / "run-creds"
@@ -139,7 +145,7 @@ def test_f052_the_switch_set_to_file_turns_the_credential_back_into_the_key_file
     assert set(_dropins(kit).values()) == {None}
     assert not os.path.lexists(secrets_store.credential_path())
     key_path = secrets_store._master_key_path()
-    assert stat.S_IMODE(os.stat(key_path).st_mode) == 0o640
+    assert WINDOWS or stat.S_IMODE(os.stat(key_path).st_mode) == 0o640
     assert secrets_store.decrypt_secret("oidc_client_secret", stored) == "oidc-secret"
 
 
@@ -181,6 +187,8 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     """Completeness: each shipped unit either gets the credential drop-in or is named here with why it needs none."""
     no_secrets = {
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
+        "filament-kit-egress.service": "egress rewrite (root, no User=): the CA bundle its OIDC discovery reads is "
+                                       "decrypted by root itself with systemd-creds, as the root command line",
         "filament-kit-library.service": "library update: no enterprise secret",
         "filament-kit-station-pair.service": "the station's pairing: no enterprise secret",
         "filament-kit-station.service": "the station PC: no enterprise module",
@@ -242,7 +250,7 @@ def test_f053_key_export_and_import_move_the_key_to_another_host(kit, monkeypatc
     monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "correct horse battery")
     out = tmp_path / "hub.key"
     assert cli._main(["enterprise", "key-export", "--out", str(out)]) == 0
-    assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
+    assert WINDOWS or stat.S_IMODE(os.stat(out).st_mode) == 0o600
     blob = out.read_bytes()
     assert base64.b64encode(kek) not in blob and kek not in blob
     assert cli._main(["enterprise", "key-export", "--out", str(out)]) == 1, "an existing file was overwritten"
@@ -258,7 +266,7 @@ def test_f053_key_export_and_import_move_the_key_to_another_host(kit, monkeypatc
     monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "correct horse battery")
     assert cli._main(["enterprise", "key-import", str(out), "--yes"]) == 0
     assert secrets_store.decrypt_secret("ldap_bind_pw", stored) == "bind-secret"
-    assert stat.S_IMODE(os.stat(secrets_store._master_key_path()).st_mode) == 0o640
+    assert WINDOWS or stat.S_IMODE(os.stat(secrets_store._master_key_path()).st_mode) == 0o640
     assert [(k, d["state"]) for k, d in audits] == [("enterprise.policy_changed", "exported"),
                                                     ("enterprise.policy_changed", "import_refused"),
                                                     ("enterprise.policy_changed", "imported")]
@@ -278,6 +286,7 @@ def test_f053_key_import_in_credential_mode_writes_the_credential_not_a_file(kit
 # ---------------------------------------------------------------- F-094: the ACME account key after a rotation
 
 
+@posix_files
 def test_f094_a_root_rotation_gives_the_acme_account_key_to_the_kit(kit, monkeypatch):
     secrets_store.encrypt_secret("probe", "x")
     acme = secrets_store.acme_account_key_path()
@@ -303,6 +312,7 @@ def test_f094_a_root_rotation_gives_the_acme_account_key_to_the_kit(kit, monkeyp
 # ---------------------------------------------------------------- F-098: the nightly's hard-link exclusion
 
 
+@posix_files
 def test_f098_a_hard_link_with_a_newline_or_made_during_the_walk_is_not_in_the_nightly(kit, tmp_path, monkeypatch):
     from filament_kit import nofollow
     shadow = tmp_path / "shadow"
@@ -398,6 +408,7 @@ def test_f100_a_zip_swapped_after_the_check_is_not_what_is_restored(kit, monkeyp
 # ---------------------------------------------------------------- F-101: Spoolman's database by descriptor
 
 
+@posix_files
 def test_f101_a_linked_or_hard_linked_spoolman_database_is_refused(kit, tmp_path):
     other = tmp_path / "root-only.db"
     db = sqlite3.connect(other)
@@ -416,6 +427,7 @@ def test_f101_a_linked_or_hard_linked_spoolman_database_is_refused(kit, tmp_path
         backup.create()
 
 
+@posix_files
 def test_f101_a_spoolman_database_swapped_after_the_look_is_refused(kit, tmp_path, monkeypatch):
     other = tmp_path / "root-only.db"
     db = sqlite3.connect(other)
@@ -445,6 +457,7 @@ def _upload(kit, data: bytes) -> Path:
     return up
 
 
+@posix_files
 def test_f104_a_hard_linked_upload_is_refused(kit, tmp_path):
     z = backup.create()
     up = backup.uploaded()
@@ -474,6 +487,7 @@ def test_f112_a_damaged_manifest_is_a_clear_refusal_the_upload_goes_and_an_event
 # ---------------------------------------------------------------- restore modes through a descriptor
 
 
+@posix_files
 def test_restore_sets_modes_and_owners_through_perms_apply(kit, monkeypatch):
     seen = []
     real = backup._perms_apply
@@ -566,18 +580,24 @@ ATTRIBUTES = {
     "sys": {"argv", "exit", "stderr"},
     "time": {"localtime", "strftime", "time"},
 }
-REAL_MODULE = {"bio": "filament_kit.backup_io", "apply": "filament_kit.apply", "siem": "filament_kit.enterprise.siem",
-               "sessions": "filament_kit.enterprise.sessions"}
 DUNDERS_OK = {"__init__", "__name__"}
+POSIX_ONLY_MODULES = {"grp", "pwd"}         # backup.py imports these inside the functions only POSIX reaches
 
 
 def _real(alias: str):
-    import importlib
-    name = REAL_MODULE.get(alias) or (f"filament_kit.{alias}" if alias in PROJECT_IMPORTS else alias)
-    try:
-        return importlib.import_module(name)
-    except ImportError:
-        return None
+    """The module `alias` names in backup.py (a module-level import, or one made inside a function there), None for
+    a name backup.py does not import (an attack's own alias). Nothing is imported by name, so no ImportError is
+    caught here (the no-skip hook fails a test that catches one, E19)."""
+    import json
+
+    from filament_kit.enterprise import sessions, siem
+    inner = {"apply": apply, "json": json, "sessions": sessions, "siem": siem}
+    if not WINDOWS:
+        import grp
+        import pwd
+        inner |= {"grp": grp, "pwd": pwd}
+    mod = {**vars(backup), **inner}.get(alias)
+    return mod if isinstance(mod, types.ModuleType) else None
 
 
 def _fs_methods() -> set[str]:
@@ -694,6 +714,8 @@ def test_p1_the_attack_list_is_the_size_the_lead_asked_for():
 def test_p1_no_attribute_on_the_list_is_a_module():
     import inspect
     for alias, attrs in ATTRIBUTES.items():
+        if WINDOWS and alias in POSIX_ONLY_MODULES:
+            continue
         mod = _real(alias)
         assert mod is not None, alias
         for a in attrs:
@@ -779,6 +801,7 @@ def audited(kit):
         _AUDIT["on"] = False
 
 
+@posix_files
 def test_p1_at_run_time_backup_nightly_verify_restore_and_upload_touch_files_only_through_the_wrappers(
         kit, audited, tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "_emit_event", lambda *a, **k: None)
@@ -821,6 +844,7 @@ def bio():
     return backup_io
 
 
+@posix_files
 def test_bio_reads_and_opens_refuse_a_link_and_a_hard_link(kit, tmp_path, bio):
     secret = tmp_path / "root-only"
     secret.write_bytes(b"root:HASH\n")
@@ -841,6 +865,7 @@ def test_bio_reads_and_opens_refuse_a_link_and_a_hard_link(kit, tmp_path, bio):
     assert bio.read_bytes(st / "devices.json").startswith(b"[")
 
 
+@posix_files
 def test_bio_never_follows_a_folder_swapped_for_a_link_below_the_state_folder(kit, tmp_path, bio):
     victim = tmp_path / "victim"
     victim.mkdir()
@@ -857,6 +882,7 @@ def test_bio_never_follows_a_folder_swapped_for_a_link_below_the_state_folder(ki
     assert sorted(p.name for p in victim.iterdir()) == ["f"]
 
 
+@posix_files
 def test_bio_writes_create_and_rename_within_one_folder(kit, tmp_path, bio):
     d = tmp_path / "folder"
     bio.make_dirs(d, 0o700)
@@ -999,5 +1025,5 @@ def test_root_mfa_files_are_in_no_backup_and_a_restore_keeps_this_hubs(kit, tmp_
     assert backup.restore(crafted, yes=True, run=lambda cmd: 0) == 0
     assert (folder / "mfa.key").read_bytes() == b"HUB-KEY\n", "the restore brought a crafted root MFA key"
     assert (folder / "store.xml").read_bytes() == b"<root-mfa/>\n"
-    assert stat.S_IMODE(os.stat(folder / "mfa.key").st_mode) == 0o600
-    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700
+    assert WINDOWS or stat.S_IMODE(os.stat(folder / "mfa.key").st_mode) == 0o600
+    assert WINDOWS or stat.S_IMODE(os.stat(folder).st_mode) == 0o700
