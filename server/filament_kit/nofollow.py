@@ -118,10 +118,71 @@ def create_or_open(name: str, dir_fd: int, mode: int, where=None) -> tuple[int |
     return open_node(name, dir_fd, where, dirs=False), False
 
 
+def _listing(fd: int) -> tuple[list[tuple[str, os.stat_result]], list[str]]:
+    """(folders with the lstat seen, other names) in the folder `fd`, nothing opened."""
+    dirs, files = [], []
+    try:
+        names = sorted(os.listdir(fd))
+    except OSError:                     # an unreadable folder is passed over, as os.fwalk does
+        return dirs, files
+    for name in names:
+        st = lstat_at(name, fd)
+        if st is None:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            dirs.append((name, st))
+        else:
+            files.append(name)
+    return dirs, files
+
+
+def _open_sub(dir_fd: int, name: str, seen: os.stat_result, where) -> int | None:
+    """The folder `name` in `dir_fd`, opened only as a folder (O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK) and only when it
+    is still the folder `seen`; None (logged) when it was swapped for a link, a device or another folder."""
+    try:
+        fd = os.open(name, _NODE | DIRECTORY, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        skipped(where, f"a link or not a folder ({e.strerror})")
+        return None
+    got = os.fstat(fd)
+    if not stat.S_ISDIR(got.st_mode) or (got.st_dev, got.st_ino) != (seen.st_dev, seen.st_ino):
+        os.close(fd)
+        skipped(where, "changed while it was being opened")
+        return None
+    return fd
+
+
 def walk(dir_fd: int, where) -> Iterator[tuple[int, str, str]]:
     """(descriptor of the folder, name, path for messages) of every entry below the folder `dir_fd`, folders
-    before their contents; never descends into a link (os.fwalk with follow_symlinks=False on the descriptor)."""
-    for rel, dirs, files, fd in os.fwalk(".", dir_fd=dir_fd, follow_symlinks=False):
-        base = Path(where) / rel if rel != "." else Path(where)
-        for name in [*dirs, *files]:
-            yield fd, name, str(base / name)
+    before their contents; never descends into a link. Only folders are ever opened here, each relative to its
+    parent with O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK and checked (fstat) to be the folder lstat listed, so a name
+    swapped for a link to a device or a FIFO is never opened (F-103; os.fwalk opens a subfolder without O_NOFOLLOW
+    before it compares). Depth-first without recursion: one descriptor per level is open."""
+    fd, base = os.dup(dir_fd), Path(where)
+    stack: list[tuple[int, Path, Iterator[tuple[str, os.stat_result]]]] = []
+    try:
+        while True:
+            if fd is not None:
+                dirs, files = _listing(fd)
+                for name in [*(d for d, _st in dirs), *files]:
+                    yield fd, name, str(base / name)
+                stack.append((fd, base, iter(dirs)))
+                fd = None
+            if not stack:
+                return
+            pfd, pbase, rest = stack[-1]
+            nxt = next(rest, None)
+            if nxt is None:
+                stack.pop()
+                os.close(pfd)
+                continue
+            name, seen = nxt
+            base = pbase / name
+            fd = _open_sub(pfd, name, seen, base)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        for pfd, _base, _rest in stack:
+            os.close(pfd)

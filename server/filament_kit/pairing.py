@@ -27,7 +27,7 @@ from pathlib import Path
 # cryptography is imported where a certificate is read or made, so the file helpers below (_write_atomic,
 # open_lock ...) import without it: the release job's library build uses them with a plain Python.
 
-from . import config, event_sink, safe_fs
+from . import config, event_sink, nofollow, safe_fs
 
 log = logging.getLogger(__name__)
 
@@ -234,6 +234,9 @@ def _write_atomic_root(path: Path, data: bytes, mode: int, state_owned: bool) ->
             if state_owned:
                 st = os.stat(config.paths().state)
                 os.fchown(fh.fileno(), st.st_uid, st.st_gid)
+        seen = nofollow.lstat_at(path.name, dfd)
+        if seen is not None and stat.S_ISLNK(seen.st_mode):
+            os.unlink(path.name, dir_fd=dfd)        # a planted link: removed itself (never its target), then replaced
         safe_fs.replace(dfd, tmp, path.name, where=path)
         made = False
     finally:
@@ -422,6 +425,20 @@ def _refuse_links(paths) -> None:
     """OSError(ELOOP) when any of `paths` is a link. Opened with O_NOFOLLOW where the system has it (the open itself
     refuses a link: no check, then a read); the lstat is the fallback."""
     for p in paths:
+        if _root_safe():            # root: the folder walked from its trusted root, the name only lstat'ed (nothing
+            try:                    # is opened, so a name swapped for a device on the way is never opened: P1)
+                dfd = safe_fs.open_dir_of(Path(p).parent)
+            except FileNotFoundError:
+                continue
+            except safe_fs.Refused:
+                raise OSError(errno.ELOOP, "a state file is a link", str(p)) from None
+            try:
+                st = nofollow.lstat_at(Path(p).name, dfd)
+            finally:
+                os.close(dfd)
+            if st is not None and stat.S_ISLNK(st.st_mode):
+                raise OSError(errno.ELOOP, "a state file is a link", str(p))
+            continue
         try:
             if getattr(os, "O_NOFOLLOW", 0):
                 os.close(os.open(p, os.O_RDONLY | os.O_NOFOLLOW))

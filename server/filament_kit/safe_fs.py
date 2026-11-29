@@ -77,14 +77,24 @@ def _roots() -> tuple[tuple[Path, str | None], ...]:
 
 
 def split(folder) -> tuple[Path, tuple[str, ...], frozenset[int]]:
-    """(trusted root, parts below it, owners a part may have) for the folder `folder`: below the state, web or
-    settings folder every part is walked; anywhere else the folder itself is the start."""
+    """(trusted root, parts below it, owners a part may have: root, this process, the root's service user and the
+    root folder's own owner) for the folder `folder`: below the state, web or settings folder every part is walked;
+    anywhere else the folder itself is the start."""
     f = _abs(folder)
     for root, user in _roots():
         r = _abs(root)
         if f == r or r in f.parents:
-            return r, f.relative_to(r).parts, owners(user)
+            return r, f.relative_to(r).parts, owners(user) | _owner_of(r)
     return f, (), owners()
+
+
+def _owner_of(root: Path) -> frozenset[int]:
+    """The owner of a trusted root itself (its parent is root's, so this lstat is not raced): the service user it
+    belongs to may own the folders below it, also where that user has another name or only a uid (X-CI-02)."""
+    try:
+        return frozenset({os.lstat(root).st_uid})
+    except OSError:
+        return frozenset()
 
 
 def _check_dir(fd: int, where, allowed: frozenset[int] | None, seen: os.stat_result | None = None) -> None:
@@ -202,8 +212,12 @@ def _check_file(st: os.stat_result, where) -> None:
 
 def open_file(dir_fd: int, name: str, flags: int, mode: int = 0o600, where=None) -> int:
     """A descriptor of the regular file `name` in `dir_fd` (`flags` as os.open; O_NOFOLLOW is added): a link, a FIFO
-    or device, or a file with a second name is refused, also when it is put there between the check and the open."""
+    or device, or a file with a second name is refused, also when it is put there between the check and the open.
+    O_TRUNC never reaches the open: the file is cut with ftruncate only after those checks (F-115), so a hard link
+    to a file of root's is never emptied."""
     where = where if where is not None else name
+    trunc = bool(flags & os.O_TRUNC)
+    flags &= ~os.O_TRUNC
     seen = nofollow.lstat_at(name, dir_fd)
     if seen is not None:
         if flags & os.O_EXCL:
@@ -226,6 +240,8 @@ def open_file(dir_fd: int, name: str, flags: int, mode: int = 0o600, where=None)
             raise _refuse(where, "changed while it was being opened")
         if getattr(os, "O_NONBLOCK", 0):
             os.set_blocking(fd, True)
+        if trunc:
+            os.ftruncate(fd, 0)
     except BaseException:
         os.close(fd)
         raise
