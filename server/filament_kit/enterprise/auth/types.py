@@ -110,6 +110,7 @@ class UiDescriptor:
     input_kind: str
     surfaces: frozenset[UiSurface]
     fields: tuple[str, ...] = ()
+    challenge_first: bool = False
 
 
 @dataclass(frozen=True)
@@ -185,6 +186,9 @@ class FactorResult:
     saml_session_index: str = ""
     oidc_sid: str = ""
     needs_rehash: bool = False
+    username: str = ""
+    display_name: str = ""
+    email: str = ""
 
 
 @dataclass(frozen=True)

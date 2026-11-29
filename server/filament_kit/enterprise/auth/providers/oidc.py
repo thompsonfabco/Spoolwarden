@@ -1,4 +1,4 @@
-"""Built-in OpenID Connect (OIDC) AuthenticatorProvider (kit-verified via PyJWT; no local factors per R10)."""
+"""Built-in OpenID Connect (OIDC) AuthenticatorProvider (kit-verified via PyJWT; no local second factors)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -13,6 +13,7 @@ from ..types import (
     CredentialMeta,
     EnrolChallenge,
     EventSpec,
+    FactorError,
     FactorResult,
     FactorRole,
     Kind,
@@ -43,6 +44,7 @@ class OidcProvider:
         input_kind="redirect",
         surfaces=frozenset({"hub", "client_browser"}),
         fields=("code", "state"),
+        challenge_first=True,
     )
 
     def applicable(self, account: AccountRef | None, policy: dict[str, Any], client: ClientContext) -> bool:
@@ -71,14 +73,29 @@ class OidcProvider:
 
         oidc_cfg = (policy or {}).get("oidc") or {}
         _, ca_pem = oidc_auth.get_oidc_secrets()
-        redirect_uri = pending.redirect_uri or str(oidc_cfg.get("redirect_uri") or "").strip()
-        auth_url, meta = oidc_auth.build_auth_url(
-            oidc_cfg,
-            redirect_uri,
-            ca_pem=ca_pem,
-            client=client.client_ip,
-            pending_ref=pending.ref_hash,
-        )
+        redirect_uri = str(oidc_cfg.get("redirect_uri") or pending.redirect_uri or "").strip()
+        try:
+            auth_url, meta = oidc_auth.build_auth_url(
+                oidc_cfg,
+                redirect_uri,
+                ca_pem=ca_pem,
+                client=client.client_ip,
+                pending_ref=pending.ref_hash,
+            )
+        except oidc_auth.PendingLimit as exc:
+            raise FactorError(
+                str(exc),
+                code="pending_limit",
+                reason="pending_limit",
+                http_status=429,
+            ) from exc
+        except oidc_auth.OidcError as exc:
+            raise FactorError(
+                str(exc),
+                code="invalid_state",
+                reason="invalid_state",
+                http_status=400,
+            ) from exc
         return Challenge(
             provider_id=self.id,
             input_kind=self.ui.input_kind,
@@ -94,31 +111,50 @@ class OidcProvider:
         policy: dict[str, Any],
         client: ClientContext,
     ) -> FactorResult:
-        _ = client
+        _ = (pending, client)
         from ... import oidc_auth
         from ...store import get as get_store
+        from ...store.errors import ConstraintViolation, PermissionDenied
         from ...store.repos import users as users_repo
 
+        proof_map = proof if isinstance(proof, dict) else {}
         oidc_cfg = (policy or {}).get("oidc") or {}
-        code = str(proof.get("code") or "").strip()
-        state = str(proof.get("state") or "").strip()
+        code = str(proof_map.get("code") or "").strip()
+        state = str(proof_map.get("state") or "").strip()
+        if not code or not state:
+            raise FactorError(
+                "Missing OIDC authorization code or state",
+                code="invalid_state",
+                reason="invalid_state",
+                http_status=401,
+            )
 
-        if "client_secret" in proof or "ca_pem" in proof:
-            client_secret = str(proof.get("client_secret") or "")
-            ca_pem = str(proof.get("ca_pem") or "")
-        else:
-            client_secret, ca_pem = oidc_auth.get_oidc_secrets()
+        client_secret, ca_pem = oidc_auth.get_oidc_secrets()
+        try:
+            info = oidc_auth.exchange_and_verify(
+                code,
+                state,
+                oidc_cfg,
+                client_secret=client_secret,
+                redirect_uri=str(oidc_cfg.get("redirect_uri") or "").strip(),
+                ca_pem=ca_pem,
+            )
+        except oidc_auth.PendingLimit as exc:
+            raise FactorError(
+                str(exc),
+                code="pending_limit",
+                reason="pending_limit",
+                http_status=429,
+            ) from exc
+        except oidc_auth.OidcError as exc:
+            reason = "invalid_state" if "state" in str(exc).lower() else "invalid_token"
+            raise FactorError(
+                str(exc),
+                code=reason,
+                reason=reason,
+                http_status=401,
+            ) from exc
 
-        info = oidc_auth.exchange_and_verify(
-            code,
-            state,
-            oidc_cfg,
-            client_secret=client_secret,
-            redirect_uri=str(proof.get("redirect_uri") or pending.redirect_uri or ""),
-            ca_pem=ca_pem,
-            opener=proof.get("opener"),
-            jwks_override=proof.get("jwks_override"),
-        )
         idp_amr = oidc_auth.filter_rfc8176_amr(info.get("idp_amr") or ())
         amr = ("fed", *idp_amr)
         idp_acr = str(info.get("idp_acr") or "").strip()[:256]
@@ -126,23 +162,42 @@ class OidcProvider:
         groups = tuple(info.get("groups") or ())
         issuer = str(info.get("issuer") or "")
         subject = str(info.get("subject") or "")
+        verified_username = str(info.get("username") or subject).strip()
+        verified_display_name = str(info.get("display_name") or "").strip()
+        verified_email = str(info.get("email") or "").strip()
 
         account_id: str | None = account.id if account is not None else None
-        if not proof.get("_skip_upsert"):
-            st = get_store("service")
-            if st.write is not None:
+        st = get_store("service")
+        if st.write is not None:
+            try:
                 with st.write.task("signin") as tx:
                     upserted = users_repo.upsert_federated(
                         tx,
                         source="oidc",
                         issuer=issuer,
                         subject=subject,
-                        username=str(info.get("username") or subject),
-                        display_name=str(info.get("display_name") or ""),
-                        email=str(info.get("email") or ""),
+                        username=verified_username,
+                        display_name=verified_display_name,
+                        email=verified_email,
                         groups=groups,
                     )
                     account_id = upserted.user_id
+            except PermissionDenied as exc:
+                msg = str(exc).lower()
+                if "jit" in msg:
+                    err_code = "jit_disabled"
+                elif "disabled" in msg:
+                    err_code = "account_disabled"
+                else:
+                    err_code = "forbidden"
+                raise FactorError(str(exc), code=err_code, reason=err_code, http_status=403) from exc
+            except ConstraintViolation as exc:
+                raise FactorError(
+                    str(exc),
+                    code="invalid_token",
+                    reason="invalid_token",
+                    http_status=400,
+                ) from exc
 
         return FactorResult(
             provider_id=self.id,
@@ -159,6 +214,9 @@ class OidcProvider:
             idp_amr=idp_amr,
             idp_acr=idp_acr,
             oidc_sid=str(info.get("sid") or ""),
+            username=verified_username,
+            display_name=verified_display_name,
+            email=verified_email,
         )
 
     def enrol_begin(

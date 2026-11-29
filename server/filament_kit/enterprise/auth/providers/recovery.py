@@ -23,11 +23,18 @@ from ..types import (
     UiDescriptor,
     VerifierLocation,
 )
-from . import in_helper_context
+from . import get_revoke_context, in_helper_context
 
 _RECOVERY_CLEAN_RE = re.compile(r"[\s-]+")
 _HELPER_ATTEMPT_WINDOW_S = 300
 _HELPER_ATTEMPT_MAX = 10
+_ALLOWED_PROOF_FIELDS = ("code", "totp_code", "recovery_code")
+
+
+def _clean_proof(proof: Any) -> dict[str, Any]:
+    if not isinstance(proof, dict):
+        return {}
+    return {k: proof[k] for k in _ALLOWED_PROOF_FIELDS if k in proof}
 
 
 def _normalize_recovery_code(code: str) -> str:
@@ -74,7 +81,7 @@ class RecoveryProvider:
         _ = (policy, client)
         if account is None:
             return False
-        # R10: local accounts only; LDAP/SAML/OIDC carry no local second factors.
+        # Local accounts only; non-local directory/federated accounts carry no local second factors.
         return account.source == "local" and account.active and "recovery_codes" in account.credential_types
 
     def begin(
@@ -107,11 +114,17 @@ class RecoveryProvider:
                 "Recovery codes are only applicable to active local accounts",
                 code="factor_not_applicable",
             )
-        code = str(proof.get("recovery_code") or proof.get("code") or "").strip()
+        clean_proof = _clean_proof(proof)
+        code = str(
+            clean_proof.get("recovery_code")
+            or clean_proof.get("code")
+            or clean_proof.get("totp_code")
+            or ""
+        ).strip()
         if not code:
             raise HelperRefused(401, "Recovery code is required", code="invalid_credentials")
 
-        if not in_helper_context(proof):
+        if not in_helper_context():
             reply = helper_client.call(
                 "enterprise_factor_verify",
                 {
@@ -136,15 +149,18 @@ class RecoveryProvider:
                 account_id=reply.get("user_id") or account.id,
             )
 
-        return self._verify_in_helper(account, code, proof)
+        return self._verify_in_helper(account, code)
 
-    def _verify_in_helper(self, account: AccountRef, code: str, proof: dict[str, Any]) -> FactorResult:
+    def _verify_in_helper(self, account: AccountRef, code: str) -> FactorResult:
         from ...store import get as get_store
         from ...store.repos import credentials as creds_repo
 
         norm_code = _normalize_recovery_code(code)
 
-        def _run(tx: Any) -> FactorResult:
+        st = get_store("helper")
+        if st.write is None:
+            raise HelperRefused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
+        with st.write.helper() as tx:
             attempt_id, _recent = creds_repo.helper_attempt_reserve(
                 tx, account.id, _HELPER_ATTEMPT_WINDOW_S, _HELPER_ATTEMPT_MAX
             )
@@ -173,16 +189,6 @@ class RecoveryProvider:
                 auth_time=datetime.now(timezone.utc),
                 account_id=account.id,
             )
-
-        injected_tx = proof.get("_helper_tx")
-        if injected_tx is not None:
-            return _run(injected_tx)
-
-        st = get_store("helper")
-        if st.write is None:
-            raise HelperRefused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
-        with st.write.helper() as tx:
-            return _run(tx)
 
     def enrol_begin(
         self,
@@ -223,7 +229,16 @@ class RecoveryProvider:
             code="factor_not_applicable",
         )
 
-    def revoke(self, account: AccountRef, credential_id: str, policy: dict[str, Any]) -> None:
+    def revoke(
+        self,
+        account: AccountRef,
+        credential_id: str,
+        policy: dict[str, Any],
+        *,
+        enterprise_session: str = "",
+        step_up_proof: dict[str, Any] | None = None,
+        client_ip: str = "",
+    ) -> None:
         _ = policy
         if account.source != "local":
             raise HelperRefused(
@@ -232,9 +247,18 @@ class RecoveryProvider:
                 code="factor_not_applicable",
             )
         if not in_helper_context():
+            rctx = get_revoke_context()
+            sess = str(enterprise_session or rctx.get("enterprise_session") or "")
+            proof = step_up_proof if step_up_proof is not None else rctx.get("step_up_proof")
+            cip = str(client_ip or rctx.get("client_ip") or "")
+            fields: dict[str, Any] = {"user_id": account.id, "credential_id": credential_id}
+            if isinstance(proof, dict):
+                fields["step_up_proof"] = proof
             helper_client.call(
                 "enterprise_factor_revoke",
-                {"user_id": account.id, "credential_id": credential_id},
+                fields,
+                client=cip,
+                enterprise_session=sess,
             )
             return
 

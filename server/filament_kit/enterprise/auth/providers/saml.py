@@ -1,6 +1,7 @@
-"""Built-in SAML 2.0 AuthenticatorProvider (kit-verified; no local factors per R10)."""
+"""Built-in SAML 2.0 AuthenticatorProvider (kit-verified; no local second factors)."""
 from __future__ import annotations
 
+import hmac
 from datetime import datetime, timezone
 from typing import Any
 
@@ -13,6 +14,7 @@ from ..types import (
     CredentialMeta,
     EnrolChallenge,
     EventSpec,
+    FactorError,
     FactorResult,
     FactorRole,
     Kind,
@@ -43,6 +45,7 @@ class SamlProvider:
         input_kind="redirect",
         surfaces=frozenset({"hub", "client_browser"}),
         fields=("SAMLResponse",),
+        challenge_first=True,
     )
 
     def applicable(self, account: AccountRef | None, policy: dict[str, Any], client: ClientContext) -> bool:
@@ -70,11 +73,26 @@ class SamlProvider:
         from ... import saml_auth
 
         saml_cfg = (policy or {}).get("saml") or {}
-        redirect_url, req_id = saml_auth.build_authn_request(
-            saml_cfg,
-            relay_state=pending.ref,
-            client=client.client_ip,
-        )
+        try:
+            redirect_url, req_id = saml_auth.build_authn_request(
+                saml_cfg,
+                relay_state=pending.ref,
+                client=client.client_ip,
+            )
+        except saml_auth.PendingLimit as exc:
+            raise FactorError(
+                str(exc),
+                code="pending_limit",
+                reason="pending_limit",
+                http_status=429,
+            ) from exc
+        except saml_auth.SamlError as exc:
+            raise FactorError(
+                str(exc),
+                code="invalid_assertion",
+                reason="invalid_assertion",
+                http_status=400,
+            ) from exc
         return Challenge(
             provider_id=self.id,
             input_kind=self.ui.input_kind,
@@ -90,17 +108,63 @@ class SamlProvider:
         policy: dict[str, Any],
         client: ClientContext,
     ) -> FactorResult:
-        _ = (pending, client)
         from ... import oidc_auth, saml_auth
         from ...store import get as get_store
+        from ...store.errors import ConstraintViolation, PermissionDenied
         from ...store.repos import users as users_repo
 
-        saml_cfg = (policy or {}).get("saml") or {}
-        saml_response = str(proof.get("saml_response") or proof.get("SAMLResponse") or "").strip()
-        if not saml_response:
-            raise saml_auth.SamlError("SAMLResponse is required")
+        proof_map = proof if isinstance(proof, dict) else {}
+        has_cookie_nonce = "cookie_nonce" in proof_map
+        cookie_nonce = str(proof_map.get("cookie_nonce") or "").strip()
+        expect_cookie_nonce = has_cookie_nonce or (
+            client.surface in ("hub", "api") and pending.ref.startswith("pnd_")
+        )
+        if expect_cookie_nonce and not cookie_nonce:
+            raise FactorError(
+                "SAML request nonce missing",
+                code="nonce_missing",
+                reason="nonce_missing",
+                http_status=401,
+            )
 
-        info = saml_auth.process_acs_response(saml_response, saml_cfg)
+        saml_cfg = (policy or {}).get("saml") or {}
+        saml_response = str(proof_map.get("saml_response") or proof_map.get("SAMLResponse") or "").strip()
+        if not saml_response:
+            raise FactorError(
+                "SAMLResponse is required",
+                code="invalid_assertion",
+                reason="invalid_assertion",
+                http_status=401,
+            )
+
+        try:
+            info = saml_auth.process_acs_response(saml_response, saml_cfg)
+        except saml_auth.PendingLimit as exc:
+            raise FactorError(
+                str(exc),
+                code="pending_limit",
+                reason="pending_limit",
+                http_status=429,
+            ) from exc
+        except saml_auth.SamlError as exc:
+            reason = "replay" if "replay" in str(exc).lower() else "invalid_assertion"
+            raise FactorError(
+                str(exc),
+                code=reason,
+                reason=reason,
+                http_status=401,
+            ) from exc
+
+        in_response_to = str(info.get("in_response_to") or "").strip()
+        if expect_cookie_nonce or cookie_nonce:
+            if not in_response_to or not hmac.compare_digest(cookie_nonce, in_response_to):
+                raise FactorError(
+                    "SAML InResponseTo does not match session nonce",
+                    code="nonce_mismatch",
+                    reason="nonce_mismatch",
+                    http_status=401,
+                )
+
         idp_amr = oidc_auth.filter_rfc8176_amr(info.get("idp_amr") or ())
         amr = ("fed", *idp_amr)
         idp_acr = str(info.get("idp_acr") or "").strip()[:256]
@@ -108,23 +172,42 @@ class SamlProvider:
         groups = tuple(info.get("groups") or ())
         issuer = str(info.get("issuer") or "")
         subject = str(info.get("subject") or "")
+        verified_username = str(info.get("username") or subject).strip()
+        verified_display_name = str(info.get("display_name") or "").strip()
+        verified_email = str(info.get("email") or "").strip()
 
         account_id: str | None = account.id if account is not None else None
-        if not proof.get("_skip_upsert"):
-            st = get_store("service")
-            if st.write is not None:
+        st = get_store("service")
+        if st.write is not None:
+            try:
                 with st.write.task("signin") as tx:
                     upserted = users_repo.upsert_federated(
                         tx,
                         source="saml",
                         issuer=issuer,
                         subject=subject,
-                        username=str(info.get("username") or subject),
-                        display_name=str(info.get("display_name") or ""),
-                        email=str(info.get("email") or ""),
+                        username=verified_username,
+                        display_name=verified_display_name,
+                        email=verified_email,
                         groups=groups,
                     )
                     account_id = upserted.user_id
+            except PermissionDenied as exc:
+                msg = str(exc).lower()
+                if "jit" in msg:
+                    code = "jit_disabled"
+                elif "disabled" in msg:
+                    code = "account_disabled"
+                else:
+                    code = "forbidden"
+                raise FactorError(str(exc), code=code, reason=code, http_status=403) from exc
+            except ConstraintViolation as exc:
+                raise FactorError(
+                    str(exc),
+                    code="invalid_assertion",
+                    reason="invalid_assertion",
+                    http_status=400,
+                ) from exc
 
         return FactorResult(
             provider_id=self.id,
@@ -142,6 +225,9 @@ class SamlProvider:
             idp_acr=idp_acr,
             saml_name_id=str(info.get("name_id") or subject),
             saml_session_index=str(info.get("session_index") or ""),
+            username=verified_username,
+            display_name=verified_display_name,
+            email=verified_email,
         )
 
     def enrol_begin(

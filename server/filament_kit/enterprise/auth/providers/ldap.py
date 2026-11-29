@@ -1,4 +1,4 @@
-"""Built-in LDAP / Active Directory AuthenticatorProvider (kit-verified; no local factors per R10)."""
+"""Built-in LDAP / Active Directory AuthenticatorProvider (kit-verified; no local second factors)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -13,6 +13,7 @@ from ..types import (
     CredentialMeta,
     EnrolChallenge,
     EventSpec,
+    FactorError,
     FactorResult,
     FactorRole,
     Kind,
@@ -85,46 +86,74 @@ class LdapProvider:
         _ = (pending, client)
         from ... import ldap_auth
         from ...store import get as get_store
+        from ...store.errors import ConstraintViolation, PermissionDenied
         from ...store.repos import users as users_repo
 
-        username = str(proof.get("username") or (account.username if account is not None else "")).strip()
-        password = str(proof.get("password") or "")
+        proof_map = proof if isinstance(proof, dict) else {}
+        username = str(proof_map.get("username") or (account.username if account is not None else "")).strip()
+        password = str(proof_map.get("password") or "")
+        if not username or not password:
+            raise FactorError(
+                "Username and password are required",
+                code="invalid_credentials",
+                reason="invalid_credentials",
+                http_status=401,
+            )
         ldap_cfg = (policy or {}).get("ldap") or {}
+        bind_pw, ca_pem = ldap_auth.get_ldap_secrets()
 
-        if "bind_pw" in proof or "ca_pem" in proof:
-            bind_pw = str(proof.get("bind_pw") or "")
-            ca_pem = str(proof.get("ca_pem") or "")
-        else:
-            bind_pw, ca_pem = ldap_auth.get_ldap_secrets()
+        try:
+            info = ldap_auth.authenticate_ldap(
+                username,
+                password,
+                ldap_cfg,
+                bind_pw=bind_pw,
+                ca_pem=ca_pem,
+            )
+        except ldap_auth.LdapError as exc:
+            msg = str(exc).lower()
+            code = "invalid_credentials" if ("invalid username or password" in msg or "required" in msg) else "directory_error"
+            raise FactorError(str(exc), code=code, reason=code, http_status=401) from exc
 
-        info = ldap_auth.authenticate_ldap(
-            username,
-            password,
-            ldap_cfg,
-            bind_pw=bind_pw,
-            ca_pem=ca_pem,
-            before_bind=proof.get("before_bind"),
-        )
         groups = tuple(info.get("groups") or ())
         issuer = str(info.get("issuer") or "")
         subject = str(info.get("subject") or "")
+        verified_username = str(info.get("username") or username).strip()
+        verified_display_name = str(info.get("display_name") or "").strip()
+        verified_email = str(info.get("email") or "").strip()
 
         account_id: str | None = account.id if account is not None else None
-        if not proof.get("_skip_upsert"):
-            st = get_store("service")
-            if st.write is not None:
+        st = get_store("service")
+        if st.write is not None:
+            try:
                 with st.write.task("signin") as tx:
                     upserted = users_repo.upsert_federated(
                         tx,
                         source="ldap",
                         issuer=issuer,
                         subject=subject,
-                        username=str(info.get("username") or username),
-                        display_name=str(info.get("display_name") or ""),
-                        email=str(info.get("email") or ""),
+                        username=verified_username,
+                        display_name=verified_display_name,
+                        email=verified_email,
                         groups=groups,
                     )
                     account_id = upserted.user_id
+            except PermissionDenied as exc:
+                msg = str(exc).lower()
+                if "jit" in msg:
+                    code = "jit_disabled"
+                elif "disabled" in msg:
+                    code = "account_disabled"
+                else:
+                    code = "forbidden"
+                raise FactorError(str(exc), code=code, reason=code, http_status=403) from exc
+            except ConstraintViolation as exc:
+                raise FactorError(
+                    str(exc),
+                    code="invalid_credentials",
+                    reason="invalid_credentials",
+                    http_status=400,
+                ) from exc
 
         return FactorResult(
             provider_id=self.id,
@@ -138,6 +167,9 @@ class LdapProvider:
             external_issuer=issuer,
             external_subject=subject,
             groups=groups,
+            username=verified_username,
+            display_name=verified_display_name,
+            email=verified_email,
         )
 
     def enrol_begin(

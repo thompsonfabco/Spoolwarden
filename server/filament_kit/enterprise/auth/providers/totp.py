@@ -22,11 +22,19 @@ from ..types import (
     UiDescriptor,
     VerifierLocation,
 )
-from . import in_helper_context, parse_credential_meta, parse_utc_datetime
+from . import get_revoke_context, in_helper_context, parse_credential_meta, parse_utc_datetime
 
 _TOTP_ENC_PREFIX = "enc:v2:"
 _HELPER_ATTEMPT_WINDOW_S = 300
 _HELPER_ATTEMPT_MAX = 10
+_ALLOWED_PROOF_FIELDS = ("code", "totp_code", "recovery_code")
+
+
+def _clean_proof(proof: Any, *, extra: tuple[str, ...] = ()) -> dict[str, Any]:
+    if not isinstance(proof, dict):
+        return {}
+    allowed = (*_ALLOWED_PROOF_FIELDS, *extra)
+    return {k: proof[k] for k in allowed if k in proof}
 
 
 def _encrypt_totp_seed(user_id: str, secret_b32: str, credential_id: str = "") -> str:
@@ -103,7 +111,7 @@ class TotpProvider:
         _ = (policy, client)
         if account is None:
             return False
-        # R10: local accounts only; LDAP/SAML/OIDC carry no local second factors.
+        # Local accounts only; non-local directory/federated accounts carry no local second factors.
         return account.source == "local" and account.active and "totp" in account.credential_types
 
     def begin(
@@ -132,11 +140,12 @@ class TotpProvider:
         _ = policy
         if account is None or account.source != "local" or not account.active:
             raise HelperRefused(400, "TOTP is only applicable to active local accounts", code="factor_not_applicable")
-        code = str(proof.get("code") or "").strip()
+        clean_proof = _clean_proof(proof)
+        code = str(clean_proof.get("code") or clean_proof.get("totp_code") or "").strip()
         if not code:
             raise HelperRefused(401, "Verification code is required", code="invalid_credentials")
 
-        if not in_helper_context(proof):
+        if not in_helper_context():
             reply = helper_client.call(
                 "enterprise_factor_verify",
                 {
@@ -161,14 +170,17 @@ class TotpProvider:
                 account_id=reply.get("user_id") or account.id,
             )
 
-        return self._verify_in_helper(account, code, proof)
+        return self._verify_in_helper(account, code)
 
-    def _verify_in_helper(self, account: AccountRef, code: str, proof: dict[str, Any]) -> FactorResult:
+    def _verify_in_helper(self, account: AccountRef, code: str) -> FactorResult:
         from ... import mfa
         from ...store import get as get_store
         from ...store.repos import credentials as creds_repo
 
-        def _run(tx: Any) -> FactorResult:
+        st = get_store("helper")
+        if st.write is None:
+            raise HelperRefused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
+        with st.write.helper() as tx:
             attempt_id, _recent = creds_repo.helper_attempt_reserve(
                 tx, account.id, _HELPER_ATTEMPT_WINDOW_S, _HELPER_ATTEMPT_MAX
             )
@@ -203,16 +215,6 @@ class TotpProvider:
                 account_id=account.id,
             )
 
-        injected_tx = proof.get("_helper_tx")
-        if injected_tx is not None:
-            return _run(injected_tx)
-
-        st = get_store("helper")
-        if st.write is None:
-            raise HelperRefused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
-        with st.write.helper() as tx:
-            return _run(tx)
-
     def enrol_begin(
         self,
         account: AccountRef,
@@ -223,21 +225,41 @@ class TotpProvider:
         if account.source != "local":
             raise HelperRefused(400, "TOTP enrolment is only allowed for local accounts", code="factor_not_applicable")
 
-        if not in_helper_context(ctx):
+        ctx_map = ctx if isinstance(ctx, dict) else {}
+        req_fallback = ctx_map.get("req") if isinstance(ctx_map.get("req"), dict) else {}
+        name = str(ctx_map.get("name") if "name" in ctx_map else (req_fallback.get("name") or ""))[:64]
+        enrol_code = str(ctx_map.get("enrol_code") if "enrol_code" in ctx_map else (req_fallback.get("enrol_code") or "")).strip()
+        step_up_proof = (
+            ctx_map.get("step_up_proof")
+            if ctx_map.get("step_up_proof") is not None
+            else req_fallback.get("step_up_proof")
+        )
+        if step_up_proof is None:
+            current_code = ctx_map.get("current_code") or req_fallback.get("current_code")
+            if current_code:
+                step_up_proof = {"current_code": str(current_code)}
+        client_ip = str(
+            ctx_map.get("client_ip")
+            or (getattr(ctx_map.get("client"), "client_ip", "") if ctx_map.get("client") is not None else "")
+            or ""
+        )
+        enterprise_session = str(ctx_map.get("enterprise_session") or req_fallback.get("enterprise_session") or "")
+
+        if not in_helper_context():
             fields: dict[str, Any] = {
                 "provider": self.id,
                 "user_id": account.id,
-                "name": str(ctx.get("name") or ""),
+                "name": name,
             }
-            if ctx.get("enrol_code"):
-                fields["enrol_code"] = str(ctx["enrol_code"])
-            if ctx.get("step_up_proof") is not None:
-                fields["step_up_proof"] = ctx["step_up_proof"]
+            if enrol_code:
+                fields["enrol_code"] = enrol_code
+            if step_up_proof is not None:
+                fields["step_up_proof"] = step_up_proof
             reply = helper_client.call(
                 "enterprise_factor_enrol_begin",
                 fields,
-                client=str(ctx.get("client_ip") or ""),
-                enterprise_session=str(ctx.get("enterprise_session") or ""),
+                client=client_ip,
+                enterprise_session=enterprise_session,
             )
             return EnrolChallenge(
                 provider_id=self.id,
@@ -254,7 +276,6 @@ class TotpProvider:
         uri = mfa.provisioning_uri(secret_b32, account.username)
         svg = mfa.qr_svg(uri)
         seed_enc = _encrypt_totp_seed(account.id, secret_b32)
-        name = str(ctx.get("name") or "")[:64]
 
         st = get_store("helper")
         if st.write is None:
@@ -280,12 +301,18 @@ class TotpProvider:
         _ = policy
         if account.source != "local":
             raise HelperRefused(400, "TOTP enrolment is only allowed for local accounts", code="factor_not_applicable")
-        code = str(proof.get("code") or "").strip()
-        cred_id = str(proof.get("credential_id") or ctx.get("credential_id") or "").strip()
+        clean_proof = _clean_proof(proof, extra=("credential_id",))
+        code = str(clean_proof.get("code") or clean_proof.get("totp_code") or "").strip()
+        cred_id = str(clean_proof.get("credential_id") or ctx.get("credential_id") or "").strip()
         if not code:
             raise HelperRefused(400, "Verification code is required", code="bad_request")
 
-        if not in_helper_context(ctx):
+        if not in_helper_context():
+            client_ip = str(
+                ctx.get("client_ip")
+                or (getattr(ctx.get("client"), "client_ip", "") if ctx.get("client") is not None else "")
+                or ""
+            )
             reply = helper_client.call(
                 "enterprise_factor_enrol_confirm",
                 {
@@ -295,7 +322,7 @@ class TotpProvider:
                     "proof": {"code": code},
                     "session_id": str(ctx.get("session_id") or ""),
                 },
-                client=str(ctx.get("client_ip") or ""),
+                client=client_ip,
                 enterprise_session=str(ctx.get("enterprise_session") or ""),
             )
             return parse_credential_meta(reply["credential"])
@@ -332,14 +359,32 @@ class TotpProvider:
             ctx["recovery_codes"] = plain_codes
         return totp_meta
 
-    def revoke(self, account: AccountRef, credential_id: str, policy: dict[str, Any]) -> None:
+    def revoke(
+        self,
+        account: AccountRef,
+        credential_id: str,
+        policy: dict[str, Any],
+        *,
+        enterprise_session: str = "",
+        step_up_proof: dict[str, Any] | None = None,
+        client_ip: str = "",
+    ) -> None:
         _ = policy
         if account.source != "local":
             raise HelperRefused(400, "TOTP is only applicable to local accounts", code="factor_not_applicable")
         if not in_helper_context():
+            rctx = get_revoke_context()
+            sess = str(enterprise_session or rctx.get("enterprise_session") or "")
+            proof = step_up_proof if step_up_proof is not None else rctx.get("step_up_proof")
+            cip = str(client_ip or rctx.get("client_ip") or "")
+            fields: dict[str, Any] = {"user_id": account.id, "credential_id": credential_id}
+            if isinstance(proof, dict):
+                fields["step_up_proof"] = proof
             helper_client.call(
                 "enterprise_factor_revoke",
-                {"user_id": account.id, "credential_id": credential_id},
+                fields,
+                client=cip,
+                enterprise_session=sess,
             )
             return
 

@@ -102,7 +102,7 @@ def parse_phc(stored: str) -> ParsedPhc | None:
         key, val = item.split("=", 1)
         if key not in ("ln", "r", "p") or key in params:
             return None
-        if not val.isdigit():
+        if not (val.isascii() and val.isdigit()):
             return None
         params[key] = int(val)
     if set(params.keys()) != {"ln", "r", "p"}:

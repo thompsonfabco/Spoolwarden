@@ -288,8 +288,7 @@ def evaluate(
             if "second" in p.roles
             and p.id not in satisfied_ids
             and (not req.distinct_kinds or p.kind not in satisfied_kinds)
-            and p.credential_type is not None
-            and p.credential_type in account.credential_types
+            and (p.credential_type is None or p.credential_type in account.credential_types)
             and p.applicable(account, policy, client)
         )
         if req.require_phishing_resistant and not any_phr:

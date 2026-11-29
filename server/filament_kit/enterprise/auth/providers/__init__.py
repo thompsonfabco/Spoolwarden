@@ -15,6 +15,10 @@ _IN_HELPER_CTX: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
     "fk_ent_provider_in_helper",
     default=None,
 )
+_REVOKE_CTX: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "fk_ent_provider_revoke_ctx",
+    default=None,
+)
 
 
 @contextmanager
@@ -25,6 +29,32 @@ def helper_execution(enabled: bool = True) -> Iterator[None]:
         yield
     finally:
         _IN_HELPER_CTX.reset(token)
+
+
+@contextmanager
+def revoke_context(
+    *,
+    enterprise_session: str = "",
+    step_up_proof: dict[str, Any] | None = None,
+    client_ip: str = "",
+) -> Iterator[None]:
+    """Attach server-side session, step-up proof, and client IP for provider `revoke()` calls."""
+    token = _REVOKE_CTX.set(
+        {
+            "enterprise_session": str(enterprise_session or ""),
+            "step_up_proof": dict(step_up_proof) if isinstance(step_up_proof, dict) else None,
+            "client_ip": str(client_ip or ""),
+        }
+    )
+    try:
+        yield
+    finally:
+        _REVOKE_CTX.reset(token)
+
+
+def get_revoke_context() -> dict[str, Any]:
+    """Return the active revoke context dict (or empty dict when unset)."""
+    return dict(_REVOKE_CTX.get() or {})
 
 
 def _called_from_setup_helper() -> bool:
@@ -45,14 +75,10 @@ def _called_from_setup_helper() -> bool:
 
 def in_helper_context(hint: dict[str, Any] | None = None) -> bool:
     """True when a local provider should execute directly against helper PG repositories instead of `helper_client`."""
+    del hint
     explicit = _IN_HELPER_CTX.get()
     if explicit is not None:
         return explicit
-    if isinstance(hint, dict):
-        if hint.get("_helper_tx") is not None:
-            return True
-        if "_in_helper" in hint:
-            return bool(hint["_in_helper"])
     if os.environ.get("FK_PROCESS") == "helper" or os.environ.get("SPOOLWARDEN_PROCESS") == "helper":
         return True
     return _called_from_setup_helper()
@@ -138,9 +164,11 @@ __all__ = [
     "RecoveryProvider",
     "SamlProvider",
     "TotpProvider",
+    "get_revoke_context",
     "helper_execution",
     "in_helper_context",
     "parse_credential_meta",
     "parse_utc_datetime",
     "register_builtins",
+    "revoke_context",
 ]
