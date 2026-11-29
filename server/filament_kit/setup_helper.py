@@ -1206,6 +1206,8 @@ _BREAK_GLASS_OPS = frozenset({
 # (or the root command line) even with an administrator's session. This list is the one place that choice lives.
 _CODE_ALWAYS_OPS = frozenset({"backup_password_remove", "backup_open"})
 _CODE_ALWAYS_JOBS = frozenset({"backup", "restore"})
+# ops that only take something away (a seal): any live session the role allows, sealed or not, without the code
+_NO_CONFIRM_OPS = frozenset({"session_seals_drop"})
 CONFIRM_CODE = "this change also needs the setup code (at the server: sudo spoolwarden setup-code)"
 _SECURITY_CRITICAL_TOGGLES = frozenset({
     "multiuser_login", "setup_code_fallback", "rbac", "local_accounts",
@@ -1252,6 +1254,7 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "reader_usb": ("devices.stations", _RW),
     "local_intake_token_set": ("devices.paired", _RW),
     "local_intake_token_remove": ("devices.paired", _RW),
+    "session_seals_drop": ("enterprise.users", _RW),
 }
 _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "backup": ("system.backups", _RW),
@@ -1444,6 +1447,8 @@ def _sealed_root_user(tok: str, sess: dict) -> dict | None:
     seal = sessions.sealed_session(tok)
     if seal is None or seal.get("user_id") != sess.get("user_id"):
         return None
+    if not seal.get("session_id") or seal.get("session_id") != sess.get("id"):
+        return None             # the record the seal was made for is gone (revoked), whatever stands in its place
     root_u = _root_user(sess["user_id"])
     if root_u is None or not hmac.compare_digest(_pw_stamp(root_u), str(seal.get("pw_stamp") or "")):
         return None
@@ -1466,12 +1471,39 @@ def _admin_session(tok) -> bool:
     return role.strip().lower() == "administrator" or rbac.is_admin_role(role)
 
 
+# The helper unit may not write the service user's state folder (ProtectSystem=strict), so the security events it
+# raises go back in its reply ("events") for the kit server to store and forward (store_reply_events), and each is
+# also a journal line of this root unit, which the kit server cannot remove (F-006, I4).
+REPLY_EVENT_KINDS = frozenset({"auth.setup_code_used", "cert.changed"})
+_REPLY_EVENTS: list[dict] = []
+
+
+def _reply_event(kind: str, subject: dict, data: dict, actor: dict) -> None:
+    clean = {k: str(v) for k, v in data.items() if v is not None}
+    log.warning("setup helper: event %s %s", kind, " ".join(f"{k}={v}" for k, v in sorted(clean.items())))
+    _REPLY_EVENTS.append({"kind": kind, "subject": subject, "data": clean, "actor": actor})
+
+
+def store_reply_events(reply) -> int:
+    """Kit server side: store (and so forward) the security events a helper reply carries; only REPLY_EVENT_KINDS."""
+    from . import event_sink
+    n = 0
+    for ev in (reply.get("events") if isinstance(reply, dict) else None) or ():
+        if not isinstance(ev, dict) or ev.get("kind") not in REPLY_EVENT_KINDS:
+            continue
+        subject = ev.get("subject") if isinstance(ev.get("subject"), dict) else {"type": "hub", "id": ""}
+        data = {str(k): str(v) for k, v in (ev.get("data") or {}).items()} if isinstance(ev.get("data"), dict) else {}
+        actor = ev.get("actor") if isinstance(ev.get("actor"), dict) else {"type": "page"}
+        event_sink.emit(ev["kind"], subject, data, actor=actor)
+        n += 1
+    return n
+
+
 def _emit_code_used(op, req: dict, reason: str) -> None:
     """Every time the setup code stands in for (or confirms) an enterprise login: an audit event, severity bad (I4)."""
-    from . import event_sink
-    event_sink.emit("auth.setup_code_used", {"type": "hub", "id": "setup_code"},
-                    {"op": str(op), "ip": req["client"] if isinstance(req.get("client"), str) else "?",
-                     "reason": reason}, actor={"type": "page"})
+    _reply_event("auth.setup_code_used", {"type": "hub", "id": "setup_code"},
+                 {"op": str(op), "ip": req["client"] if isinstance(req.get("client"), str) else "?", "reason": reason},
+                 {"type": "page"})
 
 
 def _code_only_limits(op, req: dict) -> None:
@@ -1569,7 +1601,7 @@ def _access(req: dict) -> None:
                         ):
                             denied = _enterprise_subset_violation(op, req, u["role"], rbac, users)
                     if denied is None:
-                        if root_u is not None and not code_always:
+                        if (root_u is not None or op in _NO_CONFIRM_OPS) and not code_always:
                             return
                         # a session this helper did not seal, or an op that always needs it: the code confirms
                         if not isinstance(code, str) or not code.strip():
@@ -2001,6 +2033,17 @@ def _session_seal(req: dict) -> dict:
     return {}
 
 
+def _session_seals_drop(req: dict) -> dict:
+    """The Hub page's session revocations: the seals of those sessions (or all) go too (F-002)."""
+    from .enterprise import sessions
+    if req.get("all") is True:
+        return {"dropped": sessions.clear_seals()}
+    ids = req.get("session_ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 10000 or not all(isinstance(i, str) and i for i in ids):
+        raise Refused(400, "session_ids must be a list of session ids, or all: true", field="session_ids")
+    return {"dropped": sessions.clear_seals(session_ids=ids)}
+
+
 def _session_unseal(req: dict) -> dict:
     """The kit server's sign-out (`_access` checked the token is the caller's own)."""
     from .enterprise import sessions
@@ -2232,11 +2275,10 @@ def _acme_install(req: dict) -> dict:
     except (certs.CertError, ValueError) as e:
         raise Refused(400, str(e)) from e
     path.unlink(missing_ok=True)
-    event_sink.emit("cert.changed", {"type": "hub", "id": "tls"},
-                    {"action": "acme_renewed", "subject": str(info.get("subject") or ""),
-                     "expires": str(info.get("not_after") or ""),
-                     "fingerprint": str(info.get("sha256_fingerprint") or "")},
-                    actor={"type": "service", "name": "acme"})
+    _reply_event("cert.changed", {"type": "hub", "id": "tls"},
+                 {"action": "acme_renewed", "subject": str(info.get("subject") or ""),
+                  "expires": str(info.get("not_after") or ""), "fingerprint": str(info.get("sha256_fingerprint") or "")},
+                 {"type": "service", "name": "acme"})
     _restart_kit()
     return {"cert": info}
 
@@ -2348,7 +2390,7 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
        "cert_acme_renew": _cert_acme_renew,
-       "session_seal": _session_seal, "session_unseal": _session_unseal,
+       "session_seal": _session_seal, "session_unseal": _session_unseal, "session_seals_drop": _session_seals_drop,
        "acme_csr": _acme_csr, "acme_install": _acme_install}
 
 
@@ -2363,10 +2405,18 @@ NO_CODE_OPS = ("trust_status",              # it answers only about the token it
                "acme_csr", "acme_install")  # scheduled ACME renewal: only a cert for root's own pending key
 
 
+def _with_events(reply: dict) -> dict:
+    if _REPLY_EVENTS:
+        reply["events"] = list(_REPLY_EVENTS)
+        _REPLY_EVENTS.clear()
+    return reply
+
+
 def handle(req) -> dict:
     """One request -> one reply {ok, status[, error][, ...]}. Never raises; the reply never holds a value, except
     trust_add's new token."""
     t0 = time.monotonic()
+    _REPLY_EVENTS.clear()
     op = req.get("op") if isinstance(req, dict) else None
     op_label = op if isinstance(op, str) and op in OPS else "<unknown>"
     try:
@@ -2386,11 +2436,11 @@ def handle(req) -> dict:
             else:
                 reply = {"ok": True, "status": 200, **OPS[op](req)}
         log.debug("setup helper: op=%s status=200 elapsed_ms=%.1f", op_label, (time.monotonic() - t0) * 1000)
-        return reply
+        return _with_events(reply)
     except Refused as e:
         log.debug("setup helper: op=%s refused status=%d reason=%s elapsed_ms=%.1f",
                   op_label, e.status, e.message, (time.monotonic() - t0) * 1000)
-        return {"ok": False, "status": e.status, "error": e.message, **e.extra}
+        return _with_events({"ok": False, "status": e.status, "error": e.message, **e.extra})
     except Exception:  # noqa: BLE001 - logged (without values) to the journal, a plain refusal to the page
         log.exception("setup helper: %s failed", op_label)
         return {"ok": False, "status": 500, "error": "the setup helper failed; see: journalctl -u 'filament-kit-setup@*'"}
@@ -2546,8 +2596,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     reply_to = sys.stdout.buffer
     sys.stdout = sys.stderr            # whatever a CLI function prints goes to the journal, never into the reply
-    from . import event_sink
-    event_sink.set_sink(event_sink.StoreSink())     # the helper's own events (setup code used, cert changed) are kept
     fd = _stdin_fd()
     # the request is read (within READ_TIMEOUT) before any answer, even a refusal: closing a socket with unread
     # data resets it, and the caller would never see why

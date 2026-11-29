@@ -80,6 +80,8 @@ def _ask_helper(req: dict) -> dict | None:
     reply = json.loads(data or b"null")
     if not isinstance(reply, dict):
         return {"ok": False, "status": 500, "error": "the setup helper gave no reply"}
+    from .. import setup_helper
+    setup_helper.store_reply_events(reply)          # cert.changed: the helper cannot write the event store
     if not reply.get("ok") and reply.get("status") == 503:
         return None
     return reply

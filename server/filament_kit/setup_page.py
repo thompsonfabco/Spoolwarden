@@ -64,7 +64,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, config, demo, getting_started, hostaddr, hubport, lan, languages, modules, pairing, qr, reader_tokens, setup_code, shared_files, trusted
+from . import __version__, config, demo, getting_started, hostaddr, hubport, lan, languages, modules, pairing, qr, reader_tokens, setup_code, setup_helper, shared_files, trusted
 from .bridge import registry
 from .enterprise import policy, rbac, sessions, users
 from .station_client import station_reach
@@ -784,6 +784,7 @@ class SetupPage:
         if es:
             req.setdefault("enterprise_session", es)
         r, fh = await anyio.to_thread.run_sync(self.helper.open_file, req)
+        await anyio.to_thread.run_sync(setup_helper.store_reply_events, r)
         if not r.get("ok") or fh is None:
             if fh is not None:
                 fh.close()
@@ -797,6 +798,7 @@ class SetupPage:
         if es:
             req.setdefault("enterprise_session", es)
         r = await anyio.to_thread.run_sync(self.helper, req)
+        await anyio.to_thread.run_sync(setup_helper.store_reply_events, r)     # the helper cannot store its events
         if not r.get("ok"):
             extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "errors", "code") if k in r}
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)

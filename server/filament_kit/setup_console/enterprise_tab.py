@@ -820,6 +820,9 @@ def routes(page) -> list[tuple]:
             target_sess = next((s for s in all_sess if s.get("id") == sid), None)
             if target_sess is not None and target_sess.get("user_id"):
                 await _check_target_user_subset(request, target_sess["user_id"])
+        # F-002: the root seal of that session goes first (while the caller's own session still stands), or a
+        # rewritten record would regain root operations
+        await page._helper({"op": "session_seals_drop", "session_ids": [sid], "code": body.get("code", "")})
         await anyio.to_thread.run_sync(sessions.revoke_session, sid)
         _emit(
             "enterprise.session_revoked",
@@ -834,6 +837,7 @@ def routes(page) -> list[tuple]:
         caller = getattr(request.state, "enterprise_user", None)
         if caller is not None and caller.get("role") != "administrator":
             raise Refused(403, "only administrators may revoke all sessions")
+        await page._helper({"op": "session_seals_drop", "all": True, "code": body.get("code", "")})     # F-002, first
         count = await anyio.to_thread.run_sync(sessions.revoke_all_sessions)
         _emit(
             "enterprise.session_revoked",

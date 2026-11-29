@@ -46,6 +46,7 @@ def enterprise_env(tmp_path, monkeypatch):
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
     setup_code.write(CODE)
+    getattr(setup_helper, "_REPLY_EVENTS", []).clear()
 
 
 @pytest.fixture
@@ -216,7 +217,7 @@ def test_f006_break_glass_is_the_root_command_line_and_every_use_is_a_bad_event(
     assert cli._main(["enterprise", "setup-code-fallback", "on", "--yes"]) == 0
     assert ("enterprise.setup_code_fallback", {"state": "on"}) in emitted
     assert setup_helper._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"}) is None
-    used = [d for k, d in emitted if k == "auth.setup_code_used"]
+    used = [e["data"] for e in setup_helper._REPLY_EVENTS if e["kind"] == "auth.setup_code_used"]
     assert used and used[-1]["op"] == "enterprise_policy_set" and used[-1]["ip"] == "10.0.0.9"
     from filament_kit import event_kinds
     assert event_kinds.get("auth.setup_code_used").severity == "bad"
@@ -397,7 +398,7 @@ def test_f035_acme_install_takes_only_a_cert_for_roots_pending_key(emitted):
     ok = setup_helper.handle({"op": "acme_install", "cert": good_pem})
     assert ok.get("ok") is True, ok
     assert DOMAIN in certs.cert_info()["sans"]
-    assert any(k == "cert.changed" and d.get("action") == "acme_renewed" for k, d in emitted)
+    assert any(e["kind"] == "cert.changed" and e["data"].get("action") == "acme_renewed" for e in ok.get("events", []))
     # single use: the same certificate again finds no pending key
     again = setup_helper.handle({"op": "acme_install", "cert": good_pem})
     assert again.get("ok") is False and again["status"] == 409
@@ -689,3 +690,130 @@ def test_a6b_the_command_line_rotation_keeps_the_acme_account_key_for_the_next_r
     assert users.get_secret("ldap_bind_pw") == "bind-secret"
     k2 = acme_client.ensure_account_key()
     assert k1.private_numbers().private_value == k2.private_numbers().private_value
+
+
+# ---------------------------------------------------------------- third round: page revocations, events from the helper
+
+
+def _admin_page(cookie_tok: str) -> TestClient:
+    _, c = _page_client()
+    c.cookies.set(sessions.SESSION_COOKIE, cookie_tok)
+    return c
+
+
+def test_n1_a_page_revoke_ends_root_access_even_when_the_record_is_written_back():
+    """The refuter's N1, through the Hub page's own revoke: the record written back keeps no root access."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("chief", "administrator", password="Kx9-quartz-meadow-2026")
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    tok_chief = _sealed("chief", "Kx9-quartz-meadow-2026")
+    path = sessions._sessions_path()
+    saved = path.read_bytes()
+    sid = sessions.validate_session(tok, touch=False)["id"]
+    c = _admin_page(tok_chief)
+    r = c.post(f"/setup/api/enterprise/sessions/{sid}/revoke", json={}, headers=ORIGIN)
+    assert r.status_code == 200, r.text
+    assert sessions.sealed_session(tok) is None and sessions.sealed_session(tok_chief) is not None
+    path.write_bytes(saved)
+    r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
+    assert r.get("ok") is False, r
+
+
+def test_n1b_a_page_revoke_all_ends_root_access_even_when_the_records_are_written_back():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("chief", "administrator", password="Kx9-quartz-meadow-2026")
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    tok_chief = _sealed("chief", "Kx9-quartz-meadow-2026")
+    saved = sessions._sessions_path().read_bytes()
+    r = _admin_page(tok_chief).post("/setup/api/enterprise/sessions/revoke-all", json={}, headers=ORIGIN)
+    assert r.status_code == 200, r.text
+    sessions._sessions_path().write_bytes(saved)
+    for t in (tok, tok_chief):
+        r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": t, "client": "loopback"})
+        assert r.get("ok") is False, r
+
+
+def test_n1c_a_seal_is_bound_to_its_session_record():
+    """A record with another session id (a new record for the same token) is not the one the helper sealed."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    path = sessions._sessions_path()
+    sess, pkce, ch = sessions._parse_sessions_xml(path.read_bytes())
+    for s in sess:
+        s["id"] = "ses_rewritten0000"
+    path.write_bytes(sessions._render_sessions_xml(sess, pkce, ch))
+    r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
+    assert r.get("ok") is False, r
+
+
+def test_n1d_dropping_seals_takes_no_code_from_an_unsealed_session():
+    """session_seals_drop only takes away: an SSO administrator's live session may run it without the code."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    now = "2026-11-29T00:00:00Z"
+    ext = {"id": "usr_sso000000000000", "username": "sso-admin", "role": "administrator", "display_name": "",
+           "email": "", "source": "oidc", "external_id": "x", "active": True, "must_change_password": False,
+           "password_hash": "", "password_changed_at": now, "mfa_enabled": False, "mfa_secret_enc": "",
+           "mfa_recovery_hashes": "", "mfa_last_step": 0, "created_at": now, "updated_at": now,
+           "last_login_at": "", "fails": [], "password_history": []}
+    users._ext_users_path().parent.mkdir(parents=True, exist_ok=True)
+    users._ext_users_path().write_bytes(users._render_users_xml([ext]))
+    sso_tok, _ = sessions.create_session(ext, kind="browser", auth_method="oidc")
+    tok = _sealed("boss", ADMIN_PW)
+    r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": sso_tok})
+    assert r.get("ok") is True, r
+    assert sessions.sealed_session(tok) is None
+    anon = setup_helper.handle({"op": "session_seals_drop", "all": True, "code": CODE})
+    assert anon.get("ok") is False and anon["status"] == 401      # the code alone, fallback off
+
+
+def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch, caplog):
+    """The helper unit cannot write the state folder: the event travels in its reply, the kit server stores it (and
+    the setup_code alert with it), and the helper's journal holds its own line."""
+    import logging
+    import stat
+    from filament_kit import alerts
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    policy.set_setup_code_fallback_break_glass(True)
+    st = events.store()
+    st.write("settings.changed", {"type": "hub", "id": "x"}, {"type": "hub"}, {"group": "general"})
+    monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())
+    root = st.root
+
+    def read_only_helper(req):
+        modes = {p: p.stat().st_mode for p in [root, *root.rglob("*")]}
+        for p in modes:
+            p.chmod(stat.S_IMODE(modes[p]) & ~0o222)
+        try:
+            return setup_helper.handle(req)
+        finally:
+            for p, m in sorted(modes.items(), key=lambda kv: len(str(kv[0])), reverse=True):
+                p.chmod(stat.S_IMODE(m))
+
+    page = setup_page.SetupPage(helper=read_only_helper, hosts=lambda: {HOST})
+    c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url=BASE)
+    with caplog.at_level(logging.WARNING, logger="filament_kit.setup_helper"):
+        r = c.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
+    assert r.status_code == 200, r.text
+    journal = [rec.getMessage() for rec in caplog.records if rec.name == "filament_kit.setup_helper"]
+    assert any("event auth.setup_code_used" in m and "op=check" in m for m in journal), journal
+    stored = [e for e in events.store()._events_after(0, ()) if e["kind"] == "auth.setup_code_used"]
+    assert stored and stored[-1]["severity"] == "bad"
+    assert alerts.is_alert(stored[-1])
+
+
+def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only_those():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    policy.set_setup_code_fallback_break_glass(True)
+    r = setup_helper.handle({"op": "check", "code": CODE, "client": "10.0.0.9"})
+    assert r.get("ok") is True
+    assert [e["kind"] for e in r.get("events", [])] == ["auth.setup_code_used"]
+    assert r["events"][0]["data"]["ip"] == "10.0.0.9"
+    forged = {"events": [{"kind": "auth.login", "subject": {"type": "hub", "id": "x"}, "data": {}}]}
+    assert setup_helper.store_reply_events(forged) == 0
+    assert setup_helper.store_reply_events(r) == 1

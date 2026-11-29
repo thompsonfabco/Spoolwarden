@@ -924,15 +924,19 @@ def sealed_session_user(token: str) -> str | None:
 
 
 def clear_seals(user_id: str | None = None, *, token: str | None = None, keep_session_id: str | None = None,
-                pw_stamp: str | None = None) -> int:
-    """Root only: drop seals (and grants): all of them, one account's, or one token's. `keep_session_id` keeps that
-    session's seal of `user_id` and stamps it with the new `pw_stamp` (the helper's own password change)."""
+                pw_stamp: str | None = None, session_ids=None) -> int:
+    """Root only: drop seals (and grants): all of them, one account's, one token's, or those of `session_ids` (the
+    Hub page's revocations). `keep_session_id` keeps that session's seal of `user_id` and stamps it with the new
+    `pw_stamp` (the helper's own password change)."""
     target = _sha256_hex(token) if isinstance(token, str) and token else None
+    by_session = {str(i) for i in session_ids} if session_ids is not None else None
     with _SealsLock(readonly=False):
         grants, seals = _live_seals()
         kept: list[dict] = []
         for s in seals:
-            if target is not None:
+            if by_session is not None:
+                gone = s.get("session_id", "") in by_session
+            elif target is not None:
                 gone = hmac.compare_digest(s["token_hash"], target)
             elif user_id is None:
                 gone = True
@@ -946,7 +950,7 @@ def clear_seals(user_id: str | None = None, *, token: str | None = None, keep_se
                 gone = True
             if not gone:
                 kept.append(s)
-        if target is None:
+        if target is None and by_session is None:
             grants = [] if user_id is None else [g for g in grants if g["user_id"] != user_id]
         removed = len(seals) - len(kept)
         _write_atomic(_seals_path(), _render_seals_xml(grants, kept), 0o600)
