@@ -780,6 +780,8 @@ def _own_by_table(ex: _Exec, path: Path) -> None:
     if ex.dry:
         print(f"would set {perm.owner}:{perm.group} {perm.mode:o} {path}")
         return
+    if os.name != "posix":
+        return  # owners, groups and POSIX modes do not exist here (a dev or test run on Windows); the kit installs on Linux
     try:
         perms.fix(path)
     except OSError as e:
