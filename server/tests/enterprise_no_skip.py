@@ -23,7 +23,8 @@ import pytest
 
 TEXT = "an Enterprise test may not skip or xfail ({why}); install the enterprise extra or fix the test"
 MISSING = re.compile(r"could not import|no module named|importerror|modulenotfounderror|not installed|"
-                     r"\b(?:signxml|lxml|ldap3|pyasn1)\b", re.I)
+                     r"\b(?:signxml|lxml|ldap3|pyasn1|psycopg|postgresql|pyjwt)\b", re.I)
+WIN_PG_SKIP = "Windows: the Enterprise store needs PostgreSQL on Linux"
 SSO = re.compile(r"saml|ldap", re.I)
 # E8c: on Linux (where CI and the test boxes run) a skip stays a skip only when its reason names another platform
 NON_LINUX = re.compile(r"\b(?:windows|win32|macos|darwin)\b", re.I)
@@ -59,8 +60,14 @@ def must_fail(why: str, nodeid: str, *, platform: str = sys.platform, exc: BaseE
     """The rule for one skip: a missing module always fails, and so does a skip raised while an import error was being
     handled (`exc`, the skip exception) or one whose reason is not a platform reason; on Linux a SAML or LDAP test may
     not skip at all, and any other skip there stays a skip only when its reason names another platform (Windows,
-    macOS: a POSIX, Linux or root reason does not hold on Linux). Only a platform skip elsewhere is allowed."""
-    if MISSING.search(why) or _import_error_context(exc):
+    macOS: a POSIX, Linux or root reason does not hold on Linux). On Windows without PostgreSQL, the exact platform
+    skip reason `WIN_PG_SKIP` is allowed unless raised from an import error. Only a platform skip elsewhere is allowed."""
+    if _import_error_context(exc):
+        return True
+    reason = re.sub(r"^Skipped:\s*", "", why.strip())
+    if not platform.startswith("linux") and reason == WIN_PG_SKIP:
+        return False
+    if MISSING.search(why):
         return True
     if platform.startswith("linux"):
         return bool(SSO.search(nodeid)) or not NON_LINUX.search(why) or bool(LINUX_WORDS.search(why))
@@ -69,16 +76,31 @@ def must_fail(why: str, nodeid: str, *, platform: str = sys.platform, exc: BaseE
 
 RUNTIME_TEXT = ("an Enterprise test passed after an import in it failed ({what}): it returned without testing; install "
                 "the enterprise extra or fix the test")
+_SELF_FILE = Path(__file__).resolve()
 
 
 def _watch_imports(test_file: str, seen: list):
     """builtins.__import__ and importlib.import_module that record an ImportError raised for an import written in
-    `test_file` (the frame that asked for it), then re-raise it: the code under test is not watched."""
+    `test_file` or any helper module under its test directory (F-083), then re-raise it: product code is not watched."""
     real_import, real_module = builtins.__import__, importlib.import_module
+    test_path = Path(test_file).resolve()
+    test_dir = test_path.parent
 
     def asked_from_test(depth: int) -> bool:
-        f = sys._getframe(depth)
-        return str(f.f_code.co_filename) == test_file
+        try:
+            f = sys._getframe(depth)
+        except ValueError:
+            return False
+        filename = f.f_code.co_filename
+        if not filename or filename.startswith("<"):
+            return False
+        try:
+            resolved = Path(filename).resolve()
+        except OSError:
+            return False
+        if resolved == _SELF_FILE:
+            return False
+        return resolved == test_path or test_dir in resolved.parents
 
     def watched_import(name, *args, **kwargs):
         try:
@@ -98,16 +120,40 @@ def _watch_imports(test_file: str, seen: list):
     return (real_import, real_module), (watched_import, watched_module)
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_call(item):
-    """E19, at run time: on Linux, while a test_enterprise_*.py test runs, an ImportError of an import the test itself
-    makes is recorded; a test that then passes (it caught the error and returned) is failed in makereport."""
+def _should_watch(item) -> bool:
     expected = getattr(getattr(item, "function", None), "_fk_expects_import_error", False)
-    if expected or not (guarded(getattr(item, "path", None)) and sys.platform.startswith("linux")):
+    return not expected and guarded(getattr(item, "path", None)) and sys.platform.startswith("linux")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    """F-083: watch test-directory helper/fixture imports during setup on Linux as well as call."""
+    if not _should_watch(item):
         yield
         return
-    seen: list = []
-    item._fk_import_failures = seen
+    seen: list = getattr(item, "_fk_import_failures", None)
+    if seen is None:
+        seen = []
+        item._fk_import_failures = seen
+    real, watched = _watch_imports(str(item.path), seen)
+    builtins.__import__, importlib.import_module = watched
+    try:
+        yield
+    finally:
+        builtins.__import__, importlib.import_module = real
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    """E19 / F-083, at run time: on Linux, while a test_enterprise_*.py test runs, an ImportError of an import in the
+    test or a helper under its test directory is recorded; a test that then passes is failed in makereport."""
+    if not _should_watch(item):
+        yield
+        return
+    seen: list = getattr(item, "_fk_import_failures", None)
+    if seen is None:
+        seen = []
+        item._fk_import_failures = seen
     real, watched = _watch_imports(str(item.path), seen)
     builtins.__import__, importlib.import_module = watched
     try:

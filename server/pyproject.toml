@@ -27,7 +27,7 @@ station = ["nfcpy==1.0.4", "pyserial>=3.5", "esptool==5.6.0"]
 station-tts = ["piper-tts==1.8.0"]
 web = ["mcp==2.3.0"]  # exact: the web unit imports SDK internals and install.sh upgrades; the server process never imports it
 push = ["pywebpush>=2.0,<3"]  # only for config web.push (Printers tab alerts); the sender imports it when used
-enterprise = ["ldap3>=2.9", "signxml>=4.0", "lxml>=5.0"]
+enterprise = ["ldap3>=2.9", "signxml>=4.0", "lxml>=5.0", "psycopg>=3.2", "pyjwt>=2.8"]  # psycopg-pool is also pinned in enterprise-requirements.txt
 
 [project.scripts]
 spoolwarden = "filament_kit.cli:main"
@@ -41,7 +41,7 @@ include = ["filament_kit*"]
 namespaces = false  # library_data/ is package data, not a namespace package
 
 [tool.setuptools.package-data]
-filament_kit = ["web/static/*", "setup_static/*", "shared_static/*", "station/static/*", "_vendor/*.txt", "enterprise-requirements.txt", "_vendor/segno-LICENSE", "_vendor/segno/py.typed", "_vendor/segno/*.pyi", "library_data/*.json", "library_data/schema/*.json", "bridge/*.xml", "bridge/klipper/*.xml", "demo/*.xml"]
+filament_kit = ["web/static/*", "setup_static/*", "shared_static/*", "station/static/*", "_vendor/*.txt", "enterprise-requirements.txt", "enterprise/store/manifest.xml", "enterprise/store/schema.xml", "enterprise/store/bootstrap.sql", "enterprise/store/migrations/*.sql", "_vendor/segno-LICENSE", "_vendor/segno/py.typed", "_vendor/segno/*.pyi", "library_data/*.json", "library_data/schema/*.json", "bridge/*.xml", "bridge/klipper/*.xml", "demo/*.xml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,13 +1,33 @@
 import logging
 import os
+from pathlib import Path
 import platform
 import socket
+import sys
 
 import pytest
 
 from fakes import spoolman_fake
 # a skip, skipif or xfail in test_enterprise_*.py fails the run (enterprise_no_skip.py)
-from enterprise_no_skip import pytest_make_collect_report, pytest_runtest_call, pytest_runtest_makereport  # noqa: F401
+from enterprise_no_skip import (  # noqa: F401
+    pytest_make_collect_report,
+    pytest_runtest_call,
+    pytest_runtest_makereport,
+    pytest_runtest_setup,
+)
+
+# Throwaway PostgreSQL fixtures (tools/testenv_plugin/fk_pg.py); psycopg is imported lazily inside fixtures only
+_TESTENV_PLUGIN_DIR = str(Path(__file__).resolve().parents[2] / "tools" / "testenv_plugin")
+if _TESTENV_PLUGIN_DIR not in sys.path:
+    sys.path.insert(0, _TESTENV_PLUGIN_DIR)
+from fk_pg import (  # noqa: E402, F401
+    pg_cluster,
+    pg_db,
+    pg_ro_db,
+    pg_role_conn,
+    pg_store,
+    pg_template_db,
+)
 
 
 @pytest.fixture(autouse=True)
