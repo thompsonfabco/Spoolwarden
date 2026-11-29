@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+import enterprise_seal
 import pytest
 
 from filament_kit import apply, backup, backup_crypt, cli, config, safe_fs
@@ -37,7 +38,7 @@ posix_files = pytest.mark.skipif(WINDOWS, reason="Windows: no descriptor-anchore
 
 
 @pytest.fixture
-def kit(tmp_path, monkeypatch):
+def kit(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
@@ -48,7 +49,7 @@ def kit(tmp_path, monkeypatch):
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(backup, "host", lambda: "kitbox")
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
     config.save(cfg)
@@ -107,10 +108,8 @@ def test_f052_on_a_host_with_systemd_creds_every_unit_loads_the_key_as_an_encryp
     assert secrets_store.KEY_MODE_DEFAULT == "auto" and secrets_store.key_mode_setting() == "auto"
     assert apply._enterprise_key_mode(_ex(kit, monkeypatch))
     units = _dropins(kit)
-    # every unit that runs code reading or writing secrets or MFA state (DECISIONS E6): the kit, the root setup
-    # helper (it decrypts the root-held MFA copy before it seals), the setup jobs and the backup
-    assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service",
-                          "filament-kit-backup.service"}
+    # every unit that reads or writes enterprise secrets (backup unit dumps PG as sw_backup and needs no master key)
+    assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service"}
     for unit, text in units.items():
         assert text is not None, unit
         assert (f"LoadCredentialEncrypted=enterprise_master_key:{secrets_store.credential_path()}\n" in text
@@ -186,7 +185,9 @@ def test_f052_rotation_never_writes_a_key_file_in_credential_mode(kit, creds, mo
 def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     """Completeness: each shipped unit either gets the credential drop-in or is named here with why it needs none."""
     no_secrets = {
+        "filament-kit-backup.service": "PostgreSQL dump via sw_backup: no master key needed",
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
+        "filament-kit-db-maint.service": "PostgreSQL maintenance timer (root): no master key needed",
         "filament-kit-egress.service": "egress rewrite (root, no User=): the CA bundle its OIDC discovery reads is "
                                        "decrypted by root itself with systemd-creds, as the root command line",
         "filament-kit-library.service": "library update: no enterprise secret",
@@ -522,12 +523,11 @@ PURE_IMPORTS = {
 PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by name"}
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
-                   "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "sessions"}
+                   "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem"}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
 # project modules with file-taking functions: only these attributes
 RESTRICTED = {"backup_crypt": {"encrypt_stream", "decrypt_stream", "WrongPasswordOrDamaged", "WRONG_MESSAGE"},
               "apply": {"_unit_files"},
-              "sessions": {"clear_seals", "_sessions_path", "revoke_all_sessions"},
               "siem": {"audit_state", "notice_restore"}}
 BANNED_NAMES = {"open", "getattr", "setattr", "delattr", "__import__", "eval", "exec", "compile", "globals", "vars",
                 "locals", "breakpoint", "importlib", "os", "shutil", "pathlib", "zipfile", "tarfile",
@@ -545,13 +545,15 @@ ATTRIBUTES = {
     # backup_io: the wrapper; each is a descriptor-anchored call, a stream helper or a re-exported class or constant
     "bio": {"BadZip", "BytesIO", "DAMAGED", "DIRTYPE", "Element", "REGTYPE", "RESTORE_ERRORS", "SqliteError",
             "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZipInfo", "ask_hidden", "chmod_folder",
-            "close", "copy_in", "copy_stream", "create_excl", "decrypt_file", "dup_rewound", "encrypt_file", "env",
-            "exists", "extract_member", "fchmod", "fchown", "fdopen", "fds_on", "folder_owner_mode", "fstat",
-            "id_name", "indent", "is_dir", "is_encrypted", "is_file", "is_root", "list_regular", "listdir_fd", "lstat",
-            "make_dirs", "member", "names", "open_read", "open_read_at", "open_scratch_read", "open_tar",
-            "open_trunc", "open_zip", "parse_xml", "pin_copy", "plain_chmod_chown", "plain_open_file",
-            "plain_put_spoolman_db", "plain_walk", "put_spoolman_db", "read_bytes", "read_named_file",
-            "read_nofollow", "replace", "replace_folder", "rmtree", "run", "same_folder", "scratch_dir",
+            "close", "copy_in", "copy_stream", "create_excl", "decrypt_file", "dup_rewound", "encrypt_file",
+            "enterprise_dump", "enterprise_dump_manifest_bytes", "enterprise_dump_manifest_element",
+            "enterprise_restore", "env", "exists", "extract_member", "fchmod", "fchown", "fdopen", "fds_on",
+            "folder_owner_mode", "fstat", "id_name", "indent", "is_dir", "is_encrypted", "is_file", "is_root",
+            "list_dir_files", "list_regular", "listdir_fd", "lstat", "make_dirs", "member", "names", "open_read",
+            "open_read_at", "open_scratch_read", "open_tar", "open_trunc", "open_zip", "parse_statexml", "parse_xml",
+            "perms_lookup", "pin_copy", "plain_chmod_chown", "plain_open_file", "plain_put_spoolman_db", "plain_walk",
+            "put_spoolman_db", "read_bytes", "read_named_file", "read_nofollow", "remove_legacy_enterprise_sessions",
+            "replace", "replace_folder", "restore_dir_files", "rmtree", "run", "same_folder", "scratch_dir",
             "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "take_note", "tar_writer", "temp_file",
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer"},
@@ -573,7 +575,6 @@ ATTRIBUTES = {
     "safe_fs": {"Refused", "open_dir", "open_dir_at", "open_dir_of", "open_node", "owners", "reopen_dir",
                 "supported"},
     "secrets": {"token_hex"},
-    "sessions": {"_sessions_path", "clear_seals", "revoke_all_sessions"},
     "siem": {"audit_state", "notice_restore"},
     "socket": {"gethostname"},
     "stat": {"S_IMODE", "S_ISDIR", "S_ISREG"},
@@ -590,8 +591,8 @@ def _real(alias: str):
     caught here (the no-skip hook fails a test that catches one, E19)."""
     import json
 
-    from filament_kit.enterprise import sessions, siem
-    inner = {"apply": apply, "json": json, "sessions": sessions, "siem": siem}
+    from filament_kit.enterprise import siem
+    inner = {"apply": apply, "json": json, "siem": siem}
     if not WINDOWS:
         import grp
         import pwd

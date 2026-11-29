@@ -5,15 +5,25 @@ import stat
 
 import pytest
 
+from filament_kit import config, pairing
 from filament_kit.enterprise import policy, rbac
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import policy as policy_repos
+from filament_kit.enterprise.store.repos import roles as role_repos
 
 
 @pytest.fixture
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     etc = tmp_path / "etc"
     state = tmp_path / "state"
+    opt = tmp_path / "opt"
+    for d in (etc, state, opt):
+        d.mkdir(exist_ok=True)
     monkeypatch.setenv("FK_ETC", str(etc))
     monkeypatch.setenv("FK_STATE", str(state))
+    monkeypatch.setenv("FK_OPT", str(opt))
+    pairing.make_cert("fkhost", [], etc)
+    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     return etc, state
 
 
@@ -165,10 +175,12 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
     assert loaded["network"] == {**policy.DEFAULTS["network"], **desired["network"]}  # fields it does not set: defaults
     assert policy.get_toggles() == desired["toggles"]
 
-    xml_path = etc / "enterprise" / "enterprise.xml"
-    assert xml_path.exists()
-    if os.name != "nt":
-        assert stat.S_IMODE(xml_path.stat().st_mode) == 0o640
+    # Policy is stored in PostgreSQL policy.document, never enterprise.xml
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        doc = policy_repos.current(tx)
+    assert doc is not None and doc.version >= 1
+    assert not (etc / "enterprise" / "enterprise.xml").exists()
 
 
 def test_validate_policy_change_anti_lockout_guards():
@@ -297,10 +309,12 @@ def test_custom_role_crud_and_protections(enterprise_env):
     assert listed_ids == ["administrator", "operator", "viewer", "sync", "floor_lead"]
     assert rbac.get_role("floor_lead") == created
 
-    roles_xml = etc / "enterprise" / "roles.xml"
-    assert roles_xml.exists()
-    if os.name != "nt":
-        assert stat.S_IMODE(roles_xml.stat().st_mode) == 0o640
+    # Roles live in PostgreSQL policy.role, never roles.xml
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        pg_role = role_repos.get_role(tx, "floor_lead")
+    assert pg_role is not None and pg_role.name == "Floor Lead"
+    assert not (etc / "enterprise" / "roles.xml").exists()
 
     # Update custom role
     updated = rbac.update_role(

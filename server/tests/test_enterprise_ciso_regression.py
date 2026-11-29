@@ -43,19 +43,25 @@ from filament_kit.enterprise import (
     siem,
     users,
 )
+from filament_kit.enterprise.auth import helper_client
 from filament_kit.spoolman import Spoolman
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
-    """Isolate config/state/opt dirs, speed up scrypt, and enable enterprise."""
+def enterprise_env(tmp_path, monkeypatch, pg_store):
+    """Isolate config/state/opt dirs, speed up scrypt, wire PG store + helper, and enable enterprise."""
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    helper_client.set_transport(setup_helper.handle)
+    try:
+        yield
+    finally:
+        helper_client.set_transport(None)
 
 
 def _enable_enterprise_policy(**toggle_overrides) -> dict:
@@ -70,15 +76,22 @@ def _enable_enterprise_policy(**toggle_overrides) -> dict:
 
 
 def _make_setup_client():
+    _REAL_HELPER_PREFIXES = (
+        "enterprise_factor_",
+        "enterprise_session_",
+        "enterprise_pkce_",
+        "enterprise_enrol_",
+        "enterprise_ldap_",
+    )
+
     class _FakeHelper:
         def __call__(self, req):
-            op = req.get("op")
-            if op == "enterprise_auth_local":
-                try:
-                    u = users.authenticate_local(req["username"], req["password"])
-                except users.AuthError as exc:
-                    raise setup_page.Refused(401, str(exc)) from None
-                return {"ok": True, "user": u}
+            op = req.get("op") or ""
+            if op.startswith(_REAL_HELPER_PREFIXES):
+                res = setup_helper.handle(req)
+                if not res.get("ok"):
+                    raise setup_page.Refused(int(res.get("status") or 401), str(res.get("error") or "refused"))
+                return res
             if op == "enterprise_role_op":
                 action = req["action"]
                 if action == "create":
@@ -101,15 +114,6 @@ def _make_setup_client():
                 return {"ok": True, "policy": merged}
             if op == "enterprise_secret_set":
                 users.set_secret(req["name"], req["value"])
-                return {"ok": True}
-            if op == "enterprise_mfa_set":
-                users.set_user_mfa(
-                    req["user_id"],
-                    bool(req.get("enabled")),
-                    req.get("secret_enc") or "",
-                    req.get("recovery_hashes") or [],
-                    req.get("last_step") or 0,
-                )
                 return {"ok": True}
             if op == "enterprise_change_password":
                 if not users.verify_local_password(req["user_id"], req.get("current_password", "")):
@@ -216,7 +220,7 @@ def test_c2_delegated_sso_and_partial_role_merge_escalation_blocked():
         functions={"enterprise.sso": rbac.RO},
     )
     delegate = users.create_user("del_user", "sso_delegate", password="delegate-password-123")
-    tok, _ = sessions.create_session(delegate, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(delegate, kind="browser", auth_method="local")
 
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok)
@@ -426,24 +430,23 @@ def test_h3_ssrf_and_scheme_hardening():
 
 def test_h4_crash_safe_master_key_rotation():
     u = users.create_user("mfa_rot_user", "operator", password="rot-password-12345")
-    secret = mfa.generate_totp_secret()
-    enc_secret = secrets_store.encrypt_secret(f"mfa:{u['id']}", secret)
-    users.set_user_mfa(u["id"], True, enc_secret, [], last_step=0)
-    users.set_secret("scim_token", "fkscim_test_secret_value")
+    secret, _ = enterprise_seal.enrol_totp(u["id"])
+    users.set_secret("ldap_bind_pw", "bind-secret-value")
+    users.set_secret("siem_webhook_secret", "webhook-secret-value")
 
     # Simulate crash after preparing master.key.new and encrypting with new_kek before commit
     new_kek, new_path = secrets_store.prepare_new_kek()
     assert new_path.exists()
-    ct_under_new = secrets_store.encrypt_secret("scim_token", "new_kek_secret", kek=new_kek)
-    assert secrets_store.decrypt_secret("scim_token", ct_under_new) == "new_kek_secret"
+    ct_under_new = secrets_store.encrypt_secret("ldap_bind_pw", "new_kek_secret", kek=new_kek)
+    assert secrets_store.decrypt_secret("ldap_bind_pw", ct_under_new) == "new_kek_secret"
     new_path.unlink()
 
-    # Full crash-safe rotation keeps both secrets.xml and mfa_secret_enc decryptable
+    # Full crash-safe rotation re-wraps PG config_secret rows while mfa.key-wrapped TOTP credentials stay intact
     count = users.rotate_secrets_master_key()
     assert count >= 2
-    assert users.get_secret("scim_token") == "fkscim_test_secret_value"
-    u_after = users.get_user_internal(u["id"])
-    assert secrets_store.decrypt_secret(f"mfa:{u['id']}", u_after["mfa_secret_enc"]) == secret
+    assert users.get_secret("ldap_bind_pw") == "bind-secret-value"
+    assert users.get_secret("siem_webhook_secret") == "webhook-secret-value"
+    assert enterprise_seal.root_factor(u["id"], mfa.totp_code(secret))["ok"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -454,10 +457,7 @@ def test_h4_crash_safe_master_key_rotation():
 def test_m2_api_mfa_verify_and_change_password_routes(spoolman_url):
     _enable_enterprise_policy(mfa_enabled=True)
     u = users.create_user("api_mfa_user", "operator", password="initial-password-123")
-    secret = mfa.generate_totp_secret()
-    _, rec_hashes = mfa.generate_recovery_codes()
-    enc_secret = secrets_store.encrypt_secret(f"mfa:{u['id']}", secret)
-    users.set_user_mfa(u["id"], True, enc_secret, rec_hashes, last_step=0)
+    secret, _ = enterprise_seal.enrol_totp(u["id"])
 
     ac = _make_api_client(spoolman_url)
     r1 = ac.post(
@@ -554,7 +554,7 @@ def test_l2_l5_l6_cert_ca_constraint_siem_crlf_and_mfa_recovery_consistency():
     # L6: mfa_enroll_post recovery codes work in mfa_confirm_post + mfa_verify_post
     _enable_enterprise_policy(mfa_enabled=True)
     u = users.create_user("rec_user", "operator", password="recovery-password-123")
-    tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
@@ -610,16 +610,13 @@ def test_round2_c1_key_0640_mtls_ca_and_sa_state_usage():
     assert ctx.verify_mode == ssl.CERT_REQUIRED
 
     raw_tok, sa = service_accounts.create_service_account("round2-ci", "operator")
-    sa_xml = config.paths().etc / "enterprise" / "service_accounts.xml"
-    before_bytes = sa_xml.read_bytes()
+    assert not (config.paths().etc / "enterprise" / "service_accounts.xml").exists()
 
     ident = service_accounts.verify_token(raw_tok)
     assert ident is not None
     assert ident["id"] == sa["id"]
-    assert sa_xml.read_bytes() == before_bytes
+    assert not (config.paths().state / "enterprise" / "sa_usage.xml").exists()
 
-    usage_xml = config.paths().state / "enterprise" / "sa_usage.xml"
-    assert usage_xml.is_file()
     listed = service_accounts.list_service_accounts()
     matched = next(a for a in listed if a["id"] == sa["id"])
     assert matched["last_used_at"] != ""
@@ -627,13 +624,9 @@ def test_round2_c1_key_0640_mtls_ca_and_sa_state_usage():
 
 def test_round2_c2_setup_helper_accepts_enterprise_session():
     _enable_enterprise_policy()
-    u = users.create_user("helper_admin", "administrator", password="helper-password-123")
-    # F-002: only a session the helper sealed after checking the password counts (sessions.sealed_session_user)
-    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "helper_admin",
-                                "password": "helper-password-123"})["ok"]
-    enterprise_seal.second_step(u["id"])             # I15: and the second factor root holds
-    tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
-    assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
+    users.create_user("helper_admin", "administrator", password="helper-password-123")
+    # F-002 / I15: only a root-minted AAL-2 session reaches root helper operations
+    tok, _ = enterprise_seal.seal_local_browser_session("helper_admin", "helper-password-123")
 
     assert setup_helper._access({"op": "enterprise_get", "enterprise_session": tok}) is None
 
@@ -645,7 +638,7 @@ def test_round2_c3_intake_rbac_and_set_toggles_escalation_blocked():
     _enable_enterprise_policy()
     rbac.create_role("toggles_mgr", "Toggles Manager", {}, {"enterprise.toggles": rbac.RW})
     u = users.create_user("delegated_mgr", "toggles_mgr", password="delegated-password-123")
-    tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
 
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok)
@@ -790,7 +783,7 @@ def test_round8_events_and_activity_csv_strip_audit_for_non_audit_callers(spoolm
     )
 
     op = users.create_user("op_events", "operator", password="correct-horse-battery-1")
-    op_tok, _ = sessions.create_session(op)
+    op_tok, _ = enterprise_seal.mint_test_session(op)
     # a phone paired before multi-user login is refused by default since F-005; allowed here with a role that reads
     # events and exports, to show what it reads is stripped of audit kinds like a user's
     pol = policy.load_policy()
@@ -819,9 +812,8 @@ def test_round8_events_and_activity_csv_strip_audit_for_non_audit_callers(spoolm
 def test_round8_validate_session_permission_error_and_scim_downgrade_revoke(monkeypatch):
     _enable_enterprise_policy(mfa_enabled=True, mfa_require_all_local=True)
     u = users.create_user("bob_mfa", "operator", password="correct-horse-battery-1")
-    sec_enc = secrets_store.encrypt_secret(f"mfa:{u['id']}", "JBSWY3DPEHPK3PXP")
-    users.set_user_mfa(u["id"], True, sec_enc, [], 0)
-    tok, _ = sessions.create_session(u, mfa_enrolled=True, mfa_satisfied=True)   # an MFA sign-in (F-064)
+    enterprise_seal.enrol_totp(u["id"])
+    tok, _ = enterprise_seal.mint_test_session(u, mfa_enrolled=True, mfa_satisfied=True)   # an MFA sign-in (F-064)
 
     def _deny_get_user(_uid):
         raise PermissionError(13, "denied")
@@ -835,7 +827,7 @@ def test_round8_validate_session_permission_error_and_scim_downgrade_revoke(monk
 
     scim_uname = f"scim_bob_{uuid.uuid4().hex[:6]}"
     su = scim.create_user_from_scim({"userName": scim_uname, "roles": [{"value": "operator"}]})
-    stok, _ = sessions.create_session(su)
+    stok, _ = enterprise_seal.mint_test_session(su)
     assert sessions.validate_session(stok) is not None
     scim.patch_user_from_scim(su["id"], {"userName": scim_uname, "roles": [{"value": "viewer"}]})
     assert sessions.validate_session(stok) is None
@@ -844,18 +836,17 @@ def test_round8_validate_session_permission_error_and_scim_downgrade_revoke(monk
 def test_round8_mfa_disable_single_verification():
     _enable_enterprise_policy(mfa_enabled=False, mfa_require_all_local=False, mfa_require_admins=False)
     u = users.create_user("dana_mfa", "operator", password="correct-horse-battery-1")
-    info = mfa.begin_enrollment(u["id"], "dana_mfa")
-    sec_enc = secrets_store.encrypt_secret(f"mfa:{u['id']}", info["secret"])
-    rec_hashes = [mfa._hash_recovery_code(c) for c in info["recovery_codes"]]
-    users.set_user_mfa(u["id"], True, sec_enc, rec_hashes, 0)
-    tok, _ = sessions.create_session(u, mfa_enrolled=True, mfa_satisfied=True)   # an MFA sign-in (F-064)
+    secret, rec_codes = enterprise_seal.enrol_totp(u["id"])
+    tok, _ = enterprise_seal.seal_local_browser_session(
+        "dana_mfa", "correct-horse-battery-1", totp_secret=secret,
+    )
 
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok)
     r = sc.post(
         "/setup/api/auth/mfa/disable",
         headers={"Origin": "https://workshop-hub:8710"},
-        json={"code": info["recovery_codes"][0], "password": "correct-horse-battery-1"},
+        json={"code": rec_codes[0], "password": "correct-horse-battery-1"},
     )
     assert r.status_code == 200
     assert users.get_user_internal(u["id"])["mfa_enabled"] is False
@@ -864,7 +855,7 @@ def test_round8_mfa_disable_single_verification():
 def test_round8_mfa_confirm_clears_pending_after_five_failures(spoolman_url):
     _enable_enterprise_policy()
     u = users.create_user("carol_mfa", "operator", password="correct-horse-battery-1")
-    tok, _ = sessions.create_session(u)
+    tok, _ = enterprise_seal.mint_test_session(u)
     hdr = {"Authorization": f"Bearer {tok}"}
 
     ac = _make_api_client(spoolman_url)
@@ -886,7 +877,7 @@ def test_round8_mfa_confirm_clears_pending_after_five_failures(spoolman_url):
 def test_round8_admin_only_routes_reject_non_admin_with_rbac_off():
     _enable_enterprise_policy(rbac=False)
     u = users.create_user("op_no_rbac", "operator", password="correct-horse-battery-1")
-    tok, _ = sessions.create_session(u)
+    tok, _ = enterprise_seal.mint_test_session(u)
 
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok)
@@ -914,7 +905,7 @@ def test_round9_multiuser_login_enforces_rbac_when_rbac_toggle_off(spoolman_url)
 
     for role in ("viewer", "sync"):
         u = users.create_user(f"u_{role}_r9", role, password="correct-horse-battery-1")
-        tok, _ = sessions.create_session(u)
+        tok, _ = enterprise_seal.mint_test_session(u)
         sc.cookies.set("__Host-fk_session", tok)
         assert sc.post("/setup/api/modules", headers=origin_hdr, json={}).status_code == 403
         assert sc.post("/setup/api/pair", headers=origin_hdr, json={}).status_code == 403
@@ -943,7 +934,7 @@ def test_round9_custom_admin_role_allowlist_and_mfa_require_admins(spoolman_url)
 def test_round9_setup_mfa_confirm_invalidates_pending_after_five_failures():
     _enable_enterprise_policy()
     u = users.create_user("setup_mfa_r9", "operator", password="correct-horse-battery-1")
-    tok, _ = sessions.create_session(u)
+    tok, _ = enterprise_seal.mint_test_session(u)
 
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok)
@@ -964,7 +955,7 @@ def test_round9_setup_mfa_confirm_invalidates_pending_after_five_failures():
 def test_round9_validate_session_returns_none_for_deleted_user():
     _enable_enterprise_policy()
     u = users.create_user("del_user_r9", "operator", password="correct-horse-battery-1")
-    tok, _ = sessions.create_session(u)
+    tok, _ = enterprise_seal.mint_test_session(u)
     assert sessions.validate_session(tok) is not None
     users.delete_user(u["id"])
     assert sessions.validate_session(tok) is None
@@ -1022,7 +1013,7 @@ def test_round10_setup_events_strips_audit_for_viewer_and_operator(monkeypatch):
     sc = _make_setup_client()
     for uname, role in (("viewer_r10", "viewer"), ("op_r10", "operator")):
         u = users.create_user(uname, role, password="correct-horse-battery-1")
-        tok, _ = sessions.create_session(u)
+        tok, _ = enterprise_seal.mint_test_session(u)
         sc.cookies.set("__Host-fk_session", tok)
         r = sc.get("/setup/api/events?kinds=auth.,enterprise.,cert.")
         assert r.status_code == 200
@@ -1042,7 +1033,7 @@ def test_round10_change_password_and_mfa_enroll_lockout(spoolman_url):
     policy.save_policy(pol)
 
     u_pw = users.create_user("pw_lock_r10", "operator", password="correct-horse-battery-1")
-    tok_pw, _ = sessions.create_session(u_pw)
+    tok_pw, _ = enterprise_seal.mint_test_session(u_pw)
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok_pw)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
@@ -1061,11 +1052,10 @@ def test_round10_change_password_and_mfa_enroll_lockout(spoolman_url):
     assert r_locked.status_code == 429
 
     u_mfa = users.create_user("mfa_lock_r10", "operator", password="correct-horse-battery-1")
-    secret = mfa.generate_totp_secret()
-    secret_enc = secrets_store.encrypt_secret(f"mfa:{u_mfa['id']}", secret)
-    users.set_user_mfa(u_mfa["id"], True, secret_enc, [], 0)
-    tok_mfa, _ = sessions.create_session(u_mfa, kind="client", auth_method="local", mfa_enrolled=True,
-                                         mfa_satisfied=True)   # an MFA sign-in (F-064)
+    secret, _ = enterprise_seal.enrol_totp(u_mfa["id"])
+    tok_mfa, _ = enterprise_seal.mint_test_session(
+        u_mfa, kind="client", auth_method="local", mfa_enrolled=True, mfa_satisfied=True,
+    )   # an MFA sign-in (F-064)
     ac = _make_api_client(spoolman_url)
     auth_hdr = {"Authorization": f"Bearer {tok_mfa}"}
     bad_code = "000000" if mfa.totp_code(secret) != "000000" else "999999"
@@ -1100,7 +1090,7 @@ def test_round11_sso_mgr_and_backup_mgr_admin_gates():
         functions={"enterprise.sso": rbac.RW},
     )
     u_sso = users.create_user("sso_mgr_r11", "sso_mgr", password="correct-horse-battery-1")
-    tok_sso, _ = sessions.create_session(u_sso, kind="browser", auth_method="local")
+    tok_sso, _ = enterprise_seal.mint_test_session(u_sso, kind="browser", auth_method="local")
 
     sc = _make_real_helper_setup_client()
     sc.cookies.set("__Host-fk_session", tok_sso)
@@ -1128,7 +1118,7 @@ def test_round11_sso_mgr_and_backup_mgr_admin_gates():
         functions={"system.backups": rbac.RW},
     )
     u_bak = users.create_user("backup_mgr_r11", "backup_mgr", password="correct-horse-battery-1")
-    tok_bak, _ = sessions.create_session(u_bak, kind="browser", auth_method="local")
+    tok_bak, _ = enterprise_seal.mint_test_session(u_bak, kind="browser", auth_method="local")
     sc.cookies.set("__Host-fk_session", tok_bak)
     assert sc.post("/setup/api/modules", headers=origin_hdr, json={}).status_code == 403
 
@@ -1142,13 +1132,9 @@ def test_round11_saml_idp_cert_rotation_replaces_and_clears_idp_certs_pem():
     pol["saml"]["idp_entity_id"] = "https://idp.example.com/metadata"
     policy.save_policy(pol)
 
-    u_admin = users.create_user("admin_saml_r11", "administrator", password="correct-horse-battery-1")
-    # F-002: a root operation takes only a session the helper sealed after checking the password
-    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "admin_saml_r11",
-                                "password": "correct-horse-battery-1"})["ok"]
-    enterprise_seal.second_step(u_admin["id"])       # I15: and the second factor root holds
-    tok_admin, _ = sessions.create_session(u_admin, kind="browser", auth_method="local")
-    assert setup_helper.handle({"op": "session_seal", "token": tok_admin})["ok"]
+    users.create_user("admin_saml_r11", "administrator", password="correct-horse-battery-1")
+    # F-002 / I15: a root operation takes only a root-minted AAL-2 session
+    tok_admin, _ = enterprise_seal.seal_local_browser_session("admin_saml_r11", "correct-horse-battery-1")
     sc = _make_real_helper_setup_client()
     sc.cookies.set("__Host-fk_session", tok_admin)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
@@ -1163,29 +1149,11 @@ def test_round11_saml_idp_cert_rotation_replaces_and_clears_idp_certs_pem():
     assert saml_auth._idp_certs(policy.load_policy()["saml"]) == []
 
 
-def test_round11_api_mfa_verify_uses_shared_mfa_challenge_lock(spoolman_url, monkeypatch):
+def test_round11_api_mfa_verify_uses_shared_mfa_challenge_lock(spoolman_url):
     assert not hasattr(api, "_MFA_CHALLENGE_LOCK")
-    real_lock = mfa._MFA_CHALLENGE_LOCK
-
-    class _SpyLock:
-        def __init__(self):
-            self.entered = 0
-
-        def __enter__(self):
-            self.entered += 1
-            return real_lock.__enter__()
-
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            return real_lock.__exit__(exc_type, exc_val, exc_tb)
-
-    spy = _SpyLock()
-    monkeypatch.setattr(mfa, "_MFA_CHALLENGE_LOCK", spy)
-
     _enable_enterprise_policy(mfa_enabled=True)
     u = users.create_user("api_mfa_r11", "operator", password="initial-password-123")
-    secret = mfa.generate_totp_secret()
-    _, rec_hashes = mfa.generate_recovery_codes()
-    users.set_user_mfa(u["id"], True, secrets_store.encrypt_secret(f"mfa:{u['id']}", secret), rec_hashes, last_step=0)
+    secret, _ = enterprise_seal.enrol_totp(u["id"])
 
     ac = _make_api_client(spoolman_url)
     r1 = ac.post("/api/auth/login", json={"username": "api_mfa_r11", "password": "initial-password-123"})
@@ -1194,7 +1162,9 @@ def test_round11_api_mfa_verify_uses_shared_mfa_challenge_lock(spoolman_url, mon
 
     r2 = ac.post("/api/auth/mfa/verify", json={"mfa_token": mfa_token, "code": mfa.totp_code(secret)})
     assert r2.status_code == 200
-    assert spy.entered >= 1
+    # Atomic PG consumption of auth.signin_pending rejects replay of the same pending token
+    r_replay = ac.post("/api/auth/mfa/verify", json={"mfa_token": mfa_token, "code": mfa.totp_code(secret)})
+    assert r_replay.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -1216,7 +1186,7 @@ def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
 
     _enable_enterprise_policy(multiuser_login=True, rbac=False)
     u_view = users.create_user("viewer_intake_r12", "viewer", password="correct-horse-battery-1")
-    tok_view, _ = sessions.create_session(u_view, kind="browser", auth_method="local")
+    tok_view, _ = enterprise_seal.mint_test_session(u_view, kind="browser", auth_method="local")
 
     assert intake_app.IntakeApp._rbac_denied({"role": "viewer"}, "POST", "/intake/api/add") is True
 
@@ -1240,14 +1210,18 @@ def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows: no owners; the lock is taken without safe_fs or the "
                                                     "owner table (perms.apply runs on POSIX only)")
 def test_round12_locked_file_chowns_state_lock_when_root(monkeypatch):
-    from filament_kit import perms
+    from filament_kit import perms, safe_fs
     seen = []
     monkeypatch.setattr(perms, "apply", lambda key, fd: seen.append(key))     # the owner table decides (P2)
-    target = config.paths().state / "enterprise" / "mfa_state.xml"
-    with policy._locked_file(target):
-        pass
-    assert "state/enterprise/mfa_state.lock" in seen
-    assert perms.get("state/enterprise/mfa_state.lock").owner == config.KIT_USER
+    spool_dir = config.paths().state / "enterprise" / "audit-spool"
+    fd = safe_fs.open_dir_of(
+        spool_dir,
+        create=True,
+        on_made=lambda made_fd, _p: perms.apply("state/enterprise/audit-spool", made_fd),
+    )
+    os.close(fd)
+    assert "state/enterprise/audit-spool" in seen
+    assert perms.get("state/enterprise/audit-spool").owner == config.KIT_USER
 
 
 def test_round12_setup_state_redacts_for_non_admin_when_rbac_off_and_allowlist_paths():
@@ -1258,7 +1232,7 @@ def test_round12_setup_state_redacts_for_non_admin_when_rbac_off_and_allowlist_p
     config.save(cfg)
 
     u_view = users.create_user("viewer_setup_r12", "viewer", password="correct-horse-battery-1")
-    tok_view, _ = sessions.create_session(u_view, kind="browser", auth_method="local")
+    tok_view, _ = enterprise_seal.mint_test_session(u_view, kind="browser", auth_method="local")
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok_view)
 

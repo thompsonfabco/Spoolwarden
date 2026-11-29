@@ -13,6 +13,7 @@ import json
 import re
 from types import SimpleNamespace
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
@@ -21,6 +22,7 @@ from starlette.testclient import TestClient
 from filament_kit import api, cli, config, modules, pairing, setup_helper
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
+from filament_kit.enterprise.auth import helper_client
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import slots
 from filament_kit.web.slots import CLI_DEVICE, INTAKE_DEVICE
@@ -29,14 +31,17 @@ ADMIN_PW, OP_PW, VIEW_PW = "Tq7-zebra-lantern-91", "Mv2-copper-meadow-38", "Kx4-
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    helper_client.set_transport(setup_helper.handle)
+    yield tmp_path
+    helper_client.set_transport(None)
 
 
 @pytest.fixture
@@ -68,7 +73,7 @@ def _device(name: str = "", **kw) -> str:
 
 def _user_token(username: str, role: str, password: str) -> str:
     u = users.create_user(username, role, password=password)
-    return sessions.create_session(u, kind="client")[0]
+    return enterprise_seal.mint_test_session(u, kind="client")[0]
 
 
 def _login(c, username: str, password: str) -> str:
@@ -445,7 +450,7 @@ def _asgi_get(app, path: str, root_path: str, cookie: str) -> int:
 
 def test_the_phone_web_app_checks_the_routed_path_and_refuses_a_root_path_mismatch(sm):
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
-    tok = sessions.create_session(boss, kind="browser")[0]
+    tok = enterprise_seal.mint_test_session(boss, kind="browser")[0]
     _toggles(multiuser_login=True)
     app = _intake_app(sm)
     assert _asgi_get(app, "/filament/intake/api/hub", "/filament", tok) == 200
@@ -453,17 +458,17 @@ def test_the_phone_web_app_checks_the_routed_path_and_refuses_a_root_path_mismat
 
 
 def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(monkeypatch):
+    from filament_kit.enterprise.store import errors as store_errors
     from filament_kit.web.intake_app import IntakeApp
     op = users.create_user("op", "operator", password=OP_PW)
-    tok = sessions.create_session(op, kind="browser")[0]
+    tok = enterprise_seal.mint_test_session(op, kind="browser")[0]
     req = SimpleNamespace(cookies={sessions.SESSION_COOKIE: tok})
     assert IntakeApp._session_user(req)["role"] == "operator"
 
-    def unreadable(_uid):
-        raise PermissionError("users.xml")
-    monkeypatch.setattr(users, "get_user", unreadable)
-    assert IntakeApp._session_user(req) is None          # it kept the session's cached role and `active`
-    assert sessions.validate_session(tok, touch=False)["user_unverified"] is True
+    def unavailable(*_a, **_kw):
+        raise store_errors.StoreUnavailable("db down")
+    monkeypatch.setattr("filament_kit.enterprise.store.get", unavailable)
+    assert IntakeApp._session_user(req) is None
 
 
 # ---------- the setting: policy, setup page section, command line ----------

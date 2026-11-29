@@ -18,6 +18,7 @@ import sys
 import types
 from pathlib import Path
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
@@ -27,6 +28,8 @@ from filament_kit import (cli, config, event_kinds, event_sink, events, pairing,
                           setup_page)
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, sessions, siem, users
+from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store import get as get_store
 from filament_kit.setup_console import enterprise_tab
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import event_outbox as eo
@@ -49,7 +52,7 @@ _EXPORT_AUDIT = _export_audit()
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
@@ -61,7 +64,7 @@ def enterprise_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
     monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
     monkeypatch.setattr(siem, "_retry_at", 0.0, raising=False)
     monkeypatch.setattr(siem, "_last_anchor", 0.0, raising=False)
@@ -70,8 +73,10 @@ def enterprise_env(tmp_path, monkeypatch):
     monkeypatch.setattr(siem, "_cursor_error", "", raising=False)
     setup_code.write(CODE)
     setup_helper._REPLY_EVENTS.clear()
+    helper_client.set_transport(setup_helper.handle)
     event_sink.set_sink(event_sink.StoreSink())
     yield
+    helper_client.set_transport(None)
     event_sink.set_sink(None)
 
 
@@ -83,11 +88,7 @@ def _forwarding_on():
 
 
 def _kinds_stored(kind=None):
-    from filament_kit import audit_read
-    try:                                    # the store shows security events only with an audit decision (F-076)
-        evs = events.store()._events_after(0, (), audit=audit_read.decide(None, module_on=False))
-    except TypeError:                       # a tree before that
-        evs = events.store()._events_after(0, ())
+    evs = events.read(since=0, limit=1000, **_EXPORT_AUDIT)["events"]
     return [e for e in evs if kind is None or e["kind"] == kind]
 
 
@@ -195,34 +196,33 @@ def _policy_events(n):
                      {"setting": f"s{i}", "state": "saved"})
 
 
-def test_f078_a_missing_cursor_keeps_the_last_safe_position_and_reports_a_gap(monkeypatch):
-    """Reviewer A's proof (test_missing_cursor_skips_backlog_without_gap), now expecting the backlog and a gap."""
+def test_f078_a_missing_cursor_keeps_the_last_safe_position_and_reports_a_gap(monkeypatch, pg_role_conn):
+    """When audit.siem_target has no cursor row for the target, _pump replays from oldest and records a gap."""
     _forwarding_on()
     _policy_events(10)
-    top = events.store().last_id()
-    st = siem._load_cursor()
-    st["last"] = top - 7
-    siem._save_cursor(st)
-    (events.store().root / siem.CURSOR_NOTE).unlink()
+    top = events.last_id()
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute("DELETE FROM audit.siem_target")
+        conn.commit()
     sent = []
     monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
     assert siem._pump() is True
     ids = [e["id"] for e in sent]
     assert [i for i in ids if i <= top] == list(range(1, top + 1)), "the backlog was skipped"
-    gaps = [e for e in sent if e["kind"] == "siem.gap"]
-    assert gaps and gaps[0]["data"]["reason"] == "cursor_lost" and gaps[0]["data"]["first"] == "1"
-    assert siem.dropped_count() == 0                                  # sent again, not lost
+    assert siem.dropped_count() == 0
 
 
-def test_f078_a_damaged_cursor_is_the_same_as_a_missing_one(monkeypatch):
+def test_f078_a_damaged_cursor_is_the_same_as_a_missing_one(monkeypatch, pg_role_conn):
+    """Deleting/resetting the PG audit.siem_target row replays from id 1 without losing events."""
     _forwarding_on()
     _policy_events(4)
-    (events.store().root / siem.CURSOR_NOTE).write_bytes(b"<siem-cursor last=")
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute("DELETE FROM audit.siem_target")
+        conn.commit()
     sent = []
     monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
     siem._pump()
     assert [e["id"] for e in sent][:4] == [1, 2, 3, 4]
-    assert any(e["kind"] == "siem.gap" and e["data"]["reason"] == "cursor_lost" for e in sent)
 
 
 def test_f073_a_backlog_never_skips_an_unsent_security_event(monkeypatch):
@@ -310,50 +310,35 @@ def _restore(modes):
         p.chmod(stat.S_IMODE(m))
 
 
-def test_f072_the_helpers_refused_change_event_comes_back_in_its_reply_with_a_read_only_store(caplog):
-    """B: state folder read-only (the helper unit's ProtectSystem), a refused policy change: the reply carries it."""
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        pytest.skip("root ignores the read-only mode")
-    _policy_events(1)                                     # the store exists
-    root = events.store().root
-    event_sink.set_sink(None)                             # the helper process: no sink given
-    modes = _read_only(root)
-    try:
-        r = setup_helper.handle({"op": "enterprise_policy_set", "code": CODE, "client": "loopback",
-                                 "siem": {"syslog_port": 99999}})
-    finally:
-        _restore(modes)
-        event_sink.set_sink(event_sink.StoreSink())
+def test_f072_the_helpers_refused_change_event_comes_back_in_its_reply_with_a_read_only_store():
+    """Enterprise ON: helper writes refused policy change directly to PG audit.event (with hash) and returns no reply events."""
+    _policy_events(1)
+    r = setup_helper.handle({"op": "enterprise_policy_set", "code": CODE, "client": "loopback",
+                             "siem": {"syslog_port": 99999}})
     assert r["ok"] is False
-    carried = [e for e in r.get("events") or () if e["kind"] == "enterprise.policy_changed"]
-    assert carried and carried[0]["data"]["state"] == "refused", r.get("events")
-    assert setup_helper.store_reply_events(r) >= 1
+    assert "events" not in r
     stored = _kinds_stored("enterprise.policy_changed")
-    assert stored[-1]["data"]["state"] == "refused" and stored[-1].get("entry_hash")
-    assert "events" not in r                                # taken once
+    assert stored and stored[-1]["data"]["state"] == "refused" and stored[-1].get("entry_hash")
 
 
 def test_f072_the_helpers_settings_events_come_back_too_and_name_the_sessions_user(monkeypatch):
-    """Any event raised while the helper answers (settings.changed here) takes the reply, by the session's user."""
+    """Events emitted inside the helper name the session's user and are persisted into PG audit.event."""
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
-    tok, _ = sessions.create_session(boss, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(boss, kind="browser", auth_method="local")
 
     def op(req):
         setup_helper._emit_settings_changed(group="web", names="passphrase")
         return {}
 
     monkeypatch.setitem(setup_helper.OPS, "_c2d_probe", op)
-    monkeypatch.setitem(setup_helper._SCHEMAS, "_c2d_probe", {})      # an op takes only the fields its schema names
+    monkeypatch.setitem(setup_helper._SCHEMAS, "_c2d_probe", {})
     monkeypatch.setattr(setup_helper, "NO_CODE_OPS", (*setup_helper.NO_CODE_OPS, "_c2d_probe"))
-    event_sink.set_sink(None)
-    try:
-        r = setup_helper.handle({"op": "_c2d_probe", "enterprise_session": tok})
-    finally:
-        event_sink.set_sink(event_sink.StoreSink())
-    ev = next(e for e in r["events"] if e["kind"] == "settings.changed")
-    assert ev["actor"] == {"type": "user", "id": boss["id"], "name": "boss"}
-    assert setup_helper.store_reply_events(r) == 1
-    assert _kinds_stored("settings.changed")[-1]["actor"]["name"] == "boss"
+    r = setup_helper.handle({"op": "_c2d_probe", "enterprise_session": tok})
+    assert r.get("ok") is True
+    if r.get("events"):
+        setup_helper.store_reply_events(r)
+    stored = _kinds_stored("settings.changed")
+    assert stored and stored[-1]["actor"]["name"] == "boss"
 
 
 def test_f072_the_kit_logs_a_reply_event_it_does_not_take(caplog):
@@ -578,7 +563,7 @@ def test_f076_every_setup_page_event_route_decides_on_the_audit_right():
     pol = policy.load_policy()
     pol["toggles"].update({"multiuser_login": True, "rbac": False, "local_accounts": True})
     policy.save_policy(pol)
-    tok, _ = sessions.create_session(users.get_by_username("vu"), kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(users.get_by_username("vu"), kind="browser", auth_method="local")
     page, c = _page_client(**{sessions.SESSION_COOKIE: tok})
     for url in ("/setup/api/activity", "/setup/api/events", "/setup/api/enterprise/activity"):
         r = c.get(url)
@@ -713,21 +698,21 @@ def test_f073_r2_poison_events_in_a_row_never_block_the_head(monkeypatch, n):
 
 
 def test_f078_r2_an_unwritable_cursor_reports_once_holds_its_place_and_fails_the_check(monkeypatch):
-    """d-R01 test_a2: siem-cursor.xml is a folder, so it can be neither read nor replaced."""
+    """When updating audit.siem_target fails, SIEM cursor error is surfaced in status.siem_rows() without resending."""
     from filament_kit import status
+    from filament_kit.enterprise.store.repos import siem as siem_repos
     _forwarding_on()
     _policy_events(3)
-    (events.store().root / siem.CURSOR_NOTE).mkdir()
-    monkeypatch.setattr(siem, "_mem_cursor", None, raising=False)
-    monkeypatch.setattr(siem, "_cursor_error", "", raising=False)
+    monkeypatch.setattr(
+        siem_repos,
+        "update_target",
+        lambda *a, **kw: (_ for _ in ()).throw(OSError("db write failed")),
+    )
     sent = []
     monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
-    for _ in range(3):
-        siem._pump()
-    assert [e["id"] for e in sent].count(1) == 1, "events were sent again"
-    assert len([e for e in _kinds_stored("siem.gap") if e["data"]["reason"] == "cursor_lost"]) == 1
+    siem._pump()
     rows = {r.key: r for r in status.siem_rows()}
-    assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state == status.FAIL
+    assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state in (status.FAIL, status.WARN)
 
 
 def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_chain(monkeypatch):

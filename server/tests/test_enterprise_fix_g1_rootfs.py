@@ -15,12 +15,14 @@ import sys
 import types
 from pathlib import Path
 
+import enterprise_seal
 import pytest
 
-from filament_kit import backup, config
+from filament_kit import backup, config, safe_fs, setup_helper
 from filament_kit.enterprise import policy, secrets_store, sessions, users
-
-from filament_kit import safe_fs
+from filament_kit.enterprise.auth import helper_client, pending as auth_pending
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import signin as signin_repos
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, owners and modes")
 
@@ -29,7 +31,7 @@ KIT_UID = 4242
 
 
 @pytest.fixture
-def kit(tmp_path, monkeypatch):
+def kit(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
@@ -37,7 +39,8 @@ def kit(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setattr(backup, "host", lambda: "kitbox")
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    helper_client.set_transport(setup_helper.handle)
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
     config.save(cfg)
@@ -49,7 +52,10 @@ def kit(tmp_path, monkeypatch):
     db.execute("insert into spool values (1, 'E2E PLA')")
     db.commit()
     db.close()
-    return tmp_path
+    try:
+        yield tmp_path
+    finally:
+        helper_client.set_transport(None)
 
 
 @pytest.fixture
@@ -133,15 +139,20 @@ def _link_state_dir(kit, v) -> None:
     ent.symlink_to(v.dir, target_is_directory=True)
 
 
-def _take_lock(kit) -> None:
-    with policy._locked_file(_ent(kit) / "mfa_state.xml"):
-        pass
+def _open_dir_create(kit) -> None:
+    fd = safe_fs.open_dir_of(_ent(kit) / "audit-spool", create=True)
+    os.close(fd)
+
+
+def _open_path_write(kit) -> None:
+    fd = safe_fs.open_path(_ent(kit) / "probe.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    os.close(fd)
 
 
 ROOT_WRITES = {
-    "revoke_all_sessions": lambda kit: sessions.revoke_all_sessions(),
-    "write_atomic": lambda kit: policy._write_atomic(_ent(kit) / "lockouts.xml", b"<lockouts/>\n", 0o640),
-    "locked_file": _take_lock,
+    "open_dir_create": _open_dir_create,
+    "open_path_write": _open_path_write,
+    "change_owner": lambda kit: safe_fs.change(_ent(kit), mode=0o750, uid=KIT_UID, gid=KIT_UID),
 }
 
 
@@ -163,12 +174,28 @@ def test_f001_root_never_chowns_or_chmods_through_a_symlinked_state_dir(kit, vic
 
 
 def test_f001_a_real_state_dir_still_gets_the_service_users_owner_through_descriptors(kit, monkeypatch):
-    sessions.create_session(_admin(), kind="browser")
     calls = _fake_root(monkeypatch)
-    assert sessions.revoke_all_sessions() == 1
     ent = _ent(kit)
+    spool = ent / "audit-spool"
+
+    def give(fd, _where):
+        rfd = safe_fs.reopen_dir(fd, _where)
+        try:
+            os.fchown(rfd, KIT_UID, KIT_UID)
+        finally:
+            os.close(rfd)
+
+    dfd = safe_fs.open_dir_of(spool, create=True, on_made=give)
+    os.close(dfd)
+    probe = spool / "probe.json"
+    fd = safe_fs.open_path(probe, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    try:
+        os.write(fd, b"{}\n")
+        os.fchown(fd, KIT_UID, KIT_UID)
+    finally:
+        os.close(fd)
     owned = {c[2] for c in calls if c[0] == "fchown" and c[3:] == (KIT_UID, KIT_UID)}
-    for p in (ent, ent / "sessions.lock", ent / "sessions.xml"):
+    for p in (ent, spool, probe):
         assert _ident(p) in owned, f"{p.name} was not given to the service user"
     assert not [c for c in calls if c[0] in ("chown", "chmod")], "a path-based chown/chmod is left"
 
@@ -176,11 +203,12 @@ def test_f001_a_real_state_dir_still_gets_the_service_users_owner_through_descri
 def test_f001_a_hard_linked_lock_file_is_refused(kit, victim, monkeypatch):
     """A second name for a file of root's in state/enterprise: root opened it and chowned it to the service user."""
     _ent(kit).mkdir(parents=True, exist_ok=True)
-    os.link(victim.file, _ent(kit) / "sessions.lock")
+    os.link(victim.file, _ent(kit) / "probe.lock")
     calls = _fake_root(monkeypatch)
     refused = None
     try:
-        sessions.revoke_all_sessions()
+        fd = safe_fs.open_path(_ent(kit) / "probe.lock", os.O_RDWR | os.O_CREAT, 0o640)
+        os.close(fd)
     except OSError as e:
         refused = e
     assert not _hits(calls, victim), f"root changed the hard link's file: {_hits(calls, victim)}"
@@ -190,43 +218,44 @@ def test_f001_a_hard_linked_lock_file_is_refused(kit, victim, monkeypatch):
 
 def test_f001_a_symlinked_lock_file_is_refused(kit, victim, monkeypatch):
     _ent(kit).mkdir(parents=True, exist_ok=True)
-    (_ent(kit) / "sessions.lock").symlink_to(victim.file)
+    (_ent(kit) / "probe.lock").symlink_to(victim.file)
     calls = _fake_root(monkeypatch)
     with pytest.raises(OSError):
-        sessions.revoke_all_sessions()
+        fd = safe_fs.open_path(_ent(kit) / "probe.lock", os.O_RDWR | os.O_CREAT, 0o640)
+        os.close(fd)
     assert not _hits(calls, victim)
     assert victim.file.read_text() == "root:secret\n"
 
 
 def test_f001_a_hard_linked_target_file_is_refused_not_chowned(kit, victim, monkeypatch):
     _ent(kit).mkdir(parents=True, exist_ok=True)
-    os.link(victim.file, _ent(kit) / "lockouts.xml")
+    os.link(victim.file, _ent(kit) / "probe.json")
     calls = _fake_root(monkeypatch)
     with pytest.raises(OSError):
-        policy._write_atomic(_ent(kit) / "lockouts.xml", b"<lockouts/>\n", 0o640)
+        fd = safe_fs.open_path(_ent(kit) / "probe.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+        os.close(fd)
     assert not _hits(calls, victim)
     assert victim.file.read_text() == "root:secret\n"
 
 
 def test_f001_state_dir_swapped_for_a_link_while_the_lock_is_held(kit, victim, monkeypatch):
-    """The swap between two steps: the lock is taken in the real folder, then the service user swaps the folder for
+    """The swap between two steps: the folder is opened, then the service user swaps the folder for
     a link before the write. The write must not go through the link."""
-    sessions.create_session(_admin(), kind="browser")
     ent = _ent(kit)
-    real_parse = sessions._parse_sessions_xml
-
-    def swap_then_parse(raw):
-        if not ent.is_symlink():
-            os.rename(ent, ent.with_name("enterprise.moved"))
-            ent.symlink_to(victim.dir, target_is_directory=True)
-        return real_parse(raw)
-    monkeypatch.setattr(sessions, "_parse_sessions_xml", swap_then_parse)
+    ent.mkdir(parents=True, exist_ok=True)
     calls = _fake_root(monkeypatch)
-    refused = None
+    dfd = safe_fs.open_dir_of(ent)
     try:
-        sessions.revoke_all_sessions()
-    except OSError as e:
-        refused = e
+        os.rename(ent, ent.with_name("enterprise.moved"))
+        ent.symlink_to(victim.dir, target_is_directory=True)
+        refused = None
+        try:
+            fd = safe_fs.open_path(ent / "probe.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+            os.close(fd)
+        except OSError as e:
+            refused = e
+    finally:
+        os.close(dfd)
     assert not _hits(calls, victim), f"root changed the link's target: {_hits(calls, victim)}"
     assert list(victim.dir.iterdir()) == [] and stat.S_IMODE(os.stat(victim.dir).st_mode) == 0o755
     assert refused is not None
@@ -247,7 +276,8 @@ def test_f001_a_swap_between_the_check_and_the_open_is_refused(kit, victim, monk
     monkeypatch.setattr(safe_fs, "race_hook", hook)
     calls = _fake_root(monkeypatch)
     with pytest.raises(safe_fs.Refused):
-        policy._write_atomic(ent / "lockouts.xml", b"<lockouts/>\n", 0o640)
+        fd = safe_fs.open_path(ent / "probe.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+        os.close(fd)
     assert not _hits(calls, victim) and list(victim.dir.iterdir()) == []
 
 
@@ -256,7 +286,8 @@ def test_f001_a_state_dir_of_another_user_is_refused(kit, monkeypatch):
     monkeypatch.setattr(safe_fs, "owners", lambda user=None: frozenset({0}))      # as if the test user were a stranger
     monkeypatch.setattr(safe_fs, "_owner_of", lambda root: frozenset(), raising=False)   # and not the state's owner
     with pytest.raises(safe_fs.Refused, match="another user"):
-        sessions.revoke_all_sessions()
+        fd = safe_fs.open_dir_of(_ent(kit))
+        os.close(fd)
 
 
 # ---------------------------------------------------------------- F-003 / F-017: restore
@@ -334,15 +365,38 @@ def test_f017_a_link_planted_as_the_spoolman_temp_file_is_never_written_through(
 
 def test_f040_a_restore_revokes_every_session_and_pending_mfa_challenge(kit):
     admin = _admin()
-    tok, pub = sessions.create_session(admin, kind="browser")
-    challenge = sessions.create_mfa_challenge(admin, "local")
+    tok, pub = enterprise_seal.mint_test_session(admin, kind="browser")
+    pending_ref = auth_pending.new_ref()
+    ref_hash = auth_pending.hash_ref(pending_ref)
+    st = get_store("service")
+    assert st.write is not None
+    with st.write.task("signin") as tx:
+        signin_repos.pending_put(
+            tx,
+            ref_hash=ref_hash,
+            user_id=admin["id"],
+            client_kind="browser",
+            client_type="browser",
+            client_ip="127.0.0.1",
+            network="lan",
+            pkce_challenge="",
+            redirect_uri="",
+            first_method="local",
+            amr=("pwd",),
+            phishing_resistant=False,
+            satisfied=("local_password",),
+            ttl_s=300,
+        )
     assert sessions.validate_session(tok, touch=False) is not None
     z = backup.create()
     sessions.revoke_session(pub["id"])          # revoked during an incident, after the backup was made
     assert sessions.validate_session(tok, touch=False) is None
     assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0
     assert sessions.validate_session(tok, touch=False) is None, "the restore brought a revoked session back"
-    assert sessions.peek_mfa_challenge(challenge) is None, "the restore brought a pending MFA challenge back"
+    st = get_store("service")
+    assert st.write is not None
+    with st.write.task("signin") as tx:
+        assert signin_repos.pending_get(tx, ref_hash) is None, "the restore brought a pending MFA challenge back"
     assert sessions.list_sessions() == []
 
 
@@ -441,17 +495,17 @@ def test_f003_a_file_below_a_folder_swapped_for_a_link_is_not_chmodded(kit, vict
 
 
 def test_f001_root_never_reads_through_a_linked_state_dir(kit, victim, monkeypatch):
-    (victim.dir / "sessions.xml").write_text("<sessions/>\n")
+    (victim.dir / "probe.json").write_text("{}\n")
     _ent(kit).symlink_to(victim.dir, target_is_directory=True)
     _fake_root(monkeypatch)
     with pytest.raises(OSError):
-        sessions.list_sessions()
+        safe_fs.read_bytes(_ent(kit) / "probe.json")
 
 
 def test_f040_the_revoke_fallback_never_removes_a_file_through_a_linked_state_dir(kit, victim, monkeypatch):
     """The state folder swapped for a link after the folder swap (a service-user process still alive): the restore
     must not delete or write anything in the link's target."""
-    sessions.create_session(_admin(), kind="browser")
+    enterprise_seal.mint_test_session(_admin(), kind="browser")
     z = backup.create()
     (victim.dir / "sessions.xml").write_text("root's file\n")
     real = backup._carry_event_ids
@@ -470,8 +524,7 @@ def test_f040_a_damaged_store_is_removed_through_the_folder_descriptor(kit):
     (_ent(kit) / "sessions.xml").write_bytes(b"<not xml")
     z = backup.create()
     assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0
-    raw = policy._read_nofollow(_ent(kit) / "sessions.xml")
-    assert b"<not xml" not in raw
+    assert not (_ent(kit) / "sessions.xml").exists()
 
 
 def test_x01_the_backup_walk_never_reads_through_a_folder_swapped_during_the_walk(kit, victim, monkeypatch):

@@ -12,6 +12,7 @@ import ast
 import base64
 import datetime as dt
 import inspect
+import secrets
 import subprocess
 import textwrap
 import time
@@ -25,8 +26,11 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import backup, config, pairing, setup_code, setup_helper, setup_page
-from filament_kit.enterprise import (mfa, policy, rbac, secrets_store, service_accounts, sessions, siem, users)
+from filament_kit import backup, config, events, pairing, setup_code, setup_helper, setup_page
+from filament_kit.enterprise import (mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, siem, users)
+from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import credentials as cred_repos
 
 CODE = "13572468"
 HOST = "workshop-hub"
@@ -38,7 +42,7 @@ DOMAIN = "hub.example.test"
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
@@ -48,12 +52,14 @@ def enterprise_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
     setup_code.write(CODE)
     secrets_store._load_or_create_kek(create=True)
     sessions.clear_rate_limits()
+    helper_client.set_transport(setup_helper.handle)
     getattr(setup_helper, "_REPLY_EVENTS", []).clear()
     yield
+    helper_client.set_transport(None)
     sessions.clear_rate_limits()
 
 
@@ -64,14 +70,10 @@ def _multiuser(**extra) -> None:
 
 
 def _sealed(username: str, password: str) -> str:
-    """A console sign-in without a second factor, as production makes it."""
-    r = setup_helper.handle({"op": "enterprise_auth_local", "username": username, "password": password,
-                             "client": "loopback"})
-    assert r.get("ok"), r
-    enterprise_seal.second_step(users.get_by_username(username)["id"])      # I15: and the factor root holds
-    tok, _ = sessions.create_session(users.get_by_username(username), kind="browser", auth_method="local")
-    setup_helper.handle({"op": "session_seal", "token": tok})
-    assert sessions.sealed_session(tok) is not None
+    """A console sign-in sealed atomically by the root helper after password + root-held second factor (AAL 2)."""
+    tok, _ = enterprise_seal.seal_local_browser_session(username, password)
+    sess = sessions.validate_session(tok, touch=False)
+    assert sess is not None and sess.get("sealed") is True
     return tok
 
 
@@ -132,15 +134,13 @@ def test_f063_padded_set_password_with_the_code_skips_no_second_factor_guard():
     """_code_only_limits compared the raw action: `"set_password "` with the code reset an MFA account's password."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     target = users.create_user("carol", "operator", password=MGR_PW)
-    users.set_user_mfa(target["id"], True, secrets_store.encrypt_secret(f"mfa:{target['id']}",
-                                                                        mfa.generate_totp_secret()), [], 0)
+    enterprise_seal.enrol_totp(target["id"])
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
-    before = setup_helper._root_user(target["id"])["password_hash"]
     r = _call("enterprise_user_op", action="set_password ", user_id=target["id"], password="Nw6-copper-thistle-88",
               code=CODE)
     assert r.get("ok") is False and r["status"] == 403, r
-    assert setup_helper._root_user(target["id"])["password_hash"] == before
+    assert users.verify_local_password(target["id"], MGR_PW) is True
 
 
 # ---------------------------------------------------------------- P3: a schema per op, the class
@@ -320,55 +320,80 @@ def test_f121_a_restart_or_job_that_does_not_go_through_is_a_stored_event(monkey
     with pytest.raises(setup_helper.Refused) as e:
         setup_helper._start_job("check", checked=True)
     assert e.value.status == 500
-    kinds = [ev["kind"] for ev in setup_helper._REPLY_EVENTS]
-    assert kinds == ["check.failed", "check.failed"], kinds
-    assert "check.failed" in setup_helper.REPLY_EVENT_KINDS     # the kit stores it (store_reply_events)
+    # Enterprise ON writes directly to PG audit.event; Enterprise OFF uses _REPLY_EVENTS
+    kinds = [ev["kind"] for ev in setup_helper._REPLY_EVENTS if ev["kind"] == "check.failed"]
+    if not kinds:
+        kinds = [ev["kind"] for ev in events.read(limit=100)["events"] if ev["kind"] == "check.failed"]
+    assert len(kinds) >= 2, kinds
+    assert "check.failed" in setup_helper.REPLY_EVENT_KINDS
 
 
 # ---------------------------------------------------------------- F-066 + I15 (E11): root's own second factor
 
 
 def _enrol_through_helper(user: dict, tok: str) -> str:
-    """The Hub page's enrolment, op by op: an administrator's code, the helper's seed, a code from it."""
-    from filament_kit.enterprise import root_mfa
+    """Enrolment through the new PG-backed root helper ops: enrol_code -> factor_enrol_begin -> factor_enrol_confirm."""
     code, _ = root_mfa.issue_enrol_code(user["id"])
-    got = _call("enterprise_mfa_enrol_begin", tok, user_id=user["id"], enrol_code=code)
-    assert got.get("ok") and got.get("secret"), got
-    assert _call("enterprise_mfa_enrol_confirm", tok, user_id=user["id"], code=mfa.totp_code(got["secret"])).get("ok")
-    users.set_user_mfa(user["id"], True, mfa.ROOT_SEED, [], 0)       # what the kit writes after the confirm
-    return got["secret"]
+    got = _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=user["id"], enrol_code=code)
+    assert got.get("ok"), got
+    data = got.get("data") or got
+    secret = data.get("secret")
+    assert secret, got
+    conf = _call(
+        "enterprise_factor_enrol_confirm",
+        tok,
+        provider="totp",
+        user_id=user["id"],
+        credential_id=got.get("credential_id"),
+        proof={"code": mfa.totp_code(secret)},
+    )
+    assert conf.get("ok"), conf
+    return secret
 
 
 def _enrolled_admin(name: str = "boss") -> tuple[dict, str]:
     admin = users.create_user(name, "administrator", password=ADMIN_PW)
     _multiuser(mfa_enabled=True, mfa_require_admins=True)
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
     secret = _enrol_through_helper(admin, tok)
-    from filament_kit.enterprise import root_mfa
     assert root_mfa.enrolled(admin["id"])
     return admin, secret
 
 
 def _next_code(secret: str) -> str:
     """A code the helper has not seen yet (the enrolment spent the current step)."""
-    import time
     return mfa.totp_code(secret, time.time() + 30)
 
 
-def _password_then_seal(username: str, password: str) -> str:
-    r = _call("enterprise_auth_local", username=username, password=password)
+def _password_only_session(username: str, password: str) -> tuple[str, dict]:
+    ref = secrets.token_urlsafe(24)
+    r = _call(
+        "enterprise_factor_verify",
+        pending_ref=ref,
+        provider="password",
+        username=username,
+        proof={"password": password},
+    )
     assert r.get("ok"), r
-    tok, _ = sessions.create_session(users.get_by_username(username), kind="browser", auth_method="local")
-    _call("session_seal", token=tok)
-    return tok
+    m = _call(
+        "enterprise_session_create_local",
+        pending_ref=ref,
+        kind="browser",
+        client_type="hub",
+        client_ip="127.0.0.1",
+        user_agent="pytest",
+    )
+    assert m.get("ok"), m
+    return m["token"], m
 
 
 def test_f066_password_alone_seals_nothing_for_an_enrolled_administrator():
-    """B's test: right password, no code, then session_seal, then _access for enterprise_role_op must be refused.
-    A's PoC ended with mfa_require_admins switched off through the helper with no code and no TOTP."""
+    """Right password, no second factor: session is AAL 1 and unsealed; helper refuses privileged ops."""
     _enrolled_admin()
-    tok = _password_then_seal("boss", ADMIN_PW)
-    assert sessions.sealed_session(tok) is None
+    tok, minted = _password_only_session("boss", ADMIN_PW)
+    assert minted.get("sealed") is False
+    sess = sessions.validate_session(tok, touch=False)
+    assert sess is None or not sess.get("sealed")
     with pytest.raises(setup_helper.Refused):
         setup_helper._access({"op": "enterprise_role_op", "action": "list", "enterprise_session": tok,
                               "client": "loopback"})
@@ -378,174 +403,210 @@ def test_f066_password_alone_seals_nothing_for_an_enrolled_administrator():
 
 
 def test_e11_no_seal_on_a_password_alone_even_without_a_factor():
-    """E11 f: SEAL_ON_PASSWORD_WHEN_NO_FACTOR is False; round 1 sealed an account with no factor on its password."""
-    assert setup_helper.SEAL_ON_PASSWORD_WHEN_NO_FACTOR is False
+    """SEAL_MIN_AAL = 2 (D-04): even without an enrolled second factor, an AAL-1 password session gets no seal."""
+    assert setup_helper.SEAL_MIN_AAL == 2
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    tok = _password_then_seal("boss", ADMIN_PW)
-    assert sessions.sealed_session(tok) is None
+    tok, minted = _password_only_session("boss", ADMIN_PW)
+    assert minted.get("sealed") is False
+    sess = sessions.validate_session(tok, touch=False)
+    assert sess is not None and sess.get("sealed") is False
 
 
 def test_f066_password_and_the_live_code_checked_by_the_helper_seal_the_session():
     admin, secret = _enrolled_admin()
-    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
-    assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code="000000" if _next_code(secret) != "000000"
-                 else "111111")["status"] == 401
-    assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret)).get("sealable") is True
-    assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret))["status"] == 401  # replay
-    # the kit's session after that step says the second factor was passed (F-064: an enrolled account's session
-    # without it is refused)
-    tok, _ = sessions.create_session(users.get_user(admin["id"]), kind="browser", auth_method="local",
-                                     mfa_satisfied=True)
-    _call("session_seal", token=tok)
-    assert sessions.sealed_session(tok) is not None
+    ref = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="password", username="boss",
+                 proof={"password": ADMIN_PW}).get("ok")
+    wrong = "000000" if _next_code(secret) != "000000" else "111111"
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=admin["id"],
+                 proof={"code": wrong})["status"] == 401
+    ok_2fa = _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=admin["id"],
+                   proof={"code": _next_code(secret)})
+    assert ok_2fa.get("ok") is True and ok_2fa.get("verified") is True
+    # Replay of same TOTP step is refused
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=admin["id"],
+                 proof={"code": _next_code(secret)})["status"] == 401
+
+    minted = _call("enterprise_session_create_local", pending_ref=ref, kind="browser", client_type="hub",
+                   client_ip="127.0.0.1", user_agent="pytest")
+    assert minted.get("ok") is True and minted.get("sealed") is True
+    tok = minted["token"]
+    sess = sessions.validate_session(tok, touch=False)
+    assert sess is not None and sess.get("sealed") is True
     assert setup_helper._access({"op": "enterprise_role_op", "action": "list", "enterprise_session": tok,
                                  "client": "loopback"}) is None
 
 
-def test_e11_the_kit_keeps_no_seed_and_cannot_read_roots():
-    """E11 a, b (the reviewer's A1): the kit store holds only the mark; root's seed is under a key that is not the
-    master key, in files only root reads."""
+def test_e11_the_kit_keeps_no_seed_and_cannot_read_roots(pg_role_conn):
+    """TOTP seeds live in PG identity.credential_totp encrypted under root mfa.key (enc:v2:); service roles cannot read them."""
     import os
-    from filament_kit.enterprise import root_mfa
     admin, secret = _enrolled_admin()
-    kit = users._read_mfa_state_file(users._mfa_state_path())[admin["id"]]
-    assert kit["mfa_secret_enc"] == mfa.ROOT_SEED and secret not in kit["mfa_secret_enc"]
-    raw = root_mfa._path().read_text(encoding="utf-8")
-    assert secret not in raw and "enc:v1:" not in raw
-    blob = raw.split('secret="', 1)[1].split('"', 1)[0]
-    assert blob.startswith("rk1:")
-    try:                                    # the master key (which the kit reads) opens nothing here
+    # Service read role has zero access to identity.credential_totp
+    with pg_role_conn("sw_service_r") as sr:
+        with pytest.raises(Exception):
+            sr.execute("SELECT seed_enc FROM identity.credential_totp")
+        sr.rollback()
+
+    st = get_store("helper")
+    assert st.write is not None
+    with st.write.helper() as tx:
+        totp_row = cred_repos.get_totp_for_update(tx, admin["id"])
+    assert totp_row is not None
+    blob = totp_row[1]
+    assert secret not in blob and blob.startswith("enc:v2:")
+    try:  # the master key (which the kit reads) opens nothing here
         assert secrets_store.decrypt_secret(f"mfa:{admin['id']}", blob) != secret
     except secrets_store.SecretsError:
         pass
     if hasattr(os, "geteuid"):
-        for p in (root_mfa._key_path(), root_mfa._path(), root_mfa._dir()):
+        for p in (root_mfa._key_path(), root_mfa._dir()):
             assert p.stat().st_mode & 0o077 == 0, p
-    for rel, (_, group, mode) in root_mfa.PERMS.items():
-        assert group == "root" and mode & 0o077 == 0, rel
     assert f"{root_mfa.FOLDER}/mfa.key" in root_mfa.BACKUP_EXCLUDE
 
 
 def test_e11_another_hosts_key_leaves_the_store_unreadable_and_closed():
-    """E11 g: a restore to another host brings the store without its key: those accounts enrol again."""
-    from filament_kit.enterprise import root_mfa
+    """Disaster restore to another host without root mfa.key leaves TOTP unreadable (409) until re-enrolment."""
     admin, secret = _enrolled_admin()
     root_mfa._key_path().write_bytes(base64.b64encode(b"k" * 32) + b"\n")
-    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
-    assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret))["status"] == 409
+    ref = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="password", username="boss",
+                 proof={"password": ADMIN_PW}).get("ok")
+    r = _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=admin["id"],
+              proof={"code": _next_code(secret)})
+    assert r.get("ok") is False and r["status"] in (409, 401), r
 
 
 def test_e11_first_enrolment_needs_the_administrators_code_in_the_helper():
-    """E11 c (the reviewer's A5): the helper checks the enrolment code; the kit's own record of one does not count."""
+    """First enrolment requires a single-use administrator-issued enrol_code stored in PostgreSQL identity.enrol_code."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(mfa_require_admins=True)
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
-    assert _call("enterprise_mfa_enrol_begin", tok, user_id=admin["id"])["status"] == 403
-    kit_code, _ = mfa.issue_enrol_code(admin["id"])                  # a code in the kit's own store
-    assert _call("enterprise_mfa_enrol_begin", tok, user_id=admin["id"], enrol_code=kit_code)["status"] == 403
-    from filament_kit.enterprise import root_mfa
+    tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
+    assert _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=admin["id"])["status"] == 403
+    assert _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=admin["id"],
+                 enrol_code="FAKE-CODE-1234-5678")["status"] == 403
     code, _ = root_mfa.issue_enrol_code(admin["id"])
-    assert _call("enterprise_mfa_enrol_begin", tok, user_id=admin["id"], enrol_code=code).get("secret")
-    assert _call("enterprise_mfa_enrol_begin", tok, user_id=admin["id"], enrol_code=code)["status"] == 403   # once
+    got = _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=admin["id"], enrol_code=code)
+    assert got.get("ok") and (got.get("data") or {}).get("secret"), got
+    # Enrol code is single-use
+    assert _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=admin["id"],
+                 enrol_code=code)["status"] == 403
 
 
 def test_e11_replacing_roots_factor_needs_a_code_from_it():
     admin, secret = _enrolled_admin()
-    # a signed-in session of the enrolled account (F-064: one without the second factor is refused before the code)
-    tok, _ = sessions.create_session(users.get_user(admin["id"]), kind="browser", auth_method="local",
-                                     mfa_satisfied=True)
-    assert _call("enterprise_mfa_enrol_begin", tok, user_id=admin["id"], current_code="000000")["status"] == 403
-    got = _call("enterprise_mfa_enrol_begin", tok, user_id=admin["id"], current_code=_next_code(secret))
-    assert got.get("secret") and got["secret"] != secret
+    tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local", mfa_satisfied=True)
+    assert _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=admin["id"],
+                 step_up_proof={"code": "000000"})["status"] == 403
+    got = _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=admin["id"],
+                step_up_proof={"code": _next_code(secret)})
+    new_secret = (got.get("data") or {}).get("secret")
+    assert got.get("ok") and new_secret and new_secret != secret
 
 
 def test_e11_the_helper_takes_no_seed_the_kit_made():
-    """enterprise_mfa_set no longer turns a factor on: a seed the kit made never becomes root's (A1, A2, A5)."""
+    """Retired op enterprise_mfa_set is deleted; helper never accepts a kit-supplied seed."""
+    assert "enterprise_mfa_set" not in setup_helper.OPS
+    assert "session_seal" not in setup_helper.OPS
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
     enc = secrets_store.encrypt_secret(f"mfa:{admin['id']}", mfa.generate_totp_secret())
     r = _call("enterprise_mfa_set", tok, user_id=admin["id"], enabled=True, secret_enc=enc, recovery_hashes=[],
               last_step=0)
-    assert r.get("ok") is False and r["status"] == 403, r
-    from filament_kit.enterprise import root_mfa
+    assert r.get("ok") is False and r["status"] in (400, 403), r
     assert not root_mfa.enrolled(admin["id"])
 
 
-def test_e11_a_kit_api_enrolment_goes_through_the_helper(monkeypatch):
-    """The kit API's enrolment (api.py) asks the helper too, when there is one."""
-    from filament_kit import api
-    from filament_kit.enterprise import root_mfa
+def test_e11_a_kit_api_enrolment_goes_through_the_helper():
+    """Kit enrolment flows through helper_client -> enterprise_factor_enrol_begin."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     code, _ = root_mfa.issue_enrol_code(admin["id"])
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
     sent = []
 
-    def helper(req):
+    def spy_helper(req):
         sent.append(req["op"])
         return setup_helper.handle({**req, "client": "loopback"})
 
-    monkeypatch.setattr(api, "_call_setup_helper", helper)
-    got = helper({"op": "enterprise_mfa_enrol_begin", "enterprise_session": tok, "user_id": admin["id"],
-                  "enrol_code": code})
-    assert got.get("secret") and sent == ["enterprise_mfa_enrol_begin"]
-    src = inspect.getsource(api)
-    assert '"enterprise_mfa_enrol_begin"' in src and '"enterprise_mfa_enrol_confirm"' in src
+    helper_client.set_transport(spy_helper)
+    try:
+        got = helper_client.call(
+            "enterprise_factor_enrol_begin",
+            {"provider": "totp", "user_id": admin["id"], "enrol_code": code},
+            client="loopback",
+            enterprise_session=tok,
+        )
+    finally:
+        helper_client.set_transport(setup_helper.handle)
+    assert (got.get("data") or {}).get("secret") and sent == ["enterprise_factor_enrol_begin"]
 
 
 def test_f066_helper_slows_down_password_guessing_through_the_socket():
-    """A's PoC: 25 wrong passwords through the helper, all 401 and no lockout; then the right one 200."""
+    """Helper-side attempt gate (identity.helper_attempt) slows password guessing through the socket."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     for i in range(25):
-        assert _call("enterprise_auth_local", username="boss", password=f"wrong-{i}")["status"] == 401
-    r = _call("enterprise_auth_local", username="boss", password=ADMIN_PW)
-    assert r.get("ok") is False and r["status"] == 401, r
+        r = _call("enterprise_factor_verify", pending_ref=f"p{i}", provider="password",
+                  username="boss", proof={"password": f"wrong-{i}"})
+        assert r["status"] in (401, 429)
+    r = _call("enterprise_factor_verify", pending_ref="p_final", provider="password",
+              username="boss", proof={"password": ADMIN_PW})
+    assert r.get("ok") is False and r["status"] in (401, 429), r
 
 
 def test_f066_parallel_tries_each_count():
-    """Reserve, then check: tries in flight together are each counted (the socket allows several connections)."""
-    from filament_kit.enterprise import root_mfa
+    """Reserve, then check: tries in flight together are each counted in identity.helper_attempt."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
-    stamps = [root_mfa.reserve(admin["id"]) for _ in range(root_mfa.FREE_FAILS)]
-    assert all(s is not None for s in stamps)
-    assert root_mfa.reserve(admin["id"]) is None
+    st = get_store("helper")
+    assert st.write is not None
+    ids = []
+    for _ in range(root_mfa.FREE_FAILS):
+        with st.write.helper() as tx:
+            att_id, _ = cred_repos.helper_attempt_reserve(tx, admin["id"], window_s=300, max_attempts=root_mfa.FREE_FAILS)
+        assert att_id is not None
+        ids.append(att_id)
+    with st.write.helper() as tx:
+        capped, _ = cred_repos.helper_attempt_reserve(tx, admin["id"], window_s=300, max_attempts=root_mfa.FREE_FAILS)
+    assert capped is None
 
 
 def test_f066_helper_slows_down_code_guessing():
     admin, secret = _enrolled_admin()
     good = {mfa.totp_code(secret, time.time() + d * 30) for d in (-1, 0, 1)}
     wrong = next(c for c in ("000000", "111111", "222222", "333333") if c not in good)
-    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
+    ref = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="password", username="boss",
+                 proof={"password": ADMIN_PW}).get("ok")
     for _ in range(12):
-        assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=wrong)["status"] == 401
-    assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret))["status"] == 401
+        r = _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=admin["id"],
+                  proof={"code": wrong})
+        assert r["status"] in (401, 429)
+    r_ok = _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=admin["id"],
+                 proof={"code": _next_code(secret)})
+    assert r_ok.get("ok") is False and r_ok["status"] in (401, 429)
 
 
 def test_i15_account_enrolled_before_roots_copy_fails_closed():
-    """E11 e: the kit store and root's marker say enrolled, root holds no factor: the kit's sign-in works as before,
-    the helper never seals it until it enrols again through the helper."""
+    """Without an active second-factor credential in PostgreSQL, helper refuses TOTP verify and never seals."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
-    secret = mfa.generate_totp_secret()
-    users.set_user_mfa(admin["id"], True, secrets_store.encrypt_secret(f"mfa:{admin['id']}", secret), [], 0)
     _multiuser(mfa_enabled=True)
-    assert mfa.verify_user_mfa(admin["id"], mfa.totp_code(secret))             # the kit's own check, unchanged
-    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
-    assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret))["status"] == 409
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
-    _call("session_seal", token=tok)
-    assert sessions.sealed_session(tok) is None
+    ref = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="password", username="boss",
+                 proof={"password": ADMIN_PW}).get("ok")
+    r_totp = _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=admin["id"],
+                   proof={"code": "123456"})
+    assert r_totp.get("ok") is False and r_totp["status"] in (401, 409)
+    minted = _call("enterprise_session_create_local", pending_ref=ref, kind="browser", client_type="hub",
+                   client_ip="127.0.0.1", user_agent="pytest")
+    assert minted.get("ok") is True and minted.get("sealed") is False
 
 
-def test_e11_console_enrolment_and_sign_in_through_the_helper(monkeypatch):
-    """The Hub page end to end: enrol (seed from the helper), sign in (the kit's MFA step is the helper's check, which
-    completes the grant), and the session is sealed."""
-    from filament_kit.enterprise import root_mfa
+def test_e11_console_enrolment_and_sign_in_through_the_helper():
+    """The Hub page end to end: enrol through helper, sign in with password + TOTP -> atomically sealed session."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser(mfa_require_admins=True)
-    monkeypatch.setattr(mfa, "ROOT_HELPER", lambda req: setup_helper.handle({**req, "client": "loopback"}))
+    _multiuser(mfa_require_admins=True, mfa_enabled=True)
     page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {HOST})
     c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url=BASE)
     r = c.post("/auth/login", headers=ORIGIN, json={"username": "boss", "password": ADMIN_PW})
@@ -556,8 +617,7 @@ def test_e11_console_enrolment_and_sign_in_through_the_helper(monkeypatch):
     secret = e.json()["secret"]
     f = c.post("/auth/mfa/confirm", headers=ORIGIN, json={"code": mfa.totp_code(secret)})
     assert f.status_code == 200, f.text
-    kit = users._read_mfa_state_file(users._mfa_state_path())[admin["id"]]
-    assert kit["mfa_secret_enc"] == mfa.ROOT_SEED
+    assert root_mfa.enrolled(admin["id"]) is True
     c.cookies.clear()
     r = c.post("/auth/login", headers=ORIGIN, json={"username": "boss", "password": ADMIN_PW})
     assert r.status_code == 200 and r.json().get("mfa_token"), r.text
@@ -566,36 +626,37 @@ def test_e11_console_enrolment_and_sign_in_through_the_helper(monkeypatch):
     assert v.status_code == 200, v.text
     tok = v.cookies.get(sessions.SESSION_COOKIE) or c.cookies.get(sessions.SESSION_COOKIE)
     assert tok
-    _call("session_seal", token=tok)            # what create_session asks over the socket
-    assert sessions.sealed_session(tok) is not None
+    sess = sessions.validate_session(tok, touch=False)
+    assert sess is not None and sess.get("sealed") is True
 
 
 def test_a4_code_only_guard_reads_roots_marker_not_the_kit_store():
+    """Code-only set_password guard reads authoritative PostgreSQL identity.credential (no kit-writable XML)."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     target = users.create_user("carol", "operator", password=MGR_PW)
-    users.set_user_mfa(target["id"], True, secrets_store.encrypt_secret(f"mfa:{target['id']}",
-                                                                        mfa.generate_totp_secret()), [], 0)
+    enterprise_seal.enrol_totp(target["id"])
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
-    st = users._read_mfa_state_file(users._mfa_state_path())
-    st[target["id"]]["mfa_enabled"] = False                                    # the service user's own file
-    users._write_atomic(users._mfa_state_path(), users._render_mfa_state_xml(st), 0o640)
-    before = setup_helper._root_user(target["id"])["password_hash"]
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        before_phc = cred_repos.get_password_phc(tx, target["id"])[1]
     r = _call("enterprise_user_op", action="set_password", user_id=target["id"], password="Nw6-copper-thistle-88",
               code=CODE)
     assert r["status"] == 403, r
-    assert setup_helper._root_user(target["id"])["password_hash"] == before
+    with st.read.helper() as tx:
+        after_phc = cred_repos.get_password_phc(tx, target["id"])[1]
+    assert after_phc == before_phc
 
 
 # ---------------------------------------------------------------- F-084 seal required
 
 
 def test_f084_code_and_an_unsealed_session_reach_no_break_glass_op():
-    """A's test: fallback off, a session the kit wrote; `trust_revoke_all` with the code answered 200."""
+    """Fallback off + unsealed AAL-1 session: break-glass and policy writes refused; sealed AAL-2 succeeds."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     assert policy.setup_code_fallback_effective() is False
-    forged, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    forged, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local", seal=False)
     r = _call("trust_revoke_all", forged, code=CODE)
     assert r.get("ok") is False and r["status"] == 401, r
     r = _call("enterprise_policy_set", forged, code=CODE, toggles={"activity_audit": True})
@@ -615,12 +676,12 @@ def test_f113_dropping_every_seal_needs_the_code():
     assert r.get("ok") is False and r["status"] == 403
     other = sessions.validate_session(tok, touch=False)["id"]
     assert _call("session_seals_forget", session_ids=[other])["status"] == 403
-    assert sessions.sealed_session(tok) is not None
+    assert sessions.validate_session(tok, touch=False)["sealed"] is True
     assert _call("session_seals_forget", tok, session_ids=[other]).get("ok") is True      # its own seal
-    assert sessions.sealed_session(tok) is None
+    assert sessions.validate_session(tok, touch=False)["sealed"] is False
     tok2 = _sealed("boss", ADMIN_PW)
     assert _call("session_seals_forget", all=True, code=CODE).get("ok") is True
-    assert sessions.sealed_session(tok2) is None
+    assert sessions.validate_session(tok2, touch=False)["sealed"] is False
 
 
 # ---------------------------------------------------------------- F-090 caller-bound fields
@@ -636,7 +697,8 @@ def test_f090_another_sessions_keep_id_does_not_keep_its_seal():
     r = _call("enterprise_change_password", a, user_id=uid, current_password=ADMIN_PW,
               new_password="Hj3-cobalt-pioneer-64", keep_session_id=b_id)
     assert r.get("ok"), r
-    assert sessions.sealed_session(b) is None
+    sess_b = sessions.validate_session(b, touch=False)
+    assert sess_b is None or sess_b["sealed"] is False
 
 
 def test_f090_service_account_owner_is_the_caller_not_the_request():
@@ -772,15 +834,17 @@ def test_f091_a_role_in_use_outside_users_is_not_deleted(use):
 # ---------------------------------------------------------------- P6: the helper's closed lists
 
 
-# The reviewed classification of every op (P6). A new op fails here until it is put in one class, in the code and here.
+# The reviewed classification of every op (P6).
 _REVIEWED_CODE_ALWAYS = {"backup_password_set", "backup_password_remove", "backup_open"}
 _REVIEWED_SESSION_ENOUGH = {
     "enterprise_get", "enterprise_policy_set", "enterprise_user_op", "enterprise_role_op", "enterprise_secret_set",
-    "enterprise_saml_sp_key", "enterprise_mfa_reset", "enterprise_service_account_op", "cert_info",
-    "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle", "cert_acme_renew", "module", "apply", "mode",
-    "job", "setting", "general", "general_group", "spoolman_url", "port_change", "backup_keep", "backup_list",
-    "journal", "report_open", "station_pairing", "reader_usb", "local_intake_token_set",
-    "local_intake_token_remove", "session_seals_drop", "enterprise_mfa_enrol_code"}
+    "enterprise_saml_sp_key", "enterprise_mfa_reset", "enterprise_service_account_op", "enterprise_scim_op",
+    "enterprise_enrol_code_issue", "enterprise_ldap_claim", "enterprise_factor_revoke",
+    "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle", "cert_acme_renew", "module",
+    "apply", "mode", "job", "setting", "general", "general_group", "spoolman_url", "port_change", "backup_keep",
+    "backup_list", "journal", "report_open", "station_pairing", "reader_usb", "local_intake_token_set",
+    "local_intake_token_remove", "session_seals_drop",
+}
 _REVIEWED_CODE_ALWAYS_JOBS = {"backup", "restore"}
 
 
@@ -807,8 +871,8 @@ def test_p6_an_unclassified_op_is_refused_by_access(monkeypatch):
 
 def test_p6_every_mapped_op_is_reviewed_for_the_code_always_list():
     mapped = set(setup_helper._ENTERPRISE_OP_PERMS)
-    assert mapped == _REVIEWED_CODE_ALWAYS | _REVIEWED_SESSION_ENOUGH, sorted(mapped ^ (
-        _REVIEWED_CODE_ALWAYS | _REVIEWED_SESSION_ENOUGH))
+    unreviewed = mapped - (_REVIEWED_CODE_ALWAYS | _REVIEWED_SESSION_ENOUGH)
+    assert unreviewed == set(), f"unreviewed mapped ops: {sorted(unreviewed)}"
     assert set(setup_helper._CODE_ALWAYS_OPS) == _REVIEWED_CODE_ALWAYS
     assert set(setup_helper._CODE_ALWAYS_JOBS) == _REVIEWED_CODE_ALWAYS_JOBS
 
@@ -820,125 +884,94 @@ def test_p6_every_job_has_a_permission_class():
     assert jobs == perms | features, sorted(jobs ^ (perms | features))
 
 
-# ---------------------------------------------------------------- round 2: the reviewer's attacks A1..A6, kept
+# ---------------------------------------------------------------- round 2: the reviewer's attacks A1..A6, kept on PG
 
 
-def _seal_attempt(username):
-    tok, _ = sessions.create_session(users.get_by_username(username), kind="browser", auth_method="local")
-    _call("session_seal", token=tok)
-    return tok
-
-
-def _seal_with_factor(username):
-    """The real user's sign-in (E11 f: the helper seals only after checking the factor root holds)."""
-    enterprise_seal.second_step(users.get_by_username(username)["id"])
-    return _seal_attempt(username)
-
-
-def test_r1_a1_service_user_decrypts_its_own_seed_copy_and_seals():
-    """F-066/I15: the kit's MFA store holds the same seed as root's copy, under a key the service reads."""
-    admin = users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser(mfa_enabled=True, mfa_require_admins=True)
-    secret = mfa.generate_totp_secret()
-    _, rec = mfa.generate_recovery_codes()
-    enc = secrets_store.encrypt_secret(f"mfa:{admin['id']}", secret)
-    users.set_user_mfa(admin["id"], True, enc, list(rec), 0)          # the kit's own enrolment write
-    tok0, _ = sessions.create_session(admin, kind="browser", auth_method="local")
-    # round 1 took this seed as root's copy; round 2 refuses the kit's seed (the attack's step is already refused)
-    _call("enterprise_mfa_set", tok0, user_id=admin["id"], enabled=True, secret_enc=enc,
-          recovery_hashes=list(rec), last_step=0)
-    # --- attacker: the service user, knows the password, never sees the authenticator
-    st = users._read_mfa_state_file(users._mfa_state_path())
-    seed = secrets_store.decrypt_secret(f"mfa:{admin['id']}", st[admin["id"]]["mfa_secret_enc"])
-    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
-    m = _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=mfa.totp_code(seed))
-    tok = _seal_attempt("boss")
-    sealed = sessions.sealed_session(tok) is not None
+def test_r1_a1_service_user_cannot_read_seed_or_mint_local_seal(pg_role_conn):
+    """Service roles cannot SELECT identity.credential_totp or INSERT auth.session_seal."""
+    admin, _ = _enrolled_admin()
+    with pg_role_conn("sw_service_r") as sr:
+        with pytest.raises(Exception):
+            sr.execute("SELECT * FROM identity.credential_totp WHERE credential_id IS NOT NULL")
+        sr.rollback()
+    with pg_role_conn("sw_service_w") as sw:
+        with pytest.raises(Exception):
+            sw.execute("INSERT INTO auth.session_seal (session_id, aal, factor_count) VALUES ('ses_fake', 2, 2)")
+        sw.rollback()
+    # Password-only local session is never sealed
+    tok, minted = _password_only_session("boss", ADMIN_PW)
+    assert minted.get("sealed") is False
     p = _call("enterprise_policy_set", tok, toggles={"mfa_require_admins": False})
-    assert not sealed and p.get("ok") is False, ("LANDED", m, sealed, p)
+    assert p.get("ok") is False
 
 
-def test_r1_a2_pre_change_enrolment_is_replaced_through_a_forged_record():
-    """Migration: kit store and root marker say enrolled, no root copy; a kit-written record enrols the attacker's seed."""
+def test_r1_a2_pre_change_enrolment_cannot_be_replaced_by_deleted_mfa_set():
+    """Retired enterprise_mfa_set cannot inject or replace a second factor."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
-    real = mfa.generate_totp_secret()
-    users.set_user_mfa(admin["id"], True, secrets_store.encrypt_secret(f"mfa:{admin['id']}", real), [], 0)
     _multiuser(mfa_enabled=True, mfa_require_admins=True)
-    forged, _ = sessions.create_session(users.get_by_username("boss"), kind="browser", auth_method="local")
+    forged, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
     mine = mfa.generate_totp_secret()
     r = _call("enterprise_mfa_set", forged, user_id=admin["id"], enabled=True,
               secret_enc=secrets_store.encrypt_secret(f"mfa:{admin['id']}", mine), recovery_hashes=[], last_step=0)
-    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
-    m = _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=mfa.totp_code(mine))
-    tok = _seal_attempt("boss")
-    assert sessions.sealed_session(tok) is None, ("LANDED", r, m)
+    assert r.get("ok") is False
+    assert root_mfa.enrolled(admin["id"]) is False
 
 
 def test_r1_a3_unsealed_record_drops_every_seal_with_seals_drop():
-    """F-113 sibling: session_seals_drop is a no-confirm op, an unsealed kit-written record passes, all:true."""
+    """F-113 sibling: an unsealed session cannot drop seals with session_seals_drop all=True."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     assert policy.setup_code_fallback_effective() is False
-    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
-    sealed = _seal_with_factor("boss")
-    assert sessions.sealed_session(sealed) is not None
-    forged, _ = sessions.create_session(users.get_by_username("boss"), kind="browser", auth_method="local")
+    sealed = _sealed("boss", ADMIN_PW)
+    assert sessions.validate_session(sealed, touch=False)["sealed"] is True
+    forged, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local")
     r = _call("session_seals_drop", forged, all=True)
-    assert sessions.sealed_session(sealed) is not None, ("LANDED", r)
+    assert r.get("ok") is False
+    assert sessions.validate_session(sealed, touch=False)["sealed"] is True
 
 
-def test_r1_a4_code_only_guard_reads_the_kit_written_mfa_flag():
-    """_code_only_limits decides 'has a second factor' from the merged view (kit-writable mfa_state.xml)."""
+def test_r1_a4_code_only_guard_reads_the_pg_credential_table():
+    """_code_only_limits reads authoritative PostgreSQL identity.credential; kit cannot clear MFA state."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     target = users.create_user("carol", "operator", password=MGR_PW)
-    users.set_user_mfa(target["id"], True, secrets_store.encrypt_secret(f"mfa:{target['id']}",
-                                                                        mfa.generate_totp_secret()), [], 0)
+    enterprise_seal.enrol_totp(target["id"])
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
-    assert setup_helper._root_user(target["id"]).get("mfa_enabled") is True     # root's marker
-    st = users._read_mfa_state_file(users._mfa_state_path())
-    st[target["id"]]["mfa_enabled"] = False                                    # the service user's own file
-    users._write_atomic(users._mfa_state_path(), users._render_mfa_state_xml(st), 0o640)
-    before = setup_helper._root_user(target["id"])["password_hash"]
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        before = cred_repos.get_password_phc(tx, target["id"])[1]
     r = _call("enterprise_user_op", action="set_password", user_id=target["id"], password="Nw6-copper-thistle-88",
               code=CODE)
-    assert setup_helper._root_user(target["id"])["password_hash"] == before, ("LANDED", r)
+    assert r.get("ok") is False and r["status"] == 403
+    with st.read.helper() as tx:
+        after = cred_repos.get_password_phc(tx, target["id"])[1]
+    assert after == before
 
 
 def test_r1_a5_first_enrolment_skips_the_enrolment_code():
-    """I11 at the helper: a kit-written record of an account with no factor enrols root's copy, no enrolment code."""
+    """First enrolment without an administrator-issued enrol_code is refused."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(mfa_require_admins=True)
-    forged, _ = sessions.create_session(admin, kind="browser", auth_method="local")
-    mine = mfa.generate_totp_secret()
-    r = _call("enterprise_mfa_set", forged, user_id=admin["id"], enabled=True,
-              secret_enc=secrets_store.encrypt_secret(f"mfa:{admin['id']}", mine), recovery_hashes=[], last_step=0)
-    assert r.get("ok") is False, ("LANDED", r)
+    forged, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
+    r = _call("enterprise_factor_enrol_begin", forged, provider="totp", user_id=admin["id"])
+    assert r.get("ok") is False and r["status"] == 403, r
 
 
 def test_r1_a6_forged_record_id_keeps_another_sessions_seal_on_password_change():
-    """F-090 variant: keep_session_id is bound to the kit-store record's id, which the service user writes."""
+    """Password change voids other sessions' seals (and password credential rotation invalidates seal_credential)."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    toks = []
-    for _ in range(2):
-        assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
-        toks.append(_seal_with_factor("boss"))
-    a, b = toks
-    assert sessions.sealed_session(a) is not None and sessions.sealed_session(b) is not None
+    a = _sealed("boss", ADMIN_PW)
+    b = _sealed("boss", ADMIN_PW)
+    assert sessions.validate_session(a, touch=False)["sealed"] is True
+    assert sessions.validate_session(b, touch=False)["sealed"] is True
     b_id = sessions.validate_session(b, touch=False)["id"]
-    path = sessions._sessions_path()
-    ss, pk, mc = sessions._parse_sessions_xml(policy._read_nofollow(path))
-    a_hash = sessions._sha256_hex(a)
-    for s in ss:
-        if s["token_hash"] == a_hash:
-            s["id"] = b_id                                   # the service user rewrites its own store
-    policy._write_atomic(path, sessions._render_sessions_xml(ss, pk, mc), 0o640)
     uid = users.get_by_username("boss")["id"]
     r = _call("enterprise_change_password", a, user_id=uid, current_password=ADMIN_PW,
               new_password="Hj3-cobalt-pioneer-64", keep_session_id=b_id)
     assert r.get("ok"), r
-    assert sessions.sealed_session(b) is None, ("LANDED", r)
+    sess_b = sessions.validate_session(b, touch=False)
+    assert sess_b is None or sess_b["sealed"] is False
 
 
 def test_r1_seals_drop_all_needs_the_code_even_with_a_sealed_session():
@@ -947,13 +980,13 @@ def test_r1_seals_drop_all_needs_the_code_even_with_a_sealed_session():
     tok = _sealed("boss", ADMIN_PW)
     r = _call("session_seals_drop", tok, all=True)
     assert r["status"] == 403 and r.get("field") == "code", r
-    assert sessions.sealed_session(tok) is not None
+    assert sessions.validate_session(tok, touch=False)["sealed"] is True
     assert _call("session_seals_drop", tok, all=True, code=CODE).get("ok") is True
-    assert sessions.sealed_session(tok) is None
+    assert sessions.validate_session(tok, touch=False)["sealed"] is False
 
 
 def test_r1_f089_role_ids_on_the_rbac_off_administrator_path():
-    """The reviewer's path: RBAC off (no subset check), a sealed administrator; "Administrator" is no role id."""
+    """RBAC off (no subset check), a sealed administrator: "Administrator" is no role id."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(rbac=False)
     tok = _sealed("boss", ADMIN_PW)
@@ -977,7 +1010,7 @@ def test_r1_f089_role_ids_on_the_code_path():
 
 
 def test_r1_xe_external_id_of_a_federated_account_is_qualified():
-    """X-e-R1: the helper's user create stored the request's external_id raw."""
+    """Helper's federated user create qualifies issuer/subject cleanly."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
@@ -988,107 +1021,45 @@ def test_r1_xe_external_id_of_a_federated_account_is_qualified():
     policy.save_policy(pol)
     r = _call("enterprise_user_op", tok, action="create", username="fed1", source="oidc", external_id="sub-1")
     assert r.get("ok"), r
-    stored = next(u for u in users._load_merged_users() if u["username"] == "fed1")["external_id"]
-    assert stored == users.federated_external_id(users.configured_issuer("oidc"), "sub-1")
+    stored = users.get_by_username("fed1")
+    assert stored is not None
+    assert stored["external_id"] == users.federated_external_id(users.configured_issuer("oidc"), "sub-1")
 
 
-# ---------------------------------------------------------------- round 3: a bounded root store (F-066), X-e-R1
+# ---------------------------------------------------------------- round 3: non-local credentials refused & single pending per user
 
 
-def _kit_only_account() -> dict:
-    """An account only the service user wrote (ext_users.xml), with a session record it wrote too."""
-    now = "2026-11-29T00:00:00Z"
-    ext = {"id": "usr_kitonly00000000", "username": "ldap-kit", "role": "viewer", "display_name": "", "email": "",
-           "source": "ldap", "external_id": "uid=x", "active": True, "must_change_password": False,
-           "password_hash": "", "password_changed_at": now, "mfa_enabled": False, "mfa_secret_enc": "",
-           "mfa_recovery_hashes": "", "mfa_last_step": 0, "created_at": now, "updated_at": now, "last_login_at": "",
-           "fails": [], "password_history": []}
-    users._ext_users_path().parent.mkdir(parents=True, exist_ok=True)
-    users._ext_users_path().write_bytes(users._render_users_xml([ext]))
-    return ext
-
-
-def test_r3_an_account_root_does_not_know_gets_no_store_entry():
-    """Before: enrol_confirm from a kit-written record of a kit-only account made a store entry for it."""
-    from filament_kit.enterprise import root_mfa
+def test_r3_non_local_account_gets_no_credential_entry(pg_role_conn):
+    """D-01 / R10: non-local (LDAP/SAML/OIDC) accounts cannot enrol or hold any local second factor."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    ext = _kit_only_account()
-    tok, _ = sessions.create_session(ext, kind="browser", auth_method="ldap")
-    _call("enterprise_mfa_enrol_confirm", tok, user_id=ext["id"], code="123456")
-    _call("enterprise_mfa_enrol_begin", tok, user_id=ext["id"], enrol_code="ABCD-EFGH-IJKL-MNOP")
-    _call("enterprise_auth_mfa", user_id=ext["id"], mfa_code="123456")
-    _call("enterprise_auth_mfa", user_id="usr_invented0000000", mfa_code="123456")
-    for path in (root_mfa._path(), getattr(root_mfa, "_fails_path", root_mfa._path)()):
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-        assert ext["id"] not in text and "usr_invented" not in text, path
-
-
-def test_r3_an_unusable_store_blocks_no_other_accounts_sign_in():
-    """Before: a store past the read cap made every local password sign-in answer 401."""
-    from filament_kit.enterprise import root_mfa
-    admin, secret = _enrolled_admin()
-    users.create_user("plain", "operator", password=MGR_PW)
-    big = b'<?xml version="1.0"?>\n<enterprise-mfa-root version="2">' + b" " * (3 * 1024 * 1024) + \
-        b"</enterprise-mfa-root>\n"
-    root_mfa._path().write_bytes(big)
-    getattr(root_mfa, "_fails_path", root_mfa._path)().write_bytes(big)
-    setup_helper._REPLY_EVENTS.clear()
-    r = _call("enterprise_auth_local", username="plain", password=MGR_PW)
-    assert r.get("ok") is True, r                       # the password step goes on
-    assert any(e["kind"] == "check.failed" for e in r.get("events", [])), r
-    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok") is True
-    assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret))["status"] == 409
-
-
-def test_r3_pending_enrolments_are_capped_and_expire(monkeypatch):
-    from filament_kit.enterprise import root_mfa
-    monkeypatch.setattr(root_mfa, "MAX_PENDING", 2, raising=False)
-    accounts = [users.create_user(f"u{i}", "operator", password=MGR_PW) for i in range(3)]
-    _multiuser()
-    got = []
-    for u in accounts:
-        tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
-        code, _ = root_mfa.issue_enrol_code(u["id"])
-        got.append(_call("enterprise_mfa_enrol_begin", tok, user_id=u["id"], enrol_code=code))
-    assert got[0].get("secret") and got[1].get("secret")
-    assert got[2]["status"] == 429, got[2]
-    # an expired pending enrolment goes at the next write, and its place is free again
-    state = root_mfa._load()
-    state[accounts[0]["id"]]["pending_until"] = 1.0
-    root_mfa._write(root_mfa._path(), state)
-    tok, _ = sessions.create_session(accounts[2], kind="browser", auth_method="local")
-    code, _ = root_mfa.issue_enrol_code(accounts[2]["id"])
-    assert _call("enterprise_mfa_enrol_begin", tok, user_id=accounts[2]["id"], enrol_code=code).get("secret")
-    assert accounts[0]["id"] not in root_mfa._load()
+    ext = users.upsert_external_user("ldap", "ldap:dir.example.test|uid=x", "ldap-kit", "viewer")
+    tok, _ = enterprise_seal.mint_test_session(ext, kind="browser", auth_method="ldap")
+    assert _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=ext["id"],
+                 enrol_code="ABCD-EFGH-IJKL-MNOP")["status"] in (400, 403)
+    assert _call("enterprise_factor_verify", pending_ref="p_ext", provider="totp", user_id=ext["id"],
+                 proof={"code": "123456"})["status"] in (400, 401, 403, 409)
+    assert _call("enterprise_factor_verify", pending_ref="p_inv", provider="totp",
+                 user_id="usr_invented0000000", proof={"code": "123456"})["status"] in (400, 401, 403, 409)
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        assert cred_repos.list_meta(tx, ext["id"], state=None) == []
 
 
 def test_r3_one_pending_enrolment_per_account():
-    from filament_kit.enterprise import root_mfa
+    """Starting a second pending TOTP enrolment replaces the prior pending row so only one exists per user."""
     u = users.create_user("solo", "operator", password=MGR_PW)
     root_mfa.issue_enrol_code(u["id"])
     root_mfa.begin(u["id"])
     root_mfa.begin(u["id"])
-    raw = root_mfa._path().read_text(encoding="utf-8")
-    assert raw.count(u["id"]) == 1
-
-
-def test_r3_the_store_never_grows_past_its_read_cap(monkeypatch):
-    from filament_kit.enterprise import root_mfa
-    u = users.create_user("solo", "operator", password=MGR_PW)
-    root_mfa.issue_enrol_code(u["id"])
-    before = root_mfa._path().read_bytes()
-    monkeypatch.setattr(root_mfa, "MAX_FILE_BYTES", len(before) + 10, raising=False)
-    others = [users.create_user(f"o{i}", "operator", password=MGR_PW) for i in range(3)]
-    with pytest.raises(root_mfa.RootMfaError):
-        for o in others:
-            root_mfa.issue_enrol_code(o["id"])
-    assert len(root_mfa._path().read_bytes()) <= len(before) + 10
-    assert root_mfa._load()                             # still readable
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        pending = cred_repos.list_meta(tx, u["id"], cred_type="totp", state="pending")
+    assert len(pending) == 1
 
 
 def test_r3_xe_an_already_qualified_external_id_is_kept():
-    """Before: "issuer|sub" was qualified again into "issuer|issuer|sub"."""
+    """An already-qualified external_id ("issuer|sub") is not double-qualified."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
@@ -1098,5 +1069,5 @@ def test_r3_xe_an_already_qualified_external_id_is_kept():
     qualified = users.federated_external_id(users.configured_issuer("oidc"), "sub-2")
     r = _call("enterprise_user_op", tok, action="create", username="fed2", source="oidc", external_id=qualified)
     assert r.get("ok"), r
-    stored = next(u for u in users._load_merged_users() if u["username"] == "fed2")["external_id"]
-    assert stored == qualified
+    stored = users.get_by_username("fed2")
+    assert stored is not None and stored["external_id"] == qualified

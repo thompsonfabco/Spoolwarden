@@ -296,6 +296,8 @@ def test_retention_bounds_are_30_and_3650_days_and_the_default_is_400(store):
 
 
 def test_the_module_functions_use_the_state_folder(tmp_path, monkeypatch):
+    (tmp_path / "etc").mkdir()
+    monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
     monkeypatch.setenv("FK_STATE", str(tmp_path / "st"))
     ev = events.write("print.started", PRINTER, HUB, {"job": "j"})
     assert events.read()["events"] == [ev] and events.last_id() == 1

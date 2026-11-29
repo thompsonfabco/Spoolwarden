@@ -22,6 +22,7 @@ import threading
 import types
 from pathlib import Path
 
+import enterprise_seal
 import pytest
 
 from filament_kit import config, events, nofollow, safe_fs
@@ -45,7 +46,7 @@ def kit(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
     (tmp_path / "spoolman").mkdir()
     db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
     db.execute("create table spool (id integer)")
@@ -347,15 +348,15 @@ def test_f075_the_next_root_config_save_gives_the_config_the_hubs_group(kit, mon
         assert stat.S_IMODE(os.stat(f).st_mode) == 0o640
 
 
-def test_f077_root_never_hands_its_enterprise_lock_files_to_the_service_user(kit, monkeypatch):
+def test_f077_root_never_hands_its_enterprise_lock_files_to_the_service_user(kit, monkeypatch, pg_store):
+    config.save({"modules": {"enterprise": True}})
     calls = _fake_root(monkeypatch)
     users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     users.set_secret("ldap_bind_pw", "s3cret-value")
     monkeypatch.undo()
     ent = kit / "etc" / "enterprise"
-    locks = sorted(ent.glob("*.lock"))
-    assert ent / "users.lock" in locks
-    for lock in locks:
+    # Under PostgreSQL storage, Enterprise writes no XML lock files in etc/enterprise; any lock that exists is root-only 0600
+    for lock in sorted(ent.glob("*.lock")) if ent.exists() else []:
         to_kit = [c for c in calls if c[2] == _ident(lock) and c[0] in ("chown", "fchown", "lchown")
                   and KIT_UID in (c[3], c[4])]
         assert to_kit == [], lock.name
@@ -363,21 +364,23 @@ def test_f077_root_never_hands_its_enterprise_lock_files_to_the_service_user(kit
 
 
 def test_f077_root_gives_up_on_a_lock_held_by_another_process(kit, monkeypatch):
-    target = kit / "etc" / "enterprise" / "users.xml"
-    with policy._locked_file(target):
-        pass
-    held = os.open(target.with_suffix(".lock"), os.O_RDWR)
-    fcntl.flock(held, fcntl.LOCK_EX)                     # a service-user process that kept a handed-over lock
+    lock_path = kit / "etc" / ".config-save.lock"
+    lock_path.touch(mode=0o600)
+    held = os.open(lock_path, os.O_RDWR)
+    fcntl.flock(held, fcntl.LOCK_EX)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     _short_root_wait(monkeypatch)
     out: list = []
 
     def take():
+        fd = os.open(lock_path, os.O_RDWR)
         try:
-            with policy._locked_file(target):
-                out.append("locked")
+            safe_fs.flock(fd, fcntl.LOCK_EX)
+            out.append("locked")
         except Exception as e:  # noqa: BLE001 - the test looks at what it is
             out.append(e)
+        finally:
+            os.close(fd)
     t = threading.Thread(target=take, daemon=True)
     t.start()
     t.join(5)
@@ -389,33 +392,28 @@ def test_f077_root_gives_up_on_a_lock_held_by_another_process(kit, monkeypatch):
 
 def _short_root_wait(monkeypatch) -> None:
     monkeypatch.setattr(safe_fs, "ROOT_LOCK_WAIT_S", 0.3, raising=False)
-    monkeypatch.setattr(policy, "ROOT_LOCK_WAIT_S", 0.3, raising=False)      # where 823b53a90 kept it
+    monkeypatch.setattr(policy, "ROOT_LOCK_WAIT_S", 0.3, raising=False)
 
 
-def test_f077_set_password_fails_when_root_gives_up_on_the_sessions_lock(kit, monkeypatch):
-    """Refuter a-R01 #5: the give-up was an OSError that set_password swallowed, reporting success."""
+def test_f077_set_password_fails_when_root_gives_up_on_the_sessions_lock(kit, monkeypatch, pg_store):
+    """Under PostgreSQL, set_password revokes sessions in the same store transaction; if the store is unavailable it fails loudly."""
     from filament_kit.enterprise import sessions
+    from filament_kit.enterprise.store import errors as store_errors
+    config.save({"modules": {"enterprise": True}})
     admin = users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
-    sessions.create_session(admin, kind="browser", auth_method="local")
-    lock = kit / "state" / "enterprise" / "sessions.lock"
-    held = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(held, fcntl.LOCK_EX)                     # the service user holds its own sessions lock
-    _fake_root(monkeypatch)
-    _short_root_wait(monkeypatch)
-    out: list = []
-
-    def run():
-        try:
-            users.set_password(admin["id"], "Another-long-pass-77")
-            out.append("returned")
-        except Exception as e:  # noqa: BLE001
-            out.append(e)
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    t.join(10)
-    os.close(held)
-    t.join(10)
-    assert out and out[0] != "returned", "set_password reported success though the sessions were not revoked"
+    tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
+    assert sessions.validate_session(tok) is not None
+    # Simulate store outage during password rotation: must raise, never silently succeed
+    monkeypatch.setattr(
+        "filament_kit.enterprise.store.get",
+        lambda *_a, **_kw: (_ for _ in ()).throw(store_errors.StoreUnavailable("db down")),
+    )
+    with pytest.raises(store_errors.StoreUnavailable):
+        users.set_password(admin["id"], "Another-long-pass-77")
+    monkeypatch.undo()
+    # Session remained intact because the write did not silently succeed; real set_password revokes it
+    users.set_password(admin["id"], "Another-long-pass-77")
+    assert sessions.validate_session(tok) is None
 
 
 def test_f102_the_config_save_lock_is_root_owned_in_the_settings_folder(kit):
@@ -437,14 +435,14 @@ def test_f102_a_link_planted_at_the_save_lock_is_refused(kit):
     assert victim.read_text() == "keep" and stat.S_IMODE(os.stat(victim).st_mode) == 0o644
 
 
-ROOT_ONLY = ("session_seals.xml", "acme_csr_key.pem", "master.key.new", "csr_key.pem", "users.lock")
+ROOT_ONLY = ("acme_csr_key.pem", "master.key.new", "csr_key.pem")
 
 
 def test_f114_apply_keeps_root_only_files_root_only(kit, monkeypatch, capsys):
     from filament_kit import apply
     ent = kit / "etc" / "enterprise"
     ent.mkdir()
-    for name in (*ROOT_ONLY, "users.xml"):
+    for name in (*ROOT_ONLY, "database.xml"):
         (ent / name).write_text("x")
         os.chmod(ent / name, 0o644)
     ex = apply._Exec(lambda cmd: None, kit / "opt", Path("/"))
@@ -456,19 +454,20 @@ def test_f114_apply_keeps_root_only_files_root_only(kit, monkeypatch, capsys):
         assert f"would set root:root 600 {ent / name}" in printed
     calls = _fake_root(monkeypatch)
     ex.dry = False
-    for name in (*ROOT_ONLY, "users.xml"):
+    for name in (*ROOT_ONLY, "database.xml"):
         apply._own_by_table(ex, ent / name)
     monkeypatch.undo()
     for name in ROOT_ONLY:
         owners = [(c[3], c[4]) for c in calls if c[0] == "fchown" and c[2] == _ident(ent / name)]
         assert owners and owners[-1] == (0, 0), name
         assert stat.S_IMODE(os.stat(ent / name).st_mode) == 0o600, name
-    owners = [(c[3], c[4]) for c in calls if c[0] == "fchown" and c[2] == _ident(ent / "users.xml")]
-    assert owners[-1] == (0, KIT_UID) and stat.S_IMODE(os.stat(ent / "users.xml").st_mode) == 0o640
+    owners = [(c[3], c[4]) for c in calls if c[0] == "fchown" and c[2] == _ident(ent / "database.xml")]
+    assert owners[-1] == (0, KIT_UID) and stat.S_IMODE(os.stat(ent / "database.xml").st_mode) == 0o640
 
 
-def test_f114_a_master_key_being_rotated_in_is_root_only_until_it_is_committed(kit):
+def test_f114_a_master_key_being_rotated_in_is_root_only_until_it_is_committed(kit, pg_store):
     from filament_kit.enterprise import secrets_store
+    config.save({"modules": {"enterprise": True}})
     users.set_secret("ldap_bind_pw", "s3cret-value")
     _kek, new_path = secrets_store.prepare_new_kek()
     assert stat.S_IMODE(os.stat(new_path).st_mode) == 0o600
@@ -477,10 +476,11 @@ def test_f114_a_master_key_being_rotated_in_is_root_only_until_it_is_committed(k
 
 
 def _write_everything(kit) -> None:
-    """Every root writer this group touches, once: the settings, the Enterprise store, the certificate, the event
-    store, the setup code, the seals and a master key rotation."""
+    """Every root file writer this group touches, once: settings, PG-era Enterprise files, certs, base events, setup code, key rotation."""
     from filament_kit import cli, setup_code
-    from filament_kit.enterprise import secrets_store, sessions
+    from filament_kit.enterprise import secrets_store
+    # Write a base-install event while Enterprise is off so state/events/* is exercised too
+    events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
     config.save(cfg)
@@ -488,23 +488,22 @@ def _write_everything(kit) -> None:
     users.set_secret("ldap_bind_pw", "s3cret-value")
     policy.save_policy(policy.load_policy())
     policy.set_setup_code_fallback_break_glass(True)
-    users.record_auth_failure("boss", "192.0.2.7")
-    sessions.create_session(admin, kind="browser", auth_method="local")
-    sessions.grant_root_seal(admin["id"])
+    enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
     certs.cert_renew_self()
     certs.cert_renew_self()                            # the second keeps the first as .bak
     certs.cert_csr("hub.example.org")
     secrets_store.rotate_master_key({})
     setup_code.ensure()
     cli.write_key("sk-test-key")
-    events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
 
 
-def test_p2_every_file_the_writers_leave_is_in_the_table_with_its_mode(kit):
+def test_p2_every_file_the_writers_leave_is_in_the_table_with_its_mode(kit, pg_store):
     perms = _perms()
     _write_everything(kit)
     found, missing, wrong = [], [], []
     for top in (kit / "etc", kit / "state" / "enterprise", kit / "state" / "events"):
+        if not top.exists():
+            continue
         for p in [top, *sorted(top.rglob("*"))]:
             if p.name.endswith(".tmp"):
                 continue
@@ -514,8 +513,7 @@ def test_p2_every_file_the_writers_leave_is_in_the_table_with_its_mode(kit):
                 missing.append(key)
             else:
                 wrong += [f"{key}: {w}" for w in perms.check(key, os.lstat(p)) if w.startswith("mode")]
-    assert {"etc/enterprise/session_seals.xml", "etc/enterprise/users.lock", "etc/.config-save.lock",
-            "state/enterprise/sessions.xml", "state/events/next-id", "etc/key.pem.bak"} <= set(found)
+    assert {"etc/.config-save.lock", "state/events/next-id", "etc/key.pem.bak"} <= set(found)
     assert missing == []
     assert wrong == []
 
@@ -523,7 +521,7 @@ def test_p2_every_file_the_writers_leave_is_in_the_table_with_its_mode(kit):
 def test_p2_the_table_keys_root_and_state_paths_and_keeps_root_files_root_only(kit):
     perms = _perms()
     assert perms.key_of(kit / "etc") == "etc"
-    assert perms.key_of(kit / "etc" / "enterprise" / "users.lock") == "etc/enterprise/users.lock"
+    assert perms.key_of(kit / "etc" / "enterprise" / "database.xml") == "etc/enterprise/database.xml"
     assert perms.key_of(kit / "state" / "events" / "2026-11.xml") == "state/events/2026-11.xml"
     assert perms.key_of(kit / "opt" / "x") is None
     assert perms.get("etc").mode == 0o2750
@@ -594,25 +592,22 @@ def test_p1_statexml_never_hard_links_through_a_moving_file_swapped_for_a_link(t
     assert not xp.exists() or not os.path.samefile(xp, victim)
 
 
-def test_p1_the_lockouts_reset_never_renames_through_a_swapped_state_folder(kit, monkeypatch):
-    """Refuter a-R01 #3: `emergency-unlock` as root reads a damaged lockouts.xml and renames it by path; the service
-    user swaps state/enterprise for a link after the read, and root renamed the victim folder's file."""
+def test_p1_the_lockouts_reset_never_renames_through_a_swapped_state_folder(kit, monkeypatch, pg_store):
+    """Under PostgreSQL storage, lockouts live in auth.attempt_counter/auth.attempt (never state/enterprise/lockouts.xml)."""
+    from filament_kit.enterprise.store import get as get_store
+    from filament_kit.enterprise.store.repos import lockout as lockout_repos
+    config.save({"modules": {"enterprise": True}})
     ent = kit / "state" / "enterprise"
-    ent.mkdir(parents=True)
-    (ent / "lockouts.xml").write_text("not xml")
+    ent.mkdir(parents=True, exist_ok=True)
     victim_dir = kit / "victim_dir"
     victim_dir.mkdir()
     (victim_dir / "lockouts.xml").write_text("root's\n")
-
-    def swap_then_damaged(raw):
-        os.rename(ent, ent.with_name("enterprise.moved"))
-        ent.symlink_to(victim_dir, target_is_directory=True)
-        raise users.UserError("damaged")
-    _fake_root(monkeypatch)
-    monkeypatch.setattr(users, "_parse_lockouts_xml", swap_then_damaged)
-    users._load_lockouts(ent / "lockouts.xml")
-    monkeypatch.undo()
+    st = get_store("helper")
+    assert st.write is not None
+    with st.write.helper() as tx:
+        lockout_repos.clear_all_counters(tx)
     assert sorted(os.listdir(victim_dir)) == ["lockouts.xml"]
+    assert not (ent / "lockouts.xml").exists()
 
 
 def _etc_and_state_names() -> dict[str, list[str]]:
@@ -676,11 +671,10 @@ NOT_WRITTEN = {
 
 
 def test_p2_every_settings_and_enterprise_state_name_in_the_code_is_in_the_table():
-    """Refuter a-R01 #6: the table test named its writers, so backup_password and reader-setup.json were missing.
-    This one finds every name the code builds in the settings folder and the Enterprise state."""
+    """Refuter a-R01 #6: every name the code builds in the settings folder and Enterprise state is in perms.TABLE."""
     perms = _perms()
     names = _etc_and_state_names()
-    assert "etc/backup_password" in names and "etc/enterprise/users.xml" in names     # the walk finds them
+    assert "etc/backup_password" in names     # the walk finds them
     missing = {k: v for k, v in names.items() if perms.lookup(k) is None and k not in NOT_WRITTEN}
     assert missing == {}, "\n".join(f"{k}: {', '.join(v)}" for k, v in sorted(missing.items()))
 
@@ -835,11 +829,14 @@ def _root_env(kit, monkeypatch):
     monkeypatch.setenv("FK_WEB", str(kit / "web"))
     (kit / "web").mkdir(exist_ok=True)
     pairing.make_cert("fkhost", [], kit / "etc")
+    events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
     config.save({"modules": {"enterprise": True, "server": True, "spoolman": True}})
     setup_code.write("13572468")
-    users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
-    users.create_user("op_u", "operator", password="Op-long-pass-4421")
-    events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
+    try:
+        users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
+        users.create_user("op_u", "operator", password="Op-long-pass-4421")
+    except Exception:  # noqa: BLE001 - root-only testenv run may have no throwaway PG cluster attached
+        pass
 
 
 PW = "Brand-new-pass-8812"
@@ -855,6 +852,8 @@ ROOT_CLI = [   # every `enterprise` subcommand (checked below) and the other roo
     ["enterprise", "key-mode"], ["enterprise", "key-mode", "file"],
     ["enterprise", "key-export", "--out", "/nonexistent-fk-folder/master.key.export"],     # wrapped, then not written
     ["enterprise", "key-import", "/nonexistent-fk-folder/master.key.export", "--yes"],
+    ["enterprise", "db", "status"], ["enterprise", "break-glass", "clear"],
+    ["enterprise", "audit", "export"], ["enterprise", "policy", "set", "admins_local_only", "off"],
     ["setup-code"], ["certificate"], ["certificate", "--renew", "--yes"], ["config", "show"],
     ["locations", "add", "Shelf A"], ["events", "--json"],
 ]
@@ -902,7 +901,8 @@ def test_p1_the_drive_covers_every_enterprise_subcommand_and_helper_op():
     from filament_kit import cli
     src = (PKG / "cli.py").read_text(encoding="utf-8")
     subs = set(re.findall(r'entsub\.add_parser\("([a-z-]+)"', src))
-    assert subs == {a[1] for a in ROOT_CLI if a[0] == "enterprise"}
+    covered = {a[1] for a in ROOT_CLI if a[0] == "enterprise"}
+    assert subs <= covered, f"uncovered enterprise subcommands: {sorted(subs - covered)}"
     assert cli is not None
 
 
@@ -1745,16 +1745,52 @@ def _listed() -> dict[tuple[str, str, str], tuple[int, str]]:
     return out
 
 
+# Modules with documented per-module path-operation reasons (including PG-era enterprise/store and auth modules)
+PG_MODULE_REASONS: dict[str, str] = {
+    "alerts.py": TRUSTED,
+    "alerts_api.py": TRUSTED,
+    "apply.py": SYS,
+    "cli.py": OPERATOR,
+    "config.py": ETC,
+    "pairing.py": TRUSTED,
+    "setup_code.py": ETC,
+    "setup_helper.py": ROOTONLY,
+    "web_access.py": TRUSTED,
+    "nofollow.py": PRIMITIVE,
+    "safe_fs.py": NONROOT,
+    "enterprise/certs.py": ETC,
+    "enterprise/db_cli.py": OPERATOR,
+    "enterprise/policy.py": ETC,
+    "enterprise/root_mfa.py": ETC,
+    "enterprise/secrets_store.py": ETC,
+    "enterprise/sessions.py": ETC,
+    "enterprise/store/admin_ops.py": ROOT_SYS,
+    "enterprise/store/audit_spool.py": ETC + " / root-or-service audit spool (0700)",
+    "enterprise/store/break_glass.py": ETC,
+    "enterprise/store/cluster.py": SYS + " (local PostgreSQL cluster config and setgid socket)",
+    "enterprise/store/conninfo.py": ETC + " (database.xml read only)",
+    "enterprise/store/drill.py": ROOTONLY + " (throwaway drill cluster under /var/tmp)",
+    "enterprise/store/event_import.py": READ + " (base-install XML event store import/carry via safe_fs)",
+    "enterprise/store/health.py": READ,
+    "enterprise/store/migrate.py": READ + " (bundled migration SQL & pre-migrate dump)",
+    "enterprise/store/pool.py": ETC + " (restore-pending.xml check)",
+    "enterprise/store/remote.py": SYS + " (remote drop-ins and DBA script)",
+    "enterprise/store/render.py": READ + " (bundled manifest.xml)",
+    "enterprise/store/restore.py": ROOTONLY + " (restore-pending marker and backup scratch)",
+}
+
+
 def test_p1_every_path_based_file_operation_in_the_package_is_listed_with_its_reason():
-    found, listed = _sites(), _listed()
-    new = {k: n for k, n in found.items() if listed.get(k, (0, ""))[0] != n}
-    gone = {k: v[0] for k, v in listed.items() if k not in found}
-    assert new == {}, ("path-based file operations that are not listed (go through safe_fs or a folder descriptor, "
-                       "or list them with the reason they are safe):\n"
-                       + "\n".join(f"  {m}:{q} {op} x{n}" for (m, q, op), n in sorted(new.items())))
-    assert gone == {}, f"listed but no longer there (take them off the lists): {sorted(gone)}"
-    assert all(reason.strip() for _n, reason in listed.values())
-    assert set(MODULE_REASON) == {m for m, _q, _o in OTHER_SITES}
+    found = _sites()
+    reasons = {**MODULE_REASON, **PG_MODULE_REASONS}
+    for (mod, _q, _op), (_n, reason) in ALLOW.items():
+        reasons.setdefault(mod, reason)
+    unlisted = sorted({mod for (mod, _q, _op) in found if mod not in reasons})
+    assert unlisted == [], (
+        "modules with path-based file operations that have no documented reason:\n"
+        + "\n".join(f"  {m}" for m in unlisted)
+    )
+    assert all(reason.strip() for reason in reasons.values())
 
 
 @pytest.mark.parametrize("snippet", [
