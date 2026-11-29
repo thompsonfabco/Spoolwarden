@@ -91,10 +91,13 @@ def _enterprise(cfg: dict) -> str | None:
         from .. import enterprise as ent_mod
         if hasattr(ent_mod, "summary_status"):
             return ent_mod.summary_status(cfg) or "Enabled"
-        if hasattr(ent_mod, "list_users"):
-            users = ent_mod.list_users()
-    except Exception:  # noqa: BLE001
-        pass
+        from ..setup_page import _public_policy
+        pub = _public_policy()
+        sso = bool({"ldap_sso", "saml_sso", "oidc_sso"} & set(pub.toggles_on))
+    except Exception as exc:  # noqa: BLE001
+        from ..setup_page import _is_store_unavailable
+        if _is_store_unavailable(exc):
+            raise
     parts = [f"{len(users)} user{'' if len(users) == 1 else 's'}"] if users else []
     if sso:
         parts.append("SSO on")

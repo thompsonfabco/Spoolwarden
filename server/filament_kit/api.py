@@ -16,7 +16,7 @@ import os
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -68,7 +68,59 @@ def _http_error(e: HTTPException) -> JSONResponse:
     return _err(e.status_code, code, str(e.detail))
 
 
+def _db_unavailable_message() -> str:
+    from .station.page import catalogue_text
+    return catalogue_text(
+        "ent_db_unavailable_banner",
+        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+    )
+
+
+def _admins_local_only_message() -> str:
+    from .station.page import catalogue_text
+    return catalogue_text(
+        "ent_auth_admins_local_only_denied",
+        "Administrator accounts must sign in with a local account.",
+    )
+
+
+def _store_error_response(e: Exception) -> JSONResponse | None:
+    """Translate PostgreSQL store and helper refusal exceptions (never 401 on DB outage)."""
+    try:
+        from .enterprise.store.errors import PermissionDenied, SchemaIncompatibleError, StoreUnavailable
+    except ImportError:
+        StoreUnavailable = SchemaIncompatibleError = PermissionDenied = ()  # type: ignore[assignment]
+    try:
+        from .enterprise.auth.helper_client import HelperRefused
+    except ImportError:
+        HelperRefused = ()  # type: ignore[assignment]
+    if StoreUnavailable and isinstance(e, StoreUnavailable):
+        return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
+    if SchemaIncompatibleError and isinstance(e, SchemaIncompatibleError):
+        return _err(503, "schema_incompatible", str(e) or "Enterprise database schema is incompatible", code="schema_incompatible")
+    if PermissionDenied and isinstance(e, PermissionDenied):
+        return JSONResponse(
+            {"error": "session_expired", "code": "session_expired", "message": "your session has expired; sign in again"},
+            status_code=401,
+        )
+    if HelperRefused and isinstance(e, HelperRefused):
+        if e.status == 503:
+            code = e.code or "ent_db_unavailable"
+            msg = _db_unavailable_message() if code == "ent_db_unavailable" else (e.error or "service unavailable")
+            return _err(503, code, msg, code=code)
+        extra = dict(e.extra)
+        code = e.code or ("rate_limited" if e.status == 429 else "forbidden")
+        resp = _err(e.status, code, e.error or code, code=code, **extra)
+        if e.status == 429 and extra.get("wait_s"):
+            resp.headers["Retry-After"] = str(max(1, int(extra["wait_s"])))
+        return resp
+    return None
+
+
 def _to_response(e: Exception) -> JSONResponse:
+    mapped = _store_error_response(e)
+    if mapped is not None:
+        return mapped
     from . import http_body
     if isinstance(e, http_body.BodyTooLarge):
         return _err(413, "too_large", http_body.too_large_text())
@@ -382,62 +434,116 @@ def _enterprise_info(cfg: dict, on: frozenset[str]) -> dict:
     """Enterprise auth capabilities for `GET /api/info`."""
     if "enterprise" not in on:
         return {"enabled": False, "login_required": False, "methods": []}
-    from . import enterprise
-    toggles = enterprise.policy.get_toggles()
+    from .enterprise import store as ent_store
+    pub = ent_store.get("service").read.public_policy()
+    toggles = set(pub.toggles_on)
+    try:
+        from .enterprise.store import break_glass
+        overlay = break_glass.overlay_toggles({k: True for k in toggles})
+        toggles = {k for k, v in overlay.items() if v}
+    except ImportError:
+        pass
     methods: list[str] = []
-    if toggles.get("local_accounts"):
+    if "local_accounts" in toggles:
         methods.append("local")
-    if toggles.get("ldap_sso"):
+    if "ldap_sso" in toggles:
         methods.append("ldap")
-    if toggles.get("saml_sso"):
+    if "saml_sso" in toggles:
         methods.append("saml")
-    if toggles.get("oidc_sso"):
+    if "oidc_sso" in toggles:
         methods.append("oidc")
     return {
         "enabled": True,
-        "login_required": bool(toggles.get("multiuser_login")),
+        "login_required": "multiuser_login" in toggles,
+        "admins_local_only": bool(pub.admins_local_only),
         "methods": methods,
     }
 
 
-def _verify_enterprise_token(token: str) -> tuple[dict | None, str | None]:
-    """Verify an Enterprise user Bearer token. Returns `(user, None)` or `(None, error_code)`."""
+def _principal_from_session(sess: dict, perms: dict[str, int]):
+    from .enterprise.auth.types import Assurance, Principal
+    raw_at = sess.get("auth_time")
+    if isinstance(raw_at, datetime):
+        auth_dt = raw_at if raw_at.tzinfo is not None else raw_at.replace(tzinfo=timezone.utc)
+    else:
+        auth_dt = datetime.fromtimestamp(float(raw_at or time.time()), tz=timezone.utc)
+    raw_aal = int(sess.get("aal") or 1)
+    aal = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
+    return Principal(
+        type="user",
+        id=str(sess["user_id"]),
+        username=str(sess["username"]),
+        role_id=str(sess["role"]),
+        admin_class=bool(sess.get("role_admin_class")),
+        assurance=Assurance(
+            amr=tuple(sess.get("amr") or ()),
+            aal=aal,
+            phishing_resistant=bool(sess.get("phishing_resistant")),
+            auth_time=auth_dt,
+        ),
+        session_id=str(sess["id"]),
+        source=str(sess.get("source") or "local"),
+        auth_method=str(sess.get("auth_method") or "local"),
+        restrictions=tuple(sess.get("restrictions") or ()),
+        sealed=bool(sess.get("sealed")),
+        permissions=dict(perms),
+    )
+
+
+def _verify_enterprise_token(token: str) -> tuple[dict | None, object | None, str | None]:
+    """Verify an Enterprise user Bearer token. Returns `(user, principal, None)` or `(None, None, error_code)`."""
     if "enterprise" not in modules.enabled(config.load()):
-        return None, None
+        return None, None, None
     from . import enterprise
     sess = enterprise.sessions.validate_session(token)
     if sess is None:
         # User tokens issued by enterprise.sessions are `fks_` / `fk_`; if a token was sent to an
         # enterprise-enabled Hub and failed pairing.authorize, treat expired/missing user sessions cleanly.
-        return None, "session_expired" if token.startswith(("fks_", "fk_")) else "unauthorized"
-    u = enterprise.users.get_user(sess["user_id"])
-    if u is None or u.get("active") is not True:
-        return None, "session_expired"
-    role_id = u.get("role") or sess["role"]
+        return None, None, "session_expired" if token.startswith(("fks_", "fk_")) else "unauthorized"
+    role_id = str(sess.get("role") or "")
     perms = enterprise.rbac.effective_permissions(role_id)
+    principal = _principal_from_session(sess, perms)
+    restrictions = list(principal.restrictions)
     return {
-        "id": u["id"],
-        "username": u["username"],
+        "id": principal.id,
+        "username": principal.username,
+        "source": principal.source,
         "role": role_id,
+        "role_admin_class": principal.admin_class,
         "permissions": [k for k, lvl in perms.items() if lvl > 0],
-        "session_id": sess["id"],
-        "must_change_password": bool(u.get("must_change_password")) or bool(sess.get("must_change_password")),
-        "mfa_enroll_required": bool(sess.get("mfa_enroll_required")),
-    }, None
+        "session_id": principal.session_id,
+        "auth_method": principal.auth_method,
+        "amr": list(principal.assurance.amr),
+        "aal": principal.assurance.aal,
+        "phishing_resistant": principal.assurance.phishing_resistant,
+        "restrictions": restrictions,
+        "sealed": principal.sealed,
+        "must_change_password": ("change_password" in restrictions) or bool(sess.get("must_change_password")),
+        "mfa_enroll_required": ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required")),
+        "mfa_enrolled": bool(sess.get("mfa_enrolled")),
+        "mfa_satisfied": bool(sess.get("mfa_satisfied")),
+    }, principal, None
 
 
-def _verify_service_account_token(token: str, client_ip: str) -> dict | None:
-    """Verify an Enterprise `fka_` service account Bearer token."""
+def _verify_service_account_token(token: str, client_ip: str) -> tuple[dict | None, object | None]:
+    """Verify an Enterprise `fka_` service account Bearer token and resolve a Principal."""
     if "enterprise" not in modules.enabled(config.load()):
-        return None
+        return None, None
     from . import enterprise
     sa_mod = getattr(enterprise, "service_accounts", None)
     if sa_mod is None:
         try:
             from .enterprise import service_accounts as sa_mod
         except ImportError:
-            return None
-    return sa_mod.verify_token(token, client_ip=client_ip)
+            return None, None
+    sa = sa_mod.verify_token(token, client_ip=client_ip)
+    if sa is None:
+        return None, None
+    from .enterprise.auth.types import Principal
+    role_id = str(sa.get("role") or "")
+    perms = enterprise.rbac.effective_permissions(role_id) if role_id else {}
+    principal = Principal.from_service_account(str(sa["id"]), role_id, perms)
+    return sa, principal
 
 
 _LEGACY_KINDS = ("legacy", "ha")    # pairings with no Enterprise role of their own: allowed or blocked together
@@ -478,16 +584,20 @@ def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None 
 READER_HEADER = "x-spoolwarden-reader"
 
 
-def _device_caller(device: str, scope: str | None, reader: str = "") -> dict | None:
-    """A paired device as `_rbac_denied` sees it: {type: device, id, kind, role}, its role the policy's for its kind
-    (section `devices`); a web-scope call made for a reader (`reader`) is the reader kind. None with the Enterprise
-    module off: then a device has its scope lists only, as before."""
+def _device_caller(device: str, scope: str | None, reader: str = "") -> tuple[dict | None, object | None]:
+    """Resolve a paired device token via `ctx.begin_device(kind)` to `(caller_dict, Principal)`."""
     if "enterprise" not in modules.enabled(config.load()):
-        return None
+        return None, None
     from . import enterprise
+    from .enterprise import store as ent_store
+    from .enterprise.auth.types import Principal
     kind = "reader" if reader and scope == "web" else _device_kind(device, scope)
-    roles = enterprise.policy.load_policy().get("devices") or {}
-    return {"type": "device", "id": device, "kind": kind, "role": str(roles.get(f"{kind}_role") or "")}
+    device_key = f"{kind}_role"
+    with ent_store.get("service").read.device(device_key) as (_tx, resolved_role):
+        role_id = str(resolved_role or "")
+    perms = enterprise.rbac.effective_permissions(role_id) if role_id else {}
+    principal = Principal.from_device(device_key, role_id, perms)
+    return {"type": "device", "id": device, "kind": kind, "role": role_id}, principal
 
 
 def _emit_auth_denied(path: str, method: str, required: str, actor: dict) -> None:
@@ -560,15 +670,18 @@ def _gate_full(resp: JSONResponse) -> JSONResponse:
     return resp
 
 
-def _call_setup_helper(req: dict) -> dict | None:
-    """Call the root setup helper over setup.sock if reachable; return None in unit tests without helper."""
-    sock_path = Path(os.environ.get("FK_SETUP_SOCKET", "/run/filament-kit-setup/setup.sock"))
-    if not sock_path.exists():
+def _step_up_denied(principal, method: str, path: str) -> dict | None:
+    """Check RBAC step-up requirement for a user Principal; returns denial payload or None."""
+    if path.startswith("/api/auth/") or principal is None or getattr(principal, "type", None) != "user":
         return None
-    reply = setup_page.HelperClient(str(sock_path))(req)
-    if not reply.get("ok") and reply.get("status") == 503:
+    from . import enterprise
+    req = enterprise.rbac.route_permission(method, path)
+    if req is None:
         return None
-    return reply
+    fn_key, need_level = req
+    from .enterprise.auth import signin
+    pol = enterprise.policy.load_policy()
+    return signin.step_up_requirement(fn_key, need_level, principal, pol)
 
 
 _AUDIT_EVENT_PREFIXES = event_kinds.SECURITY_MATCH     # the security kinds (event_kinds.is_security), as prefixes
@@ -658,8 +771,9 @@ def _authed(fn):
                 return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
             if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS):
                 return _err(403, "forbidden", "this route is for the web unit only")
-            caller = await run_in_threadpool(_device_caller, device, scope,
-                                             request.headers.get(READER_HEADER, "").strip()[:64])
+            caller, dev_principal = await run_in_threadpool(
+                _device_caller, device, scope, request.headers.get(READER_HEADER, "").strip()[:64]
+            )
             if caller is not None:
                 from . import enterprise
                 # an administrator-class role meets the admin allow-list whoever holds it (F-081): no device kind
@@ -680,6 +794,7 @@ def _authed(fn):
                                             {"type": "device", "id": device})
                     return _err(403, "forbidden", f"permission denied: {denied} required")
                 request.state.rbac_caller = caller
+                request.state.principal = dev_principal
             request.state.device = device
             # what this request changes is written as an event done by this device; only a change writes one
             # the name is looked up when an event is written, not for every request (pairing.devices() reads a file)
@@ -693,10 +808,12 @@ def _authed(fn):
             if raw_tok.startswith("fka_"):
                 from .setup_page import SetupPage
                 client_ip = await run_in_threadpool(SetupPage._effective_client_ip, request)
-                sa = await run_in_threadpool(_verify_service_account_token, raw_tok, client_ip)
+                sa, sa_principal = await run_in_threadpool(_verify_service_account_token, raw_tok, client_ip)
                 if sa is not None:
                     from . import enterprise
-                    if await run_in_threadpool(enterprise.rbac.is_admin_role, sa.get("role", "")):
+                    if (sa_principal is not None and sa_principal.admin_class) or await run_in_threadpool(
+                        enterprise.rbac.is_admin_role, sa.get("role", "")
+                    ):
                         denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
                         if denied_ip is not None:
                             return denied_ip
@@ -704,6 +821,7 @@ def _authed(fn):
                         return _err(403, "forbidden", "this route is for the web unit only")
                     sa_user = {**sa, "type": sa.get("type") or "service", "username": sa.get("name") or sa["id"]}
                     request.state.rbac_caller = sa_user
+                    request.state.principal = sa_principal
                     actor = {"type": "service", "id": sa["id"], "name": sa["name"]}
                     denied = await run_in_threadpool(_rbac_denied, sa_user, request.method, path)
                     if denied is not None:
@@ -715,7 +833,7 @@ def _authed(fn):
                     with event_sink.acting(actor):
                         return await fn(request)
                 return _err(401, "unauthorized", "invalid or revoked service account token")
-            user, err_code = await run_in_threadpool(_verify_enterprise_token, raw_tok)
+            user, principal, err_code = await run_in_threadpool(_verify_enterprise_token, raw_tok)
             if err_code == "session_expired":
                 return JSONResponse(
                     {"error": "session_expired", "code": "session_expired", "message": "your session has expired; sign in again"},
@@ -723,42 +841,44 @@ def _authed(fn):
                 )
             if user is not None:
                 from . import enterprise
-                if await run_in_threadpool(enterprise.rbac.is_admin_role, user.get("role", "")):
+                from .enterprise.auth import restrictions as ent_restrictions
+                if (principal is not None and principal.admin_class) or await run_in_threadpool(
+                    enterprise.rbac.is_admin_role, user.get("role", "")
+                ):
                     denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
                     if denied_ip is not None:
                         return denied_ip
-                must_pw = bool(user.get("must_change_password"))
-                must_mfa = bool(user.get("mfa_enroll_required"))
-                if must_pw and must_mfa:
-                    if path not in (
-                        "/api/auth/change-password",
-                        "/api/auth/mfa/enroll",
-                        "/api/auth/mfa/confirm",
-                        "/api/auth/me",
-                        "/api/auth/logout",
-                    ):
+                restr = principal.restrictions if principal is not None else tuple(user.get("restrictions") or ())
+                if restr and not ent_restrictions.allowed_during_restriction("api", request.method, path, restr):
+                    code = ent_restrictions.denial_code(restr)
+                    if code == "must_change_password":
                         return _err(403, "password_change_required", "password change required")
-                elif must_pw and path not in (
-                    "/api/auth/me",
-                    "/api/auth/logout",
-                    "/api/auth/change-password",
-                ):
-                    return _err(403, "password_change_required", "password change required")
-                elif must_mfa and path not in (
-                    "/api/auth/mfa/enroll",
-                    "/api/auth/mfa/confirm",
-                    "/api/auth/me",
-                    "/api/auth/logout",
-                ):
-                    return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, status_code=403)
+                    if code == "mfa_enroll_required":
+                        return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, status_code=403)
+                    return JSONResponse({"error": code, code: True}, status_code=403)
                 if path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS:
                     return _err(403, "forbidden", "this route is for the web unit only")
                 actor = {"type": "user", "id": user["id"], "name": user["username"]}
                 request.state.rbac_caller = user
+                request.state.principal = principal
                 denied = await run_in_threadpool(_rbac_denied, user, request.method, path)
                 if denied is not None:
                     await run_in_threadpool(_emit_auth_denied, path, request.method, denied, actor)
                     return _err(403, "forbidden", f"permission denied: {denied} required")
+                step_up = await run_in_threadpool(_step_up_denied, principal, request.method, path)
+                if step_up is not None:
+                    return JSONResponse(
+                        {
+                            "error": "step_up_required",
+                            "code": "step_up_required",
+                            "required_aal": int(step_up.get("required_aal", 2)),
+                            "max_age_s": int(step_up.get("max_age_s", 0)),
+                            "pending_ref": str(step_up.get("pending_ref", "")),
+                            "options": list(step_up.get("options") or []),
+                        },
+                        status_code=403,
+                        headers={"Cache-Control": "no-store"},
+                    )
                 request.state.user = user
                 request.state.device = f"user:{user['id']}"
                 request.state.token = raw_tok
@@ -1668,6 +1788,176 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
     async def info(request: Request):
         return JSONResponse(await run_in_threadpool(info_body))
 
+    def _client_ctx(request: Request, *, client_type: str = "api", surface: str = "api"):
+        from . import enterprise
+        from .enterprise.auth.types import ClientContext
+        from .setup_page import SetupPage
+        client_ip = SetupPage._effective_client_ip(request)
+        device_marker = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
+        net = enterprise.users.client_network(client_ip) if client_ip else ""
+        return ClientContext(
+            kind="client",
+            surface=surface,
+            client_type=client_type or "api",
+            client_ip=client_ip,
+            user_agent=request.headers.get("user-agent", ""),
+            network=net,
+            device_marker=device_marker,
+            origin=request.headers.get("origin", ""),
+        )
+
+    def _serialize_provider(prov) -> dict:
+        ui = prov.ui
+        return {
+            "id": prov.id,
+            "kind": prov.kind.value if hasattr(prov.kind, "value") else str(prov.kind),
+            "roles": sorted(prov.roles),
+            "phishing_resistant": bool(prov.phishing_resistant),
+            "ui": {
+                "label_key": ui.label_key,
+                "prompt_key": ui.prompt_key,
+                "input_kind": ui.input_kind,
+                "fields": list(ui.fields),
+            },
+        }
+
+    def _serialize_credential(cred) -> dict:
+        return {
+            "id": cred.id,
+            "user_id": cred.user_id,
+            "type": cred.type,
+            "state": cred.state,
+            "name": cred.name,
+            "created_at": cred.created_at.isoformat() if isinstance(cred.created_at, datetime) else cred.created_at,
+            "changed_at": cred.changed_at.isoformat() if isinstance(cred.changed_at, datetime) else cred.changed_at,
+            "last_used_at": cred.last_used_at.isoformat() if isinstance(cred.last_used_at, datetime) else cred.last_used_at,
+            "expires_at": cred.expires_at.isoformat() if isinstance(cred.expires_at, datetime) else cred.expires_at,
+        }
+
+    def _format_api_outcome(outcome, *, client_type: str = "api", exchange_shape: bool = False, legacy_mfa: bool = False) -> JSONResponse:
+        from . import enterprise
+        state = outcome.state
+        if state == "REFUSED":
+            status = int(outcome.http_status or 401)
+            code = outcome.error_code or (
+                "ent_db_unavailable" if status == 503 else
+                "rate_limited" if status == 429 else
+                "invalid_code" if exchange_shape else
+                "invalid_mfa_code" if legacy_mfa else
+                "invalid_credentials"
+            )
+            if status == 503 or code == "ent_db_unavailable":
+                return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
+            if code == "admins_local_only":
+                return _err(403, "admins_local_only", _admins_local_only_message(), code="admins_local_only")
+            if code == "admin_ip_denied" and status == 403:
+                return _err(403, "admin_ip_denied", "admin IP not allowed", code="admin_ip_denied")
+            if status == 429:
+                retry_after = max(1, int(outcome.retry_after_s or 1))
+                resp = JSONResponse(
+                    {"error": code, "code": code, "message": "rate limit exceeded", "retry_after": retry_after},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+                )
+                return resp
+            default_msg = (
+                "invalid or expired authorization code" if exchange_shape else
+                "invalid MFA code" if legacy_mfa else
+                "Invalid username or password"
+            )
+            resp = _err(status, code, default_msg, code=code)
+            if outcome.retry_after_s > 0:
+                resp.headers["Retry-After"] = str(max(1, int(outcome.retry_after_s)))
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+        if state == "CHALLENGE":
+            ch = outcome.challenge
+            ch_dict = (
+                {
+                    "provider_id": ch.provider_id,
+                    "input_kind": ch.input_kind,
+                    "data": dict(ch.data),
+                    "expires_at": ch.expires_at.isoformat() if isinstance(ch.expires_at, datetime) else ch.expires_at,
+                }
+                if ch is not None else None
+            )
+            return JSONResponse(
+                {
+                    "state": "CHALLENGE",
+                    "pending_ref": outcome.pending_ref,
+                    "challenge": ch_dict,
+                    "options": list(outcome.options),
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        if state == "NEED":
+            return JSONResponse(
+                {
+                    "state": "NEED",
+                    "mfa_required": True,
+                    "mfa_token": outcome.pending_ref,
+                    "pending_ref": outcome.pending_ref,
+                    "options": list(outcome.options),
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        sess = outcome.session or {}
+        prin = outcome.principal
+        user_id = prin.id if prin is not None else str(sess.get("user_id") or "")
+        username = prin.username if prin is not None else str(sess.get("username") or "")
+        role_id = prin.role_id if prin is not None else str(sess.get("role") or "")
+        perms = (
+            prin.permissions
+            if prin is not None and prin.permissions
+            else (enterprise.rbac.effective_permissions(role_id) if role_id else {})
+        )
+        restrictions = tuple(outcome.restrictions or (prin.restrictions if prin is not None else ()) or sess.get("restrictions") or ())
+        must_change = ("change_password" in restrictions) or bool(sess.get("must_change_password"))
+        mfa_enroll = ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required"))
+        if exchange_shape:
+            out: dict = {
+                "token": outcome.session_token,
+                "user": {"id": user_id, "username": username},
+                "role": role_id,
+                "permissions": [k for k, lvl in perms.items() if lvl > 0],
+                "must_change_password": must_change,
+            }
+            if mfa_enroll:
+                out["mfa_enroll_required"] = True
+            return JSONResponse(out, headers={"Cache-Control": "no-store"})
+        out = {
+            "token": outcome.session_token,
+            "user": {"id": user_id, "username": username},
+            "role": role_id,
+            "permissions": [k for k, lvl in perms.items() if lvl > 0],
+            "client": client_type or str(sess.get("client_type") or "api"),
+        }
+        if mfa_enroll:
+            out["mfa_enroll_required"] = True
+        if must_change:
+            out["must_change_password"] = True
+        if "enrol_phr" in restrictions:
+            out["phr_enroll_required"] = True
+        if restrictions:
+            out["restrictions"] = list(restrictions)
+        if outcome.device_marker:
+            out["device_marker"] = outcome.device_marker
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+    def _map_factor_exception(exc: Exception) -> JSONResponse:
+        mapped = _store_error_response(exc)
+        if mapped is not None:
+            return mapped
+        if isinstance(exc, KeyError):
+            return _err(400, "provider_unknown", f"unknown authentication provider: {exc}", code="provider_unknown")
+        status = getattr(exc, "status", None)
+        code = getattr(exc, "code", None)
+        if status is not None or code is not None:
+            return _err(int(status or 400), str(code or "bad_request"), str(exc) or str(code or "bad_request"), code=str(code or "bad_request"))
+        if isinstance(exc, ValueError):
+            return _err(400, "bad_request", str(exc), code="bad_request")
+        raise exc
+
     @_handle
     async def auth_login(request: Request):
         if "enterprise" not in on:
@@ -1676,6 +1966,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         username = body.get("username")
         password = body.get("password")
         client = _opt(body, "client", str, "api")
+        raw_provider = _opt(body, "provider", str, "")
         if not isinstance(username, str) or not username.strip():
             raise BadRequest("username is required", "username")
         if not isinstance(password, str) or not password:
@@ -1683,229 +1974,38 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if len(password) > 256:
             raise BadRequest("password is too long", "password")
         from . import enterprise
-        from .setup_page import SetupPage
         if len(username) > enterprise.users.MAX_USERNAME_LEN:
             raise BadRequest("username is too long", "username")
 
-        # the device marker a full sign-in gave this client earlier (P9, F-068), if it sends it back
-        device = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
+        def _run():
+            from .enterprise import store as ent_store
+            from .enterprise.auth import signin
+            ctx = _client_ctx(request, client_type=client, surface="api")
+            proof = {"username": username.strip(), "password": password}
+            if raw_provider:
+                pid = "password" if raw_provider == "local" else raw_provider
+                return signin.begin(pid, proof, ctx)
+            pub = ent_store.get("service").read.public_policy()
+            toggles = set(pub.toggles_on)
+            if "local_accounts" in toggles:
+                outcome = signin.begin("password", proof, ctx)
+                if (
+                    outcome.state == "REFUSED"
+                    and outcome.http_status == 401
+                    and outcome.error_code in ("invalid_credentials", "not_found", "non_local", "factor_not_applicable")
+                    and "ldap_sso" in toggles
+                ):
+                    return signin.begin("ldap", proof, ctx)
+                return outcome
+            if "ldap_sso" in toggles:
+                return signin.begin("ldap", proof, ctx)
+            return signin.begin("password", proof, ctx)
 
-        def _login_prelude() -> tuple[JSONResponse | None, str, str]:
-            """The cheap refusals, before the try queues for its account: the address's rate limit, then a locked
-            account or this network's own administrator delay (answered as a wrong password, same work)."""
-            pol = enterprise.policy.load_policy()
-            pw_cfg = pol.get("password") or {}
-            client_ip = SetupPage._effective_client_ip(request)
-            retry_after = enterprise.sessions.check_ip_rate_limit(
-                client_ip,
-                "auth_login",
-                int(pw_cfg.get("ip_rate_max", 20)),
-                int(pw_cfg.get("ip_rate_window_s", 300)),
-            )
-            if retry_after > 0:
-                return JSONResponse(
-                    {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
-                    status_code=429,
-                    headers={"Retry-After": str(retry_after)},
-                ), client_ip, "unknown"
-            refuse, lane = enterprise.users.login_precheck(name=username.strip(), client=client_ip, policy=pol,
-                                                           device=device)
-            if refuse:
-                enterprise.users.dummy_verify(password)
-                enterprise.users.directory_lookup_only(username.strip(), pol)
-                try:
-                    event_sink.emit(
-                        "auth.login_failed",
-                        {"type": "hub", "id": username.strip()},
-                        {"username": username.strip(), "method": "local", "ip": client_ip, "reason": "locked"},
-                        actor={"type": "hub", "id": "", "name": ""},
-                    )
-                except Exception:
-                    pass
-                return _err(401, "invalid_credentials", "Invalid username or password"), client_ip, "unknown"
-            return None, client_ip, lane
-
-        def _do_login() -> dict | JSONResponse:
-            pol = enterprise.policy.load_policy()
-            toggles = pol.get("toggles") or {}
-            pw_cfg = pol.get("password") or {}
-            client_ip = SetupPage._effective_client_ip(request)
-            uname = username.strip()
-            user = None
-            auth_method = "local"
-            ldap_reservations: list = []
-            try:
-                if toggles.get("local_accounts"):
-                    # the admin allow-list is decided before the password is checked, with the same answer as a
-                    # wrong password, so a refused address learns nothing and clears nothing
-                    local_rec = enterprise.users.get_by_username(uname)
-                    if (
-                        local_rec is not None
-                        and local_rec.get("source") == "local"
-                        and enterprise.rbac.is_admin_role(local_rec.get("role", ""))
-                        and _admin_allowlist_denied_global(request) is not None
-                    ):
-                        enterprise.users.dummy_verify(password)
-                        enterprise.users.directory_lookup_only(uname, pol)
-                        raise enterprise.users.AuthError("Invalid username or password", reason="admin_ip_denied")
-                    try:
-                        with enterprise.users.account_lock(uname):
-                            user = enterprise.users.authenticate_local(
-                                uname, password, policy=pol, client=client_ip, tarpit=False, device=device,
-                            )
-                        if user.pop("mfa_marker_current", True) is False:
-                            # the MFA marker lives in /etc, which only the root helper writes: its own password check
-                            # of this login writes it, as a Setup Console login does
-                            try:
-                                _call_setup_helper({"op": "enterprise_auth_local", "username": uname, "password": password})
-                            except Exception:  # noqa: BLE001 - the login itself is decided already
-                                log.warning("MFA marker of %s not written by the setup helper", uname)
-                    except demo.DemoError:
-                        raise
-                    except enterprise.users.AuthError as local_err:
-                        if not toggles.get("ldap_sso") or getattr(local_err, "reason", None) not in ("not_found", "non_local"):
-                            # the login stops at a local account: spend the directory round trip a missing name costs
-                            enterprise.users.directory_lookup_only(uname, pol)
-                            raise local_err
-                elif not toggles.get("ldap_sso"):
-                    raise enterprise.users.UserError("Local and LDAP login are disabled")
-
-                if user is None:
-                    ldap_cfg = pol.get("ldap") or {}
-                    bind_pw = enterprise.users.get_secret("ldap_bind_pw") or ""
-                    ca_pem = enterprise.users.get_secret("ca_bundle") or ""
-                    auth_method = "ldap"
-                    ext, ldap_reservations = enterprise.users.authenticate_ldap_locked(
-                        uname, password, ldap_cfg, bind_pw=bind_pw, ca_pem=ca_pem, policy=pol, client=client_ip,
-                        tarpit=False, device=device,
-                    )
-                    if ldap_cfg.get("jit_provision", True):
-                        user = enterprise.users.upsert_external_user(
-                            "ldap",
-                            ext["external_id"],
-                            ext["username"],
-                            ext["role"],
-                            display_name=ext.get("display_name", ""),
-                            email=ext.get("email", ""),
-                        )
-                    else:
-                        enterprise.users.migrate_federated_ids()
-                        user = enterprise.users.get_by_username(ext["username"])
-                        if (
-                            user is None
-                            or not user.get("active", True)
-                            or user.get("source") != "ldap"
-                            or (user.get("external_id")
-                                and not enterprise.users.external_id_matches(user, "ldap", ext["external_id"]))
-                        ):
-                            raise enterprise.users.AuthError("Account not provisioned or disabled", reason="not_provisioned")
-            except demo.DemoError:
-                raise
-            except Exception as exc:
-                try:
-                    reason = getattr(exc, "reason", None) or getattr(exc, "code", None) or "bad_credentials"
-                    event_sink.emit(
-                        "auth.login_failed",
-                        {"type": "hub", "id": uname},
-                        {"username": uname, "method": auth_method, "ip": client_ip, "reason": str(reason)},
-                        actor={"type": "hub", "id": "", "name": ""},
-                    )
-                except Exception:
-                    pass
-                raise
-
-            if enterprise.rbac.is_admin_role(user.get("role", "")):
-                denied = _admin_allowlist_denied_global(request)
-                if denied is not None:
-                    try:
-                        event_sink.emit(
-                            "auth.login_failed",
-                            {"type": "hub", "id": uname},
-                            {"username": uname, "method": auth_method, "ip": client_ip, "reason": "admin_ip_denied"},
-                            actor={"type": "hub", "id": "", "name": ""},
-                        )
-                    except Exception:
-                        pass
-                    return _err(401, "invalid_credentials", "Invalid username or password")
-
-            # a local second factor is for local accounts only; an SSO or LDAP sign-in has its provider's
-            is_local = auth_method == "local"
-            mfa_enrolled = is_local and bool(user.get("mfa_enabled"))
-            mfa_required = mfa_enrolled or (is_local and enterprise.sessions.local_mfa_required(toggles, user))
-            if mfa_enrolled:
-                mfa_token = enterprise.sessions.create_mfa_challenge(user, auth_method, client_type=client)
-                return {"mfa_required": True, "mfa_token": mfa_token}
-
-            mfa_enroll_needed = bool(mfa_required and not mfa_enrolled)
-            max_age_days = int(pw_cfg.get("max_age_days") or 0)
-            expired = enterprise.users.is_password_expired(user, max_age_days)
-            must_change = bool(user.get("must_change_password")) or expired
-            raw_token, _sess = enterprise.sessions.create_session(
-                user,
-                kind="client",
-                auth_method=auth_method,
-                client_ip=client_ip,
-                user_agent=request.headers.get("user-agent", ""),
-                must_change_password=must_change,
-                mfa_enroll_required=mfa_enroll_needed,
-                mfa_satisfied=False,     # a password alone: refused once the account has a second factor (F-064)
-            )
-            if ldap_reservations:
-                enterprise.users.clear_reservations(ldap_reservations, client_ip)
-            device_out = device or enterprise.users.new_device_marker()
-            enterprise.users.remember_network(user["id"], client_ip, device_out)
-            try:
-                event_sink.emit(
-                    "auth.login",
-                    {"type": "hub", "id": uname},
-                    {"method": auth_method, "ip": client_ip, "surface": client or "api"},
-                    actor={"type": "user", "id": user["id"], "name": user["username"]},
-                )
-            except Exception:
-                pass
-            perms = enterprise.rbac.effective_permissions(user["role"])
-            out: dict = {
-                "token": raw_token,
-                "user": {"id": user["id"], "username": user["username"]},
-                "role": user["role"],
-                "permissions": [k for k, lvl in perms.items() if lvl > 0],
-                "client": client,
-            }
-            if mfa_enroll_needed:
-                out["mfa_enroll_required"] = True
-            if must_change:
-                out["must_change_password"] = True
-            if device_out != device:
-                out["device_marker"] = device_out    # send it back in the device header on later sign-ins
-            return out
-
-        from .enterprise import login_gate
         try:
-            refused, pre_ip, pre_lane = await run_in_threadpool(_login_prelude)
-        except Exception as e:  # noqa: BLE001 - auth errors return 401
-            return _err(401, "invalid_credentials", str(e) or "invalid username or password")
-        if refused is not None:
-            return refused
-        try:
-            # one try at a time per account, waited for on the event loop (no worker thread held while waiting), in
-            # its network's lane: a network that signed in before is served first and never refused
-            async with login_gate.account_gate(
-                username, enterprise.users.client_network(pre_ip), lane=pre_lane,
-            ):
-                if pre_lane != "proven":   # a network that signed in before carries no account-wide slow-down
-                    delay = await run_in_threadpool(lambda: enterprise.users.tarpit_seconds(name=username))
-                    await login_gate.slow_down(username, delay)
-                res = await run_in_threadpool(_do_login)
-        except login_gate.GateFull:
-            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password"))
-        except demo.DemoError as e:
-            return _err(409, e.code, e.message)
-        except Exception as e:  # noqa: BLE001 - auth errors return 401
-            code = getattr(e, "code", None) or "invalid_credentials"
-            return _err(401, str(code), str(e) or "invalid username or password")
-        if isinstance(res, JSONResponse):
-            return res
-        return JSONResponse(res)
+            outcome = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return _format_api_outcome(outcome, client_type=client)
 
     @_handle
     async def auth_mfa_verify(request: Request):
@@ -1919,7 +2019,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if "enterprise" not in on:
             return _module_off("enterprise")
         body = await _json(request)
-        mfa_token = body.get("mfa_token")
+        mfa_token = body.get("mfa_token") or body.get("pending_ref")
         code = body.get("code")
         recovery_code = body.get("recovery_code")
         if not isinstance(mfa_token, str) or not mfa_token.strip():
@@ -1928,199 +2028,29 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         has_recovery = isinstance(recovery_code, str) and bool(recovery_code.strip())
         if not has_code and not has_recovery:
             raise BadRequest("code or recovery_code is required", "code")
-        from . import enterprise
-        from .setup_page import SetupPage
 
-        device = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
+        def _run():
+            from .enterprise.auth import signin
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            provider_id = "totp" if has_code else "recovery"
+            proof = {"code": code.strip()} if has_code else {"recovery_code": recovery_code.strip()}
+            return signin.continue_step(mfa_token.strip(), provider_id, proof, ctx)
 
-        def _mfa_prelude() -> tuple[JSONResponse | None, dict | None, str, str]:
-            """The cheap refusals before the verification queues: the address's rate limit, then this network's own
-            administrator delay or a locked account."""
-            pol = enterprise.policy.load_policy()
-            pw_cfg = pol.get("password") or {}
-            client_ip = SetupPage._effective_client_ip(request)
-            retry_after = enterprise.sessions.check_ip_rate_limit(
-                client_ip,
-                "mfa_verify",
-                int(pw_cfg.get("ip_rate_max", 20)),
-                int(pw_cfg.get("ip_rate_window_s", 300)),
-            )
-            if retry_after > 0:
-                return JSONResponse(
-                    {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
-                    status_code=429,
-                    headers={"Retry-After": str(retry_after)},
-                ), None, client_ip, "unknown"
-            pre = enterprise.sessions.peek_mfa_challenge(mfa_token.strip())
-            if pre is None:
-                return None, None, client_ip, "unknown"
-            refuse, lane = enterprise.users.login_precheck(user_id=pre["user_id"], client=client_ip, policy=pol,
-                                                           device=device)
-            if refuse:
-                return _err(429, "account_locked", "account is temporarily locked due to failed attempts"), pre, client_ip, "unknown"
-            return None, pre, client_ip, lane
-
-        def _do_mfa_verify() -> dict | JSONResponse:
-            pol = enterprise.policy.load_policy()
-            pw_cfg = pol.get("password") or {}
-            client_ip = SetupPage._effective_client_ip(request)
-            tok = mfa_token.strip()
-            # the account's gate (async, in the route) and lock are held across the check, never the challenge lock
-            pre = enterprise.sessions.peek_mfa_challenge(tok)
-            acct_lock = enterprise.users.account_lock(pre["username"]) if pre is not None else contextlib.nullcontext()
-            with acct_lock:
-                with enterprise.mfa._MFA_CHALLENGE_LOCK:
-                    challenge = enterprise.sessions.peek_mfa_challenge(tok)
-                    if challenge is None:
-                        try:
-                            event_sink.emit(
-                                "auth.mfa_failed",
-                                {"type": "hub", "id": "mfa"},
-                                {"username": "", "method": "totp", "ip": client_ip, "reason": "invalid_token"},
-                                actor={"type": "hub", "id": "", "name": ""},
-                            )
-                        except Exception:
-                            pass
-                        return _err(401, "invalid_mfa_token", "invalid or expired MFA challenge")
-                    internal_user = enterprise.users.get_user_internal(challenge["user_id"])
-                    if internal_user is None or internal_user.get("active") is not True:
-                        return _err(401, "account_disabled", "account is disabled")
-                    if not internal_user.get("mfa_enabled"):
-                        return _err(401, "mfa_not_enabled", "MFA is not enabled for this user")
-                    method_used = "totp" if has_code else "recovery"
-                    # a wrong code counts against the account, like a wrong password, whatever challenge or address
-                    acct_retry = enterprise.sessions.check_ip_rate_limit(
-                        "user:" + internal_user["id"],
-                        "mfa_verify_account",
-                        int(pw_cfg.get("ip_rate_max", 20)),
-                        int(pw_cfg.get("ip_rate_window_s", 300)),
-                    )
-                    if acct_retry > 0:
-                        return JSONResponse(
-                            {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": acct_retry},
-                            status_code=429,
-                            headers={"Retry-After": str(acct_retry)},
-                        )
-                    try:
-                        stamp = enterprise.users.reserve_attempt(
-                            internal_user["id"],
-                            admin=enterprise.rbac.is_admin_role(internal_user.get("role", "")),
-                            policy=pol,
-                            client=client_ip,
-                            sleep=False,
-                            device=device,
-                        )
-                    except enterprise.users.AuthError:
-                        try:
-                            event_sink.emit(
-                                "auth.mfa_failed",
-                                {"type": "hub", "id": challenge["username"]},
-                                {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "locked"},
-                                actor={"type": "hub", "id": "", "name": ""},
-                            )
-                        except Exception:
-                            pass
-                        return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
-                    code_or_recovery = code.strip() if has_code else recovery_code.strip()
-                    # the admin allow-list is decided before the code is checked, with the answer of a wrong code
-                    # (F-116): an address outside it learns nothing about the code
-                    ip_denied = (
-                        enterprise.rbac.is_admin_role(internal_user.get("role", ""))
-                        and _admin_allowlist_denied_global(request) is not None
-                    )
-                    verified = not ip_denied and enterprise.mfa.verify_user_mfa(challenge["user_id"], code_or_recovery)
-                    if not verified:
-                        if enterprise.mfa.record_challenge_failure(tok):
-                            enterprise.sessions.consume_mfa_challenge(tok)
-                        try:
-                            event_sink.emit(
-                                "auth.mfa_failed",
-                                {"type": "hub", "id": challenge["username"]},
-                                {"username": challenge["username"], "method": method_used, "ip": client_ip,
-                                 "reason": "admin_ip_denied" if ip_denied else "bad_code"},
-                                actor={"type": "hub", "id": "", "name": ""},
-                            )
-                        except Exception:
-                            pass
-                        return _err(401, "invalid_mfa_code", "invalid MFA code")
-                    consumed = enterprise.sessions.consume_mfa_challenge(tok)
-                    enterprise.mfa.clear_challenge_failures(tok)
-            if consumed is None:
-                return _err(401, "invalid_mfa_token", "invalid or expired MFA challenge")
-            challenge = consumed
-            pub_user = enterprise.users.get_user(internal_user["id"])
-            if pub_user is None or pub_user.get("active") is not True:
-                return _err(401, "account_disabled", "account is disabled")
-            if enterprise.rbac.is_admin_role(pub_user.get("role", "")):
-                denied = _admin_allowlist_denied_global(request)
-                if denied is not None:
-                    return denied
-            enterprise.users.clear_attempts(pub_user["id"], client_ip, stamp)
-            device_out = device or enterprise.users.new_device_marker()
-            enterprise.users.remember_network(pub_user["id"], client_ip, device_out)
-            max_age_days = int(pw_cfg.get("max_age_days") or 0)
-            expired = enterprise.users.is_password_expired(pub_user, max_age_days)
-            must_change = bool(pub_user.get("must_change_password")) or expired
-            raw_token, _sess = enterprise.sessions.create_session(
-                pub_user,
-                kind="client",
-                auth_method=challenge.get("auth_method") or "local",
-                client_ip=client_ip,
-                user_agent=request.headers.get("user-agent", ""),
-                must_change_password=must_change,
-                mfa_satisfied=True,
-            )
-            try:
-                event_sink.emit(
-                    "auth.login",
-                    {"type": "hub", "id": pub_user["username"]},
-                    {"method": challenge.get("auth_method") or "local", "ip": client_ip, "surface": challenge.get("client_type") or "api"},
-                    actor={"type": "user", "id": pub_user["id"], "name": pub_user["username"]},
-                )
-            except Exception:
-                pass
-            perms = enterprise.rbac.effective_permissions(pub_user["role"])
-            out: dict = {
-                "token": raw_token,
-                "user": {"id": pub_user["id"], "username": pub_user["username"]},
-                "role": pub_user["role"],
-                "permissions": [k for k, lvl in perms.items() if lvl > 0],
-                "client": challenge.get("client_type") or "api",
-            }
-            if must_change:
-                out["must_change_password"] = True
-            if device_out != device:
-                out["device_marker"] = device_out
-            return out
-
-        from .enterprise import login_gate
-        refused, pre, pre_ip, pre_lane = await run_in_threadpool(_mfa_prelude)
-        if refused is not None:
-            return refused
         try:
-            # one verification at a time per account, waited for on the event loop, in its client network's lane; the
-            # administrator slow-down is slept here, never under the challenge lock every user's verification needs
-            async with (login_gate.account_gate(pre["username"], enterprise.users.client_network(pre_ip), lane=pre_lane)
-                        if pre is not None else contextlib.nullcontext()):
-                if pre is not None and pre_lane != "proven":
-                    delay = await run_in_threadpool(lambda: enterprise.users.tarpit_seconds(user_id=pre["user_id"]))
-                    await login_gate.slow_down(pre["username"], delay)
-                res = await run_in_threadpool(_do_mfa_verify)
-        except login_gate.GateFull:
-            return _gate_full(_err(401, "invalid_mfa_code", "invalid MFA code"))
-        if isinstance(res, JSONResponse):
-            return res
-        return JSONResponse(res)
+            outcome = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return _format_api_outcome(outcome, legacy_mfa=True)
 
     @_authed
     async def auth_mfa_enroll(request: Request):
         if "enterprise" not in on:
             return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
         user = getattr(request.state, "user", None)
-        if user is None or not user.get("session_id"):
+        if principal is None or getattr(principal, "type", None) != "user" or user is None or not user.get("session_id"):
             return _err(403, "forbidden", "enterprise user session required")
-        from . import enterprise, http_body
-        from .setup_page import SetupPage
+        from . import http_body
         try:
             body = await http_body.read_json_object(request, http_body.DEFAULT_JSON_CAP, allow_empty=True)
         except http_body.BadBody as e:
@@ -2132,105 +2062,36 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if len(enrol_code) > 64:
             raise BadRequest("enrol_code is too long", "enrol_code")
 
-        def _do_enroll() -> dict | JSONResponse:
-            internal_user = enterprise.users.get_user_internal(user["id"])
-            if internal_user is None:
-                return _err(401, "unauthorized", "authentication required")
-            if (internal_user.get("source") or "local") != "local":
-                return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
-            # E11 b: the root helper makes and keeps the seed and checks the enrolment or current code
-            got = _call_setup_helper({"op": "enterprise_mfa_enrol_begin",
-                                      "enterprise_session": getattr(request.state, "token", "") or "",
-                                      "user_id": user["id"], "enrol_code": enrol_code, "current_code": current_code})
-            if got is not None:
-                if not got.get("ok"):
-                    return _err(int(got.get("status") or 400), str(got.get("code") or "mfa_enroll_failed"),
-                                str(got.get("error") or "MFA enrolment failed"))
-                if got.get("secret") and got.get("uri"):
-                    return {"ok": True, "secret": got["secret"], "uri": got["uri"],
-                            "qr_svg": enterprise.mfa.qr_svg(got["uri"]), "recovery_codes": got.get("recovery_codes") or []}
-            # no root helper here (a dev PC): the kit's own enrolment, which the root helper never seals (E11 e)
-            if not internal_user.get("mfa_enabled") and enterprise.mfa.FIRST_ENROL_NEEDS_CODE:
-                # a first enrolment needs the administrator's single-use code: the password alone binds nothing
-                pol = enterprise.policy.load_policy()
-                pw_cfg = pol.get("password") or {}
-                client_ip = SetupPage._effective_client_ip(request)
-                retry_after = enterprise.sessions.check_ip_rate_limit(
-                    client_ip,
-                    "mfa_enroll",
-                    int(pw_cfg.get("ip_rate_max", 20)),
-                    int(pw_cfg.get("ip_rate_window_s", 300)),
-                )
-                if retry_after > 0:
-                    return JSONResponse(
-                        {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
-                        status_code=429,
-                        headers={"Retry-After": str(retry_after)},
-                    )
-                if not enrol_code.strip():
-                    return _err(403, "enrol_code_required", "an enrolment code from an administrator is required")
-                try:
-                    stamp = enterprise.users.reserve_attempt(
-                        user["id"], admin=enterprise.rbac.is_admin_role(internal_user.get("role", "")), policy=pol,
-                        client=client_ip,
-                    )
-                except enterprise.users.AuthError:
-                    return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
-                if not enterprise.mfa.consume_enrol_code(user["id"], enrol_code):
-                    return _err(403, "invalid_enrol_code", "invalid or expired enrolment code")
-                enterprise.users.refund_attempt(user["id"], stamp, client=client_ip)
-            if internal_user.get("mfa_enabled"):
-                pol = enterprise.policy.load_policy()
-                pw_cfg = pol.get("password") or {}
-                client_ip = SetupPage._effective_client_ip(request)
-                retry_after = enterprise.sessions.check_ip_rate_limit(
-                    client_ip,
-                    "mfa_enroll",
-                    int(pw_cfg.get("ip_rate_max", 20)),
-                    int(pw_cfg.get("ip_rate_window_s", 300)),
-                )
-                if retry_after > 0:
-                    return JSONResponse(
-                        {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
-                        status_code=429,
-                        headers={"Retry-After": str(retry_after)},
-                    )
-                code = current_code.strip()
-                if not code:
-                    return _err(403, "forbidden", "current MFA code is required to re-enroll")
-                try:   # reserved before the check, as a login is (F-105): parallel wrong codes all count
-                    stamp = enterprise.users.reserve_session_secret(user["id"], client_ip, pol)
-                except enterprise.users.AuthError:
-                    return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
-                if not enterprise.mfa.verify_user_mfa(user["id"], code):
-                    return _err(403, "forbidden", "current MFA code is required to re-enroll")
-                enterprise.users.refund_attempt(user["id"], stamp, clear=True, client=client_ip)
-            info = enterprise.mfa.begin_enrollment(user["id"], user["username"])
-            secret = info["secret"]
-            recovery_hashes = list(
-                info.get("recovery_hashes")
-                or [enterprise.mfa._hash_recovery_code(c) for c in (info.get("recovery_codes") or [])]
-            )
-            enterprise.mfa.store_enroll_pending(user["id"], secret, recovery_hashes)
-            return {
-                "ok": True,
-                "secret": secret,
-                "uri": info["uri"],
-                "qr_svg": info["qr_svg"],
-                "recovery_codes": info["recovery_codes"],
+        def _run():
+            from .enterprise.auth import signin
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            req_data = {
+                "enrol_code": enrol_code,
+                "current_code": current_code,
+                "enterprise_session": getattr(request.state, "token", "") or "",
             }
+            return signin.enrol_begin(principal, "totp", req_data, ctx)
 
-        res = await run_in_threadpool(_do_enroll)
-        if isinstance(res, JSONResponse):
-            return res
-        return JSONResponse(res, headers={"Cache-Control": "no-store"})
+        try:
+            ch = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        data = dict(ch.data or {})
+        out: dict = {"ok": True, **data}
+        if ch.credential_id:
+            out["credential_id"] = ch.credential_id
+        if data.get("uri") and not data.get("qr_svg"):
+            from .enterprise import mfa as ent_mfa
+            out["qr_svg"] = ent_mfa.qr_svg(data["uri"])
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     @_authed
     async def auth_mfa_confirm(request: Request):
         if "enterprise" not in on:
             return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
         user = getattr(request.state, "user", None)
-        if user is None or not user.get("session_id"):
+        if principal is None or getattr(principal, "type", None) != "user" or user is None or not user.get("session_id"):
             return _err(403, "forbidden", "enterprise user session required")
         body = await _json(request)
         if body.get("secret") is not None:
@@ -2240,120 +2101,33 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             raise BadRequest("code is required", "code")
         if len(code.strip()) > 32:
             raise BadRequest("code is too long", "code")
-        from . import enterprise
-        from .setup_page import SetupPage
+        cred_id = _opt(body, "credential_id", str, "")
 
-        def _do_confirm() -> dict | JSONResponse:
-            pol = enterprise.policy.load_policy()
-            pw_cfg = pol.get("password") or {}
-            client_ip = SetupPage._effective_client_ip(request)
-            retry_after = enterprise.sessions.check_ip_rate_limit(
-                client_ip,
-                "mfa_confirm",
-                int(pw_cfg.get("ip_rate_max", 20)),
-                int(pw_cfg.get("ip_rate_window_s", 300)),
-            )
-            if retry_after > 0:
-                return JSONResponse(
-                    {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
-                    status_code=429,
-                    headers={"Retry-After": str(retry_after)},
-                )
-            owner = enterprise.users.get_user(user["id"])
-            if owner is None or (owner.get("source") or "local") != "local":
-                return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
-            pending = enterprise.mfa.get_enroll_pending(user["id"])
-            if not pending:
-                # the root helper's enrolment (E11 b): it checks the code against the seed it keeps
-                done = _call_setup_helper({"op": "enterprise_mfa_enrol_confirm",
-                                           "enterprise_session": getattr(request.state, "token", "") or "",
-                                           "user_id": user["id"], "code": code.strip()})
-                if done is None or not done.get("ok") or done.get("enrolled") is not True:
-                    if done is not None and not done.get("ok") and done.get("status") != 400:
-                        return _err(int(done.get("status") or 400), "mfa_enroll_failed",
-                                    str(done.get("error") or "MFA enrolment failed"))
-                    if done is not None and not done.get("ok"):
-                        return _err(400, "invalid_mfa_code", "invalid TOTP verification code")
-                    raise BadRequest("no pending MFA enrollment; call /api/auth/mfa/enroll first", "code")
-                enterprise.users.set_user_mfa(user["id"], True, enterprise.mfa.ROOT_SEED, [], 0)
-                enterprise.sessions.confirm_mfa_enrolment(user["id"], user.get("session_id"))
-                enterprise.sessions.sync_user_sessions(user["id"], mfa_enrolled=True)
-                try:
-                    event_sink.emit(
-                        "auth.mfa_enrolled",
-                        {"type": "hub", "id": user["username"]},
-                        {"username": user["username"], "method": "totp"},
-                        actor={"type": "user", "id": user["id"], "name": user["username"]},
-                    )
-                except Exception:
-                    pass
-                return {"ok": True}
-            secret, recovery_hashes = pending
-            ok, step = enterprise.mfa.verify_totp(secret, code.strip(), last_step=0)
-            if not ok:
-                enterprise.mfa.record_enroll_failure(user["id"])
-                return _err(400, "invalid_mfa_code", "invalid TOTP verification code")
-            secret_enc = enterprise.secrets_store.encrypt_secret(f"mfa:{user['id']}", secret)
-            # this session has just passed the new factor: marked before the account counts as enrolled, so the root
-            # helper's MFA marker write below (and every later call) still accepts it (F-064)
-            enterprise.sessions.confirm_mfa_enrolment(user["id"], user.get("session_id"), revoke_others=False)
-            try:
-                enterprise.users.set_user_mfa(user["id"], True, secret_enc, recovery_hashes, step)
-                # the account record's MFA marker lives in /etc, which only the root helper writes
-                try:
-                    _call_setup_helper({
-                        "op": "enterprise_mfa_set",
-                        "enterprise_session": getattr(request.state, "token", "") or "",
-                        "user_id": user["id"],
-                        "enabled": True,
-                        "secret_enc": secret_enc,
-                        "recovery_hashes": recovery_hashes,
-                        "last_step": step,
-                    })
-                except Exception:  # noqa: BLE001 - the store is written; the marker is set at the next console login
-                    log.warning("MFA marker for user %s not written by the setup helper", user["id"])
-            except PermissionError:
-                raw_tok = getattr(request.state, "token", "") or ""
-                reply = _call_setup_helper({
-                    "op": "enterprise_mfa_set",
-                    "enterprise_session": raw_tok,
-                    "user_id": user["id"],
-                    "enabled": True,
-                    "secret_enc": secret_enc,
-                    "recovery_hashes": recovery_hashes,
-                    "last_step": step,
-                })
-                if reply is None:
-                    raise
-                if not reply.get("ok"):
-                    status = int(reply.get("status") or 400)
-                    return _err(status, "mfa_enroll_failed", reply.get("error") or "MFA update failed")
-            enterprise.mfa.clear_enroll_failures(user["id"])
-            # this session passed the new factor; every other session of the account goes (F-064)
-            enterprise.sessions.confirm_mfa_enrolment(user["id"], user.get("session_id"))
-            enterprise.mfa.pop_enroll_pending(user["id"])
-            try:
-                event_sink.emit(
-                    "auth.mfa_enrolled",
-                    {"type": "hub", "id": user["username"]},
-                    {"username": user["username"], "method": "totp"},
-                    actor={"type": "user", "id": user["id"], "name": user["username"]},
-                )
-            except Exception:
-                pass
-            return {"ok": True}
+        def _run():
+            from .enterprise.auth import signin
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            proof = {
+                "code": code.strip(),
+                "enterprise_session": getattr(request.state, "token", "") or "",
+                "session_id": user.get("session_id") or "",
+            }
+            if cred_id:
+                proof["credential_id"] = cred_id
+            return signin.enrol_finish(principal, "totp", proof, ctx)
 
-        res = await run_in_threadpool(_do_confirm)
-        if isinstance(res, JSONResponse):
-            return res
-        return JSONResponse(res, headers={"Cache-Control": "no-store"})
+        try:
+            cred = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return JSONResponse({"ok": True, "credential": _serialize_credential(cred)}, headers={"Cache-Control": "no-store"})
 
     @_authed
     async def auth_change_password(request: Request):
         if "enterprise" not in on:
             return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
         user = getattr(request.state, "user", None)
-        if user is None or not user.get("session_id"):
+        if principal is None or getattr(principal, "type", None) != "user" or user is None or not user.get("session_id"):
             return _err(403, "forbidden", "enterprise user session required")
         body = await _json(request)
         current_pw = body.get("current_password")
@@ -2364,69 +2138,29 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             raise BadRequest("new_password is required", "new_password")
         if len(current_pw) > 256 or len(new_pw) > 256:
             raise BadRequest("password is too long", "new_password")
-        from . import enterprise
-        from .setup_page import SetupPage
 
-        def _do_change() -> dict | JSONResponse:
-            pol = enterprise.policy.load_policy()
-            pw_cfg = pol.get("password") or {}
+        def _run():
+            from .enterprise.auth import helper_client
+            from .setup_page import SetupPage
             client_ip = SetupPage._effective_client_ip(request)
-            retry_after = enterprise.sessions.check_ip_rate_limit(
-                client_ip,
-                "change_password",
-                int(pw_cfg.get("ip_rate_max", 20)),
-                int(pw_cfg.get("ip_rate_window_s", 300)),
-            )
-            if retry_after > 0:
-                return JSONResponse(
-                    {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
-                    status_code=429,
-                    headers={"Retry-After": str(retry_after)},
-                )
-            try:   # reserved before the check, as a login is (F-105): parallel wrong passwords all count
-                stamp = enterprise.users.reserve_session_secret(user["id"], client_ip, pol)
-            except enterprise.users.AuthError:
-                return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
-            if not enterprise.users.verify_local_password(user["id"], current_pw):
-                return _err(401, "invalid_credentials", "current password is incorrect")
-            enterprise.users.refund_attempt(user["id"], stamp, clear=True, client=client_ip)
             raw_tok = getattr(request.state, "token", "") or ""
-            reply = _call_setup_helper({
-                "op": "enterprise_change_password",
-                "enterprise_session": raw_tok,
-                "user_id": user["id"],
-                "current_password": current_pw,
-                "new_password": new_pw,
-                "keep_session_id": user.get("session_id"),
-            })
-            if reply is not None:
-                if not reply.get("ok"):
-                    status = int(reply.get("status") or 400)
-                    code = "invalid_credentials" if status == 401 else "bad_password"
-                    return _err(status, code, reply.get("error") or "password change failed")
-            else:
-                try:
-                    enterprise.users.set_password(user["id"], new_pw, keep_session_id=user.get("session_id"))
-                except enterprise.users.UserError as exc:
-                    return _err(400, "bad_password", str(exc))
-            enterprise.sessions.clear_must_change_password(user["id"])
-            enterprise.sessions.revoke_user_sessions(user["id"], except_session_id=user.get("session_id"))
-            enterprise.users.clear_user_fails(user["id"])
-            try:
-                event_sink.emit(
-                    "enterprise.user_changed",
-                    {"type": "hub", "id": user["username"]},
-                    {"target": user["username"], "action": "password_changed", "role": user.get("role", "")},
-                    actor={"type": "user", "id": user["id"], "name": user["username"]},
-                )
-            except Exception:
-                pass
-            return {"ok": True}
+            return helper_client.call(
+                "enterprise_change_password",
+                {
+                    "user_id": principal.id,
+                    "current_password": current_pw,
+                    "new_password": new_pw,
+                    "keep_session_id": principal.session_id,
+                },
+                client=client_ip,
+                enterprise_session=raw_tok,
+            )
 
-        res = await run_in_threadpool(_do_change)
-        if isinstance(res, JSONResponse):
-            return res
-        return JSONResponse(res)
+        try:
+            await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     @_handle
     async def auth_exchange(request: Request):
@@ -2435,57 +2169,295 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         body = await _json(request)
         code = body.get("code")
         verifier = body.get("code_verifier")
+        redirect_uri = body.get("redirect_uri")
         if not isinstance(code, str) or not code.strip():
             raise BadRequest("code is required", "code")
         if not isinstance(verifier, str) or not verifier.strip():
             raise BadRequest("code_verifier is required", "code_verifier")
-        from . import enterprise
-        from .setup_page import SetupPage
+        if redirect_uri is not None and not isinstance(redirect_uri, str):
+            raise BadRequest("redirect_uri must be text", "redirect_uri")
 
-        def _do_exchange() -> dict | JSONResponse:
-            client_ip = SetupPage._effective_client_ip(request)
-            raw_token, sess = enterprise.sessions.exchange_pkce_code(code.strip(), verifier.strip())
-            if enterprise.rbac.is_admin_role(sess.get("role", "")):
-                denied = _admin_allowlist_denied_global(request)
-                if denied is not None:
-                    enterprise.sessions.revoke_session(sess["id"])
-                    return denied
-            perms = enterprise.rbac.effective_permissions(sess["role"])
-            try:
-                event_sink.emit(
-                    "auth.login",
-                    {"type": "hub", "id": sess["username"]},
-                    {"method": sess.get("auth_method") or "pkce", "ip": client_ip, "surface": sess.get("client_type") or "api"},
-                    actor={"type": "user", "id": sess["user_id"], "name": sess["username"]},
-                )
-            except Exception:
-                pass
-            return {
-                "token": raw_token,
-                "user": {"id": sess["user_id"], "username": sess["username"]},
-                "role": sess["role"],
-                "permissions": [k for k, lvl in perms.items() if lvl > 0],
-                "must_change_password": bool(sess.get("must_change_password")),
-            }
+        def _run():
+            from .enterprise.auth import signin
+            ctx = _client_ctx(request, client_type="client", surface="pkce")
+            return signin.exchange_pkce(code.strip(), verifier.strip(), redirect_uri.strip() if isinstance(redirect_uri, str) and redirect_uri.strip() else None, ctx)
 
         try:
-            res = await run_in_threadpool(_do_exchange)
-        except Exception as e:  # noqa: BLE001
-            try:
-                client_ip = await run_in_threadpool(SetupPage._effective_client_ip, request)
-                event_sink.emit(
-                    "auth.login_failed",
-                    {"type": "hub", "id": "pkce"},
-                    {"username": "", "method": "pkce", "ip": client_ip, "reason": "invalid_code"},
-                    actor={"type": "hub", "id": "", "name": ""},
-                )
-            except Exception:
-                pass
-            err_code = getattr(e, "code", None) or "invalid_code"
-            return _err(401, str(err_code), str(e) or "invalid or expired authorization code")
-        if isinstance(res, JSONResponse):
-            return res
-        return JSONResponse(res)
+            outcome = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return _format_api_outcome(outcome, exchange_shape=True)
+
+    # ---------- generic factor routes (Invariant 9) ----------
+    @_handle
+    async def auth_factors_available(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+
+        def _run():
+            from . import enterprise
+            from .enterprise.auth import registry
+            registry.ensure_builtins_loaded()
+            pol = enterprise.policy.load_policy()
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            role_filter = request.query_params.get("role") or None
+            if role_filter not in (None, "first", "second"):
+                raise BadRequest("role must be first or second", "role")
+            provs = registry.available(None, pol, ctx, role=role_filter)
+            return {"providers": [_serialize_provider(p) for p in provs]}
+
+        return JSONResponse(await run_in_threadpool(_run), headers={"Cache-Control": "no-store"})
+
+    @_handle
+    async def auth_factor_begin(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+        body = await _json(request)
+        provider_id = body.get("provider")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise BadRequest("provider is required", "provider")
+        client = _opt(body, "client", str, "api")
+        pkce_challenge = _opt(body, "pkce_challenge", str, "")
+        redirect_uri = _opt(body, "redirect_uri", str, "")
+        proof_or_init = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items() if k not in ("provider", "client", "pkce_challenge", "redirect_uri")
+        }
+
+        def _run():
+            from .enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id.strip())
+            ctx = _client_ctx(request, client_type=client, surface="api")
+            return signin.begin(
+                provider_id.strip(),
+                proof_or_init,
+                ctx,
+                pkce_challenge=pkce_challenge,
+                redirect_uri=redirect_uri,
+            )
+
+        try:
+            outcome = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return _format_api_outcome(outcome, client_type=client)
+
+    @_handle
+    async def auth_factor_verify(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+        body = await _json(request)
+        pending_ref = body.get("pending_ref") or body.get("mfa_token")
+        provider_id = body.get("provider")
+        if not isinstance(pending_ref, str) or not pending_ref.strip():
+            raise BadRequest("pending_ref is required", "pending_ref")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise BadRequest("provider is required", "provider")
+        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items() if k not in ("pending_ref", "mfa_token", "provider")
+        }
+
+        def _run():
+            from .enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id.strip())
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            return signin.continue_step(pending_ref.strip(), provider_id.strip(), proof, ctx)
+
+        try:
+            outcome = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return _format_api_outcome(outcome)
+
+    @_authed
+    async def auth_factors_list(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
+        if principal is None or getattr(principal, "type", None) != "user":
+            return _err(403, "forbidden", "enterprise user session required")
+
+        def _run():
+            from . import enterprise
+            from .enterprise.auth import registry
+            registry.ensure_builtins_loaded()
+            pol = enterprise.policy.load_policy()
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            provs = registry.available(None, pol, ctx)
+            creds = enterprise.users.list_credentials(principal.id) if hasattr(enterprise.users, "list_credentials") else []
+            return {
+                "credentials": [_serialize_credential(c) if not isinstance(c, dict) else c for c in creds],
+                "providers": [_serialize_provider(p) for p in provs],
+            }
+
+        return JSONResponse(await run_in_threadpool(_run), headers={"Cache-Control": "no-store"})
+
+    @_authed
+    async def auth_factor_enrol_begin(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
+        if principal is None or getattr(principal, "type", None) != "user":
+            return _err(403, "forbidden", "enterprise user session required")
+        body = await _json(request)
+        provider_id = body.get("provider")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise BadRequest("provider is required", "provider")
+        req_data = {k: v for k, v in body.items() if k != "provider"}
+        req_data.setdefault("enterprise_session", getattr(request.state, "token", "") or "")
+
+        def _run():
+            from .enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id.strip())
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            return signin.enrol_begin(principal, provider_id.strip(), req_data, ctx)
+
+        try:
+            ch = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return JSONResponse(
+            {
+                "ok": True,
+                "provider": ch.provider_id,
+                "credential_id": ch.credential_id,
+                "data": dict(ch.data or {}),
+                "expires_at": ch.expires_at.isoformat() if isinstance(ch.expires_at, datetime) else ch.expires_at,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @_authed
+    async def auth_factor_enrol_confirm(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
+        if principal is None or getattr(principal, "type", None) != "user":
+            return _err(403, "forbidden", "enterprise user session required")
+        body = await _json(request)
+        provider_id = body.get("provider")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise BadRequest("provider is required", "provider")
+        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items() if k != "provider"
+        }
+        proof = {
+            **proof,
+            "enterprise_session": getattr(request.state, "token", "") or "",
+            "session_id": principal.session_id or "",
+        }
+
+        def _run():
+            from .enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id.strip())
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            return signin.enrol_finish(principal, provider_id.strip(), proof, ctx)
+
+        try:
+            cred = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return JSONResponse({"ok": True, "credential": _serialize_credential(cred)}, headers={"Cache-Control": "no-store"})
+
+    @_authed
+    async def auth_factor_revoke(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
+        if principal is None or getattr(principal, "type", None) != "user":
+            return _err(403, "forbidden", "enterprise user session required")
+        cred_id = (request.path_params.get("credential_id") or "").strip()
+        if not cred_id:
+            raise BadRequest("credential_id is required", "credential_id")
+        from . import http_body
+        try:
+            body = await http_body.read_json_object(request, http_body.DEFAULT_JSON_CAP, allow_empty=True)
+        except http_body.BadBody as e:
+            raise BadRequest(str(e)) from None
+        target_user_id = _opt(body, "user_id", str, "") or principal.id
+        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items() if k != "user_id"
+        }
+        proof = {**proof, "enterprise_session": getattr(request.state, "token", "") or ""}
+
+        def _run():
+            from .enterprise.auth import signin
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            signin.revoke_credential(principal, target_user_id, cred_id, proof, ctx)
+
+        try:
+            await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return JSONResponse({"ok": True, "revoked": True}, headers={"Cache-Control": "no-store"})
+
+    @_authed
+    async def auth_step_up_begin(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
+        if principal is None or getattr(principal, "type", None) != "user":
+            return _err(403, "forbidden", "enterprise user session required")
+        body = await _json(request)
+        provider_id = body.get("provider")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise BadRequest("provider is required", "provider")
+
+        def _run():
+            from .enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id.strip())
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            return signin.step_up_begin(principal, provider_id.strip(), ctx)
+
+        try:
+            ch = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return JSONResponse(
+            {
+                "ok": True,
+                "challenge": {
+                    "provider_id": ch.provider_id,
+                    "input_kind": ch.input_kind,
+                    "data": dict(ch.data or {}),
+                    "expires_at": ch.expires_at.isoformat() if isinstance(ch.expires_at, datetime) else ch.expires_at,
+                },
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @_authed
+    async def auth_step_up_verify(request: Request):
+        if "enterprise" not in on:
+            return _module_off("enterprise")
+        principal = getattr(request.state, "principal", None)
+        if principal is None or getattr(principal, "type", None) != "user":
+            return _err(403, "forbidden", "enterprise user session required")
+        body = await _json(request)
+        provider_id = body.get("provider")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise BadRequest("provider is required", "provider")
+        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items() if k != "provider"
+        }
+        proof = {**proof, "enterprise_session": getattr(request.state, "token", "") or ""}
+
+        def _run():
+            from .enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id.strip())
+            ctx = _client_ctx(request, client_type="api", surface="api")
+            return signin.step_up_verify(principal, provider_id.strip(), proof, ctx)
+
+        try:
+            outcome = await run_in_threadpool(_run)
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return _format_api_outcome(outcome)
 
     @_authed
     async def auth_logout(request: Request):
@@ -2530,7 +2502,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return enterprise.sessions.sessions_revoked_at(uid) <= float(approved_at)
         try:
             ok = await run_in_threadpool(_check)
-        except Exception:  # noqa: BLE001 - an unreadable user store approves nothing
+        except Exception as exc:  # noqa: BLE001 - DB outage returns 503; other errors approve nothing
+            mapped = _store_error_response(exc)
+            if mapped is not None:
+                return mapped
             ok = False
         return JSONResponse({"approver": ok})
 
@@ -3190,6 +3165,16 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             Route("/api/auth/mfa/confirm", auth_mfa_confirm, methods=["POST"]),
             Route("/api/auth/change-password", auth_change_password, methods=["POST"]),
             Route("/api/auth/exchange", auth_exchange, methods=["POST"]),
+            Route("/api/auth/factors/available", auth_factors_available, methods=["GET"]),
+            Route("/api/auth/factor/begin", auth_factor_begin, methods=["POST"]),
+            Route("/api/auth/factor/verify", auth_factor_verify, methods=["POST"]),
+            Route("/api/auth/factors", auth_factors_list, methods=["GET"]),
+            Route("/api/auth/factors/enrol/begin", auth_factor_enrol_begin, methods=["POST"]),
+            Route("/api/auth/factors/enrol/confirm", auth_factor_enrol_confirm, methods=["POST"]),
+            Route("/api/auth/factors/{credential_id}", auth_factor_revoke, methods=["DELETE"]),
+            Route("/api/auth/factors/{credential_id}/revoke", auth_factor_revoke, methods=["POST"]),
+            Route("/api/auth/step-up/begin", auth_step_up_begin, methods=["POST"]),
+            Route("/api/auth/step-up/verify", auth_step_up_verify, methods=["POST"]),
             Route("/api/auth/logout", auth_logout, methods=["POST"]),
             Route("/api/auth/me", auth_me),
             Route("/api/auth/approver", auth_approver, methods=["POST"]),

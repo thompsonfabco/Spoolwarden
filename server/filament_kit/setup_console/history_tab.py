@@ -52,14 +52,19 @@ async def page_actor(page, request) -> dict:
     u = getattr(request.state, "enterprise_user", None)
     if u is not None:
         return {"type": "user", "id": u["username"], "name": u.get("display_name") or u["username"]}
+    principal = getattr(request.state, "principal", None)
+    if principal is not None and getattr(principal, "type", None) == "user":
+        return {"type": "user", "id": principal.username, "name": principal.username}
     token = request.cookies.get(trusted.COOKIE)
     if token and trusted.TOKEN.fullmatch(token):
         try:
             st = await page._helper({"op": "trust_status", "token": token})
             if st.get("trusted") and st.get("name"):
                 return {"type": "page", "id": st.get("id"), "name": st["name"]}
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            from ..setup_page import _is_store_unavailable
+            if _is_store_unavailable(exc):
+                raise
     return {"type": "page", "name": "Hub page"}
 
 

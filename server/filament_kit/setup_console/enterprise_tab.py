@@ -45,8 +45,8 @@ Root auth routes (mounted at app root by setup_page.py via auth_routes(page)):
 """
 from __future__ import annotations
 
-import contextlib
 import copy
+from datetime import datetime, timezone
 import html
 import ipaddress
 import logging
@@ -62,7 +62,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 from .. import alerts_api, config, demo, event_sink, events, http_body, modules, pairing, redact
-from ..enterprise import certs, ldap_auth, login_gate, pending_cap, policy, rbac, saml_auth, sessions, users
+from ..enterprise import certs, ldap_auth, pending_cap, policy, rbac, saml_auth, sessions, users
 
 log = logging.getLogger(__name__)
 
@@ -88,11 +88,45 @@ _CONSENT: dict[str, dict] = {}   # id -> one pending client sign-in waiting for 
 # byte the root helper's, so the answer never tells which of them it was.
 _LOGIN_REFUSED = "Invalid username or password"
 
-_SAML_PKCE_LOCK = threading.Lock()
-_SAML_PKCE_STATE: dict[str, tuple[str, str, str, str, float, str]] = {}
-_FALLBACK_CHALLENGE_LOCK = threading.RLock()
-_OIDC_STATE_LOCK = threading.Lock()
-_OIDC_STATE: dict[str, tuple[str, str, str, str, str, str, float, str]] = {}
+_SSO_UI_LOCK = threading.Lock()
+_SSO_UI_META: dict[str, dict] = {}
+
+
+def _admins_local_only_text() -> str:
+    from ..station.page import catalogue_text
+    return catalogue_text(
+        "ent_auth_admins_local_only_denied",
+        "Administrator accounts must sign in with a local account.",
+    )
+
+
+def _db_unavailable_text() -> str:
+    from ..station.page import catalogue_text
+    return catalogue_text(
+        "ent_db_unavailable_banner",
+        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+    )
+
+
+def _store_sso_ui_meta(key: str, meta: dict, ttl_s: float = 600.0) -> None:
+    now = time.time()
+    with _SSO_UI_LOCK:
+        for k in [k for k, v in _SSO_UI_META.items() if v.get("exp", 0) <= now]:
+            del _SSO_UI_META[k]
+        while len(_SSO_UI_META) >= _MAX_PENDING_STATES:
+            del _SSO_UI_META[next(iter(_SSO_UI_META))]
+        _SSO_UI_META[key] = {**meta, "exp": now + ttl_s}
+
+
+def _pop_sso_ui_meta(key: str) -> dict:
+    if not key:
+        return {}
+    now = time.time()
+    with _SSO_UI_LOCK:
+        entry = _SSO_UI_META.pop(key, None)
+    if not entry or entry.get("exp", 0) <= now:
+        return {}
+    return entry
 
 
 def _check_rate_limit(page, request: Request, bucket: str) -> JSONResponse | None:
@@ -366,29 +400,34 @@ def _admit_pending(store: dict, client: str, now: float, exp_at: int) -> bool:
     return True
 
 
-def _store_saml_pkce(req_id: str, redirect_uri: str, code_challenge: str, state: str, client_type: str,
-                     client: str = "") -> bool:
-    now = time.time()
-    exp = now + saml_auth.REQUEST_TTL_S
-    with _SAML_PKCE_LOCK:
-        if not _admit_pending(_SAML_PKCE_STATE, client, now, 4):
-            return False
-        _SAML_PKCE_STATE[req_id] = (redirect_uri, code_challenge, state, client_type, exp, client)
-    return True
+def _serialize_provider(prov) -> dict:
+    ui = prov.ui
+    return {
+        "id": prov.id,
+        "kind": prov.kind.value if hasattr(prov.kind, "value") else str(prov.kind),
+        "roles": sorted(prov.roles),
+        "phishing_resistant": bool(prov.phishing_resistant),
+        "ui": {
+            "label_key": ui.label_key,
+            "prompt_key": ui.prompt_key,
+            "input_kind": ui.input_kind,
+            "fields": list(ui.fields),
+        },
+    }
 
 
-def _pop_saml_pkce(req_id: str) -> tuple[str, str, str, str] | None:
-    if not req_id:
-        return None
-    now = time.time()
-    with _SAML_PKCE_LOCK:
-        entry = _SAML_PKCE_STATE.pop(req_id, None)
-        expired = [k for k, v in _SAML_PKCE_STATE.items() if v[4] <= now]
-        for k in expired:
-            del _SAML_PKCE_STATE[k]
-    if entry is None or entry[4] <= now:
-        return None
-    return entry[0], entry[1], entry[2], entry[3]
+def _serialize_credential(cred) -> dict:
+    return {
+        "id": cred.id,
+        "user_id": cred.user_id,
+        "type": cred.type,
+        "state": cred.state,
+        "name": cred.name,
+        "created_at": cred.created_at.isoformat() if isinstance(cred.created_at, datetime) else cred.created_at,
+        "changed_at": cred.changed_at.isoformat() if isinstance(cred.changed_at, datetime) else cred.changed_at,
+        "last_used_at": cred.last_used_at.isoformat() if isinstance(cred.last_used_at, datetime) else cred.last_used_at,
+        "expires_at": cred.expires_at.isoformat() if isinstance(cred.expires_at, datetime) else cred.expires_at,
+    }
 
 
 def _redacted_sso(pol: dict | None = None) -> dict:
@@ -447,27 +486,29 @@ def _redacted_sso(pol: dict | None = None) -> dict:
     }
 
 
-async def _external_user_login(page, source: str, ext: dict, cfg: dict) -> dict:
-    from ..setup_page import Refused
-    if cfg.get("jit_provision", True):
-        return await anyio.to_thread.run_sync(
-            lambda: users.upsert_external_user(
-                source,
-                ext["external_id"],
-                ext["username"],
-                ext["role"],
-                display_name=ext.get("display_name", ""),
-                email=ext.get("email", ""),
-            )
-        )
-    if source in ("saml", "oidc", "ldap"):
-        await anyio.to_thread.run_sync(users.migrate_federated_ids)
-    existing = await anyio.to_thread.run_sync(users.get_by_username, ext["username"])
-    if existing is None or not existing.get("active", True) or existing.get("source") != source:
-        raise Refused(401, "Account not provisioned or disabled")
-    if existing.get("external_id") and not users.external_id_matches(existing, source, ext["external_id"]):
-        raise Refused(401, "Account not provisioned or disabled")
-    return existing
+def _db_panel_summary() -> dict | None:
+    try:
+        from ..enterprise.store import health as db_health
+        return db_health.db_panel_summary()
+    except ImportError:
+        return None
+    except Exception as exc:  # noqa: BLE001
+        from ..setup_page import _is_store_unavailable
+        if _is_store_unavailable(exc):
+            return {
+                "mode": "local",
+                "connected": False,
+                "pg_major": None,
+                "schema_version": None,
+                "pool_used": 0,
+                "pool_max": 0,
+                "last_drill": None,
+                "spool_backlog": 0,
+                "restore_incomplete": None,
+                "break_glass": False,
+            }
+        log.debug("enterprise db_panel_summary skipped", exc_info=True)
+        return None
 
 
 def routes(page) -> list[tuple]:
@@ -530,6 +571,7 @@ def routes(page) -> list[tuple]:
                     cert_summary = {"configured": False}
         elif toggles.get("cert_management"):
             cert_summary = {"configured": False, "demo": True}
+        database = await anyio.to_thread.run_sync(_db_panel_summary)
         return {
             "enabled": "enterprise" in on,
             "toggles": toggles,
@@ -537,6 +579,7 @@ def routes(page) -> list[tuple]:
             "counts": counts,
             "cert_summary": cert_summary,
             "rbac": _rbac_schema(),
+            "database": database,
         }
 
     async def set_toggles(request, body):
@@ -571,6 +614,7 @@ def routes(page) -> list[tuple]:
                 "mfa_enabled", "mfa_require_admins", "mfa_require_all_local",
                 "siem_forwarding", "activity_audit", "allow_legacy_device_tokens",
                 "mtls_enabled", "cert_management", "acme_enabled",
+                "admins_local_only",
             })
             if eff_toggles:
                 cur_toggles = (await anyio.to_thread.run_sync(policy.load_policy)).get("toggles") or {}
@@ -594,9 +638,6 @@ def routes(page) -> list[tuple]:
         if pol_arg is not None:
             req["policy"] = pol_arg
         req.update(sections_arg)
-        # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
-        # (the kit writes the external user store; the root helper cannot).
-        await anyio.to_thread.run_sync(users.migrate_federated_ids)
         before = await anyio.to_thread.run_sync(policy.load_policy)
         await _before_audit_change(before, req)
         r = await page._helper(req)
@@ -676,32 +717,16 @@ def routes(page) -> list[tuple]:
         active = _bool_field(body, "active")
         if active is None:
             active = _bool_field(body, "enabled")
-        existing = await anyio.to_thread.run_sync(users.get_user, uid)
-        if existing is not None and existing.get("source", "local") != "local":
-            try:
-                updated_user = await anyio.to_thread.run_sync(
-                    lambda: users.update_user(
-                        uid,
-                        role=role,
-                        display_name=display_name,
-                        email=email,
-                        active=active,
-                    )
-                )
-            except (users.UserError, ValueError, KeyError) as e:
-                raise Refused(400, str(e)) from e
-            r = {"user": updated_user}
-        else:
-            r = await page._helper({
-                "op": "enterprise_user_op",
-                "action": "update",
-                "code": body.get("code", ""),
-                "user_id": uid,
-                "display_name": display_name,
-                "role": role,
-                "email": email,
-                "active": active,
-            })
+        r = await page._helper({
+            "op": "enterprise_user_op",
+            "action": "update",
+            "code": body.get("code", ""),
+            "user_id": uid,
+            "display_name": display_name,
+            "role": role,
+            "email": email,
+            "active": active,
+        })
         if active is False or role is not None:
             await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "updated", "role": role or ""})
@@ -721,7 +746,8 @@ def routes(page) -> list[tuple]:
             "password": password,
         })
         await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-        await anyio.to_thread.run_sync(users.clear_user_fails, uid)
+        if hasattr(users, "clear_user_fails"):
+            await anyio.to_thread.run_sync(users.clear_user_fails, uid)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "password_changed", "role": ""})
         page.audit(request, f"enterprise user {uid} password changed")
         return {"ok": True}
@@ -730,21 +756,13 @@ def routes(page) -> list[tuple]:
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
-        existing = await anyio.to_thread.run_sync(users.get_user, uid)
-        if existing is not None and existing.get("source", "local") != "local":
-            try:
-                await anyio.to_thread.run_sync(users.delete_user, uid)
-            except (users.UserError, ValueError, KeyError) as e:
-                raise Refused(400, str(e)) from e
-        else:
-            await page._helper({
-                "op": "enterprise_user_op",
-                "action": "delete",
-                "code": body.get("code", ""),
-                "user_id": uid,
-            })
+        await page._helper({
+            "op": "enterprise_user_op",
+            "action": "delete",
+            "code": body.get("code", ""),
+            "user_id": uid,
+        })
         await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-        await anyio.to_thread.run_sync(users.prune_user_mfa, uid)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "deleted", "role": ""})
         page.audit(request, f"enterprise user {uid} deleted")
         return {"ok": True}
@@ -901,21 +919,9 @@ def routes(page) -> list[tuple]:
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
-        # the root helper forgets its own copy of the factor first (I15)
-        await page._helper({"op": "enterprise_mfa_reset", "code": body.get("code", ""), "user_id": uid})
-        try:
-            pub_user = await anyio.to_thread.run_sync(
-                lambda: users.set_user_mfa(uid, False, "", [], 0)
-            )
-        except (users.UserError, ValueError, KeyError) as e:
-            raise Refused(400, str(e)) from e
-        from ..enterprise import mfa
-        await anyio.to_thread.run_sync(mfa.reset_user_mfa_state, uid)
-        await anyio.to_thread.run_sync(
-            lambda: sessions.sync_user_sessions(uid, mfa_enrolled=False)
-        )
+        r = await page._helper({"op": "enterprise_mfa_reset", "code": body.get("code", ""), "user_id": uid})
         await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-        await anyio.to_thread.run_sync(users.clear_user_fails, uid)
+        pub_user = r.get("user") or await anyio.to_thread.run_sync(users.get_user, uid)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_reset", "role": ""})
         page.audit(request, f"enterprise user {uid} MFA reset")
         return {"ok": True, "user": pub_user}
@@ -925,18 +931,16 @@ def routes(page) -> list[tuple]:
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
-        from ..enterprise import mfa
-        # issued and kept by the root helper, which checks it at enrolment (I11, E11 c)
-        r = await page._helper({"op": "enterprise_mfa_enrol_code", "code": body.get("code", ""), "user_id": uid})
-        code, expires_at = r.get("enrol_code"), r.get("expires_at")
-        if not code:                    # no root helper here (a dev PC): the kit's own code, for its own enrolment
-            try:
-                code, expires_at = await anyio.to_thread.run_sync(mfa.issue_enrol_code, uid)
-            except (users.UserError, ValueError, KeyError) as e:
-                raise Refused(400, str(e)) from e
+        r = await page._helper({"op": "enterprise_enrol_code_issue", "code": body.get("code", ""), "user_id": uid})
+        code = r.get("enrol_code")
+        expires_at = r.get("expires_at")
+        ttl_s = int(r.get("ttl_s") or 900)
+        if not code:
+            raise Refused(503, "enrolment code could not be issued")
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_enrol_code_issued", "role": ""})
         page.audit(request, f"enterprise user {uid} MFA enrolment code issued")
-        return {"ok": True, "enrol_code": code, "expires_at": int(expires_at), "ttl_s": mfa.ENROL_CODE_TTL_S}
+        exp_val = int(expires_at) if isinstance(expires_at, (int, float)) else expires_at
+        return {"ok": True, "enrol_code": code, "expires_at": exp_val, "ttl_s": ttl_s}
 
     # ---------- SSO (LDAP & SAML) ----------
     async def sso_get(request, body):
@@ -1069,15 +1073,13 @@ def routes(page) -> list[tuple]:
         if caller is not None and (caller.get("role") or "").strip().lower() != "administrator":
             raise Refused(403, "Administrator role required")
         from_host = _str_field(body, "from_host", required=True, max_len=512) or ""
-        try:
-            claimed = await anyio.to_thread.run_sync(users.claim_ldap_accounts, from_host)
-        except users.UserError as e:
-            raise Refused(400, str(e), field="from_host") from e
-        for u in claimed:
-            _emit("enterprise.user_changed", {"type": "hub", "id": u["username"]},
-                  {"target": u["username"], "action": "ldap_claimed", "role": ""})
+        r = await page._helper({"op": "enterprise_ldap_claim", "code": body.get("code", ""), "old_host": from_host})
+        claimed = list(r.get("claimed_ids") or [])
+        for uid in claimed:
+            _emit("enterprise.user_changed", {"type": "hub", "id": str(uid)},
+                  {"target": str(uid), "action": "ldap_claimed", "role": ""})
         page.audit(request, f"enterprise LDAP accounts of {from_host} claimed for the configured directory")
-        return {"ok": True, "claimed": [u["username"] for u in claimed]}
+        return {"ok": True, "claimed": claimed}
 
     async def ldap_sync(request, body):
         """The page's form of `spoolwarden enterprise ldap-sync [--confirm]`: one pass now; `confirm` applies the
@@ -1159,9 +1161,6 @@ def routes(page) -> list[tuple]:
         if enabled is not None:
             req["toggles"] = {"saml_sso": enabled}
         if saml_patch or enabled is not None:
-            # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
-            # (the kit writes the external user store; the root helper cannot).
-            await anyio.to_thread.run_sync(users.migrate_federated_ids)
             await page._helper(req)
         _emit("enterprise.sso_changed", {"type": "hub", "id": "saml"}, {"provider": "saml", "action": "saved"})
         page.audit(request, "enterprise SAML configuration saved")
@@ -1179,9 +1178,6 @@ def routes(page) -> list[tuple]:
             parsed = await anyio.to_thread.run_sync(saml_auth.parse_idp_metadata, metadata_xml)
         except saml_auth.SamlError as e:
             raise Refused(400, str(e), field="metadata_xml") from e
-        # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
-        # (the kit writes the external user store; the root helper cannot).
-        await anyio.to_thread.run_sync(users.migrate_federated_ids)
         await page._helper({
             "op": "enterprise_policy_set",
             "code": body.get("code", ""),
@@ -1601,9 +1597,6 @@ def routes(page) -> list[tuple]:
         if enabled is not None:
             req["toggles"] = {"oidc_sso": enabled}
         if oidc_patch or enabled is not None:
-            # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
-            # (the kit writes the external user store; the root helper cannot).
-            await anyio.to_thread.run_sync(users.migrate_federated_ids)
             await page._helper(req)
         if client_secret is not None:
             s_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "oidc_client_secret"}
@@ -1827,39 +1820,90 @@ def routes(page) -> list[tuple]:
 
 def _auth_endpoints(page) -> list[tuple]:
     """Auth endpoints mounted both at root (`/auth/*`) and under `/setup/api/auth/*`."""
-    from ..setup_page import BAD_HOST, HEADERS, HOME_ONLY, MAX_BODY, Refused
+    from ..setup_page import BAD_HOST, HEADERS, HOME_ONLY, MAX_BODY, Refused, _principal_from_session_dict, _store_error_json
 
     def guard_auth(fn, *, check_origin: bool = False):
         async def route(request: Request):
-            if request.url.path.startswith("/api/"):
-                scheme, _, tok = request.headers.get("authorization", "").partition(" ")
-                raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else None
-                if raw_tok:
-                    got = await anyio.to_thread.run_sync(pairing.authorize, raw_tok)
-                    if got is not None and got[1] == "web":
-                        return JSONResponse(
-                            {"error": "forbidden", "message": "the web unit's token is for the web unit's routes only"},
-                            403,
-                        )
-            if not page._lan(request):
-                return JSONResponse({"error": HOME_ONLY}, 403)
-            if not page._host_ok(request):
-                return JSONResponse({"error": BAD_HOST}, 403)
-            if check_origin and request.method == "POST" and not page._origin_ok(request):
-                return JSONResponse({"error": "bad origin"}, 403)
-            cfg = await anyio.to_thread.run_sync(config.load)
-            if "enterprise" not in modules.enabled(cfg):
-                return JSONResponse({"error": "enterprise_disabled"}, 404)
             try:
+                if request.url.path.startswith("/api/"):
+                    scheme, _, tok = request.headers.get("authorization", "").partition(" ")
+                    raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else None
+                    if raw_tok:
+                        got = await anyio.to_thread.run_sync(pairing.authorize, raw_tok)
+                        if got is not None and got[1] == "web":
+                            return JSONResponse(
+                                {"error": "forbidden", "message": "the web unit's token is for the web unit's routes only"},
+                                403,
+                            )
+                if not page._lan(request):
+                    return JSONResponse({"error": HOME_ONLY}, 403)
+                if not page._host_ok(request):
+                    return JSONResponse({"error": BAD_HOST}, 403)
+                if check_origin and request.method in ("POST", "DELETE") and not page._origin_ok(request):
+                    return JSONResponse({"error": "bad origin"}, 403)
+                cfg = await anyio.to_thread.run_sync(config.load)
+                if "enterprise" not in modules.enabled(cfg):
+                    return JSONResponse({"error": "enterprise_disabled"}, 404)
                 return await fn(request)
             except Refused as e:
-                return JSONResponse({"error": e.message, **e.extra}, e.status)
+                if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
+                    return JSONResponse(
+                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": e.message or _db_unavailable_text()},
+                        503,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                return JSONResponse({"error": e.message, **e.extra}, e.status, headers={"Cache-Control": "no-store"})
             except demo.DemoError as e:
                 return JSONResponse({"error": e.message, "code": e.code}, 409)
-            except Exception:  # noqa: BLE001
+            except KeyError as e:
+                return JSONResponse(
+                    {"error": "provider_unknown", "code": "provider_unknown", "message": f"unknown provider: {e}"},
+                    400,
+                    headers={"Cache-Control": "no-store"},
+                )
+            except Exception as exc:  # noqa: BLE001
+                mapped = _store_error_json(exc)
+                if mapped is not None:
+                    return mapped
+                status = getattr(exc, "status", None)
+                code = getattr(exc, "code", None)
+                if status is not None or code is not None:
+                    return JSONResponse(
+                        {"error": str(code or exc), "code": str(code or "bad_request"), "message": str(exc)},
+                        int(status or 400),
+                        headers={"Cache-Control": "no-store"},
+                    )
                 log.exception("auth %s", request.url.path)
                 return JSONResponse({"error": "internal error"}, 500)
         return route
+
+    def _hub_client_ctx(request: Request, *, kind: str = "browser", surface: str = "hub", client_type: str = "hub"):
+        from ..enterprise.auth.types import ClientContext
+        client_ip = page._effective_client_ip(request)
+        device_marker = users.clean_device_marker(request.cookies.get(users.DEVICE_COOKIE))
+        net = users.client_network(client_ip) if client_ip else ""
+        return ClientContext(
+            kind=kind,
+            surface=surface,
+            client_type=client_type or "hub",
+            client_ip=client_ip,
+            user_agent=request.headers.get("user-agent", ""),
+            network=net,
+            device_marker=device_marker,
+            origin=request.headers.get("origin", ""),
+        )
+
+    def _session_principal(request: Request) -> tuple[str, dict, object]:
+        token = request.cookies.get(SESSION_COOKIE)
+        if not isinstance(token, str) or not token:
+            raise Refused(401, "authentication required")
+        sess = sessions.validate_session(token)
+        if not sess:
+            raise Refused(401, "authentication required")
+        role_id = str(sess.get("role") or "")
+        perms = rbac.effective_permissions(role_id) if role_id else {}
+        principal = _principal_from_session_dict(sess, perms)
+        return token, sess, principal
 
     def _admin_login_denied(request: Request, pol: dict, user: dict, method: str) -> JSONResponse | None:
         if not rbac.is_admin_role(user.get("role", "")):
@@ -1875,11 +1919,207 @@ def _auth_endpoints(page) -> list[tuple]:
             return JSONResponse({"error": "admin_ip_denied"}, 403)
         return None
 
+    def _extract_pkce_from_body_or_query(request: Request, body: dict | None = None) -> dict | None:
+        src = body or {}
+        q = request.query_params
+        redirect_uri = src.get("redirect_uri") if isinstance(src.get("redirect_uri"), str) else (q.get("redirect_uri") or "")
+        code_challenge = src.get("code_challenge") if isinstance(src.get("code_challenge"), str) else (q.get("code_challenge") or "")
+        if not redirect_uri and not code_challenge:
+            return None
+        challenge_method = (
+            src.get("code_challenge_method")
+            if isinstance(src.get("code_challenge_method"), str)
+            else q.get("code_challenge_method")
+        )
+        if not _safe_redirect_uri(redirect_uri, challenge_method):
+            raise Refused(400, "invalid redirect_uri", field="redirect_uri")
+        if not isinstance(code_challenge, str) or not code_challenge.strip():
+            raise Refused(400, "code_challenge is required", field="code_challenge")
+        state = src.get("state") if isinstance(src.get("state"), str) else (q.get("state") or "")
+        client_type = (
+            src.get("client_type")
+            if isinstance(src.get("client_type"), str) and src.get("client_type").strip()
+            else (q.get("client_type") or "client")
+        ).strip()
+        return {
+            "redirect_uri": redirect_uri.strip(),
+            "code_challenge": code_challenge.strip(),
+            "state": state,
+            "client_type": client_type,
+        }
+
+    def _outcome_user_dict(outcome) -> dict:
+        sess = outcome.session or {}
+        prin = outcome.principal
+        restrictions = list(outcome.restrictions or (prin.restrictions if prin is not None else ()) or sess.get("restrictions") or ())
+        return {
+            "id": prin.id if prin is not None else str(sess.get("user_id") or ""),
+            "username": prin.username if prin is not None else str(sess.get("username") or ""),
+            "role": prin.role_id if prin is not None else str(sess.get("role") or ""),
+            "source": prin.source if prin is not None else str(sess.get("source") or "local"),
+            "auth_method": prin.auth_method if prin is not None else str(sess.get("auth_method") or "local"),
+            "aal": prin.assurance.aal if prin is not None else int(sess.get("aal") or 1),
+            "amr": list(prin.assurance.amr) if prin is not None else list(sess.get("amr") or ()),
+            "restrictions": restrictions,
+            "mfa_enroll_required": ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required")),
+            "must_change_password": ("change_password" in restrictions) or bool(sess.get("must_change_password")),
+        }
+
+    def _format_hub_outcome(
+        request: Request,
+        outcome,
+        *,
+        pkce_params: dict | None = None,
+        json_response: bool = True,
+        redirect_to: str = "/setup",
+        delete_sso_cookie: str | None = None,
+        mfa_error: bool = False,
+    ) -> Response:
+        had_device = users.clean_device_marker(request.cookies.get(users.DEVICE_COOKIE))
+        state = outcome.state
+        if state == "REFUSED":
+            status = int(outcome.http_status or 401)
+            code = outcome.error_code or ("ent_db_unavailable" if status == 503 else "invalid_credentials")
+            if status == 503 or code == "ent_db_unavailable":
+                return JSONResponse(
+                    {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_text()},
+                    503,
+                    headers={"Cache-Control": "no-store"},
+                )
+            if code == "admins_local_only":
+                return JSONResponse(
+                    {"error": "admins_local_only", "code": "admins_local_only", "message": _admins_local_only_text()},
+                    403,
+                    headers={"Cache-Control": "no-store"},
+                )
+            if code == "admin_ip_denied" and status == 403:
+                return JSONResponse({"error": "admin_ip_denied"}, 403, headers={"Cache-Control": "no-store"})
+            if status == 429:
+                retry_after = max(1, int(outcome.retry_after_s or 1))
+                return JSONResponse(
+                    {"error": "account is temporarily locked due to failed attempts" if code == "account_locked" else "rate limit exceeded",
+                     "code": code, "retry_after": retry_after},
+                    429,
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+                )
+            msg = (
+                "invalid or expired MFA challenge" if code == "invalid_mfa_token" else
+                "invalid MFA code" if mfa_error and status == 401 else
+                _LOGIN_REFUSED if status == 401 else
+                code
+            )
+            hdrs = {"Cache-Control": "no-store"}
+            if outcome.retry_after_s > 0:
+                hdrs["Retry-After"] = str(max(1, int(outcome.retry_after_s)))
+            return JSONResponse({"error": msg, "code": code}, status, headers=hdrs)
+
+        if state == "CHALLENGE":
+            ch = outcome.challenge
+            ch_dict = (
+                {
+                    "provider_id": ch.provider_id,
+                    "input_kind": ch.input_kind,
+                    "data": dict(ch.data or {}),
+                    "expires_at": ch.expires_at.isoformat() if isinstance(ch.expires_at, datetime) else ch.expires_at,
+                }
+                if ch is not None else None
+            )
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "state": "CHALLENGE",
+                    "pending_ref": outcome.pending_ref,
+                    "challenge": ch_dict,
+                    "options": list(outcome.options),
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+        if state == "NEED":
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "state": "NEED",
+                    "mfa_required": True,
+                    "mfa_token": outcome.pending_ref,
+                    "pending_ref": outcome.pending_ref,
+                    "options": list(outcome.options),
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
+        user_dict = _outcome_user_dict(outcome)
+        sess = outcome.session or {}
+        restrictions = tuple(user_dict["restrictions"])
+        must_change = bool(user_dict["must_change_password"])
+        mfa_enroll = bool(user_dict["mfa_enroll_required"])
+
+        eff_pkce = pkce_params
+        if eff_pkce is None and sess.get("redirect_uri") and sess.get("code_challenge"):
+            eff_pkce = {
+                "redirect_uri": str(sess["redirect_uri"]),
+                "code_challenge": str(sess["code_challenge"]),
+                "state": str(sess.get("state") or ""),
+                "client_type": str(sess.get("client_type") or "client"),
+            }
+
+        if eff_pkce is not None and not mfa_enroll and not must_change:
+            payload = {"ok": True, "user": user_dict}
+            use_json = json_response
+            resp = _pkce_consent_reply(
+                user_dict,
+                eff_pkce["client_type"],
+                eff_pkce["code_challenge"],
+                eff_pkce["redirect_uri"],
+                eff_pkce["state"],
+                payload if use_json else None,
+                source_session=str(sess.get("id") or ""),
+                source_token=outcome.session_token,
+                auth_method=str(user_dict.get("auth_method") or "local"),
+                amr=tuple(user_dict.get("amr") or ()),
+                aal=int(user_dict.get("aal") or 1),
+                phishing_resistant=bool(sess.get("phishing_resistant")),
+                auth_time=sess.get("auth_time"),
+                idp_acr=str(sess.get("idp_acr") or ""),
+                saml_name_id=str(sess.get("saml_name_id") or ""),
+                saml_session_index=str(sess.get("saml_session_index") or ""),
+                oidc_sid=str(sess.get("oidc_sid") or ""),
+                mfa_satisfied=int(user_dict.get("aal") or 1) >= 2,
+            )
+            if outcome.session_token:
+                _set_session_cookie(resp, outcome.session_token, int(sess.get("idle_s") or 28800))
+            if outcome.device_marker:
+                _set_device_cookie(resp, outcome.device_marker, had_device)
+            if delete_sso_cookie:
+                resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite=delete_sso_cookie)
+            return resp
+
+        if json_response:
+            payload = {"ok": True, "user": user_dict}
+            if mfa_enroll:
+                payload["mfa_enroll_required"] = True
+            if must_change:
+                payload["must_change_password"] = True
+            if "enrol_phr" in restrictions:
+                payload["phr_enroll_required"] = True
+            if restrictions:
+                payload["restrictions"] = list(restrictions)
+            resp: Response = JSONResponse(payload, headers={"Cache-Control": "no-store"})
+        else:
+            resp = RedirectResponse(redirect_to, status_code=302)
+        if outcome.session_token:
+            _set_session_cookie(resp, outcome.session_token, int(sess.get("idle_s") or 28800))
+        if outcome.device_marker:
+            _set_device_cookie(resp, outcome.device_marker, had_device)
+        if delete_sso_cookie:
+            resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite=delete_sso_cookie)
+        return resp
+
     async def login_page(request: Request):
         q = request.query_params
         preserved = {
             k: v
-            for k in ("mfa_token", "redirect_uri", "code_challenge", "state", "client_type")
+            for k in ("mfa_token", "redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type")
             if (v := q.get(k))
         }
         qs = f"?{urlencode(preserved)}" if preserved else ""
@@ -1896,9 +2136,6 @@ def _auth_endpoints(page) -> list[tuple]:
 
     async def login_post(request: Request):
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "auth_login")
-        if limited is not None:
-            return limited
         try:
             body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -1907,178 +2144,34 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, str(e)) from None
         username = _str_field(body, "username", required=True, max_len=64)
         password = _str_field(body, "password", required=True, max_len=256)
-        provider = _str_field(body, "provider", max_len=16) or "local"
-        if provider not in _VALID_PROVIDERS:
+        provider = _str_field(body, "provider", max_len=32) or "local"
+        if provider not in _VALID_PROVIDERS and provider != "password":
             raise Refused(400, "provider must be local or ldap", field="provider")
+        pkce_params = _extract_pkce_from_body_or_query(request, body)
+        pid = "password" if provider == "local" else provider
 
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        ldap_reservations: list = []
-        client_key = page._client_key(request)
-        device = users.clean_device_marker(request.cookies.get(users.DEVICE_COOKIE))
-        # the cheap refusals before the try queues: a locked account or typed name, or this network's own
-        # administrator delay, answered as a wrong password with the same work (the address's limit ran above)
-        refuse, pre_lane = await anyio.to_thread.run_sync(
-            lambda: users.login_precheck(name=username, client=client_key, policy=pol, device=device)
-        )
-        if refuse:
-            await anyio.to_thread.run_sync(users.dummy_verify, password)
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": username},
-                {"username": username, "method": provider, "ip": client_key, "reason": "locked"},
-            )
-            raise Refused(401, _LOGIN_REFUSED)
-        try:
-            # one try at a time per account, waited for on the event loop (no worker thread held while waiting), in
-            # its network's lane: a network that signed in before is served first and never refused
-            async with login_gate.account_gate(username, users.client_network(client_key), lane=pre_lane):
-                if pre_lane != "proven":   # a network that signed in before carries no account-wide slow-down
-                    delay = await anyio.to_thread.run_sync(lambda: users.tarpit_seconds(name=username, policy=pol))
-                    await login_gate.slow_down(username, delay)
-                if provider == "local":
-                    if not (pol.get("toggles") or {}).get("local_accounts"):
-                        raise Refused(403, "Local account authentication is disabled")
-                    rec = await anyio.to_thread.run_sync(users.get_by_username, username)
-                    local_rec = rec if rec is not None and rec.get("source", "local") == "local" else None
-                    # the admin allow-list is decided before the password is checked, with a wrong password's answer
-                    if local_rec is not None and _admin_login_denied(request, pol, local_rec, provider) is not None:
-                        await anyio.to_thread.run_sync(users.dummy_verify, password)
-                        raise Refused(401, _LOGIN_REFUSED)
-                    # the account's lock (uncontended inside the gate; it orders this path with any other process path)
-                    acct_lock = users.account_lock(username)
-                    locked = False
-                    try:
-                        await anyio.to_thread.run_sync(acct_lock.acquire)
-                        locked = True
-                        stamp = None
-                        if local_rec is not None:
-                            # reserve the try as a failure before the password is checked, so parallel tries cannot all pass
-                            is_admin = await anyio.to_thread.run_sync(rbac.is_admin_role, local_rec.get("role", ""))
-                            try:
-                                stamp = await anyio.to_thread.run_sync(
-                                    lambda: users.reserve_attempt(local_rec["id"], admin=is_admin, policy=pol, client=client_key, sleep=False,
-                                                                  device=device)
-                                )
-                            except users.AuthError as e:
-                                await anyio.to_thread.run_sync(users.dummy_verify, password)
-                                _emit(
-                                    "auth.login_failed",
-                                    {"type": "hub", "id": username},
-                                    {"username": username, "method": provider, "ip": page._client_key(request), "reason": "locked"},
-                                )
-                                raise Refused(401, _LOGIN_REFUSED) from e
-                        try:
-                            r = await page._helper({
-                                "op": "enterprise_auth_local",
-                                "username": username,
-                                "password": password,
-                            })
-                        except Refused as e:
-                            if e.status != 401 and stamp is not None:
-                                await anyio.to_thread.run_sync(lambda: users.refund_attempt(local_rec["id"], stamp, client=client_key))
-                            if e.status in (401, 403):
-                                _emit(
-                                    "auth.login_failed",
-                                    {"type": "hub", "id": username},
-                                    {"username": username, "method": provider, "ip": page._client_key(request), "reason": "bad_credentials"},
-                                )
-                            if e.status == 401:
-                                raise Refused(401, _LOGIN_REFUSED) from e
-                            raise
-                        user = r.get("user")
-                        if not isinstance(user, dict):
-                            raise Refused(401, _LOGIN_REFUSED)
-                        user.pop("mfa_marker_current", None)
-                        if stamp is not None:
-                            # an MFA-enrolled account keeps its earlier failures until the code is verified too
-                            mfa_pending = bool(user.get("mfa_enabled"))
-                            await anyio.to_thread.run_sync(
-                                lambda: users.refund_attempt(local_rec["id"], stamp, clear=not mfa_pending, client=client_key)
-                            )
-                    finally:
-                        if locked:
-                            acct_lock.release()
-                else:
-                    if not pol.get("toggles", {}).get("ldap_sso"):
-                        raise Refused(403, "LDAP authentication is disabled")
-                    bind_pw = await anyio.to_thread.run_sync(users.get_secret, "ldap_bind_pw") or ""
-                    ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
-                    try:
-                        ext, ldap_reservations = await anyio.to_thread.run_sync(
-                            lambda: users.authenticate_ldap_locked(
-                                username, password, pol["ldap"], bind_pw=bind_pw, ca_pem=ca_pem, policy=pol, client=client_key,
-                                tarpit=False, device=device,
-                            )
-                        )
-                    except users.AuthError as e:
-                        _emit(
-                            "auth.login_failed",
-                            {"type": "hub", "id": username},
-                            {"username": username, "method": provider, "ip": page._client_key(request),
-                             "reason": "locked" if e.reason == "locked" else "ldap_error"},
-                        )
-                        raise Refused(401, _LOGIN_REFUSED) from e
-                    try:
-                        user = await _external_user_login(page, "ldap", ext, pol["ldap"])
-                    except (users.UserError, users.AuthError) as e:
-                        raise Refused(401, _LOGIN_REFUSED) from e
-        except login_gate.GateFull:
-            return JSONResponse({"error": _LOGIN_REFUSED}, 401, headers={
-                "Retry-After": str(max(1, int(-(-users.ADMIN_TARPIT_CAP_S // 1)))), "Cache-Control": "no-store"})
-
-        if _admin_login_denied(request, pol, user, provider) is not None:
-            raise Refused(401, _LOGIN_REFUSED)
-
-        # a local second factor is for local accounts only; an LDAP sign-in has none here
-        toggles = pol.get("toggles") or {}
-        is_local = provider == "local"
-        mfa_enrolled = is_local and bool(user.get("mfa_enabled"))
-        mfa_required = mfa_enrolled or (
-            is_local and await anyio.to_thread.run_sync(sessions.local_mfa_required, toggles, user)
-        )
-        if mfa_enrolled:
-            mfa_token = await anyio.to_thread.run_sync(lambda: sessions.create_mfa_challenge(user, provider))
-            return JSONResponse(
-                {"ok": True, "mfa_required": True, "mfa_token": mfa_token},
-                headers={"Cache-Control": "no-store"},
-            )
-
-        mfa_enroll_needed = bool(mfa_required and not mfa_enrolled)
-        max_age_days = int((pol.get("password") or {}).get("max_age_days") or 0)
-        expired = await anyio.to_thread.run_sync(lambda: users.is_password_expired(user, max_age_days))
-        must_change = bool(user.get("must_change_password")) or expired
-
-        raw_token, sess = await anyio.to_thread.run_sync(
-            lambda: sessions.create_session(
-                user,
+        def _run():
+            from ..enterprise.auth import signin
+            ctx = _hub_client_ctx(
+                request,
                 kind="browser",
-                auth_method=provider,
-                client_ip=page._client_key(request),
-                user_agent=request.headers.get("user-agent", ""),
-                must_change_password=must_change,
-                mfa_enroll_required=mfa_enroll_needed,
-                mfa_satisfied=False,     # a password alone: refused once the account has a second factor (F-064)
+                surface="hub",
+                client_type=(pkce_params["client_type"] if pkce_params else "hub"),
             )
-        )
-        if ldap_reservations:
-            await anyio.to_thread.run_sync(users.clear_reservations, ldap_reservations, client_key)
-        device_out = device or users.new_device_marker()
-        await anyio.to_thread.run_sync(users.remember_network, user["id"], client_key, device_out)
-        _emit(
-            "auth.login",
-            {"type": "hub", "id": username},
-            {"method": provider, "ip": page._client_key(request), "surface": "setup"},
-        )
-        page.audit(request, f"user {username} signed in")
-        payload: dict = {"ok": True, "user": user}
-        if mfa_enroll_needed:
-            payload["mfa_enroll_required"] = True
-        if must_change:
-            payload["must_change_password"] = True
-        resp = JSONResponse(payload, headers={"Cache-Control": "no-store"})
-        _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
-        _set_device_cookie(resp, device_out, device)
-        return resp
+            return signin.begin(
+                pid,
+                {"username": username, "password": password},
+                ctx,
+                pkce_challenge=(pkce_params["code_challenge"] if pkce_params else ""),
+                redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
+            )
+
+        outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state == "NEED" and pkce_params is not None and outcome.pending_ref:
+            _store_sso_ui_meta(outcome.pending_ref, {"pkce": pkce_params})
+        if outcome.state in ("COMPLETE", "RESTRICTED"):
+            page.audit(request, f"user {username} signed in")
+        return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)
 
     async def logout_post(request: Request):
         token = request.cookies.get(SESSION_COOKIE)
@@ -2099,25 +2192,29 @@ def _auth_endpoints(page) -> list[tuple]:
         sess = await anyio.to_thread.run_sync(sessions.validate_session, token)
         if not sess:
             return JSONResponse({"authenticated": False, "user": None}, headers={"Cache-Control": "no-store"})
-        pub_user = await anyio.to_thread.run_sync(users.get_user, sess["user_id"])
-        if pub_user is None or pub_user.get("active") is not True:
-            return JSONResponse({"authenticated": False, "user": None}, headers={"Cache-Control": "no-store"})
+        restrictions = list(sess.get("restrictions") or ())
         return JSONResponse(
             {
                 "authenticated": True,
                 "user": {
-                    "id": pub_user["id"],
-                    "username": pub_user["username"],
-                    "role": pub_user["role"],
-                    "mfa_enroll_required": bool(sess.get("mfa_enroll_required")),
-                    "must_change_password": bool(pub_user.get("must_change_password")) or bool(sess.get("must_change_password")),
+                    "id": sess["user_id"],
+                    "username": sess["username"],
+                    "role": sess["role"],
+                    "source": sess.get("source") or "local",
+                    "auth_method": sess.get("auth_method") or "local",
+                    "aal": int(sess.get("aal") or 1),
+                    "amr": list(sess.get("amr") or ()),
+                    "restrictions": restrictions,
+                    "mfa_enroll_required": ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required")),
+                    "must_change_password": ("change_password" in restrictions) or bool(sess.get("must_change_password")),
                 },
             },
             headers={"Cache-Control": "no-store"},
         )
 
     def _pkce_consent_reply(user: dict, client_type: str, code_challenge: str, redirect_uri: str, state: str,
-                            json_extra: dict | None = None, *, source_session: str = "", **pkce_kw) -> Response:
+                            json_extra: dict | None = None, *, source_session: str = "", source_token: str = "",
+                            **pkce_kw) -> Response:
         """The one place a client sign-in (PC sync, Android, any loopback client) gets its PKCE code: never at once,
         only after the user allows it on the consent page (`/auth/client-login/consent`). Every route that signs a
         client in (client-login, the SAML ACS, the OIDC callback, MFA verify) calls this instead of issuing the code.
@@ -2127,7 +2224,8 @@ def _auth_endpoints(page) -> list[tuple]:
         rec_id, bind = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
         rec = {"user": dict(user), "client_type": client_type or "client", "code_challenge": code_challenge.strip(),
                "redirect_uri": redirect_uri.strip(), "state": state or "", "bind": bind,
-               "exp": now + _CLIENT_LOGIN_TTL_S, "pkce_kw": pkce_kw, "source_session": source_session}
+               "exp": now + _CLIENT_LOGIN_TTL_S, "pkce_kw": pkce_kw, "source_session": source_session,
+               "source_token": source_token}
         with _CONSENT_LOCK:
             for k in [k for k, v in _CONSENT.items() if v["exp"] <= now]:
                 del _CONSENT[k]
@@ -2217,21 +2315,45 @@ def _auth_endpoints(page) -> list[tuple]:
         form = {k: v[0] for k, v in parse_qs(raw_form, keep_blank_values=True).items() if v}
         rec = _consent_record(request, form.get("id") or "", pop=True)
         user = rec["user"]
-        current = await anyio.to_thread.run_sync(users.get_user, str(user.get("id") or ""))
-        if current is None or current.get("active") is not True:
-            raise Refused(401, "not authenticated")
         source = str(rec.get("source_session") or "")
-        if source:          # the browser session it came from was ended meanwhile (logout, revoke, back-channel)
-            live = await anyio.to_thread.run_sync(lambda: sessions.list_sessions(str(user.get("id") or "")))
-            if not any(s.get("id") == source for s in live):
-                raise Refused(401, "not authenticated")
-        try:
-            code = await anyio.to_thread.run_sync(
-                lambda: sessions.create_pkce_code(user, rec["client_type"], rec["code_challenge"], rec["redirect_uri"],
-                                                  **rec["pkce_kw"])
+        source_token = str(rec.get("source_token") or request.cookies.get(SESSION_COOKIE) or "")
+        if source:
+            # Verify the source browser session is still alive via ctx.begin_user (or list_sessions fallback)
+            if source_token:
+                live_sess = await anyio.to_thread.run_sync(sessions.validate_session, source_token)
+                if live_sess is None or str(live_sess.get("id") or "") != source:
+                    raise Refused(401, "not authenticated")
+            else:
+                live = await anyio.to_thread.run_sync(lambda: sessions.list_sessions(str(user.get("id") or "")))
+                if not any(s.get("id") == source for s in live):
+                    raise Refused(401, "not authenticated")
+        account_source = str(user.get("source") or rec.get("pkce_kw", {}).get("auth_method") or "local")
+        if account_source == "local" and source_token:
+            from ..enterprise.auth import helper_client
+            reply = await anyio.to_thread.run_sync(
+                lambda: helper_client.call(
+                    "enterprise_pkce_create_local",
+                    {
+                        "code_challenge": rec["code_challenge"],
+                        "redirect_uri": rec["redirect_uri"],
+                        "client_type": rec["client_type"],
+                    },
+                    client=page._client_key(request),
+                    enterprise_session=source_token,
+                )
             )
-        except sessions.SessionError as e:
-            raise Refused(400, str(e)) from e
+            code = str(reply.get("code") or "")
+            if not code:
+                raise Refused(503, "ent_db_unavailable", code="ent_db_unavailable")
+        else:
+            try:
+                code = await anyio.to_thread.run_sync(
+                    lambda: sessions.create_pkce_code(
+                        user, rec["client_type"], rec["code_challenge"], rec["redirect_uri"], **rec["pkce_kw"]
+                    )
+                )
+            except sessions.SessionError as e:
+                raise Refused(400, str(e)) from e
         redirect_uri, state = rec["redirect_uri"], rec["state"]
         sep = "&" if "?" in redirect_uri else "?"
         params = urlencode({"code": code, **({"state": state} if state else {})})
@@ -2255,31 +2377,51 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "code_challenge is required", field="code_challenge")
         token = request.cookies.get(SESSION_COOKIE)
         sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
-        pub_user = await anyio.to_thread.run_sync(users.get_user, sess["user_id"]) if sess else None
-        if not sess or pub_user is None or pub_user.get("active") is not True:
+        if not sess:
             next_qs = urlencode({k: v for k, v in q.items() if isinstance(v, str)})
             return RedirectResponse(f"/auth/login?{next_qs}" if next_qs else "/auth/login", status_code=302)
-        if bool(pub_user.get("must_change_password")) or bool(sess.get("must_change_password")):
+        restrictions = tuple(sess.get("restrictions") or ())
+        if "change_password" in restrictions or bool(sess.get("must_change_password")):
             raise Refused(403, "password_change_required")
-        if bool(sess.get("mfa_enroll_required")):
+        if "enrol_factor" in restrictions or bool(sess.get("mfa_enroll_required")):
             raise Refused(403, "mfa_enroll_required")
+        if "enrol_phr" in restrictions:
+            raise Refused(403, "phr_enroll_required")
+        from ..setup_page import _public_policy
+        pub = await anyio.to_thread.run_sync(_public_policy)
+        if pub.admins_local_only and bool(sess.get("role_admin_class")) and str(sess.get("source") or "local") != "local":
+            return JSONResponse(
+                {"error": "admins_local_only", "code": "admins_local_only", "message": _admins_local_only_text()},
+                403,
+                headers={"Cache-Control": "no-store"},
+            )
         pol = await anyio.to_thread.run_sync(policy.load_policy)
-        denied = _admin_login_denied(request, pol, pub_user, sess.get("auth_method") or "session")
+        user_view = {
+            "id": sess["user_id"],
+            "username": sess["username"],
+            "role": sess["role"],
+            "source": sess.get("source") or "local",
+        }
+        denied = _admin_login_denied(request, pol, user_view, sess.get("auth_method") or "session")
         if denied is not None:
             return denied
-        toggles = pol.get("toggles") or {}
-        if not pub_user.get("mfa_enabled"):
-            need_mfa = await anyio.to_thread.run_sync(sessions.local_mfa_required, toggles, pub_user)
-            if need_mfa:
-                raise Refused(403, "mfa_enroll_required")
         return _pkce_consent_reply(
-            {"id": pub_user["id"], "username": pub_user["username"], "role": pub_user["role"]},
-            client_type, code_challenge, redirect_uri, state,
-            auth_method=str(sess.get("auth_method") or ""),
+            user_view,
+            client_type,
+            code_challenge,
+            redirect_uri,
+            state,
+            auth_method=str(sess.get("auth_method") or "local"),
+            amr=tuple(sess.get("amr") or ()),
+            aal=int(sess.get("aal") or 1),
+            phishing_resistant=bool(sess.get("phishing_resistant")),
+            auth_time=sess.get("auth_time"),
+            idp_acr=str(sess.get("idp_acr") or ""),
             saml_name_id=str(sess.get("saml_name_id") or ""),
             saml_session_index=str(sess.get("saml_session_index") or ""),
             oidc_sid=str(sess.get("oidc_sid") or ""),
             source_session=str(sess.get("id") or ""),
+            source_token=token if isinstance(token, str) else "",
             mfa_satisfied=bool(sess.get("mfa_satisfied")),
         )
 
@@ -2297,9 +2439,6 @@ def _auth_endpoints(page) -> list[tuple]:
 
     async def saml_login(request: Request):
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "saml_login")
-        if limited is not None:
-            return limited
         q = request.query_params
         redirect_uri = q.get("redirect_uri")
         code_challenge = q.get("code_challenge")
@@ -2310,32 +2449,44 @@ def _auth_endpoints(page) -> list[tuple]:
             and (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site"
         ):
             raise Refused(403, "cross-site PKCE login request rejected")
+        pkce_params = None
         if redirect_uri is not None or code_challenge is not None:
             if not _safe_redirect_uri(redirect_uri, q.get("code_challenge_method")):
                 raise Refused(400, "invalid redirect_uri", field="redirect_uri")
             if not isinstance(code_challenge, str) or not code_challenge.strip():
                 raise Refused(400, "code_challenge is required", field="code_challenge")
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        if not (pol.get("toggles") or {}).get("saml_sso"):
-            raise Refused(403, "SAML SSO is disabled")
-        next_path = (q.get("next") or "")[:256]
-        relay_state = _safe_relay_state(next_path) if next_path else ""
-        client = _pending_client(page, request)
-        try:
-            url, req_id = await anyio.to_thread.run_sync(
-                lambda: saml_auth.build_authn_request(pol["saml"], relay_state=relay_state, client=client)
+            pkce_params = {
+                "redirect_uri": redirect_uri.strip(),
+                "code_challenge": code_challenge.strip(),
+                "state": state,
+                "client_type": client_type,
+            }
+        next_path = _safe_relay_state((q.get("next") or "")[:256]) if q.get("next") else "/setup"
+
+        def _run():
+            from ..enterprise.auth import signin
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub", client_type=client_type)
+            return signin.begin(
+                "saml",
+                {"relay_state": next_path, "state": state},
+                ctx,
+                pkce_challenge=(pkce_params["code_challenge"] if pkce_params else ""),
+                redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
             )
-        except saml_auth.PendingLimit as e:
-            raise Refused(429, str(e)) from e
-        except saml_auth.SamlError as e:
-            raise Refused(400, str(e)) from e
-        if redirect_uri and code_challenge:
-            if not _store_saml_pkce(req_id, redirect_uri.strip(), code_challenge.strip(), state, client_type, client):
-                raise Refused(429, "too many SAML sign-ins are in progress; try again in a few minutes")
+
+        outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state == "REFUSED":
+            return _format_hub_outcome(request, outcome)
+        ch_data = dict(outcome.challenge.data) if outcome.challenge is not None else {}
+        url = str(ch_data.get("url") or "")
+        if not url:
+            raise Refused(400, "SAML sign-in could not start")
+        cookie_val = outcome.pending_ref or str(ch_data.get("request_id") or "")
+        _store_sso_ui_meta(cookie_val, {"next_path": next_path, "pkce": pkce_params, "request_id": ch_data.get("request_id", "")})
         resp = RedirectResponse(url, status_code=302)
         resp.set_cookie(
             _SSO_NONCE_COOKIE,
-            req_id,
+            cookie_val,
             max_age=int(saml_auth.REQUEST_TTL_S),
             path="/",
             secure=True,
@@ -2344,27 +2495,8 @@ def _auth_endpoints(page) -> list[tuple]:
         )
         return resp
 
-    async def _sso_mfa_gate(
-        request: Request,
-        pol: dict,
-        user: dict,
-        provider: str,
-        *,
-        nonce_samesite: str = "lax",
-        client_type: str = "",
-        redirect_uri: str = "",
-        code_challenge: str = "",
-        state: str = "",
-    ) -> tuple[Response | None, bool]:
-        """An SSO sign-in's second factor belongs to its identity provider: no local challenge is
-        issued and no local enrolment is demanded. Kept as the one place SSO handlers ask, so that stays so."""
-        return None, False
-
     async def saml_acs(request: Request):
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "saml_acs")
-        if limited is not None:
-            return limited
         try:
             raw_body = await http_body.read_bytes(request, _MAX_SAML_BYTES)
         except http_body.BodyTooLarge:
@@ -2381,120 +2513,39 @@ def _auth_endpoints(page) -> list[tuple]:
         relay_state = relay_vals[0] if relay_vals else ""
         if not isinstance(saml_response, str) or not saml_response.strip():
             raise Refused(400, "SAMLResponse is required", field="SAMLResponse")
-
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        if not (pol.get("toggles") or {}).get("saml_sso"):
-            raise Refused(403, "SAML SSO is disabled")
         cookie_nonce = request.cookies.get(_SSO_NONCE_COOKIE) or ""
         if not cookie_nonce:
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": "saml"},
-                {"username": "", "method": "saml", "ip": page._client_key(request), "reason": "nonce_missing"},
-            )
             raise Refused(401, "SAML authentication failed")
-        try:
-            import base64
-            from lxml import etree
-            raw_xml = base64.b64decode(saml_response.strip(), validate=True)
-            parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
-            pre_root = etree.fromstring(raw_xml, parser=parser)
-            pre_irt = (pre_root.attrib.get("InResponseTo") or "").strip()
-        except Exception:  # noqa: BLE001
-            pre_irt = ""
-        if pre_irt and not secrets.compare_digest(cookie_nonce, pre_irt):
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": "saml"},
-                {"username": "", "method": "saml", "ip": page._client_key(request), "reason": "nonce_mismatch"},
-            )
-            raise Refused(401, "SAML authentication failed")
-        try:
-            ext = await anyio.to_thread.run_sync(
-                saml_auth.process_acs_response, saml_response.strip(), pol["saml"]
-            )
-        except saml_auth.SamlError as e:
-            log.warning("SAML ACS authentication failed: %s", e)
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": "saml"},
-                {"username": "", "method": "saml", "ip": page._client_key(request), "reason": "saml_error"},
-            )
-            raise Refused(401, "SAML authentication failed") from None
+        ui_meta = _pop_sso_ui_meta(cookie_nonce)
 
-        in_response_to = str(ext.get("in_response_to") or "")
-        if not in_response_to or not secrets.compare_digest(cookie_nonce, in_response_to):
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": "saml"},
-                {"username": "", "method": "saml", "ip": page._client_key(request), "reason": "nonce_mismatch"},
+        def _run():
+            from ..enterprise.auth import signin
+            pkce_meta = ui_meta.get("pkce") or {}
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub", client_type=pkce_meta.get("client_type") or "hub")
+            return signin.continue_step(
+                cookie_nonce,
+                "saml",
+                {
+                    "saml_response": saml_response.strip(),
+                    "relay_state": relay_state,
+                    "cookie_nonce": str(ui_meta.get("request_id") or cookie_nonce),
+                },
+                ctx,
             )
-            raise Refused(401, "SAML authentication failed")
-        pkce_entry = _pop_saml_pkce(in_response_to)
 
-        try:
-            user = await _external_user_login(page, "saml", ext, pol["saml"])
-        except (users.UserError, users.AuthError) as e:
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": str(ext.get("username") or "saml")},
-                {"username": str(ext.get("username") or ""), "method": "saml", "ip": page._client_key(request), "reason": "user_error"},
-            )
-            raise Refused(401, str(e)) from e
-
-        denied = _admin_login_denied(request, pol, user, "saml")
-        if denied is not None:
-            return denied
-
-        pkce_redirect, pkce_challenge, pkce_state, pkce_client = pkce_entry if pkce_entry is not None else ("", "", "", "")
-        mfa_resp, mfa_enroll_needed = await _sso_mfa_gate(
+        outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state in ("COMPLETE", "RESTRICTED"):
+            u = _outcome_user_dict(outcome)
+            page.audit(request, f"user {u.get('username') or 'saml'} signed in via SAML")
+        target = _safe_relay_state(relay_state or ui_meta.get("next_path"))
+        return _format_hub_outcome(
             request,
-            pol,
-            user,
-            "saml",
-            nonce_samesite="none",
-            client_type=pkce_client,
-            redirect_uri=pkce_redirect,
-            code_challenge=pkce_challenge,
-            state=pkce_state,
+            outcome,
+            pkce_params=ui_meta.get("pkce"),
+            json_response=False,
+            redirect_to=target,
+            delete_sso_cookie="none",
         )
-        if mfa_resp is not None:
-            return mfa_resp
-
-        username = str(user.get("username") or "saml")
-        _emit("auth.login", {"type": "hub", "id": username}, {"method": "saml", "ip": page._client_key(request), "surface": "setup"})
-        page.audit(request, f"user {username} signed in via SAML")
-
-        if pkce_entry is not None and not mfa_enroll_needed:
-            redirect_uri, code_challenge, state, client_type = pkce_entry
-            resp = _pkce_consent_reply(
-                user, client_type, code_challenge, redirect_uri, state,
-                auth_method="saml",
-                saml_name_id=str(ext.get("name_id") or ""),
-                saml_session_index=str(ext.get("session_index") or ""),
-                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one
-            )
-            resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="none")
-            return resp
-
-        raw_token, sess = await anyio.to_thread.run_sync(
-            lambda: sessions.create_session(
-                user,
-                kind="browser",
-                auth_method="saml",
-                client_ip=page._client_key(request),
-                user_agent=request.headers.get("user-agent", ""),
-                mfa_enroll_required=mfa_enroll_needed,
-                saml_name_id=str(ext.get("name_id") or ""),
-                saml_session_index=str(ext.get("session_index") or ""),
-                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one
-            )
-        )
-        target = _safe_relay_state(relay_state)
-        resp = RedirectResponse(target, status_code=302)
-        _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
-        resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="none")
-        return resp
 
     async def saml_logout(request: Request):
         demo.stop()
@@ -2568,13 +2619,7 @@ def _auth_endpoints(page) -> list[tuple]:
 
     async def change_password_post(request: Request):
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "change_password")
-        if limited is not None:
-            return limited
-        token = request.cookies.get(SESSION_COOKIE)
-        sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
-        if not sess:
-            raise Refused(401, "authentication required")
+        token, sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         denied = _admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
         if denied is not None:
@@ -2587,40 +2632,26 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, str(e)) from None
         current_pw = _str_field(body, "current_password", required=True, max_len=256)
         new_pw = _str_field(body, "new_password", required=True, max_len=256)
-        client_key = page._client_key(request)
-        try:   # reserved before the check, as a login is (F-105): parallel wrong passwords all count
-            stamp = await anyio.to_thread.run_sync(users.reserve_session_secret, sess["user_id"], client_key, pol)
-        except users.AuthError as e:
-            raise Refused(429, str(e)) from e
-        try:
-            await page._helper({
-                "op": "enterprise_change_password",
-                "enterprise_session": request.cookies.get(SESSION_COOKIE, ""),
-                "user_id": sess["user_id"],
-                "current_password": current_pw,
-                "new_password": new_pw,
-                "keep_session_id": sess["id"],
-            })
-        except Refused as e:
-            if e.status != 401:     # only a wrong password stays counted
-                await anyio.to_thread.run_sync(lambda: users.refund_attempt(sess["user_id"], stamp, client=client_key))
-            raise
-        await anyio.to_thread.run_sync(lambda: users.refund_attempt(sess["user_id"], stamp, clear=True, client=client_key))
+        from ..enterprise.auth import helper_client
         await anyio.to_thread.run_sync(
-            lambda: sessions.revoke_user_sessions(sess["user_id"], except_session_id=sess["id"])
+            lambda: helper_client.call(
+                "enterprise_change_password",
+                {
+                    "user_id": principal.id,
+                    "current_password": current_pw,
+                    "new_password": new_pw,
+                    "keep_session_id": principal.session_id,
+                },
+                client=page._client_key(request),
+                enterprise_session=token,
+            )
         )
-        await anyio.to_thread.run_sync(users.clear_user_fails, sess["user_id"])
-        await anyio.to_thread.run_sync(sessions.clear_must_change_password, sess["user_id"])
-        _emit("enterprise.user_changed", {"type": "hub", "id": sess["username"]}, {"target": sess["username"], "action": "password_changed", "role": sess.get("role", "")})
-        page.audit(request, f"user {sess['username']} changed password")
+        page.audit(request, f"user {principal.username} changed password")
         return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     async def mfa_enroll_post(request: Request):
         demo.stop()
-        token = request.cookies.get(SESSION_COOKIE)
-        sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
-        if not sess:
-            raise Refused(401, "authentication required")
+        token, sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         denied = _admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
         if denied is not None:
@@ -2631,87 +2662,32 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(413, http_body.too_large_text()) from None
         except http_body.BadBody as e:
             raise Refused(400, str(e)) from None
-        internal_user = await anyio.to_thread.run_sync(users.get_user_internal, sess["user_id"])
-        if internal_user is None:
-            raise Refused(401, "authentication required")
-        if (internal_user.get("source") or "local") != "local":
-            raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
-        from ..enterprise import mfa
-        # E11 b: the root helper makes the seed, checks the enrolment code or the current code, and keeps the seed;
-        # the kit shows it this once and keeps no copy
-        got = await page._helper({"op": "enterprise_mfa_enrol_begin", "user_id": sess["user_id"],
-                                  "enterprise_session": token,
-                                  "enrol_code": _str_field(body, "enrol_code", max_len=64) or "",
-                                  "current_code": _str_field(body, "current_code", max_len=64) or ""})
-        if got.get("secret") and got.get("uri"):
-            return JSONResponse(
-                {"ok": True, "secret": got["secret"], "uri": got["uri"], "qr_svg": mfa.qr_svg(got["uri"]),
-                 "recovery_codes": got.get("recovery_codes") or []},
-                headers={"Cache-Control": "no-store"},
+        enrol_code = _str_field(body, "enrol_code", max_len=64) or ""
+        current_code = _str_field(body, "current_code", max_len=64) or ""
+
+        def _run():
+            from ..enterprise.auth import signin
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            return signin.enrol_begin(
+                principal,
+                "totp",
+                {"enrol_code": enrol_code, "current_code": current_code, "enterprise_session": token},
+                ctx,
             )
-        # no root helper here (a dev PC): the kit's own enrolment, which the root helper never seals (E11 e)
-        if not internal_user.get("mfa_enabled") and mfa.FIRST_ENROL_NEEDS_CODE:
-            # a first enrolment needs the administrator's single-use code: the password alone binds nothing
-            limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_enroll")
-            if limited is not None:
-                return limited
-            enrol_code = _str_field(body, "enrol_code", max_len=64) or ""
-            if not enrol_code:
-                raise Refused(403, "an enrolment code from an administrator is required", field="enrol_code")
-            is_admin = await anyio.to_thread.run_sync(rbac.is_admin_role, internal_user.get("role", ""))
-            try:
-                stamp = await anyio.to_thread.run_sync(
-                    lambda: users.reserve_attempt(sess["user_id"], admin=is_admin, policy=pol, client=page._client_key(request))
-                )
-            except users.AuthError as e:
-                raise Refused(429, str(e)) from e
-            if not await anyio.to_thread.run_sync(mfa.consume_enrol_code, sess["user_id"], enrol_code):
-                raise Refused(403, "invalid or expired enrolment code", field="enrol_code")
-            await anyio.to_thread.run_sync(
-                lambda: users.refund_attempt(sess["user_id"], stamp, client=page._client_key(request))
-            )
-        if internal_user.get("mfa_enabled"):
-            limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_enroll")
-            if limited is not None:
-                return limited
-            current_code = _str_field(body, "current_code", max_len=64) or ""
-            if not current_code:
-                raise Refused(403, "current MFA code is required to re-enroll", field="current_code")
-            client_key = page._client_key(request)
-            try:   # reserved before the check, as a login is (F-105): parallel wrong codes all count
-                stamp = await anyio.to_thread.run_sync(users.reserve_session_secret, sess["user_id"], client_key, pol)
-            except users.AuthError as e:
-                raise Refused(429, str(e)) from e
-            if not await anyio.to_thread.run_sync(mfa.verify_user_mfa, sess["user_id"], current_code):
-                raise Refused(403, "current MFA code is required to re-enroll", field="current_code")
-            await anyio.to_thread.run_sync(lambda: users.refund_attempt(sess["user_id"], stamp, clear=True, client=client_key))
-        info = await anyio.to_thread.run_sync(mfa.begin_enrollment, sess["user_id"], sess["username"])
-        secret = info["secret"]
-        recovery_hashes = list(
-            info.get("recovery_hashes")
-            or [mfa._hash_recovery_code(c) for c in (info.get("recovery_codes") or [])]
-        )
-        await anyio.to_thread.run_sync(mfa.store_enroll_pending, sess["user_id"], secret, recovery_hashes)
-        return JSONResponse(
-            {
-                "ok": True,
-                "secret": secret,
-                "uri": info["uri"],
-                "qr_svg": info["qr_svg"],
-                "recovery_codes": info["recovery_codes"],
-            },
-            headers={"Cache-Control": "no-store"},
-        )
+
+        ch = await anyio.to_thread.run_sync(_run)
+        data = dict(ch.data or {})
+        out: dict = {"ok": True, **data}
+        if ch.credential_id:
+            out["credential_id"] = ch.credential_id
+        if data.get("uri") and not data.get("qr_svg"):
+            from ..enterprise import mfa
+            out["qr_svg"] = mfa.qr_svg(data["uri"])
+        return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
     async def mfa_confirm_post(request: Request):
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_confirm")
-        if limited is not None:
-            return limited
-        token = request.cookies.get(SESSION_COOKIE)
-        sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
-        if not sess:
-            raise Refused(401, "authentication required")
+        token, sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         denied = _admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
         if denied is not None:
@@ -2725,279 +2701,72 @@ def _auth_endpoints(page) -> list[tuple]:
         if body.get("secret") is not None:
             raise Refused(400, "secret must not be supplied by client", field="secret")
         code = _str_field(body, "code", required=True, max_len=32)
-        from ..enterprise import mfa, secrets_store
-        owner = await anyio.to_thread.run_sync(users.get_user, sess["user_id"])
-        if owner is None or (owner.get("source") or "local") != "local":
-            raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
-        pending = await anyio.to_thread.run_sync(mfa.get_enroll_pending, sess["user_id"])
-        if not pending:
-            # the root helper's enrolment (E11 b): it checks the code against the seed it keeps
-            done = await page._helper({"op": "enterprise_mfa_enrol_confirm", "user_id": sess["user_id"], "code": code,
-                                       "enterprise_session": token})
-            if done.get("enrolled") is not True:
-                raise Refused(400, "no pending MFA enrollment; call /auth/mfa/enroll first")
-            await anyio.to_thread.run_sync(
-                lambda: users.set_user_mfa(sess["user_id"], True, mfa.ROOT_SEED, [], 0)
-            )
-            await anyio.to_thread.run_sync(sessions.clear_mfa_enroll_required, sess["user_id"])
-            await anyio.to_thread.run_sync(
-                lambda: sessions.sync_user_sessions(sess["user_id"], mfa_enrolled=True)
-            )
-            _emit("auth.mfa_enrolled", {"type": "hub", "id": sess["username"]},
-                  {"username": sess["username"], "method": "totp"})
-            page.audit(request, f"user {sess['username']} enrolled in MFA")
-            return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
-        secret, recovery_hashes = pending[0], pending[1]
-        ok, step = await anyio.to_thread.run_sync(lambda: mfa.verify_totp(secret, code, last_step=0))
-        if not ok:
-            exceeded = await anyio.to_thread.run_sync(mfa.record_enroll_failure, sess["user_id"])
-            raise Refused(400, "invalid TOTP verification code", field="code")
-        await anyio.to_thread.run_sync(mfa.pop_enroll_pending, sess["user_id"])
-        await anyio.to_thread.run_sync(mfa.clear_enroll_failures, sess["user_id"])
-        # this session has just passed the new factor: marked before the account counts as enrolled, so the root
-        # helper's MFA marker write below still accepts it (F-064)
-        await anyio.to_thread.run_sync(lambda: sessions.confirm_mfa_enrolment(sess["user_id"], sess["id"],
-                                                                              revoke_others=False))
-        secret_enc = await anyio.to_thread.run_sync(secrets_store.encrypt_secret, f"mfa:{sess['user_id']}", secret)
-        try:
-            await anyio.to_thread.run_sync(
-                lambda: users.set_user_mfa(
-                    sess["user_id"],
-                    True,
-                    secret_enc,
-                    recovery_hashes,
-                    step,
-                )
-            )
-        except (users.UserError, ValueError, KeyError) as e:
-            raise Refused(400, str(e)) from e
-        try:  # the account record's MFA marker lives in /etc, which only the root helper writes
-            await page._helper({
-                "op": "enterprise_mfa_set",
-                "user_id": sess["user_id"],
-                "enabled": True,
-                "secret_enc": secret_enc,
-                "recovery_hashes": recovery_hashes,
-                "last_step": step,
-            })
-        except Refused:
-            log.warning("MFA marker for user %s not written by the setup helper", sess["user_id"])
-        # this session passed the new factor; every other session of the account goes (F-064)
-        await anyio.to_thread.run_sync(sessions.confirm_mfa_enrolment, sess["user_id"], sess["id"])
-        _emit("auth.mfa_enrolled", {"type": "hub", "id": sess["username"]}, {"username": sess["username"], "method": "totp"})
-        page.audit(request, f"user {sess['username']} enrolled in MFA")
-        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+        cred_id = _str_field(body, "credential_id", max_len=64) or ""
+
+        def _run():
+            from ..enterprise.auth import signin
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            proof = {"code": code, "enterprise_session": token, "session_id": principal.session_id or ""}
+            if cred_id:
+                proof["credential_id"] = cred_id
+            return signin.enrol_finish(principal, "totp", proof, ctx)
+
+        cred = await anyio.to_thread.run_sync(_run)
+        page.audit(request, f"user {principal.username} enrolled in MFA")
+        return JSONResponse({"ok": True, "credential": _serialize_credential(cred)}, headers={"Cache-Control": "no-store"})
 
     async def mfa_verify_post(request: Request):
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_verify")
-        if limited is not None:
-            return limited
         try:
             body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
         except http_body.BodyTooLarge:
             raise Refused(413, http_body.too_large_text()) from None
         except http_body.BadBody as e:
             raise Refused(400, str(e)) from None
-        mfa_token = _str_field(body, "mfa_token", required=True, max_len=256)
+        mfa_token = _str_field(body, "mfa_token", max_len=256) or _str_field(body, "pending_ref", max_len=256)
+        if not mfa_token:
+            raise Refused(400, "mfa_token is required", field="mfa_token")
         code = _str_field(body, "code", max_len=32)
         recovery_code = _str_field(body, "recovery_code", max_len=64)
         if not code and not recovery_code:
             raise Refused(400, "code or recovery_code is required", field="code")
-        from ..enterprise import mfa
-        code_or_recovery = code or recovery_code
-        method_used = "totp" if code else "recovery"
-        client_key = page._client_key(request)
-        device = users.clean_device_marker(request.cookies.get(users.DEVICE_COOKIE))
-        reserved: dict = {}
+        pkce_params = _extract_pkce_from_body_or_query(request, body) or _pop_sso_ui_meta(mfa_token).get("pkce")
 
-        def _verify_and_consume() -> tuple[str, dict | None]:
-            # the account's lock (not the challenge lock every user needs) is held across the check
-            pre = sessions.peek_mfa_challenge(mfa_token)
-            if pre is None:
-                return _verify_locked()
-            with users.account_lock(pre.get("username") or ""):
-                return _verify_locked()
-
-        def _verify_locked() -> tuple[str, dict | None]:
-            lock = getattr(mfa, "MFA_CHALLENGE_LOCK", None) or getattr(mfa, "_MFA_CHALLENGE_LOCK", None)
-            with (lock if lock is not None else _FALLBACK_CHALLENGE_LOCK):
-                ch = sessions.peek_mfa_challenge(mfa_token)
-                if ch is None:
-                    return ("invalid_token", None)
-                # a wrong code counts against the account, like a wrong password, whatever challenge or address
-                pw_cfg = policy.load_policy().get("password") or {}
-                if sessions.check_ip_rate_limit(
-                    "user:" + ch["user_id"],
-                    "mfa_verify_account",
-                    int(pw_cfg.get("ip_rate_max", 20)),
-                    int(pw_cfg.get("ip_rate_window_s", 300)),
-                ) > 0:
-                    return ("rate_limited", ch)
-                try:
-                    reserved["stamp"] = users.reserve_attempt(
-                        ch["user_id"], admin=rbac.is_admin_role(ch.get("role", "")), client=client_key, sleep=False,
-                        device=device,
-                    )
-                except users.AuthError:
-                    return ("locked", ch)
-                # the admin allow-list is decided before the code is checked, with the answer of a wrong code
-                # (F-116): an address outside it learns nothing about the code
-                current = users.get_user(ch["user_id"]) or {}
-                allowlist = (policy.load_policy().get("network") or {}).get("admin_allowlist") or []
-                ip_denied = bool(
-                    rbac.is_admin_role(current.get("role", ch.get("role", "")))
-                    and allowlist and not page._admin_ip_allowed(request, allowlist)
-                )
-                if ip_denied or not mfa.verify_user_mfa(ch["user_id"], code_or_recovery):
-                    res = mfa.record_challenge_failure(mfa_token)
-                    exceeded = res if isinstance(res, bool) else (
-                        isinstance(res, int) and res >= getattr(mfa, "MFA_CHALLENGE_MAX_FAILS", 5)
-                    )
-                    if exceeded:
-                        sessions.consume_mfa_challenge(mfa_token)
-                    return ("ip_denied" if ip_denied else "bad_code", ch)
-                consumed = sessions.consume_mfa_challenge(mfa_token)
-                mfa.clear_challenge_failures(mfa_token)
-                if consumed is None:
-                    return ("invalid_token", None)
-                return ("ok", ch)
-
-        pre = await anyio.to_thread.run_sync(sessions.peek_mfa_challenge, mfa_token)
-        pre_lane = "unknown"
-        if pre is not None:
-            # the cheap refusals before the verification queues (the address's limit ran above)
-            refuse, pre_lane = await anyio.to_thread.run_sync(
-                lambda: users.login_precheck(user_id=pre["user_id"], client=client_key, device=device)
-            )
-            if refuse:
-                _emit(
-                    "auth.mfa_failed",
-                    {"type": "hub", "id": pre.get("username") or ""},
-                    {"username": pre.get("username") or "", "method": method_used, "ip": client_key, "reason": "locked"},
-                )
-                raise Refused(429, "account is temporarily locked due to failed attempts")
-        try:
-            # one verification at a time per account, waited for on the event loop, in its client network's lane; the
-            # administrator slow-down is slept here, never under the challenge lock every user's verification needs
-            async with (login_gate.account_gate(pre["username"], users.client_network(client_key), lane=pre_lane)
-                        if pre is not None else contextlib.nullcontext()):
-                if pre is not None and pre_lane != "proven":
-                    delay = await anyio.to_thread.run_sync(lambda: users.tarpit_seconds(user_id=pre["user_id"]))
-                    await login_gate.slow_down(pre["username"], delay)
-                status, challenge = await anyio.to_thread.run_sync(_verify_and_consume)
-        except login_gate.GateFull:
-            return JSONResponse({"error": "invalid MFA code"}, 401, headers={
-                "Retry-After": str(max(1, int(-(-users.ADMIN_TARPIT_CAP_S // 1)))), "Cache-Control": "no-store"})
-        if status == "invalid_token":
-            _emit(
-                "auth.mfa_failed",
-                {"type": "hub", "id": "mfa"},
-                {"username": "", "method": method_used, "ip": page._client_key(request), "reason": "invalid_token"},
-            )
-            raise Refused(401, "invalid or expired MFA challenge")
-        if status in ("locked", "rate_limited"):
-            _emit(
-                "auth.mfa_failed",
-                {"type": "hub", "id": challenge["username"]},
-                {"username": challenge["username"], "method": method_used, "ip": page._client_key(request), "reason": status},
-            )
-            raise Refused(429, "account is temporarily locked due to failed attempts")
-        if status in ("bad_code", "ip_denied"):
-            _emit(
-                "auth.mfa_failed",
-                {"type": "hub", "id": challenge["username"]},
-                {"username": challenge["username"], "method": method_used, "ip": page._client_key(request),
-                 "reason": "admin_ip_denied" if status == "ip_denied" else "bad_code"},
-            )
-            raise Refused(401, "invalid MFA code")
-
-        pub_user = await anyio.to_thread.run_sync(users.get_user, challenge["user_id"])
-        if pub_user is None or pub_user.get("active") is not True:
-            _emit(
-                "auth.mfa_failed",
-                {"type": "hub", "id": challenge["username"]},
-                {"username": challenge["username"], "method": method_used, "ip": page._client_key(request), "reason": "inactive"},
-            )
-            raise Refused(401, "Account is disabled")
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        denied = _admin_login_denied(request, pol, pub_user, challenge.get("auth_method") or "local")
-        if denied is not None:
-            return denied
-        await anyio.to_thread.run_sync(users.clear_attempts, pub_user["id"], client_key, reserved.get("stamp"))
-        device_out = device or users.new_device_marker()
-        await anyio.to_thread.run_sync(users.remember_network, pub_user["id"], client_key, device_out)
-        max_age_days = int((pol.get("password") or {}).get("max_age_days") or 0)
-        expired = await anyio.to_thread.run_sync(lambda: users.is_password_expired(pub_user, max_age_days))
-        must_change = bool(pub_user.get("must_change_password")) or expired
-
-        redirect_uri = str(challenge.get("redirect_uri") or "")
-        code_challenge = str(challenge.get("code_challenge") or "")
-        pkce_state = str(challenge.get("state") or "")
-        client_type = str(challenge.get("client_type") or "desktop")
-        if redirect_uri and code_challenge:
-            _emit(
-                "auth.login",
-                {"type": "hub", "id": pub_user["username"]},
-                {"method": challenge.get("auth_method") or "local", "ip": page._client_key(request), "surface": "setup"},
-            )
-            page.audit(request, f"user {pub_user['username']} signed in (MFA)")
-            json_extra = None
-            if "application/json" in (request.headers.get("accept") or "").lower():
-                json_extra = {"ok": True, "user": pub_user, **({"must_change_password": True} if must_change else {})}
-            resp = _pkce_consent_reply(pub_user, client_type, code_challenge, redirect_uri, pkce_state, json_extra,
-                                       mfa_satisfied=True)
-            _set_device_cookie(resp, device_out, device)
-            return resp
-
-        raw_token, sess = await anyio.to_thread.run_sync(
-            lambda: sessions.create_session(
-                pub_user,
+        def _run():
+            from ..enterprise.auth import signin
+            ctx = _hub_client_ctx(
+                request,
                 kind="browser",
-                auth_method=challenge.get("auth_method") or "local",
-                client_ip=page._client_key(request),
-                user_agent=request.headers.get("user-agent", ""),
-                must_change_password=must_change,
-                mfa_satisfied=True,
+                surface="hub",
+                client_type=(pkce_params["client_type"] if pkce_params else "hub"),
             )
+            provider_id = "totp" if code else "recovery"
+            proof = {"code": code} if code else {"recovery_code": recovery_code}
+            return signin.continue_step(mfa_token, provider_id, proof, ctx)
+
+        outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state in ("COMPLETE", "RESTRICTED"):
+            u = _outcome_user_dict(outcome)
+            page.audit(request, f"user {u.get('username') or ''} signed in (MFA)")
+        want_json = True
+        if pkce_params is not None or ((outcome.session or {}).get("redirect_uri") and (outcome.session or {}).get("code_challenge")):
+            want_json = "application/json" in (request.headers.get("accept") or "").lower()
+        return _format_hub_outcome(
+            request,
+            outcome,
+            pkce_params=pkce_params,
+            json_response=want_json,
+            mfa_error=True,
         )
-        _emit(
-            "auth.login",
-            {"type": "hub", "id": pub_user["username"]},
-            {"method": challenge.get("auth_method") or "local", "ip": page._client_key(request), "surface": "setup"},
-        )
-        page.audit(request, f"user {pub_user['username']} signed in (MFA)")
-        payload: dict = {"ok": True, "user": pub_user}
-        if must_change:
-            payload["must_change_password"] = True
-        resp = JSONResponse(payload, headers={"Cache-Control": "no-store"})
-        _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
-        _set_device_cookie(resp, device_out, device)
-        return resp
 
     async def mfa_disable_post(request: Request):
+        """Disable MFA via helper factor revocation (fixes B-02; never writes users.set_user_mfa directly)."""
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_disable")
-        if limited is not None:
-            return limited
-        token = request.cookies.get(SESSION_COOKIE)
-        sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
-        if not sess:
-            raise Refused(401, "authentication required")
+        token, sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
         pol = await anyio.to_thread.run_sync(policy.load_policy)
-        toggles = pol.get("toggles") or {}
-        pub_user = await anyio.to_thread.run_sync(users.get_user, sess["user_id"])
-        denied = _admin_login_denied(request, pol, pub_user or sess, sess.get("auth_method") or "session")
+        denied = _admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
         if denied is not None:
             return denied
-        is_local = (pub_user or {}).get("source", "local") == "local"
-        is_admin = await anyio.to_thread.run_sync(rbac.is_admin_role, (pub_user or {}).get("role", ""))
-        if (
-            bool(toggles.get("mfa_enabled"))
-            or (bool(toggles.get("mfa_require_all_local")) and is_local)
-            or (bool(toggles.get("mfa_require_admins")) and is_admin)
-        ):
-            raise Refused(403, "MFA is mandatory for your account and cannot be disabled")
         try:
             body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -3005,43 +2774,23 @@ def _auth_endpoints(page) -> list[tuple]:
         except http_body.BadBody as e:
             raise Refused(400, str(e)) from None
         code = _str_field(body, "code", required=True, max_len=64)
-        from ..enterprise import mfa
-        client_key = page._client_key(request)
-        try:   # one try reserved before both checks, as a login is (F-105): parallel wrong codes all count
-            stamp = await anyio.to_thread.run_sync(users.reserve_session_secret, sess["user_id"], client_key, pol)
-        except users.AuthError as e:
-            raise Refused(429, str(e)) from e
-        ok = await anyio.to_thread.run_sync(mfa.verify_user_mfa, sess["user_id"], code)
-        if not ok:
-            raise Refused(401, "invalid MFA code", field="code")
-        if is_local:
-            password = _str_field(body, "password", required=True, max_len=256)
-            if not await anyio.to_thread.run_sync(users.verify_local_password, sess["user_id"], password):
-                raise Refused(401, "password is incorrect", field="password")
-        await anyio.to_thread.run_sync(lambda: users.refund_attempt(sess["user_id"], stamp, clear=True, client=client_key))
-        try:
-            await anyio.to_thread.run_sync(
-                lambda: users.set_user_mfa(sess["user_id"], False, "", [], 0)
-            )
-        except (users.UserError, ValueError, KeyError) as e:
-            raise Refused(400, str(e)) from e
-        await anyio.to_thread.run_sync(mfa.reset_user_mfa_state, sess["user_id"])
-        await anyio.to_thread.run_sync(
-            lambda: sessions.sync_user_sessions(sess["user_id"], mfa_enrolled=False)
-        )
-        _emit("enterprise.user_changed", {"type": "hub", "id": sess["username"]}, {"target": sess["username"], "action": "mfa_disabled", "role": sess.get("role", "")})
-        page.audit(request, f"user {sess['username']} disabled MFA")
+        password = _str_field(body, "password", max_len=256) or ""
+        credential_id = _str_field(body, "credential_id", max_len=64) or ""
+
+        def _run():
+            from ..enterprise.auth import signin
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            proof = {"code": code, "enterprise_session": token}
+            if password:
+                proof["password"] = password
+            signin.revoke_credential(principal, principal.id, credential_id or "totp", proof, ctx)
+
+        await anyio.to_thread.run_sync(_run)
+        page.audit(request, f"user {principal.username} disabled MFA")
         return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     async def oidc_login(request: Request):
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "oidc_login")
-        if limited is not None:
-            return limited
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        if not (pol.get("toggles") or {}).get("oidc_sso"):
-            raise Refused(403, "OIDC SSO is disabled")
-        from ..enterprise import oidc_auth
         q = request.query_params
         next_path = _safe_relay_state(q.get("next"))
         redirect_uri = q.get("redirect_uri") or ""
@@ -3053,32 +2802,45 @@ def _auth_endpoints(page) -> list[tuple]:
             and (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site"
         ):
             raise Refused(403, "cross-site PKCE login request rejected")
+        pkce_params = None
         if redirect_uri or code_challenge:
             if not _safe_redirect_uri(redirect_uri, q.get("code_challenge_method")):
                 raise Refused(400, "invalid redirect_uri", field="redirect_uri")
             if not isinstance(code_challenge, str) or not code_challenge.strip():
                 raise Refused(400, "code_challenge is required", field="code_challenge")
-        oidc_cfg = pol.get("oidc") or {}
-        oidc_redirect = str(oidc_cfg.get("redirect_uri") or "").strip() or (
-            f"{request.url.scheme}://{request.url.netloc}/auth/oidc/callback"
-        )
-        ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
-        client = _pending_client(page, request)
-        try:
-            url, meta = await anyio.to_thread.run_sync(
-                lambda: oidc_auth.build_auth_url(oidc_cfg, oidc_redirect, ca_pem=ca_pem, client=client)
+            pkce_params = {
+                "redirect_uri": redirect_uri.strip(),
+                "code_challenge": code_challenge.strip(),
+                "state": pkce_state,
+                "client_type": client_type,
+            }
+        default_oidc_redirect = f"{request.url.scheme}://{request.url.netloc}/auth/oidc/callback"
+
+        def _run():
+            from ..enterprise.auth import signin
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub", client_type=client_type)
+            return signin.begin(
+                "oidc",
+                {"next": next_path, "state": pkce_state, "default_redirect_uri": default_oidc_redirect},
+                ctx,
+                pkce_challenge=(pkce_params["code_challenge"] if pkce_params else ""),
+                redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
             )
-        except oidc_auth.PendingLimit as e:
-            raise Refused(429, str(e)) from e
-        except Exception as e:  # noqa: BLE001
-            raise _oidc_refused(400, "OIDC sign-in could not start", e) from None
-        oidc_state = meta["state"]
-        now = time.time()
-        with _OIDC_STATE_LOCK:
-            if not _admit_pending(_OIDC_STATE, client, now, 6):
-                raise Refused(429, "too many OIDC sign-ins are in progress; try again in a few minutes")
-            _OIDC_STATE[oidc_state] = (next_path, redirect_uri, code_challenge, pkce_state, client_type, oidc_redirect,
-                                       now + 600, client)
+
+        outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state == "REFUSED":
+            return _format_hub_outcome(request, outcome)
+        ch_data = dict(outcome.challenge.data) if outcome.challenge is not None else {}
+        url = str(ch_data.get("url") or "")
+        if not url:
+            raise Refused(400, "OIDC sign-in could not start")
+        oidc_state = str(ch_data.get("state") or outcome.pending_ref)
+        _store_sso_ui_meta(oidc_state, {
+            "pending_ref": outcome.pending_ref or oidc_state,
+            "next_path": next_path,
+            "pkce": pkce_params,
+            "oidc_redirect": str(ch_data.get("redirect_uri") or default_oidc_redirect),
+        })
         resp = RedirectResponse(url, status_code=302)
         resp.set_cookie(
             _SSO_NONCE_COOKIE,
@@ -3093,12 +2855,6 @@ def _auth_endpoints(page) -> list[tuple]:
 
     async def oidc_callback(request: Request):
         demo.stop()
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "oidc_callback")
-        if limited is not None:
-            return limited
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        if not (pol.get("toggles") or {}).get("oidc_sso"):
-            raise Refused(403, "OIDC SSO is disabled")
         q = request.query_params
         code = q.get("code") or ""
         oidc_state = q.get("state") or ""
@@ -3106,91 +2862,34 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "code and state are required")
         cookie_nonce = request.cookies.get(_SSO_NONCE_COOKIE) or ""
         if not cookie_nonce or not secrets.compare_digest(cookie_nonce, oidc_state):
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": "oidc"},
-                {"username": "", "method": "oidc", "ip": page._client_key(request), "reason": "nonce_mismatch"},
-            )
             raise Refused(400, "invalid OIDC state cookie")
-        now = time.time()
-        with _OIDC_STATE_LOCK:
-            entry = _OIDC_STATE.pop(oidc_state, None)
-        if entry is None or entry[6] <= now:
-            raise Refused(400, "invalid or expired OIDC state")
-        next_path, redirect_uri, code_challenge, pkce_state, client_type, oidc_redirect, _, _ = entry
-        oidc_cfg = pol.get("oidc") or {}
-        client_secret = await anyio.to_thread.run_sync(users.get_secret, "oidc_client_secret") or ""
-        ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
-        from ..enterprise import oidc_auth
-        try:
-            ext = await anyio.to_thread.run_sync(
-                lambda: oidc_auth.exchange_and_verify(
-                    code,
-                    oidc_state,
-                    oidc_cfg,
-                    client_secret=client_secret,
-                    redirect_uri=oidc_redirect,
-                    ca_pem=ca_pem,
-                )
-            )
-        except Exception as e:  # noqa: BLE001
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": "oidc"},
-                {"username": "", "method": "oidc", "ip": page._client_key(request), "reason": "oidc_error"},
-            )
-            raise _oidc_refused(401, "OIDC authentication failed", e) from None
-        try:
-            user = await _external_user_login(page, "oidc", ext, oidc_cfg)
-        except (users.UserError, users.AuthError) as e:
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": str(ext.get("username") or "oidc")},
-                {"username": str(ext.get("username") or ""), "method": "oidc", "ip": page._client_key(request), "reason": "user_error"},
-            )
-            raise Refused(401, str(e)) from e
-        denied = _admin_login_denied(request, pol, user, "oidc")
-        if denied is not None:
-            return denied
-        mfa_resp, mfa_enroll_needed = await _sso_mfa_gate(
-            request,
-            pol,
-            user,
-            "oidc",
-            nonce_samesite="lax",
-            client_type=client_type,
-            redirect_uri=redirect_uri,
-            code_challenge=code_challenge,
-            state=pkce_state,
-        )
-        if mfa_resp is not None:
-            return mfa_resp
+        ui_meta = _pop_sso_ui_meta(oidc_state)
+        pending_ref = str(ui_meta.get("pending_ref") or oidc_state)
+        oidc_redirect = str(ui_meta.get("oidc_redirect") or f"{request.url.scheme}://{request.url.netloc}/auth/oidc/callback")
 
-        username = str(user.get("username") or "oidc")
-        _emit("auth.login", {"type": "hub", "id": username}, {"method": "oidc", "ip": page._client_key(request), "surface": "setup"})
-        page.audit(request, f"user {username} signed in via OIDC")
-        if redirect_uri and code_challenge and not mfa_enroll_needed:
-            resp = _pkce_consent_reply(user, client_type, code_challenge, redirect_uri, pkce_state,
-                                       auth_method="oidc", oidc_sid=str(ext.get("sid") or ""),
-                                       mfa_satisfied=False)
-            resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-            return resp
-        raw_token, sess = await anyio.to_thread.run_sync(
-            lambda: sessions.create_session(
-                user,
-                kind="browser",
-                auth_method="oidc",
-                client_ip=page._client_key(request),
-                user_agent=request.headers.get("user-agent", ""),
-                mfa_enroll_required=mfa_enroll_needed,
-                oidc_sid=str(ext.get("sid") or ""),
-                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one
+        def _run():
+            from ..enterprise.auth import signin
+            pkce_meta = ui_meta.get("pkce") or {}
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub", client_type=pkce_meta.get("client_type") or "hub")
+            return signin.continue_step(
+                pending_ref,
+                "oidc",
+                {"code": code, "state": oidc_state, "redirect_uri": oidc_redirect},
+                ctx,
             )
+
+        outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state in ("COMPLETE", "RESTRICTED"):
+            u = _outcome_user_dict(outcome)
+            page.audit(request, f"user {u.get('username') or 'oidc'} signed in via OIDC")
+        return _format_hub_outcome(
+            request,
+            outcome,
+            pkce_params=ui_meta.get("pkce"),
+            json_response=False,
+            redirect_to=str(ui_meta.get("next_path") or "/setup"),
+            delete_sso_cookie="lax",
         )
-        resp = RedirectResponse(next_path, status_code=302)
-        _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
-        resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-        return resp
 
     async def oidc_backchannel_logout(request: Request):
         """OpenID Connect Back-Channel Logout 1.0: the provider POSTs a signed `logout_token` (form encoded); the
@@ -3259,6 +2958,248 @@ def _auth_endpoints(page) -> list[tuple]:
         page.audit(request, f"OIDC back-channel logout ended {revoked} session(s) of {name[:200]}")
         return Response(status_code=200, headers=no_store)
 
+    # ---------- generic factor & step-up routes (Invariant 9) ----------
+    async def factors_available_get(request: Request):
+        role_filter = request.query_params.get("role") or None
+        if role_filter not in (None, "first", "second"):
+            raise Refused(400, "role must be first or second", field="role")
+
+        def _run():
+            from ..enterprise.auth import registry
+            registry.ensure_builtins_loaded()
+            pol = policy.load_policy()
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            provs = registry.available(None, pol, ctx, role=role_filter)
+            return {"providers": [_serialize_provider(p) for p in provs]}
+
+        return JSONResponse(await anyio.to_thread.run_sync(_run), headers={"Cache-Control": "no-store"})
+
+    async def factor_begin_post(request: Request):
+        demo.stop()
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        provider_id = _str_field(body, "provider", required=True, max_len=64)
+        pkce_params = _extract_pkce_from_body_or_query(request, body)
+        proof_or_init = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items()
+            if k not in ("provider", "redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type")
+        }
+
+        def _run():
+            from ..enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id)
+            ctx = _hub_client_ctx(
+                request,
+                kind="browser",
+                surface="hub",
+                client_type=(pkce_params["client_type"] if pkce_params else "hub"),
+            )
+            return signin.begin(
+                provider_id,
+                proof_or_init,
+                ctx,
+                pkce_challenge=(pkce_params["code_challenge"] if pkce_params else ""),
+                redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
+            )
+
+        outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state in ("CHALLENGE", "NEED") and pkce_params is not None and outcome.pending_ref:
+            _store_sso_ui_meta(outcome.pending_ref, {"pkce": pkce_params})
+        return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)
+
+    async def factor_verify_post(request: Request):
+        demo.stop()
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        pending_ref = _str_field(body, "pending_ref", max_len=256) or _str_field(body, "mfa_token", max_len=256)
+        if not pending_ref:
+            raise Refused(400, "pending_ref is required", field="pending_ref")
+        provider_id = _str_field(body, "provider", required=True, max_len=64)
+        pkce_params = _extract_pkce_from_body_or_query(request, body) or _pop_sso_ui_meta(pending_ref).get("pkce")
+        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items()
+            if k not in ("pending_ref", "mfa_token", "provider", "redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type")
+        }
+
+        def _run():
+            from ..enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id)
+            ctx = _hub_client_ctx(
+                request,
+                kind="browser",
+                surface="hub",
+                client_type=(pkce_params["client_type"] if pkce_params else "hub"),
+            )
+            return signin.continue_step(pending_ref, provider_id, proof, ctx)
+
+        outcome = await anyio.to_thread.run_sync(_run)
+        return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)
+
+    async def factors_list_get(request: Request):
+        _token, _sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
+
+        def _run():
+            from ..enterprise.auth import registry
+            registry.ensure_builtins_loaded()
+            pol = policy.load_policy()
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            provs = registry.available(None, pol, ctx)
+            creds = users.list_credentials(principal.id) if hasattr(users, "list_credentials") else []
+            return {
+                "credentials": [_serialize_credential(c) if not isinstance(c, dict) else c for c in creds],
+                "providers": [_serialize_provider(p) for p in provs],
+            }
+
+        return JSONResponse(await anyio.to_thread.run_sync(_run), headers={"Cache-Control": "no-store"})
+
+    async def factor_enrol_begin_post(request: Request):
+        demo.stop()
+        token, _sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        provider_id = _str_field(body, "provider", required=True, max_len=64)
+        req_data = {k: v for k, v in body.items() if k != "provider"}
+        req_data.setdefault("enterprise_session", token)
+
+        def _run():
+            from ..enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id)
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            return signin.enrol_begin(principal, provider_id, req_data, ctx)
+
+        ch = await anyio.to_thread.run_sync(_run)
+        return JSONResponse(
+            {
+                "ok": True,
+                "provider": ch.provider_id,
+                "credential_id": ch.credential_id,
+                "data": dict(ch.data or {}),
+                "expires_at": ch.expires_at.isoformat() if isinstance(ch.expires_at, datetime) else ch.expires_at,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def factor_enrol_confirm_post(request: Request):
+        demo.stop()
+        token, _sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        provider_id = _str_field(body, "provider", required=True, max_len=64)
+        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items() if k != "provider"
+        }
+        proof = {**proof, "enterprise_session": token, "session_id": principal.session_id or ""}
+
+        def _run():
+            from ..enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id)
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            return signin.enrol_finish(principal, provider_id, proof, ctx)
+
+        cred = await anyio.to_thread.run_sync(_run)
+        return JSONResponse({"ok": True, "credential": _serialize_credential(cred)}, headers={"Cache-Control": "no-store"})
+
+    async def factor_revoke_post(request: Request):
+        demo.stop()
+        token, _sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
+        cred_id = _valid_id(request.path_params.get("credential_id", ""), "credential_id")
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        target_user_id = _str_field(body, "user_id", max_len=64) or principal.id
+        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items() if k != "user_id"
+        }
+        proof = {**proof, "enterprise_session": token}
+
+        def _run():
+            from ..enterprise.auth import signin
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            signin.revoke_credential(principal, target_user_id, cred_id, proof, ctx)
+
+        await anyio.to_thread.run_sync(_run)
+        return JSONResponse({"ok": True, "revoked": True}, headers={"Cache-Control": "no-store"})
+
+    async def step_up_begin_post(request: Request):
+        demo.stop()
+        _token, _sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        provider_id = _str_field(body, "provider", required=True, max_len=64)
+
+        def _run():
+            from ..enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id)
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            return signin.step_up_begin(principal, provider_id, ctx)
+
+        ch = await anyio.to_thread.run_sync(_run)
+        return JSONResponse(
+            {
+                "ok": True,
+                "challenge": {
+                    "provider_id": ch.provider_id,
+                    "input_kind": ch.input_kind,
+                    "data": dict(ch.data or {}),
+                    "expires_at": ch.expires_at.isoformat() if isinstance(ch.expires_at, datetime) else ch.expires_at,
+                },
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def step_up_verify_post(request: Request):
+        demo.stop()
+        token, _sess, principal = await anyio.to_thread.run_sync(_session_principal, request)
+        try:
+            body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+        provider_id = _str_field(body, "provider", required=True, max_len=64)
+        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+            k: v for k, v in body.items() if k != "provider"
+        }
+        proof = {**proof, "enterprise_session": token}
+
+        def _run():
+            from ..enterprise.auth import registry, signin
+            registry.ensure_builtins_loaded()
+            registry.get(provider_id)
+            ctx = _hub_client_ctx(request, kind="browser", surface="hub")
+            return signin.step_up_verify(principal, provider_id, proof, ctx)
+
+        outcome = await anyio.to_thread.run_sync(_run)
+        return _format_hub_outcome(request, outcome, json_response=True)
+
     return [
         ("/auth/login", guard_auth(login_page), "GET"),
         ("/auth/login", guard_auth(login_post, check_origin=True), "POST"),
@@ -3269,6 +3210,16 @@ def _auth_endpoints(page) -> list[tuple]:
         ("/auth/mfa/confirm", guard_auth(mfa_confirm_post, check_origin=True), "POST"),
         ("/auth/mfa/verify", guard_auth(mfa_verify_post, check_origin=True), "POST"),
         ("/auth/mfa/disable", guard_auth(mfa_disable_post, check_origin=True), "POST"),
+        ("/auth/factors/available", guard_auth(factors_available_get), "GET"),
+        ("/auth/factor/begin", guard_auth(factor_begin_post, check_origin=True), "POST"),
+        ("/auth/factor/verify", guard_auth(factor_verify_post, check_origin=True), "POST"),
+        ("/auth/factors", guard_auth(factors_list_get), "GET"),
+        ("/auth/factors/enrol/begin", guard_auth(factor_enrol_begin_post, check_origin=True), "POST"),
+        ("/auth/factors/enrol/confirm", guard_auth(factor_enrol_confirm_post, check_origin=True), "POST"),
+        ("/auth/factors/{credential_id}", guard_auth(factor_revoke_post, check_origin=True), "DELETE"),
+        ("/auth/factors/{credential_id}/revoke", guard_auth(factor_revoke_post, check_origin=True), "POST"),
+        ("/auth/step-up/begin", guard_auth(step_up_begin_post, check_origin=True), "POST"),
+        ("/auth/step-up/verify", guard_auth(step_up_verify_post, check_origin=True), "POST"),
         ("/auth/client-login", guard_auth(client_login), "GET"),
         ("/auth/client-login/consent", guard_auth(consent_get), "GET"),
         ("/auth/client-login/consent", guard_auth(consent_post, check_origin=True), "POST"),
@@ -3307,35 +3258,41 @@ def auth_routes(page) -> list[Route]:
     _SCIM_ACTOR = {"type": "service", "id": "scim", "name": "SCIM"}
 
     async def _scim_gate(request: Request):
-        from ..setup_page import BAD_HOST, HOME_ONLY
-        if not page._lan(request):
-            return JSONResponse({"detail": HOME_ONLY}, 403)
-        if not page._host_ok(request):
-            return JSONResponse({"detail": BAD_HOST}, 403)
-        cfg = await anyio.to_thread.run_sync(config.load)
-        if "enterprise" not in modules.enabled(cfg):
-            return JSONResponse({"error": "enterprise_disabled"}, 404)
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
-        if allowlist and not page._admin_ip_allowed(request, allowlist):
-            return JSONResponse({"detail": "admin_ip_denied"}, 403)
-        if not (pol.get("toggles") or {}).get("scim_enabled"):
-            return JSONResponse({"detail": "SCIM is disabled"}, 404)
-        from ..enterprise import scim
-        auth = request.headers.get("authorization", "")
-        if not await anyio.to_thread.run_sync(scim.authenticate_scim, auth):
-            limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "scim_fail")
-            if limited is not None:
-                return limited
-            _emit(
-                "auth.denied",
-                {"type": "hub", "id": request.url.path},
-                {"method": request.method, "path": request.url.path, "ip": page._client_key(request)},
-                actor=_SCIM_ACTOR,
-            )
-            page.audit(request, "SCIM authentication failed")
-            return JSONResponse({"detail": "Unauthorized"}, 401, headers={"WWW-Authenticate": "Bearer"})
-        return scim
+        from ..setup_page import BAD_HOST, HOME_ONLY, _store_error_json
+        try:
+            if not page._lan(request):
+                return JSONResponse({"detail": HOME_ONLY}, 403)
+            if not page._host_ok(request):
+                return JSONResponse({"detail": BAD_HOST}, 403)
+            cfg = await anyio.to_thread.run_sync(config.load)
+            if "enterprise" not in modules.enabled(cfg):
+                return JSONResponse({"error": "enterprise_disabled"}, 404)
+            pol = await anyio.to_thread.run_sync(policy.load_policy)
+            allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+            if allowlist and not page._admin_ip_allowed(request, allowlist):
+                return JSONResponse({"detail": "admin_ip_denied"}, 403)
+            if not (pol.get("toggles") or {}).get("scim_enabled"):
+                return JSONResponse({"detail": "SCIM is disabled"}, 404)
+            from ..enterprise import scim
+            auth = request.headers.get("authorization", "")
+            if not await anyio.to_thread.run_sync(scim.authenticate_scim, auth):
+                limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "scim_fail")
+                if limited is not None:
+                    return limited
+                _emit(
+                    "auth.denied",
+                    {"type": "hub", "id": request.url.path},
+                    {"method": request.method, "path": request.url.path, "ip": page._client_key(request)},
+                    actor=_SCIM_ACTOR,
+                )
+                page.audit(request, "SCIM authentication failed")
+                return JSONResponse({"detail": "Unauthorized"}, 401, headers={"WWW-Authenticate": "Bearer"})
+            return scim
+        except Exception as exc:  # noqa: BLE001
+            mapped = _store_error_json(exc)
+            if mapped is not None:
+                return mapped
+            raise
 
     async def scim_users(request: Request):
         gate = await _scim_gate(request)
@@ -3385,6 +3342,12 @@ def auth_routes(page) -> list[Route]:
             return JSONResponse(created, status_code=201)
         except Refused as e:
             return JSONResponse({"detail": e.message}, 400)
+        except Exception as exc:  # noqa: BLE001
+            from ..setup_page import _store_error_json
+            mapped = _store_error_json(exc)
+            if mapped is not None:
+                return mapped
+            raise
 
     async def scim_user_item(request: Request):
         gate = await _scim_gate(request)
@@ -3407,7 +3370,6 @@ def auth_routes(page) -> list[Route]:
                 if not deleted:
                     return JSONResponse({"detail": "Not found"}, 404)
                 await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-                await anyio.to_thread.run_sync(users.clear_user_fails, uid)
                 _emit(
                     "enterprise.user_changed",
                     {"type": "hub", "id": uid},
@@ -3434,8 +3396,6 @@ def auth_routes(page) -> list[Route]:
             role_changed = prev is not None and after is not None and after.get("role") != prev.get("role")
             if updated.get("active") is False or role_changed:
                 await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-            if updated.get("active") is False:
-                await anyio.to_thread.run_sync(users.clear_user_fails, uid)
             _emit(
                 "enterprise.user_changed",
                 {"type": "hub", "id": uid},
@@ -3446,14 +3406,27 @@ def auth_routes(page) -> list[Route]:
             return JSONResponse(updated, status_code=200)
         except Refused as e:
             return JSONResponse({"detail": e.message}, 400)
+        except Exception as exc:  # noqa: BLE001
+            from ..setup_page import _store_error_json
+            mapped = _store_error_json(exc)
+            if mapped is not None:
+                return mapped
+            raise
 
     async def scim_groups(request: Request):
         gate = await _scim_gate(request)
         if isinstance(gate, JSONResponse):
             return gate
         scim = gate
-        res = await anyio.to_thread.run_sync(scim.list_groups_response)
-        return JSONResponse(res, status_code=200)
+        try:
+            res = await anyio.to_thread.run_sync(scim.list_groups_response)
+            return JSONResponse(res, status_code=200)
+        except Exception as exc:  # noqa: BLE001
+            from ..setup_page import _store_error_json
+            mapped = _store_error_json(exc)
+            if mapped is not None:
+                return mapped
+            raise
 
     extra = [
         Route("/.well-known/acme-challenge/{token}", acme_challenge, methods=["GET"]),

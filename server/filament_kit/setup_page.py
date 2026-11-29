@@ -48,6 +48,7 @@ Routes (JSON under /setup/api; every POST body is a JSON object, `code` = the se
 from __future__ import annotations
 
 import contextvars
+from datetime import datetime, timezone
 import html
 import ipaddress
 import json
@@ -99,6 +100,139 @@ ENTRY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PRINTER_PORT = 8883
 _CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_client", default="?")
 _ENTERPRISE_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar("setup_enterprise_session", default="")
+_SETUP_CODE_GRANT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_code_grant_ref", default="")
+
+
+def current_setup_code_grant() -> str:
+    """Return the per-request 60 s setup-code grant_ref bound to the current request, or empty string."""
+    return _SETUP_CODE_GRANT.get()
+
+
+def _db_unavailable_banner() -> str:
+    from .station.page import catalogue_text
+    return catalogue_text(
+        "ent_db_unavailable_banner",
+        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+    )
+
+
+def _is_store_unavailable(exc: BaseException) -> bool:
+    try:
+        from .enterprise.store.errors import StoreUnavailable
+        return isinstance(exc, StoreUnavailable)
+    except ImportError:
+        return False
+
+
+def _store_error_json(exc: BaseException) -> JSONResponse | None:
+    """Map PostgreSQL store and helper refusal errors to HTTP responses (never 401 on DB down)."""
+    try:
+        from .enterprise.store.errors import PermissionDenied, SchemaIncompatibleError, StoreUnavailable
+    except ImportError:
+        StoreUnavailable = SchemaIncompatibleError = PermissionDenied = ()  # type: ignore[assignment]
+    try:
+        from .enterprise.auth.helper_client import HelperRefused
+    except ImportError:
+        HelperRefused = ()  # type: ignore[assignment]
+    if StoreUnavailable and isinstance(exc, StoreUnavailable):
+        return JSONResponse(
+            {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
+            503,
+            headers={"Cache-Control": "no-store"},
+        )
+    if SchemaIncompatibleError and isinstance(exc, SchemaIncompatibleError):
+        return JSONResponse(
+            {"error": "schema_incompatible", "code": "schema_incompatible", "message": str(exc) or "schema_incompatible"},
+            503,
+            headers={"Cache-Control": "no-store"},
+        )
+    if PermissionDenied and isinstance(exc, PermissionDenied):
+        return JSONResponse(
+            {"error": "session_expired", "code": "session_expired", "message": "your session has expired; sign in again"},
+            401,
+            headers={"Cache-Control": "no-store"},
+        )
+    if HelperRefused and isinstance(exc, HelperRefused):
+        if exc.status == 503:
+            code = exc.code or "ent_db_unavailable"
+            msg = _db_unavailable_banner() if code == "ent_db_unavailable" else (exc.error or "service unavailable")
+            return JSONResponse({"error": code, "code": code, "message": msg}, 503, headers={"Cache-Control": "no-store"})
+        extra = dict(exc.extra)
+        headers = {"Cache-Control": "no-store"}
+        if exc.status == 429 and extra.get("wait_s"):
+            headers["Retry-After"] = str(max(1, int(extra["wait_s"])))
+        return JSONResponse(
+            {"error": exc.code or exc.error or "forbidden", "code": exc.code or "forbidden", "message": exc.error or "", **extra},
+            exc.status,
+            headers=headers,
+        )
+    return None
+
+
+def _public_policy():
+    """Read PublicPolicyRow via ctx.public_policy() before sign-in."""
+    from .enterprise import store
+    return store.get("service").read.public_policy()
+
+
+def _toggles_from_public(pub) -> dict[str, bool]:
+    toggles = {k: (k in pub.toggles_on) for k in policy.TOGGLE_KEYS}
+    for k in pub.toggles_on:
+        toggles[k] = True
+    toggles["admins_local_only"] = bool(pub.admins_local_only)
+    try:
+        from .enterprise.store import break_glass
+        toggles = break_glass.overlay_toggles(toggles)
+    except ImportError:
+        pass
+    return toggles
+
+
+def _fallback_effective_from_public(pub, toggles: dict[str, bool]) -> bool:
+    """Pre-sign-in setup-code fallback gate driven by ctx.public_policy().active_admin_exists."""
+    if not bool(toggles.get("setup_code_fallback", True)):
+        return False
+    if not bool(pub.active_admin_exists):
+        return True
+    glass = policy.setup_code_fallback_break_glass()
+    return policy.SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else bool(glass)
+
+
+def _principal_from_session_dict(sess: dict, perms: dict[str, int]):
+    """Build an auth Principal from a validated SessionDict."""
+    from .enterprise.auth.types import Assurance, Principal
+    raw_at = sess.get("auth_time")
+    if isinstance(raw_at, datetime):
+        auth_dt = raw_at if raw_at.tzinfo is not None else raw_at.replace(tzinfo=timezone.utc)
+    else:
+        auth_dt = datetime.fromtimestamp(float(raw_at or time.time()), tz=timezone.utc)
+    raw_aal = int(sess.get("aal") or 1)
+    aal = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
+    return Principal(
+        type="user",
+        id=str(sess.get("user_id") or sess.get("id") or ""),
+        username=str(sess.get("username") or ""),
+        role_id=str(sess.get("role") or ""),
+        admin_class=bool(sess.get("role_admin_class")),
+        assurance=Assurance(
+            amr=tuple(sess.get("amr") or ()),
+            aal=aal,
+            phishing_resistant=bool(sess.get("phishing_resistant")),
+            auth_time=auth_dt,
+        ),
+        session_id=str(sess.get("id") or ""),
+        source=str(sess.get("source") or "local"),
+        auth_method=str(sess.get("auth_method") or "local"),
+        restrictions=tuple(sess.get("restrictions") or ()),
+        sealed=bool(sess.get("sealed")),
+        permissions=dict(perms or {}),
+    )
+
+
+def _setup_code_principal(admin_level: bool):
+    from .enterprise.auth.types import Principal
+    perms = rbac.effective_permissions("administrator") if admin_level else {}
+    return Principal.from_setup_code(bool(admin_level), perms)
 
 
 class Refused(Exception):
@@ -469,7 +603,9 @@ class SetupPage:
             return lan.is_lan(self._ip(request), nets)
         try:
             policy.load_policy()
-        except Exception:  # noqa: BLE001 - an unreadable policy cannot say who the proxies are: not home
+        except Exception as exc:  # noqa: BLE001 - an unreadable policy cannot say who the proxies are: not home
+            if _is_store_unavailable(exc):
+                raise
             log.warning("setup: the Enterprise policy cannot be read; refusing as not on the home network")
             return False
         return lan.is_lan(self._effective_client_ip(request), nets)
@@ -500,31 +636,54 @@ class SetupPage:
         except http_body.BadBody as e:
             raise Refused(400, str(e)) from None
 
-    async def _code_ok(self, request: Request, body: dict) -> None:
+    @staticmethod
+    def _capture_grant(request: Request, reply: dict) -> None:
+        """Keep the helper's 60 s per-request grant_ref strictly in request memory for this request only."""
+        if not isinstance(reply, dict):
+            return
+        grant_ref = reply.get("grant_ref")
+        if isinstance(grant_ref, str) and grant_ref:
+            request.state.setup_code_grant_ref = grant_ref
+            request.state.setup_code_admin_level = bool(reply.get("admin_level", True))
+            _SETUP_CODE_GRANT.set(grant_ref)
+
+    @staticmethod
+    def _clear_grant(request: Request, grant_tok: contextvars.Token[str]) -> None:
+        request.state.setup_code_grant_ref = None
+        request.state.setup_code_admin_level = False
+        _SETUP_CODE_GRANT.reset(grant_tok)
+
+    async def _code_ok(self, request: Request, body: dict) -> dict:
         """The root helper checks the code (op `check`); a missing one is refused here and counts nowhere."""
         code = body.get("code")
         if not isinstance(code, str) or not code.strip():
             raise Refused(403, NEED_CODE, field="code")
-        await self._helper({"op": "check", "code": code, "client": self._client_key(request)})
+        r = await self._helper({"op": "check", "code": code, "client": self._client_key(request)})
+        self._capture_grant(request, r)
+        return r
 
     async def _is_unlocked(self, request: Request) -> bool:
         """True when no setup code is set, a trusted-computer cookie verifies, or X-Setup-Code verifies."""
         cfg = await anyio.to_thread.run_sync(config.load)
         ent_on = "enterprise" in modules.enabled(cfg)
-        toggles = await anyio.to_thread.run_sync(policy.get_toggles) if ent_on else {}
+        pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
+        toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
         if multiuser:
             if getattr(request.state, "enterprise_user", None) is not None:
                 return True
-            if not await anyio.to_thread.run_sync(policy.setup_code_fallback_effective, toggles):
+            if pub is None or not await anyio.to_thread.run_sync(_fallback_effective_from_public, pub, toggles):
                 return False
             explicit = request.headers.get("x-setup-code", "")
             if not isinstance(explicit, str) or not explicit.strip():
                 return False
             try:
-                await self._helper({"op": "check", "code": explicit.strip(), "client": self._client_key(request)})
-            except Refused:
+                r = await self._helper({"op": "check", "code": explicit.strip(), "client": self._client_key(request)})
+            except Refused as e:
+                if e.status == 503 or e.extra.get("code") == "ent_db_unavailable":
+                    raise
                 return False
+            self._capture_grant(request, r)
             return True
         if not setup_code.is_set():
             return True
@@ -534,11 +693,14 @@ class SetupPage:
         if not isinstance(code, str) or not code.strip():
             return False
         try:
-            await self._helper({"op": "check", "code": code.strip(), "client": self._client_key(request)})
+            r = await self._helper({"op": "check", "code": code.strip(), "client": self._client_key(request)})
         except Refused as e:
+            if e.status == 503 or e.extra.get("code") == "ent_db_unavailable":
+                raise
             if e.extra.get("trust_gone"):
                 request.state.clear_trust = True
             return False
+        self._capture_grant(request, r)
         if token:
             request.state.set_trust = token
         return True
@@ -570,14 +732,46 @@ class SetupPage:
         sess = sessions.validate_session(sid)
         if sess is None:
             return None
-        u = users.get_user(sess["user_id"])
-        if u is None or u.get("active") is not True:
-            return None
+        restrictions = list(sess.get("restrictions") or ())
+        role_id = str(sess.get("role") or "")
+        perms = rbac.effective_permissions(role_id) if role_id else {}
         return {
-            **u,
-            "must_change_password": bool(u.get("must_change_password")) or bool(sess.get("must_change_password")),
-            "mfa_enroll_required": bool(sess.get("mfa_enroll_required")),
+            "id": sess["user_id"],
+            "user_id": sess["user_id"],
+            "session_id": sess["id"],
+            "username": sess["username"],
+            "display_name": sess.get("display_name") or sess["username"],
+            "source": sess.get("source") or "local",
+            "role": role_id,
+            "role_admin_class": bool(sess.get("role_admin_class")),
+            "auth_method": sess.get("auth_method") or "local",
+            "amr": list(sess.get("amr") or ()),
+            "aal": int(sess.get("aal") or 1),
+            "phishing_resistant": bool(sess.get("phishing_resistant")),
+            "auth_time": sess.get("auth_time"),
+            "restrictions": restrictions,
+            "sealed": bool(sess.get("sealed")),
+            "active": True,
+            "mfa_enabled": bool(sess.get("mfa_enrolled")),
+            "mfa_enrolled": bool(sess.get("mfa_enrolled")),
+            "mfa_satisfied": bool(sess.get("mfa_satisfied")),
+            "must_change_password": ("change_password" in restrictions) or bool(sess.get("must_change_password")),
+            "mfa_enroll_required": ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required")),
+            "permissions": perms,
+            "_session": sess,
         }
+
+    @staticmethod
+    def _step_up_check(method: str, path: str, principal) -> dict | None:
+        if principal is None or getattr(principal, "type", None) != "user":
+            return None
+        perm = rbac.route_permission(method, path)
+        if perm is None:
+            return None
+        fn_key, need = perm
+        from .enterprise.auth import signin
+        pol = policy.load_policy()
+        return signin.step_up_requirement(fn_key, need, principal, pol)
 
     @staticmethod
     def _rbac_allowed(user: dict | None, method: str, path: str) -> bool:
@@ -605,13 +799,17 @@ class SetupPage:
         helper makes, which checks the code in the same request. Either way a trusted computer's cookie may stand in for
         the code, and its time is renewed when it did."""
         async def route(request: Request):
-            _CLIENT.set(self._client_key(request))
-            _ENTERPRISE_SESSION.set("")
-            if not self._lan(request):
-                return JSONResponse({"error": HOME_ONLY}, 403)
-            if not self._host_ok(request):
-                return JSONResponse({"error": bad_host_text()}, 403)
+            client_tok = _CLIENT.set(self._client_key(request))
+            session_tok = _ENTERPRISE_SESSION.set("")
+            grant_tok = _SETUP_CODE_GRANT.set("")
+            request.state.setup_code_grant_ref = None
+            request.state.setup_code_admin_level = False
+            request.state.principal = None
             try:
+                if not self._lan(request):
+                    return JSONResponse({"error": HOME_ONLY}, 403)
+                if not self._host_ok(request):
+                    return JSONResponse({"error": bad_host_text()}, 403)
                 cfg = await anyio.to_thread.run_sync(config.load)
                 ent_on = "enterprise" in modules.enabled(cfg)
                 path = request.scope["path"]
@@ -655,23 +853,31 @@ class SetupPage:
                     allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
                     if allowlist and not self._admin_ip_allowed(request, allowlist):
                         return JSONResponse({"error": "admin_ip_denied"}, 403)
-                toggles = await anyio.to_thread.run_sync(policy.get_toggles) if ent_on else {}
+                pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
+                toggles = _toggles_from_public(pub) if pub is not None else {}
                 multiuser = ent_on and bool(toggles.get("multiuser_login"))
                 rbac_on = ent_on and bool(toggles.get("rbac"))
-                code_fallback = (await anyio.to_thread.run_sync(policy.setup_code_fallback_effective, toggles)
-                                 if multiuser else bool(toggles.get("setup_code_fallback", True)))
+                code_fallback = (
+                    await anyio.to_thread.run_sync(_fallback_effective_from_public, pub, toggles)
+                    if multiuser and pub is not None
+                    else bool(toggles.get("setup_code_fallback", True))
+                )
 
                 user = None
+                principal = None
                 if multiuser:
                     sid = request.cookies.get(sessions.SESSION_COOKIE)
                     if sid:
                         user = await anyio.to_thread.run_sync(self._verify_session, sid)
                     request.state.enterprise_user = user
-                    if user is not None and await anyio.to_thread.run_sync(rbac.is_admin_role, user.get("role", "")):
-                        pol = await anyio.to_thread.run_sync(policy.load_policy)
-                        allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
-                        if allowlist and not self._admin_ip_allowed(request, allowlist):
-                            return JSONResponse({"error": "admin_ip_denied"}, 403)
+                    if user is not None:
+                        principal = _principal_from_session_dict(user.get("_session") or user, user.get("permissions") or {})
+                        request.state.principal = principal
+                        if principal.admin_class or await anyio.to_thread.run_sync(rbac.is_admin_role, user.get("role", "")):
+                            pol = await anyio.to_thread.run_sync(policy.load_policy)
+                            allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+                            if allowlist and not self._admin_ip_allowed(request, allowlist):
+                                return JSONResponse({"error": "admin_ip_denied"}, 403)
 
                 is_auth_route = path.startswith("/setup/api/auth/")
                 is_state_get = request.method == "GET" and path == "/setup/api/state"
@@ -702,25 +908,16 @@ class SetupPage:
 
                 if multiuser and user is not None:
                     _ENTERPRISE_SESSION.set(request.cookies.get(sessions.SESSION_COOKIE, "") or "")
-                    if user.get("must_change_password") and path not in (
-                        "/setup/api/auth/change-password",
-                        "/setup/api/auth/mfa/enroll",
-                        "/setup/api/auth/mfa/confirm",
-                        "/setup/api/auth/me",
-                        "/setup/api/auth/logout",
-                    ) and not is_state_get:
-                        return JSONResponse({"error": "password_change_required", "password_change_required": True}, 403)
-                    if user.get("mfa_enroll_required") and path not in (
-                        "/auth/mfa/enroll",
-                        "/auth/mfa/confirm",
-                        "/auth/me",
-                        "/auth/logout",
-                        "/setup/api/auth/mfa/enroll",
-                        "/setup/api/auth/mfa/confirm",
-                        "/setup/api/auth/me",
-                        "/setup/api/auth/logout",
-                    ) and not is_state_get:
-                        return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
+                    restrictions = principal.restrictions if principal is not None else tuple(user.get("restrictions") or ())
+                    if restrictions and not is_state_get:
+                        from .enterprise.auth import restrictions as ent_restrictions
+                        if not ent_restrictions.allowed_during_restriction("hub", request.method, path, restrictions):
+                            code = ent_restrictions.denial_code(restrictions)
+                            if code == "must_change_password":
+                                return JSONResponse({"error": "password_change_required", "password_change_required": True}, 403)
+                            if code == "mfa_enroll_required":
+                                return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
+                            return JSONResponse({"error": code, code: True}, 403)
                     if not is_auth_route and not is_state_get:
                         if rbac_on:
                             if not (request.method == "POST" and path == "/setup/api/job"):
@@ -728,11 +925,40 @@ class SetupPage:
                                     actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
                                     await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
                                     return JSONResponse({"error": "insufficient permission"}, 403)
+                                step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
+                                if step_up is not None:
+                                    return JSONResponse(
+                                        {
+                                            "error": "step_up_required",
+                                            "code": "step_up_required",
+                                            "required_aal": int(step_up.get("required_aal", 2)),
+                                            "max_age_s": int(step_up.get("max_age_s", 0)),
+                                            "pending_ref": str(step_up.get("pending_ref", "")),
+                                            "options": list(step_up.get("options") or []),
+                                        },
+                                        403,
+                                        headers={"Cache-Control": "no-store"},
+                                    )
                         elif path.startswith("/setup/api/"):
                             if (user.get("role") or "").strip().lower() != "administrator":
                                 actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
                                 await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
                                 return JSONResponse({"error": "administrator role required"}, 403)
+                            if not (request.method == "POST" and path == "/setup/api/job"):
+                                step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
+                                if step_up is not None:
+                                    return JSONResponse(
+                                        {
+                                            "error": "step_up_required",
+                                            "code": "step_up_required",
+                                            "required_aal": int(step_up.get("required_aal", 2)),
+                                            "max_age_s": int(step_up.get("max_age_s", 0)),
+                                            "pending_ref": str(step_up.get("pending_ref", "")),
+                                            "options": list(step_up.get("options") or []),
+                                        },
+                                        403,
+                                        headers={"Cache-Control": "no-store"},
+                                    )
                 elif multiuser and not is_auth_route and not is_state_get:
                     if not code_fallback:
                         return JSONResponse({"error": "login_required", "login_required": True}, 401)
@@ -746,7 +972,12 @@ class SetupPage:
                         explicit_code = request.headers.get("x-setup-code", "").strip()
                         if not explicit_code:
                             return JSONResponse({"error": "login_required", "login_required": True}, 401)
-                        await self._helper({"op": "check", "code": explicit_code, "client": self._client_key(request)})
+                        r = await self._helper({"op": "check", "code": explicit_code, "client": self._client_key(request)})
+                        self._capture_grant(request, r)
+                    if getattr(request.state, "setup_code_grant_ref", None):
+                        request.state.principal = await anyio.to_thread.run_sync(
+                            _setup_code_principal, bool(getattr(request.state, "setup_code_admin_level", True))
+                        )
                 else:
                     if ent_on and is_enterprise_get and not await self._is_unlocked(request):
                         return JSONResponse({"error": NEED_CODE, "field": "code"}, 401)
@@ -757,6 +988,10 @@ class SetupPage:
                                 raise Refused(403, NEED_CODE, field="code")
                         else:
                             await self._code_ok(request, body)
+                    if ent_on and getattr(request.state, "setup_code_grant_ref", None) and request.state.principal is None:
+                        request.state.principal = await anyio.to_thread.run_sync(
+                            _setup_code_principal, bool(getattr(request.state, "setup_code_admin_level", True))
+                        )
 
                 if user is not None:
                     from . import event_sink
@@ -776,15 +1011,28 @@ class SetupPage:
                     self._set_trust(resp, getattr(request.state, "set_trust", None) or token)
                 return resp
             except Refused as e:
+                if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
+                    return JSONResponse(
+                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": e.message or _db_unavailable_banner()},
+                        503,
+                        headers={"Cache-Control": "no-store"},
+                    )
                 resp = JSONResponse({"error": e.message, **e.extra}, e.status)
                 if e.extra.get("trust_gone"):
                     self._clear_trust(resp)
                 return resp
             except demo.DemoError as e:
                 return JSONResponse({"error": e.message, "code": e.code}, 409)
-            except Exception:  # noqa: BLE001 - a crash is logged (no values in it), the page gets a plain line
+            except Exception as exc:  # noqa: BLE001 - a crash is logged (no values in it), the page gets a plain line
+                mapped = _store_error_json(exc)
+                if mapped is not None:
+                    return mapped
                 log.exception("setup %s", request.url.path)
                 return JSONResponse({"error": "internal error (see the server log)"}, 500)
+            finally:
+                self._clear_grant(request, grant_tok)
+                _ENTERPRISE_SESSION.reset(session_tok)
+                _CLIENT.reset(client_tok)
         return route
 
     async def _helper_file(self, req: dict):
@@ -816,7 +1064,13 @@ class SetupPage:
 
     # ---------- the page ----------
     async def page(self, request: Request):
-        if not self._lan(request):
+        try:
+            lan_ok = self._lan(request)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return HTMLResponse(f"<!doctype html><p>{html.escape(_db_unavailable_banner())}</p>", 503, headers=HEADERS)
+            raise
+        if not lan_ok:
             return HTMLResponse(f"<!doctype html><p>{HOME_ONLY}.</p>", 403, headers=HEADERS)
         if not self._host_ok(request):
             return HTMLResponse(f"<!doctype html><p>{html.escape(bad_host_text())}</p>",
@@ -922,21 +1176,25 @@ class SetupPage:
         cfg = config.load()
         on = modules.enabled(cfg)
         ent_on = "enterprise" in on
-        toggles = policy.get_toggles() if ent_on else {}
+        pub = _public_policy() if ent_on else None
+        toggles = _toggles_from_public(pub) if pub is not None else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
         rbac_on = ent_on and bool(toggles.get("rbac"))
+        pub_user = ({k: v for k, v in user.items() if k != "_session"} if isinstance(user, dict) else None)
+        restrictions = tuple(pub_user.get("restrictions") or ()) if pub_user is not None else ()
         enterprise_restricted = multiuser and (
-            user is None
-            or bool(user.get("must_change_password"))
-            or bool(user.get("mfa_enroll_required"))
-            or (not rbac_on and (user.get("role") or "").strip().lower() != "administrator")
+            pub_user is None
+            or bool(restrictions)
+            or bool(pub_user.get("must_change_password"))
+            or bool(pub_user.get("mfa_enroll_required"))
+            or (not rbac_on and (pub_user.get("role") or "").strip().lower() != "administrator")
         )
         if enterprise_restricted:
             unlocked = False
         permissions = None
-        if rbac_on and user is not None:
-            role_id = user.get("role") or ""
-            permissions = rbac.effective_permissions(role_id) if role_id else user.get("permissions")
+        if rbac_on and pub_user is not None:
+            role_id = pub_user.get("role") or ""
+            permissions = rbac.effective_permissions(role_id) if role_id else pub_user.get("permissions")
         printers_unlocked = unlocked
         if enterprise_restricted:
             readers, readers_error = [], None
@@ -946,8 +1204,8 @@ class SetupPage:
             backup_last = None
             printers_unlocked = False
         else:
-            rbac_filter = multiuser and rbac_on and user is not None
-            role_id = (user.get("role") or "") if rbac_filter else ""
+            rbac_filter = multiuser and rbac_on and pub_user is not None
+            role_id = (pub_user.get("role") or "") if rbac_filter else ""
             if not rbac_filter or rbac.allows(role_id, "devices.readers", rbac.RO):
                 try:
                     readers, readers_error = reader_tokens.TokenStore().list(), None
@@ -970,15 +1228,16 @@ class SetupPage:
             "server_name": cfg["server_name"], "address": setup_code.page_url(cfg), "code_set": setup_code.is_set(),
             "enterprise": {
                 "enabled": ent_on,
-                "login_required": multiuser and user is None,
+                "login_required": multiuser and pub_user is None,
                 "rbac": rbac_on,
                 "saml_sso": bool(toggles.get("saml_sso")),
                 "oidc_sso": bool(toggles.get("oidc_sso")),
                 "ldap_sso": bool(toggles.get("ldap_sso")),
-                "user": user,
+                "admins_local_only": bool(pub.admins_local_only) if pub is not None else False,
+                "user": pub_user,
                 "permissions": permissions,
             },
-            "enterprise_user": user,
+            "enterprise_user": pub_user,
             "appearance": {"theme": config.look(cfg)},      # the theme for new devices; Console when unknown
             "version": __version__, "mode": modules.mode_of(on),
             "modes": [{"name": n, "modules": sorted(m), "here": "server" in m} for n, m in modules.MODES.items()],
