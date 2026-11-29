@@ -32,7 +32,7 @@ NOT_IN_DEMO = "Not in the demo."
 CANNOT_TELL = "Cannot tell whether this Hub is empty: Spoolman cannot be reached. Start Spoolman, then try again."
 NO_CAMERA = "No camera in the demo."
 NOT_MOUNTABLE = say("demo_not_mountable")
-DISABLED_IN_ENTERPRISE = "Demo mode cannot be started while the Enterprise module is enabled."
+DISABLED_IN_ENTERPRISE = say("demo_disabled_in_enterprise")
 NOT_IN_DEMO_CODE = "in_demo"            # the code of a stop (409); "not_in_demo" is the leave route's: the demo is off
 SAMPLE = Path(__file__).with_name("sample.xml")
 # Whether the demo may be switched on: `start()` refuses (`NotMountable`) while this is False. Set True only when the seal test's leak lists (`server/tests/test_demo_sealed.py`)

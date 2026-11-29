@@ -623,58 +623,54 @@ def words(ev: dict) -> tuple[str, str]:
     if kind == "auth.factor_enrolled":
         username = _d(ev, "username") or _actor_name(ev)
         provider = _d(ev, "provider") or _d(ev, "method")
-        title = f"Factor enrolled for {username}" if username else "Factor enrolled"
+        title = say("event_auth_factor_enrolled", username=username) if username else say("event_auth_factor_enrolled_anon")
         return title, ", ".join(p for p in (username, provider, _d(ev, "name")) if p)
     if kind == "auth.factor_revoked":
         username = _d(ev, "username") or _d(ev, "target") or _actor_name(ev)
         provider = _d(ev, "provider") or _d(ev, "method")
-        title = f"Factor revoked for {username}" if username else "Factor revoked"
+        title = say("event_auth_factor_revoked", username=username) if username else say("event_auth_factor_revoked_anon")
         return title, ", ".join(p for p in (username, provider, _d(ev, "reason")) if p)
     if kind == "auth.step_up":
         username = _d(ev, "username") or _actor_name(ev)
         provider = _d(ev, "provider") or _d(ev, "method")
-        title = f"Step-up verification for {username}" if username else "Step-up verification"
+        title = say("event_auth_step_up", username=username) if username else say("event_auth_step_up_anon")
         return title, ", ".join(p for p in (username, provider, _d(ev, "surface"), _d(ev, "ip")) if p)
     if kind == "audit.pruned":
         part = _d(ev, "partition")
-        return (f"Audit partition pruned: {part}" if part else "Audit partition pruned"), ", ".join(
-            p for p in (part, _d(ev, "below_id"), _d(ev, "removed")) if p
-        )
+        title = say("event_audit_pruned", partition=part) if part else say("event_audit_pruned_anon")
+        return title, ", ".join(p for p in (part, _d(ev, "below_id"), _d(ev, "removed")) if p)
     if kind == "audit.restored":
         mode = _d(ev, "mode")
-        return (f"Enterprise database restored ({mode})" if mode else "Enterprise database restored"), ", ".join(
-            p for p in (_d(ev, "restore_id"), mode) if p
-        )
+        title = say("event_audit_restored", mode=mode) if mode else say("event_audit_restored_anon")
+        return title, ", ".join(p for p in (_d(ev, "restore_id"), mode) if p)
     if kind == "audit.spool_broken":
         src = _d(ev, "source")
-        return (f"Audit spool chain broken ({src})" if src else "Audit spool chain broken"), ", ".join(
-            p for p in (src, _d(ev, "file"), _d(ev, "reason")) if p
-        )
+        title = say("event_audit_spool_broken", source=src) if src else say("event_audit_spool_broken_anon")
+        return title, ", ".join(p for p in (src, _d(ev, "file"), _d(ev, "reason")) if p)
     if kind == "audit.chain_merge":
-        return "Audit hash chain merged", ", ".join(
+        return say("event_audit_chain_merge"), ", ".join(
             p for p in (_d(ev, "db_head_id"), _d(ev, "file_head_id"), _d(ev, "imported")) if p
         )
     if kind == "enterprise.db_state":
         state = _d(ev, "state")
-        return (f"Enterprise database state: {state}" if state else "Enterprise database state changed"), ", ".join(
-            p for p in (state, _d(ev, "check"), _d(ev, "reason"), _d(ev, "detail")) if p
-        )
+        title = say("event_enterprise_db_state", state=state) if state else say("event_enterprise_db_state_anon")
+        return title, ", ".join(p for p in (state, _d(ev, "check"), _d(ev, "reason"), _d(ev, "detail")) if p)
     if kind == "enterprise.db_drill":
         ok = _d(ev, "ok")
-        title = "Enterprise restore drill passed" if ok in ("true", "1", "yes") else "Enterprise restore drill failed"
+        title = say("event_enterprise_db_drill_ok") if ok in ("true", "1", "yes") else say("event_enterprise_db_drill_failed")
         return title, ", ".join(p for p in (_d(ev, "duration_s"), _d(ev, "reason")) if p)
     if kind == "enterprise.db_upgraded":
         to_m = _d(ev, "to_major")
-        return (f"Enterprise database upgraded to PostgreSQL {to_m}" if to_m else "Enterprise database upgraded"), ", ".join(
-            p for p in (_d(ev, "from_major"), to_m, _d(ev, "cluster")) if p
-        )
+        title = say("event_enterprise_db_upgraded", major=to_m) if to_m else say("event_enterprise_db_upgraded_anon")
+        return title, ", ".join(p for p in (_d(ev, "from_major"), to_m, _d(ev, "cluster")) if p)
     if kind == "enterprise.break_glass":
         action = _d(ev, "action") or _d(ev, "state")
-        return (f"Enterprise break-glass {action}" if action else "Enterprise break-glass changed"), ", ".join(
-            p for p in (action, _d(ev, "reason"), _d(ev, "actor")) if p
-        )
+        title = say("event_enterprise_break_glass", action=action) if action else say("event_enterprise_break_glass_anon")
+        return title, ", ".join(p for p in (action, _d(ev, "reason"), _d(ev, "actor")) if p)
     if kind == "enterprise.context_key_rotated":
-        return "Enterprise context key rotated", ", ".join(p for p in (_d(ev, "actor"), _d(ev, "reason")) if p)
+        return say("event_enterprise_context_key_rotated"), ", ".join(
+            p for p in (_d(ev, "actor"), _d(ev, "reason")) if p
+        )
     return kind, ""
 
 
