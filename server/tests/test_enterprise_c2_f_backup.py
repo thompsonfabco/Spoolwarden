@@ -731,11 +731,11 @@ def test_p1_the_walker_catches_a_new_path_operation():
     "tarfile.open(p).extractall(d)", "Path(p).chmod(0o600)", "p.touch()", "p.write_bytes(b'')", "p.hardlink_to(q)",
 ])
 def test_p1_the_walker_sees_every_kind_of_name_based_call(call):
-    """The refuter's calls (R01, A2) and more: each one, added to backup.py, would fail the allow-list test."""
+    """The refuter's calls (review round 1, A2) and more: each one, added to backup.py, would fail the allow-list test."""
     assert _path_ops(ast.parse(f"def restore():\n    {call}\n")), call
 
 
-# ---------------------------------------------------------------- round 2 (R01: A1, A3, A4)
+# ---------------------------------------------------------------- round 2 (review findings A1, A3, A4)
 
 
 def test_r01_a1_no_backup_holds_a_key_or_key_mode_file_and_a_restore_keeps_this_hosts_switch(kit, creds, monkeypatch,
