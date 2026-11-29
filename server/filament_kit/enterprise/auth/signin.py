@@ -1953,6 +1953,9 @@ def step_up_begin(
             code="provider_unknown",
             http_status=400,
         ) from None
+    # assurance on a session rises only through the root helper: a factor verified in the kit cannot step up
+    if provider.verifier != "helper":
+        raise FactorError("provider not applicable", code="factor_not_applicable", http_status=400)
 
     if int(principal.assurance.aal) >= 2 and provider.kind == Kind.KNOWLEDGE:
         raise FactorError(
@@ -2010,6 +2013,9 @@ def step_up_verify(
         provider = registry.get(provider_id)
     except KeyError:
         return SignInOutcome(state="REFUSED", error_code="provider_unknown", http_status=400)
+    # assurance on a session rises only through the root helper: a factor verified in the kit cannot step up
+    if provider.verifier != "helper":
+        return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
     if int(principal.assurance.aal) >= 2 and provider.kind == Kind.KNOWLEDGE:
         return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
@@ -2097,81 +2103,38 @@ def step_up_verify(
                     },
                 )
 
-        if provider.verifier == "helper":
-            clean_proof = {k: v for k, v in proof_map.items() if k not in ("enterprise_session", "pending_ref")}
-            try:
-                reply = helper_client.call(
-                    "enterprise_factor_step_up",
-                    {
-                        "provider": provider.id,
-                        "proof": clean_proof,
-                        "client_ip": client.client_ip,
-                    },
-                    client=client.client_ip,
-                    enterprise_session=str(proof_map.get("enterprise_session") or ""),
-                )
-            except HelperRefused as exc:
-                _record_step_up_failure(exc.code or "step_up_failed")
-                return helper_client.map_refusal_to_outcome(exc)
-            except store_unavail:
-                raise
-            except Exception:  # noqa: BLE001
-                _record_step_up_failure("step_up_failed")
-                return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
+        clean_proof = {k: v for k, v in proof_map.items() if k not in ("enterprise_session", "pending_ref")}
+        try:
+            reply = helper_client.call(
+                "enterprise_factor_step_up",
+                {
+                    "provider": provider.id,
+                    "proof": clean_proof,
+                    "client_ip": client.client_ip,
+                },
+                client=client.client_ip,
+                enterprise_session=str(proof_map.get("enterprise_session") or ""),
+            )
+        except HelperRefused as exc:
+            _record_step_up_failure(exc.code or "step_up_failed")
+            return helper_client.map_refusal_to_outcome(exc)
+        except store_unavail:
+            raise
+        except Exception:  # noqa: BLE001
+            _record_step_up_failure("step_up_failed")
+            return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
 
-            new_amr = tuple(str(x) for x in (reply.get("amr") or principal.assurance.amr))
-            raw_aal = max(int(principal.assurance.aal), int(reply.get("aal") or 2))
-            new_aal: Literal[1, 2, 3] = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
-            new_phr = bool(principal.assurance.phishing_resistant or reply.get("phishing_resistant"))
-            raw_at = reply.get("auth_time")
-            new_auth_time = (
-                datetime.fromtimestamp(float(raw_at), tz=timezone.utc)
-                if isinstance(raw_at, (int, float))
-                else datetime.now(timezone.utc)
-            )
-            new_sealed = bool(reply.get("sealed", principal.sealed))
-        else:
-            now = datetime.now(timezone.utc)
-            transient_ref, transient_hash = pending_mod.new_ref()
-            transient = PendingSignIn(
-                ref=transient_ref,
-                ref_hash=transient_hash,
-                user_id=account.id,
-                client_kind=client.kind,
-                client_type=client.client_type,
-                client_ip=client.client_ip,
-                network=client.network,
-                pkce_challenge="",
-                redirect_uri="",
-                first_method=principal.auth_method or "local",
-                amr=principal.assurance.amr,
-                phishing_resistant=principal.assurance.phishing_resistant,
-                satisfied=(),
-                fails=0,
-                created_at=now,
-                expires_at=now + timedelta(seconds=pending_mod.DEFAULT_PENDING_TTL_S),
-            )
-            try:
-                result = provider.verify(transient, account, proof_map, pol, client)
-            except (FactorError, ValueError) as exc:
-                _record_step_up_failure(str(getattr(exc, "reason", None) or "step_up_failed"))
-                return SignInOutcome(
-                    state="REFUSED",
-                    error_code=str(getattr(exc, "code", None) or "invalid_credentials"),
-                    http_status=int(getattr(exc, "http_status", 401)),
-                )
-            except store_unavail:
-                raise
-            except Exception:  # noqa: BLE001
-                _record_step_up_failure("step_up_failed")
-                return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
-            new_amr = tuple(dict.fromkeys([*principal.assurance.amr, *result.amr]))
-            raised_aal = 2 if ("second" in provider.roles or result.phishing_resistant) else 1
-            raw_aal = max(int(principal.assurance.aal), raised_aal)
-            new_aal = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
-            new_phr = bool(principal.assurance.phishing_resistant or result.phishing_resistant)
-            new_auth_time = result.auth_time or datetime.now(timezone.utc)
-            new_sealed = principal.sealed
+        new_amr = tuple(str(x) for x in (reply.get("amr") or principal.assurance.amr))
+        raw_aal = max(int(principal.assurance.aal), int(reply.get("aal") or 2))
+        new_aal: Literal[1, 2, 3] = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
+        new_phr = bool(principal.assurance.phishing_resistant or reply.get("phishing_resistant"))
+        raw_at = reply.get("auth_time")
+        new_auth_time = (
+            datetime.fromtimestamp(float(raw_at), tz=timezone.utc)
+            if isinstance(raw_at, (int, float))
+            else datetime.now(timezone.utc)
+        )
+        new_sealed = bool(reply.get("sealed", principal.sealed))
 
         with st.write.task("signin") as tx:
             if raw_pref:

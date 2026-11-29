@@ -890,11 +890,34 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
         kind=Kind.POSSESSION,
         roles=frozenset({"second"}),
         credential_type="dummy_second_cred",
-        verifier="kit",
+        verifier="helper",
         expected_secret="654321",
         amr=("otp",),
     )
     isolated_registry.register(p2)
+    # step-up raises assurance only through the root helper (ruling 2): a kit-verified factor is refused
+    p_kit = _DummyProvider(
+        "dummy_kit_second",
+        kind=Kind.POSSESSION,
+        roles=frozenset({"second"}),
+        credential_type="dummy_second_cred",
+        verifier="kit",
+        expected_secret="654321",
+        amr=("otp",),
+    )
+    isolated_registry.register(p_kit)
+    step_up_reqs: list[dict[str, Any]] = []
+
+    def _helper(req: dict[str, Any]) -> dict[str, Any]:
+        step_up_reqs.append(req)
+        if req["op"] != "enterprise_factor_step_up":
+            return {"ok": False, "status": 400, "error": "unexpected op"}
+        if (req.get("proof") or {}).get("secret") != "654321":
+            return {"ok": False, "status": 401, "error": "invalid", "code": "invalid_credentials"}
+        return {"ok": True, "session_id": "ses_carol000000001", "aal": 2, "amr": ["pwd", "otp"],
+                "phishing_resistant": False, "auth_time": datetime.now(timezone.utc).timestamp(), "sealed": True}
+
+    helper_client.set_transport(_helper)
 
     now = datetime.now(timezone.utc)
     principal = Principal(
@@ -945,9 +968,19 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
     assert req["required_aal"] == 2
     assert req["options"][0]["provider_id"] == "dummy_second"
 
-    # Step-up verify raises AAL to 2 and refreshes auth_time
+    # A kit-verified factor cannot step up: refused before any helper call or attempt reservation
+    kit_su = signin.step_up_verify(principal, "dummy_kit_second", {"secret": "654321"}, _client())
+    assert (kit_su.state, kit_su.error_code, kit_su.http_status) == ("REFUSED", "factor_not_applicable", 400)
+    assert kit_su.principal is None
+    with pytest.raises(FactorError) as exc_kit_begin:
+        signin.step_up_begin(principal, "dummy_kit_second", _client())
+    assert exc_kit_begin.value.code == "factor_not_applicable"
+    assert step_up_reqs == []
+
+    # Step-up verify through the helper raises AAL to 2 and refreshes auth_time
     su = signin.step_up_verify(principal, "dummy_second", {"secret": "654321"}, _client())
     assert su.state == "COMPLETE"
     assert su.principal is not None
     assert su.principal.assurance.aal == 2
+    assert [r["op"] for r in step_up_reqs] == ["enterprise_factor_step_up"]
     assert signin.step_up_requirement("enterprise.users", 2, su.principal, {"admin_min_aal": 2, "admin_step_up_max_age_s": 900}) is None
