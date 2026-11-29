@@ -146,6 +146,40 @@ def _emit(kind: str, subject: dict, data: dict | None = None, *, actor: dict | N
         log.debug("enterprise event %s skipped", kind, exc_info=True)
 
 
+_AUDIT_TOGGLES = ("siem_forwarding", "activity_audit")
+
+
+async def _before_audit_change(before: dict, req: dict) -> None:
+    """Before a change that switches SIEM forwarding or activity audit off, or moves forwarding to another target, the
+    change is recorded and sent now to the target set now (the change itself stops or moves forwarding, so this is
+    the only moment that target can hear of it). Switching forwarding on for the first time starts its cursor. What
+    the change does is read from the policy the helper will save (the same merge, normalized), so no spelling or
+    order of the request gets past it."""
+    from ..enterprise import siem
+    try:
+        after = siem.effective_policy(before, req)
+        siem.check_target(after.get("siem") or {})
+    except (siem.SectionError, ValueError, TypeError):
+        return                                  # the helper refuses it (and records the attempt): nothing changes
+    cur, new = before.get("toggles") or {}, after.get("toggles") or {}
+    if new.get("siem_forwarding") and not cur.get("siem_forwarding"):
+        await anyio.to_thread.run_sync(siem.mark_start)
+    off = [k for k in _AUDIT_TOGGLES if cur.get(k) and not new.get(k)]
+    old_siem, new_siem = before.get("siem") or {}, after.get("siem") or {}
+    moved = bool(cur.get("siem_forwarding")) and any(new_siem.get(k) != old_siem.get(k)
+                                                  for k in siem.DELIVERY_POLICY_FIELDS)
+    if not off and not moved:
+        return
+    changes = siem.policy_changes(before, after)
+    if not cur.get("siem_forwarding"):          # nothing forwards now: the notice is only recorded
+        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                        {"setting": ",".join(off), "state": "disabling", "changes": changes})
+        return
+    await anyio.to_thread.run_sync(lambda: siem.notice(",".join(off) or "siem_target",
+                                                       "disabling" if off else "retargeting", changes,
+                                                       subject_id="siem" if not off else "enterprise"))
+
+
 def _str_field(body: dict, key: str, *, required: bool = False, max_len: int = 256) -> str | None:
     from ..setup_page import Refused
     val = body.get(key)
@@ -514,10 +548,13 @@ def routes(page) -> list[tuple]:
         # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
         # (the kit writes the external user store; the root helper cannot).
         await anyio.to_thread.run_sync(users.migrate_federated_ids)
+        before = await anyio.to_thread.run_sync(policy.load_policy)
+        await _before_audit_change(before, req)
         r = await page._helper(req)
         saved_pol = r.get("policy") or {}
+        from ..enterprise import siem
         _emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
-              {"setting": "policy", "state": "updated"})
+              {"setting": "policy", "state": "updated", "changes": siem.policy_changes(before, saved_pol) or None})
         page.audit(request, "enterprise policy updated")
         return {"ok": True, "toggles": saved_pol.get("toggles", toggles or {}), "policy": saved_pol}
 
@@ -1155,6 +1192,8 @@ def routes(page) -> list[tuple]:
         ca_pem = _str_field(body, "ca_pem", max_len=_MAX_PEM_BYTES) or _str_field(body, "ca", max_len=_MAX_PEM_BYTES)
         if not remove and not ca_pem:
             raise Refused(400, "ca_pem is required", field="ca_pem")
+        from ..enterprise import siem
+        await anyio.to_thread.run_sync(siem.notice_secret_change, "ca_bundle")    # the SIEM's TLS trust changes
         await page._helper({
             "op": "cert_ca_bundle",
             "code": body.get("code", ""),
@@ -1195,10 +1234,12 @@ def routes(page) -> list[tuple]:
         if siem_cfg.get("webhook_url"):
             siem_cfg["webhook_url"] = redact.text(str(siem_cfg["webhook_url"]), known)
         webhook_secret_set = await anyio.to_thread.run_sync(lambda: bool(users.get_secret("siem_webhook_secret")))
+        from ..enterprise import siem
         return {
             "enabled": bool(toggles.get("siem_forwarding", False)),
             "siem": siem_cfg,
             "webhook_secret_set": webhook_secret_set,
+            "status": await anyio.to_thread.run_sync(siem.status),
         }
     async def siem_save(request, body):
         demo.stop()
@@ -1212,7 +1253,7 @@ def routes(page) -> list[tuple]:
         webhook_url = _str_field(body, "webhook_url", max_len=512)
         webhook_secret = _str_field(body, "webhook_secret", max_len=512)
         fmt = _str_field(body, "format", max_len=32)
-        retention_days = _int_field(body.get("retention_days"), "retention_days", minimum=1)
+        retention_days = _int_field(body.get("retention_days"), "retention_days", minimum=0)
         siem_patch: dict = {}
         for k, v in (
             ("syslog_host", syslog_host),
@@ -1229,16 +1270,22 @@ def routes(page) -> list[tuple]:
             req["siem"] = siem_patch
         if enabled is not None:
             req["toggles"] = {"siem_forwarding": enabled}
+        from ..enterprise import siem
+        before = await anyio.to_thread.run_sync(policy.load_policy)
+        saved_pol = before
         if siem_patch or enabled is not None:
-            await page._helper(req)
+            await _before_audit_change(before, req)
+            saved_pol = (await page._helper(req)).get("policy") or before
         if webhook_secret is not None:
+            await anyio.to_thread.run_sync(siem.notice_secret_change, "siem_webhook_secret")
             s_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "siem_webhook_secret"}
             if webhook_secret == "":
                 s_req["delete"] = True
             else:
                 s_req["value"] = webhook_secret
             await page._helper(s_req)
-        _emit("enterprise.policy_changed", {"type": "hub", "id": "siem"}, {"setting": "siem", "state": "saved"})
+        _emit("enterprise.policy_changed", {"type": "hub", "id": "siem"},
+              {"setting": "siem", "state": "saved", "changes": siem.policy_changes(before, saved_pol) or None})
         page.audit(request, "enterprise SIEM configuration saved")
         return {"ok": True}
 
@@ -1502,9 +1549,13 @@ def routes(page) -> list[tuple]:
             req["acme"] = acme_patch
         if enabled is not None:
             req["toggles"] = {"acme_enabled": enabled}
+        from ..enterprise import siem
+        before = await anyio.to_thread.run_sync(policy.load_policy)
+        saved_pol = before
         if acme_patch or enabled is not None:
-            await page._helper(req)
-        _emit("enterprise.policy_changed", {"type": "hub", "id": "acme"}, {"setting": "acme", "action": "saved"})
+            saved_pol = (await page._helper(req)).get("policy") or before
+        _emit("enterprise.policy_changed", {"type": "hub", "id": "acme"},
+              {"setting": "acme", "state": "saved", "changes": siem.policy_changes(before, saved_pol) or None})
         page.audit(request, "enterprise ACME configuration saved")
         return {"ok": True}
 

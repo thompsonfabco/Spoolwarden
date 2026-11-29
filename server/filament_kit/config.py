@@ -315,9 +315,23 @@ def _save_lock(etc_dir: Path):
         return lock
 
 
+def _audit_module_off(cfg: dict) -> None:
+    """Switching the Enterprise module off while SIEM forwarding is on: the notice goes to the SIEM before the
+    configuration is saved (afterwards nothing forwards). Every path that changes the modules saves through here."""
+    if not (paths().etc / "enterprise" / "enterprise.xml").exists():
+        return                                     # no enterprise policy: nothing can be forwarding
+    try:
+        from .enterprise import siem
+        siem.notice_module_change(load(), cfg)
+    except Exception:  # noqa: BLE001 - a save never fails because the notice could not be given
+        import logging
+        logging.getLogger("filament_kit.config").warning("SIEM notice for the module change failed", exc_info=True)
+
+
 def save(cfg: dict) -> None:
     """Both forms (the JSON form stays for one release, for `update --rollback`)."""
     from .profiles import statexml
+    _audit_module_off(cfg)
     xf = _xml_file()
     with _save_lock(xf.parent):
         if any(x.startswith(f"{xf} (") for x in statexml.problems()) and xf.exists() and _parses_broken(xf):

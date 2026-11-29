@@ -445,6 +445,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       group="Hub", key="hub.certificate")
         yield from storage_rows(api_up)
         yield from alerts_rows(cfg)
+        yield from siem_rows(cfg)
 
     station_url = (cfg.get("station") or {}).get("url")
     if station_url:
@@ -513,6 +514,36 @@ def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
     if low:
         yield Row(INFO, say("status_running_low", count=low), say("status_running_low_fix"), group="Hub",
                   key="hub.running-low")
+
+
+def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
+    """With the Enterprise module on and SIEM forwarding on: whether delivery works (needs a look after repeated
+    failures: the Hub alert, through the Checks row's check.failed), how many events never reached the SIEM, and a
+    warning when syslog goes without TLS."""
+    cfg = cfg if cfg is not None else config.load()
+    if "enterprise" not in modules.enabled(cfg):
+        return
+    from . import alerts_api
+    try:
+        from .enterprise import siem
+        st = siem.status()
+    except Exception as e:  # noqa: BLE001 - a status view never fails because one row could not be built
+        yield Row(INFO, alerts_api.say("check_siem_unknown", reason=f"{e.__class__.__name__}: {e}"), group="Hub",
+                  key="hub.siem-forwarding")
+        return
+    if not st["forwarding"]:
+        return
+    say = alerts_api.say
+    if st["failing"]:
+        yield Row(FAIL, say("check_siem_failing", count=st["failures"], waiting=st["waiting"]),
+                  say("check_siem_fix"), group="Hub", key="hub.siem-forwarding")
+    else:
+        yield Row(OK, say("check_siem_ok", waiting=st["waiting"]), group="Hub", key="hub.siem-forwarding")
+    if st["not_delivered"]:
+        yield Row(INFO, say("check_siem_not_delivered", count=st["not_delivered"]), group="Hub",
+                  key="hub.siem-not-delivered")
+    if "syslog_without_tls" in st["warnings"]:
+        yield Row(FAIL, say("check_siem_no_tls"), say("check_siem_no_tls_fix"), group="Hub", key="hub.siem-tls")
 
 
 def _oauth_state(old: Path) -> dict:

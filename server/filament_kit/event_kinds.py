@@ -100,11 +100,11 @@ def _kinds() -> dict[str, Kind]:
     add("auth.login", "info", ("method", "ip", "surface"))
     add("auth.login_failed", "warn", ("username", "method", "ip", "reason"))
     add("auth.logout", "info", ("surface",))
-    add("auth.denied", "warn", ("method", "path", "required"))
+    add("auth.denied", "warn", ("method", "path", "required", "ip"))
     add("auth.mfa_enrolled", "info", ("username", "method"))
     add("auth.mfa_failed", "warn", ("username", "method", "ip", "reason"))
     add("enterprise.user_changed", "info", ("target", "action", "role"))
-    add("enterprise.policy_changed", "info", ("setting", "state"))
+    add("enterprise.policy_changed", "info", ("setting", "state", "changes"))
     add("enterprise.role_changed", "info", ("role", "action"))
     add("enterprise.session_revoked", "info", ("target", "session_id", "reason"))
     add("enterprise.sso_changed", "info", ("provider", "action"))
@@ -113,6 +113,11 @@ def _kinds() -> dict[str, Kind]:
     add("cert.expiring", ("warn", "bad"), ("subject", "expires", "days_left", "fingerprint"))
     # directory deprovisioning (SCIM, LDAP sync) took away the last administrator able to sign in
     add("enterprise.admin_login_lost", "bad", ("target", "reason"))
+    # the audit trail itself: an event the store refused, events the SIEM never got, the chain head sent to the SIEM
+    add("enterprise.audit_rejected", "bad", ("rejected", "error"))
+    add("siem.gap", "warn", ("count", "first", "last", "reason"),
+        choices=(("reason", ("pruned", "backlog")),))
+    add("siem.anchor", "info", ("head_id", "head_hash"))
     return out
 
 
@@ -135,7 +140,16 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "enterprise.session_revoked", "enterprise.sso_changed", "enterprise.service_account_changed",
     "cert.changed", "cert.expiring",
     "enterprise.admin_login_lost",
+    "enterprise.audit_rejected", "siem.gap", "siem.anchor",
 })
+
+# Security kinds: always stored and forwarded, whatever the activity-audit switch says (only the other kinds follow
+# it), hash-chained when written, and checked so a shape the store refuses is itself reported.
+SECURITY_PREFIXES: tuple[str, ...] = ("auth.", "enterprise.", "cert.", "siem.")
+
+
+def is_security(name: str) -> bool:
+    return str(name).startswith(SECURITY_PREFIXES)
 
 
 def get(name: str) -> Kind | None:

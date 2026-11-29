@@ -163,6 +163,16 @@ MESSAGES = {
     "event_enterprise_user_changed": "User {user} was {action}.",
     "event_enterprise_policy_changed": "Enterprise policy {policy} was updated.",
     "event_cert_changed": "Certificate was {action}.",
+    "event_siem_gap": "{count} events were not sent to the SIEM ({reason}).",
+    "event_siem_anchor": "Audit chain anchor sent to the SIEM (event {head_id}).",
+    "event_audit_rejected": "A security event was refused by the event store: {kind}.",
+    "check_siem_ok": "SIEM forwarding working ({waiting} events waiting)",
+    "check_siem_failing": "SIEM forwarding failing ({count} attempts in a row, {waiting} events waiting; they are kept and sent again)",
+    "check_siem_fix": "check the SIEM target under Enterprise, SIEM Forwarding",
+    "check_siem_not_delivered": "SIEM forwarding: {count} events never reached the SIEM (see the siem.gap events)",
+    "check_siem_no_tls": "SIEM syslog is sent without TLS",
+    "check_siem_no_tls_fix": "turn on Use TLS for Syslog under Enterprise, SIEM Forwarding",
+    "check_siem_unknown": "SIEM forwarding state could not be read ({reason})",
     # undo (the history: what undoing says, and why it cannot)
     "undo_why_changed_since": "This changed again since, so it cannot be undone.",
     "undo_why_too_old": "This is older than 7 days, so it cannot be undone.",
@@ -586,6 +596,14 @@ def words(ev: dict) -> tuple[str, str]:
         subject, expires, days_left = _d(ev, "subject"), _d(ev, "expires"), _d(ev, "days_left")
         title = f"Certificate expiring for {subject}" if subject else "Certificate expiring"
         return title, ", ".join(p for p in (subject, expires, days_left) if p)
+    if kind == "siem.gap":
+        count, reason = _d(ev, "count"), _d(ev, "reason")
+        first, last = _d(ev, "first"), _d(ev, "last")
+        return say("event_siem_gap", count=count, reason=reason), ", ".join(p for p in (first, last) if p)
+    if kind == "siem.anchor":
+        return say("event_siem_anchor", head_id=_d(ev, "head_id")), _d(ev, "head_hash")
+    if kind == "enterprise.audit_rejected":
+        return say("event_audit_rejected", kind=_d(ev, "rejected")), _d(ev, "error")
     return kind, ""
 
 

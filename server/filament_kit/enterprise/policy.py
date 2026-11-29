@@ -55,6 +55,10 @@ TOGGLE_KEYS = (
 # whenever ldap_sso is on and this is above 0). One place to change the default.
 DEFAULT_LDAP_SYNC_INTERVAL_S = 3600
 
+# Local audit retention in days; 0 = unset: the event store keeps events.keep_days (D8: turning the module on never
+# shortens the history; an administrator who sets it gets the shorter of the two)
+SIEM_RETENTION_DEFAULT_DAYS = 0
+
 DEFAULTS: dict = {
     "toggles": {
         "multiuser_login": False,
@@ -143,7 +147,7 @@ DEFAULTS: dict = {
         "syslog_tls": True,
         "webhook_url": "",
         "format": "json",
-        "retention_days": 90,
+        "retention_days": SIEM_RETENTION_DEFAULT_DAYS,
         "allow_private_ip": False,
     },
     "acme": {
@@ -617,7 +621,7 @@ def _normalize_policy(data: dict | None) -> dict:
         if "syslog_port" in raw_siem:
             out["siem"]["syslog_port"] = _parse_int(raw_siem["syslog_port"], DEFAULTS["siem"]["syslog_port"], minimum=1)
         if "retention_days" in raw_siem:
-            out["siem"]["retention_days"] = _parse_int(raw_siem["retention_days"], DEFAULTS["siem"]["retention_days"], minimum=1)
+            out["siem"]["retention_days"] = _parse_int(raw_siem["retention_days"], DEFAULTS["siem"]["retention_days"], minimum=0)
 
     raw_acme = data.get("acme")
     if isinstance(raw_acme, dict):

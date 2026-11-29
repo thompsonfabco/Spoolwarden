@@ -6100,6 +6100,17 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
     return first
 
 
+def _enterprise_audit(kind: str, data: dict) -> None:
+    """The audit event of a state-changing `enterprise` command (break-glass: it bypasses the Hub page): an
+    `enterprise.*` kind, actor the command line with the user who ran it (sudo's caller, else the uid). Written to the
+    event store (the command line as root writes it), so it is kept and the Hub forwards it to the SIEM."""
+    uid = str(getattr(os, "getuid", lambda: "")())
+    who = os.environ.get("SUDO_USER") or uid
+    actor = {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
+    event_sink.emit_stored(kind, {"type": "hub", "id": "enterprise"}, {k: v for k, v in data.items() if v is not None},
+                           actor=actor)
+
+
 def cmd_enterprise(args) -> int:
     """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions."""
     from .enterprise import policy, sessions, users
@@ -6136,6 +6147,8 @@ def cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "created",
+                                                      "role": "administrator"})
         output.emit({"username": args.username, "role": "administrator", "user": user})
         output.result(f"Admin user {args.username!r} created.")
         return 0
@@ -6154,6 +6167,7 @@ def cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "password_reset"})
         output.emit({"username": args.username, "reset": True})
         output.result(f"Password updated for {args.username!r}.")
         return 0
@@ -6163,8 +6177,11 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         pol = policy.load_policy()
+        was = bool(pol["toggles"].get("multiuser_login"))
         pol["toggles"]["multiuser_login"] = False
         policy.save_policy(pol)
+        _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "disabled",
+                                                        "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
         output.emit({"multiuser_login": False})
         output.result("Enterprise login requirement disabled.")
         return 0
@@ -6175,8 +6192,11 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         pol = policy.load_policy()
+        was = bool(pol["toggles"].get("multiuser_login"))
         pol["toggles"]["multiuser_login"] = False
         policy.save_policy(pol)
+        _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "emergency_unlock",
+                                                        "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
         if hasattr(sessions, "revoke_all_sessions"):
             sessions.revoke_all_sessions()
         else:
@@ -6186,6 +6206,7 @@ def cmd_enterprise(args) -> int:
             users.clear_user_fails()
         if hasattr(sessions, "clear_rate_limits"):
             sessions.clear_rate_limits()
+        _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
         output.emit({"unlocked": True})
         output.result("Emergency unlock complete.")
         return 0
@@ -6215,6 +6236,7 @@ def cmd_enterprise(args) -> int:
             _err_line(f"{e}; nothing was changed")
             return 1
         sessions.revoke_user_sessions(target["id"])
+        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
         output.emit({"username": args.username, "mfa_reset": True})
         output.result(f"MFA reset for {args.username!r}.")
         return 0
@@ -6224,6 +6246,7 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         count = users.rotate_secrets_master_key()
+        _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
         output.emit({"rotated": True, "secrets_count": count})
         output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
         return 0
@@ -6233,8 +6256,11 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         pol = policy.load_policy()
-        pol.setdefault("network", {})["admin_allowlist"] = []
+        was = list(pol.setdefault("network", {}).get("admin_allowlist") or [])
+        pol["network"]["admin_allowlist"] = []
         policy.save_policy(pol)
+        _enterprise_audit("enterprise.policy_changed", {"setting": "admin_allowlist", "state": "cleared",
+                                                        "changes": f"network.admin_allowlist: {json.dumps(was)} -> []"})
         output.emit({"admin_allowlist": []})
         output.result("Enterprise admin IP allowlist cleared.")
         return 0
@@ -6244,6 +6270,7 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         count = sessions.revoke_all_sessions()
+        _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "cli"})
         output.emit({"revoked": count})
         output.result(f"Revoked {count} active session(s).")
         return 0

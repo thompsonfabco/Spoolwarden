@@ -91,7 +91,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import config, demo, events, lan, logging_cfg, modules, setup_code, trusted
+from . import config, demo, lan, logging_cfg, modules, setup_code, trusted
 
 log = logging.getLogger(__name__)
 
@@ -382,10 +382,7 @@ def _emit_settings_changed(**data: str) -> None:
     `acting(cli)`; a request over the helper socket has no actor set, and it comes from the Hub page."""
     from . import event_sink
     actor = event_sink.current_actor_or("page")
-    try:
-        events.write("settings.changed", "hub", actor, {k: v for k, v in data.items() if v is not None})
-    except (events.EventError, OSError):
-        pass
+    event_sink.emit_stored("settings.changed", "hub", {k: v for k, v in data.items() if v is not None}, actor=actor)
 
 
 # ---------- the operations ----------
@@ -1580,12 +1577,11 @@ def _strip_hash(user: dict) -> dict:
 
 
 def _emit_enterprise_event(kind: str, **data: str) -> None:
+    """Through the event sink (the store when this process has no sink), so the audit rules apply and the Hub forwards
+    it to the SIEM."""
     from . import event_sink
     actor = event_sink.current_actor_or("page")
-    try:
-        events.write(kind, "hub", actor, {k: v for k, v in data.items() if v is not None})
-    except (events.EventError, OSError):
-        pass
+    event_sink.emit_stored(kind, "hub", {k: v for k, v in data.items() if v is not None}, actor=actor)
 
 
 def _enterprise_get(req: dict) -> dict:
@@ -1604,39 +1600,29 @@ def _enterprise_get(req: dict) -> dict:
 
 
 def _enterprise_policy_set(req: dict) -> dict:
-    from .enterprise import policy, users
-    section_keys = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network")
-    updates: dict[str, dict] = {}
-    pol_arg = req.get("policy")
-    if pol_arg is not None:
-        if not isinstance(pol_arg, dict):
-            raise Refused(400, "policy must be an object", field="policy")
-        for key in section_keys:
-            if key in pol_arg and pol_arg[key] is not None:
-                if not isinstance(pol_arg[key], dict):
-                    raise Refused(400, f"{key} must be an object", field=key)
-                updates[key] = dict(pol_arg[key])
-    for key in section_keys:
-        if key in req and req[key] is not None:
-            if not isinstance(req[key], dict):
-                raise Refused(400, f"{key} must be an object", field=key)
-            updates[key] = {**updates.get(key, {}), **req[key]}
+    from .enterprise import policy, siem, users
+    try:                                # the one merge the page also uses to see what the change turns off
+        updates = siem.policy_updates(req)
+    except siem.SectionError as e:
+        raise Refused(400, str(e), field=e.section) from None
     if not updates:
         raise Refused(400, "at least one policy section is required", field="policy")
     demo.stop()
     cur = policy.load_policy()
     mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
-    new_pol = {key: dict(cur.get(key, {})) for key in section_keys}
-    for key, val in updates.items():
-        new_pol[key].update(val)
+    new_pol = siem.merged_policy(cur, updates)
     try:
+        siem.check_target(new_pol.get("siem") or {})
         policy.validate_policy_change(new_pol, users.list_users())
         saved = policy.save_policy(new_pol)
     except (policy.PolicyError, ValueError) as e:
+        _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="refused",
+                               changes=str(e)[:300])            # an attempted change is recorded too
         raise Refused(400, str(e)) from e
     if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
-    _emit_enterprise_event("enterprise.policy_changed")
+    _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="saved",
+                           changes=siem.policy_changes(cur, saved) or None)
     return {"policy": saved}
 
 

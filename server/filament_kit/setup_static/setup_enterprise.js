@@ -1144,7 +1144,7 @@ function entActivityPanel(data, out, reload) {
       { value: "cef", label: SW.t("ent_siem_format_cef") },
     ],
   });
-  const retentionDays = SW.field({ label: SW.t("ent_siem_retention_days"), name: "retention_days", type: "number", mono: true, value: String(siem.retention_days ?? 90) });
+  const retentionDays = SW.field({ label: SW.t("ent_siem_retention_days"), name: "retention_days", type: "number", mono: true, value: String(siem.retention_days ?? 0) });
 
   const siemPayload = () => {
     const body = {
@@ -1153,7 +1153,7 @@ function entActivityPanel(data, out, reload) {
       syslog_tls: !!syslogTls._control.checked,
       webhook_url: webhookUrl._control.value.trim(),
       format: siemFormat._control.value,
-      retention_days: Number(retentionDays._control.value || 90),
+      retention_days: Number(retentionDays._control.value || 0),
     };
     if (webhookSecret._control.value) body.webhook_secret = webhookSecret._control.value;
     return body;
