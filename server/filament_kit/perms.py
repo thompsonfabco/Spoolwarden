@@ -71,6 +71,8 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/reader-setup.json", _ROOT_ONLY),
     ("etc/reader-setup.json.sha256", _ROOT_ONLY),
     ("etc/reader-ota.pub", Perm(ROOT, ROOT, 0o644)),      # an operator's OTA public key (reader_setup.py reads it)
+    ("etc/root-mfa", Perm(ROOT, ROOT, 0o700)),            # root's second-factor store (enterprise/root_mfa.PERMS)
+    ("etc/root-mfa/*", _ROOT_ONLY),
     # ---- the Enterprise settings (/etc/filament-kit/enterprise): the group may read, never write
     ("etc/enterprise", Perm(ROOT, KIT, 0o750)),
     ("etc/enterprise/*.lock", _ROOT_ONLY),                # root's locks: never the service user's (F-077)
@@ -79,6 +81,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/enterprise/csr_key.pem", _ROOT_ONLY),
     ("etc/enterprise/master.key.new", _ROOT_ONLY),        # becomes master.key's entry when it is committed
     ("etc/enterprise/master.key", _HUB_READS),
+    ("etc/enterprise/key_mode", _ROOT_ONLY),              # the I13 switch: root writes and reads it (secrets_store)
     ("etc/enterprise/mtls_ca.pem", Perm(ROOT, KIT, 0o644)),
     ("etc/enterprise/mtls_client.pem", _HUB_READS),       # the loopback health check's client pair (__main__.py)
     ("etc/enterprise/mtls_client.key", _HUB_READS),
@@ -103,6 +106,9 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("state/enterprise/saml_requests.xml", _STATE_PRIVATE),
     ("state/enterprise/acme_account.key", _STATE_PRIVATE),
     ("state/enterprise/acme_account.pem", _STATE_PRIVATE),    # the older plain form, removed once it is encrypted
+    ("state/enterprise/forwarded_loopback.xml", _STATE),
+    ("state/enterprise/oidc_logout_jti.xml", _STATE_PRIVATE),
+    ("state/enterprise/session_revocations.xml", _STATE),     # root writes it too (revoke-all-sessions)
     # ---- the event store (/var/lib/filament-kit/events): the service user's; the web unit reads it
     ("state/events", Perm(KIT, KIT, 0o750)),
     ("state/events/*", Perm(KIT, KIT, 0o644)),
@@ -172,7 +178,8 @@ def _is_root() -> bool:
 
 def apply(path_key: str, fd: int) -> None:
     """Give the open file or folder `fd` the owner (as root), group and mode of `path_key` (KeyError when the table has
-    no entry). Through the descriptor only; nothing is changed that already matches."""
+    no entry). Through the descriptor only; nothing is changed that already matches. A process that is not really root
+    keeps its own owner where the kernel refuses the chown (as before the table); root's refusal is raised."""
     perm = get(path_key)
     st = os.fstat(fd)
     if _is_root():
@@ -180,7 +187,12 @@ def apply(path_key: str, fd: int) -> None:
         uid = -1 if uid in (-1, st.st_uid) else uid
         gid = -1 if gid in (-1, st.st_gid) else gid
         if uid != -1 or gid != -1:
-            os.fchown(fd, uid, gid)
+            try:
+                os.fchown(fd, uid, gid)
+            except PermissionError:
+                from . import safe_fs
+                if safe_fs.really_root():
+                    raise
             st = os.fstat(fd)
     if stat.S_IMODE(st.st_mode) != perm.mode:
         os.fchmod(fd, perm.mode)
@@ -189,15 +201,19 @@ def apply(path_key: str, fd: int) -> None:
 def fix(path, path_key: str | None = None) -> Perm | None:
     """Give `path` its entry through descriptors from its trusted root (safe_fs.change: never a link, a hard-linked
     file or a FIFO). `path_key`: the entry to use when it is not `path`'s own (a file about to be renamed to it). None
-    (nothing changed) when the table has no entry."""
+    (nothing changed) when the table has no entry. Nothing is changed where supported() is False (Windows)."""
     from . import safe_fs
     perm = lookup(path_key or key_of(path))
-    if perm is None:
-        return None
+    if perm is None or not supported():
+        return perm
     if _is_root():
         uid, gid = ids(perm)
         if uid != -1 or gid != -1:
-            safe_fs.change(path, uid=uid, gid=gid)
+            try:
+                safe_fs.change(path, uid=uid, gid=gid)
+            except PermissionError:             # as in apply: only a process that is not really root goes on
+                if safe_fs.really_root():
+                    raise
     safe_fs.change(path, mode=perm.mode)
     return perm
 

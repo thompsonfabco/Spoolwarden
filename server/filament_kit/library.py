@@ -351,7 +351,14 @@ def _pointer(name: str) -> dict | None:
     p = _read_state(name)
     if not (isinstance(p, dict) and isinstance(p.get("dir"), str) and VERSION_DIR.fullmatch(p["dir"])):
         return None
-    if not safe_fs.is_file(_dir() / "versions" / p["dir"] / "index.json"):
+    index = _dir() / "versions" / p["dir"] / "index.json"
+    try:
+        found = safe_fs.is_file(index)
+    except safe_fs.Refused:
+        if safe_fs.really_root():
+            raise
+        found = index.is_file()         # not really root (geteuid faked): by path, as before safe_fs
+    if not found:
         return None
     return p
 

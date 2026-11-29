@@ -1237,6 +1237,8 @@ def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
     assert r.status_code == 403
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: no owners; the lock is taken without safe_fs or the "
+                                                    "owner table (perms.apply runs on POSIX only)")
 def test_round12_locked_file_chowns_state_lock_when_root(monkeypatch):
     from filament_kit import perms
     seen = []

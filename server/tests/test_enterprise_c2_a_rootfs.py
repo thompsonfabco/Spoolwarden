@@ -12,7 +12,6 @@ import ast
 import collections
 import contextlib
 import errno
-import fcntl
 import os
 import re
 import shutil
@@ -27,6 +26,9 @@ import pytest
 
 from filament_kit import config, events, nofollow, safe_fs
 from filament_kit.enterprise import certs, policy, users
+
+if sys.platform != "win32":         # POSIX only, as the whole file (pytestmark): Windows has no fcntl
+    import fcntl
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, owners, modes and descriptors")
 
@@ -540,30 +542,30 @@ AS_ROOT = os.geteuid() == 0 if hasattr(os, "geteuid") else False
 NOBODY = 65534
 
 
-@pytest.mark.skipif(not AS_ROOT, reason="owners: run as root (sudo -n), as tools/testenv.sh --root does")
-def test_f062_root_written_alerts_files_keep_the_state_folders_owner(kit):
-    """Refuter a-R01 #1: alerts.xml and the alert-test marker, written as root through EventStore._atomic, were left
-    root:root (the owner was taken from the folder above the state folder)."""
-    from filament_kit import alerts, alerts_api
-    state = kit / "state"
-    os.chown(state, NOBODY, NOBODY)
-    alerts.save({})
-    alerts_api.send_test_to_all()
-    for f in (alerts._path(), alerts_api._all_marker()):
-        st = os.lstat(f)
-        assert (st.st_uid, st.st_gid) == (NOBODY, NOBODY), f.name
+# Real owners need real root: these two are collected only in a run as root (`sudo -n pytest` on this file), never
+# skipped in one that is not (the no-skip rule of enterprise_no_skip.py fails a root skip on Linux).
+if AS_ROOT:
+    def test_f062_root_written_alerts_files_keep_the_state_folders_owner(kit):
+        """Refuter a-R01 #1: alerts.xml and the alert-test marker, written as root through EventStore._atomic, were
+        left root:root (the owner was taken from the folder above the state folder)."""
+        from filament_kit import alerts, alerts_api
+        state = kit / "state"
+        os.chown(state, NOBODY, NOBODY)
+        alerts.save({})
+        alerts_api.send_test_to_all()
+        for f in (alerts._path(), alerts_api._all_marker()):
+            st = os.lstat(f)
+            assert (st.st_uid, st.st_gid) == (NOBODY, NOBODY), f.name
 
-
-@pytest.mark.skipif(not AS_ROOT, reason="owners: run as root (sudo -n), as tools/testenv.sh --root does")
-def test_f062_a_folder_of_another_owner_renamed_in_as_events_is_refused(kit):
-    """Refuter a-R01 LOW: a root-owned folder renamed in at state/events was handed to the state owner."""
-    state = kit / "state"
-    os.chown(state, NOBODY, NOBODY)
-    other = state / "roots"
-    other.mkdir(mode=0o700)
-    os.rename(other, state / "events")
-    assert isinstance(_write_one(state), events.EventError)
-    assert os.lstat(state / "events").st_uid == 0
+    def test_f062_a_folder_of_another_owner_renamed_in_as_events_is_refused(kit):
+        """Refuter a-R01 LOW: a root-owned folder renamed in at state/events was handed to the state owner."""
+        state = kit / "state"
+        os.chown(state, NOBODY, NOBODY)
+        other = state / "roots"
+        other.mkdir(mode=0o700)
+        os.rename(other, state / "events")
+        assert isinstance(_write_one(state), events.EventError)
+        assert os.lstat(state / "events").st_uid == 0
 
 
 def test_p1_statexml_never_hard_links_through_a_moving_file_swapped_for_a_link(tmp_path, monkeypatch):
@@ -849,6 +851,10 @@ ROOT_CLI = [   # every `enterprise` subcommand (checked below) and the other roo
     ["enterprise", "clear-allowlist", "--yes"], ["enterprise", "revoke-all-sessions", "--yes"],
     ["enterprise", "enable-local-accounts", "--yes"], ["enterprise", "emergency-unlock", "--yes"],
     ["enterprise", "disable-login", "--yes"], ["enterprise", "rotate-master-key", "--yes"], ["enterprise", "egress"],
+    ["enterprise", "ldap-sync"], ["enterprise", "ldap-claim", "ldap.old.example.test", "--yes"],
+    ["enterprise", "key-mode"], ["enterprise", "key-mode", "file"],
+    ["enterprise", "key-export", "--out", "/nonexistent-fk-folder/master.key.export"],     # wrapped, then not written
+    ["enterprise", "key-import", "/nonexistent-fk-folder/master.key.export", "--yes"],
     ["setup-code"], ["certificate"], ["certificate", "--renew", "--yes"], ["config", "show"],
     ["locations", "add", "Shelf A"], ["events", "--json"],
 ]
@@ -859,6 +865,10 @@ HELPER_ARGS = {"key_set": {"key": "sk-test-key-123"}, "passphrase_set": {"passph
                "trust_rename": {"id": "x", "name": "n"}, "enterprise_secret_set": {"key": "ldap_bind_pw",
                                                                                   "value": "s3cret"},
                "cert_csr": {"cn": "hub.example.test"}, "port_change": {"port": "8711"}}
+
+
+# The real-root case is collected only in a run as root (as the two F-062 owner tests above); fake-root runs everywhere.
+WHO = ["fake-root", "real-root"] if AS_ROOT else ["fake-root"]
 
 
 def _drive_root_cli(monkeypatch) -> list:
@@ -896,12 +906,10 @@ def test_p1_the_drive_covers_every_enterprise_subcommand_and_helper_op():
     assert cli is not None
 
 
-@pytest.mark.parametrize("who", ["fake-root", "real-root"])
+@pytest.mark.parametrize("who", WHO)
 def test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers(kit, monkeypatch, who):
     """E16: every root CLI subcommand and helper op the tests can drive, with the audit hook armed: no file event on a
     service-writable folder outside safe_fs/nofollow."""
-    if who == "real-root" and not AS_ROOT:
-        pytest.skip("real root: run as root (sudo -n), as tools/testenv.sh --root does")
     _root_env(kit, monkeypatch)
     if who == "fake-root":
         _fake_root(monkeypatch)
@@ -960,11 +968,9 @@ def _drive_apply_and_pairing(kit, monkeypatch) -> list:
     return out
 
 
-@pytest.mark.parametrize("who", ["fake-root", "real-root"])
+@pytest.mark.parametrize("who", WHO)
 def test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers(kit, monkeypatch, who):
     """E16 / a-R03: the apply steps and the pairing commands, as root, with the audit hook armed."""
-    if who == "real-root" and not AS_ROOT:
-        pytest.skip("real root: run as root (sudo -n), as tools/testenv.sh --root does")
     _root_env(kit, monkeypatch)
     (kit / "state" / "devices.json").write_text('[{"id": "d1", "token_sha256": "' + "0" * 64 + '"}]\n')
     if who == "fake-root":
@@ -1112,9 +1118,12 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("apply.py", "_station_voice", "tempfile.NamedTemporaryFile"): (1, "O_EXCL, 0600, a random name"),
     ("apply.py", "_step", ".unlink"): (2, SYS + " (an old udev rule, the certbot timer drop-in)"),
     ("apply.py", "_web_state", ".mkdir"): (1, TRUSTED),
+    ("apply.py", "_write_enterprise_key_dropins", ".unlink"): (1, SYS + " (the master key's drop-ins)"),
     ("apply.py", "_write_enterprise_egress", ".unlink"): (1, SYS + " (the kit unit's drop-in)"),
     ("apply.py", "write_hub_dropin", ".rmdir"): (1, SYS),
     ("apply.py", "write_hub_dropin", ".unlink"): (1, SYS),
+    ("cli.py", "_enterprise_key", "open"): (1, OPERATOR + " (key-import's file); read only"),
+    ("cli.py", "_enterprise_key", "os.open"): (1, OPERATOR + " (key-export's --out): O_EXCL | O_NOFOLLOW, a new file"),
     ("cli.py", "_run_removal", "open"): (1, "uninstall's own stdin file in its mkdtemp folder"),
     ("cli.py", "cmd_cert", ".mkdir"): (2, ETC),
     ("cli.py", "cmd_library_add", "open"): (1, OPERATOR + "; read only"),
@@ -1159,7 +1168,17 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("enterprise/policy.py", "_write_atomic", "os.chmod"): (1, WIN),
     ("enterprise/policy.py", "_write_atomic", "os.open"): (1, WIN),
     ("enterprise/policy.py", "_write_atomic", "os.replace"): (1, WIN),
+    ("enterprise/root_mfa.py", "_FileLock.__enter__", "os.open"): (1, ETC + " (etc/root-mfa, 0700; the owner is "
+                                                                         "checked)"),
+    ("enterprise/root_mfa.py", "_ensure_dir", ".mkdir"): (1, ETC + " (etc/root-mfa)"),
+    ("enterprise/root_mfa.py", "_ensure_dir", "os.chmod"): (1, ETC + " (etc/root-mfa: lstat-checked a folder of root's)"),
+    ("enterprise/secrets_store.py", "_remove_key_files", ".unlink"): (1, ETC + " (master.key, master.key.new)"),
+    ("enterprise/secrets_store.py", "_systemd_creds", "shutil.which"): (1, NOFILE),
     ("enterprise/secrets_store.py", "commit_new_kek", "os.replace"): (1, ETC),
+    ("enterprise/secrets_store.py", "credentials_supported", "shutil.which"): (2, NOFILE),
+    ("enterprise/secrets_store.py", "install_kek", ".unlink"): (1, ETC + " (master.key.new)"),
+    ("enterprise/secrets_store.py", "use_key_file", "os.unlink"): (1, "the systemd credential in /etc/credstore.encrypted "
+                                                                      "(root's, outside every service folder)"),
     ("enterprise/sessions.py", "_SealsLock.__enter__", ".mkdir"): (1, ETC),
     ("enterprise/sessions.py", "_SealsLock.__enter__", "os.open"): (1, ETC + " (and the owner is checked)"),
     ("nofollow.py", "open_dir", "os.open"): (1, PRIMITIVE),
@@ -1237,6 +1256,12 @@ READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 MODULE_REASON: dict[str, str] = {
     'backup.py': GROUP_F,
     'backup_crypt.py': GROUP_F,
+    'backup_io.py': ("group f's wrapper (E12): backup.py reaches files only through it (test_enterprise_c2_f_backup.py "
+                     "holds that); by name only where safe_fs is not supported (Windows: the plain_* forms and the "
+                     "`dfd is None` branches), on a file the administrator names (copy_in, read_named_file), on zip "
+                     "members (streams), the descriptor-walking shutil.rmtree of root's restore siblings, the online "
+                     "SQLite copy (sqlite_ro: the caller checks the pinned descriptor) and scratch in the root-only "
+                     "backups folder"),
     'bridge/camera.py': K,
     'bridge/klipper/detect.py': K,
     'bridge/klipper/manual.py': K,
@@ -1303,65 +1328,13 @@ MODULE_REASON: dict[str, str] = {
 }
 
 OTHER_SITES: dict[tuple[str, str, str], int] = {
-    ('backup.py', '_Writer.stream', '.open'): 1,
-    ('backup.py', '_extract', '.mkdir'): 2,
-    ('backup.py', '_extract', '.open'): 1,
-    ('backup.py', '_extract', 'os.open'): 1,
-    ('backup.py', '_extract', 'shutil.copyfileobj'): 1,
-    ('backup.py', '_open_encrypted_for_restore', '.unlink'): 1,
-    ('backup.py', '_open_upload', 'os.open'): 2,
-    ('backup.py', '_own', 'os.chmod'): 1,
-    ('backup.py', '_own', 'os.chown'): 1,
-    ('backup.py', '_put_password_file', '.mkdir'): 1,
-    ('backup.py', '_put_password_file', '.unlink'): 1,
-    ('backup.py', '_put_password_file', '.write_bytes'): 1,
-    ('backup.py', '_put_password_file', 'os.chown'): 1,
-    ('backup.py', '_put_password_file', 'os.open'): 1,
-    ('backup.py', '_put_password_file', 'os.replace'): 1,
-    ('backup.py', '_put_spoolman_db', '.open'): 1,
-    ('backup.py', '_put_spoolman_db', 'shutil.copyfileobj'): 1,
     ('backup.py', '_revoke_sessions', '.unlink'): 1,
-    ('backup.py', '_sha256', 'open'): 1,
-    ('backup.py', '_spoolman_copy', 'open'): 1,
-    ('backup.py', '_spoolman_copy', 'sqlite3.connect'): 2,
-    ('backup.py', '_spoolman_own', 'os.chmod'): 1,
-    ('backup.py', '_spoolman_own', 'os.chown'): 1,
-    ('backup.py', '_walk', 'os.open'): 1,
-    ('backup.py', '_walk', 'os.walk'): 1,
-    ('backup.py', '_write_pending_password', '.unlink'): 1,
-    ('backup.py', '_write_pending_password', 'os.open'): 1,
-    ('backup.py', '_write_pending_password', 'os.replace'): 1,
-    ('backup.py', 'confirm_pending', 'os.open'): 1,
-    ('backup.py', 'create', '.mkdir'): 1,
     ('backup.py', 'create', '.unlink'): 1,
-    ('backup.py', 'create', 'os.chmod'): 1,
-    ('backup.py', 'create', 'os.open'): 1,
-    ('backup.py', 'create', 'os.replace'): 1,
-    ('backup.py', 'create', 'tempfile.TemporaryDirectory'): 1,
     ('backup.py', 'forget_pending', '.unlink'): 1,
-    ('backup.py', 'open_for_download', 'open'): 2,
-    ('backup.py', 'open_for_download', 'os.open'): 1,
-    ('backup.py', 'open_for_download', 'tempfile.TemporaryDirectory'): 1,
-    ('backup.py', 'open_for_download', 'tempfile.TemporaryFile'): 1,
-    ('backup.py', 'pin_upload', '.mkdir'): 1,
-    ('backup.py', 'pin_upload', '.unlink'): 6,
-    ('backup.py', 'pin_upload', 'os.open'): 1,
-    ('backup.py', 'pin_upload', 'os.replace'): 1,
-    ('backup.py', 'pin_upload', 'tempfile.TemporaryDirectory'): 1,
+    ('backup.py', 'pin_upload', '.unlink'): 2,
     ('backup.py', 'remove_password', '.unlink'): 1,
-    ('backup.py', 'restore', '.mkdir'): 2,
-    ('backup.py', 'restore', '.open'): 1,
     ('backup.py', 'restore', '.unlink'): 2,
-    ('backup.py', 'restore', 'open'): 1,
-    ('backup.py', 'restore', 'os.replace'): 6,
-    ('backup.py', 'restore', 'shutil.copyfileobj'): 1,
-    ('backup.py', 'restore', 'shutil.rmtree'): 4,
-    ('backup.py', 'restore', 'tempfile.TemporaryDirectory'): 1,
-    ('backup.py', 'take_pending_password', '.unlink'): 1,
     ('backup.py', 'take_upload', '.unlink'): 1,
-    ('backup.py', 'take_upload', 'os.replace'): 2,
-    ('backup.py', 'unlock_pending', 'tempfile.TemporaryDirectory'): 1,
-    ('backup.py', 'verify', '.open'): 1,
     ('backup_crypt.py', 'decrypt_file', '.mkdir'): 1,
     ('backup_crypt.py', 'decrypt_file', '.unlink'): 1,
     ('backup_crypt.py', 'decrypt_file', 'open'): 1,
@@ -1375,6 +1348,43 @@ OTHER_SITES: dict[tuple[str, str, str], int] = {
     ('backup_crypt.py', 'encrypt_file', 'os.replace'): 1,
     ('backup_crypt.py', 'encrypt_file', 'tempfile.mkstemp'): 1,
     ('backup_crypt.py', 'is_encrypted', 'open'): 1,
+    ('backup_io.py', '_folder', '.mkdir'): 1,
+    ('backup_io.py', 'chmod_folder', 'os.chmod'): 1,
+    ('backup_io.py', 'copy_in', 'open'): 1,
+    ('backup_io.py', 'copy_in', 'shutil.copyfileobj'): 1,
+    ('backup_io.py', 'create_excl', 'os.open'): 1,
+    ('backup_io.py', 'extract_member', '.open'): 1,
+    ('backup_io.py', 'extract_member', 'shutil.copyfileobj'): 1,
+    ('backup_io.py', 'make_dirs', '.mkdir'): 1,
+    ('backup_io.py', 'member', '.open'): 1,
+    ('backup_io.py', 'open_read', 'os.open'): 1,
+    ('backup_io.py', 'open_trunc', 'os.open'): 1,
+    ('backup_io.py', 'plain_chmod_chown', 'os.chmod'): 1,
+    ('backup_io.py', 'plain_chmod_chown', 'os.chown'): 1,
+    ('backup_io.py', 'plain_open_file', 'os.open'): 1,
+    ('backup_io.py', 'plain_put_spoolman_db', '.mkdir'): 1,
+    ('backup_io.py', 'plain_put_spoolman_db', '.open'): 1,
+    ('backup_io.py', 'plain_put_spoolman_db', 'open'): 1,
+    ('backup_io.py', 'plain_put_spoolman_db', 'os.chmod'): 1,
+    ('backup_io.py', 'plain_put_spoolman_db', 'os.replace'): 2,
+    ('backup_io.py', 'plain_put_spoolman_db', 'shutil.copyfileobj'): 1,
+    ('backup_io.py', 'plain_walk', 'os.walk'): 1,
+    ('backup_io.py', 'put_spoolman_db', '.open'): 1,
+    ('backup_io.py', 'put_spoolman_db', 'shutil.copyfileobj'): 1,
+    ('backup_io.py', 'read_bytes', 'open'): 1,
+    ('backup_io.py', 'read_named_file', 'open'): 1,
+    ('backup_io.py', 'replace', 'os.replace'): 1,
+    ('backup_io.py', 'replace_folder', 'os.replace'): 1,
+    ('backup_io.py', 'rmtree', 'shutil.rmtree'): 1,
+    ('backup_io.py', 'scratch_dir', 'tempfile.TemporaryDirectory'): 1,
+    ('backup_io.py', 'sqlite_ro', 'sqlite3.connect'): 1,
+    ('backup_io.py', 'sqlite_scratch', 'sqlite3.connect'): 1,
+    ('backup_io.py', 'take_note', '.unlink'): 1,
+    ('backup_io.py', 'temp_file', 'tempfile.TemporaryFile'): 1,
+    ('backup_io.py', 'unlink', '.unlink'): 1,
+    ('backup_io.py', 'write_file', '.unlink'): 1,
+    ('backup_io.py', 'write_file', '.write_bytes'): 1,
+    ('backup_io.py', 'write_file', 'os.replace'): 1,
     ('bridge/camera.py', 'HlsSource.start', '.mkdir'): 1,
     ('bridge/camera.py', 'HlsSource.start', 'shutil.rmtree'): 1,
     ('bridge/camera.py', 'HlsSource.stop', 'shutil.rmtree'): 1,

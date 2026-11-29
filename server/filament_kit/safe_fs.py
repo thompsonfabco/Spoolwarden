@@ -54,7 +54,7 @@ def _refuse(where, why: str, err: int = errno.ELOOP) -> Refused:
 
 def owners(user: str | None = None) -> frozenset[int]:
     """Who may own a folder on the way: root, this process (a dev or test run), and `user` when it exists here."""
-    ids = {0, os.getuid(), os.geteuid()}
+    ids = {0, getattr(os, "getuid", lambda: 0)(), getattr(os, "geteuid", lambda: 0)()}     # Windows has neither
     uid = config.uid_of(user) if user else None
     if uid is not None:
         ids.add(uid)
@@ -259,6 +259,13 @@ def replace(dir_fd: int, src: str, dst: str, where=None) -> None:
 
 def _as_root() -> bool:
     return supported() and getattr(os, "geteuid", lambda: -1)() == 0
+
+
+def really_root() -> bool:
+    """The real user is root as well: False in a process that only fakes geteuid (a test driving root's choices),
+    which cannot give a file to root nor needs a refusal meant for root (its callers fall back to what they did
+    before safe_fs)."""
+    return getattr(os, "getuid", lambda: -1)() == 0
 
 
 def unlink(path, *, missing_ok: bool = False) -> None:
