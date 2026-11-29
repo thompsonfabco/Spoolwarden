@@ -29,6 +29,16 @@ def _master_key_path() -> Path:
     return demo.where(config.paths().etc / "enterprise" / "master.key", "enterprise/master.key")
 
 
+def acme_account_key_path() -> Path:
+    """The kit server's ACME account key, encrypted with the master key (acme_client: secrets.xml is root's)."""
+    return config.paths().state / "enterprise" / "acme_account.key"
+
+
+# Blobs kept outside secrets.xml and the MFA state but encrypted with the master key: (key name, path). A rotation
+# re-encrypts each of them before the new key replaces the old one (commit_new_kek), so none is stranded (F-059(c)).
+ENCRYPTED_FILES = (("acme_account_key", acme_account_key_path),)
+
+
 def _new_master_key_path() -> Path:
     path = _master_key_path()
     return path.with_name(f"{path.name}.new")
@@ -159,10 +169,33 @@ def prepare_new_kek() -> tuple[bytes, Path]:
     return new_kek, new_path
 
 
+def _read_encrypted_files() -> list[tuple[str, Path, str]]:
+    """(name, path, plaintext) of every ENCRYPTED_FILES blob the current master key opens."""
+    out = []
+    for name, where in ENCRYPTED_FILES:
+        dest = where()
+        try:
+            stored = _read_nofollow(dest).decode("ascii", "replace").strip()
+        except OSError:
+            continue
+        if not stored.startswith(ENC_PREFIX):
+            continue
+        try:
+            out.append((name, dest, decrypt_secret(name, stored)))
+        except SecretsError:
+            log.warning("Encrypted %s could not be read before the master key rotation; left as it is", name)
+    return out
+
+
 def commit_new_kek(new_path: Path) -> None:
-    """Atomically promote `new_path` to `master.key`."""
+    """Atomically promote `new_path` to `master.key`, after the blobs of ENCRYPTED_FILES are re-encrypted with it
+    (read with the old key first: decrypt_secret takes the master key's lock itself)."""
     path = _master_key_path()
+    plain = _read_encrypted_files()
     with _locked_file(path):
+        new_kek = _parse_kek_bytes(_read_nofollow(new_path), str(new_path))
+        for name, dest, text in plain:
+            _write_atomic(dest, (_encrypt_with_kek(new_kek, name, text) + "\n").encode("ascii"), 0o600)
         os.replace(new_path, path)
 
 

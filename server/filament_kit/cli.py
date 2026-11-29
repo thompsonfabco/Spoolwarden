@@ -1242,7 +1242,7 @@ class _ConfigMenu:
             return locations_cli.summary(self.storage_editor().rows), False
         if gid == "alerts":
             now = {k: self.value(_ITEMS["alert_" + k]) for k in alerts.KEYS}
-            return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v),
+            return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v), total=len(now),
                                   grams=self.value(it["alert_low"]), warn=self.value(it["alert_warn"])).replace(
                 " · ", sep), False
         if gid == "reader":
@@ -6158,13 +6158,22 @@ def _enterprise_devices(args) -> int:
 
 
 def cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions."""
+    """Root decisions read and write the real places only: a demo marker the service user plants must not move them
+    to the demo's folder."""
+    with demo.real_paths():
+        return _cmd_enterprise(args)
+
+
+def _cmd_enterprise(args) -> int:
+    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
     if sub == "devices":
         return _enterprise_devices(args)
     if sub == "status":
+        if _is_root():
+            users.migrate_mfa_markers()   # one-time: accounts enrolled before the account record carried the marker
         on = "enterprise" in modules.enabled(config.load())
         pol = policy.load_policy()
         user_list = users.list_users()
@@ -6199,6 +6208,8 @@ def cmd_enterprise(args) -> int:
                                                       "role": "administrator"})
         output.emit({"username": args.username, "role": "administrator", "user": user})
         output.result(f"Admin user {args.username!r} created.")
+        output.out("Enrolling an authenticator (MFA) needs a one-time code from:")
+        output.out(f"  sudo spoolwarden enterprise mfa-enrol-code {args.username}")
         return 0
 
     if sub == "reset-password":
@@ -6215,6 +6226,7 @@ def cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        sessions.clear_seals(target["id"])
         _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "password_reset"})
         output.emit({"username": args.username, "reset": True})
         output.result(f"Password updated for {args.username!r}.")
@@ -6250,6 +6262,7 @@ def cmd_enterprise(args) -> int:
         else:
             for sess in sessions.list_sessions():
                 sessions.revoke_session(sess["id"])
+        sessions.clear_seals()
         if hasattr(users, "clear_user_fails"):
             users.clear_user_fails()
         if hasattr(sessions, "clear_rate_limits"):
@@ -6283,9 +6296,30 @@ def cmd_enterprise(args) -> int:
             _err_line(f"{e}; nothing was changed")
             return 1
         sessions.revoke_user_sessions(target["id"])
+        sessions.clear_seals(target["id"])
         _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
         output.emit({"username": args.username, "mfa_reset": True})
         output.result(f"MFA reset for {args.username!r}.")
+        return 0
+
+    if sub == "mfa-enrol-code":
+        from .enterprise import mfa
+
+        target = users.get_by_username(args.username)
+        if target is None:
+            _err_line(f"User {args.username!r} not found; nothing was changed")
+            return 1
+        try:
+            code, expires_at = mfa.issue_enrol_code(target["id"])
+        except (users.UserError, ValueError, KeyError) as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        _enterprise_audit("enterprise.user_changed", {"target": target["username"], "action": "mfa_enrol_code_issued",
+                                                      "role": target.get("role", "")})
+        minutes = mfa.ENROL_CODE_TTL_S // 60
+        output.emit({"username": args.username, "enrol_code": code, "expires_at": int(expires_at)})
+        output.out(f"MFA enrolment code for {args.username!r}: {code}")
+        output.result(f"Single use, valid for {minutes} minutes; typed when enrolling an authenticator.")
         return 0
 
     if sub == "rotate-master-key":
@@ -6312,11 +6346,26 @@ def cmd_enterprise(args) -> int:
         output.result("Enterprise admin IP allowlist cleared.")
         return 0
 
+    if sub == "setup-code-fallback":
+        # break-glass (I4): the only way to let the setup code stand in for a login again once an administrator exists
+        on = args.state == "on"
+        if on:
+            stop = _confirm("Let the setup code stand in for an administrator login under multi-user login?",
+                            "turning the setup code fallback on", yes=getattr(args, "yes", False))
+            if stop is not None:
+                return stop
+        policy.set_setup_code_fallback_break_glass(on)
+        _enterprise_audit("enterprise.setup_code_fallback", {"state": "on" if on else "off"})
+        output.emit({"setup_code_fallback": on})
+        output.result("Setup code fallback " + ("on: every use is recorded as a bad event." if on else "off."))
+        return 0
+
     if sub == "revoke-all-sessions":
         stop = _confirm("Revoke all active enterprise sessions?", "revoking all sessions", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
         count = sessions.revoke_all_sessions()
+        sessions.clear_seals()
         _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "cli"})
         output.emit({"revoked": count})
         output.result(f"Revoked {count} active session(s).")
@@ -7159,6 +7208,8 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   'Break-glass: turn local account sign-in back on (root)', '(none)'),
  ('`enterprise reset-mfa <username>`',
   'Clear MFA enrollment for a local or SSO user (root)', '(none)'),
+ ('`enterprise mfa-enrol-code <username>`',
+  "Issue a local user's single-use MFA enrolment code (root)", '(none)'),
  ('`enterprise rotate-master-key [-y]`',
   'Rotate the enterprise secrets master key (root)', '(none)'),
  ('`enterprise clear-allowlist [-y]`',
@@ -7166,7 +7217,12 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
  ('`enterprise devices [--legacy allow\\|block] [--role KIND=ROLE]`',
   'Show or set how paired devices sign in under multi-user login (root to change)', '(none)'),
  ('`enterprise revoke-all-sessions [-y]`',
-  'Revoke all active enterprise sessions (root)', '(none)')]
+  'Revoke all active enterprise sessions (root)', '(none)'),
+ ('`enterprise setup-code-fallback on|off [-y]`',
+  'Let the setup code stand in for a login once an admin exists (break-glass), or stop it (root)', '(none)'),
+ ('`enterprise egress [--proxy HOST:PORT \\| --no-proxy]`',
+  'Rewrite the kit service outbound allow-list from the enterprise endpoints, or set or clear its egress proxy (root)',
+  '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),
  ('pair --station', 'pair --weigh-station'),
@@ -7838,6 +7894,8 @@ def _build_parser():
     _add_yes(ent_ela)
     ent_rm = entsub.add_parser("reset-mfa", help="clear MFA enrollment for a user (root)")
     ent_rm.add_argument("username", help="username whose MFA to reset")
+    ent_ec = entsub.add_parser("mfa-enrol-code", help="issue a local user's single-use MFA enrolment code (root)")
+    ent_ec.add_argument("username", help="username who will enrol an authenticator")
     ent_rk = entsub.add_parser("rotate-master-key", help="rotate the enterprise secrets master key (root)")
     _add_yes(ent_rk)
     ent_ca_al = entsub.add_parser("clear-allowlist", help="clear the enterprise admin IP allowlist (root)")
@@ -7850,6 +7908,10 @@ def _build_parser():
                          help="the role a kind of device gets: legacy, web, intake, station, cli or ha (repeatable)")
     ent_ras = entsub.add_parser("revoke-all-sessions", help="revoke all active enterprise sessions (root)")
     _add_yes(ent_ras)
+    ent_scf = entsub.add_parser("setup-code-fallback",
+                                help="let the setup code stand in for a login once an admin exists, or stop it (root)")
+    ent_scf.add_argument("state", choices=("on", "off"), help="on (break-glass) or off")
+    _add_yes(ent_scf)
     ent_eg = entsub.add_parser("egress", help="rewrite the kit service's outbound allow-list from the enterprise "
                                               "endpoints, or set its egress proxy (root)")
     ent_eg_p = ent_eg.add_mutually_exclusive_group()

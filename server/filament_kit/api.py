@@ -6,6 +6,7 @@ tracebacks are logged here and never sent.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import ipaddress
 import json
@@ -541,6 +542,14 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     if not SetupPage._admin_ip_allowed(request, allowlist):
         return _err(403, "admin_ip_denied", "admin IP not allowed")
     return None
+
+
+def _gate_full(resp: JSONResponse) -> JSONResponse:
+    """A try refused because too many already wait for its account: the wrong-secret answer, plus when to retry."""
+    from .enterprise import users as ent_users
+
+    resp.headers["Retry-After"] = str(max(1, int(math.ceil(ent_users.ADMIN_TARPIT_CAP_S))))
+    return resp
 
 
 def _call_setup_helper(req: dict) -> dict | None:
@@ -1634,10 +1643,13 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             raise BadRequest("password is too long", "password")
         from . import enterprise
         from .setup_page import SetupPage
+        if len(username) > enterprise.users.MAX_USERNAME_LEN:
+            raise BadRequest("username is too long", "username")
 
-        def _do_login() -> dict | JSONResponse:
+        def _login_prelude() -> tuple[JSONResponse | None, str, str]:
+            """The cheap refusals, before the try queues for its account: the address's rate limit, then a locked
+            account or this network's own administrator delay (answered as a wrong password, same work)."""
             pol = enterprise.policy.load_policy()
-            toggles = pol.get("toggles") or {}
             pw_cfg = pol.get("password") or {}
             client_ip = SetupPage._effective_client_ip(request)
             retry_after = enterprise.sessions.check_ip_rate_limit(
@@ -1651,18 +1663,64 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
                     status_code=429,
                     headers={"Retry-After": str(retry_after)},
-                )
+                ), client_ip, "unknown"
+            refuse, lane = enterprise.users.login_precheck(name=username.strip(), client=client_ip, policy=pol)
+            if refuse:
+                enterprise.users.dummy_verify(password)
+                enterprise.users.directory_lookup_only(username.strip(), pol)
+                try:
+                    event_sink.emit(
+                        "auth.login_failed",
+                        {"type": "hub", "id": username.strip()},
+                        {"username": username.strip(), "method": "local", "ip": client_ip, "reason": "locked"},
+                        actor={"type": "hub", "id": "", "name": ""},
+                    )
+                except Exception:
+                    pass
+                return _err(401, "invalid_credentials", "Invalid username or password"), client_ip, "unknown"
+            return None, client_ip, lane
+
+        def _do_login() -> dict | JSONResponse:
+            pol = enterprise.policy.load_policy()
+            toggles = pol.get("toggles") or {}
+            pw_cfg = pol.get("password") or {}
+            client_ip = SetupPage._effective_client_ip(request)
             uname = username.strip()
             user = None
             auth_method = "local"
+            ldap_reservations: list = []
             try:
                 if toggles.get("local_accounts"):
+                    # the admin allow-list is decided before the password is checked, with the same answer as a
+                    # wrong password, so a refused address learns nothing and clears nothing
+                    local_rec = enterprise.users.get_by_username(uname)
+                    if (
+                        local_rec is not None
+                        and local_rec.get("source") == "local"
+                        and enterprise.rbac.is_admin_role(local_rec.get("role", ""))
+                        and _admin_allowlist_denied_global(request) is not None
+                    ):
+                        enterprise.users.dummy_verify(password)
+                        enterprise.users.directory_lookup_only(uname, pol)
+                        raise enterprise.users.AuthError("Invalid username or password", reason="admin_ip_denied")
                     try:
-                        user = enterprise.users.authenticate_local(uname, password, policy=pol)
+                        with enterprise.users.account_lock(uname):
+                            user = enterprise.users.authenticate_local(
+                                uname, password, policy=pol, client=client_ip, tarpit=False,
+                            )
+                        if user.pop("mfa_marker_current", True) is False:
+                            # the MFA marker lives in /etc, which only the root helper writes: its own password check
+                            # of this login writes it, as a Setup Console login does
+                            try:
+                                _call_setup_helper({"op": "enterprise_auth_local", "username": uname, "password": password})
+                            except Exception:  # noqa: BLE001 - the login itself is decided already
+                                log.warning("MFA marker of %s not written by the setup helper", uname)
                     except demo.DemoError:
                         raise
                     except enterprise.users.AuthError as local_err:
                         if not toggles.get("ldap_sso") or getattr(local_err, "reason", None) not in ("not_found", "non_local"):
+                            # the login stops at a local account: spend the directory round trip a missing name costs
+                            enterprise.users.directory_lookup_only(uname, pol)
                             raise local_err
                 elif not toggles.get("ldap_sso"):
                     raise enterprise.users.UserError("Local and LDAP login are disabled")
@@ -1672,14 +1730,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     bind_pw = enterprise.users.get_secret("ldap_bind_pw") or ""
                     ca_pem = enterprise.users.get_secret("ca_bundle") or ""
                     auth_method = "ldap"
-                    enterprise.users.check_lockout(uname)
-                    try:
-                        ext = enterprise.ldap_auth.authenticate_ldap(
-                            uname, password, ldap_cfg, bind_pw=bind_pw, ca_pem=ca_pem,
-                        )
-                    except enterprise.ldap_auth.LdapError:
-                        enterprise.users.record_auth_failure(uname)
-                        raise enterprise.users.AuthError("Invalid username or password", reason="ldap_error") from None
+                    ext, ldap_reservations = enterprise.users.authenticate_ldap_locked(
+                        uname, password, ldap_cfg, bind_pw=bind_pw, ca_pem=ca_pem, policy=pol, client=client_ip,
+                        tarpit=False,
+                    )
                     if ldap_cfg.get("jit_provision", True):
                         user = enterprise.users.upsert_external_user(
                             "ldap",
@@ -1698,7 +1752,6 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                             or (user.get("external_id") and user.get("external_id") != ext["external_id"])
                         ):
                             raise enterprise.users.AuthError("Account not provisioned or disabled", reason="not_provisioned")
-                    enterprise.users.clear_auth_failures(uname)
             except demo.DemoError:
                 raise
             except Exception as exc:
@@ -1717,16 +1770,22 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             if enterprise.rbac.is_admin_role(user.get("role", "")):
                 denied = _admin_allowlist_denied_global(request)
                 if denied is not None:
-                    return denied
+                    try:
+                        event_sink.emit(
+                            "auth.login_failed",
+                            {"type": "hub", "id": uname},
+                            {"username": uname, "method": auth_method, "ip": client_ip, "reason": "admin_ip_denied"},
+                            actor={"type": "hub", "id": "", "name": ""},
+                        )
+                    except Exception:
+                        pass
+                    return _err(401, "invalid_credentials", "Invalid username or password")
 
-            mfa_enrolled = bool(user.get("mfa_enabled"))
-            mfa_required = (
-                bool(toggles.get("mfa_enabled"))
-                or mfa_enrolled
-                or (bool(toggles.get("mfa_require_admins")) and enterprise.rbac.is_admin_role(user.get("role", "")))
-                or (bool(toggles.get("mfa_require_all_local")) and auth_method == "local")
-            )
-            if mfa_required and mfa_enrolled:
+            # a local second factor is for local accounts only; an SSO or LDAP sign-in has its provider's
+            is_local = auth_method == "local"
+            mfa_enrolled = is_local and bool(user.get("mfa_enabled"))
+            mfa_required = mfa_enrolled or (is_local and enterprise.sessions.local_mfa_required(toggles, user))
+            if mfa_enrolled:
                 mfa_token = enterprise.sessions.create_mfa_challenge(user, auth_method, client_type=client)
                 return {"mfa_required": True, "mfa_token": mfa_token}
 
@@ -1743,6 +1802,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 must_change_password=must_change,
                 mfa_enroll_required=mfa_enroll_needed,
             )
+            if ldap_reservations:
+                enterprise.users.clear_reservations(ldap_reservations, client_ip)
+            enterprise.users.remember_network(user["id"], client_ip)
             try:
                 event_sink.emit(
                     "auth.login",
@@ -1766,8 +1828,25 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 out["must_change_password"] = True
             return out
 
+        from .enterprise import login_gate
         try:
-            res = await run_in_threadpool(_do_login)
+            refused, pre_ip, pre_lane = await run_in_threadpool(_login_prelude)
+        except Exception as e:  # noqa: BLE001 - auth errors return 401
+            return _err(401, "invalid_credentials", str(e) or "invalid username or password")
+        if refused is not None:
+            return refused
+        try:
+            # one try at a time per account, waited for on the event loop (no worker thread held while waiting), in
+            # its network's lane: a network that signed in before is served first and never refused
+            async with login_gate.account_gate(
+                username, enterprise.users.client_network(pre_ip), lane=pre_lane,
+            ):
+                if pre_lane != "proven":   # a network that signed in before carries no account-wide slow-down
+                    delay = await run_in_threadpool(lambda: enterprise.users.tarpit_seconds(name=username))
+                    await login_gate.slow_down(username, delay)
+                res = await run_in_threadpool(_do_login)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password"))
         except demo.DemoError as e:
             return _err(409, e.code, e.message)
         except Exception as e:  # noqa: BLE001 - auth errors return 401
@@ -1801,7 +1880,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         from . import enterprise
         from .setup_page import SetupPage
 
-        def _do_mfa_verify() -> dict | JSONResponse:
+        def _mfa_prelude() -> tuple[JSONResponse | None, dict | None, str, str]:
+            """The cheap refusals before the verification queues: the address's rate limit, then this network's own
+            administrator delay or a locked account."""
             pol = enterprise.policy.load_policy()
             pw_cfg = pol.get("password") or {}
             client_ip = SetupPage._effective_client_ip(request)
@@ -1816,44 +1897,92 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
                     status_code=429,
                     headers={"Retry-After": str(retry_after)},
-                )
+                ), None, client_ip, "unknown"
+            pre = enterprise.sessions.peek_mfa_challenge(mfa_token.strip())
+            if pre is None:
+                return None, None, client_ip, "unknown"
+            refuse, lane = enterprise.users.login_precheck(user_id=pre["user_id"], client=client_ip, policy=pol)
+            if refuse:
+                return _err(429, "account_locked", "account is temporarily locked due to failed attempts"), pre, client_ip, "unknown"
+            return None, pre, client_ip, lane
+
+        def _do_mfa_verify() -> dict | JSONResponse:
+            pol = enterprise.policy.load_policy()
+            pw_cfg = pol.get("password") or {}
+            client_ip = SetupPage._effective_client_ip(request)
             tok = mfa_token.strip()
-            with enterprise.mfa._MFA_CHALLENGE_LOCK:
-                challenge = enterprise.sessions.peek_mfa_challenge(tok)
-                if challenge is None:
-                    try:
-                        event_sink.emit(
-                            "auth.mfa_failed",
-                            {"type": "hub", "id": "mfa"},
-                            {"username": "", "method": "totp", "ip": client_ip, "reason": "invalid_token"},
-                            actor={"type": "hub", "id": "", "name": ""},
+            # the account's gate (async, in the route) and lock are held across the check, never the challenge lock
+            pre = enterprise.sessions.peek_mfa_challenge(tok)
+            acct_lock = enterprise.users.account_lock(pre["username"]) if pre is not None else contextlib.nullcontext()
+            with acct_lock:
+                with enterprise.mfa._MFA_CHALLENGE_LOCK:
+                    challenge = enterprise.sessions.peek_mfa_challenge(tok)
+                    if challenge is None:
+                        try:
+                            event_sink.emit(
+                                "auth.mfa_failed",
+                                {"type": "hub", "id": "mfa"},
+                                {"username": "", "method": "totp", "ip": client_ip, "reason": "invalid_token"},
+                                actor={"type": "hub", "id": "", "name": ""},
+                            )
+                        except Exception:
+                            pass
+                        return _err(401, "invalid_mfa_token", "invalid or expired MFA challenge")
+                    internal_user = enterprise.users.get_user_internal(challenge["user_id"])
+                    if internal_user is None or internal_user.get("active") is not True:
+                        return _err(401, "account_disabled", "account is disabled")
+                    if not internal_user.get("mfa_enabled"):
+                        return _err(401, "mfa_not_enabled", "MFA is not enabled for this user")
+                    method_used = "totp" if has_code else "recovery"
+                    # a wrong code counts against the account, like a wrong password, whatever challenge or address
+                    acct_retry = enterprise.sessions.check_ip_rate_limit(
+                        "user:" + internal_user["id"],
+                        "mfa_verify_account",
+                        int(pw_cfg.get("ip_rate_max", 20)),
+                        int(pw_cfg.get("ip_rate_window_s", 300)),
+                    )
+                    if acct_retry > 0:
+                        return JSONResponse(
+                            {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": acct_retry},
+                            status_code=429,
+                            headers={"Retry-After": str(acct_retry)},
                         )
-                    except Exception:
-                        pass
-                    return _err(401, "invalid_mfa_token", "invalid or expired MFA challenge")
-                internal_user = enterprise.users.get_user_internal(challenge["user_id"])
-                if internal_user is None or internal_user.get("active") is not True:
-                    return _err(401, "account_disabled", "account is disabled")
-                if not internal_user.get("mfa_enabled"):
-                    return _err(401, "mfa_not_enabled", "MFA is not enabled for this user")
-                method_used = "totp" if has_code else "recovery"
-                code_or_recovery = code.strip() if has_code else recovery_code.strip()
-                verified = enterprise.mfa.verify_user_mfa(challenge["user_id"], code_or_recovery)
-                if not verified:
-                    if enterprise.mfa.record_challenge_failure(tok):
-                        enterprise.sessions.consume_mfa_challenge(tok)
                     try:
-                        event_sink.emit(
-                            "auth.mfa_failed",
-                            {"type": "hub", "id": challenge["username"]},
-                            {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "bad_code"},
-                            actor={"type": "hub", "id": "", "name": ""},
+                        enterprise.users.reserve_attempt(
+                            internal_user["id"],
+                            admin=enterprise.rbac.is_admin_role(internal_user.get("role", "")),
+                            policy=pol,
+                            client=client_ip,
+                            sleep=False,
                         )
-                    except Exception:
-                        pass
-                    return _err(401, "invalid_mfa_code", "invalid MFA code")
-                consumed = enterprise.sessions.consume_mfa_challenge(tok)
-                enterprise.mfa.clear_challenge_failures(tok)
+                    except enterprise.users.AuthError:
+                        try:
+                            event_sink.emit(
+                                "auth.mfa_failed",
+                                {"type": "hub", "id": challenge["username"]},
+                                {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "locked"},
+                                actor={"type": "hub", "id": "", "name": ""},
+                            )
+                        except Exception:
+                            pass
+                        return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
+                    code_or_recovery = code.strip() if has_code else recovery_code.strip()
+                    verified = enterprise.mfa.verify_user_mfa(challenge["user_id"], code_or_recovery)
+                    if not verified:
+                        if enterprise.mfa.record_challenge_failure(tok):
+                            enterprise.sessions.consume_mfa_challenge(tok)
+                        try:
+                            event_sink.emit(
+                                "auth.mfa_failed",
+                                {"type": "hub", "id": challenge["username"]},
+                                {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "bad_code"},
+                                actor={"type": "hub", "id": "", "name": ""},
+                            )
+                        except Exception:
+                            pass
+                        return _err(401, "invalid_mfa_code", "invalid MFA code")
+                    consumed = enterprise.sessions.consume_mfa_challenge(tok)
+                    enterprise.mfa.clear_challenge_failures(tok)
             if consumed is None:
                 return _err(401, "invalid_mfa_token", "invalid or expired MFA challenge")
             challenge = consumed
@@ -1864,6 +1993,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 denied = _admin_allowlist_denied_global(request)
                 if denied is not None:
                     return denied
+            enterprise.users.clear_attempts(pub_user["id"], client_ip)
+            enterprise.users.remember_network(pub_user["id"], client_ip)
             max_age_days = int(pw_cfg.get("max_age_days") or 0)
             expired = enterprise.users.is_password_expired(pub_user, max_age_days)
             must_change = bool(pub_user.get("must_change_password")) or expired
@@ -1896,7 +2027,21 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 out["must_change_password"] = True
             return out
 
-        res = await run_in_threadpool(_do_mfa_verify)
+        from .enterprise import login_gate
+        refused, pre, pre_ip, pre_lane = await run_in_threadpool(_mfa_prelude)
+        if refused is not None:
+            return refused
+        try:
+            # one verification at a time per account, waited for on the event loop, in its client network's lane; the
+            # administrator slow-down is slept here, never under the challenge lock every user's verification needs
+            async with (login_gate.account_gate(pre["username"], enterprise.users.client_network(pre_ip), lane=pre_lane)
+                        if pre is not None else contextlib.nullcontext()):
+                if pre is not None and pre_lane != "proven":
+                    delay = await run_in_threadpool(lambda: enterprise.users.tarpit_seconds(user_id=pre["user_id"]))
+                    await login_gate.slow_down(pre["username"], delay)
+                res = await run_in_threadpool(_do_mfa_verify)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_mfa_code", "invalid MFA code"))
         if isinstance(res, JSONResponse):
             return res
         return JSONResponse(res)
@@ -1917,11 +2062,45 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         current_code = _opt(body, "current_code", str, "")
         if len(current_code) > 64:
             raise BadRequest("current_code is too long", "current_code")
+        enrol_code = _opt(body, "enrol_code", str, "")
+        if len(enrol_code) > 64:
+            raise BadRequest("enrol_code is too long", "enrol_code")
 
         def _do_enroll() -> dict | JSONResponse:
             internal_user = enterprise.users.get_user_internal(user["id"])
             if internal_user is None:
                 return _err(401, "unauthorized", "authentication required")
+            if (internal_user.get("source") or "local") != "local":
+                return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
+            if not internal_user.get("mfa_enabled") and enterprise.mfa.FIRST_ENROL_NEEDS_CODE:
+                # a first enrolment needs the administrator's single-use code: the password alone binds nothing
+                pol = enterprise.policy.load_policy()
+                pw_cfg = pol.get("password") or {}
+                client_ip = SetupPage._effective_client_ip(request)
+                retry_after = enterprise.sessions.check_ip_rate_limit(
+                    client_ip,
+                    "mfa_enroll",
+                    int(pw_cfg.get("ip_rate_max", 20)),
+                    int(pw_cfg.get("ip_rate_window_s", 300)),
+                )
+                if retry_after > 0:
+                    return JSONResponse(
+                        {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
+                        status_code=429,
+                        headers={"Retry-After": str(retry_after)},
+                    )
+                if not enrol_code.strip():
+                    return _err(403, "enrol_code_required", "an enrolment code from an administrator is required")
+                try:
+                    stamp = enterprise.users.reserve_attempt(
+                        user["id"], admin=enterprise.rbac.is_admin_role(internal_user.get("role", "")), policy=pol,
+                        client=client_ip,
+                    )
+                except enterprise.users.AuthError:
+                    return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
+                if not enterprise.mfa.consume_enrol_code(user["id"], enrol_code):
+                    return _err(403, "invalid_enrol_code", "invalid or expired enrolment code")
+                enterprise.users.refund_attempt(user["id"], stamp, client=client_ip)
             if internal_user.get("mfa_enabled"):
                 pol = enterprise.policy.load_policy()
                 pw_cfg = pol.get("password") or {}
@@ -1942,11 +2121,11 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 if not code:
                     return _err(403, "forbidden", "current MFA code is required to re-enroll")
                 try:
-                    enterprise.users.check_lockout(user["username"])
+                    enterprise.users.check_lockout(user["username"], client_ip)
                 except enterprise.users.AuthError:
                     return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
                 if not enterprise.mfa.verify_user_mfa(user["id"], code):
-                    enterprise.users.record_auth_failure(user["username"])
+                    enterprise.users.record_auth_failure(user["username"], client_ip)
                     return _err(403, "forbidden", "current MFA code is required to re-enroll")
                 enterprise.users.clear_auth_failures(user["username"])
             info = enterprise.mfa.begin_enrollment(user["id"], user["username"])
@@ -2003,6 +2182,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     status_code=429,
                     headers={"Retry-After": str(retry_after)},
                 )
+            owner = enterprise.users.get_user(user["id"])
+            if owner is None or (owner.get("source") or "local") != "local":
+                return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
             pending = enterprise.mfa.get_enroll_pending(user["id"])
             if not pending:
                 raise BadRequest("no pending MFA enrollment; call /api/auth/mfa/enroll first", "code")
@@ -2014,6 +2196,19 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             secret_enc = enterprise.secrets_store.encrypt_secret(f"mfa:{user['id']}", secret)
             try:
                 enterprise.users.set_user_mfa(user["id"], True, secret_enc, recovery_hashes, step)
+                # the account record's MFA marker lives in /etc, which only the root helper writes
+                try:
+                    _call_setup_helper({
+                        "op": "enterprise_mfa_set",
+                        "enterprise_session": getattr(request.state, "token", "") or "",
+                        "user_id": user["id"],
+                        "enabled": True,
+                        "secret_enc": secret_enc,
+                        "recovery_hashes": recovery_hashes,
+                        "last_step": step,
+                    })
+                except Exception:  # noqa: BLE001 - the store is written; the marker is set at the next console login
+                    log.warning("MFA marker for user %s not written by the setup helper", user["id"])
             except PermissionError:
                 raw_tok = getattr(request.state, "token", "") or ""
                 reply = _call_setup_helper({
@@ -2087,11 +2282,11 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 )
             username = user.get("username", "")
             try:
-                enterprise.users.check_lockout(username)
+                enterprise.users.check_lockout(username, client_ip)
             except enterprise.users.AuthError:
                 return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
             if not enterprise.users.verify_local_password(user["id"], current_pw):
-                enterprise.users.record_auth_failure(username)
+                enterprise.users.record_auth_failure(username, client_ip)
                 return _err(401, "invalid_credentials", "current password is incorrect")
             raw_tok = getattr(request.state, "token", "") or ""
             reply = _call_setup_helper({

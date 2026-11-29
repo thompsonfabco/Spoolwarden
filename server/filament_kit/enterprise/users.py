@@ -6,6 +6,8 @@ import datetime as dt
 import errno
 import hashlib
 import hmac
+import ipaddress
+import math
 import secrets
 import threading
 import time
@@ -109,11 +111,49 @@ _COMMON_PASSWORDS = frozenset(
         "fluidd123456",
     }
 )
+# An administrator is never hard-locked by failed network logins (that would let anyone lock every admin out):
+# after `lock_max` failures each further try waits a delay that starts at the base and doubles up to the cap.
+ADMIN_BACKOFF_BASE_S = 2
+ADMIN_BACKOFF_CAP_S = 300
+# An administrator's failures count this long (not just the lock window), so the delay keeps climbing to the cap
+# instead of resetting as failures age out: a steady guesser gets fewer tries a day than on an ordinary account.
+ADMIN_FAIL_HORIZON_S = 24 * 3600
+# That delay is counted per client network, so one network guessing never keeps the administrator out of another;
+# across all networks the account's failures only slow each try (this much per failure past the threshold, capped).
+ADMIN_TARPIT_STEP_S = 0.1
+ADMIN_TARPIT_CAP_S = 3.0
+# lockouts.xml stays bounded: typed-name and directory-entry keys are capped (oldest evicted first), every key keeps
+# at most this many failures, and a file past the size cap (or unreadable) is set aside and started afresh.
+_MAX_PREAUTH_KEYS = 400
+_LOCKOUTS_MAX_BYTES = 1024 * 1024
+# Every key keeps only the failures a decision can use: an account key up to the count where the account-wide slow-down
+# reaches its cap; every other key up to where the administrator back-off reaches its cap. An account keeps its own
+# counter for at most this many networks that never signed in; failures from any further one share a single
+# per-account counter ("<account>|net:*"). Past the soft size the store sheds, oldest first, the counters of networks
+# that never signed in, then of networks that did, then unlocked typed names: it never sheds a lock, an account counter
+# or a known-network marker, and never comes near the read cap (so it is never set aside by an attack).
+_MAX_FAILS_ACCOUNT_KEY = 64
+_MAX_FAILS_PER_KEY = 16
+_MAX_NET_KEYS_PER_ACCOUNT = 16
+_LOCKOUTS_SOFT_BYTES = 256 * 1024
+# The rendered size of one key element and of one failure element at most (fixed-size keys, repr of a float stamp).
+_LOCKOUT_KEY_BYTES = 96
+_LOCKOUT_FAIL_BYTES = 40
+# A client network is "known" for an account for this long after a successful login from it (and an account keeps at
+# most this many): its tries then go first in `login_gate`, ahead of every network that has never signed in.
+KNOWN_NETWORK_TTL_S = 30 * 24 * 3600
+MAX_KNOWN_NETWORKS_PER_USER = 32
+# The longest user name: refused at every login path and when an account is created or renamed.
+MAX_USERNAME_LEN = 64
+# The MFA state file is read whole; one this size or larger is taken as truncated, so refused (fail closed).
+_MFA_STATE_MAX_BYTES = 1024 * 1024
 _DUMMY_HASH_LOCK = threading.Lock()
 _DUMMY_HASH: str | None = None
 _AUTH_USER_LOCKS_MAX = 4096
 _AUTH_USER_LOCKS_GUARD = threading.Lock()
 _AUTH_USER_LOCKS: dict[str, threading.Lock] = {}
+_SLOT_LOCKS_GUARD = threading.Lock()
+_SLOT_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _auth_lock_for(clean_username: str) -> threading.Lock:
@@ -145,6 +185,10 @@ class AuthError(UserError):
         self.reason = reason
 
 
+class MfaStateError(UserError):
+    """Raised when the MFA state file is corrupt or truncated: every local second factor is then unknown."""
+
+
 def _users_path() -> Path:
     return demo.where(config.paths().etc / "enterprise" / "users.xml", "enterprise/users.xml")
 
@@ -157,14 +201,20 @@ def _mfa_state_path() -> Path:
     return demo.where(config.paths().state / "enterprise" / "mfa_state.xml", "enterprise/mfa_state.xml")
 
 
-def _parse_mfa_state_xml(raw: bytes) -> dict[str, dict]:
+def _parse_mfa_state_xml(raw: bytes, *, strict: bool = False) -> dict[str, dict]:
     if not raw.strip():
         return {}
+    if strict and len(raw) >= _MFA_STATE_MAX_BYTES:
+        raise MfaStateError("MFA state file is too large (truncated read)")
     try:
         root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError, ValueError):
+    except (DefusedXmlException, ET.ParseError, ValueError) as exc:
+        if strict:
+            raise MfaStateError(f"Malformed MFA state XML: {exc}") from exc
         return {}
     if root.tag != "enterprise-mfa-state":
+        if strict:
+            raise MfaStateError("Invalid MFA state root element")
         return {}
     state: dict[str, dict] = {}
     for el in root.findall("user"):
@@ -208,9 +258,37 @@ def _render_mfa_state_xml(state: dict[str, dict]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def _read_mfa_state_file(path: Path) -> dict[str, dict]:
+def _read_mfa_state_raw(path: Path, *, strict: bool = False) -> bytes:
+    """The MFA state file's bytes; one byte past the cap is read so a truncated read is detectable. Strict: a file
+    that exists but is empty is damage (a written file always holds its root element); only a missing one is empty."""
+    raw = _read_nofollow(path, max_bytes=_MFA_STATE_MAX_BYTES + 1)
+    if strict and not raw.strip() and path.exists():
+        raise MfaStateError("MFA state file is empty")
+    return raw
+
+
+def _read_mfa_state_file(path: Path, *, strict: bool = False) -> dict[str, dict]:
     with _locked_file(path, readonly=True):
-        return _parse_mfa_state_xml(_read_nofollow(path))
+        return _parse_mfa_state_xml(_read_mfa_state_raw(path, strict=strict), strict=strict)
+
+
+def load_mfa_state_locked(path: Path) -> dict[str, dict]:
+    """Strict read of the MFA state for a writer that holds the file's lock; raises `MfaStateError` when corrupt."""
+    return _parse_mfa_state_xml(_read_mfa_state_raw(path, strict=True), strict=True)
+
+
+def _emit_mfa_state_unreadable(username: str) -> None:
+    try:
+        from .. import event_sink
+
+        event_sink.emit(
+            "auth.login_failed",
+            {"type": "hub", "id": username or "mfa"},
+            {"username": username, "method": "local", "ip": "", "reason": "mfa_state_unreadable"},
+            actor={"type": "hub", "id": "", "name": ""},
+        )
+    except Exception:  # noqa: BLE001 - the refusal stands whatever the sink does
+        pass
 
 
 def _read_users_file(path: Path) -> list[dict]:
@@ -463,6 +541,519 @@ def _render_lockouts_xml(lockouts: dict[str, list[float]]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _is_pool_key(key: str) -> bool:
+    """Keys an outsider can create (typed names, directory entries, an administrator's per-network counters): these
+    are the ones capped, and evicted (never while locked) when the cap is reached."""
+    return not key.startswith("known:") and (key.startswith(("name:", "dn:")) or "|net:" in key)
+
+
+def _horizon(lock_window: int, *, admin: bool) -> int:
+    return max(lock_window, ADMIN_FAIL_HORIZON_S) if admin else lock_window
+
+
+def _client_network(client: str) -> str:
+    """The network a client's failures are counted under: its IPv4 /24 or IPv6 /64 (one site holds a whole one)."""
+    raw = str(client or "")
+    try:
+        addr = ipaddress.ip_address(raw.split("%", 1)[0])
+    except ValueError:
+        return raw[:128]
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    prefix = 24 if isinstance(addr, ipaddress.IPv4Address) else 64
+    return str(ipaddress.ip_network(f"{addr}/{prefix}", strict=False))
+
+
+def _net_key(key: str, client: str) -> str:
+    """An administrator key's counter for one client network (fixed size)."""
+    return f"{key}|net:" + hashlib.sha256(_client_network(client).encode("utf-8")).hexdigest()[:16]
+
+
+def _load_lockouts(path: Path, *, writable: bool = True) -> dict[str, list[float]]:
+    """The lockout counters; an oversized or unreadable file is set aside (when writable) and read as empty.
+
+    The counters are a rate limit, not an authorization: refusing every login (and `emergency-unlock`) because the
+    file is damaged would be an outage anyone with write access could cause, so the file is reset and the reset is an
+    audit event instead.
+    """
+    raw = _read_nofollow(path, max_bytes=_LOCKOUTS_MAX_BYTES + 1)
+    try:
+        if len(raw) > _LOCKOUTS_MAX_BYTES:
+            raise UserError("lockouts file is too large")
+        return _parse_lockouts_xml(raw)
+    except UserError:
+        if writable:
+            try:
+                path.replace(path.with_name(f"{path.name}.damaged-{int(time.time())}"))
+            except OSError:
+                pass
+            try:
+                from .. import event_sink
+
+                event_sink.emit(
+                    "enterprise.policy_changed",
+                    {"type": "hub", "id": "lockouts"},
+                    {"setting": "lockouts", "state": "reset_damaged"},
+                    actor={"type": "hub", "id": "", "name": ""},
+                )
+            except Exception:  # noqa: BLE001 - the reset stands whatever the sink does
+                pass
+        return {}
+
+
+def _is_account_key(key: str) -> bool:
+    return not key.startswith(("name:", "dn:", "known:")) and "|net:" not in key
+
+
+def _overflow_key(key: str) -> str:
+    return key + "|net:*"
+
+
+def _trusted_ranges(policy: dict | None = None) -> list:
+    """The admin allow-list and the configured web.lan: networks bounded by configuration."""
+    try:
+        pol = policy if policy is not None else load_policy()
+        ranges = list((pol.get("network") or {}).get("admin_allowlist") or [])
+    except Exception:  # noqa: BLE001 - an unreadable policy only loses the range rule
+        ranges = []
+    try:
+        ranges += list((config.load().get("web") or {}).get("lan") or [])
+    except Exception:  # noqa: BLE001 - an unreadable config only loses the range rule
+        pass
+    return ranges
+
+
+def _net_counter_key(lockouts: dict[str, list[float]], key: str, client: str, policy: dict | None = None) -> str:
+    """The counter an administrator key's failures from `client` go to: that network's own, or (once the account
+    already counts `_MAX_NET_KEYS_PER_ACCOUNT` networks that never signed in) the shared per-account overflow counter.
+    Only unknown networks ever share it: a network with a known-network marker, or inside the admin allow-list or the
+    configured web.lan, always keeps its own counter (those are bounded by the marker cap and by configuration)."""
+    own = _net_key(key, client)
+    if own in lockouts:
+        return own
+    known = "known:" + own
+    if known in lockouts or _in_ranges(client, _trusted_ranges(policy)):
+        return own
+    prefix = key + "|net:"
+    count = sum(1 for k in lockouts if k.startswith(prefix) and not k.endswith("|net:*")
+                and ("known:" + k) not in lockouts)
+    return _overflow_key(key) if count >= _MAX_NET_KEYS_PER_ACCOUNT else own
+
+
+def _lockouts_size(lockouts: dict[str, list[float]]) -> int:
+    """An upper bound of the rendered size of `lockouts` (see `_LOCKOUT_KEY_BYTES`)."""
+    return 128 + sum(_LOCKOUT_KEY_BYTES + _LOCKOUT_FAIL_BYTES * len(v) for v in lockouts.values())
+
+
+def _prune_lockouts(
+    lockouts: dict[str, list[float]], now: float, lock_window: int, lock_max: int = 5,
+) -> dict[str, list[float]]:
+    """Drop expired failures and empty keys, cap each key's failures, cap the outsider-made keys, and keep the store
+    under its soft size.
+
+    Past the key cap the unlocked pool keys go first, oldest last failure first; a locked key (as many failures as the
+    lock threshold within its horizon) is never evicted, so a spray of junk names cannot buy an amnesty.
+    """
+    out: dict[str, list[float]] = {}
+    for key, fails in lockouts.items():
+        if key.startswith("known:"):
+            keep = KNOWN_NETWORK_TTL_S
+        elif key.startswith("name:") and "|net:" not in key:
+            keep = lock_window
+        else:
+            keep = max(lock_window, ADMIN_FAIL_HORIZON_S)
+        cap = _MAX_FAILS_ACCOUNT_KEY if _is_account_key(key) else _MAX_FAILS_PER_KEY
+        live = sorted(t for t in fails if t > now - keep)[-cap:]
+        if live:
+            out[key] = live
+    pool = [k for k in out if _is_pool_key(k)]
+    if len(pool) > _MAX_PREAUTH_KEYS:
+        unlocked = sorted((k for k in pool if len(out[k]) < lock_max), key=lambda k: out[k][-1])
+        for key in unlocked[: len(pool) - _MAX_PREAUTH_KEYS]:
+            del out[key]
+    size = _lockouts_size(out)
+    if size > _LOCKOUTS_SOFT_BYTES:
+        def _net(k: str) -> bool:
+            return "|net:" in k and not k.startswith("known:") and not k.endswith("|net:*")
+
+        unseen = [k for k in out if _net(k) and ("known:" + k) not in out]
+        seen = [k for k in out if _net(k) and ("known:" + k) in out]
+        names = [k for k in out if k.startswith(("name:", "dn:")) and "|net:" not in k and len(out[k]) < lock_max]
+        for group in (unseen, seen, names):
+            for key in sorted(group, key=lambda k: out[k][-1]):
+                if size <= _LOCKOUTS_SOFT_BYTES:
+                    break
+                size -= _LOCKOUT_KEY_BYTES + _LOCKOUT_FAIL_BYTES * len(out[key])
+                del out[key]
+    return out
+
+
+def _lock_limits(pol: dict | None = None) -> tuple[int, int]:
+    pw_cfg = (pol if pol is not None else load_policy()).get("password", {})
+    return int(pw_cfg.get("lock_max", 5)), int(pw_cfg.get("lock_window_s", 600))
+
+
+def _must_wait(fails: list[float], now: float, lock_max: int, *, admin: bool) -> bool:
+    """True when the next try is refused: a hard lock for an ordinary account, a growing delay for an administrator."""
+    if len(fails) < lock_max:
+        return False
+    if not admin:
+        return True
+    delay = min(ADMIN_BACKOFF_CAP_S, ADMIN_BACKOFF_BASE_S * 2 ** min(len(fails) - lock_max, 30))
+    return now < max(fails) + delay
+
+
+def _tarpit_s(account_fails: int, lock_max: int) -> float:
+    """The account-wide slow-down of an administrator under attack: it slows every try, it never refuses one."""
+    return min(ADMIN_TARPIT_CAP_S, ADMIN_TARPIT_STEP_S * max(0, account_fails - lock_max))
+
+
+def lockout_key_for_name(name: str) -> str:
+    """The pre-authentication lockout key of a typed directory login name (normalized, hashed to a fixed size)."""
+    norm = _strip_ctrl(name).strip().casefold()
+    return "name:" + hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
+
+
+def lockout_key_for_dn(dn: str) -> str:
+    """The lockout key of a resolved directory entry (its DN, case-insensitive, hashed to a fixed size)."""
+    norm = _strip_ctrl(dn).strip().casefold()
+    return "dn:" + hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
+
+
+def dummy_verify(password: object) -> None:
+    """Spend the time of one password verification, so an early refusal looks like a wrong password."""
+    _verify_password(password if isinstance(password, str) else "", _get_dummy_hash())
+
+
+def reserve_attempt(
+    key: str,
+    *,
+    admin: bool = False,
+    policy: dict | None = None,
+    legacy_fails: list[float] | tuple[float, ...] = (),
+    client: str = "",
+    sleep: bool = True,
+) -> float:
+    """Atomically refuse a locked `key` or record a provisional failure for it; returns the failure's stamp.
+
+    The caller verifies the secret after this and calls `refund_attempt` on success, so parallel tries can never all
+    pass the check before the first failure is written. An administrator's delay is counted per client network
+    (`client`): a network with no recent failures is never refused because another network is guessing; the
+    account-wide count only slows each try (tarpit). Without a client an administrator is never refused.
+    When the pool of outsider-made keys is full of locked keys, a new key is not stored and the try falls back to the
+    in-memory per-client limit.
+    """
+    lock_max, lock_window = _lock_limits(policy)
+    path = _lockouts_path()
+    tarpit = 0.0
+    with _locked_file(path):
+        now = time.time()
+        lockouts = _load_lockouts(path)
+        if not lockouts.get(key) and legacy_fails:
+            lockouts[key] = list(legacy_fails)
+        horizon = _horizon(lock_window, admin=admin)
+        decide = (_net_counter_key(lockouts, key, client, policy) if client else "") if admin else key
+        if decide:
+            fails = [t for t in lockouts.get(decide, []) if t > now - horizon]
+            if _must_wait(fails, now, lock_max, admin=admin):
+                raise AuthError("Invalid username or password", reason="locked")
+        if admin:
+            tarpit = _tarpit_s(len([t for t in lockouts.get(key, []) if t > now - horizon]), lock_max)
+        added = [k for k in dict.fromkeys((key, decide)) if k]
+        taken = {t for k in added for t in lockouts.get(k, [])}
+        while now in taken:   # two tries in one clock tick are two failures, and each refund finds its own stamp
+            now = math.nextafter(now, math.inf)
+        for k in added:
+            lockouts[k] = sorted(set(lockouts.get(k, [])) | {now})
+        pruned = _prune_lockouts(lockouts, now, lock_window, lock_max)
+        if decide and decide not in pruned:
+            # no room: every pool slot holds a locked key, and locks are never forgotten
+            from . import sessions
+
+            if sessions.check_ip_rate_limit(client or key, "lockout_overflow:" + decide, lock_max, lock_window) > 0:
+                raise AuthError("Invalid username or password", reason="locked")
+        _write_atomic(path, _render_lockouts_xml(pruned), 0o640)
+    if tarpit > 0 and sleep:
+        time.sleep(tarpit)
+    return now
+
+
+def account_lock(name: str) -> threading.Lock:
+    """The per-account lock every login path holds across the administrator slow-down and the verification, so
+    parallel tries against one account (from any number of networks) are verified one after another. Keyed on the
+    lower-cased login name; separate from `authenticate_local`'s own lock, so a caller may hold it around that call
+    (or around the root helper's, which takes that lock itself when it runs in the same process)."""
+    key = _strip_ctrl(name).strip().lower()
+    with _SLOT_LOCKS_GUARD:
+        lock = _SLOT_LOCKS.get(key)
+        if lock is None:
+            if len(_SLOT_LOCKS) >= _AUTH_USER_LOCKS_MAX:
+                for k in [k for k, v in _SLOT_LOCKS.items() if not v.locked()]:
+                    del _SLOT_LOCKS[k]
+            lock = threading.Lock()
+            _SLOT_LOCKS[key] = lock
+        return lock
+
+
+def client_network(client: str) -> str:
+    """The network a client's failures are counted under (IPv4 /24, IPv6 /64)."""
+    return _client_network(client)
+
+
+def _known_key(user_id: str, client: str) -> str:
+    """The marker that `client`'s network had a successful login for `user_id` (kept in lockouts.xml, the login state)."""
+    return f"known:{user_id}|net:" + hashlib.sha256(_client_network(client).encode("utf-8")).hexdigest()[:16]
+
+
+def remember_network(user_id: str, client: str) -> None:
+    """A login of `user_id` from `client` has fully succeeded: its network is known for the account from now on."""
+    if not user_id or not client:
+        return
+    path = _lockouts_path()
+    prefix = f"known:{user_id}|net:"
+    try:
+        with _locked_file(path):
+            now = time.time()
+            lockouts = _load_lockouts(path)
+            lockouts[_known_key(user_id, client)] = [now]
+            mine = sorted((k for k in lockouts if k.startswith(prefix)), key=lambda k: lockouts[k][-1])
+            for k in mine[:-MAX_KNOWN_NETWORKS_PER_USER]:
+                del lockouts[k]
+            lock_max, lock_window = _lock_limits()
+            _write_atomic(path, _render_lockouts_xml(_prune_lockouts(lockouts, now, lock_window, lock_max)), 0o640)
+    except OSError:
+        pass
+
+
+def _in_ranges(client: str, ranges) -> bool:
+    try:
+        addr = ipaddress.ip_address(str(client or "").split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    for raw in ranges or ():
+        try:
+            if addr in ipaddress.ip_network(str(raw).strip(), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def login_precheck(*, name: str = "", user_id: str = "", client: str = "",
+                   policy: dict | None = None) -> tuple[bool, str]:
+    """`(refuse, lane)` for a try at the account(s) named `name` (or `user_id`) from `client`, read-only.
+
+    `refuse`: the try would be refused anyway (an ordinary account or typed name locked, or this network's own
+    administrator delay running), so it is answered before it queues. `lane` (see `login_gate`): "proven" when the
+    network had a successful login for the account within `KNOWN_NETWORK_TTL_S`, "known" when it is inside the admin
+    allow-list or the configured web.lan, else "unknown".
+    """
+    pol = policy if policy is not None else load_policy()
+    lock_max, lock_window = _lock_limits(pol)
+    clean_name = _strip_ctrl(name).strip().lower()
+    keys: list[tuple[str, bool]] = []
+    ids: list[str] = []
+    for u in _load_merged_users():
+        if (user_id and u["id"] == user_id) or (clean_name and u["username"].lower() == clean_name):
+            admin = _is_admin_role(u.get("role", ""))
+            ids.append(u["id"])
+            keys.append((u["id"], admin))
+            if u.get("source") == "ldap":
+                keys.append((lockout_key_for_name(u["username"]), admin))
+    if not keys and clean_name:
+        keys.append((lockout_key_for_name(clean_name), False))
+    path = _lockouts_path()
+    try:
+        with _locked_file(path, readonly=True):
+            lockouts = _load_lockouts(path, writable=False)
+    except OSError:
+        return False, "unknown"
+    now = time.time()
+    refuse = False
+    for key, admin in keys:
+        if admin:
+            raw = lockouts.get(_net_counter_key(lockouts, key, client, pol), []) if client else []
+        else:
+            raw = lockouts.get(key, [])
+        fails = [t for t in raw if t > now - _horizon(lock_window, admin=admin)]
+        if _must_wait(fails, now, lock_max, admin=admin):
+            refuse = True
+    lane = "unknown"
+    if client and any(t > now - KNOWN_NETWORK_TTL_S for uid in ids for t in lockouts.get(_known_key(uid, client), [])):
+        lane = "proven"
+    elif client:
+        ranges = list((pol.get("network") or {}).get("admin_allowlist") or [])
+        try:
+            ranges += list((config.load().get("web") or {}).get("lan") or [])
+        except Exception:  # noqa: BLE001 - an unreadable config only loses the range rule
+            pass
+        if _in_ranges(client, ranges):
+            lane = "known"
+    return refuse, lane
+
+
+def tarpit_seconds(*, name: str = "", user_id: str = "", policy: dict | None = None) -> float:
+    """The account-wide slow-down owed before the next try at an administrator account (by login name or id); 0 for
+    any other account. The caller sleeps it on the event loop inside the account's gate (`login_gate`)."""
+    clean = _strip_ctrl(name).strip().lower()
+    keys: list[str] = []
+    for u in _load_merged_users():
+        if (user_id and u["id"] == user_id) or (clean and u["username"].lower() == clean):
+            if _is_admin_role(u.get("role", "")):
+                keys.append(u["id"])
+                keys.append(lockout_key_for_name(u["username"]))
+    if not keys:
+        return 0.0
+    lock_max, lock_window = _lock_limits(policy)
+    path = _lockouts_path()
+    try:
+        with _locked_file(path, readonly=True):
+            lockouts = _load_lockouts(path, writable=False)
+    except OSError:
+        return 0.0
+    now = time.time()
+    horizon = _horizon(lock_window, admin=True)
+    worst = max(len([t for t in lockouts.get(k, []) if t > now - horizon]) for k in keys)
+    return _tarpit_s(worst, lock_max)
+
+
+def refund_attempt(key: str, stamp: float | None, *, clear: bool = False, client: str = "") -> None:
+    """Take back the provisional failure `stamp` of `key` (the secret was right); `clear` drops every failure of it.
+
+    With `client`, the same is done to that client network's counter of the key (an administrator's); the other
+    networks' counters are left as they are."""
+    path = _lockouts_path()
+    with _locked_file(path):
+        lockouts = _load_lockouts(path)
+        changed = False
+        for k in dict.fromkeys((key, _net_key(key, client) if client else "", _overflow_key(key) if client else "")):
+            fails = lockouts.get(k) if k else None
+            if not fails:
+                continue
+            if clear and not k.endswith("|net:*"):   # the shared overflow counter only gives back this try
+                del lockouts[k]
+                changed = True
+            elif stamp in fails:
+                fails.remove(stamp)
+                if not fails:
+                    del lockouts[k]
+                changed = True
+        if changed:
+            _write_atomic(path, _render_lockouts_xml(lockouts), 0o640)
+
+
+def clear_attempts(key: str, client: str = "") -> None:
+    """Drop every recorded failure of `key` (a full login, every factor included, has completed)."""
+    try:
+        refund_attempt(key, None, clear=True, client=client)
+    except OSError:
+        pass
+
+
+def authenticate_ldap_locked(
+    username: str,
+    password: str,
+    cfg: dict,
+    *,
+    bind_pw: str = "",
+    ca_pem: str = "",
+    policy: dict | None = None,
+    client: str = "",
+    tarpit: bool = True,
+) -> tuple[dict, list[tuple[str, float]]]:
+    """An LDAP sign-in under the Hub's own lockout; returns `(directory entry, reservations)`.
+
+    Two counters, each reserved before the password is tried: one on the normalized typed name (so names no Hub
+    account has yet are counted too) and one on the resolved DN (so aliases of one entry share a counter). A failed
+    directory try never counts against a local account of the same name. The caller passes the reservations to
+    `clear_reservations` once the whole login has succeeded; on any failure they stay as failures.
+    """
+    from . import ldap_auth
+
+    if len(username or "") > MAX_USERNAME_LEN:
+        dummy_verify(password)
+        raise AuthError("Invalid username or password", reason="bad_input")
+    merged = _load_merged_users()
+    clean_name = _strip_ctrl(username).strip().lower()
+    with account_lock(clean_name):
+        held: list[threading.Lock] = []
+        try:
+            return _authenticate_ldap_locked(
+                username, password, cfg, bind_pw, ca_pem, policy, client, merged, clean_name, held, ldap_auth, tarpit,
+            )
+        finally:
+            for lock in held:
+                lock.release()
+
+
+def _authenticate_ldap_locked(
+    username, password, cfg, bind_pw, ca_pem, policy, client, merged, clean_name, held, ldap_auth, tarpit=True,
+) -> tuple[dict, list[tuple[str, float]]]:
+    name_admin = any(u["username"].lower() == clean_name and _is_admin_role(u.get("role", "")) for u in merged)
+    name_key = lockout_key_for_name(username)
+    reservations: list[tuple[str, float]] = []
+    try:
+        reservations.append((name_key, reserve_attempt(
+            name_key, admin=name_admin, policy=policy, client=client, sleep=tarpit,
+        )))
+    except AuthError:
+        dummy_verify(password)
+        raise
+
+    def _before_bind(user_dn: str) -> None:
+        dn_key = lockout_key_for_dn(user_dn)
+        dn_lock = _auth_lock_for(dn_key)
+        if dn_lock not in held:
+            dn_lock.acquire()
+            held.append(dn_lock)
+        dn_admin = any(
+            u.get("source") == "ldap"
+            and lockout_key_for_dn(u.get("external_id") or "") == dn_key
+            and _is_admin_role(u.get("role", ""))
+            for u in merged
+        )
+        try:
+            reservations.append((dn_key, reserve_attempt(
+                dn_key, admin=dn_admin, policy=policy, client=client, sleep=tarpit,
+            )))
+        except AuthError:
+            refund_attempt(name_key, reservations[0][1], client=client)
+            dummy_verify(password)
+            raise
+
+    try:
+        ext = ldap_auth.authenticate_ldap(
+            username, password, cfg, bind_pw=bind_pw, ca_pem=ca_pem, before_bind=_before_bind,
+        )
+    except ldap_auth.LdapError as exc:
+        raise AuthError("Invalid username or password", reason="ldap_error") from exc
+    return ext, reservations
+
+
+def directory_lookup_only(username: str, policy: dict | None = None) -> None:
+    """With LDAP on, spend a directory search for `username` (no password sent): a login that stops at a local
+    account then costs the same directory round trip as one that falls through to the directory."""
+    from . import ldap_auth
+
+    pol = policy if policy is not None else load_policy()
+    if not (pol.get("toggles") or {}).get("ldap_sso"):
+        return
+    try:
+        bind_pw = get_secret("ldap_bind_pw") or ""
+        ca_pem = get_secret("ca_bundle") or ""
+    except Exception:  # noqa: BLE001 - timing filler only
+        return
+    ldap_auth.lookup_only(username, pol.get("ldap") or {}, bind_pw=bind_pw, ca_pem=ca_pem)
+
+
+def clear_reservations(reservations: list[tuple[str, float]], client: str = "") -> None:
+    """A login has fully succeeded: drop every failure recorded under the keys it reserved."""
+    for key, _stamp in reservations:
+        clear_attempts(key, client)
+
+
 def _active_admin_count(users: list[dict], *, exclude_id: str | None = None) -> int:
     return sum(
         1
@@ -555,6 +1146,8 @@ def create_user(
     clean_user = _strip_ctrl(username).strip()
     if not clean_user:
         raise UserError("Username cannot be empty")
+    if len(clean_user) > MAX_USERNAME_LEN:
+        raise UserError(f"Username must be at most {MAX_USERNAME_LEN} characters")
     if source not in VALID_SOURCES:
         raise UserError(f"Invalid user source: {source!r}")
     clean_role = _strip_ctrl(role).strip()
@@ -762,6 +1355,27 @@ def delete_user(user_id: str, *, deprovision: bool = False) -> None:
     _disable_owned_service_accounts(user_id, target.get("username", ""))
     if admin_lost:
         _alarm_admin_login_lost(target, "scim_deleted")
+    prune_user_mfa(user_id)
+
+
+def prune_user_mfa(user_id: str) -> None:
+    """Drop a deleted account's MFA state and enrolment code, so neither outlives it nor grows the state files."""
+    from . import mfa
+
+    mfa_path = _mfa_state_path()
+    try:
+        with _locked_file(mfa_path):
+            state = load_mfa_state_locked(mfa_path)
+            if state.pop(user_id, None) is not None:
+                _write_atomic(mfa_path, _render_mfa_state_xml(state), 0o640)
+    except (OSError, MfaStateError):
+        # read-only for setup_helper (enterprise_tab.py prunes in filament-kit.service); a corrupt file is left as
+        # it is, so its other entries stay refused rather than rewritten
+        pass
+    try:
+        mfa.drop_enrol_code(user_id)
+    except OSError:
+        pass
 
 
 def set_password(
@@ -825,28 +1439,38 @@ def authenticate_local(
     policy: dict | None = None,
     *,
     record_lockout: bool = True,
+    check_lockout: bool = True,
+    client: str = "",
+    tarpit: bool = True,
 ) -> dict:
-    """Authenticate a local user with constant-time dummy verification and per-user lockout."""
+    """Authenticate a local user with constant-time dummy verification and per-user lockout.
+
+    With `record_lockout` the try is reserved as a failure before the password is checked and refunded when it is
+    right; the account's earlier failures are cleared only when no second factor is still to come (an MFA-enrolled
+    account's failures are cleared by the caller once the code is verified). `check_lockout=False` is for a caller
+    that has already reserved the try itself. A corrupt MFA state file refuses every local password login.
+    """
     pol = policy if policy is not None else load_policy()
     if not pol.get("toggles", {}).get("local_accounts", True):
         raise AuthError("Local account authentication is disabled", reason="local_disabled")
-    pw_cfg = pol.get("password", {})
-    lock_max = int(pw_cfg.get("lock_max", 5))
-    lock_window = int(pw_cfg.get("lock_window_s", 600))
+    lock_max, lock_window = _lock_limits(pol)
 
     clean_user = (username or "").strip().lower()
     pw_str = password if isinstance(password, str) else ""
     if not clean_user or not pw_str:
-        _verify_password(pw_str, _get_dummy_hash())
+        dummy_verify(pw_str)
         raise AuthError("Invalid username or password", reason="bad_input")
 
     users_path = _users_path()
     lockouts_path = _lockouts_path()
+    _migrate_mfa_markers_once()
     with _auth_lock_for(clean_user):
         now = time.time()
         fail_reason: str | None = None
         user_id = ""
         stored_hash = ""
+        is_admin = False
+        mfa_marker = False
         legacy_fails: list[float] = []
         with _locked_file(users_path, readonly=True):
             users = _parse_users_xml(_read_nofollow(users_path))
@@ -862,69 +1486,54 @@ def authenticate_local(
             else:
                 user_id = target["id"]
                 stored_hash = target["password_hash"]
+                is_admin = _is_admin_role(target.get("role", ""))
+                mfa_marker = bool(target.get("mfa_enabled"))
                 legacy_fails = list(target.get("fails", []))
 
+        mfa_entry: dict = {}
         if fail_reason is None:
+            try:
+                state = _read_mfa_state_file(_mfa_state_path(), strict=True)
+                # the account record says a factor was enrolled: a store that no longer has the account is damage
+                if mfa_marker and user_id not in state:
+                    raise MfaStateError("MFA state of an enrolled account is missing")
+                mfa_entry = state.get(user_id) or {}
+            except MfaStateError:
+                fail_reason = "mfa_state_unreadable"
+                _emit_mfa_state_unreadable(clean_user)
+        mfa_enrolled = bool(mfa_entry.get("mfa_enabled"))
+
+        stamp: float | None = None
+        if fail_reason is None and check_lockout:
             if record_lockout:
-                with _locked_file(lockouts_path):
-                    lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
-                    raw_fails = lockouts.get(user_id, [])
-                    if not raw_fails and legacy_fails:
-                        raw_fails = legacy_fails
-                    fails = [t for t in raw_fails if t > now - lock_window]
-                    if len(fails) >= lock_max:
-                        if fails != lockouts.get(user_id, []):
-                            lockouts[user_id] = fails
-                            _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
-                        fail_reason = "locked"
+                try:
+                    stamp = reserve_attempt(
+                        user_id, admin=is_admin, policy=pol, legacy_fails=legacy_fails, client=client, sleep=tarpit,
+                    )
+                except AuthError:
+                    fail_reason = "locked"
             else:
                 try:
                     with _locked_file(lockouts_path, readonly=True):
-                        lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
-                        raw_fails = lockouts.get(user_id, []) or legacy_fails
+                        lockouts = _load_lockouts(lockouts_path, writable=False)
                 except OSError:
-                    raw_fails = legacy_fails
-                fails = [t for t in raw_fails if t > now - lock_window]
-                if len(fails) >= lock_max:
+                    lockouts = {}
+                raw_fails = lockouts.get(user_id, []) or legacy_fails
+                if is_admin:
+                    raw_fails = lockouts.get(_net_counter_key(lockouts, user_id, client), []) if client else []
+                fails = [t for t in raw_fails if t > now - _horizon(lock_window, admin=is_admin)]
+                if _must_wait(fails, now, lock_max, admin=is_admin):
                     fail_reason = "locked"
 
         if fail_reason is not None:
-            _verify_password(pw_str, _get_dummy_hash())
+            dummy_verify(pw_str)
             raise AuthError("Invalid username or password", reason=fail_reason)
 
         ok = _verify_password(pw_str, stored_hash)
-
-        if record_lockout:
-            with _locked_file(lockouts_path):
-                lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
-                raw_fails = lockouts.get(user_id, [])
-                if not raw_fails and legacy_fails:
-                    raw_fails = legacy_fails
-                fails = [t for t in raw_fails if t > now - lock_window]
-                if not ok:
-                    fails.append(now)
-                    lockouts[user_id] = fails
-                    _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
-                    raise AuthError("Invalid username or password", reason="bad_password")
-                if len(fails) >= lock_max:
-                    lockouts[user_id] = fails
-                    _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
-                    raise AuthError("Invalid username or password", reason="locked")
-                if user_id in lockouts:
-                    del lockouts[user_id]
-                    _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
-        else:
-            if not ok:
-                raise AuthError("Invalid username or password", reason="bad_password")
-            try:
-                with _locked_file(lockouts_path, readonly=True):
-                    lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
-                    raw_fails = lockouts.get(user_id, []) or legacy_fails
-            except OSError:
-                raw_fails = legacy_fails
-            fails = [t for t in raw_fails if t > now - lock_window]
-            if len(fails) >= lock_max:
-                raise AuthError("Invalid username or password", reason="locked")
+        if not ok:
+            raise AuthError("Invalid username or password", reason="bad_password")
+        if stamp is not None:
+            refund_attempt(user_id, stamp, clear=not mfa_enrolled, client=client)
 
         login_ts = _now_iso()
         target_user: dict | None = None
@@ -938,8 +1547,11 @@ def authenticate_local(
                     raise AuthError("Invalid username or password", reason="inactive")
                 target["fails"] = []
                 target["last_login_at"] = login_ts
+                # keep the account record's MFA marker in step with the store (written where /etc is writable)
+                target["mfa_enabled"] = mfa_enrolled
                 _write_atomic(users_path, _render_users_xml(users), 0o640)
                 target_user = copy.deepcopy(target)
+                marker_current = True
         except OSError:
             with _locked_file(users_path, readonly=True):
                 users = _parse_users_xml(_read_nofollow(users_path))
@@ -950,23 +1562,66 @@ def authenticate_local(
                     raise AuthError("Invalid username or password", reason="inactive")
                 target_user = copy.deepcopy(target)
                 target_user["last_login_at"] = login_ts
+                marker_current = bool(target.get("mfa_enabled")) == mfa_enrolled
 
-        mfa_entry = _read_mfa_state_file(_mfa_state_path()).get(target_user["id"])
-        if mfa_entry:
-            for k in ("mfa_enabled", "mfa_secret_enc", "mfa_recovery_hashes", "mfa_last_step"):
-                if k in mfa_entry:
-                    target_user[k] = mfa_entry[k]
-        return _public_user(target_user)
+        for k in ("mfa_enabled", "mfa_secret_enc", "mfa_recovery_hashes", "mfa_last_step"):
+            if k in mfa_entry:
+                target_user[k] = mfa_entry[k]
+        out = _public_user(target_user)
+        # False when the account record's MFA marker disagrees with the store and could not be written here (the kit
+        # service cannot write /etc): the caller then has the root helper repeat the check, which writes it
+        out["mfa_marker_current"] = marker_current
+        return out
 
 
-def check_lockout(username: str) -> None:
-    """Raise `AuthError(..., reason='locked')` if `username` currently exceeds the lockout threshold."""
+_MFA_MARKERS_MIGRATED = False
+
+
+def migrate_mfa_markers() -> int:
+    """Set the account record's MFA marker on every local account the MFA store shows enrolled (accounts enrolled
+    before the marker existed). Needs a readable store and a writable users.xml (the root helper or root command
+    line); returns how many were set, 0 when that is not possible here."""
+    try:
+        state = _read_mfa_state_file(_mfa_state_path(), strict=True)
+    except (MfaStateError, OSError):
+        return 0
+    enrolled = {uid for uid, entry in state.items() if entry.get("mfa_enabled")}
+    if not enrolled:
+        return 0
+    path = _users_path()
+    try:
+        with _locked_file(path):
+            users = _parse_users_xml(_read_nofollow(path))
+            count = 0
+            for u in users:
+                if u["id"] in enrolled and u.get("source") == "local" and not u.get("mfa_enabled"):
+                    u["mfa_enabled"] = True
+                    count += 1
+            if count:
+                _write_atomic(path, _render_users_xml(users), 0o640)
+            return count
+    except (OSError, UserError):
+        return 0
+
+
+def _migrate_mfa_markers_once() -> None:
+    """The one-time marker migration, run when this process first authenticates a local account."""
+    global _MFA_MARKERS_MIGRATED
+    if _MFA_MARKERS_MIGRATED:
+        return
+    _MFA_MARKERS_MIGRATED = True
+    migrate_mfa_markers()
+
+
+def check_lockout(username: str, client: str = "") -> None:
+    """Raise `AuthError(..., reason='locked')` if `username` currently exceeds the lockout threshold.
+
+    An administrator is never hard-locked: past the threshold it is refused only while its back-off delay runs.
+    """
     clean_user = (username or "").strip().lower()
     if not clean_user:
         return
-    pw_cfg = load_policy().get("password", {})
-    lock_max = int(pw_cfg.get("lock_max", 5))
-    lock_window = int(pw_cfg.get("lock_window_s", 600))
+    lock_max, lock_window = _lock_limits()
     lockouts_path = _lockouts_path()
     with _auth_lock_for(clean_user):
         users = _load_merged_users()
@@ -976,18 +1631,21 @@ def check_lockout(username: str) -> None:
         user_id = target["id"]
         legacy_fails = list(target.get("fails", []))
         now = time.time()
+        is_admin = _is_admin_role(target.get("role", ""))
         try:
             with _locked_file(lockouts_path, readonly=True):
-                lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+                lockouts = _load_lockouts(lockouts_path, writable=False)
                 raw_fails = lockouts.get(user_id, []) or legacy_fails
+                if is_admin:
+                    raw_fails = lockouts.get(_net_counter_key(lockouts, user_id, client), []) if client else []
         except OSError:
-            raw_fails = legacy_fails
-        fails = [t for t in raw_fails if t > now - lock_window]
-        if len(fails) >= lock_max:
+            raw_fails = [] if is_admin else legacy_fails
+        fails = [t for t in raw_fails if t > now - _horizon(lock_window, admin=is_admin)]
+        if _must_wait(fails, now, lock_max, admin=is_admin):
             raise AuthError("Invalid username or password", reason="locked")
 
 
-def record_auth_failure(username: str) -> None:
+def record_auth_failure(username: str, client: str = "") -> None:
     """Record a failed authentication attempt for `username` in `lockouts.xml`."""
     clean_user = (username or "").strip().lower()
     if not clean_user:
@@ -1005,14 +1663,15 @@ def record_auth_failure(username: str) -> None:
         now = time.time()
         try:
             with _locked_file(lockouts_path):
-                lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+                lockouts = _load_lockouts(lockouts_path)
                 raw_fails = lockouts.get(user_id, [])
                 if not raw_fails and legacy_fails:
                     raw_fails = legacy_fails
-                fails = [t for t in raw_fails if t > now - lock_window]
-                fails.append(now)
-                lockouts[user_id] = fails
-                _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
+                lockouts[user_id] = list(raw_fails) + [now]
+                if client and _is_admin_role(target.get("role", "")):
+                    nk = _net_counter_key(lockouts, user_id, client)
+                    lockouts[nk] = list(lockouts.get(nk, [])) + [now]
+                _write_atomic(lockouts_path, _render_lockouts_xml(_prune_lockouts(lockouts, now, lock_window)), 0o640)
         except OSError:
             pass
 
@@ -1031,7 +1690,7 @@ def clear_auth_failures(username: str) -> None:
         user_id = target["id"]
         try:
             with _locked_file(lockouts_path):
-                lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+                lockouts = _load_lockouts(lockouts_path)
                 if lockouts.pop(user_id, None) is not None:
                     _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
         except OSError:
@@ -1042,14 +1701,26 @@ def clear_user_fails(user_id: str | None = None) -> int:
     """Clear recorded failed login attempts for `user_id`, or for all users if `user_id` is None."""
     cleared_ids: set[str] = set()
     lockouts_path = _lockouts_path()
+    alias_keys: list[str] = []
+    if user_id is not None:
+        found = next((u for u in _load_merged_users() if u["id"] == user_id), None)
+        if found is not None and found.get("source") == "ldap":
+            # a directory account is also counted under the name it signs in with and under its entry
+            alias_keys.append(lockout_key_for_name(found.get("username") or ""))
+            if found.get("external_id"):
+                alias_keys.append(lockout_key_for_dn(found["external_id"]))
     with _locked_file(lockouts_path):
-        lockouts = _parse_lockouts_xml(_read_nofollow(lockouts_path))
+        lockouts = _load_lockouts(lockouts_path)
         if user_id is None:
             cleared_ids.update(uid for uid, fails in lockouts.items() if fails)
-            if lockouts:
-                _write_atomic(lockouts_path, _render_lockouts_xml({}), 0o640)
+            _write_atomic(lockouts_path, _render_lockouts_xml({}), 0o640)
         else:
-            if lockouts.pop(user_id, None):
+            popped = lockouts.pop(user_id, None)
+            for key in alias_keys:
+                popped = lockouts.pop(key, None) or popped
+            for key in [k for k in lockouts if k.split("|net:", 1)[0] in {user_id, *alias_keys} and "|net:" in k]:
+                popped = lockouts.pop(key, None) or popped
+            if popped:
                 cleared_ids.add(user_id)
                 _write_atomic(lockouts_path, _render_lockouts_xml(lockouts), 0o640)
 
@@ -1179,6 +1850,8 @@ def upsert_external_user(
     clean_user = _strip_ctrl(username).strip()
     if not clean_user:
         raise UserError("Username cannot be empty")
+    if len(clean_user) > MAX_USERNAME_LEN:
+        raise UserError(f"Username must be at most {MAX_USERNAME_LEN} characters")
     clean_ext_id = _strip_ctrl(external_id)
     clean_role = _strip_ctrl(role).strip()
     if clean_role and _is_admin_role(clean_role):
@@ -1329,15 +2002,22 @@ def set_user_mfa(
         raise UserError(f"User {user_id!r} not found")
 
     mfa_path = _mfa_state_path()
-    with _locked_file(mfa_path):
-        state = _parse_mfa_state_xml(_read_nofollow(mfa_path))
-        state[user_id] = {
-            "mfa_enabled": bool(enabled),
-            "mfa_secret_enc": _strip_ctrl(secret_enc),
-            "mfa_recovery_hashes": rec_str,
-            "mfa_last_step": int(last_step),
-        }
-        _write_atomic(mfa_path, _render_mfa_state_xml(state), 0o640)
+    state_error: OSError | None = None
+    try:
+        with _locked_file(mfa_path):
+            state = load_mfa_state_locked(mfa_path)
+            state[user_id] = {
+                "mfa_enabled": bool(enabled),
+                "mfa_secret_enc": _strip_ctrl(secret_enc),
+                "mfa_recovery_hashes": rec_str,
+                "mfa_last_step": int(last_step),
+            }
+            _write_atomic(mfa_path, _render_mfa_state_xml(state), 0o640)
+    except OSError as exc:
+        state_error = exc
+    # the kit service writes the store, the root helper the account record's marker: each does the half it can
+    if not set_mfa_marker(user_id, bool(enabled)) and state_error is not None:
+        raise state_error
 
     target["mfa_enabled"] = bool(enabled)
     target["mfa_secret_enc"] = _strip_ctrl(secret_enc)
@@ -1354,6 +2034,25 @@ def set_user_mfa(
     return pub
 
 
+def set_mfa_marker(user_id: str, enrolled: bool) -> bool:
+    """Set the "MFA enrolled" marker on a local account's record (users.xml), so a lost, emptied or damaged MFA store
+    fails closed for it. Returns False when the record cannot be written here (the kit service cannot write /etc; the
+    root helper does it) or the account is not a local one."""
+    path = _users_path()
+    try:
+        with _locked_file(path):
+            users = _parse_users_xml(_read_nofollow(path))
+            target = next((u for u in users if u["id"] == user_id), None)
+            if target is None:
+                return False
+            if bool(target.get("mfa_enabled")) != bool(enrolled):
+                target["mfa_enabled"] = bool(enrolled)
+                _write_atomic(path, _render_users_xml(users), 0o640)
+            return True
+    except OSError:
+        return False
+
+
 def update_user_mfa_atomic(
     user_id: str,
     fn: Callable[[dict], tuple[bool, dict | None]],
@@ -1364,7 +2063,7 @@ def update_user_mfa_atomic(
         return False
     mfa_path = _mfa_state_path()
     with _locked_file(mfa_path):
-        state = _parse_mfa_state_xml(_read_nofollow(mfa_path))
+        state = load_mfa_state_locked(mfa_path)
         entry = dict(state.get(user_id, {}))
         for k in ("mfa_enabled", "mfa_secret_enc", "mfa_recovery_hashes", "mfa_last_step"):
             if k in entry:
@@ -1495,7 +2194,7 @@ def rotate_secrets_master_key() -> int:
                     ext_mfa_plaintexts[u["id"]] = secrets_store.decrypt_secret(f"mfa:{u['id']}", enc)
 
             with _locked_file(mfa_path):
-                mfa_state = _parse_mfa_state_xml(_read_nofollow(mfa_path))
+                mfa_state = load_mfa_state_locked(mfa_path)
                 state_mfa_plaintexts: dict[str, str] = {}
                 for uid, entry in mfa_state.items():
                     enc = entry.get("mfa_secret_enc") or ""

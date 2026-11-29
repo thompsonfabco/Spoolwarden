@@ -4395,8 +4395,8 @@
     <!-- 1=reason -->
     <string name="status_alerts_unreadable">Alerts settings could not be read (%1$s).</string>
     <string name="status_alerts_unreadable_fix">Fix or remove alerts.xml in the Hub\'s state folder; the defaults apply meanwhile.</string>
-    <!-- 1=count -->
-    <string name="cli_alerts_heading">Alerts · %1$d of 8 on</string>
+    <!-- 1=count 2=total -->
+    <string name="cli_alerts_heading">Alerts · %1$d of %2$s on</string>
     <string name="cli_alerts_columns">Key|Alert|Events|State</string>
     <string name="cli_alerts_state_on">on</string>
     <string name="cli_alerts_state_off">off</string>
@@ -4405,8 +4405,8 @@
     <!-- 1=grams 2=warn 3=bad -->
     <string name="cli_alerts_limits">Running low under %1$s g · Storage warning at %2$s %% used (bad at %3$s %%, or under 1 GB free)</string>
     <string name="cli_alerts_change">Change them: sudo spoolwarden alerts set -h</string>
-    <!-- 1=count 2=grams 3=warn -->
-    <string name="cli_alerts_summary">%1$d of 8 on · running low under %2$s g · storage warning at %3$s %% used</string>
+    <!-- 1=count 2=total 3=grams 4=warn -->
+    <string name="cli_alerts_summary">%1$d of %2$s on · running low under %3$s g · storage warning at %4$s %% used</string>
     <!-- 1=alert -->
     <string name="cli_alerts_set_on">%1$s alerts are on.</string>
     <!-- 1=alert -->
@@ -6425,6 +6425,8 @@
     <!-- 1=rh 2=threshold -->
     <string name="event_text_humidity_ok">Humidity is %1$s %% (under %2$s %%).</string>
     <string name="alerts_type_humidity">High humidity</string>
+    <string name="alerts_type_setup_code">Setup code used in place of a sign-in</string>
+    <string name="alerts_type_admin_login_lost">No administrator can sign in any more</string>
     <string name="analytics_cost_title">Cost and waste</string>
     <!-- 1=cost 2=waste 3=percent -->
     <string name="analytics_cost_summary">Estimated filament cost: %1$s. Unfinished prints: %2$s (%3$s%%).</string>
@@ -6474,6 +6476,12 @@
     <string name="event_enterprise_policy_changed">Enterprise policy %1$s was updated.</string>
     <!-- 1=action -->
     <string name="event_cert_changed">Certificate was %1$s.</string>
+    <!-- 1=op -->
+    <string name="event_auth_setup_code_used">The setup code was used in place of a sign-in (%1$s).</string>
+    <!-- 1=state -->
+    <string name="event_enterprise_setup_code_fallback">The setup code fallback was turned %1$s at the Hub.</string>
+    <!-- 1=target 2=reason -->
+    <string name="event_enterprise_admin_login_lost">Removing %1$s left no administrator able to sign in (%2$s).</string>
     <!-- 1=count 2=reason -->
     <string name="event_siem_gap">%1$d events were not sent to the SIEM (%2$s).</string>
     <!-- 1=head_id -->
@@ -6658,8 +6666,8 @@
     <string name="ent_client_login_cancel">Cancel</string>
     <string name="ent_toggle_allow_legacy_device_tokens">Allow legacy device tokens</string>
     <string name="ent_toggle_allow_legacy_device_tokens_hint">With multi-user sign-in on, still accept phones and computers paired before it, with the role set under Sessions &amp; Password Policy. Off unless you turn it on.</string>
-    <string name="ent_toggle_mfa_enabled">Multi-factor authentication (MFA)</string>
-    <string name="ent_toggle_mfa_enabled_hint">Allow local users to enroll TOTP authenticator apps.</string>
+    <string name="ent_toggle_mfa_enabled">Multi-factor authentication (MFA) for local accounts</string>
+    <string name="ent_toggle_mfa_enabled_hint">Every local account enrolls a TOTP authenticator app. SSO and LDAP sign-ins use their identity provider\'s MFA, not this one.</string>
     <string name="ent_toggle_mfa_require_admins">Require MFA for administrators</string>
     <string name="ent_toggle_mfa_require_admins_hint">Require TOTP MFA for all administrator accounts.</string>
     <string name="ent_toggle_mfa_require_all_local">Require MFA for all local accounts</string>
@@ -6704,6 +6712,9 @@
     <string name="ent_mfa_disable_title">Disable MFA?</string>
     <string name="ent_mfa_disable_text">Enter your current authenticator code if required to turn off MFA.</string>
     <string name="ent_mfa_disabled">MFA disabled.</string>
+    <string name="ent_mfa_idp_handled">MFA: handled by your identity provider</string>
+    <string name="ent_mfa_enrol_code">Enrollment code (from an administrator)</string>
+    <string name="ent_mfa_enrol_code_text">A first enrollment needs a one-time code from an administrator.</string>
     <string name="ent_my_pw_title">Change Password</string>
     <string name="ent_pw_current">Current password</string>
     <string name="ent_pw_new">New password</string>
@@ -6717,6 +6728,13 @@
     <string name="ent_user_reset_mfa_title">Reset MFA for %1$s?</string>
     <string name="ent_user_reset_mfa_text">This clears the user\'s TOTP secret and recovery codes.</string>
     <string name="ent_user_reset_mfa_done">User MFA reset.</string>
+    <string name="ent_user_mfa_code_btn">MFA Enrollment Code</string>
+    <!-- 1=user -->
+    <string name="ent_user_mfa_code_title">Issue an MFA enrollment code for %1$s?</string>
+    <string name="ent_user_mfa_code_text">The code works once and for a short time. Give it to the user directly; they type it when enrolling an authenticator.</string>
+    <!-- 1=user 2=code 3=minutes -->
+    <string name="ent_user_mfa_code_done">Enrollment code for %1$s: %2$s (works once, for %3$s minutes)</string>
+    <string name="ent_user_mfa_idp">MFA by identity provider</string>
     <string name="ent_sa_title">Service Accounts</string>
     <string name="ent_sa_add">Create Service Account</string>
     <string name="ent_sa_field_name">Name</string>

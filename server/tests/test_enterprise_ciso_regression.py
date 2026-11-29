@@ -172,8 +172,9 @@ def test_c1_mfa_enroll_required_enforced_and_disable_blocked(spoolman_url):
     assert r_spools.status_code == 403
     assert r_spools.json()["error"] == "mfa_enroll_required"
 
-    # Allowed on /setup/api/auth/mfa/enroll and /setup/api/auth/mfa/confirm
-    r_enroll = sc.post("/setup/api/auth/mfa/enroll", headers=origin_hdr, json={})
+    # Allowed on /setup/api/auth/mfa/enroll and /setup/api/auth/mfa/confirm (a first enrolment needs an issued code)
+    enrol_code, _ = mfa.issue_enrol_code(u["id"])
+    r_enroll = sc.post("/setup/api/auth/mfa/enroll", headers=origin_hdr, json={"enrol_code": enrol_code})
     assert r_enroll.status_code == 200
     secret = r_enroll.json()["secret"]
     code = mfa.totp_code(secret)
@@ -575,7 +576,7 @@ def test_l2_l5_l6_cert_ca_constraint_siem_crlf_and_mfa_recovery_consistency():
     sc.cookies.set("__Host-fk_session", tok)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
 
-    r_enr = sc.post("/setup/api/auth/mfa/enroll", headers=origin_hdr, json={})
+    r_enr = sc.post("/setup/api/auth/mfa/enroll", headers=origin_hdr, json={"enrol_code": mfa.issue_enrol_code(u["id"])[0]})
     assert r_enr.status_code == 200
     secret = r_enr.json()["secret"]
     rec_codes = r_enr.json()["recovery_codes"]
@@ -644,7 +645,11 @@ def test_round2_c1_key_0640_mtls_ca_and_sa_state_usage():
 def test_round2_c2_setup_helper_accepts_enterprise_session():
     _enable_enterprise_policy()
     u = users.create_user("helper_admin", "administrator", password="helper-password-123")
+    # F-002: only a session the helper sealed after checking the password counts (sessions.sealed_session_user)
+    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "helper_admin",
+                                "password": "helper-password-123"})["ok"]
     tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
+    assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
 
     assert setup_helper._access({"op": "enterprise_get", "enterprise_session": tok}) is None
 
@@ -879,7 +884,7 @@ def test_round8_mfa_confirm_clears_pending_after_five_failures(spoolman_url):
     hdr = {"Authorization": f"Bearer {tok}"}
 
     ac = _make_api_client(spoolman_url)
-    r_enroll = ac.post("/api/auth/mfa/enroll", headers=hdr, json={})
+    r_enroll = ac.post("/api/auth/mfa/enroll", headers=hdr, json={"enrol_code": mfa.issue_enrol_code(u["id"])[0]})
     assert r_enroll.status_code == 200
     secret = r_enroll.json()["secret"]
     bad_code = "000000" if mfa.totp_code(secret) != "000000" else "999999"
@@ -942,7 +947,7 @@ def test_round9_custom_admin_role_allowlist_and_mfa_require_admins(spoolman_url)
 
     ac = _make_api_client(spoolman_url)
     r_denied = ac.post("/api/auth/login", json={"username": "custom_adm_r9", "password": "correct-horse-battery-1"})
-    assert r_denied.status_code == 403
+    assert r_denied.status_code == 401  # a refused address gets a wrong password's answer (F-030)
 
     pol["network"]["admin_allowlist"] = ["127.0.0.1/32"]
     policy.save_policy(pol)
@@ -959,7 +964,7 @@ def test_round9_setup_mfa_confirm_invalidates_pending_after_five_failures():
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok)
     hdr = {"Origin": "https://workshop-hub:8710"}
-    r_enroll = sc.post("/setup/api/auth/mfa/enroll", headers=hdr, json={})
+    r_enroll = sc.post("/setup/api/auth/mfa/enroll", headers=hdr, json={"enrol_code": mfa.issue_enrol_code(u["id"])[0]})
     assert r_enroll.status_code == 200
     secret = r_enroll.json()["secret"]
     bad_code = "000000" if mfa.totp_code(secret) != "000000" else "999999"
@@ -1002,54 +1007,20 @@ def test_round9_rbac_route_mappings():
         assert rbac.route_permission("GET", path) is not None
 
 
-def test_round9_acme_install_cert_uses_internal_mac(tmp_path, monkeypatch):
-    kek = secrets_store._load_or_create_kek(create=True)
-    sock_file = tmp_path / "setup.sock"
-    sock_file.touch()
-    monkeypatch.setenv("FK_SETUP_SOCKET", str(sock_file))
-
-    sent_payloads: list[dict] = []
-
-    class _FakeSock:
-        def __init__(self, *args, **kwargs):
-            self._buf = b""
-            self._sent = False
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def settimeout(self, _t):
-            pass
-
-        def connect(self, _addr):
-            pass
-
-        def sendall(self, data: bytes):
-            self._buf += data
-
-        def shutdown(self, _how):
-            sent_payloads.append(json.loads(self._buf.decode("utf-8").strip()))
-
-        def recv(self, _n):
-            if self._sent:
-                return b""
-            self._sent = True
-            return b'{"ok": true}'
-
-    monkeypatch.setattr(socket, "AF_UNIX", 1, raising=False)
-    monkeypatch.setattr(socket, "socket", _FakeSock)
-
-    assert scheduler._install_cert_via_helper("CERT", "KEY") is True
-    assert len(sent_payloads) == 1
-    req = sent_payloads[0]
-    assert req["op"] == "cert_upload"
-    assert "setup_code" not in req
-    assert "enterprise_session" not in req
-    expected_mac = hmac.new(kek, b"CERT\nKEY", hashlib.sha256).hexdigest()
-    assert req["acme_internal_mac"] == expected_mac
+def test_round9_acme_install_cert_sends_no_key_and_no_mac(monkeypatch):
+    # F-035: the HMAC over cert + key with the service-readable master key is gone; the helper keeps the key
+    # (op acme_csr) and takes only the certificate (op acme_install), see test_enterprise_fix_g2_helper.py
+    sent: list[dict] = []
+    monkeypatch.setattr(scheduler, "_ask_helper", lambda req: sent.append(dict(req)) or {"ok": True, "csr": "CSR"})
+    monkeypatch.setattr(scheduler.certs, "cert_info", lambda: {"days_left": 1})
+    monkeypatch.setattr(scheduler.acme_client, "renew_if_needed",
+                        lambda cfg, ca_pem="", *, install=True, csr_pem=None: {"cert_pem": "CERT", "key_pem": None})
+    pol = policy.load_policy()
+    pol["toggles"]["acme_enabled"] = True
+    pol["acme"].update({"directory_url": "https://acme.example.test/directory", "domains": ["hub.example.test"]})
+    assert scheduler._check_acme_renewal(pol) is True
+    assert [r["op"] for r in sent] == ["acme_csr", "acme_install"]
+    assert all("key" not in r and "acme_internal_mac" not in r for r in sent)
 
 
 def test_round10_setup_events_strips_audit_for_viewer_and_operator(monkeypatch):
@@ -1187,7 +1158,11 @@ def test_round11_saml_idp_cert_rotation_replaces_and_clears_idp_certs_pem():
     policy.save_policy(pol)
 
     u_admin = users.create_user("admin_saml_r11", "administrator", password="correct-horse-battery-1")
+    # F-002: a root operation takes only a session the helper sealed after checking the password
+    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "admin_saml_r11",
+                                "password": "correct-horse-battery-1"})["ok"]
     tok_admin, _ = sessions.create_session(u_admin, kind="browser", auth_method="local")
+    assert setup_helper.handle({"op": "session_seal", "token": tok_admin})["ok"]
     sc = _make_real_helper_setup_client()
     sc.cookies.set("__Host-fk_session", tok_admin)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}

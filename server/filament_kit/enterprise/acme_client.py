@@ -79,17 +79,56 @@ def _jwk_thumbprint(account_key: ec.EllipticCurvePrivateKey) -> str:
 
 
 def _fallback_account_key_path():
+    """Before F-059(c): the account key in clear here when secrets.xml could not be written. Read once, then removed."""
     return config.paths().state / "enterprise" / "acme_account.pem"
 
 
+def _encrypted_account_key_path():
+    """The kit server cannot write secrets.xml (root's), so its account key waits here, encrypted with the secrets
+    master key (secrets_store, which re-encrypts it on a rotation), never in clear."""
+    from . import secrets_store
+    return secrets_store.acme_account_key_path()
+
+
+def _store_account_key(pem: str) -> None:
+    from . import secrets_store
+    try:
+        users.set_secret("acme_account_key", pem)
+        return
+    except OSError:
+        pass
+    try:
+        enc = secrets_store.encrypt_secret("acme_account_key", pem)
+    except (secrets_store.SecretsError, OSError) as exc:
+        raise AcmeError(f"cannot store the ACME account key encrypted: {exc}") from exc
+    policy._write_atomic(_encrypted_account_key_path(), (enc + "\n").encode("ascii"), 0o600)
+
+
 def ensure_account_key() -> ec.EllipticCurvePrivateKey:
-    """Load or generate and persist the ACME EC P-256 account key."""
+    """Load or generate and persist the ACME EC P-256 account key (secrets.xml, else encrypted in the state folder)."""
+    from . import secrets_store
     raw = users.get_secret("acme_account_key")
     if not raw:
         try:
-            raw = _fallback_account_key_path().read_text(encoding="utf-8")
+            stored = policy._read_nofollow(_encrypted_account_key_path()).decode("ascii", "replace").strip()
+        except OSError:
+            stored = ""
+        if stored:
+            if not stored.startswith(secrets_store.ENC_PREFIX):
+                raise AcmeError("the stored ACME account key is not encrypted")
+            try:
+                raw = secrets_store.decrypt_secret("acme_account_key", stored)
+            except (secrets_store.SecretsError, OSError) as exc:
+                raise AcmeError(f"cannot read the stored ACME account key: {exc}") from exc
+    if not raw:
+        legacy = _fallback_account_key_path()
+        try:
+            raw = legacy.read_text(encoding="utf-8")
         except OSError:
             raw = None
+        if raw:
+            _store_account_key(raw)
+            legacy.unlink(missing_ok=True)
     if raw:
         key = serialization.load_pem_private_key(raw.encode("utf-8"), password=None)
         if not isinstance(key, ec.EllipticCurvePrivateKey):
@@ -102,10 +141,7 @@ def ensure_account_key() -> ec.EllipticCurvePrivateKey:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode("ascii")
-    try:
-        users.set_secret("acme_account_key", pem)
-    except OSError:
-        policy._write_atomic(_fallback_account_key_path(), pem.encode("ascii"), 0o600)
+    _store_account_key(pem)
     return key
 
 
@@ -468,11 +504,15 @@ def obtain_certificate(
     http_client: Any = None,
     install: bool = True,
     allow_private_ip: bool = False,
+    csr_pem: str | None = None,
 ) -> dict:
-    """Obtain and install a TLS certificate via ACME v2 HTTP-01."""
+    """Obtain and install a TLS certificate via ACME v2 HTTP-01. `csr_pem`: finalize with that CSR (the root helper's,
+    whose key stays with root); the certificate then comes back with no key, and is never installed here."""
     clean_domains = [str(d).strip() for d in domains if str(d).strip()]
     if not directory_url or not clean_domains:
         raise AcmeError("directory_url and at least one domain are required")
+    if csr_pem is not None and install:
+        raise AcmeError("a certificate for an outside CSR is installed by the key's owner")
 
     effective_ca = ca_pem if ca_pem else (users.get_secret("ca_bundle") or "")
 
@@ -601,7 +641,14 @@ def obtain_certificate(
         for token in registered_tokens:
             clear_challenge(token)
 
-    csr_der, priv_pem = _build_csr(clean_domains)
+    if csr_pem is not None:
+        try:
+            csr_der = x509.load_pem_x509_csr(csr_pem.encode("utf-8")).public_bytes(serialization.Encoding.DER)
+        except ValueError as exc:
+            raise AcmeError("the CSR is not PEM") from exc
+        priv_pem = None
+    else:
+        csr_der, priv_pem = _build_csr(clean_domains)
     if order.get("status") != "valid" or not order.get("certificate"):
         finalize_url = order.get("finalize")
         if not finalize_url:
@@ -653,13 +700,13 @@ def obtain_certificate(
     if not install:
         return {
             "cert_pem": cert_pem.decode("utf-8"),
-            "key_pem": priv_pem.decode("utf-8"),
+            "key_pem": priv_pem.decode("utf-8") if priv_pem is not None else None,
             "domains": list(clean_domains),
         }
     return certs.cert_upload(cert_pem, key_pem=priv_pem)
 
 
-def renew_if_needed(cfg: dict, ca_pem: str = "", *, install: bool = True) -> dict | None:
+def renew_if_needed(cfg: dict, ca_pem: str = "", *, install: bool = True, csr_pem: str | None = None) -> dict | None:
     """Renew the active certificate via ACME if `days_left <= renew_days_before`."""
     threshold = int(cfg.get("renew_days_before", 30))
     info = certs.cert_info()
@@ -673,4 +720,6 @@ def renew_if_needed(cfg: dict, ca_pem: str = "", *, install: bool = True) -> dic
         kwargs["install"] = False
     if cfg.get("allow_private_ip"):
         kwargs["allow_private_ip"] = True
+    if csr_pem is not None:
+        kwargs["csr_pem"] = csr_pem
     return obtain_certificate(directory_url, domains, **kwargs)
