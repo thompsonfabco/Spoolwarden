@@ -471,7 +471,8 @@ def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(monkeypat
 def test_the_devices_policy_section_round_trips_and_refuses_a_bad_role_id():
     pol = policy.load_policy()
     assert pol["devices"] == {"legacy_role": "device", "web_role": "device-web", "intake_role": "device-intake",
-                              "station_role": "device-station", "cli_role": "device-cli", "ha_role": "device-ha"}
+                              "station_role": "device-station", "cli_role": "device-cli", "ha_role": "device-ha",
+                              "reader_role": "device-reader"}      # E14: a Printer Station reader's calls
     pol["devices"]["legacy_role"] = "operator"
     policy.save_policy(pol)
     assert policy.load_policy()["devices"]["legacy_role"] == "operator"

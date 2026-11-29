@@ -176,6 +176,8 @@ DEFAULTS: dict = {
         "station_role": "device-station",
         "cli_role": "device-cli",
         "ha_role": "device-ha",
+        # a Printer Station reader, whose calls the web unit makes for it (E14; api.READER_HEADER)
+        "reader_role": "device-reader",
     },
 }
 

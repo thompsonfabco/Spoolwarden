@@ -472,13 +472,19 @@ def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None 
     return _device_kind(device, scope) in _LEGACY_KINDS
 
 
-def _device_caller(device: str, scope: str | None) -> dict | None:
+# The web unit names the Printer Station reader it calls for (web/reader.py): the call is then checked with the
+# policy's reader role (devices.reader_role, E14), never more than the web unit's own scope allows.
+READER_HEADER = "x-spoolwarden-reader"
+
+
+def _device_caller(device: str, scope: str | None, reader: str = "") -> dict | None:
     """A paired device as `_rbac_denied` sees it: {type: device, id, kind, role}, its role the policy's for its kind
-    (section `devices`). None with the Enterprise module off: then a device has its scope lists only, as before."""
+    (section `devices`); a web-scope call made for a reader (`reader`) is the reader kind. None with the Enterprise
+    module off: then a device has its scope lists only, as before."""
     if "enterprise" not in modules.enabled(config.load()):
         return None
     from . import enterprise
-    kind = _device_kind(device, scope)
+    kind = "reader" if reader and scope == "web" else _device_kind(device, scope)
     roles = enterprise.policy.load_policy().get("devices") or {}
     return {"type": "device", "id": device, "kind": kind, "role": str(roles.get(f"{kind}_role") or "")}
 
@@ -629,7 +635,8 @@ def _authed(fn):
                 return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
             if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS):
                 return _err(403, "forbidden", "this route is for the web unit only")
-            caller = await run_in_threadpool(_device_caller, device, scope)
+            caller = await run_in_threadpool(_device_caller, device, scope,
+                                             request.headers.get(READER_HEADER, "").strip()[:64])
             if caller is not None:
                 from . import enterprise
                 if (caller["kind"] in _LEGACY_KINDS and caller["role"] not in enterprise.rbac.DEVICE_ROLES

@@ -157,10 +157,14 @@ class KitApi:
             self._refused = True
             self._token_file().unlink(missing_ok=True)
 
-    def _call(self, method: str, path: str, body: dict | None = None):
+    def for_reader(self, reader_id: str) -> "ReaderKit":
+        """This API as called for one Printer Station reader: the Hub checks those calls with the reader role (E14)."""
+        return ReaderKit(self, reader_id)
+
+    def _call(self, method: str, path: str, body: dict | None = None, headers: dict | None = None):
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method, headers={
-            "Authorization": f"Bearer {self._token()}", "Content-Type": "application/json"})
+            "Authorization": f"Bearer {self._token()}", "Content-Type": "application/json", **(headers or {})})
         try:
             return _http_json(req, 30, self._ctx())
         except urllib.error.HTTPError as e:
@@ -271,6 +275,20 @@ def letters(n: int) -> str:
         n, r = divmod(n - 1, 26)
         out = chr(ord("A") + r) + out
     return out
+
+
+class ReaderKit:
+    """`KitApi` calls made for one Printer Station reader: each names it in `X-Spoolwarden-Reader`, so the Hub holds
+    them to the reader role under multi-user login (api.READER_HEADER, E14)."""
+
+    def __init__(self, kit: KitApi, reader_id: str):
+        self._kit, self._headers = kit, {"X-Spoolwarden-Reader": str(reader_id or "reader")}
+
+    def get(self, path: str):
+        return self._kit._call("GET", path, headers=self._headers)
+
+    def post(self, path: str, body: dict):
+        return self._kit._call("POST", path, body, headers=self._headers)
 
 
 def kit_printers(kit) -> list[dict]:

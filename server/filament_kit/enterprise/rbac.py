@@ -140,6 +140,14 @@ DEVICE_ROLES: dict[str, dict] = {
             "devices.readers": RW, "devices.stations": RW, "system.settings": RW,
         },
     },
+    "device-reader": {   # a Printer Station reader, through the web unit's reader API (web/reader.py, E14): the
+                         # printer list and a printer's slots (read), loading and unloading a slot; nothing else
+        "id": "device-reader",
+        "name": "Printer Station reader",
+        "builtin": True,
+        "sections": {sec: NA for sec in SECTIONS},
+        "functions": {"printers.manage": RO, "printers.slots": RW},
+    },
     "device-station": {  # a Weigh Station: /api/station/* only
         "id": "device-station",
         "name": "Weigh Station",
