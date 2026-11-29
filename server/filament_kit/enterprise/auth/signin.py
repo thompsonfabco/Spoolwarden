@@ -172,6 +172,15 @@ def _admin_delay_seconds(recent: int, lock_max: int) -> int:
     return min(ADMIN_BACKOFF_CAP_S, int(ADMIN_BACKOFF_BASE_S * (2 ** exponent)))
 
 
+@dataclass(frozen=True)
+class _Reservation:
+    """One sign-in attempt's reservations: the lockout tiers' (`users.reserve_attempt`) and, for an administrator,
+    the engine's own per-account-and-network failure count that drives the growing delay."""
+
+    tiers: Any
+    admin: UUID | None = None
+
+
 def _reserve_attempt(
     tx: Any,
     *,
@@ -204,12 +213,19 @@ def _reserve_attempt(
     is_admin = bool(account is not None and account.admin_class)
     net = client.network or _client_network(client.client_ip)
     delay_key = f"adm_delay:{account.id}:{net}" if (is_admin and account is not None) else ""
+    admin_res: UUID | None = None
+    admin_delay_s = 0
     if is_admin and account is not None:
         now = datetime.now(timezone.utc)
         until = lockout_repo.marker_live(tx, delay_key)
         if until is not None and until > now:
             wait_s = max(1, int(math.ceil((until - now).total_seconds())))
             return False, None, wait_s, delay_key
+        # administrators are never hard-locked: each attempt past lock_max in the window grows the delay the next
+        # failure arms (the `adm_delay:` marker); a success refunds and clears the count
+        counted = lockout_repo.attempt_reserve(tx, f"adm_fail:{account.id}:{net}", lock_window_s, 1_000_000)
+        admin_res = counted.reservation
+        admin_delay_s = _admin_delay_seconds(int(counted.recent or 0), lock_max)
 
     key = (
         account.id
@@ -232,10 +248,13 @@ def _reserve_attempt(
                 tx=tx,
             )
     except users.AuthError as exc:
-        return False, None, getattr(exc, "wait_s", 60), ""
+        wait_s = int(getattr(exc, "wait_s", 60) or 60)
+        _record_admin_delay(tx, delay_key, admin_delay_s)       # a refused attempt is a failed one
+        return False, None, max(wait_s, admin_delay_s), ""
     if reservation == ():
-        return False, None, 60, ""
-    return True, reservation, 0, delay_key
+        _record_admin_delay(tx, delay_key, admin_delay_s)
+        return False, None, max(60, admin_delay_s), ""
+    return True, _Reservation(tiers=reservation, admin=admin_res), admin_delay_s, delay_key
 
 
 def _record_admin_delay(tx: Any, delay_key: str, delay_s: int) -> None:
@@ -251,6 +270,13 @@ def _refund_attempt(tx: Any, reservation: Any, *, clear_key: bool = False) -> No
         return
     from .. import users
 
+    if isinstance(reservation, _Reservation):
+        users.refund_attempt("", reservation.tiers, clear=clear_key, tx=tx)
+        if reservation.admin is not None:
+            from ..store.repos import lockout as lockout_repo
+
+            lockout_repo.attempt_refund(tx, reservation.admin, clear_key=clear_key)
+        return
     users.refund_attempt("", reservation, clear=clear_key, tx=tx)
 
 
