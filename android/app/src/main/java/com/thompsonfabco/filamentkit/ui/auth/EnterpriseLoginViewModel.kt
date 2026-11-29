@@ -54,6 +54,13 @@ class EnterpriseLoginViewModel(
             handle[KEY_PKCE_VERIFIER] = value
         }
 
+    /** The `state` sent with the sign-in; the callback must bring the same one back (a link someone else started does not). */
+    private var pendingPkceState: String?
+        get() = handle[KEY_PKCE_STATE]
+        set(value) {
+            handle[KEY_PKCE_STATE] = value
+        }
+
     fun loadCapabilities() {
         viewModelScope.launch {
             runCatching { api.enterpriseCapabilities() }
@@ -109,12 +116,15 @@ class EnterpriseLoginViewModel(
         val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
         val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
         pendingPkceVerifier = verifier
+        val state = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(24).also { SecureRandom().nextBytes(it) })
+        pendingPkceState = state
         val cleanBase = baseUrl.trimEnd('/')
         return Uri.parse("$cleanBase/auth/saml/login")
             .buildUpon()
             .appendQueryParameter("redirect_uri", CALLBACK_URI)
             .appendQueryParameter("code_challenge", challenge)
             .appendQueryParameter("code_challenge_method", "S256")
+            .appendQueryParameter("state", state)
             .build()
             .toString()
     }
@@ -127,11 +137,16 @@ class EnterpriseLoginViewModel(
         }
         val code = uri.getQueryParameter("code")
         val verifier = pendingPkceVerifier
-        if (code.isNullOrBlank() || verifier.isNullOrBlank()) {
+        val expectedState = pendingPkceState
+        val gotState = uri.getQueryParameter("state")
+        if (code.isNullOrBlank() || verifier.isNullOrBlank() || expectedState.isNullOrBlank() || gotState.isNullOrBlank() ||
+            !MessageDigest.isEqual(gotState.toByteArray(Charsets.UTF_8), expectedState.toByteArray(Charsets.UTF_8))
+        ) {
             _state.update { it.copy(busy = false, error = getString(R.string.ent_signin_failed)) }
             return
         }
         pendingPkceVerifier = null
+        pendingPkceState = null
         viewModelScope.launch {
             _state.update { it.copy(busy = true, error = null) }
             try {
@@ -152,5 +167,6 @@ class EnterpriseLoginViewModel(
     companion object {
         const val CALLBACK_URI = "spoolwarden://auth/callback"
         private const val KEY_PKCE_VERIFIER = "pending_pkce_verifier"
+        private const val KEY_PKCE_STATE = "pending_pkce_state"
     }
 }

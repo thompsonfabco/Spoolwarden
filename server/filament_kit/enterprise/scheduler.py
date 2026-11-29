@@ -11,7 +11,7 @@ import threading
 from datetime import datetime, timezone
 
 from .. import demo, event_sink
-from . import acme_client, certs, ldap_auth, policy, secrets_store, sessions, users
+from . import acme_client, certs, ldap_auth, policy, rbac, secrets_store, sessions, siem, users
 
 log = logging.getLogger("filament_kit.enterprise.scheduler")
 
@@ -42,17 +42,24 @@ def _check_cert_expiry() -> dict | None:
                 _SENT_CERT_ALERTS.discard(key)
         if dedup_key in _SENT_CERT_ALERTS:
             return None
-        _SENT_CERT_ALERTS.add(dedup_key)
 
+    # the shape event_kinds.py gives cert.expiring; the day counts as sent only once the event is written
+    data = {"subject": alert.get("subject") or "", "expires": alert.get("not_after") or "",
+            "days_left": alert.get("days_left")}
     try:
-        event_sink.emit(
+        ev = event_sink.emit(
             "cert.expiring",
-            {"type": "cert", "id": alert.get("subject") or "tls"},
-            alert,
-            actor={"type": "system", "name": "scheduler"},
+            {"type": "hub", "id": "tls", "name": str(alert.get("subject") or "")[:200]},
+            data,
+            actor={"type": "hub", "name": "scheduler"},
+            severity="bad" if threshold <= 7 else "warn",
         )
     except Exception as exc:  # noqa: BLE001
         log.warning("Failed to emit cert.expiring event: %s", exc)
+        ev = None
+    if ev is not None:
+        with _DEDUP_LOCK:
+            _SENT_CERT_ALERTS.add(dedup_key)
     return alert
 
 
@@ -136,17 +143,39 @@ def _sync_ldap_users(pol: dict) -> int:
                 ldap_cfg,
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
+                # The DN stored at sign-in; a SCIM-provisioned record may hold a non-DN externalId instead.
+                user_dn=user.get("external_id") if "=" in (user.get("external_id") or "") else "",
             )
             synced += 1
             if status is None or not status.get("active", False):
                 try:
-                    users.update_user(user["id"], active=False)
-                except OSError as exc:
+                    users.update_user(user["id"], active=False, disabled_by="ldap_sync", deprovision=True)
+                except Exception as exc:  # noqa: BLE001 - the sessions are revoked whatever happened
                     log.warning("Could not mark LDAP user %s inactive (%s); revoking sessions anyway", user.get("username"), exc)
+                    event_sink.emit(
+                        "enterprise.user_changed",
+                        {"type": "hub", "id": user.get("username") or user["id"]},
+                        {"target": user.get("username") or user["id"], "action": "ldap_sync_disable_failed", "role": ""},
+                    )
                 sessions.revoke_user_sessions(user["id"])
             else:
                 new_role = status.get("role")
-                if new_role and new_role != user.get("role"):
+                if new_role and new_role != user.get("role") and rbac.is_admin_role(new_role):
+                    # A directory group never grants an admin-class role; the current role is kept.
+                    log.warning(
+                        "Scheduled LDAP sync refused admin-class role %s for %s; role kept",
+                        new_role,
+                        user.get("username"),
+                    )
+                    event_sink.emit(
+                        "enterprise.user_changed",
+                        {"type": "hub", "id": user.get("username") or user["id"]},
+                        {"target": user.get("username") or user["id"], "action": "ldap_sync_admin_refused", "role": new_role},
+                    )
+                elif new_role and new_role != user.get("role") and rbac.is_admin_role(user.get("role") or ""):
+                    # An admin-class role given on the Hub is only taken away on the Hub (as at SSO sign-in).
+                    log.info("Scheduled LDAP sync keeps the Hub-given role of %s", user.get("username"))
+                elif new_role and new_role != user.get("role"):
                     try:
                         users.update_user(user["id"], role=new_role)
                     except OSError as exc:
@@ -167,6 +196,10 @@ def run_once() -> dict:
     if demo.is_on():
         return {"skipped": "demo"}
     pol = policy.load_policy()
+    try:
+        users.migrate_federated_ids()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Federated account id migration failed: %s", exc)
     cert_alert = _check_cert_expiry()
     acme_renewed = _check_acme_renewal(pol)
     ldap_synced = _sync_ldap_users(pol)
@@ -188,8 +221,9 @@ def _loop(interval_s: float) -> None:
 
 
 def start(interval_s: float = 3600.0) -> None:
-    """Start the enterprise background scheduler thread if not already running."""
+    """Start the enterprise background scheduler thread if not already running (and the SIEM forwarder)."""
     global _THREAD
+    siem.start()
     with _LOCK:
         if _THREAD is not None and _THREAD.is_alive():
             return
@@ -206,6 +240,7 @@ def start(interval_s: float = 3600.0) -> None:
 def stop(timeout: float = 5.0) -> None:
     """Signal the enterprise background scheduler thread to stop and wait for exit."""
     global _THREAD
+    siem.stop(timeout)
     with _LOCK:
         _STOP_EVENT.set()
         thread = _THREAD

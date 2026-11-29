@@ -1,4 +1,14 @@
-"""Non-blocking SIEM forwarding (RFC 5424 syslog over TLS/TCP, HTTPS webhook) and hash-chained audit export."""
+"""SIEM forwarding (RFC 5424 syslog over TLS/TCP, HTTPS webhook) and the hash-chained audit export.
+
+Forwarding reads the persistent event store, not a queue in memory: a cursor (`siem-cursor.xml` beside the month
+files) holds the id of the last event every target took, so an outage or a restart delays events but never loses them
+(at least once: an event may arrive twice). A failed delivery is retried with a growing pause; events the store deleted
+by age before they were sent, or a backlog too long to send, are reported with a `siem.gap` event; repeated failures
+make the Hub's Checks row for SIEM forwarding need a look. Only the Hub's own process forwards: the command line and
+the root setup helper write the store, and the Hub sends what they wrote at its next look (every `_POLL_S` seconds).
+
+Security events are hash-chained when the store writes them (events.py); `siem.anchor` events send the chain head to
+the SIEM every `_ANCHOR_EVERY_S`, so an export can be checked against what the SIEM already holds (`verify_chain`)."""
 from __future__ import annotations
 
 import hashlib
@@ -7,7 +17,7 @@ import http.client
 import ipaddress
 import json
 import logging
-import queue
+import os
 import socket
 import ssl
 import threading
@@ -15,24 +25,31 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-from .. import demo
+from .. import demo, event_sink, events
 from . import policy, users
 
 log = logging.getLogger("filament_kit.enterprise.siem")
 
-_QUEUE: queue.Queue = queue.Queue(maxsize=2048)
 _WORKER_LOCK = threading.Lock()
 _WORKER: threading.Thread | None = None
-_DROP_LOCK = threading.Lock()
-_dropped_count = 0
-_CB_LOCK = threading.Lock()
-_CB_THRESHOLD = 5
-_CB_BASE_S = 5.0
-_CB_MAX_S = 300.0
-_cb_failures = 0
-_cb_open_until = 0.0
+_WAKE = threading.Event()
+_STOP = threading.Event()
+_PUMP_LOCK = threading.Lock()
+CURSOR_NOTE = "siem-cursor.xml"
+_POLL_S = 30.0                  # the Hub looks at the store this often for events other processes wrote
+_BATCH = 200
+_RETRY_BASE_S = 1.0             # the pause after a failed delivery doubles up to _RETRY_MAX_S
+_RETRY_MAX_S = 300.0
+_ALERT_AFTER = 5                # consecutive failed attempts before the Checks row needs a look
+_BACKLOG_MAX = 10000            # more events behind than this: the oldest are reported as a gap, not sent
+_ANCHOR_EVERY_S = 3600.0
+FLUSH_TIMEOUT_S = 5.0
+_retry_at = 0.0
+_last_anchor = 0.0
+_since_hint: int | None = None   # the oldest event that woke the forwarder, for a cursor not yet kept
 _TIMEOUT_S = 5.0
 _WEBHOOK_RETRIES = 2
 _ORIG_URLOPEN = urllib.request.urlopen
@@ -47,18 +64,33 @@ class SiemError(RuntimeError):
 
 
 def dropped_count() -> int:
-    """Return the total number of SIEM events dropped due to queue overflow or circuit-breaker."""
-    with _DROP_LOCK:
-        return _dropped_count
+    """The number of events the SIEM never got (each reported by a `siem.gap` event), kept in the cursor."""
+    return _load_cursor()["gaps"]
 
 
-def _record_dropped(reason: str) -> None:
-    global _dropped_count
-    with _DROP_LOCK:
-        _dropped_count += 1
-        count = _dropped_count
-    if count == 1 or count % 100 == 0:
-        log.warning("SIEM event dropped (%s); total dropped=%d", reason, count)
+def _int(v, default: int | None = 0) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _load_cursor() -> dict:
+    el = events.store().read_note(CURSOR_NOTE)
+    a = el.attrib if el is not None else {}
+    return {"last": _int(a.get("last"), None), "failures": _int(a.get("failures")), "gaps": _int(a.get("gaps")),
+            "error": a.get("error", ""), "anchored": _int(a.get("anchored")), "anchor_event": _int(a.get("anchor-event"))}
+
+
+def _save_cursor(st: dict) -> None:
+    attrs = {"version": "1", "last": str(st["last"] or 0), "failures": str(st["failures"]), "gaps": str(st["gaps"]),
+             "anchored": str(st["anchored"]), "anchor-event": str(st["anchor_event"])}
+    if st.get("error"):
+        attrs["error"] = _strip_crlf(st["error"])[:300]
+    try:
+        events.store().write_note(CURSOR_NOTE, ET.Element("siem-cursor", attrs))
+    except (OSError, events.EventError) as e:
+        log.warning("SIEM cursor not saved (%s); events may be sent again", e)
 
 
 def _strip_crlf(value: str) -> str:
@@ -79,6 +111,15 @@ def _cef_escape_ext(value: str) -> str:
     )
 
 
+def _client_address(event: dict) -> str:
+    """The client's address an event names (`ip`), or "" when it names none or it is no IP address."""
+    raw = str((event.get("data") or {}).get("ip") or "").strip()
+    try:
+        return str(ipaddress.ip_address(raw))
+    except ValueError:
+        return ""
+
+
 def _format_payload(event: dict, fmt: str) -> str:
     if str(fmt or "json").lower() == "cef":
         kind = _cef_escape_header(str(event.get("kind") or "event"))
@@ -89,7 +130,10 @@ def _format_payload(event: dict, fmt: str) -> str:
         actor_type = _cef_escape_ext(str(actor.get("type") or ""))
         subj_id = _cef_escape_ext(str(subject.get("id") or ""))
         msg = _cef_escape_ext(json.dumps(event.get("data") or {}, separators=(",", ":"), default=str))
-        return f"CEF:0|ThompsonFab|Spoolwarden|1.0|{kind}|{kind}|5|rt={ts} suser={actor_name} src={actor_type} cs1={subj_id} msg={msg}"
+        src = _client_address(event)        # src is an address field: the client's, or left out
+        return (f"CEF:0|ThompsonFab|Spoolwarden|1.0|{kind}|{kind}|5|rt={ts} suser={actor_name}"
+                + (f" src={src}" if src else "")
+                + f" cs1={subj_id} cs2={actor_type} cs2Label=actorType msg={msg}")
     return json.dumps(event, separators=(",", ":"), default=str)
 
 
@@ -161,7 +205,9 @@ def _send_syslog(event: dict, cfg: dict) -> None:
     pinned_ip = _validate_syslog_host(host, port)
     use_tls = bool(cfg.get("syslog_tls", True))
     fmt = str(cfg.get("format") or "json")
-    line = (_format_syslog(event, fmt) + "\n").encode("utf-8")
+    msg = _format_syslog(event, fmt).encode("utf-8")
+    # TLS: RFC 5425 octet counting ("<length> <message>"); plain TCP: RFC 6587 newline framing
+    line = f"{len(msg)} ".encode("ascii") + msg if use_tls else msg + b"\n"
 
     target_host = pinned_ip if (pinned_ip and socket.create_connection is _ORIG_CREATE_CONNECTION) else host
     sock = socket.create_connection((target_host, port), timeout=_TIMEOUT_S)
@@ -323,48 +369,127 @@ def _send_webhook(event: dict, cfg: dict) -> None:
 
 
 def _deliver_event(event: dict, cfg: dict) -> None:
-    global _cb_failures, _cb_open_until
-    now = time.monotonic()
-    with _CB_LOCK:
-        if now < _cb_open_until:
-            _record_dropped("circuit_breaker_open")
-            return
-
-    had_failure = False
+    """Send one event to every configured target; raises SiemError when one failed (the event stays behind the cursor
+    and is sent again: a target that took it may get it twice)."""
+    errors: list[str] = []
     if cfg.get("syslog_host"):
         try:
             _send_syslog(event, cfg)
         except Exception as exc:  # noqa: BLE001
-            had_failure = True
-            log.warning("SIEM syslog delivery failed: %s", exc)
+            errors.append(f"syslog: {exc}")
     if cfg.get("webhook_url"):
         try:
             _send_webhook(event, cfg)
         except Exception as exc:  # noqa: BLE001
-            had_failure = True
-            log.warning("SIEM webhook delivery failed: %s", exc)
+            errors.append(f"webhook: {exc}")
+    if errors:
+        raise SiemError("; ".join(errors))
 
-    with _CB_LOCK:
-        if had_failure:
-            _cb_failures += 1
-            if _cb_failures >= _CB_THRESHOLD:
-                backoff = min(_CB_MAX_S, _CB_BASE_S * (2 ** (_cb_failures - _CB_THRESHOLD)))
-                _cb_open_until = time.monotonic() + backoff
-                log.warning("SIEM circuit breaker open for %.1fs after %d consecutive failures", backoff, _cb_failures)
-        else:
-            _cb_failures = 0
-            _cb_open_until = 0.0
+
+def _forwarding_cfg() -> dict | None:
+    """The SIEM settings when forwarding is on and a target is set, else None."""
+    pol = policy.load_policy()
+    if not (pol.get("toggles") or {}).get("siem_forwarding", False):
+        return None
+    cfg = dict(pol.get("siem") or {})
+    return cfg if (cfg.get("syslog_host") or cfg.get("webhook_url")) else None
+
+
+def _report_gap(st: dict, first: int, last: int, reason: str) -> None:
+    count = last - first + 1
+    if count <= 0:
+        return
+    st["gaps"] += count
+    log.warning("SIEM: %d events (%d to %d) were not forwarded (%s)", count, first, last, reason)
+    event_sink.emit_stored("siem.gap", {"type": "hub", "id": "siem"},
+                           {"count": count, "first": first, "last": last, "reason": reason}, actor=event_sink.HUB)
+
+
+def _pump(upto: int | None = None) -> bool:
+    """Send every stored event after the cursor, oldest first, moving the cursor as each is taken. Stops at the first
+    failure (the pause before the next try grows). True when the cursor reached `upto` (else: the newest event)."""
+    global _retry_at, _since_hint
+    with _PUMP_LOCK:
+        cfg = _forwarding_cfg()
+        if cfg is None:
+            return False
+        store = events.store()
+        st = _load_cursor()
+        top = store.last_id()
+        if st["last"] is None or st["last"] > top:   # never forwarded (or another store): from the events that
+            st["last"] = top                          # asked for it on
+            for first in (upto, _since_hint):
+                if first is not None:
+                    st["last"] = max(min(st["last"], first - 1), 0)
+        _since_hint = None
+        oldest = store.oldest()
+        if oldest and st["last"] < oldest - 1:
+            first = st["last"] + 1
+            st["last"] = oldest - 1
+            _report_gap(st, first, oldest - 1, "pruned")
+        if top - st["last"] > _BACKLOG_MAX:
+            first = st["last"] + 1
+            st["last"] = top - _BACKLOG_MAX
+            _report_gap(st, first, st["last"], "backlog")
+        while True:
+            batch = store.read(since=st["last"], limit=_BATCH)["events"]
+            if not batch:
+                break
+            for ev in batch:
+                try:
+                    _deliver_event(ev, cfg)
+                except Exception as exc:  # noqa: BLE001
+                    st["failures"] += 1
+                    st["error"] = str(exc)
+                    _retry_at = time.monotonic() + min(_RETRY_MAX_S, _RETRY_BASE_S * (2 ** min(st["failures"] - 1, 16)))
+                    _save_cursor(st)
+                    log.warning("SIEM delivery of event %s failed (attempt %d), kept for a retry: %s",
+                                ev.get("id"), st["failures"], exc)
+                    return False
+                st["last"] = ev["id"]
+                if st["failures"]:
+                    log.warning("SIEM delivery works again after %d failed attempts", st["failures"])
+                st["failures"], st["error"] = 0, ""
+            _save_cursor(st)
+        _retry_at = 0.0
+        _save_cursor(st)
+        return st["last"] >= (upto if upto is not None else top)
+
+
+def _maybe_anchor() -> None:
+    """Send the hash chain's head to the SIEM (a `siem.anchor` event) once per `_ANCHOR_EVERY_S`, when it moved."""
+    global _last_anchor
+    now = time.monotonic()
+    if _last_anchor and now - _last_anchor < _ANCHOR_EVERY_S:
+        return
+    if _forwarding_cfg() is None:
+        return
+    _last_anchor = now
+    head = events.store().chain_head()
+    st = _load_cursor()
+    if not head["id"] or head["id"] in (st["anchored"], st["anchor_event"]):
+        return
+    ev = event_sink.emit_stored("siem.anchor", {"type": "hub", "id": "siem"},
+                                {"head_id": head["id"], "head_hash": head["hash"]}, actor=event_sink.HUB)
+    with _PUMP_LOCK:
+        st = _load_cursor()
+        st["anchored"], st["anchor_event"] = head["id"], (ev or {}).get("id", 0)
+        _save_cursor(st)
 
 
 def _worker_loop() -> None:
-    while True:
-        event, cfg = _QUEUE.get()
+    while not _STOP.is_set():
+        delay = _retry_at - time.monotonic()
+        if delay > 0:                               # after a failure: wait out the pause, then try again
+            _STOP.wait(min(delay, _POLL_S))
+            continue
+        _WAKE.clear()
         try:
-            _deliver_event(event, cfg)
+            _pump()
+            _maybe_anchor()
         except Exception:  # noqa: BLE001
             log.exception("Unexpected SIEM worker error")
-        finally:
-            _QUEUE.task_done()
+        _WAKE.wait(_POLL_S)
 
 
 def _ensure_worker() -> None:
@@ -373,6 +498,7 @@ def _ensure_worker() -> None:
         return
     with _WORKER_LOCK:
         if _WORKER is None or not _WORKER.is_alive():
+            _STOP.clear()
             _WORKER = threading.Thread(
                 target=_worker_loop,
                 name="spoolwarden-siem",
@@ -381,24 +507,353 @@ def _ensure_worker() -> None:
             _WORKER.start()
 
 
-def enqueue(event_dict: dict) -> None:
-    """Queue an event for background SIEM forwarding; never raises."""
-    try:
-        if demo.is_on():
-            return
-        pol = policy.load_policy()
-        if not pol.get("toggles", {}).get("siem_forwarding", False):
-            return
-        siem_cfg = pol.get("siem") or {}
-        if not (siem_cfg.get("syslog_host") or siem_cfg.get("webhook_url")):
-            return
+def _is_root() -> bool:
+    return getattr(os, "geteuid", lambda: -1)() == 0
+
+
+def start() -> None:
+    """Start the Hub's forwarder (the enterprise scheduler starts it with the Hub); it sends nothing while forwarding
+    is off."""
+    if not demo.is_on() and not _is_root():
         _ensure_worker()
-        try:
-            _QUEUE.put_nowait((dict(event_dict), dict(siem_cfg)))
-        except queue.Full:
-            _record_dropped("queue_full")
+        _WAKE.set()
+
+
+def stop(timeout: float = 5.0) -> None:
+    global _WORKER
+    with _WORKER_LOCK:
+        _STOP.set()
+        _WAKE.set()
+        worker, _WORKER = _WORKER, None
+    if worker is not None and worker.is_alive():
+        worker.join(timeout=timeout)
+
+
+def enqueue(event_dict: dict | None = None) -> None:
+    """A new event is in the store: wake the forwarder; never raises. The event itself is read back from the store,
+    so nothing is lost when the target is down or the Hub restarts. A root process (the command line, the setup
+    helper) only writes the store: the Hub sends what it wrote."""
+    global _since_hint
+    try:
+        if demo.is_on() or _is_root():
+            return
+        if _forwarding_cfg() is None:
+            return
+        eid = _int((event_dict or {}).get("id"), None)
+        if eid:
+            _since_hint = eid if _since_hint is None else min(_since_hint, eid)
+        _ensure_worker()
+        _WAKE.set()
     except Exception:  # noqa: BLE001 - SIEM forwarding must never break event emission
         pass
+
+
+def mark_start() -> None:
+    """Forwarding is being switched on: when it never ran, it starts with the events written from now on (not the
+    whole history). A cursor already kept stays: events written while forwarding was off are sent too."""
+    try:
+        with _PUMP_LOCK:
+            st = _load_cursor()
+            if st["last"] is None:
+                st["last"] = events.store().last_id()
+                _save_cursor(st)
+    except Exception:  # noqa: BLE001
+        log.warning("SIEM cursor could not be set", exc_info=True)
+
+
+def flush(upto: int | None = None, timeout: float = FLUSH_TIMEOUT_S) -> bool:
+    """Send what the store holds up to event `upto` now, in this thread, to the targets set now (called before a
+    change that turns forwarding off or moves it to another target, so the current target hears of it). True when it
+    was delivered; never raises."""
+    deadline = time.monotonic() + max(float(timeout), 0.0)
+    try:
+        while True:
+            if _pump(upto):
+                return True
+            if _forwarding_cfg() is None or time.monotonic() >= deadline:
+                return False
+            time.sleep(min(0.5, max(deadline - time.monotonic(), 0.0)))
+    except Exception:  # noqa: BLE001
+        log.warning("SIEM flush failed", exc_info=True)
+        return False
+
+
+POLICY_SECTIONS = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")
+
+
+class SectionError(ValueError):
+    """A section of a policy change is not an object (`section` names it: "policy" for the whole)."""
+
+    def __init__(self, section: str):
+        super().__init__(f"{section} must be an object")
+        self.section = section
+
+
+def policy_updates(req: dict) -> dict[str, dict]:
+    """The sections a policy-change request sets (the helper's `enterprise_policy_set` and the page that sends it use
+    this one merge): `policy.<section>` first, the request's own `<section>` over it."""
+    updates: dict[str, dict] = {}
+    pol_arg = req.get("policy")
+    if pol_arg is not None:
+        if not isinstance(pol_arg, dict):
+            raise SectionError("policy")
+        for key in POLICY_SECTIONS:
+            if key in pol_arg and pol_arg[key] is not None:
+                if not isinstance(pol_arg[key], dict):
+                    raise SectionError(key)
+                updates[key] = dict(pol_arg[key])
+    for key in POLICY_SECTIONS:
+        if key in req and req[key] is not None:
+            if not isinstance(req[key], dict):
+                raise SectionError(key)
+            updates[key] = {**updates.get(key, {}), **req[key]}
+    return updates
+
+
+def merged_policy(cur: dict, updates: dict[str, dict]) -> dict:
+    """`cur` with `updates` laid over it, section by section (not yet normalized)."""
+    new_pol = {key: dict(cur.get(key, {})) for key in POLICY_SECTIONS}
+    for key, val in updates.items():
+        new_pol[key].update(val)
+    return new_pol
+
+
+def effective_policy(cur: dict, req: dict) -> dict:
+    """The policy a change request leads to, normalized as `save_policy` stores it (so "off", "0" and False are one)."""
+    return policy._normalize_policy(merged_policy(cur, policy_updates(req)))
+
+
+def _target(pol: dict) -> dict:
+    return {k: (pol.get("siem") or {}).get(k) for k in ("syslog_host", "syslog_port", "syslog_tls", "webhook_url",
+                                                         "format")}
+
+
+def audit_state(cfg: dict | None = None) -> dict:
+    """What decides whether events reach the SIEM: the module, the two switches and the target (for `notice_*`)."""
+    from .. import config, modules
+    try:
+        module_on = "enterprise" in modules.enabled(cfg if cfg is not None else config.load())
+    except Exception:  # noqa: BLE001
+        module_on = False
+    pol = policy.load_policy()
+    return {"module": module_on, "policy": pol}
+
+
+def _forwards(state: dict) -> bool:
+    pol = state["policy"]
+    t = _target(pol)
+    return bool(state["module"] and (pol.get("toggles") or {}).get("siem_forwarding") and
+                (t["syslog_host"] or t["webhook_url"]))
+
+
+def notice(setting: str, state: str, changes: str | None, *, subject_id: str = "enterprise",
+           to: dict | None = None, timeout: float = FLUSH_TIMEOUT_S) -> dict | None:
+    """Record a security event for a change that stops or moves forwarding, and send it now, before the change: to
+    the target set now (`flush`), or to `to` (a SIEM configuration saved before, for a change already made, as a
+    restore). Returns the event; never raises. A process that cannot reach the network (the root setup helper) only
+    records it."""
+    try:
+        ev = event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": subject_id},
+                                    {"setting": setting, "state": state, "changes": changes or None})
+        if ev is None:
+            return None
+        if to is not None:
+            try:
+                _deliver_event(ev, to)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("the SIEM did not take the notice of event %s: %s", ev.get("id"), exc)
+        elif not flush(ev["id"], timeout=timeout):
+            log.warning("the SIEM did not take the notice of this change (event %s); it is kept in the event store",
+                        ev.get("id"))
+        return ev
+    except Exception:  # noqa: BLE001
+        log.warning("SIEM notice failed", exc_info=True)
+        return None
+
+
+def notice_module_change(old_cfg: dict | None, new_cfg: dict) -> dict | None:
+    """Before a configuration that switches the Enterprise module off is saved while forwarding is on: the notice
+    goes to the SIEM first (after the change nothing forwards). config.save calls it, so every path is covered."""
+    from .. import modules
+    try:
+        if "enterprise" in modules.enabled(new_cfg):
+            return None
+        before = audit_state(old_cfg)
+        if not _forwards(before):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return notice("enterprise_module", "disabling", "modules.enterprise: true -> false",
+                  timeout=3.0 if _is_root() else FLUSH_TIMEOUT_S)    # the root helper has no network: do not wait long
+
+
+def notice_restore(before: dict) -> dict | None:
+    """After a restore put another state in place (before its services start): when it stops forwarding, turns the
+    module off or moves the target, a security event records that the restore changed it and goes to the target that
+    was set before the restore (`before` is `audit_state()` taken before)."""
+    try:
+        after = audit_state()
+        if not _forwards(before):
+            return None
+        stopped = not _forwards(after)
+        moved = not stopped and _target(before["policy"]) != _target(after["policy"])
+        if not stopped and not moved:
+            return None
+        changes = policy_changes({"toggles": before["policy"].get("toggles"), "siem": before["policy"].get("siem")},
+                                 {"toggles": after["policy"].get("toggles"), "siem": after["policy"].get("siem")})
+        if before["module"] and not after["module"]:
+            changes = "; ".join(p for p in ("modules.enterprise: true -> false", changes) if p)
+        return notice("restore", "disabling" if stopped else "retargeting", changes,
+                      to=dict(before["policy"].get("siem") or {}))
+    except Exception:  # noqa: BLE001
+        log.warning("SIEM restore notice failed", exc_info=True)
+        return None
+
+
+def status() -> dict:
+    """What the status views show: events waiting, events never delivered, consecutive failures, the last error, and
+    warnings about the settings (syslog without TLS)."""
+    pol = policy.load_policy()
+    on = bool((pol.get("toggles") or {}).get("siem_forwarding", False))
+    cfg = pol.get("siem") or {}
+    st = _load_cursor()
+    top = events.store().last_id()
+    waiting = max(top - st["last"], 0) if (on and st["last"] is not None) else 0
+    warnings = []
+    if on and cfg.get("syslog_host") and not cfg.get("syslog_tls", True):
+        warnings.append("syslog_without_tls")
+    return {"forwarding": on, "waiting": waiting, "not_delivered": st["gaps"], "failures": st["failures"],
+            "failing": on and st["failures"] >= _ALERT_AFTER, "last_error": st["error"] if on else "",
+            "warnings": warnings}
+
+
+# policy fields whose values never go into an event (exact names); a changed one is named, its values not
+SECRET_FIELDS = frozenset({"ldap.bind_pw", "ldap.bind_password", "oidc.client_secret", "siem.webhook_secret",
+                           "scim.token"})
+# certificate fields: their change shows as certificate fingerprints
+CERT_FIELDS = frozenset({"saml.idp_cert_pem", "saml.idp_certs_pem"})
+URL_FIELDS = frozenset({"siem.webhook_url"})            # shown without user info, query and fragment
+
+
+def _cert_fingerprints(v) -> str:
+    """`sha256:<first 16 hex>` of each PEM certificate in `v` (a text or a list of texts), or "none"."""
+    import base64
+    import re
+    texts = v if isinstance(v, list) else [v]
+    out = []
+    for t in texts:
+        for body in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", str(t or ""), re.S):
+            try:
+                der = base64.b64decode("".join(body.split()), validate=False)
+            except ValueError:
+                der = body.encode("utf-8")
+            out.append("sha256:" + hashlib.sha256(der).hexdigest()[:16])
+    return ",".join(out) or "none"
+
+
+def _safe_url(v) -> str:
+    """scheme://host:port of an address, nothing else (collectors carry tokens in the path and query); never raises."""
+    if not v:
+        return '""'
+    try:
+        u = urllib.parse.urlsplit(str(v))
+        host = u.hostname or ""
+        try:
+            port = f":{u.port}" if u.port else ""
+        except ValueError:
+            port = ":(invalid port)"
+        return f"{u.scheme}://{host}{port}" if u.scheme else "(not an address)"
+    except ValueError:
+        return "(not an address)"
+
+
+# What decides where and how events are delivered (one list): a change to any of these while forwarding is on is
+# announced to the current target before it takes effect. Policy fields of the `siem` section, and stored secrets.
+DELIVERY_POLICY_FIELDS = ("syslog_host", "syslog_port", "syslog_tls", "webhook_url", "format", "allow_private_ip")
+DELIVERY_SECRETS = ("siem_webhook_secret", "ca_bundle")
+
+
+def check_target(siem_cfg: dict) -> None:
+    """Refuse (ValueError) a SIEM target that can never be sent to, before it is saved: a webhook address that is not
+    https://host[:port], a port out of range, a host with spaces."""
+    url = str((siem_cfg or {}).get("webhook_url") or "").strip()
+    if url:
+        try:
+            u = urllib.parse.urlsplit(url)
+            port = u.port
+        except ValueError:
+            raise ValueError(f"the SIEM webhook address is not valid: {_safe_url(url)}") from None
+        if u.scheme.lower() != "https" or not u.hostname:
+            raise ValueError(f"the SIEM webhook address must be https://host[:port]/...: {_safe_url(url)}")
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError("the SIEM webhook port must be 1 to 65535")
+    host = str((siem_cfg or {}).get("syslog_host") or "").strip()
+    if host and (any(c.isspace() for c in host) or "/" in host):
+        raise ValueError("the SIEM syslog host must be a host name or an address")
+    try:
+        sport = int((siem_cfg or {}).get("syslog_port") or 6514)
+    except (TypeError, ValueError):
+        raise ValueError("the SIEM syslog port must be a number") from None
+    if not 1 <= sport <= 65535:
+        raise ValueError("the SIEM syslog port must be 1 to 65535")
+
+
+def notice_secret_change(name: str) -> dict | None:
+    """Before a stored secret of DELIVERY_SECRETS changes while forwarding is on (the webhook signing secret, the CA
+    bundle the TLS check trusts): the current target hears of it first, the value never."""
+    if name not in DELIVERY_SECRETS:
+        return None
+    try:
+        if not _forwards(audit_state()):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return notice(name, "changing", f"secret {name}: changed (value not shown)", subject_id="siem")
+
+
+def policy_changes(before: dict | None, after: dict | None, *, limit: int = 1500) -> str:
+    """The changed policy fields as `section.field: old -> new` lines joined by "; " (what `enterprise.policy_changed`
+    carries in `changes`). A field of SECRET_FIELDS is named without its values; certificates show as fingerprints;
+    the webhook address without user info or query."""
+    before, after = before or {}, after or {}
+    parts: list[str] = []
+    for section in sorted(set(before) | set(after)):
+        b, a = before.get(section), after.get(section)
+        if not isinstance(b, dict) and not isinstance(a, dict):
+            if b != a:
+                parts.append(f"{section}: {_short(b)} -> {_short(a)}")
+            continue
+        b, a = b if isinstance(b, dict) else {}, a if isinstance(a, dict) else {}
+        for field in sorted(set(b) | set(a)):
+            try:
+                same = b.get(field) == a.get(field)
+            except Exception:  # noqa: BLE001
+                same = False
+            if same:
+                continue
+            name = f"{section}.{field}"
+            try:
+                parts.append(_one_change(name, b.get(field), a.get(field)))
+            except Exception:  # noqa: BLE001 - the event is never lost to how a value is shown
+                parts.append(f"{name}: (changed)")
+    text = "; ".join(parts)
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _one_change(name: str, old, new) -> str:
+    if name in SECRET_FIELDS:
+        return f"{name}: (redacted) -> (redacted)"
+    if name in CERT_FIELDS:
+        return f"{name}: {_cert_fingerprints(old)} -> {_cert_fingerprints(new)}"
+    if name in URL_FIELDS:
+        return f"{name}: {_safe_url(old)} -> {_safe_url(new)}"
+    return f"{name}: {_short(old)} -> {_short(new)}"
+
+
+def _short(v) -> str:
+    text = json.dumps(v, separators=(",", ":"), default=str, sort_keys=True) if not isinstance(v, str) else v
+    text = _strip_crlf(text)
+    return text if len(text) <= 120 else text[:117] + "..."
 
 
 def test_siem(cfg: dict | None = None) -> dict:
@@ -438,6 +893,70 @@ def test_siem(cfg: dict | None = None) -> dict:
             raise SiemError(f"Webhook delivery failed: {exc}") from exc
         targets.append("webhook")
     return {"ok": True, "targets": targets}
+
+
+def _csv_safe(value) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r", "\n")) else text
+
+
+EXPORT_COLUMNS = ("id", "at", "kind", "actor_name", "subject_name", "details")
+CHAIN_COLUMNS = ("prev_hash", "entry_hash", "payload")
+
+
+def export_cells(ev: dict) -> dict:
+    """The shown columns of one exported event, every one built from fields the hash covers (so `verify_chain` can
+    build them again from `payload` and compare), as CSV-safe text."""
+    from .. import alerts_api
+    actor, subject = ev.get("actor") or {}, ev.get("subject") or {}
+    title, text = alerts_api.words(ev)
+    return {"id": _csv_safe(ev.get("id", "")), "at": _csv_safe(ev.get("at", "")), "kind": _csv_safe(ev.get("kind", "")),
+            "actor_name": _csv_safe(actor.get("name") or actor.get("id") or actor.get("type") or ""),
+            "subject_name": _csv_safe(subject.get("name") or subject.get("id") or ""),
+            "details": _csv_safe(text or title)}
+
+
+def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
+    """Check exported (or forwarded) chained events: each row's `entry_hash` is the hash of its `prev_hash` and its
+    `payload` (events.chain_payload), each row chains to the row before it (by id), and every anchor (`head_id`,
+    `head_hash`, as a `siem.anchor` event sent them) matches its row. An anchor at or above the first row whose row is
+    missing, or above the last row (the chain ends before it), fails: a deleted anchored event is tampering. Rendered
+    column a row carries must be the one `export_cells` builds from its payload (an edit to any shown column fails),
+    and a row may carry no other column. False on any mismatch."""
+    rows = sorted(rows, key=lambda r: int(r["id"]))
+    if not rows:
+        return not anchors
+    by_id = {}
+    prev = None
+    for r in rows:
+        if not r.get("entry_hash"):
+            return False
+        if events.chain_hash(r.get("prev_hash", ""), r.get("payload", "")) != r["entry_hash"]:
+            return False
+        body = json.loads(r["payload"])
+        if body.get("id") != int(r["id"]):
+            return False
+        shown = {k: v for k, v in r.items() if k not in CHAIN_COLUMNS}
+        if set(shown) - set(EXPORT_COLUMNS):
+            return False                            # a column the hash does not cover
+        expected = export_cells(body)
+        if any(str(v) != (str(int(r["id"])) if k == "id" else expected[k]) for k, v in shown.items()):
+            return False
+        if prev is not None and r.get("prev_hash") != prev["entry_hash"]:
+            return False
+        by_id[int(r["id"])] = r
+        prev = r
+    first, last = int(rows[0]["id"]), int(rows[-1]["id"])
+    for a in anchors or []:
+        head = _int(a.get("head_id"), -1)
+        if head < first:
+            continue                                # anchored before what the rows cover
+        if head > last:
+            return False                            # the chain ends before an event the SIEM was told of
+        row = by_id.get(head)
+        if row is None or row["entry_hash"] != a.get("head_hash"):
+            return False
+    return True
 
 
 def hash_chain_events(events: list[dict]) -> list[dict]:

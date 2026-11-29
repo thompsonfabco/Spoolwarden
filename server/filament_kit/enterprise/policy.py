@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape, quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .. import config, demo
+from .. import config, demo, safe_fs
 
 try:
     import fcntl
@@ -52,6 +52,14 @@ TOGGLE_KEYS = (
     "mtls_enabled",
 )
 
+# LDAP sync runs by default once LDAP is configured (the scheduler pass checks every user
+# whenever ldap_sso is on and this is above 0). One place to change the default.
+DEFAULT_LDAP_SYNC_INTERVAL_S = 3600
+
+# Local audit retention in days; 0 = unset: the event store keeps events.keep_days (D8: turning the module on never
+# shortens the history; an administrator who sets it gets the shorter of the two)
+SIEM_RETENTION_DEFAULT_DAYS = 0
+
 DEFAULTS: dict = {
     "toggles": {
         "multiuser_login": False,
@@ -80,6 +88,9 @@ DEFAULTS: dict = {
         "client_sliding_s": 2592000,
         "client_abs_s": 7776000,
         "max_sessions_per_user": 10,
+        # Client tokens issued to SAML/OIDC/LDAP sign-ins; defaults equal client_sliding_s/client_abs_s.
+        "sso_client_sliding_s": 2592000,
+        "sso_client_abs_s": 7776000,
     },
     "password": {
         "min_length": 12,
@@ -101,7 +112,7 @@ DEFAULTS: dict = {
         "group_map": {},
         "group_rules": [],
         "nested_groups": False,
-        "sync_interval_s": 0,
+        "sync_interval_s": DEFAULT_LDAP_SYNC_INTERVAL_S,
         "default_role": "viewer",
         "jit_provision": True,
         "verify_tls": True,
@@ -139,7 +150,7 @@ DEFAULTS: dict = {
         "syslog_tls": True,
         "webhook_url": "",
         "format": "json",
-        "retention_days": 90,
+        "retention_days": SIEM_RETENTION_DEFAULT_DAYS,
         "allow_private_ip": False,
     },
     "acme": {
@@ -201,7 +212,37 @@ def _locked_file(path: Path, *, readonly: bool = False):
     tlock = _thread_lock_for(path)
     with tlock:
         lock_path = path.with_suffix(".lock")
-        if readonly:
+        if safe_fs.supported():
+            # POSIX: the folder is walked from its trusted root and the lock opened through its descriptor, so a
+            # link or a hard link the service user put in state/enterprise is refused, never followed (F-001)
+            try:
+                dfd = safe_fs.open_dir_of(lock_path.parent, create=not readonly)
+                try:
+                    if readonly:
+                        fd = safe_fs.open_file(dfd, lock_path.name, os.O_RDONLY, where=lock_path)
+                    else:
+                        fd = safe_fs.open_file(dfd, lock_path.name, os.O_RDWR | os.O_CREAT, 0o600, where=lock_path)
+                finally:
+                    os.close(dfd)
+            except OSError as exc:
+                if not readonly or isinstance(exc, safe_fs.Refused):
+                    raise
+                if isinstance(exc, (FileNotFoundError, PermissionError)) or exc.errno in (
+                    errno.ENOENT,
+                    errno.EROFS,
+                    errno.EACCES,
+                    errno.EPERM,
+                ):
+                    yield
+                    return
+                raise
+            if not readonly:
+                try:
+                    _chown_kit_state(lock_path)
+                except OSError:
+                    pass
+            mode = "rb" if readonly else "r+b"
+        elif readonly:
             try:
                 fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             except OSError as exc:
@@ -239,6 +280,19 @@ def _locked_file(path: Path, *, readonly: bool = False):
 
 
 def _read_nofollow(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
+    if safe_fs.supported():
+        try:
+            dfd = safe_fs.open_dir_of(path.parent)
+        except FileNotFoundError:
+            return b""
+        try:
+            fd = safe_fs.open_file(dfd, path.name, os.O_RDONLY, where=path)
+        except FileNotFoundError:
+            return b""
+        finally:
+            os.close(dfd)
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(max_bytes)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
@@ -278,13 +332,17 @@ def _chgrp_kit(path: Path) -> None:
         import grp
 
         gid = grp.getgrnam("filament-kit").gr_gid
-        os.chown(path, -1, gid)
+        if safe_fs.supported():
+            safe_fs.change(path, gid=gid)       # through a descriptor: never a link's target (F-001)
+        else:
+            os.chown(path, -1, gid)
     except (ImportError, KeyError, PermissionError, OSError):
         pass
 
 
 def _chown_kit_state(path: Path) -> None:
-    """Best-effort chown to `filament-kit:filament-kit` when running as root on POSIX."""
+    """Best-effort chown to `filament-kit:filament-kit` when running as root on POSIX. Through descriptors from the
+    state folder down (safe_fs.change): a symlinked or hard-linked name there is refused, never followed (F-001)."""
     if os.name == "nt":
         return
     try:
@@ -295,19 +353,95 @@ def _chown_kit_state(path: Path) -> None:
 
         uid = pwd.getpwnam("filament-kit").pw_uid
         gid = grp.getgrnam("filament-kit").gr_gid
-        state_ent = (config.paths().state / "enterprise").resolve()
+        state_ent = config.paths().state / "enterprise"
         try:
-            parent_resolved = path.parent.resolve()
-            if parent_resolved == state_ent or state_ent in parent_resolved.parents:
-                os.chown(path.parent, uid, gid)
+            if safe_fs.below(path.parent, state_ent):
+                safe_fs.change(path.parent, uid=uid, gid=gid)
         except OSError:
             pass
-        os.chown(path, uid, gid)
+        safe_fs.change(path, uid=uid, gid=gid)
     except (AttributeError, ImportError, KeyError, PermissionError, OSError):
         pass
 
 
+def _kit_gid() -> int | None:
+    try:
+        import grp
+
+        return grp.getgrnam("filament-kit").gr_gid
+    except (ImportError, KeyError):
+        return None
+
+
+def _write_atomic_fd(dest: Path, data: bytes, mode: int) -> None:
+    """POSIX `_write_atomic`: every step through the descriptor of `dest`'s folder, reached from its trusted root
+    without following a link (safe_fs); the temporary file is made O_EXCL | O_NOFOLLOW and renamed within that folder,
+    never over a link or a hard-linked file (F-001)."""
+    dfd = safe_fs.open_dir_of(dest.parent, create=True)
+    tmp_name = f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    made = False
+    try:
+        gid = _kit_gid() if mode == 0o640 else None
+        if mode == 0o640:
+            try:
+                rfd = safe_fs.reopen_dir(dfd, dest.parent)
+                try:
+                    os.fchmod(rfd, 0o750)
+                    if gid is not None:
+                        try:
+                            os.fchown(rfd, -1, gid)
+                        except OSError:
+                            pass
+                finally:
+                    os.close(rfd)
+            except OSError:
+                pass
+        fd = safe_fs.open_file(dfd, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, where=dest.parent / tmp_name)
+        made = True
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), mode)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+            if gid is not None:
+                try:
+                    os.fchown(fh.fileno(), -1, gid)
+                except OSError:
+                    pass
+        safe_fs.replace(dfd, tmp_name, dest.name, where=dest)
+        made = False
+    except BaseException:
+        if made:
+            try:
+                os.unlink(tmp_name, dir_fd=dfd)
+            except OSError:
+                pass
+        raise
+    finally:
+        os.close(dfd)
+    is_state_target = mode == 0o640 and dest.name in (
+        "sessions.xml",
+        "lockouts.xml",
+        "mfa_state.xml",
+        "sa_usage.xml",
+    )
+    if not is_state_target:
+        is_state_target = safe_fs.below(dest.parent, config.paths().state)
+    if is_state_target:
+        _chown_kit_state(dest)
+    if dest.name in ("enterprise.xml", "roles.xml", "sessions.xml"):
+        try:
+            from .. import web_access
+
+            web_access.reapply_enterprise_file_acl(dest)
+        except Exception:
+            pass
+
+
 def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
+    if safe_fs.supported():
+        _write_atomic_fd(dest, data, mode)
+        return
     dest.parent.mkdir(parents=True, exist_ok=True)
     if os.name != "nt" and mode == 0o640:
         try:
@@ -506,7 +640,7 @@ def _normalize_policy(data: dict | None) -> dict:
         if "syslog_port" in raw_siem:
             out["siem"]["syslog_port"] = _parse_int(raw_siem["syslog_port"], DEFAULTS["siem"]["syslog_port"], minimum=1)
         if "retention_days" in raw_siem:
-            out["siem"]["retention_days"] = _parse_int(raw_siem["retention_days"], DEFAULTS["siem"]["retention_days"], minimum=1)
+            out["siem"]["retention_days"] = _parse_int(raw_siem["retention_days"], DEFAULTS["siem"]["retention_days"], minimum=0)
 
     raw_acme = data.get("acme")
     if isinstance(raw_acme, dict):
@@ -720,7 +854,9 @@ def _render_xml(pol: dict) -> bytes:
         f'browser_abs_s={quoteattr(str(int(s["browser_abs_s"])))} '
         f'client_sliding_s={quoteattr(str(int(s["client_sliding_s"])))} '
         f'client_abs_s={quoteattr(str(int(s["client_abs_s"])))} '
-        f'max_sessions_per_user={quoteattr(str(int(s["max_sessions_per_user"])))}/>'
+        f'max_sessions_per_user={quoteattr(str(int(s["max_sessions_per_user"])))} '
+        f'sso_client_sliding_s={quoteattr(str(int(s["sso_client_sliding_s"])))} '
+        f'sso_client_abs_s={quoteattr(str(int(s["sso_client_abs_s"])))}/>'
     )
 
     p = pol["password"]
@@ -871,8 +1007,32 @@ def get_toggles() -> dict[str, bool]:
     return {key: bool(pol["toggles"].get(key, DEFAULTS["toggles"][key])) for key in TOGGLE_KEYS}
 
 
+def admin_login_path_exists(toggles: dict, users: list[dict]) -> bool:
+    """True when some active `administrator` signs in by a method `toggles` leaves on: a local account with
+    local_accounts on, or an LDAP/SAML/OIDC account with that sign-in on (SSO logins and LDAP sync keep an admin
+    role given on the Hub, so such an account stays an administrator)."""
+    login_sources = {
+        src
+        for src, on in (
+            ("local", toggles.get("local_accounts")),
+            ("ldap", toggles.get("ldap_sso")),
+            ("saml", toggles.get("saml_sso")),
+            ("oidc", toggles.get("oidc_sso")),
+        )
+        if on
+    }
+    return any(
+        u.get("active", True) and u.get("role") == "administrator" and (u.get("source") or "local") in login_sources
+        for u in users
+    )
+
+
 def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     """Validate that a proposed policy does not lock out all administrators or disable all auth methods."""
+    from . import users
+
+    # Bare SAML/OIDC account ids are claimed by the issuer configured NOW, before this change can switch it.
+    users.migrate_federated_ids()
     pol = _normalize_policy(new_policy)
     toggles = pol["toggles"]
     active_admins = [
@@ -890,6 +1050,28 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
 
     if not toggles["setup_code_fallback"] and not active_admins:
         raise PolicyError("Cannot disable setup_code_fallback without at least one active administrator")
+
+    if toggles["multiuser_login"] and not toggles["setup_code_fallback"] and not admin_login_path_exists(
+        toggles, active_users
+    ):
+        raise PolicyError(
+            "Cannot save a policy under which no active administrator can sign in "
+            "(turn on local_accounts or setup_code_fallback, or keep an administrator on an enabled sign-in method)"
+        )
+
+    from . import rbac
+
+    for sec in ("ldap", "saml", "oidc"):
+        sec_cfg = pol[sec]
+        mapped = [sec_cfg.get("default_role") or ""]
+        mapped.extend(str(v) for v in (sec_cfg.get("group_map") or {}).values())
+        mapped.extend(str(r.get("role") or "") for r in (sec_cfg.get("group_rules") or []) if isinstance(r, dict))
+        for role_id in mapped:
+            if role_id.strip() and rbac.is_admin_role(role_id.strip()):
+                raise PolicyError(f"{sec} cannot map directory or SSO users to the administrator-class role {role_id.strip()!r}")
+
+    if toggles["saml_sso"] and not str(pol["saml"].get("idp_entity_id") or "").strip():
+        raise PolicyError("Cannot enable saml_sso without idp_entity_id (the IdP entity ID every assertion's Issuer must match)")
 
     if toggles.get("mtls_enabled") and not demo.is_on():
         if not (config.paths().etc / "enterprise" / "mtls_ca.pem").is_file():

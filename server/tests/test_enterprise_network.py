@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from starlette.applications import Starlette
+from starlette.datastructures import Headers
 from starlette.testclient import TestClient
 
 from filament_kit import config, pairing, setup_page
@@ -32,7 +33,7 @@ def _fake_request(peer_ip: str, xff: str = ""):
         headers["x-forwarded-for"] = xff
     return SimpleNamespace(
         client=SimpleNamespace(host=peer_ip),
-        headers=headers,
+        headers=Headers(headers),   # a real request's headers: every X-Forwarded-For line is read (F-018)
     )
 
 

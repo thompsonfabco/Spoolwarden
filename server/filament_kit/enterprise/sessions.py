@@ -21,11 +21,13 @@ from .. import config, demo
 from . import rbac
 from .policy import DEFAULTS, _locked_file, _read_nofollow, _write_atomic, load_policy
 
-SESSION_COOKIE = "fk_session"
+SESSION_COOKIE = "__Host-fk_session"   # __Host-: Secure, Path=/, no Domain, so no sibling host or plain-http page can set it
 PKCE_TTL_S = 120
 MFA_CHALLENGE_TTL_S = 180
 _DEFAULT_CLIENT_ABS_S = 7776000
 _DEFAULT_MAX_SESSIONS_PER_USER = 10
+# Sign-in methods whose client tokens take the `sso_client_*` lifetimes of the policy.
+_SSO_AUTH_METHODS = frozenset({"saml", "oidc", "ldap"})
 
 _RATE_LIMIT_LOCK = threading.Lock()
 _RATE_LIMIT_BUCKETS: dict[tuple[str, str], collections.deque[float]] = {}
@@ -118,6 +120,9 @@ def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict], list[dict]]
                 "code_challenge": el.attrib.get("code_challenge", ""),
                 "redirect_uri": el.attrib.get("redirect_uri", ""),
                 "expires_at": float(el.attrib.get("expires_at", "0")),
+                "auth_method": el.attrib.get("auth_method", ""),
+                "saml_name_id": el.attrib.get("saml_name_id", ""),
+                "saml_session_index": el.attrib.get("saml_session_index", ""),
             }
         )
 
@@ -182,7 +187,10 @@ def _render_sessions_xml(
             f"client_type={quoteattr(_strip_ctrl(p['client_type']))} "
             f"code_challenge={quoteattr(_strip_ctrl(p['code_challenge']))} "
             f"redirect_uri={quoteattr(_strip_ctrl(p['redirect_uri']))} "
-            f"expires_at={quoteattr(repr(float(p['expires_at'])))}/>"
+            f"expires_at={quoteattr(repr(float(p['expires_at'])))} "
+            f"auth_method={quoteattr(_strip_ctrl(p.get('auth_method', '')))} "
+            f"saml_name_id={quoteattr(_strip_ctrl(p.get('saml_name_id', '')))} "
+            f"saml_session_index={quoteattr(_strip_ctrl(p.get('saml_session_index', '')))}/>"
         )
     for c in mfa_challenges:
         lines.append(
@@ -215,8 +223,13 @@ def create_session(
     must_change_password: bool | None = None,
     mfa_enrolled: bool | None = None,
     mfa_enroll_required: bool = False,
+    sso_lifetime: bool | None = None,
 ) -> tuple[str, dict]:
-    """Create a new browser or client session and return `(raw_token, session_dict)`."""
+    """Create a new browser or client session and return `(raw_token, session_dict)`.
+
+    A client session of an SSO sign-in (`auth_method` saml/oidc/ldap, or `sso_lifetime=True`) takes the policy's
+    `sso_client_sliding_s`/`sso_client_abs_s` lifetimes.
+    """
     if kind not in ("browser", "client"):
         raise SessionError(f"Invalid session kind: {kind!r}")
     pol = policy if policy is not None else load_policy()
@@ -225,6 +238,11 @@ def create_session(
     abs_s = int(scfg.get("browser_abs_s", DEFAULTS["sessions"]["browser_abs_s"]))
     sliding_s = int(scfg.get("client_sliding_s", DEFAULTS["sessions"]["client_sliding_s"]))
     client_abs_s = int(scfg.get("client_abs_s", _DEFAULT_CLIENT_ABS_S))
+    if sso_lifetime is None:
+        sso_lifetime = str(auth_method or "") in _SSO_AUTH_METHODS
+    if kind == "client" and sso_lifetime:
+        sliding_s = int(scfg.get("sso_client_sliding_s", DEFAULTS["sessions"]["sso_client_sliding_s"]))
+        client_abs_s = int(scfg.get("sso_client_abs_s", DEFAULTS["sessions"]["sso_client_abs_s"]))
     max_sessions = int(scfg.get("max_sessions_per_user", _DEFAULT_MAX_SESSIONS_PER_USER))
 
     now = time.time()
@@ -516,8 +534,21 @@ def list_sessions(user_id: str | None = None) -> list[dict]:
     ]
 
 
-def create_pkce_code(user: dict, client_type: str, code_challenge: str, redirect_uri: str) -> str:
-    """Create a 120-second single-use PKCE authorization code bound to `code_challenge` (S256)."""
+def create_pkce_code(
+    user: dict,
+    client_type: str,
+    code_challenge: str,
+    redirect_uri: str,
+    *,
+    auth_method: str = "",
+    saml_name_id: str = "",
+    saml_session_index: str = "",
+) -> str:
+    """Create a 120-second single-use PKCE authorization code bound to `code_challenge` (S256).
+
+    `auth_method` is how the user signed in; with a SAML sign-in the NameID and SessionIndex are carried into the
+    client session the code is exchanged for, so SAML single logout also ends it.
+    """
     if not code_challenge or not isinstance(code_challenge, str):
         raise SessionError("code_challenge is required")
     if not redirect_uri or not isinstance(redirect_uri, str):
@@ -534,6 +565,9 @@ def create_pkce_code(user: dict, client_type: str, code_challenge: str, redirect
         "code_challenge": _strip_ctrl(code_challenge.strip()),
         "redirect_uri": _strip_ctrl(redirect_uri),
         "expires_at": now + PKCE_TTL_S,
+        "auth_method": _strip_ctrl(auth_method),
+        "saml_name_id": _strip_ctrl(saml_name_id),
+        "saml_session_index": _strip_ctrl(saml_session_index),
     }
 
     path = _sessions_path()
@@ -613,6 +647,9 @@ def exchange_pkce_code(
         policy=pol,
         must_change_password=bool(u.get("must_change_password")) or expired,
         mfa_enrolled=bool(u.get("mfa_enabled", False)),
+        saml_name_id=matched.get("saml_name_id", ""),
+        saml_session_index=matched.get("saml_session_index", ""),
+        sso_lifetime=matched.get("auth_method", "") in _SSO_AUTH_METHODS or u.get("source", "local") != "local",
     )
 
 

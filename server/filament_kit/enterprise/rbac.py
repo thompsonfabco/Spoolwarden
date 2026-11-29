@@ -405,9 +405,13 @@ def is_admin_role(role_id: str) -> bool:
     """Return True if `role_id` is `administrator` or grants RW on enterprise.*, system.*, or devices.paired."""
     if (role_id or "").strip().lower() == "administrator":
         return True
-    perms = effective_permissions(role_id)
+    return is_admin_permissions(effective_permissions(role_id))
+
+
+def is_admin_permissions(perms: dict) -> bool:
+    """Return True if a `{fn_key: level}` map is admin-class (the rule of `is_admin_role`)."""
     return any(
-        (fn.startswith("enterprise.") or fn.startswith("system.") or fn == "devices.paired") and lvl >= RW
+        (fn.startswith("enterprise.") or fn.startswith("system.") or fn == "devices.paired") and int(lvl) >= RW
         for fn, lvl in perms.items()
     )
 

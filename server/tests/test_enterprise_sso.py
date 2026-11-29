@@ -66,10 +66,11 @@ def _install_fake_ldap3(
     entry_list = list(entries) if entries is not None else []
 
     class FakeTls:
-        def __init__(self, validate=None, ca_certs_data=None):
+        def __init__(self, validate=None, ca_certs_data=None, valid_names=None):
             self.validate = validate
             self.ca_certs_data = ca_certs_data
-            recorded["tls"].append({"validate": validate, "ca_certs_data": ca_certs_data})
+            self.valid_names = valid_names
+            recorded["tls"].append({"validate": validate, "ca_certs_data": ca_certs_data, "valid_names": valid_names})
 
     class FakeServer:
         def __init__(self, url, use_ssl=False, tls=None, get_info=None):
@@ -473,6 +474,7 @@ def test_saml_process_acs_response_success_and_replay_rejection():
     idp_cert_pem, idp_key_pem = _generate_self_signed_idp_keypair()
     cfg = {
         "sp_base_url": "https://hub.example.com",
+        "idp_entity_id": "https://idp.example.com/metadata",
         "idp_sso_url": "https://idp.example.com/sso",
         "idp_cert_pem": idp_cert_pem,
         "role_attr": "groups",
@@ -492,12 +494,15 @@ def test_saml_process_acs_response_success_and_replay_rejection():
 
     info = saml_auth.process_acs_response(resp_b64, cfg)
     assert info == {
-        "external_id": "ext-alice-123",
+        "external_id": "https://idp.example.com/metadata|ext-alice-123",
+        "name_id": "ext-alice-123",
         "username": "alice",
         "display_name": "Alice SAML",
         "email": "alice@example.com",
         "role": "admin",
         "groups": ["FleetAdmins"],
+        "session_index": "",
+        "in_response_to": req_id,
     }
 
     # Replay of the same InResponseTo must be rejected.
@@ -511,6 +516,7 @@ def test_saml_process_acs_response_rejections():
     other_cert_pem, other_key_pem = _generate_self_signed_idp_keypair()
     cfg = {
         "sp_base_url": "https://hub.example.com",
+        "idp_entity_id": "https://idp.example.com/metadata",
         "idp_sso_url": "https://idp.example.com/sso",
         "idp_cert_pem": idp_cert_pem,
     }
@@ -632,6 +638,7 @@ def test_saml_signed_authn_request_and_idp_certs_rollover():
     cert2, key2 = _generate_self_signed_idp_keypair()
     rollover_cfg = {
         "sp_base_url": "https://hub.example.com",
+        "idp_entity_id": "https://idp.example.com/metadata",
         "idp_sso_url": "https://idp.example.com/sso",
         "idp_certs_pem": [cert1, cert2],
     }

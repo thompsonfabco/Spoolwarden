@@ -10,3 +10,13 @@ Type=oneshot
 TimeoutStartSec=60min
 # %i, not %I: the name goes through unchanged, and the job checks it against the closed list
 ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.setup_helper job-run %i
+# Hardening that leaves a job's root work alone (F-059): it installs packages (apt, pip), writes /etc, /opt and the
+# state folders, reloads udev (udevadm trigger writes /sys) and restarts units, so no ProtectSystem, no
+# ProtectKernelTunables/ProtectKernelModules (/sys, /usr/lib/modules) and no RestrictSUIDSGID (packages hold setuid
+# files); no PrivateTmp: the settings' save lock is in /tmp, shared with the root command line.
+NoNewPrivileges=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+LockPersonality=yes
+RestrictRealtime=yes

@@ -338,12 +338,20 @@ def test_open_lock_does_not_follow_a_link(kit, tmp_path):
 
 
 @LINUX
-def test_give_to_state_owner_does_not_follow_a_link(kit, monkeypatch):
+def test_give_to_state_owner_does_not_follow_a_link(kit, tmp_path, monkeypatch):
+    target = tmp_path / "root-file"
+    target.write_text("x", encoding="utf-8")
+    (kit / "state" / "anything").symlink_to(target)
     calls = []
     monkeypatch.setattr(pairing.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(pairing.os, "chown", lambda p, u, g, **kw: calls.append(kw))
-    pairing.give_to_state_owner(kit / "state" / "anything")
-    assert calls == [{"follow_symlinks": False}]
+    monkeypatch.setattr(pairing.os, "chown", lambda p, u, g, **kw: calls.append(("chown", kw)))
+    monkeypatch.setattr(pairing.os, "fchown", lambda fd, u, g: calls.append(("fchown", os.fstat(fd).st_ino)))
+    try:        # by name without following the link (lchown), or through a descriptor that refuses the link
+        pairing.give_to_state_owner(kit / "state" / "anything")
+    except OSError:
+        pass
+    assert all(c == ("chown", {"follow_symlinks": False}) for c in calls if c[0] == "chown"), calls
+    assert ("fchown", os.stat(target).st_ino) not in calls, calls
 
 
 @LINUX

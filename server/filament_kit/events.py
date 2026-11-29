@@ -8,6 +8,9 @@ Layout under `<state>/events/`:
   next-id          the counter: the id the next event gets. It is raised before the event is appended, so a crash
                    can lose an id but never reuse one
   .lock            the lock file two processes (the Hub service and the command line) take around a write
+  chain-head.xml   the id and hash of the newest security event (event_kinds.is_security): each one is hash-chained
+                   when written (its `prev-hash` and `hash`), so an edit or a deletion breaks the chain
+  <name>.xml       a note a reader of the store keeps beside it (siem-cursor.xml: what the SIEM has been sent)
 
 Owner and mode: whoever writes first (the Hub, or root: the command line, the installer), every directory and
 file the store creates or touches belongs to the owner of the state folder, files 0644 and the events directory with
@@ -22,6 +25,8 @@ from __future__ import annotations
 
 import copy
 import errno
+import hashlib
+import json
 import logging
 import os
 import re
@@ -53,6 +58,10 @@ _EVENT = re.compile(r"<event\b.*?</event>", re.S)
 _BAD_CHARS = re.compile("[^\u0009\u000a\u000d -퟿-�\U00010000-\U0010ffff]")
 _END = b"</event>\n"
 FILE_MODE = 0o644
+CHAIN_FILE = "chain-head.xml"
+ZERO_HASH = "0" * 64
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_NOTE = re.compile(r"^[a-z][a-z-]{0,40}\.xml$")
 RETRY_REPLACE = os.name == "nt"        # Windows refuses a rename over a file another process has open (a reader)
 REPLACE_TRIES, REPLACE_PAUSE = 40, 0.025
 
@@ -165,6 +174,30 @@ def _utc(now: datetime | None) -> datetime:
     return iso_time.utc_now(now)
 
 
+# ---------------------------------------------------------------- the hash chain
+
+def _same_text(v):
+    """A stored text as a reader gets it back: an XML parser turns a CR (and CR LF) in element text into LF."""
+    return v.replace("\r\n", "\n").replace("\r", "\n") if isinstance(v, str) else v
+
+
+def chain_payload(ev: dict) -> str:
+    """What an event's `entry_hash` covers: every stored field but the hashes, as canonical JSON (hashed, never
+    stored). An export carries this text, so anyone can recompute the chain."""
+    body = {"id": int(ev["id"]), "at": ev["at"], "kind": ev["kind"], "severity": ev["severity"],
+            "subject": {f: _same_text((ev.get("subject") or {}).get(f, "")) for f in ("type", "id", "name")},
+            "actor": {f: _same_text((ev.get("actor") or {}).get(f, "")) for f in ("type", "id", "name")},
+            "data": {k: _same_text(v) for k, v in (ev.get("data") or {}).items()},
+            "condition": ev.get("condition") or None}
+    if ev.get("undo_of") is not None:
+        body["undo_of"] = int(ev["undo_of"])
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def chain_hash(prev_hash: str, payload: str) -> str:
+    return hashlib.sha256((prev_hash + payload).encode("utf-8")).hexdigest()
+
+
 # ---------------------------------------------------------------- elements
 
 def _same(ev: dict) -> tuple:
@@ -192,6 +225,8 @@ def _element(ev: dict) -> ET.Element:
         a["condition"], a["state"] = ev["condition"]["key"], ev["condition"]["state"]
     if ev.get("undo_of") is not None:
         a["undo-of"] = str(ev["undo_of"])
+    if ev.get("entry_hash"):
+        a["prev-hash"], a["hash"] = ev.get("prev_hash") or ZERO_HASH, ev["entry_hash"]
     el = ET.Element("event", a)
     for name, value in ev["data"].items():
         ET.SubElement(el, "v", {"name": name}).text = value
@@ -215,6 +250,8 @@ def _event(el: ET.Element) -> dict | None:
         undo_of = el.get("undo-of")
         if undo_of is not None and undo_of != "":
             ev["undo_of"] = int(undo_of)
+        if el.get("hash"):
+            ev["prev_hash"], ev["entry_hash"] = el.get("prev-hash", ""), el.get("hash", "")
         return ev
     except (TypeError, ValueError):
         return None
@@ -554,17 +591,79 @@ class EventStore:
         with tlock:
             self._ensure_root()
             month = self.root / f"{ev['at'][:7]}.xml"
-            for f in (month, self.root / "next-id", self.root / "conditions.xml"):
+            for f in (month, self.root / "next-id", self.root / "conditions.xml", self.root / CHAIN_FILE):
                 _refuse_link(f)                              # before anything is written
             with _FileLock(self.root / ".lock", needed=True, give=self._give):
                 n = self._counter()
                 ev["id"] = n
+                chained = event_kinds.is_security(ev["kind"])
+                if chained:                              # chained at write: an edit later breaks the chain
+                    ev["prev_hash"] = self._chain_head()
+                    ev["entry_hash"] = chain_hash(ev["prev_hash"], chain_payload(ev))
                 self._put_counter(n + 1)
                 self._append(month, ev["at"][:7], _dump(_element(ev)))
+                if chained:
+                    self._put_chain_head(ev)
                 self._conditions_for(ev)
         with cond:
             cond.notify_all()
         return ev
+
+    # ---- the hash chain of the security events
+    def _newest_chained(self) -> dict | None:
+        return max((e for p in self._months() for e in _read_file(p) if e.get("entry_hash")),
+                   key=lambda e: e["id"], default=None)
+
+    def _chain_head(self) -> str:
+        """The hash the next security event chains to: the newest chained event's in the month files, unless
+        chain-head.xml names a later one (events cut off the end of the log: the chain then shows the break)."""
+        newest = self._newest_chained()
+        head = self.read_note(CHAIN_FILE)
+        if head is not None and _HEX64.match(head.get("hash", "")):
+            try:
+                head_id = int(head.get("id", "0"))
+            except ValueError:
+                head_id = 0
+            if newest is None or head_id > newest["id"]:
+                return head.get("hash")
+        return newest["entry_hash"] if newest is not None else ZERO_HASH
+
+    def _put_chain_head(self, ev: dict) -> None:
+        try:
+            el = ET.Element("chain", {"version": VERSION, "id": str(ev["id"]), "hash": ev["entry_hash"]})
+            self._atomic(self.root / CHAIN_FILE, _dump(el) + b"\n")
+        except (OSError, EventError) as e:      # the event is written; the month files still hold the head
+            log.warning("event %s is written but %s was not updated (%s)", ev["id"], CHAIN_FILE, e)
+
+    def chain_head(self) -> dict:
+        """{"id", "hash"} of the newest chained event (id 0 and the zero hash when there is none): what an anchor
+        sends to the SIEM."""
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            self._guard()
+            newest = self._newest_chained()
+        if newest is not None:
+            return {"id": newest["id"], "hash": newest["entry_hash"]}
+        return {"id": 0, "hash": ZERO_HASH}
+
+    # ---- notes kept beside the store
+    def read_note(self, name: str) -> ET.Element | None:
+        """The root element of `<name>` (an XML file beside the month files), None when missing or unreadable."""
+        if not _NOTE.match(name):
+            raise EventError(f"{name!r} is not a note name.")
+        try:
+            return ET.fromstring(_read_bytes(self.root / name))
+        except (OSError, EventError, ET.ParseError):
+            return None
+
+    def write_note(self, name: str, el: ET.Element) -> None:
+        """Replace `<name>` atomically (never through a link; the store's owner and mode)."""
+        if not _NOTE.match(name) or name in ("conditions.xml", CHAIN_FILE):
+            raise EventError(f"{name!r} is not a note name.")
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            self._ensure_root()
+            self._atomic(self.root / name, _dump(el) + b"\n")
 
     @staticmethod
     def _apply(conds: dict[str, dict], ev: dict) -> bool:
