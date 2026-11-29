@@ -312,11 +312,10 @@ def _units(mods: Iterable[str]) -> dict[str, str]:
     return out
 
 
-def _walk_fd(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) -> None:
-    """One folder of `_walk` through its descriptor `dfd`, as os.walk would go (its folders, its files, then into each
-    folder): a folder is entered by name below `dfd` without following a link and must still be the folder that was
-    listed, a file is read only when it is a regular file with one name opened without following a link (X-01: a
-    folder or file the service user swaps for a link during the walk is never read through)."""
+def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) -> list[tuple[str, os.stat_result, str]]:
+    """One folder of `_walk` through its descriptor `dfd`, as os.walk lists it (its folders, then its files); the
+    folders to go into next, with what lstat saw of each. A file is read only when it is a regular file with one name
+    opened without following a link (X-01)."""
     try:
         rfd = safe_fs.reopen_dir(dfd, rel_dir or name)
         try:
@@ -324,7 +323,7 @@ def _walk_fd(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) -> 
         finally:
             os.close(rfd)
     except OSError:                 # as os.walk: a folder that cannot be listed is left out
-        return
+        return []
     folders, files = [], []
     for e in entries:
         st = nofollow.lstat_at(e, dfd)
@@ -355,16 +354,40 @@ def _walk_fd(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) -> 
                 nofollow.skipped(f"{name}/{rel}", "changed while it was being read")
                 continue
             w.file(name, rel, src, fst.st_mtime, fst.st_mode, *_names(fst))
-    for d, dst, rel in keep:
-        try:
-            sub = safe_fs.open_dir_at(dfd, d, dst, f"{name}/{rel}")
-        except OSError as e:
-            nofollow.skipped(f"{name}/{rel}", f"not walked ({e.strerror or e})")
-            continue
-        try:
-            _walk_fd(w, name, sub, rel, encrypted)
-        finally:
-            os.close(sub)
+    return keep
+
+
+def _walk_fd(w: _Writer, name: str, top: int, encrypted: bool) -> None:
+    """`_walk` below the root folder `top`, in os.walk's order, with an explicit stack (no recursion: any depth of
+    folders the service user makes is walked, X-01). Each folder is entered by name below its parent's descriptor
+    without following a link and must still be the folder that was listed. A parent's descriptor is closed as soon as
+    none of its folders is left to enter, so a chain of folders holds a few descriptors, not one per level."""
+    frames: list[list] = [[top, False, _walk_one(w, name, top, "", encrypted), 0]]   # [fd, close it, folders, next]
+    try:
+        while frames:
+            fr = frames[-1]
+            if fr[3] >= len(fr[2]):
+                frames.pop()
+                if fr[1]:
+                    os.close(fr[0])
+                continue
+            d, dst, rel = fr[2][fr[3]]
+            fr[3] += 1
+            try:
+                sub = safe_fs.open_dir_at(fr[0], d, dst, f"{name}/{rel}")
+            except OSError as e:
+                nofollow.skipped(f"{name}/{rel}", f"not walked ({e.strerror or e})")
+                continue
+            if fr[3] >= len(fr[2]):         # nothing more to enter in the parent: let it go now
+                frames.pop()
+                if fr[1]:
+                    os.close(fr[0])
+            frames.append([sub, True, [], 0])
+            frames[-1][2] = _walk_one(w, name, sub, rel, encrypted)
+    finally:
+        for fr in frames:
+            if fr[1]:
+                os.close(fr[0])
 
 
 def _walk(w: _Writer, *, encrypted: bool = True) -> None:
@@ -377,7 +400,7 @@ def _walk(w: _Writer, *, encrypted: bool = True) -> None:
             try:
                 st = os.fstat(dfd)
                 w.folder(name, "", st.st_mode, *_names(st))
-                _walk_fd(w, name, dfd, "", encrypted)
+                _walk_fd(w, name, dfd, encrypted)
             finally:
                 os.close(dfd)
         return
