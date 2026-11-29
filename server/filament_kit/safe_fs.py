@@ -301,7 +301,31 @@ def rename(src, dst) -> None:
         os.close(dfd)
 
 
-def link(src, dst) -> None:
+def open_read(path, flags: int = os.O_RDONLY, *, transient: frozenset = frozenset()) -> int:
+    """A read descriptor of the regular file `path`. As root its folder is walked from the trusted root and the file
+    opened through it like open_file: never a link, a FIFO or device, nor a file with a second name (st_nlink > 1: a
+    hard link the service user made to a file of root's while fs.protected_hardlinks is off), except a file whose
+    (st_dev, st_ino) is in `transient`: this process's own move, which names it twice for a moment (E13). Not root:
+    os.open with O_NOFOLLOW where there is one."""
+    path = _abs(path)
+    if not _as_root():
+        return os.open(path, flags | NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    dfd = open_dir_of(path.parent)
+    try:
+        seen = nofollow.lstat_at(path.name, dfd)
+        if seen is not None and stat.S_ISREG(seen.st_mode) and seen.st_nlink > 1                 and (seen.st_dev, seen.st_ino) in transient:
+            fd = os.open(path.name, flags | NOFOLLOW | CLOEXEC | getattr(os, "O_NONBLOCK", 0), dir_fd=dfd)
+            got = os.fstat(fd)
+            if (got.st_dev, got.st_ino) != (seen.st_dev, seen.st_ino) or not stat.S_ISREG(got.st_mode):
+                os.close(fd)
+                raise _refuse(path, "changed while it was being opened")
+            return fd
+        return open_file(dfd, path.name, flags, where=path)
+    finally:
+        os.close(dfd)
+
+
+def link(src, dst) -> tuple[int, int] | None:
     """A second name `dst` for the file `src`, both in one folder, never for what a link at `src` points to
     (follow_symlinks=False: a link swapped in at `src` gets the new name, not its target). As root through the folder's
     descriptor (P1)."""
@@ -311,22 +335,169 @@ def link(src, dst) -> None:
     if not _as_root():
         if os.name == "nt":                 # Windows: no follow_symlinks for links; a dev machine, no other user
             os.link(src, dst)
-            return
+            return None
         os.link(src, dst, follow_symlinks=False)
-        if not stat.S_ISREG(os.lstat(dst).st_mode):         # a link swapped in at `src`: its new name goes again
+        got = os.lstat(dst)
+        if not stat.S_ISREG(got.st_mode):                   # a link swapped in at `src`: its new name goes again
             os.unlink(dst)
             raise _refuse(src, "a link or not a regular file")
-        return
+        return got.st_dev, got.st_ino
     dfd = open_dir_of(src.parent)
     try:
         _step("link", src)
         os.link(src.name, dst.name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
         got = nofollow.lstat_at(dst.name, dfd)
-        if got is not None and not stat.S_ISREG(got.st_mode):
-            os.unlink(dst.name, dir_fd=dfd)
+        if got is None or not stat.S_ISREG(got.st_mode):
+            if got is not None:
+                os.unlink(dst.name, dir_fd=dfd)
             raise _refuse(src, "a link or not a regular file")
+        return got.st_dev, got.st_ino
     finally:
         os.close(dfd)
+
+
+# ---- the path gateway (E12): the modules in the P1 scope reach the file system only through these and the
+# descriptor functions above. As root each walks the folder from its trusted root (no link on the way) and acts on the
+# last name through that folder's descriptor, never through a link; for any other process (the kit server, the web
+# unit, a dev machine, Windows) it is the plain path operation it replaces.
+
+def mkdir_at(dir_fd: int, name: str, mode: int = 0o700) -> bool:
+    """mkdir of `name` in the folder `dir_fd` (mkdir never follows a link at the name); False when it was there."""
+    try:
+        os.mkdir(name, mode, dir_fd=dir_fd)
+        return True
+    except FileExistsError:
+        return False
+
+
+def unlink_at(dir_fd: int, name: str) -> None:
+    """Remove the name `name` in the folder `dir_fd` (the name itself, never a link's target); missing is fine."""
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+
+
+def listdir_fd(fd: int) -> list[str]:
+    """The names in the folder of the read descriptor `fd`."""
+    return os.listdir(fd)
+
+
+def lstat(path) -> os.stat_result | None:
+    """lstat of `path` (None when it or a folder on the way is missing)."""
+    path = _abs(path)
+    if not _as_root():
+        try:
+            return os.lstat(path)
+        except FileNotFoundError:
+            return None
+    try:
+        dfd = open_dir_of(path.parent)
+    except FileNotFoundError:
+        return None
+    try:
+        return nofollow.lstat_at(path.name, dfd)
+    finally:
+        os.close(dfd)
+
+
+def is_file(path) -> bool:
+    st = lstat(path)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def is_link(path) -> bool:
+    st = lstat(path)
+    return st is not None and stat.S_ISLNK(st.st_mode)
+
+
+def open_path(path, flags: int, mode: int = 0o600) -> int:
+    """os.open of the regular file `path`, O_NOFOLLOW added. As root through its folder's descriptor (open_file: no
+    link, FIFO, device or hard-linked file, O_TRUNC only after the checks)."""
+    path = _abs(path)
+    if not _as_root():
+        return os.open(path, flags | NOFOLLOW | getattr(os, "O_BINARY", 0), mode)
+    dfd = open_dir_of(path.parent)
+    try:
+        return open_file(dfd, path.name, flags, mode, where=path)
+    finally:
+        os.close(dfd)
+
+
+def read_bytes(path, max_bytes: int | None = None) -> bytes:
+    """The bytes of the regular file `path` (open_read: as root never a link or a second name)."""
+    fd = open_read(path)
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read() if max_bytes is None else fh.read(max_bytes)
+
+
+def listdir(path) -> list[str]:
+    """The names in the folder `path`; as root the folder is reached from its trusted root, never through a link."""
+    path = _abs(path)
+    if not _as_root():
+        return os.listdir(path)
+    dfd = open_dir_of(path)
+    try:
+        rfd = reopen_dir(dfd, path)
+        try:
+            return os.listdir(rfd)
+        finally:
+            os.close(rfd)
+    finally:
+        os.close(dfd)
+
+
+def makedirs(path) -> None:
+    """mkdir -p; as root each missing part is made through its parent's descriptor (open_dir_of create)."""
+    path = _abs(path)
+    if not _as_root():
+        path.mkdir(parents=True, exist_ok=True)
+        return
+    os.close(open_dir_of(path, create=True))
+
+
+def fsync_dir(path) -> None:
+    """fsync the folder `path`, so a new name or a rename survives a power loss (POSIX only)."""
+    if os.name == "nt":
+        return
+    path = _abs(path)
+    if _as_root():
+        dfd = open_dir_of(path)
+        try:
+            fd = reopen_dir(dfd, path)
+        finally:
+            os.close(dfd)
+    else:
+        fd = os.open(path, os.O_RDONLY | DIRECTORY | CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def chmod(path, mode: int) -> None:
+    """The mode of `path`; as root through descriptors (change). Elsewhere the plain chmod (Windows, dev)."""
+    if _as_root():
+        change(path, mode=mode)
+    else:
+        os.chmod(path, mode)
+
+
+def chown(path, uid: int, gid: int) -> None:
+    """The owner of `path`; as root through descriptors (change), never through a link. Elsewhere lchown."""
+    if _as_root():
+        change(path, uid=uid, gid=gid)
+    else:
+        os.lchown(path, uid, gid)
+
+
+def rmtree(path) -> None:
+    """Remove the folder `path` and everything below; shutil.rmtree works by descriptors on Linux and never follows
+    a link (shutil.rmtree.avoids_symlink_attacks); a link at `path` itself is refused. Errors are ignored."""
+    import shutil
+    if is_link(path):
+        return
+    shutil.rmtree(path, ignore_errors=True)
 
 
 ROOT_LOCK_WAIT_S = 60.0     # how long root waits for a lock another process holds, then the operation fails (F-077)

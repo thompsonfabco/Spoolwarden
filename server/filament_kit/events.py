@@ -70,13 +70,10 @@ RETRY_REPLACE = os.name == "nt"        # Windows refuses a rename over a file an
 REPLACE_TRIES, REPLACE_PAUSE = 40, 0.025
 
 
-def _flag(name: str) -> int:
-    return getattr(os, name, 0)
-
-
-_READ = os.O_RDONLY | _flag("O_NOFOLLOW") | _flag("O_CLOEXEC") | _flag("O_BINARY")
-_OPEN = os.O_RDWR | _flag("O_NOFOLLOW") | _flag("O_CLOEXEC") | _flag("O_BINARY")
-_NEW = os.O_RDWR | os.O_CREAT | os.O_EXCL | _flag("O_NOFOLLOW") | _flag("O_CLOEXEC") | _flag("O_BINARY")
+_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+_READ = os.O_RDONLY | _FLAGS
+_OPEN = os.O_RDWR | _FLAGS
+_NEW = os.O_RDWR | os.O_CREAT | os.O_EXCL | _FLAGS
 
 
 class EventError(ValueError):
@@ -107,16 +104,17 @@ def _tmp_name(f: Path) -> Path:
 
 
 def _refuse_link(path: Path) -> None:
-    try:
-        if stat.S_ISLNK(os.lstat(path).st_mode):
-            raise EventError(f"{path.name} is a symbolic link, so the Hub does not use it. Remove the link.")
-    except FileNotFoundError:
-        pass
+    if safe_fs.is_link(path):
+        raise EventError(f"{path.name} is a symbolic link, so the Hub does not use it. Remove the link.")
 
 
 def _open(path: Path, flags: int, mode: int = FILE_MODE) -> int:
+    """A file of the web unit's own (outbox, push) or the Windows store, opened through safe_fs (O_NOFOLLOW; as root
+    through its folder's descriptor)."""
     try:
-        return os.open(path, flags, mode)
+        return safe_fs.open_path(path, flags, mode)
+    except safe_fs.Refused as e:
+        raise _store_error(Path(path).name, e) from None
     except OSError as e:
         if e.errno == errno.ELOOP:
             raise EventError(f"{path.name} is a symbolic link, so the Hub does not use it. Remove the link.") from None
@@ -131,13 +129,7 @@ def _read_bytes(path: Path) -> bytes:
 
 def _sync_dir(path: Path) -> None:
     """fsync the directory, so a new name or a rename survives a power loss (POSIX only)."""
-    if os.name == "nt":
-        return
-    fd = os.open(path, os.O_RDONLY | _flag("O_DIRECTORY") | _flag("O_CLOEXEC"))
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    safe_fs.fsync_dir(path)
 
 
 def _replace(tmp: Path, f: Path) -> None:
@@ -145,7 +137,7 @@ def _replace(tmp: Path, f: Path) -> None:
     tries = REPLACE_TRIES if RETRY_REPLACE else 1
     for i in range(tries):
         try:
-            os.replace(tmp, f)
+            safe_fs.rename(tmp, f)
             return
         except PermissionError as e:
             if i == tries - 1:
@@ -292,14 +284,14 @@ def _read_file(d: "_Dir", name: str) -> list[dict]:
     only the newest one changes)."""
     key = str(d.path / name)
     try:
-        st = d.lstat(name)
+        st = d.lstat_name(name)
         if st is None:
             raise FileNotFoundError(name)
         sig = (st.st_size, st.st_mtime_ns, st.st_ino)
         hit = _cache.get(key)
         if hit and hit[0] == sig:
             return hit[1]
-        evs = _parse(d.read(name))
+        evs = _parse(d.read_name(name))
         _cache[key] = (sig, evs)
         return evs
     except (OSError, EventError):
@@ -341,10 +333,10 @@ class _Dir:
         if not _anchored():
             _refuse_link(self.path)
             if create:
-                self.path.mkdir(parents=True, exist_ok=True)
+                safe_fs.makedirs(self.path)
                 _refuse_link(self.path)
-            self.parent = os.stat(self.path.parent)
-            self.owner = os.stat(self.path) if _is_state_root(self.path) else self.parent
+            self.parent = safe_fs.lstat(self.path.parent)
+            self.owner = safe_fs.lstat(self.path) if _is_state_root(self.path) else self.parent
             return
         name = self.path.name
         made = False
@@ -355,11 +347,7 @@ class _Dir:
         try:
             self.parent = os.fstat(pfd)
             if create:
-                try:
-                    os.mkdir(name, 0o700, dir_fd=pfd)     # its mode is set after, through its descriptor
-                    made = True
-                except FileExistsError:
-                    pass
+                made = safe_fs.mkdir_at(pfd, name, 0o700)     # its mode is set after, through its descriptor
             seen = nofollow.lstat_at(name, pfd)
             if seen is None:
                 raise FileNotFoundError(errno.ENOENT, "No such folder", str(self.path))
@@ -397,22 +385,22 @@ class _Dir:
     def __exit__(self, *exc) -> None:
         self.close()
 
-    def stat(self) -> os.stat_result:
-        return os.fstat(self.fd) if self.fd is not None else os.lstat(self.path)
+    def own_stat(self) -> os.stat_result:
+        return os.fstat(self.fd) if self.fd is not None else safe_fs.lstat(self.path)
 
-    def chmod(self, mode: int) -> None:
+    def set_mode(self, mode: int) -> None:
         if self.fd is not None:
             os.fchmod(self.fd, mode)
         else:
-            os.chmod(self.path, mode)
+            safe_fs.chmod(self.path, mode)
 
-    def chown(self, uid: int, gid: int) -> None:
+    def set_owner(self, uid: int, gid: int) -> None:
         if self.fd is not None:
             os.fchown(self.fd, uid, gid)
         else:
-            os.lchown(self.path, uid, gid)
+            safe_fs.chown(self.path, uid, gid)
 
-    def open(self, name: str, flags: int, mode: int = FILE_MODE) -> int:
+    def open_name(self, name: str, flags: int, mode: int = FILE_MODE) -> int:
         """A descriptor of the regular file `name` here (never a link, a FIFO, a device or a hard-linked file)."""
         if self.fd is None:
             return _open(self.path / name, flags, mode)
@@ -421,33 +409,30 @@ class _Dir:
         except safe_fs.Refused as e:
             raise _store_error(name, e) from None
 
-    def read(self, name: str) -> bytes:
-        with os.fdopen(self.open(name, _READ), "rb") as fh:
+    def read_name(self, name: str) -> bytes:
+        with os.fdopen(self.open_name(name, _READ), "rb") as fh:
             return fh.read()
 
-    def lstat(self, name: str) -> os.stat_result | None:
+    def lstat_name(self, name: str) -> os.stat_result | None:
         if self.fd is None:
-            try:
-                return os.lstat(self.path / name)
-            except FileNotFoundError:
-                return None
+            return safe_fs.lstat(self.path / name)
         return nofollow.lstat_at(name, self.fd)
 
-    def exists(self, name: str) -> bool:
-        return self.lstat(name) is not None
+    def has(self, name: str) -> bool:
+        return self.lstat_name(name) is not None
 
     def refuse_link(self, name: str) -> None:
-        st = self.lstat(name)
+        st = self.lstat_name(name)
         if st is not None and stat.S_ISLNK(st.st_mode):
             raise _store_error(name, OSError(errno.ELOOP, ""))
 
     def names(self) -> list[str]:
         try:
-            return os.listdir(self.fd if self.fd is not None else self.path)
+            return safe_fs.listdir_fd(self.fd) if self.fd is not None else safe_fs.listdir(self.path)
         except OSError:
             return []
 
-    def replace(self, src: str, dst: str) -> None:
+    def rename_name(self, src: str, dst: str) -> None:
         """Rename `src` to `dst` here, never over a link or a hard-linked file; on Windows a short bounded retry while
         a reader has `dst` open."""
         if self.fd is None:
@@ -467,14 +452,11 @@ class _Dir:
                     raise EventError(f"{dst} could not be replaced: another program keeps it open ({e}).") from None
                 time.sleep(REPLACE_PAUSE)
 
-    def unlink(self, name: str) -> None:
-        try:
-            if self.fd is not None:
-                os.unlink(name, dir_fd=self.fd)
-            else:
-                os.unlink(self.path / name)
-        except FileNotFoundError:
-            pass
+    def unlink_name(self, name: str) -> None:
+        if self.fd is not None:
+            safe_fs.unlink_at(self.fd, name)
+        else:
+            safe_fs.unlink(self.path / name, missing_ok=True)
 
     def sync(self) -> None:
         """fsync the folder, so a new name or a rename survives a power loss (POSIX only)."""
@@ -494,7 +476,7 @@ class _FileLock:
         self.path, self.needed, self.give, self.fd, self.d = path, needed, give, None, d
 
     def _open(self, flags: int) -> int:
-        return self.d.open(self.path.name, flags) if self.d is not None else _open(self.path, flags)
+        return self.d.open_name(self.path.name, flags) if self.d is not None else _open(self.path, flags)
 
     def __enter__(self):
         try:
@@ -584,14 +566,14 @@ class EventStore:
         owner: set through the folder's descriptor, which is returned (the caller closes it)."""
         d = _Dir(self.root, create=True)
         try:
-            st = d.stat()
+            st = d.own_stat()
             want = stat.S_IMODE(d.parent.st_mode) & DIR_MODE_MAX
             if stat.S_IMODE(st.st_mode) != want:
-                d.chmod(want)
+                d.set_mode(want)
             if _is_root():
                 uid, gid = _state_owner(d)
                 if (st.st_uid, st.st_gid) != (uid, gid):
-                    d.chown(uid, gid)
+                    d.set_owner(uid, gid)
         except BaseException:
             d.close()
             raise
@@ -621,7 +603,7 @@ class EventStore:
         n = 0
         if d is not None:
             try:
-                n = int(d.read("next-id").decode("ascii").strip()) - 1
+                n = int(d.read_name("next-id").decode("ascii").strip()) - 1
             except (OSError, ValueError, EventError):
                 n = 0
         top = max(n, self._high_water(d), *(e["id"] for e in self._load_conditions(d).values()), 0)
@@ -642,7 +624,7 @@ class EventStore:
         if d is None:
             return 0
         try:
-            return int(d.read("high-water").decode("ascii").strip())
+            return int(d.read_name("high-water").decode("ascii").strip())
         except (OSError, ValueError, EventError):
             return 0
 
@@ -662,7 +644,7 @@ class EventStore:
         for _ in range(20):
             tmp = _tmp_name(f).name
             try:
-                fd = d.open(tmp, _NEW)
+                fd = d.open_name(tmp, _NEW)
                 break
             except (FileExistsError, EventError):        # EventError: a link planted at that name
                 continue
@@ -674,11 +656,11 @@ class EventStore:
                 fh.flush()
                 os.fsync(fh.fileno())
                 self._give(fh.fileno(), d)
-            d.replace(tmp, f.name)
+            d.rename_name(tmp, f.name)
             d.sync()
         except BaseException:
             try:
-                d.unlink(tmp)
+                d.unlink_name(tmp)
             except OSError:
                 pass
             raise
@@ -686,9 +668,9 @@ class EventStore:
     def _append(self, d: _Dir, name: str, month: str, chunk: bytes) -> None:
         header = f'<events version="{VERSION}" month="{month}">\n'.encode("ascii")
         try:
-            fd, existed = d.open(name, _OPEN), True
+            fd, existed = d.open_name(name, _OPEN), True
         except FileNotFoundError:
-            fd, existed = d.open(name, _NEW), False
+            fd, existed = d.open_name(name, _NEW), False
         with os.fdopen(fd, "r+b") as fh:
             self._give(fh.fileno(), d)
             size = fh.seek(0, os.SEEK_END)
@@ -729,7 +711,7 @@ class EventStore:
         if d is None:
             return {}
         try:
-            root = ET.fromstring(d.read("conditions.xml"))
+            root = ET.fromstring(d.read_name("conditions.xml"))
         except (OSError, EventError, ET.ParseError):
             return {}
         out = {}
@@ -884,7 +866,7 @@ class EventStore:
         if d is None:
             return None
         try:
-            return ET.fromstring(d.read(name))
+            return ET.fromstring(d.read_name(name))
         except (OSError, EventError, ET.ParseError):
             return None
 
@@ -935,7 +917,7 @@ class EventStore:
             log.warning("event %s is written but conditions.xml was not updated (%s); it is repaired at the next "
                         "write or read", ev["id"], e)
             try:
-                if not d.exists("conditions-stale"):
+                if not d.has("conditions-stale"):
                     self._atomic(self.root / "conditions-stale", f"{ev['id']}\n".encode("ascii"), d)
             except (OSError, EventError):
                 pass
@@ -944,7 +926,7 @@ class EventStore:
         """If a marker says conditions.xml missed events, replay those from the month files (in id order), save, and
         remove the marker. Called under the file lock."""
         try:
-            first = int(d.read("conditions-stale").decode("ascii").strip())
+            first = int(d.read_name("conditions-stale").decode("ascii").strip())
         except (OSError, EventError):
             return
         except ValueError:
@@ -953,7 +935,7 @@ class EventStore:
         for ev in self._events_after(first - 1, (), d=d):
             self._apply(conds, ev)
         self._save_conditions(conds, d)
-        d.unlink("conditions-stale")
+        d.unlink_name("conditions-stale")
 
     # ---- read
     def last_id(self) -> int:
@@ -1096,7 +1078,7 @@ class EventStore:
         tlock, _ = _shared_for(self.root)
         with tlock:
             with self._reader() as d:
-                if d is not None and d.exists("conditions-stale"):
+                if d is not None and d.has("conditions-stale"):
                     try:
                         with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
                             self._heal(d)
@@ -1125,7 +1107,7 @@ class EventStore:
                     with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
                         self._atomic(self.root / "high-water", f"{self._counter(d) - 1}\n".encode("ascii"), d)
                         for name in old:                     # the highest id is recorded first: ids are never reused
-                            d.unlink(name)
+                            d.unlink_name(name)
                             _cache.pop(str(d.path / name), None)
                             gone.append(name)
                         d.sync()

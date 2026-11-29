@@ -16,7 +16,8 @@ import contextlib
 import contextvars
 import hashlib
 import os
-import shutil
+import secrets
+import stat
 import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -103,7 +104,7 @@ def is_on() -> bool:
     """True while the demo's marker file is there. A link is no marker (nothing is followed)."""
     try:
         m = folder() / MARKER
-        return m.is_file() and not m.is_symlink()
+        return safe_fs.is_file(m)                  # lstat: a link is no regular file
     except OSError:
         return False
 
@@ -112,10 +113,7 @@ def recorded(name: str) -> Path:
     """The path of something the Hub records, inside the demo's folder (`events`, `usage`, `locations.xml` ...).
     Callers use it instead of `<state>/<name>` while `is_on()`; the parent folder is made."""
     p = folder() / name
-    if safe_fs._as_root():          # root: each folder made through its parent's descriptor, never through a link (P1)
-        os.close(safe_fs.open_dir_of(p.parent, create=True))
-    else:
-        p.parent.mkdir(parents=True, exist_ok=True)
+    safe_fs.makedirs(p.parent)      # as root each folder made through its parent's descriptor, never a link (P1)
     return p
 
 
@@ -146,13 +144,31 @@ def _give_to_state_owner(root: Path) -> None:
     service can write them; nothing is followed through a link."""
     if getattr(os, "geteuid", lambda: -1)() != 0:
         return
-    st = root.parent.stat()
-    for p in [root, *root.rglob("*")]:
-        if not p.is_symlink():
-            try:                    # through descriptors from the state folder: a name swapped for a link is refused (P1)
-                safe_fs.change(p, uid=st.st_uid, gid=st.st_gid)
-            except (safe_fs.Refused, FileNotFoundError):
-                pass
+    st = safe_fs.lstat(root.parent)
+    if st is None:
+        return
+    for p in _tree(root):
+        try:                        # through descriptors from the state folder: a name swapped for a link is refused (P1)
+            safe_fs.chown(p, st.st_uid, st.st_gid)
+        except (safe_fs.Refused, FileNotFoundError):
+            pass
+
+
+def _tree(d: Path):
+    """`d`, its folders and regular files (links and anything else left out), listed through safe_fs."""
+    yield d
+    try:
+        names = safe_fs.listdir(d)
+    except OSError:
+        return
+    for n in sorted(names):
+        st = safe_fs.lstat(d / n)
+        if st is None:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            yield from _tree(d / n)
+        elif stat.S_ISREG(st.st_mode):
+            yield d / n
 
 
 def stop() -> None:
@@ -216,14 +232,14 @@ def start(now: datetime | None = None, *, spoolman=None, registry_load=None) -> 
             raise NotEmpty()
         from . import inventory
         d = folder()
-        d.mkdir(parents=True, exist_ok=True)
+        safe_fs.makedirs(d)
         inventory.seed(d / inventory.FILE)
         from . import printers
         printers.seed_usage(now)
         printers.rearm_all()
         root = ET.Element("demo", version=VERSION, started=_now(now))
-        fd, tmp_str = tempfile.mkstemp(dir=d, prefix=MARKER + ".", suffix=".tmp")
-        tmp = Path(tmp_str)
+        tmp = d / f"{MARKER}.{secrets.token_hex(6)}.tmp"
+        fd = safe_fs.open_path(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         try:
             with os.fdopen(fd, "wb") as fh:
                 ET.ElementTree(root).write(fh, encoding="utf-8", xml_declaration=True)
@@ -254,7 +270,7 @@ def leave() -> dict:
         except (OSError, events.EventError):
             pass
         safe_fs.unlink(d / MARKER, missing_ok=True)  # off first, so a half-deleted folder is no demo
-        shutil.rmtree(d, ignore_errors=True)
+        safe_fs.rmtree(d)
         from . import printers
         printers.switched()                          # and opens them again for the real registry
         return {"demo": False}
@@ -263,7 +279,7 @@ def leave() -> dict:
 def started() -> str | None:
     from ..bridge import xmlfile          # not at the top: events.py imports this module and must not need defusedxml
     try:
-        root = xmlfile.fromstring((folder() / MARKER).read_bytes())
+        root = xmlfile.fromstring(safe_fs.read_bytes(folder() / MARKER))
         return root.get("started")
     except Exception:  # noqa: BLE001 - no marker, or one that cannot be read: no time to show
         return None

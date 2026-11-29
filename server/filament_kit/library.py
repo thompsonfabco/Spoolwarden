@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, config, demo, event_sink, release
+from . import __version__, config, demo, event_sink, release, safe_fs
 from .pairing import _write_atomic, give_to_state_owner, make_state_dir, open_lock
 
 try:
@@ -323,7 +323,7 @@ def _local_dir() -> Path:
 
 def _read_json(path: Path):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(safe_fs.read_bytes(path).decode("utf-8"))      # as root (apply) never through a link
     except (OSError, ValueError):
         return None
 
@@ -351,7 +351,7 @@ def _pointer(name: str) -> dict | None:
     p = _read_state(name)
     if not (isinstance(p, dict) and isinstance(p.get("dir"), str) and VERSION_DIR.fullmatch(p["dir"])):
         return None
-    if not (_dir() / "versions" / p["dir"] / "index.json").is_file():
+    if not safe_fs.is_file(_dir() / "versions" / p["dir"] / "index.json"):
         return None
     return p
 
@@ -497,7 +497,7 @@ def _local_damaged(xp: Path) -> bool:
     """The XML form of an owner's entry exists and cannot be read."""
     from .profiles import statexml   # not at the top: the release builder imports this module without defusedxml
     try:
-        statexml.loads(xp.read_bytes(), "entry")
+        statexml.loads(safe_fs.read_bytes(xp), "entry")
     except FileNotFoundError:
         return False
     except (OSError, statexml.StateXmlError):
