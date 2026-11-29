@@ -65,7 +65,7 @@ def _apply_file_perms(fd: int, path: Path) -> None:
     if not perms.supported():
         return
     key = perms.key_of(path)
-    if key and perms.entry(key) is not None:
+    if key and perms.lookup(key) is not None:
         perms.apply(key, fd)
         return
     if getattr(os, "geteuid", lambda: -1)() == 0:
