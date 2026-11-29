@@ -6498,13 +6498,12 @@ def _cmd_enterprise_core(args) -> int:
         if target is None:
             _err_line(f"User {args.username!r} not found; nothing was changed")
             return 1
+        from .enterprise import root_mfa
         try:
-            users.set_user_mfa(target["id"], False, "", [], 0)
-        except (users.UserError, ValueError, KeyError) as e:
+            root_mfa.clear(target["id"])
+        except (users.UserError, ValueError, KeyError, OSError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
-        from .enterprise import root_mfa
-        root_mfa.clear(target["id"])            # the root helper's own copy of the factor goes too (I15)
         sessions.revoke_user_sessions(target["id"])
         sessions.clear_seals(target["id"])
         _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
