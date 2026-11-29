@@ -113,17 +113,20 @@ def enterprise_login_required() -> bool:
     return bool(policy.get_toggles().get("multiuser_login"))
 
 
-def hub_admin_check(kit_factory, username: str, password: str, code: str) -> str | None:
+def hub_admin_check(kit_factory, username: str, password: str, code: str, client: str = "") -> str | None:
     """An administrator's sign-in, checked by the Hub itself (its lockout, allow-list and second factor): POST
     /api/auth/login (then /api/auth/mfa/verify with `code`), the role read back from /api/auth/me, the session ended.
+    The browser's address `client` goes with it as one more proxy hop (X-Forwarded-For, vouched for by this unit's own
+    token in X-Spoolwarden-Web-Unit), so the Hub's admin allow-list is checked against the browser, not the loopback.
     None when the account is an administrator's (rbac.is_admin_role), else the catalogue key of the refusal."""
     if not username or not password:
         return "signin_admin_wrong"
     kit = kit_factory()
+    hop = {"X-Forwarded-For": client, "X-Spoolwarden-Web-Unit": kit._token()}
 
     def call(method: str, path: str, body: dict | None = None, token: str | None = None) -> dict:
         req = urllib.request.Request(kit.base + path, data=json.dumps(body).encode() if body is not None else None,
-                                     method=method, headers={"Content-Type": "application/json",
+                                     method=method, headers={"Content-Type": "application/json", **hop,
                                                              **({"Authorization": f"Bearer {token}"} if token else {})})
         return slots._http_json(req, 30, kit._ctx())
 
@@ -133,8 +136,12 @@ def hub_admin_check(kit_factory, username: str, password: str, code: str) -> str
             if not code:
                 return "signin_admin_code_needed"
             r = call("POST", "/api/auth/mfa/verify", {"mfa_token": r.get("mfa_token", ""), "code": code})
-    except urllib.error.HTTPError:
-        return "signin_admin_wrong"
+    except urllib.error.HTTPError as e:
+        try:
+            refused = json.loads(e.read() or b"{}").get("error")
+        except (ValueError, AttributeError):
+            refused = None
+        return "signin_admin_ip_denied" if refused == "admin_ip_denied" else "signin_admin_wrong"
     except (urllib.error.URLError, OSError, ValueError):
         return "signin_admin_unreachable"
     token = r.get("token") if isinstance(r, dict) else None

@@ -8,6 +8,8 @@ are refused by default under it. The route table is walked to prove that no non-
 from __future__ import annotations
 
 import asyncio
+import functools
+import json
 import re
 from types import SimpleNamespace
 
@@ -116,14 +118,14 @@ def test_an_allowed_legacy_device_gets_the_policy_role_least_by_default(sm):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     dev = _device()
     _toggles(multiuser_login=True, rbac=True, allow_legacy_device_tokens=True)
-    assert policy.load_policy()["devices"]["legacy_role"] == "sync"
+    assert policy.load_policy()["devices"]["legacy_role"] == "device"
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
-    r = c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500})
-    assert r.status_code == 403 and r.json()["message"] == "permission denied: spools.inventory required", r.text
-    assert c.delete("/api/printers/x", headers=_h(dev)).status_code == 403
+    assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500}).status_code == 404  # the phone app's
     assert c.get("/api/sync/state", headers=_h(dev)).status_code not in (401, 403)   # the PC sync keeps working
-    _device_roles(legacy_role="operator")
-    assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500}).status_code == 404
+    r = c.delete("/api/pair", headers=_h(dev))                                     # no administration
+    assert r.status_code == 403 and r.json()["message"] == "permission denied: devices.paired required", r.text
+    _device_roles(legacy_role="viewer")
+    assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500}).status_code == 403
 
 
 def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(sm):
@@ -140,12 +142,18 @@ def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(
 
 
 def test_rbac_alone_checks_a_paired_phone_against_its_role(sm):
-    """With RBAC on (multi-user login off) a paired phone is not blocked but is held to its role."""
-    dev = _device()
+    """With RBAC on (multi-user login off) a paired phone is not blocked: it keeps the phone app's calls under the
+    default role and is held to it (the refuter's six phone calls answered 403 under the `sync` default)."""
+    dev = _device("Pixel")
     _toggles(rbac=True)
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
-    assert c.get("/api/spools", headers=_h(dev)).status_code == 200
-    assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 1}).status_code == 403
+    for method, path, body in (("GET", "/api/printers", None), ("PATCH", "/api/spools/1", {"remaining_weight": 1}),
+                               ("POST", "/api/printers/1/slots/A1/load", {"spool_id": 1}),
+                               ("POST", "/api/intake/add", {"items": []}), ("GET", "/api/events", None),
+                               ("GET", "/api/storage", None)):
+        r = c.request(method, path, headers=_h(dev), json=body)
+        assert r.status_code not in (401, 403), (method, path, r.status_code, r.text)
+    assert c.delete("/api/pair", headers=_h(dev)).status_code == 403
 
 
 # ---------- F-009 / I3: web unit, intake, station and command-line tokens; the connector ----------
@@ -207,8 +215,8 @@ def test_station_cli_and_intake_tokens_get_roles_not_exemptions(sm):
     _toggles(multiuser_login=True)
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     assert c.get("/api/printers", headers=_h(cli_tok)).status_code not in (401, 403)
-    r = c.patch("/api/spools/1", headers=_h(cli_tok), json={"remaining_weight": 1})
-    assert r.status_code == 403 and "spools.inventory" in r.json()["message"], r.text
+    r = c.post("/api/printers/1/command", headers=_h(cli_tok), json={"action": "pause"})    # the CLI never commands
+    assert r.status_code == 403 and "printers.control" in r.json()["message"], r.text
     assert c.post("/api/station/save", headers=_h(station), json={}).status_code != 403
     _device_roles(station_role="viewer")
     r = c.post("/api/station/save", headers=_h(station), json={})
@@ -461,7 +469,7 @@ def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(monkeypat
 
 def test_the_devices_policy_section_round_trips_and_refuses_a_bad_role_id():
     pol = policy.load_policy()
-    assert pol["devices"] == {"legacy_role": "sync", "web_role": "device-web", "intake_role": "device-intake",
+    assert pol["devices"] == {"legacy_role": "device", "web_role": "device-web", "intake_role": "device-intake",
                               "station_role": "device-station", "cli_role": "device-cli", "ha_role": "device-ha"}
     pol["devices"]["legacy_role"] = "operator"
     policy.save_policy(pol)
@@ -490,7 +498,7 @@ def test_the_setup_page_saves_the_devices_section_through_the_helper(monkeypatch
 def test_the_command_line_shows_and_sets_the_device_settings(capsys, monkeypatch):
     assert cli.main(["enterprise", "devices"]) == 0
     out = capsys.readouterr().out
-    assert "blocked" in out and "legacy: role sync" in out
+    assert "blocked" in out and "legacy: role device" in out
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     assert cli.main(["enterprise", "devices", "--legacy", "allow", "--role", "legacy=viewer",
                      "--role", "station=device-station"]) == 0
@@ -514,8 +522,8 @@ def test_approving_the_connector_needs_an_administrator_under_multi_user_login(t
     store = auth.Store(tmp_path / "web" / "oauth.json")
     asked: list = []
 
-    def admin_check(username, password, code):
-        asked.append((username, password, code))
+    def admin_check(username, password, code, client):
+        asked.append((username, password, code, client))
         return None if (username, password) == ("boss", ADMIN_PW) else "signin_admin_wrong"
     routes = auth.login_routes(store, public, passfile, lan_cidrs=["192.168.1.0/24"], lockout=auth.Lockout(),
                                admin_required=lambda: True, admin_check=admin_check)
@@ -537,7 +545,7 @@ def test_approving_the_connector_needs_an_administrator_under_multi_user_login(t
                                "admin_password": ADMIN_PW, "admin_code": "123456"}, headers={"Origin": origin},
                follow_redirects=False)
     assert r.status_code == 302 and "code" in parse_qs(urlparse(r.headers["location"]).query)
-    assert asked[-1] == ("boss", ADMIN_PW, "123456")
+    assert asked[-1] == ("boss", ADMIN_PW, "123456", home[0])        # the browser's address goes with it
     no_check = auth.login_routes(store, public, passfile, lan_cidrs=["192.168.1.0/24"], lockout=auth.Lockout(),
                                  admin_required=lambda: True)
     rid = pending()
@@ -556,12 +564,25 @@ def test_the_hub_checks_the_approving_administrator(sm, spoolman_url):
     from filament_kit.web import app as web_app
     users.create_user("boss", "administrator", password=ADMIN_PW)
     users.create_user("op", "operator", password=OP_PW)
-    running = serving.start(create_app(sm=sm))
+    web = _device("web (MCP)", role=pairing.WEB_ROLE)
+    running = serving.start(create_app(sm=sm), proxy_headers=False, forwarded_allow_ips="")   # as __main__ serves it
     try:
-        kit = SimpleNamespace(base=running.url.rstrip("/"), _ctx=lambda: None)
-        assert web_app.hub_admin_check(lambda: kit, "boss", ADMIN_PW, "") is None
-        assert web_app.hub_admin_check(lambda: kit, "op", OP_PW, "") == "signin_admin_not_admin"
-        assert web_app.hub_admin_check(lambda: kit, "boss", "wrong-password-123", "") == "signin_admin_wrong"
+        kit = SimpleNamespace(base=running.url.rstrip("/"), _ctx=lambda: None, _token=lambda: web)
+        check = functools.partial(web_app.hub_admin_check, lambda: kit)
+        assert check("boss", ADMIN_PW, "", "192.168.1.20") is None
+        assert check("op", OP_PW, "", "192.168.1.20") == "signin_admin_not_admin"
+        assert check("boss", "wrong-password-123", "", "192.168.1.20") == "signin_admin_wrong"
+        assert sessions.list_sessions() == []
+        # the admin allow-list is held to the approving browser, not to the web unit's loopback connection
+        pol = policy.load_policy()
+        pol["network"]["admin_allowlist"] = ["10.9.9.0/24"]
+        policy.save_policy(pol)
+        assert check("boss", ADMIN_PW, "", "203.0.113.9") == "signin_admin_ip_denied"
+        assert check("boss", ADMIN_PW, "", "10.9.9.5") is None
+        # only the web unit's own token makes the loopback a proxy hop: a phone's token does not
+        phone_tok = _device("phone")
+        phone = SimpleNamespace(base=kit.base, _ctx=lambda: None, _token=lambda: phone_tok)
+        assert web_app.hub_admin_check(lambda: phone, "boss", ADMIN_PW, "", "10.9.9.5") == "signin_admin_ip_denied"
         assert sessions.list_sessions() == []
     finally:
         running.stop()
@@ -570,3 +591,125 @@ def test_the_hub_checks_the_approving_administrator(sm, spoolman_url):
     assert web_app.enterprise_login_required() is True
     config.save({"placement": {"box_count": 2}, "modules": {}})
     assert modules.enabled(config.load()) == frozenset() and web_app.enterprise_login_required() is False
+
+
+# ---------- each device's default role allows exactly what that device's client calls ----------
+
+# Read from each client's code: android/.../net/Api.kt (the phone app), pc-sync/fksync/client.py (the PC sync), the
+# command line's own kit calls (cli.py, spools_cli, history_cli, klipper_cli, voice_cli), the Weigh Station
+# (station/server_api.py, pair_apply.py); the web unit and the phone web app are api.WEB_ROUTES (+ HOME_WEB_ROUTES).
+PHONE_CALLS = """GET /api/hub|POST /api/intake/read|POST /api/intake/retry/1|POST /api/intake/add|GET /api/intake/history
+GET /api/intake/history/1|GET /api/intake/history/1/photos/1|POST /api/intake/history/1/revise
+POST /api/intake/history/1/apply|POST /api/intake/history/1/undo|GET /api/intake/share-corrections
+GET /api/label-reader/corrections|POST /api/label-reader/corrections/1/remove|GET /api/tags/04AABBCC
+POST /api/spools/1/link|PATCH /api/spools/1|GET /api/spools/1|GET /api/spools|GET /api/events|POST /api/events/1/undo
+GET /api/health|GET /api/printers/1/usage|GET /api/export/usage.csv|GET /api/alerts|PATCH /api/alerts
+POST /api/alerts/test|GET /api/spools/low|GET /api/voice|PATCH /api/voice|POST /api/voice/test|GET /api/filaments
+GET /api/vendors|GET /api/locations|GET /api/storage|GET /api/printers|POST /api/printers|POST /api/printers/test
+POST /api/printers/scan|GET /api/printers/1|PATCH /api/printers/1|DELETE /api/printers/1|POST /api/printers/1/command
+GET /api/printers/1/camera/index.m3u8|GET /api/printers/1/camera.mjpeg|POST /api/printers/1/map|GET /api/printers/1/map
+POST /api/printers/1/report|GET /api/printers/1/manual-map|POST /api/printers/1/manual-map/start
+POST /api/printers/1/manual-map/confirm|POST /api/printers/1/manual-map/skip|POST /api/printers/1/manual-map/stop
+POST /api/printers/1/manual-map/offer|POST /api/printers/1/slots/A1/load|POST /api/printers/1/slots/auto/load
+POST /api/printers/1/auto/choose|POST /api/printers/1/auto/cancel|POST /api/printers/1/slots/A1/unload
+POST /api/printers/1/slots/A1/clear|POST /api/usage/1/undo|GET /api/profiles/status|POST /api/sync/rebuild
+GET /api/profiles/lines|GET /api/profiles/parents|GET /api/profiles/orca-parents|GET /api/profiles/updates
+POST /api/profiles/updates/accept|POST /api/profiles/restore-deleted|POST /api/profiles/propose|PATCH /api/profiles/lines/1
+GET /api/profiles/uncovered|POST /api/profiles/lines/1/filaments|POST /api/profiles/lines|POST /api/profiles/build
+POST /api/library/local|GET /api/library/local|POST /api/library/local/form|DELETE /api/library/local/1
+GET /api/spools/1/label.svg|POST /api/spools/1/return"""
+PC_SYNC_CALLS = ("GET /api/sync/state|PUT /api/sync/live|PUT /api/sync/system|POST /api/sync/rebuild|GET /api/sync/build"
+                 "|POST /api/sync/installed|POST /api/sync/heartbeat")
+CLI_CALLS = """GET /api/printers|GET /api/printers/1|POST /api/printers/1/map|POST /api/printers/1/map/stop
+GET /api/printers/1/map|GET /api/printers/1/manual-map|POST /api/printers/1/manual-map/start
+POST /api/printers/1/manual-map/stop|POST /api/printers/1/manual-map/confirm|POST /api/printers/1/manual-map/skip
+POST /api/printers/1/manual-map/offer|POST /api/printers/1/report|POST /api/printers/1/auto/cancel
+POST /api/printers/1/slots/A1/load|POST /api/printers/1/slots/A1/unload|POST /api/printers/1/slots/A1/clear
+GET /api/printers/1/usage|GET /api/spools|GET /api/spools/1|PATCH /api/spools/1|POST /api/spools/1/return
+GET /api/library/local|DELETE /api/library/local/1|POST /api/library/local/form|GET /api/events|GET /api/health
+GET /api/analytics|GET /api/voice|PATCH /api/voice|POST /api/voice/test"""
+STATION_CALLS = ("POST /api/station/hello|GET /api/station/tag/04AABBCC|POST /api/station/recognize"
+                 "|POST /api/station/save|POST /api/station/return")
+
+
+def _calls(text: str) -> list[tuple[str, str]]:
+    return [tuple(c.strip().split(" ", 1)) for c in text.replace("\n", "|").split("|") if c.strip()]
+
+
+def _web_calls(intake: bool) -> list[tuple[str, str]]:
+    routes = list(api.WEB_ROUTES) + (list(api.HOME_WEB_ROUTES) if intake else [])
+    return [(m, _example(t)) for m, t in routes]
+
+
+def _refused_by_role(r) -> bool:
+    body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    return r.status_code == 401 or body.get("error") == "legacy_tokens_disabled" or (
+        r.status_code == 403 and str(body.get("message", "")).startswith("permission denied"))
+
+
+@pytest.mark.parametrize("toggles", [{"rbac": True}, {"multiuser_login": True, "allow_legacy_device_tokens": True}],
+                         ids=["rbac", "multiuser"])
+def test_every_real_call_of_each_device_passes_its_default_role(sm, toggles):
+    """The refuter's 11 command-line calls and 6 phone calls answered 403 under the first default roles."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    config.save({**config.load(), "web": {"printer_changes": True}})
+    devices = {
+        "phone": (_device("Pixel"), _calls(PHONE_CALLS) + _calls(PC_SYNC_CALLS), [("DELETE", "/api/pair")]),
+        "cli": (_device(CLI_DEVICE), _calls(CLI_CALLS), [("POST", "/api/printers/1/command"), ("PATCH", "/api/alerts")]),
+        "station": (_device("station", scope="station"), _calls(STATION_CALLS), [("DELETE", "/api/printers/1")]),
+        "web": (_device("web (MCP)", role=pairing.WEB_ROLE), _web_calls(False), [("PATCH", "/api/spools/1")]),
+        "intake": (_device(INTAKE_DEVICE, role=pairing.WEB_ROLE), _web_calls(True), [("DELETE", "/api/pair")]),
+        "ha": (_device("ha", role=pairing.HA_CONTROL_ROLE),
+               [(m, _example(t)) for m, t in sorted(api.HA_CONTROL_ROUTES) if t != "/api/info"],
+               [("DELETE", "/api/printers/1")]),
+    }
+    _toggles(**toggles)
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    refused, let_through = [], []
+    for name, (tok, calls, forbidden) in devices.items():
+        for method, path in calls:
+            r = c.request(method, path, headers=_h(tok), json={} if method != "GET" else None)
+            if _refused_by_role(r):
+                refused.append((name, method, path, r.status_code, r.text[:80]))
+        for method, path in forbidden:
+            r = c.request(method, path, headers=_h(tok), json={} if method != "GET" else None)
+            if r.status_code != 403:
+                let_through.append((name, method, path, r.status_code))
+    assert refused == []
+    assert let_through == []
+    for rid in rbac.DEVICE_ROLES:                    # no device role reaches enterprise or pairing administration
+        assert not any(rbac.allows(rid, fn, rbac.RO) for fn in ("enterprise.users", "enterprise.toggles",
+                                                                 "enterprise.roles", "devices.paired"))
+
+
+class _FakeMcp:
+    def __init__(self):
+        self.tools = {}
+
+    def tool(self, name=None, description=None, annotations=None):
+        def add(fn):
+            self.tools[name or fn.__name__] = fn
+            return fn
+        return add
+
+
+def test_the_connectors_spool_writes_go_through_the_hub_under_the_web_role(sm):
+    """The connector's add_spools wrote Spoolman from the web unit itself, whatever the web unit's role was."""
+    pytest.importorskip("mcp")
+    from filament_kit.web import mcp_tools
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    web = _device("web (MCP)", role=pairing.WEB_ROLE)
+    _toggles(multiuser_login=True)
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    tools = mcp_tools.Tools(sm, kit_api=_ClientKit(c, web), kit_writes=True)
+    fake = _FakeMcp()
+    mcp_tools.register(fake, tools)
+    item = mcp_tools.SpoolItem(vendor="Acme", name="PLA Grey", material="PLA", net=1000, tare=200, density=1.24,
+                               count=1)
+    before = len(sm.get("spool"))
+    assert json.loads(asyncio.run(fake.tools["add_spools"](items=[item], dry_run=True)))["dry"] is True
+    _device_roles(web_role="viewer")
+    with pytest.raises(Exception) as e:
+        asyncio.run(fake.tools["add_spools"](items=[item], dry_run=False))
+    assert "recent.intake" in str(e.value)
+    assert len(sm.get("spool")) == before                 # nothing was written

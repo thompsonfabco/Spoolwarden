@@ -448,8 +448,9 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
     """The /login page that turns a pending /authorize request into a code. It checks the LAN itself too (with no
     lan_cidrs only loopback counts as home). `lockout` is the web module's one Lockout, which counts every wrong passphrase
     (and every refused administrator sign-in). `admin_required()` True (the Enterprise module's multi-user login is on):
-    the approval also needs an administrator's sign-in, `admin_check(username, password, code)` -> None when the Hub
-    accepted it as an administrator's, else the catalogue key of the refusal; with no `admin_check` it is refused."""
+    the approval also needs an administrator's sign-in, `admin_check(username, password, code, client)` -> None when
+    the Hub accepted it as an administrator's from the browser's address `client` (the admin allow-list applies to it),
+    else the catalogue key of the refusal; with no `admin_check` it is refused."""
     nets, origin = parse_lan(lan_cidrs), _origin(public_url)
 
     def need_admin() -> bool:
@@ -497,7 +498,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                 try:
                     refused = await anyio.to_thread.run_sync(
                         admin_check, str(form.get("admin_username", "")).strip(), str(form.get("admin_password", "")),
-                        str(form.get("admin_code", "")).strip())
+                        str(form.get("admin_code", "")).strip(), request.client.host if request.client else "")
                 except Exception:  # noqa: BLE001 - no answer is no approval
                     log.exception("login: the administrator sign-in could not be checked")
                     refused = "signin_admin_unreachable"

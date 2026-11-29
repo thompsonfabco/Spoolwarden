@@ -99,7 +99,21 @@ BUILTIN_ROLES: dict[str, dict] = {
 # The roles a paired device's token is checked with (api._rbac_denied), chosen per kind of device in the policy's
 # `devices` section. Each is what that device's own routes need and nothing more; its scope list in api.py still
 # narrows it to those routes. Not offered for user accounts (list_roles leaves them out), never overridden by roles.xml.
+# The calls each one must allow are replayed by test_enterprise_fix_g3_kitapi.py (read from each client's code).
 DEVICE_ROLES: dict[str, dict] = {
+    "device": {          # a paired phone (the Android app) or PC sync: what those two clients call, no administration
+        "id": "device",
+        "name": "Paired phone or PC",
+        "builtin": True,
+        "sections": {sec: NA for sec in SECTIONS},
+        "functions": {
+            "spools.inventory": RW, "spools.storage": RO, "spools.import_export": RO, "spools.labels": RO,
+            "printers.manage": RW, "printers.slots": RW, "printers.control": RW, "printers.camera": RO,
+            "presets.manage": RW, "presets.sync": RW, "analytics.view": RO, "analytics.undo": RW,
+            "recent.intake": RW, "recent.corrections": RW,
+            "devices.stations": RW, "system.settings": RW,
+        },
+    },
     "device-web": {      # the web unit (api.WEB_ROUTES): its pages, the connector's tools and its preset writes
         "id": "device-web",
         "name": "Web unit",
@@ -133,12 +147,13 @@ DEVICE_ROLES: dict[str, dict] = {
         "sections": {sec: NA for sec in SECTIONS},
         "functions": {"devices.stations": RW},
     },
-    "device-cli": {      # the command line's own pairing: `printer map`, `printer report` and the printer list
+    "device-cli": {      # the command line's own pairing: printer map/report/slots, spools, catalog, history, voice
         "id": "device-cli",
         "name": "Command line",
         "builtin": True,
         "sections": {sec: NA for sec in SECTIONS},
-        "functions": {"printers.manage": RW},
+        "functions": {"printers.manage": RW, "printers.slots": RW, "spools.inventory": RW, "analytics.view": RO,
+                      "devices.stations": RW},
     },
     "device-ha": {       # Home Assistant (viewer and control pairings; the viewer's scope list keeps it to reads)
         "id": "device-ha",

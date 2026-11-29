@@ -154,10 +154,10 @@ DEFAULTS: dict = {
         "admin_allowlist": [],
     },
     # The role each kind of paired device is checked with while multi-user login or RBAC is on (api._rbac_denied).
-    # Defaults: the least each device needs for its own job (rbac.DEVICE_ROLES); legacy = phones and PCs paired
-    # before multi-user login, "sync" (what the PC sync calls).
+    # Defaults: the least each device needs for its own job (rbac.DEVICE_ROLES); legacy = paired phones and PCs
+    # (with multi-user login on, only those an administrator lets in), "device" (what the phone app and PC sync call).
     "devices": {
-        "legacy_role": "sync",
+        "legacy_role": "device",
         "web_role": "device-web",
         "intake_role": "device-intake",
         "station_role": "device-station",

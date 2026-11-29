@@ -101,7 +101,11 @@ def fake():
 
 
 class CapKit:
-    """The kit API's label-read cap and order routes, served from the kit's own ReadCap as api.py does."""
+    """The kit API's label-read cap and order routes, served from the kit's own ReadCap as api.py does; with `sm`, its
+    POST /api/intake/add too (the connector's add_spools goes through the Hub), as api.intake_add serves it."""
+
+    def __init__(self, sm=None):
+        self.sm = sm
 
     def _cap(self):
         from filament_kit import intake
@@ -123,6 +127,10 @@ class CapKit:
             except intake.RefundRefused as e:
                 raise SlotError(str(e), code="refund_refused", http=409) from None
             return {"ok": True}
+        if path == "/api/intake/add" and self.sm is not None:
+            from filament_kit import inventory, storage
+            r = inventory.add_and_link(self.sm, body.get("items"), storage.current(), body.get("dry_run", True), None)
+            return {"spool_ids": r.spool_ids, "lines": r.lines, "dry": r.dry, "items": r.items}
         raise SlotError("the kit server answered 404", http=404)
 
     refund_down = orders_down = False
@@ -138,7 +146,7 @@ class CapKit:
 
 @pytest.fixture
 def app(sm, store, lockout, fake):
-    return web_app.build_app(sm=sm, store=store, lockout=lockout, claude=fake, kit_api=CapKit())
+    return web_app.build_app(sm=sm, store=store, lockout=lockout, claude=fake, kit_api=CapKit(sm))
 
 
 def _token(store) -> str:

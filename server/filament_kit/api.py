@@ -7,6 +7,7 @@ tracebacks are logged here and never sent.
 from __future__ import annotations
 
 import functools
+import ipaddress
 import json
 import logging
 import math
@@ -237,6 +238,8 @@ WEB_ROUTES = (
     ("GET", "/api/voice"),
     ("GET", "/api/spools/{id:int}/label.svg"),
     ("POST", "/api/spools/{id}/return"),    # the web app's Return (the spool-change rule: no printer switch)
+    ("POST", "/api/intake/add"),            # the connector's add_spools (through the Hub, held to the web unit's role)
+    ("POST", "/api/spools/{id:int}/link"),  # the connector's open_spool (likewise)
 )
 _WEB_MATCH = {(m, re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", re.sub(r"\{\w+:path\}", ".+", r)))) for m, r in WEB_ROUTES}
 HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH", "/api/alerts"))
@@ -480,6 +483,36 @@ def _emit_auth_denied(path: str, method: str, required: str, actor: dict) -> Non
         pass
 
 
+WEB_UNIT_HOP = "x-spoolwarden-web-unit"   # the web unit's own token, on its administrator sign-in for a connector
+
+
+def _web_unit_hop_address(request: Request) -> str | None:
+    """The approving browser's address, when the web unit signs an administrator in to approve a connector
+    (web.app.hub_admin_check): a call from the loopback that carries the web unit's own pairing token in
+    X-Spoolwarden-Web-Unit is one more trusted proxy hop, and the X-Forwarded-For entry it added (the last) is the
+    caller. "" (no address: refused) when that entry is not an address; None for every other request."""
+    tok = request.headers.get(WEB_UNIT_HOP, "").strip()
+    if not tok:
+        return None
+    from .setup_page import SetupPage
+    try:
+        peer = ipaddress.ip_address(SetupPage._ip(request))
+    except ValueError:
+        return None
+    if getattr(peer, "ipv4_mapped", None):
+        peer = peer.ipv4_mapped
+    if not peer.is_loopback:
+        return None
+    got = pairing.authorize(tok)
+    if got is None or got[1] != "web" or _device_kind(got[0], got[1]) != "web":
+        return None
+    last = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    try:
+        return str(ipaddress.ip_address(last))
+    except ValueError:
+        return ""
+
+
 def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     if "enterprise" not in modules.enabled(config.load()):
         return None
@@ -487,7 +520,19 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     from .setup_page import SetupPage
     pol = enterprise.policy.load_policy()
     allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
-    if allowlist and not SetupPage._admin_ip_allowed(request, allowlist):
+    if not allowlist:
+        return None
+    hop = _web_unit_hop_address(request)
+    if hop is not None:
+        try:
+            addr = ipaddress.ip_address(hop)
+            allowed = any(addr in ipaddress.ip_network(str(c).strip(), strict=False) for c in allowlist)
+        except ValueError:
+            allowed = False
+        if not allowed:
+            return _err(403, "admin_ip_denied", "admin IP not allowed")
+        return None
+    if not SetupPage._admin_ip_allowed(request, allowlist):
         return _err(403, "admin_ip_denied", "admin IP not allowed")
     return None
 
@@ -570,7 +615,7 @@ def _authed(fn):
             caller = await run_in_threadpool(_device_caller, device, scope)
             if caller is not None:
                 from . import enterprise
-                if (caller["kind"] in _LEGACY_KINDS
+                if (caller["kind"] in _LEGACY_KINDS and caller["role"] not in enterprise.rbac.DEVICE_ROLES
                         and await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"])):
                     denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
                     if denied_ip is not None:
@@ -2463,7 +2508,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if not isinstance(tag, str) or not tag.strip():
             raise BadRequest("tag is required")
         kw = dict(gross=_opt(body, "gross", float), location=_opt(body, "location", str),
-                  force=_opt(body, "force", bool, False), dry=_opt(body, "dry_run", bool, True))
+                  force=_opt(body, "force", bool, False), dry=_opt(body, "dry_run", bool, True),
+                  humidity=_opt(body, "humidity", float), remaining=_opt(body, "remaining", float))
         spool = await run_in_threadpool(
             lambda: inventory.open_spool(sm, request.path_params["id"], tag, rules(), **kw))
         out = {"spool": spool}

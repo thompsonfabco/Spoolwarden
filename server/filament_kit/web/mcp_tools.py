@@ -134,17 +134,26 @@ class Tools:
         return {"matches": len(res), "filaments": rows, "truncated": paging["has_more"], **paging}
 
     def add_spools(self, items: list[dict], dry_run: bool = True, link_tag: str | None = None, *,
-                   new_filaments_only_lines: bool = False, with_saved: bool = False, ai_note: bool = False) -> dict:
+                   new_filaments_only_lines: bool = False, with_saved: bool = False, ai_note: bool = False,
+                   via_hub: bool = False) -> dict:
         """Add spools (vendor + name reuse an existing filament). `link_tag` (the web app): the tag a label read
         saw; it is linked to the one opened spool only while it is still the readers' last tap.
         `new_filaments_only_lines` (the MCP path, ): `line` / `bambu_parent` are dropped from items that
         match an existing filament, so a routine add never moves that filament to another preset line (the web
         app sends the label read's own line, which is the filament's, and keeps them).
         `ai_note` (the MCP path): a dry run ends with the instruction to call again with dry_run=false, which is
-        text for an AI client, so the web app's preview leaves it out."""
+        text for an AI client, so the web app's preview leaves it out.
+        `via_hub` (the connector, with `kit_writes`): the add is the Hub's `POST /api/intake/add` with this unit's
+        token, so the Hub's role check for the web unit decides it, not this process writing Spoolman."""
         notes: list[str] = []
         if new_filaments_only_lines and isinstance(items, list):
             items = self._drop_lines_of_existing(items)
+        if via_hub and self.kit_writes:
+            res = self.kit().post("/api/intake/add", {"items": items, "dry_run": bool(dry_run)})
+            if res.get("dry") and ai_note:
+                notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
+            return {"output": "\n".join([*(res.get("lines") or []), *notes]), "exit_code": 0,
+                    "spool_ids": res.get("spool_ids") or [], "dry": bool(res.get("dry")), "items": res.get("items") or []}
         uid = None
         if link_tag:
             uid = tags.normalize_uid(str(link_tag))
@@ -198,7 +207,8 @@ class Tools:
     def open_spool(self, spool: int | None = None, filament: int | None = None, location: str | None = None,
                    gross: float | None = None, remaining: float | None = None, humidity: float | None = None,
                    force: bool = False, dry_run: bool = True, ai_note: bool = False,
-                   nfc_id: str | None = None, read_at: float | None = None, check_tap: bool = False) -> dict:
+                   nfc_id: str | None = None, read_at: float | None = None, check_tap: bool = False,
+                   via_hub: bool = False) -> dict:
         """Link the readers' last tap to a spool (or a filament's lowest-id sealed spool) and mark it opened.
         `ai_note`: the MCP path adds the call-again instruction to a dry run (see add_spools). `nfc_id` / `read_at` (the web
         app, optional): the tap the caller looked at; the call is refused when the last tap is another one. With `check_tap` the
@@ -227,9 +237,14 @@ class Tools:
         near = inventory.tag_neighbours(self.sm, uid)
         if near:
             notes.append(f"note: spool(s) {near} carry a tag one byte apart from {uid} (same batch)")
-        out = inventory.open_spool(self.sm, int(spool), uid, self._rules(), gross=_num(gross),
-                                   location=location or None, force=bool(force), dry=bool(dry_run),
-                                   humidity=_num(humidity), remaining=_num(remaining))
+        if via_hub and self.kit_writes:      # the connector: the Hub links it, under the web unit's role (add_spools)
+            out = self.kit().post(f"/api/spools/{int(spool)}/link", {
+                "tag": uid, "gross": _num(gross), "location": location or None, "force": bool(force),
+                "dry_run": bool(dry_run), "humidity": _num(humidity), "remaining": _num(remaining)})["spool"]
+        else:
+            out = inventory.open_spool(self.sm, int(spool), uid, self._rules(), gross=_num(gross),
+                                       location=location or None, force=bool(force), dry=bool(dry_run),
+                                       humidity=_num(humidity), remaining=_num(remaining))
         head = (f"{'would link' if dry_run else 'linked'} tag {uid} ({ago(t['age_seconds'])} on the {t['reader']} "
                 f"reader) to {inventory.describe(out)}")
         if dry_run and ai_note:
@@ -443,7 +458,7 @@ def register(mcp, tools: Tools) -> None:
         Run with dry_run=true, show the user, then dry_run=false. New filaments then join a preset line
         (preset_status)."""
         return await call(tools.add_spools, [item_dict(i) for i in items], dry_run, None,
-                          new_filaments_only_lines=True, ai_note=True)
+                          new_filaments_only_lines=True, ai_note=True, via_hub=True)
 
     @mcp.tool(annotations=read)
     async def tag_state() -> str:
@@ -463,7 +478,8 @@ def register(mcp, tools: Tools) -> None:
         """Link the last tapped NFC tag to a spool and mark it opened (first_used, location, weight, humidity;
         removes SEALED). Give spool or filament. With no weight it stays full; with no location it goes where the
         server's placement rules say (see the instructions)."""
-        return await call(tools.open_spool, spool, filament, location, gross, remaining, humidity, force, dry_run, ai_note=True)
+        return await call(tools.open_spool, spool, filament, location, gross, remaining, humidity, force, dry_run, ai_note=True,
+                          via_hub=True)
 
     @mcp.tool(annotations=read)
     async def preset_status() -> str:

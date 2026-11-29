@@ -2366,6 +2366,7 @@
     <string name="signin_admin_code">Authenticator code (if the account has one)</string>
     <string name="signin_admin_code_needed">Enter the code from the administrator\'s authenticator app.</string>
     <string name="signin_admin_wrong">The Hub did not accept that administrator sign-in.</string>
+    <string name="signin_admin_ip_denied">This administrator may not sign in from this computer\'s address (the Hub\'s admin allow-list).</string>
     <string name="signin_admin_not_admin">Only an administrator of this Hub may allow this.</string>
     <string name="signin_admin_unreachable">The Hub did not answer. Try again in a moment.</string>
     <!-- 1=hex 2=grams -->
@@ -6657,8 +6658,8 @@
     <string name="ent_pol_max_age_days">Max password age (days, 0 = never)</string>
     <string name="ent_pol_ip_rate_max">Max failed logins per IP</string>
     <string name="ent_pol_ip_rate_window_s">IP rate-limit window (seconds)</string>
-    <string name="ent_pol_legacy_role">Role of devices paired before multi-user sign-in</string>
-    <string name="ent_pol_legacy_role_hint">What those devices may do while \"Allow legacy device tokens\" is on. sync, the default, keeps a computer\'s slicer presets in sync and nothing more.</string>
+    <string name="ent_pol_legacy_role">Role of paired phones and computers</string>
+    <string name="ent_pol_legacy_role_hint">What paired phones and PC syncs may do while RBAC or multi-user sign-in is on (with multi-user sign-in, only while \"Allow legacy device tokens\" is on). device, the default, allows what the phone app and the PC sync use and no administration.</string>
     <string name="ent_sessions_revoke_all">Revoke All Sessions</string>
     <string name="ent_sessions_revoke_all_title">Revoke all active sessions?</string>
     <string name="ent_sessions_revoke_all_text">Every signed-in browser and client will need to sign in again.</string>
