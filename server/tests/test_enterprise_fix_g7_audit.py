@@ -764,7 +764,9 @@ def test_f007_r3_a_new_ca_bundle_is_announced_before_it_is_trusted(collector, tm
 
 
 def test_f007_r3_the_delivery_fields_are_one_list():
-    assert set(siem.DELIVERY_POLICY_FIELDS) >= {"syslog_host", "syslog_port", "syslog_tls", "webhook_url", "format"}
+    # section.field since F-065 (the egress proxy is a delivery field too)
+    assert set(siem.DELIVERY_POLICY_FIELDS) >= {"siem.syslog_host", "siem.syslog_port", "siem.syslog_tls",
+                                                "siem.webhook_url", "siem.format", "network.egress_proxy"}
     assert set(siem.DELIVERY_SECRETS) == {"siem_webhook_secret", "ca_bundle"}
 
 

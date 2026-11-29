@@ -170,9 +170,7 @@ async def _before_audit_change(before: dict, req: dict) -> None:
     if new.get("siem_forwarding") and not cur.get("siem_forwarding"):
         await anyio.to_thread.run_sync(siem.mark_start)
     off = [k for k in _AUDIT_TOGGLES if cur.get(k) and not new.get(k)]
-    old_siem, new_siem = before.get("siem") or {}, after.get("siem") or {}
-    moved = bool(cur.get("siem_forwarding")) and any(new_siem.get(k) != old_siem.get(k)
-                                                  for k in siem.DELIVERY_POLICY_FIELDS)
+    moved = bool(cur.get("siem_forwarding")) and bool(siem.delivery_changes(before, after))   # target, proxy, ...
     if not off and not moved:
         return
     changes = siem.policy_changes(before, after)
@@ -1234,6 +1232,12 @@ def routes(page) -> list[tuple]:
 
     # ---------- activity ----------
     async def activity(request, body):
+        from .. import audit_read
+        caller = getattr(request.state, "enterprise_user", None)
+        allowed = (await anyio.to_thread.run_sync(audit_read.may_read, caller) if caller is not None
+                   else await page._is_unlocked(request))
+        if not allowed:                         # F-076: the audit right, whatever the toggles
+            raise Refused(403, "insufficient permission")
         q = request.query_params
         since = _int_field(q.get("since"), "since", minimum=0)
         newest = _int_field(q.get("newest"), "newest", minimum=1)

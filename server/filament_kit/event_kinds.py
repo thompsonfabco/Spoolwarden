@@ -100,7 +100,7 @@ def _kinds() -> dict[str, Kind]:
     add("auth.login", "info", ("method", "ip", "surface"))
     add("auth.login_failed", "warn", ("username", "method", "ip", "reason"))
     add("auth.logout", "info", ("surface",))
-    add("auth.denied", "warn", ("method", "path", "required", "ip"))
+    add("auth.denied", "warn", ("method", "path", "required", "ip", "user"))     # user: whom the web unit names
     add("auth.mfa_enrolled", "info", ("username", "method"))
     add("auth.mfa_failed", "warn", ("username", "method", "ip", "reason"))
     add("enterprise.user_changed", "info", ("target", "action", "role"))
@@ -118,8 +118,10 @@ def _kinds() -> dict[str, Kind]:
     add("enterprise.admin_login_lost", "bad", ("target", "reason"))
     # the audit trail itself: an event the store refused, events the SIEM never got, the chain head sent to the SIEM
     add("enterprise.audit_rejected", "bad", ("rejected", "error"))
-    add("siem.gap", "warn", ("count", "first", "last", "reason"),
-        choices=(("reason", ("pruned", "backlog")),))
+    # cursor_lost: the forwarding's cursor was missing or damaged, the range is sent again; quarantined: one event
+    # (`kind`) the target kept refusing while it took the next one, set aside
+    add("siem.gap", "warn", ("count", "first", "last", "reason", "kind"),
+        choices=(("reason", ("pruned", "backlog", "cursor_lost", "quarantined")),))
     add("siem.anchor", "info", ("head_id", "head_hash"))
     return out
 
@@ -148,12 +150,38 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
 })
 
 # Security kinds: always stored and forwarded, whatever the activity-audit switch says (only the other kinds follow
-# it), hash-chained when written, and checked so a shape the store refuses is itself reported.
+# it), hash-chained when written, checked so a shape the store refuses is itself reported, and shown only to callers
+# with the audit right (audit_read.py). Every kind of the catalogue is in exactly one of SECURITY_KINDS and
+# NON_SECURITY_KINDS (test_enterprise_c2_d_audit fails on a kind in neither): sign-ins, users, roles, policy,
+# sessions, SSO, certificates and the audit trail (the prefixes), and what hands out a credential or rewinds or
+# changes the Hub's state: pairing and removing a device, a restore, a settings change (F-095).
 SECURITY_PREFIXES: tuple[str, ...] = ("auth.", "enterprise.", "cert.", "siem.")
+SECURITY_KINDS: frozenset[str] = frozenset(
+    {n for n in KINDS if n.startswith(SECURITY_PREFIXES)}
+    | {"device.paired", "device.removed", "hub.restored", "settings.changed"})
+NON_SECURITY_KINDS: frozenset[str] = frozenset({
+    "print.started", "print.paused", "print.runout", "print.resumed", "print.finished", "print.failed",
+    "printer.error", "printer.offline", "printer.online", "printer.added", "printer.changed", "printer.removed",
+    "usage.recorded", "usage.undone", "spool.low", "spool.ok",
+    "spool.added", "spool.opened", "spool.weighed", "spool.moved", "spool.emptied", "spool.loaded", "spool.unloaded",
+    "spool.returned", "slot.cleared", "storage.low", "storage.ok", "condition.cleared", "location.renamed",
+    "device.down", "device.up", "humidity.high", "humidity.ok", "check.failed", "check.ok",
+    "hub.started", "hub.updated", "backup.finished", "backup.failed", "catalog.changed", "record.changed",
+})
+# What the store's `kinds` filter (prefixes) takes to match every security kind and no other
+SECURITY_MATCH: tuple[str, ...] = SECURITY_PREFIXES + tuple(sorted(n for n in SECURITY_KINDS
+                                                                   if not n.startswith(SECURITY_PREFIXES)))
+
+
+# The security kinds the web unit raises itself (the phone web app's role denials) and hands over to the Hub with its
+# spool events (web/event_outbox.py, POST api/events/web); the Hub sets their actor to the unit (F-093)
+WEB_HANDOVER_SECURITY_KINDS: frozenset[str] = frozenset({"auth.denied"})
 
 
 def is_security(name: str) -> bool:
-    return str(name).startswith(SECURITY_PREFIXES)
+    """A kind of SECURITY_KINDS; a name the catalogue does not hold counts by its prefix (fails closed for auth.* ...)."""
+    name = str(name)
+    return name in SECURITY_KINDS or name.startswith(SECURITY_PREFIXES)
 
 
 def get(name: str) -> Kind | None:
