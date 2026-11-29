@@ -71,7 +71,6 @@ import base64
 import contextvars
 import hashlib
 import hmac
-import inspect
 import ipaddress
 import json
 import logging
@@ -424,8 +423,12 @@ _SCHEMAS: dict[str, dict] = {
                                       "allowed_cidrs": _n_list(_n_text(64), 64),
                                       "cidr_allowlist": _n_list(_n_text(64), 64),
                                       "created_by": _n_ignored, "owner_id": _n_ignored, "sa_id": _n_text(128)},
-    "enterprise_scim_op": {"auth": _n_raw(1024), "action": _n_choice("create", "delete", "patch"),
-                           "payload": _n_obj, "user_id": _n_text(128)},
+    "enterprise_scim_op": {"auth": _n_raw(1024),
+                           "action": _n_choice("auth", "list", "get", "groups", "create", "delete", "patch"),
+                           "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
+                           "filter": _n_raw(1024)},
+    "enterprise_approver_check": dict(_USER_REF),
+    "enterprise_sessions_revoke_all": {},
     "cert_info": {},
     "cert_renew_self": {"extra_dns": _n_list(_n_text(253), 100), "hosts": _n_list(_n_text(253), 100),
                         "days": _n_int},
@@ -1837,6 +1840,7 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "local_intake_token_set": ("devices.paired", _RW),
     "local_intake_token_remove": ("devices.paired", _RW),
     "session_seals_drop": ("enterprise.users", _RW),
+    "enterprise_sessions_revoke_all": ("enterprise.users", _RW),
 }
 _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "backup": ("system.backups", _RW),
@@ -1960,6 +1964,7 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
     if op in (
+        "enterprise_sessions_revoke_all",
         "enterprise_secret_set",
         "enterprise_saml_sp_key",
         "enterprise_ldap_claim",
@@ -2321,7 +2326,8 @@ def _access(req: dict) -> None:
         fallback_allowed = _pg_setup_code_fallback_effective(toggles)
         # F-113: dropping every seal needs the code (or the root command line), whatever session comes with it
         code_always = (op in _CODE_ALWAYS_OPS or (op == "job" and req.get("name") in _CODE_ALWAYS_JOBS)
-                       or (op == "session_seals_drop" and req.get("all") is True))
+                       or (op == "session_seals_drop" and req.get("all") is True)
+                       or op == "enterprise_sessions_revoke_all")
         if isinstance(ent_tok, str) and ent_tok.strip():
             row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
             if row is not None and not row.restrictions:
@@ -3526,29 +3532,9 @@ def _verify_enrol_code_hash(code: str, stored: str) -> bool:
     return hmac.compare_digest(stored, digest)
 
 
-def _get_pending_totp(tx, user_id: str, credential_id: str | None = None) -> tuple[str, str] | None:
+def _get_pending_totp(tx, user_id: str, *, credential_id: str | None = None) -> tuple[str, str] | None:
     """Fetch a pending TOTP credential's `(credential_id, seed_enc)` through the credentials repository."""
-    cred_repo = _repos().credentials
-    if hasattr(cred_repo, "get_pending_totp"):
-        fn = cred_repo.get_pending_totp
-        sig = inspect.signature(fn)
-        row = fn(tx, user_id, credential_id=credential_id) if "credential_id" in sig.parameters else fn(tx, user_id)
-        if row is None:
-            return None
-        cid, seed_enc = row[0], row[1]
-        if credential_id and cid != credential_id:
-            return None
-        return cid, seed_enc
-    fn = cred_repo.get_totp_for_update
-    if "state" in inspect.signature(fn).parameters:
-        row = fn(tx, user_id, state="pending")
-        if row is None:
-            return None
-        cid, seed_enc = row[0], row[1]
-        if credential_id and cid != credential_id:
-            return None
-        return cid, seed_enc
-    raise Refused(500, "pending TOTP lookup is not available in credentials repository")
+    return _repos().credentials.get_pending_totp(tx, user_id, credential_id=credential_id)
 
 
 def _backoff_wait_s(recent: int) -> int:
@@ -4860,10 +4846,26 @@ def _enterprise_scim_op(req: dict) -> dict:
     if not isinstance(auth, str) or not _verify_scim_auth_pg(auth):
         raise Refused(401, "invalid SCIM bearer token")
     action = _text(req, "action", 32, word=True)
-    if action not in ("create", "delete", "patch"):
+    if action not in ("auth", "list", "get", "groups", "create", "delete", "patch"):
         raise Refused(400, f"unknown SCIM action {action!r}", field="action")
-    demo.stop()
+    # the kit server's /scim/v2 routes: account rows and the token hash are the helper's (design 4.2)
+    if action == "auth":
+        return {}
     try:
+        if action == "list":
+            start = req.get("start_index")
+            count = req.get("count")
+            flt = req.get("filter")
+            return {"result": scim.list_users_response(
+                start_index=start if isinstance(start, int) and start >= 1 else 1,
+                count=count if isinstance(count, int) and count >= 0 else 100,
+                filter_expr=flt if isinstance(flt, str) else None,
+            )}
+        if action == "groups":
+            return {"result": scim.list_groups_response()}
+        if action == "get":
+            return {"user": scim.get_user_response(_text(req, "user_id", 128, word=True))}
+        demo.stop()
         if action == "create":
             payload = req.get("payload")
             if not isinstance(payload, dict):
@@ -4875,9 +4877,35 @@ def _enterprise_scim_op(req: dict) -> dict:
         payload = req.get("payload")
         if not isinstance(payload, dict):
             raise Refused(400, "payload must be an object", field="payload")
-        return {"user": scim.patch_user_from_scim(uid, payload)}
+        before = scim.get_user_response(uid)
+        updated = scim.patch_user_from_scim(uid, payload)
+        role_changed = bool(before is not None and updated is not None
+                            and before.get("roles") != updated.get("roles"))
+        return {"user": updated, "role_changed": role_changed}
     except (scim.ScimError, users.UserError, ValueError) as e:
         raise Refused(400, str(e)) from e
+
+
+def _enterprise_approver_check(req: dict) -> dict:
+    """For the kit server's web-unit approver check (F-069): whether one account is an active administrator. The
+    account row is not the service's to read without that account's session (design 4.2); this answers one
+    boolean and nothing else."""
+    from .enterprise import rbac
+    uid = _text(req, "user_id", 128, word=True)
+    with _store().read.helper() as tx:
+        rec = _repos().users.get_by_id(tx, uid)
+        ok = bool(rec is not None and rec.active and (rec.admin_class or rbac.is_admin_role(rec.role_id, tx=tx)))
+    return {"approver": ok}
+
+
+def _enterprise_sessions_revoke_all(req: dict) -> dict:
+    """The Hub page's "revoke all sessions": every seal and every session, with the wildcard revocation note, in
+    one helper transaction (deleting every session is the helper's, design 4.2)."""
+    demo.stop()
+    with _helper_write_tx() as tx:
+        dropped = _repos().sessions.clear_seals(tx, all_seals=True)
+        revoked = _repos().sessions.revoke_all(tx)
+    return {"dropped": dropped, "revoked": revoked}
 
 
 OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphrase_set": _passphrase_set,
@@ -4910,6 +4938,8 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_mfa_reset": _enterprise_mfa_reset,
        "enterprise_service_account_op": _enterprise_service_account_op,
        "enterprise_scim_op": _enterprise_scim_op,
+       "enterprise_approver_check": _enterprise_approver_check,
+       "enterprise_sessions_revoke_all": _enterprise_sessions_revoke_all,
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
        "cert_acme_renew": _cert_acme_renew,
@@ -4928,6 +4958,7 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_pkce_exchange",        # exchanges helper-minted PKCE code via auth.session_mint
                "enterprise_change_password",      # authenticated user self-service password change without setup code
                "enterprise_scim_op",              # SCIM bearer-token authenticated user provisioning
+               "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
 
 

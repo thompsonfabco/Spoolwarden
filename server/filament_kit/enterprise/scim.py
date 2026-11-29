@@ -27,6 +27,15 @@ class ScimError(ValueError):
     """Raised on invalid SCIM 2.0 requests or provisioning errors."""
 
 
+def _helper_store(what: str):
+    """The helper's store, root only. SCIM writes accounts and reads the token hash, both reserved to the helper
+    (design 4.2), so the kit server's SCIM routes go through the helper op `enterprise_scim_op`, never here."""
+    from .auth import helper_client
+
+    helper_client.require_root(what)
+    return get_store("helper")
+
+
 def _token_sha256(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8")).digest()
 
@@ -39,7 +48,7 @@ def authenticate_scim(auth_header: str) -> bool:
     token = parts[1].strip()
     if not token:
         return False
-    st = get_store("helper")
+    st = _helper_store("checking the SCIM token")
     with st.read.helper() as tx:
         expected_hash = federation_repo.scim_token_get_hash(tx)
     if not expected_hash:
@@ -51,7 +60,7 @@ def set_scim_token(token: str | None) -> None:
     """Persist SHA-256 hash of the SCIM bearer token (or delete it when `None` / empty)."""
     clean = (token or "").strip()
     token_hash = _token_sha256(clean) if clean else None
-    st = get_store("helper")
+    st = _helper_store("setting the SCIM token")
     if st.write is None:
         raise ScimError("Helper write handle is unavailable")
     with st.write.helper() as tx:
@@ -218,7 +227,7 @@ def list_users_response(
     start = max(1, int(start_index))
     limit = max(0, int(count))
     flt = _parse_scim_filter(filter_expr)
-    st = get_store("helper")
+    st = _helper_store("SCIM listing")
     with st.read.helper() as tx:
         all_users = [u for u in users_repo.list_users(tx, include_inactive=True) if _scim_visible(u)]
     if flt is not None:
@@ -239,7 +248,7 @@ def list_users_response(
 
 def get_user_response(user_id: str) -> dict | None:
     """Return a SCIM 2.0 User resource by `usr_...` id, or None."""
-    st = get_store("helper")
+    st = _helper_store("SCIM reading")
     with st.read.helper() as tx:
         user = users_repo.get_by_id(tx, user_id)
     if not _scim_visible(user):
@@ -268,7 +277,7 @@ def create_user_from_scim(payload: dict, source: str | None = None) -> dict:
     resolved_source = _resolve_scim_source(payload, source, pol=pol)
     issuer = _configured_issuer(resolved_source, pol=pol)
 
-    st = get_store("helper")
+    st = _helper_store("SCIM provisioning")
     if st.write is None:
         raise ScimError("Helper write handle is unavailable")
 
@@ -368,7 +377,7 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
     else:
         _apply_attrs(payload)
 
-    st = get_store("helper")
+    st = _helper_store("SCIM provisioning")
     if st.write is None:
         raise ScimError("Helper write handle is unavailable")
 
@@ -412,7 +421,7 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
 
 def delete_user_from_scim(user_id: str) -> bool:
     """Delete a non-local user account (cascading active sessions); return False if not found or local."""
-    st = get_store("helper")
+    st = _helper_store("SCIM provisioning")
     if st.write is None:
         raise ScimError("Helper write handle is unavailable")
     try:
@@ -427,7 +436,7 @@ def delete_user_from_scim(user_id: str) -> bool:
 
 def list_groups_response() -> dict:
     """Return a SCIM 2.0 `ListResponse` mapping RBAC roles to SCIM Group resources."""
-    st = get_store("helper")
+    st = _helper_store("SCIM listing")
     with st.read.helper() as tx:
         roles = roles_repo.list_roles(tx)
         all_users = [u for u in users_repo.list_users(tx, include_inactive=True) if _scim_visible(u)]

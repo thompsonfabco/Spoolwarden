@@ -652,7 +652,9 @@ def routes(page) -> list[tuple]:
         caller = getattr(request.state, "enterprise_user", None)
         if caller is None:
             return
-        target = await anyio.to_thread.run_sync(users.get_user, uid)
+        # the kit server reads the target through the caller's own session (RLS), never the helper's role
+        tok = request.cookies.get(SESSION_COOKIE) or ""
+        target = await anyio.to_thread.run_sync(lambda: users.get_user(uid, session_token=tok))
         if target is None:
             raise Refused(404, f"user {uid!r} not found")
         if not await anyio.to_thread.run_sync(rbac.is_subset_of, target.get("role", ""), caller.get("role", "")):
@@ -905,8 +907,9 @@ def routes(page) -> list[tuple]:
         caller = getattr(request.state, "enterprise_user", None)
         if caller is not None and caller.get("role") != "administrator":
             raise Refused(403, "only administrators may revoke all sessions")
-        await page._helper({"op": "session_seals_drop", "all": True, "code": body.get("code", "")})     # F-002, first
-        count = await anyio.to_thread.run_sync(sessions.revoke_all_sessions)
+        # seals (F-002) and sessions together, in the helper: deleting every session is the helper role's
+        r = await page._helper({"op": "enterprise_sessions_revoke_all", "code": body.get("code", "")})
+        count = int(r.get("revoked") or 0)
         _emit(
             "enterprise.session_revoked",
             {"type": "hub", "id": "all"},
@@ -921,7 +924,10 @@ def routes(page) -> list[tuple]:
         await _check_target_user_subset(request, uid)
         r = await page._helper({"op": "enterprise_mfa_reset", "code": body.get("code", ""), "user_id": uid})
         await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-        pub_user = r.get("user") or await anyio.to_thread.run_sync(users.get_user, uid)
+        tok = request.cookies.get(SESSION_COOKIE) or ""
+        pub_user = r.get("user") or (
+            await anyio.to_thread.run_sync(lambda: users.get_user(uid, session_token=tok)) if tok else None
+        )
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_reset", "role": ""})
         page.audit(request, f"enterprise user {uid} MFA reset")
         return {"ok": True, "user": pub_user}
@@ -2318,15 +2324,14 @@ def _auth_endpoints(page) -> list[tuple]:
         source = str(rec.get("source_session") or "")
         source_token = str(rec.get("source_token") or request.cookies.get(SESSION_COOKIE) or "")
         if source:
-            # Verify the source browser session is still alive via ctx.begin_user (or list_sessions fallback)
+            # Verify the source browser session is still alive via ctx.begin_user
             if source_token:
                 live_sess = await anyio.to_thread.run_sync(sessions.validate_session, source_token)
                 if live_sess is None or str(live_sess.get("id") or "") != source:
                     raise Refused(401, "not authenticated")
             else:
-                live = await anyio.to_thread.run_sync(lambda: sessions.list_sessions(str(user.get("id") or "")))
-                if not any(s.get("id") == source for s in live):
-                    raise Refused(401, "not authenticated")
+                # no token to check it with: the kit server cannot list sessions without one (fails closed)
+                raise Refused(401, "not authenticated")
         account_source = str(user.get("source") or rec.get("pkce_kw", {}).get("auth_method") or "local")
         if account_source == "local" and source_token:
             from ..enterprise.auth import helper_client
@@ -3257,7 +3262,19 @@ def auth_routes(page) -> list[Route]:
 
     _SCIM_ACTOR = {"type": "service", "id": "scim", "name": "SCIM"}
 
+    class _ScimHelper:
+        """The SCIM bearer token's requests, sent to the root helper (`enterprise_scim_op`): the token hash and the
+        account rows are the helper role's (design 4.2), never read or written by the kit server itself."""
+
+        def __init__(self, auth: str) -> None:
+            self.auth = auth
+
+        def ask(self, action: str, **fields) -> dict:
+            from ..enterprise.auth import helper_client
+            return helper_client.call("enterprise_scim_op", {"auth": self.auth, "action": action, **fields})
+
     async def _scim_gate(request: Request):
+        from ..enterprise.auth.helper_client import HelperRefused
         from ..setup_page import BAD_HOST, HOME_ONLY, _store_error_json
         try:
             if not page._lan(request):
@@ -3273,9 +3290,14 @@ def auth_routes(page) -> list[Route]:
                 return JSONResponse({"detail": "admin_ip_denied"}, 403)
             if not (pol.get("toggles") or {}).get("scim_enabled"):
                 return JSONResponse({"detail": "SCIM is disabled"}, 404)
-            from ..enterprise import scim
-            auth = request.headers.get("authorization", "")
-            if not await anyio.to_thread.run_sync(scim.authenticate_scim, auth):
+            helper = _ScimHelper(request.headers.get("authorization", ""))
+            try:
+                await anyio.to_thread.run_sync(lambda: helper.ask("auth"))
+            except HelperRefused as e:
+                if e.status == 403:
+                    return JSONResponse({"detail": "SCIM is disabled"}, 404)
+                if e.status != 401:
+                    raise
                 limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "scim_fail")
                 if limited is not None:
                     return limited
@@ -3287,7 +3309,7 @@ def auth_routes(page) -> list[Route]:
                 )
                 page.audit(request, "SCIM authentication failed")
                 return JSONResponse({"detail": "Unauthorized"}, 401, headers={"WWW-Authenticate": "Bearer"})
-            return scim
+            return helper
         except Exception as exc:  # noqa: BLE001
             mapped = _store_error_json(exc)
             if mapped is not None:
@@ -3295,31 +3317,33 @@ def auth_routes(page) -> list[Route]:
             raise
 
     async def scim_users(request: Request):
+        from ..enterprise.auth.helper_client import HelperRefused
         gate = await _scim_gate(request)
         if isinstance(gate, JSONResponse):
             return gate
-        scim = gate
+        helper = gate
         try:
             if request.method == "GET":
                 q = request.query_params
                 start = _int_field(q.get("startIndex"), "startIndex", minimum=1) or 1
                 count = _int_field(q.get("count"), "count", minimum=1) or 100
                 flt = q.get("filter")
+                fields = {"start_index": start, "count": count, **({"filter": flt} if flt is not None else {})}
                 try:
-                    res = await anyio.to_thread.run_sync(
-                        lambda: scim.list_users_response(start_index=start, count=count, filter_expr=flt)
-                    )
-                except scim.ScimError as e:
+                    r = await anyio.to_thread.run_sync(lambda: helper.ask("list", **fields))
+                except HelperRefused as e:
+                    if e.status != 400:
+                        raise
                     return JSONResponse(
                         {
                             "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
                             "scimType": "invalidFilter",
-                            "detail": str(e),
+                            "detail": e.error,
                             "status": "400",
                         },
                         400,
                     )
-                return JSONResponse(res, status_code=200)
+                return JSONResponse(r.get("result") or {}, status_code=200)
             try:
                 body = await http_body.read_json_object(request, MAX_BODY, allow_empty=False)
             except http_body.BodyTooLarge:
@@ -3328,9 +3352,12 @@ def auth_routes(page) -> list[Route]:
                 return JSONResponse({"detail": str(e)}, 400)
             demo.stop()
             try:
-                created = await anyio.to_thread.run_sync(scim.create_user_from_scim, body)
-            except (scim.ScimError, users.UserError, ValueError) as e:
-                return JSONResponse({"detail": str(e)}, 400)
+                r = await anyio.to_thread.run_sync(lambda: helper.ask("create", payload=body))
+            except HelperRefused as e:
+                if e.status != 400:
+                    raise
+                return JSONResponse({"detail": e.error}, 400)
+            created = r.get("user") or {}
             target = str(created.get("userName") or created.get("id") or "")
             _emit(
                 "enterprise.user_changed",
@@ -3350,24 +3377,28 @@ def auth_routes(page) -> list[Route]:
             raise
 
     async def scim_user_item(request: Request):
+        from ..enterprise.auth.helper_client import HelperRefused
         gate = await _scim_gate(request)
         if isinstance(gate, JSONResponse):
             return gate
-        scim = gate
+        helper = gate
         try:
             uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
             if request.method == "GET":
-                item = await anyio.to_thread.run_sync(scim.get_user_response, uid)
+                r = await anyio.to_thread.run_sync(lambda: helper.ask("get", user_id=uid))
+                item = r.get("user")
                 if item is None:
                     return JSONResponse({"detail": "Not found"}, 404)
                 return JSONResponse(item, status_code=200)
             if request.method == "DELETE":
                 demo.stop()
                 try:
-                    deleted = await anyio.to_thread.run_sync(scim.delete_user_from_scim, uid)
-                except (scim.ScimError, users.UserError, ValueError) as e:
-                    return JSONResponse({"detail": str(e)}, 400)
-                if not deleted:
+                    r = await anyio.to_thread.run_sync(lambda: helper.ask("delete", user_id=uid))
+                except HelperRefused as e:
+                    if e.status != 400:
+                        raise
+                    return JSONResponse({"detail": e.error}, 400)
+                if not r.get("deleted"):
                     return JSONResponse({"detail": "Not found"}, 404)
                 await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
                 _emit(
@@ -3385,16 +3416,16 @@ def auth_routes(page) -> list[Route]:
             except http_body.BadBody as e:
                 return JSONResponse({"detail": str(e)}, 400)
             demo.stop()
-            prev = await anyio.to_thread.run_sync(users.get_user, uid)
             try:
-                updated = await anyio.to_thread.run_sync(lambda: scim.patch_user_from_scim(uid, body))
-            except (scim.ScimError, users.UserError, ValueError) as e:
-                return JSONResponse({"detail": str(e)}, 400)
+                r = await anyio.to_thread.run_sync(lambda: helper.ask("patch", user_id=uid, payload=body))
+            except HelperRefused as e:
+                if e.status != 400:
+                    raise
+                return JSONResponse({"detail": e.error}, 400)
+            updated = r.get("user")
             if updated is None:
                 return JSONResponse({"detail": "Not found"}, 404)
-            after = await anyio.to_thread.run_sync(users.get_user, uid)
-            role_changed = prev is not None and after is not None and after.get("role") != prev.get("role")
-            if updated.get("active") is False or role_changed:
+            if updated.get("active") is False or r.get("role_changed") is True:
                 await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
             _emit(
                 "enterprise.user_changed",
@@ -3417,10 +3448,10 @@ def auth_routes(page) -> list[Route]:
         gate = await _scim_gate(request)
         if isinstance(gate, JSONResponse):
             return gate
-        scim = gate
+        helper = gate
         try:
-            res = await anyio.to_thread.run_sync(scim.list_groups_response)
-            return JSONResponse(res, status_code=200)
+            r = await anyio.to_thread.run_sync(lambda: helper.ask("groups"))
+            return JSONResponse(r.get("result") or {}, status_code=200)
         except Exception as exc:  # noqa: BLE001
             from ..setup_page import _store_error_json
             mapped = _store_error_json(exc)
