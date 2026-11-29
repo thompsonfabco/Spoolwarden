@@ -412,6 +412,9 @@ def revoke_all_sessions(*, tx: Any = None) -> int:
 
     if tx is not None:
         return sessions_repo.revoke_all(tx)
+    from .auth import helper_client
+
+    helper_client.require_root("revoking every session")    # the kit server: helper op enterprise_sessions_revoke_all
     with store.get("helper").write.helper() as wtx:
         return sessions_repo.revoke_all(wtx)
 
@@ -430,19 +433,23 @@ def clear_seals(
     drop_all = bool(all_seals or (user_id is None and session_ids is None))
     if tx is not None:
         return sessions_repo.clear_seals(tx, user_id=user_id, session_ids=session_ids, all_seals=drop_all)
+    from .auth import helper_client
+
+    helper_client.require_root("dropping seals")
     with store.get("helper").write.helper() as wtx:
         return sessions_repo.clear_seals(wtx, user_id=user_id, session_ids=session_ids, all_seals=drop_all)
 
 
-def list_sessions(user_id: str | None = None, *, tx: Any = None) -> list[dict[str, Any]]:
-    """Return active sessions from PostgreSQL, optionally filtered by `user_id`."""
-    from . import store
+def list_sessions(user_id: str | None = None, *, session_token: str = "", tx: Any = None) -> list[dict[str, Any]]:
+    """Return active sessions from PostgreSQL, optionally filtered by `user_id`. In the kit server only those the
+    caller's session sees (`session_token`, RLS self/manager/admin); without one it fails closed."""
     from .store.repos import sessions as sessions_repo
+    from .users import open_account_read
 
     if tx is not None:
         rows = sessions_repo.list_sessions(tx, user_id=user_id)
     else:
-        with store.get("helper").read.helper() as rtx:
+        with open_account_read(session_token, what="listing sessions") as rtx:
             rows = sessions_repo.list_sessions(rtx, user_id=user_id)
     return [_session_record_to_dict(r) for r in rows]
 

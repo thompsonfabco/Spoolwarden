@@ -6591,6 +6591,14 @@ def _cmd_enterprise_core(args) -> int:
 
     if sub == "ldap-sync":
         from .enterprise import scheduler
+        if getattr(args, "scheduled", False):
+            # filament-kit-ldap-sync.timer (hourly, root): the pass the kit server no longer runs itself; nothing
+            # while LDAP sign-in or its sync interval is off
+            if "enterprise" not in modules.enabled(config.load()):
+                return 0
+            checked = scheduler._sync_ldap_users(policy.load_policy())
+            output.emit({"checked": checked})
+            return 0
         confirm = bool(getattr(args, "confirm", False))
         if confirm:
             stop = _confirm("Apply the removals of the LDAP sync even if many directory entries look gone?",
@@ -8246,6 +8254,8 @@ def _build_parser():
                                                  "guard stopped (root)")
     ent_ls.add_argument("--confirm", action="store_true", help="the directory is right: remove the accounts whose "
                                                               "entries are gone, however many")
+    ent_ls.add_argument("--scheduled", action="store_true", help="the hourly timer's run (filament-kit-ldap-sync.timer): "
+                                                                "only while LDAP sign-in and its sync interval are on")
     _add_yes(ent_ls)
     ent_lc = entsub.add_parser("ldap-claim", help="the LDAP server was renamed: re-key the accounts of its old host "
                                                   "to the directory configured now (root)")

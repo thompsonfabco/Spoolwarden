@@ -2494,10 +2494,17 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 or isinstance(approved_at, bool) or not isinstance(approved_at, (int, float))):
             return JSONResponse({"approver": False})
         from . import enterprise
+        from .enterprise.auth import helper_client
 
         def _check() -> bool:
-            u = enterprise.users.get_user(uid)
-            if u is None or u.get("active") is not True or not enterprise.rbac.is_admin_role(u.get("role", "")):
+            # the account row is the helper's to read here (no session of that account): one boolean from it
+            try:
+                reply = helper_client.call("enterprise_approver_check", {"user_id": uid})
+            except helper_client.HelperRefused as exc:
+                if exc.status == 503:
+                    raise
+                return False
+            if reply.get("approver") is not True:
                 return False
             # the Hub revoked this account's sessions after the approval (E14): the grant ends with them
             return enterprise.sessions.sessions_revoked_at(uid) <= float(approved_at)

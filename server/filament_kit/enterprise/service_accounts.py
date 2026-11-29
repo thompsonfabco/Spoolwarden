@@ -13,6 +13,12 @@ from . import rbac
 log = logging.getLogger("filament_kit.enterprise.service_accounts")
 
 
+def _require_root(what: str) -> None:
+    from .auth import helper_client
+
+    helper_client.require_root(what)
+
+
 class ServiceAccountError(ValueError):
     """Raised on invalid service account creation or management operations."""
 
@@ -105,19 +111,21 @@ def create_service_account(
 
     if tx is not None:
         return raw_token, _run(tx)
+    _require_root("creating a service account")    # the kit server: helper op enterprise_service_account_op
     with store.get("helper").write.helper() as wtx:
         return raw_token, _run(wtx)
 
 
-def list_service_accounts(*, include_inactive: bool = True, tx: Any = None) -> list[dict]:
-    """Return service accounts from PostgreSQL without token hashes."""
-    from . import store
+def list_service_accounts(*, include_inactive: bool = True, session_token: str = "", tx: Any = None) -> list[dict]:
+    """Return service accounts from PostgreSQL without token hashes. In the kit server only those the caller's
+    session sees (`session_token`; RLS manager/admin, design 4.2); without one it fails closed."""
     from .store.repos import service_accounts as sa_repo
+    from .users import open_account_read
 
     if tx is not None:
         rows = sa_repo.list_accounts(tx, include_inactive=include_inactive)
     else:
-        with store.get("helper").read.helper() as rtx:
+        with open_account_read(session_token, what="listing service accounts") as rtx:
             rows = sa_repo.list_accounts(rtx, include_inactive=include_inactive)
     return [_record_to_dict(r) for r in rows]
 
@@ -132,6 +140,7 @@ def revoke_service_account(sa_id: str, *, tx: Any = None) -> bool:
 
     if tx is not None:
         return sa_repo.revoke_account(tx, clean_id)
+    _require_root("revoking a service account")
     with store.get("helper").write.helper() as wtx:
         return sa_repo.revoke_account(wtx, clean_id)
 
@@ -166,17 +175,14 @@ def disable_owned_by(user_id: str, username: str = "", *, tx: Any = None) -> lis
                 sa_repo.disable(tx, acc["id"], "owner_removed")
                 disabled_ids.append(acc["id"])
         else:
-            st = store.get("service")
-            if st.write is not None:
-                with st.write.task("maintenance") as wtx:
-                    for acc in owned:
-                        sa_repo.disable(wtx, acc["id"], "owner_removed")
-                        disabled_ids.append(acc["id"])
-            else:
-                with store.get("helper").write.helper() as wtx:
-                    for acc in owned:
-                        sa_repo.revoke_account(wtx, acc["id"])
-                        disabled_ids.append(acc["id"])
+            # only root gets here without a tx (the listing above needs the helper's role or a session); root holds
+            # only the helper's roles (pg_ident), which have no api.sa_disable: the key is revoked (inactive), so no
+            # disable reason is stored with it; the event still says why
+            _require_root("disabling the service accounts of a removed owner")
+            with store.get("helper").write.helper() as wtx:
+                for acc in owned:
+                    sa_repo.revoke_account(wtx, acc["id"])
+                    disabled_ids.append(acc["id"])
     except Exception as exc:  # noqa: BLE001 - emit disable_failed if store write fails
         log.error("Could not record the disable of service accounts owned by %s: %s", clean_id, exc)
         for acc in owned:

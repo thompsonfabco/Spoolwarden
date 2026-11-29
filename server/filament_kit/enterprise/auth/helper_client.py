@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("filament_kit.enterprise.auth.helper_client")
 
 DEFAULT_SOCKET_PATH = "/run/filament-kit-setup/setup.sock"
-_MAX_REPLY_BYTES = 1024 * 1024
+_MAX_REPLY_BYTES = 8 * 1024 * 1024     # a SCIM Groups list carries every member; pages elsewhere stay far below
 _TRANSPORT_LOCK = threading.RLock()
 _TRANSPORT: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
@@ -36,6 +36,20 @@ class HelperRefused(RuntimeError):
         self.error = str(error)
         self.code = str(code or "")
         self.extra = dict(extra or {})
+
+
+def root_process() -> bool:
+    """True only as root (the setup helper, the root command line): the one OS user `pg_ident` maps to the helper's
+    database roles. The kit server is never root, so code it can run opens `store.get("helper")` only behind this."""
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def require_root(what: str) -> None:
+    """Fail closed before a helper-role store path when not root: the kit server asks the helper over its socket."""
+    if not root_process():
+        from ..store.errors import PermissionDenied
+
+        raise PermissionDenied(f"{what} is the root helper's; the kit server asks the helper for it")
 
 
 def set_transport(fn: Callable[[dict[str, Any]], dict[str, Any]] | None) -> None:

@@ -7,6 +7,12 @@ worker via ``enterprise.store.render.build_template_db(conn)``. Each test that w
 fresh database ``t_<n>`` cloned with ``STRATEGY FILE_COPY`` and dropped on teardown (never
 ``TRUNCATE``).
 
+``t_<n>`` databases use trust auth, so the (non-root) test process can open every role and
+stands in for root there. ``pg_ident_db`` databases (``i_<n>``) use the production ``peer``
+login with the production ``pg_ident`` map instead (``cluster.render_pg_ident()``, the kit's
+OS user replaced by the test's): the test process holds the service and web roles only, as
+the kit server does, so a service-process path that opens the helper's roles fails there.
+
 ``psycopg`` is imported lazily inside the fixtures only, never at module import time, so runs
 that do not request any ``pg_*`` fixture never load the database driver.
 """
@@ -59,8 +65,14 @@ NOLOGIN_ROLES: tuple[str, ...] = (
 ALL_ROLES: tuple[str, ...] = LOGIN_ROLES + NOLOGIN_ROLES
 PROCESS_NAMES: tuple[str, ...] = ("service", "web", "helper", "owner", "backup")
 
+IDENT_DB_PREFIX = "i_"
+IDENT_MAP = "spoolwarden"
+# the production pg_ident system users that the test process plays (cluster.py _PG_IDENT_TEXT)
+_KIT_OS_USERS = ("filament-kit", "filament-kit-web")
+
 _DB_COUNTER = itertools.count(1)
 _RO_DB_COUNTER = itertools.count(1)
+_IDENT_DB_COUNTER = itertools.count(1)
 
 
 def _exe(bin_dir: Path, name: str) -> Path:
@@ -380,6 +392,36 @@ def _drop_database(cluster: PgCluster, dbname: str, psycopg: Any, sql: Any) -> N
         conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(dbname)))
 
 
+def _os_user() -> str:
+    if sys.platform.startswith("win"):
+        return ""
+    import pwd
+
+    return pwd.getpwuid(os.geteuid()).pw_name
+
+
+def render_test_pg_ident(os_user: str) -> str:
+    """The production ``pg_ident.conf`` with the kit's OS users replaced by ``os_user``; root keeps the helper's,
+    the owner's and the backup's roles exactly as installed."""
+    from filament_kit.enterprise.store import cluster as cluster_mod
+
+    out: list[str] = []
+    for line in cluster_mod.render_pg_ident().splitlines():
+        cols = line.split()
+        if len(cols) == 3 and not line.lstrip().startswith("#") and cols[1] in _KIT_OS_USERS:
+            line = f"{cols[0]}    {os_user}    {cols[2]}"
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def _ident_hba_lines() -> str:
+    """pg_hba lines for ``i_<n>`` databases: peer with the production map for every login role, nothing else."""
+    db = f"/^{IDENT_DB_PREFIX}[0-9]+$"
+    lines = [f"local    {db}    {role}    peer map={IDENT_MAP}\n" for role in LOGIN_ROLES]
+    lines.append(f"local    {db}    all    reject\n")
+    return "".join(lines)
+
+
 def _chown_postgres(path: Path) -> None:
     import pwd
 
@@ -470,7 +512,11 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
                 "host    all    all    ::1/128         trust\n"
             )
         else:
-            hba_text = "local    all    all    trust\n"
+            hba_text = "local    all    postgres    trust\n" + _ident_hba_lines() + "local    all    all    trust\n"
+            ident_path = data_dir / "pg_ident.conf"
+            ident_path.write_text(render_test_pg_ident(_os_user()), encoding="utf-8")
+            if run_as:
+                _chown_postgres(ident_path)
         hba_path.write_text(hba_text, encoding="utf-8")
 
         conf_lines = [
@@ -583,7 +629,48 @@ def pg_db(
         etc_dir.mkdir(parents=True, exist_ok=True)
         monkeypatch.setenv("FK_ETC", str(etc_dir))
     write_database_xml(etc_dir, pg_cluster, dbname)
+    # trust auth hands this process the helper's roles, so here it stands in for root (pg_ident_db does not)
+    from filament_kit.enterprise.auth import helper_client
 
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+
+    try:
+        yield dbname
+    finally:
+        store_mod = sys.modules.get("filament_kit.enterprise.store")
+        if store_mod is not None and hasattr(store_mod, "reset_for_tests"):
+            try:
+                store_mod.reset_for_tests()
+            except Exception:
+                pass
+        if not pg_cluster.is_running():
+            pg_cluster.start(timeout=30)
+        _drop_database(pg_cluster, dbname, psycopg, sql)
+
+
+@pytest.fixture(scope="function")
+def pg_ident_db(
+    pg_cluster: PgCluster,
+    pg_template_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[str]:
+    """Per-test database ``i_<n>`` behind the production peer login and ``pg_ident`` map: this (non-root) process
+    gets the service and web roles only, never the helper's, the owner's or the backup's."""
+    if pg_cluster.host:
+        pytest.skip("peer login needs the Unix socket (Linux)")
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("running as root: root maps to the helper's roles, so the kit server cannot be played")
+    psycopg, sql = _import_psycopg()
+    dbname = f"{IDENT_DB_PREFIX}{next(_IDENT_DB_COUNTER)}"
+    _clone_database(pg_cluster, pg_template_db, dbname, psycopg, sql)
+    etc_dir = tmp_path / "etc-ident"
+    etc_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("FK_ETC", str(etc_dir))
+    write_database_xml(etc_dir, pg_cluster, dbname)
+    store_mod = sys.modules.get("filament_kit.enterprise.store")
+    if store_mod is not None and hasattr(store_mod, "reset_for_tests"):
+        store_mod.reset_for_tests()
     try:
         yield dbname
     finally:

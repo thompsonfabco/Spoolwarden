@@ -80,6 +80,8 @@ _COMPANION = {
     "filament-kit-egress.timer": "filament-kit-egress.service",
     # Enterprise: database maintenance every 15 minutes (spool drain, partitions, retention, cleanup, drill)
     "filament-kit-db-maint.timer": "filament-kit-db-maint.service",
+    # Enterprise: the hourly LDAP sync pass, as root (account changes are the helper role's, not the kit service's)
+    "filament-kit-ldap-sync.timer": "filament-kit-ldap-sync.service",
     # reverse pairing: the root side that saves a pairing the station received
     "filament-kit-station-pair.path": "filament-kit-station-pair.service",
     # the setup page's root helper: one instance per request, and the page's background jobs

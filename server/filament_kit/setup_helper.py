@@ -71,7 +71,6 @@ import base64
 import contextvars
 import hashlib
 import hmac
-import inspect
 import ipaddress
 import json
 import logging
@@ -424,8 +423,16 @@ _SCHEMAS: dict[str, dict] = {
                                       "allowed_cidrs": _n_list(_n_text(64), 64),
                                       "cidr_allowlist": _n_list(_n_text(64), 64),
                                       "created_by": _n_ignored, "owner_id": _n_ignored, "sa_id": _n_text(128)},
-    "enterprise_scim_op": {"auth": _n_raw(1024), "action": _n_choice("create", "delete", "patch"),
-                           "payload": _n_obj, "user_id": _n_text(128)},
+    "enterprise_scim_op": {"auth": _n_raw(1024),
+                           "action": _n_choice("auth", "list", "get", "groups", "create", "delete", "patch"),
+                           "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
+                           "filter": _n_raw(1024)},
+    "enterprise_approver_check": dict(_USER_REF),
+    "enterprise_oidc_logout_target": {"logout_token": _n_raw(8192), "jwks": _n_obj},
+    "enterprise_sso_status": {},
+    "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
+                                "changes": _n_list(_n_obj, 500), "pass_continues": _n_flag},
+    "enterprise_sessions_revoke_all": {},
     "cert_info": {},
     "cert_renew_self": {"extra_dns": _n_list(_n_text(253), 100), "hosts": _n_list(_n_text(253), 100),
                         "days": _n_int},
@@ -1837,6 +1844,8 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "local_intake_token_set": ("devices.paired", _RW),
     "local_intake_token_remove": ("devices.paired", _RW),
     "session_seals_drop": ("enterprise.users", _RW),
+    "enterprise_sessions_revoke_all": ("enterprise.users", _RW),
+    "enterprise_ldap_sync_op": ("enterprise.sso", _RW),
 }
 _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "backup": ("system.backups", _RW),
@@ -1960,6 +1969,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
     if op in (
+        "enterprise_sessions_revoke_all",
+        "enterprise_ldap_sync_op",
         "enterprise_secret_set",
         "enterprise_saml_sp_key",
         "enterprise_ldap_claim",
@@ -2162,6 +2173,12 @@ def _emit_code_used(op, req: dict, reason: str) -> None:
     )
 
 
+def _code_use_on_record(op, req: dict) -> bool:
+    """A Hub LDAP pass asks several times (pages, batches) with one code: its use is recorded on the first request
+    only. The code is still checked on every request; the flag can only leave out a repeat of the same record."""
+    return op == "enterprise_ldap_sync_op" and req.get("pass_continues") is True
+
+
 def _code_only_limits(op, req: dict) -> None:
     """The setup code alone never gets around a local account's second factor (the owner's MFA rule, limit 2): it
     sets no authenticator, and it neither resets the second factor nor sets the password of an account that has one."""
@@ -2321,7 +2338,8 @@ def _access(req: dict) -> None:
         fallback_allowed = _pg_setup_code_fallback_effective(toggles)
         # F-113: dropping every seal needs the code (or the root command line), whatever session comes with it
         code_always = (op in _CODE_ALWAYS_OPS or (op == "job" and req.get("name") in _CODE_ALWAYS_JOBS)
-                       or (op == "session_seals_drop" and req.get("all") is True))
+                       or (op == "session_seals_drop" and req.get("all") is True)
+                       or op == "enterprise_sessions_revoke_all")
         if isinstance(ent_tok, str) and ent_tok.strip():
             row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
             if row is not None and not row.restrictions:
@@ -2370,7 +2388,8 @@ def _access(req: dict) -> None:
                     if not isinstance(code, str) or not code.strip():
                         raise Refused(403, CONFIRM_CODE, field="code")
                     _check_code(code, req.get("client"))
-                    _emit_code_used(op, req, "confirm" if row.sealed else "unsealed_session")
+                    if not _code_use_on_record(op, req):
+                        _emit_code_used(op, req, "confirm" if row.sealed else "unsealed_session")
                     return
                 if not code or not fallback_allowed:
                     raise Refused(403, denied)
@@ -2393,7 +2412,7 @@ def _access(req: dict) -> None:
     if ent_on:
         if not confirmed:
             _code_only_limits(op, req)
-        if multiuser:
+        if multiuser and not _code_use_on_record(op, req):
             _emit_code_used(op, req, "confirm" if confirmed else "code_only")
 
 
@@ -3526,29 +3545,9 @@ def _verify_enrol_code_hash(code: str, stored: str) -> bool:
     return hmac.compare_digest(stored, digest)
 
 
-def _get_pending_totp(tx, user_id: str, credential_id: str | None = None) -> tuple[str, str] | None:
+def _get_pending_totp(tx, user_id: str, *, credential_id: str | None = None) -> tuple[str, str] | None:
     """Fetch a pending TOTP credential's `(credential_id, seed_enc)` through the credentials repository."""
-    cred_repo = _repos().credentials
-    if hasattr(cred_repo, "get_pending_totp"):
-        fn = cred_repo.get_pending_totp
-        sig = inspect.signature(fn)
-        row = fn(tx, user_id, credential_id=credential_id) if "credential_id" in sig.parameters else fn(tx, user_id)
-        if row is None:
-            return None
-        cid, seed_enc = row[0], row[1]
-        if credential_id and cid != credential_id:
-            return None
-        return cid, seed_enc
-    fn = cred_repo.get_totp_for_update
-    if "state" in inspect.signature(fn).parameters:
-        row = fn(tx, user_id, state="pending")
-        if row is None:
-            return None
-        cid, seed_enc = row[0], row[1]
-        if credential_id and cid != credential_id:
-            return None
-        return cid, seed_enc
-    raise Refused(500, "pending TOTP lookup is not available in credentials repository")
+    return _repos().credentials.get_pending_totp(tx, user_id, credential_id=credential_id)
 
 
 def _backoff_wait_s(recent: int) -> int:
@@ -4860,10 +4859,26 @@ def _enterprise_scim_op(req: dict) -> dict:
     if not isinstance(auth, str) or not _verify_scim_auth_pg(auth):
         raise Refused(401, "invalid SCIM bearer token")
     action = _text(req, "action", 32, word=True)
-    if action not in ("create", "delete", "patch"):
+    if action not in ("auth", "list", "get", "groups", "create", "delete", "patch"):
         raise Refused(400, f"unknown SCIM action {action!r}", field="action")
-    demo.stop()
+    # the kit server's /scim/v2 routes: account rows and the token hash are the helper's (design 4.2)
+    if action == "auth":
+        return {}
     try:
+        if action == "list":
+            start = req.get("start_index")
+            count = req.get("count")
+            flt = req.get("filter")
+            return {"result": scim.list_users_response(
+                start_index=start if isinstance(start, int) and start >= 1 else 1,
+                count=min(count, 200) if isinstance(count, int) and count >= 0 else 100,     # SCIM maxResults
+                filter_expr=flt if isinstance(flt, str) else None,
+            )}
+        if action == "groups":
+            return {"result": scim.list_groups_response()}
+        if action == "get":
+            return {"user": scim.get_user_response(_text(req, "user_id", 128, word=True))}
+        demo.stop()
         if action == "create":
             payload = req.get("payload")
             if not isinstance(payload, dict):
@@ -4875,9 +4890,104 @@ def _enterprise_scim_op(req: dict) -> dict:
         payload = req.get("payload")
         if not isinstance(payload, dict):
             raise Refused(400, "payload must be an object", field="payload")
-        return {"user": scim.patch_user_from_scim(uid, payload)}
+        before = scim.get_user_response(uid)
+        updated = scim.patch_user_from_scim(uid, payload)
+        role_changed = bool(before is not None and updated is not None
+                            and before.get("roles") != updated.get("roles"))
+        return {"user": updated, "role_changed": role_changed}
     except (scim.ScimError, users.UserError, ValueError) as e:
         raise Refused(400, str(e)) from e
+
+
+def _enterprise_approver_check(req: dict) -> dict:
+    """For the kit server's web-unit approver check (F-069): whether one account is an active administrator. The
+    account row is not the service's to read without that account's session (design 4.2); this answers one
+    boolean and nothing else."""
+    from .enterprise import rbac
+    uid = _text(req, "user_id", 128, word=True)
+    with _store().read.helper() as tx:
+        rec = _repos().users.get_by_id(tx, uid)
+        ok = bool(rec is not None and rec.active and (rec.admin_class or rbac.is_admin_role(rec.role_id, tx=tx)))
+    return {"approver": ok}
+
+
+def _enterprise_oidc_logout_target(req: dict) -> dict:
+    """For the kit server's OIDC back-channel logout: the helper verifies the raw logout token itself (signature, iss,
+    aud, iat/exp, events, sid/sub, no nonce) for the configured provider and answers only the account id of its
+    subject. The helper has no network (PrivateNetwork), so the provider's keys come with the request (`jwks`, the
+    document the kit server fetched); see the report: the claims and freshness bind the lookup to a real token."""
+    from .enterprise import oidc_auth
+    token = req.get("logout_token")
+    jwks = req.get("jwks")
+    if not isinstance(token, str) or not token.strip() or not isinstance(jwks, dict):
+        raise Refused(400, "logout_token and jwks are required")
+    with _store().read.helper() as tx:
+        pol = _pg_load_policy(tx)
+    if not (pol.get("toggles") or {}).get("oidc_sso"):
+        raise Refused(403, "OIDC sign-in is off")
+    cfg = pol.get("oidc") or {}
+    try:
+        claims = oidc_auth.verify_logout_token(token, cfg, jwks_override=jwks)
+    except oidc_auth.OidcError as e:
+        raise Refused(400, str(e)) from e
+    subject = str(claims.get("sub") or "")
+    issuer = str(cfg.get("issuer_url") or "").strip().rstrip("/")
+    if not subject or not issuer:
+        return {"user_id": None}
+    with _store().read.helper() as tx:
+        rec = _repos().users.get_by_federated(tx, "oidc", issuer, subject)
+    return {"user_id": rec.id if rec is not None else None}
+
+
+_LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id")
+
+
+def _enterprise_ldap_sync_op(req: dict) -> dict:
+    """A Hub-started LDAP pass (the request's code or an administrator's session: `_access`): the kit server asked
+    the directory; the helper reads the accounts (a page at a time) and makes the changes with root's own rules
+    (`scheduler.apply_ldap_changes`: leavers deactivated, never refused; roles as `api.user_upsert_federated`
+    computes them, administrator-class mappings refused, a Hub-given administrator role kept). The scheduled pass
+    is root's own timer (filament-kit-ldap-sync.timer), not this op."""
+    from .enterprise import policy as policy_mod, scheduler, users
+    if not _pg_get_toggles().get("ldap_sso"):
+        raise Refused(403, "LDAP sign-in is off")
+    action = _text(req, "action", 32, word=True)
+    if action == "accounts":
+        offset = req.get("offset") if isinstance(req.get("offset"), int) and req["offset"] >= 0 else 0
+        limit = req.get("limit") if isinstance(req.get("limit"), int) and 1 <= req["limit"] <= 500 else 500
+        accounts = [u for u in users.list_users() if u.get("source") == "ldap"]
+        page = accounts[offset:offset + limit]
+        return {"accounts": [{k: u.get(k) for k in _LDAP_SYNC_FIELDS} for u in page],
+                "more": offset + len(page) < len(accounts)}
+    if action == "apply":
+        demo.stop()
+        changes = req.get("changes") or []
+        for ch in changes:
+            groups = ch.get("groups")
+            if (not isinstance(ch.get("user_id"), str)
+                    or (ch.get("deactivate") is not True and not (isinstance(groups, list)
+                                                                 and all(isinstance(g, str) for g in groups)))):
+                raise Refused(400, "each change is {user_id, deactivate: true} or {user_id, groups: [...]}",
+                              field="changes")
+        return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes)}
+    raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
+
+
+def _enterprise_sso_status(req: dict) -> dict:
+    """What the Hub's SSO page shows about values only the helper may read: whether a SCIM token is set."""
+    with _store().read.helper() as tx:
+        token_hash = _repos().federation.scim_token_get_hash(tx)
+    return {"scim_token_set": bool(token_hash)}
+
+
+def _enterprise_sessions_revoke_all(req: dict) -> dict:
+    """The Hub page's "revoke all sessions": every seal and every session, with the wildcard revocation note, in
+    one helper transaction (deleting every session is the helper's, design 4.2)."""
+    demo.stop()
+    with _helper_write_tx() as tx:
+        dropped = _repos().sessions.clear_seals(tx, all_seals=True)
+        revoked = _repos().sessions.revoke_all(tx)
+    return {"dropped": dropped, "revoked": revoked}
 
 
 OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphrase_set": _passphrase_set,
@@ -4910,6 +5020,11 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_mfa_reset": _enterprise_mfa_reset,
        "enterprise_service_account_op": _enterprise_service_account_op,
        "enterprise_scim_op": _enterprise_scim_op,
+       "enterprise_approver_check": _enterprise_approver_check,
+       "enterprise_oidc_logout_target": _enterprise_oidc_logout_target,
+       "enterprise_sso_status": _enterprise_sso_status,
+       "enterprise_ldap_sync_op": _enterprise_ldap_sync_op,
+       "enterprise_sessions_revoke_all": _enterprise_sessions_revoke_all,
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
        "cert_acme_renew": _cert_acme_renew,
@@ -4928,6 +5043,9 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_pkce_exchange",        # exchanges helper-minted PKCE code via auth.session_mint
                "enterprise_change_password",      # authenticated user self-service password change without setup code
                "enterprise_scim_op",              # SCIM bearer-token authenticated user provisioning
+               "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
+               "enterprise_oidc_logout_target",   # the account id of a logout token the helper verified itself
+               "enterprise_sso_status",           # one boolean: is a SCIM token set (asked on every SSO page load)
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
 
 

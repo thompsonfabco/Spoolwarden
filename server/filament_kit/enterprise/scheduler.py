@@ -201,7 +201,9 @@ def _sync_event(user: dict, action: str, role: str = "") -> None:
 
 
 def _sync_ldap_users(pol: dict) -> int:
-    """The scheduled pass (on while ldap_sso is on and sync_interval_s > 0); returns the count of accounts checked."""
+    """The scheduled pass (on while ldap_sso is on and sync_interval_s > 0); returns the count of accounts checked.
+    Root only: the hourly filament-kit-ldap-sync.timer runs `enterprise ldap-sync --scheduled`; the kit server's
+    loop skips it (it holds no right to change accounts)."""
     ldap_cfg = pol.get("ldap") or {}
     try:
         sync_interval_s = int(ldap_cfg.get("sync_interval_s") or 0)
@@ -209,6 +211,8 @@ def _sync_ldap_users(pol: dict) -> int:
         sync_interval_s = 0
     if sync_interval_s <= 0:
         return 0
+    if not _root():
+        return 0                        # the kit server: the pass is root's (filament-kit-ldap-sync.timer)
     return ldap_sync_pass(pol)["checked"]
 
 
@@ -229,7 +233,136 @@ def ldap_sync_pass(
     return ldap_sync_apply(pol, ldap_sync_check(pol), confirm=confirm, expected_gone=expected_gone)
 
 
-def ldap_sync_check(pol: dict) -> list[tuple[dict, dict | None]] | None:
+LDAP_SYNC_PAGE = 500     # accounts per helper reply, and changes per helper request
+
+
+class LdapSyncRefused(RuntimeError):
+    """The kit server has no credential for an LDAP pass: the scheduled pass is root's (filament-kit-ldap-sync.timer)."""
+
+
+def _root() -> bool:
+    from .auth import helper_client
+
+    return helper_client.root_process()
+
+
+def _ask_sync_helper(fields: dict, credential: dict | None) -> dict:
+    """`enterprise_ldap_sync_op` with the Hub request's credential (its code and session); none: refused here."""
+    if not credential:
+        raise LdapSyncRefused("the LDAP sync pass runs as root (filament-kit-ldap-sync.timer) or from the Hub page")
+    from .auth import helper_client
+
+    req = dict(fields)
+    if credential.get("code"):
+        req["code"] = credential["code"]
+        if credential.get("_asked"):
+            req["pass_continues"] = True    # the pass's code use is on record once (the helper still checks it)
+        credential["_asked"] = True
+    return helper_client.call(
+        "enterprise_ldap_sync_op",
+        req,
+        client=str(credential.get("client") or ""),
+        enterprise_session=str(credential.get("enterprise_session") or ""),
+    )
+
+
+def _ldap_accounts(credential: dict | None = None) -> list[dict]:
+    """The LDAP accounts a pass checks. Root reads them itself; the kit server (a Hub-started pass) has the helper
+    read them, a page at a time, under the request's credential: account rows are the helper role's (design 4.2)."""
+    if _root():
+        return [u for u in users.list_users() if u.get("source") == "ldap"]
+    out: list[dict] = []
+    offset = 0
+    while True:
+        reply = _ask_sync_helper({"action": "accounts", "offset": offset, "limit": LDAP_SYNC_PAGE}, credential)
+        page = list(reply.get("accounts") or [])
+        out.extend(page)
+        if not reply.get("more") or not page:
+            return out
+        offset += len(page)
+
+
+def apply_ldap_changes(pol: dict, changes: list[dict]) -> dict[str, dict]:
+    """Root only (the CLI pass, or the helper for a Hub-started one): each change is `{"user_id", "deactivate": True}`
+    or `{"user_id", "groups": [...]}`. Deactivation of a leaver is never refused (the cycle-2 rule; update_user raises
+    the admin-login-lost alarm). Groups give the role `api.user_upsert_federated` would: the mapped role
+    (`users.federated_role_for_groups`), an administrator-class mapping refused, an existing administrator-class role
+    kept. Only active LDAP accounts of the configured directory. Returns `{user_id: {"result", "role"}}`, result one of
+    deactivated, role_changed, unchanged, kept, admin_refused, skipped, failed."""
+    from .auth import helper_client
+
+    helper_client.require_root("the LDAP sync's account changes")
+    ldap_cfg = pol.get("ldap") or {}
+    server = ldap_auth.server_identity(ldap_cfg)
+    results: dict[str, dict] = {}
+    for change in changes:
+        uid = str(change.get("user_id") or "")
+        if not uid:
+            continue
+        try:
+            target = users.get_user(uid)
+            if (target is None or target.get("source") != "ldap" or not target.get("active")
+                    or users.ldap_dn(target, server) is None):
+                results[uid] = {"result": "skipped", "role": ""}
+                continue
+            if change.get("deactivate") is True:
+                users.update_user(uid, active=False, disabled_by="ldap_sync", deprovision=True)
+                results[uid] = {"result": "deactivated", "role": ""}
+                continue
+            groups = [str(g) for g in (change.get("groups") or []) if isinstance(g, str)]
+            mapped = users.federated_role_for_groups(ldap_cfg, groups)
+            if rbac.get_role(mapped) is None:
+                results[uid] = {"result": "failed", "role": mapped}
+            elif rbac.is_admin_role(mapped):
+                results[uid] = {"result": "admin_refused", "role": mapped}
+            elif rbac.is_admin_role(target.get("role") or ""):
+                results[uid] = {"result": "kept", "role": target.get("role") or ""}
+            elif mapped == target.get("role"):
+                results[uid] = {"result": "unchanged", "role": mapped}
+            else:
+                users.update_user(uid, role=mapped)
+                results[uid] = {"result": "role_changed", "role": mapped}
+        except Exception as exc:  # noqa: BLE001 - one account's failure is recorded; the pass goes on
+            log.warning("LDAP sync could not change %s (%s)", uid, exc)
+            results[uid] = {"result": "failed", "role": ""}
+    return results
+
+
+_REQUEST_BUDGET = 14 * 1024     # under the helper's MAX_REQUEST (16 KiB), leaving room for the code and session
+
+
+def _mapped_groups(ldap_cfg: dict, groups: list[str]) -> list[str]:
+    """Only the groups the policy's rules or map name (case-insensitively): the role comes from those alone, and
+    a directory's full membership would not fit the helper's request size."""
+    keys = {str(r.get("group") or "").lower() for r in ldap_cfg.get("group_rules") or []}
+    keys |= {str(k).lower() for k in (ldap_cfg.get("group_map") or {})}
+    return [g for g in groups if isinstance(g, str) and g.lower() in keys]
+
+
+def _apply_changes(pol: dict, changes: list[dict], credential: dict | None) -> dict[str, dict]:
+    if _root():
+        return apply_ldap_changes(pol, changes)
+    ldap_cfg = pol.get("ldap") or {}
+    sendable = [
+        dict(c, groups=_mapped_groups(ldap_cfg, list(c.get("groups") or []))) if "groups" in c else c
+        for c in changes
+    ]
+    results: dict[str, dict] = {}
+    batch: list[dict] = []
+    size = 0
+    for change in sendable:
+        one = len(json.dumps(change)) + 2
+        if batch and (size + one > _REQUEST_BUDGET or len(batch) >= LDAP_SYNC_PAGE):
+            results.update(_ask_sync_helper({"action": "apply", "changes": batch}, credential).get("results") or {})
+            batch, size = [], 0
+        batch.append(change)
+        size += one
+    if batch:
+        results.update(_ask_sync_helper({"action": "apply", "changes": batch}, credential).get("results") or {})
+    return results
+
+
+def ldap_sync_check(pol: dict, *, credential: dict | None = None) -> list[tuple[dict, dict | None]] | None:
     """The directory half of a pass: each active directory account with the directory's answer (None: entry gone).
     Opens no database transaction of its own beyond the account list, so it may take as long as the directory does.
     None when LDAP sign-in is off."""
@@ -242,7 +375,7 @@ def ldap_sync_check(pol: dict) -> list[tuple[dict, dict | None]] | None:
     ca_pem = secrets_store.get_config_secret("ca_bundle") or ""
     server = ldap_auth.server_identity(ldap_cfg)
     checked: list[tuple[dict, dict | None]] = []
-    for user in users.list_users():
+    for user in _ldap_accounts(credential):
         if user.get("source") != "ldap" or not user.get("active"):
             continue
         user_dn = users.ldap_dn(user, server)
@@ -273,13 +406,14 @@ def ldap_sync_apply(
     confirm: bool = False,
     expected_gone: list[str] | set[str] | tuple[str, ...] | None = None,
     tx: Any = None,
+    credential: dict | None = None,
 ) -> dict[str, Any]:
     """The changes half of a pass, from `ldap_sync_check`'s answers; `confirm` / `expected_gone` as `ldap_sync_pass`.
 
     `tx`: a transaction the Hub page opened with its request's setup-code grant, once the checks are done. The
     snapshot note and the session revocations run in it and commit together with it. `users.update_user` commits on its
-    own connection, so a deactivation or role change it made stays even when `tx` later fails. Users are processed one
-    by one: an error on one is recorded as an `enterprise.user_changed` event (`ldap_sync_apply_failed`) and the pass
+    own connection (in the kit server: the helper, `enterprise_ldap_sync_op`), so a deactivation or role change it
+    made stays even when `tx` later fails. Users are processed one by one: an error on one is recorded as an `enterprise.user_changed` event (`ldap_sync_apply_failed`) and the pass
     goes on. After a database error inside `tx` (the transaction can take no more statements) the remaining users get
     no session revocation in `tx`, and the first such error is raised at the end, so `tx` rolls back and the caller
     reports it.
@@ -373,6 +507,11 @@ def ldap_sync_apply(
 
     def _revoke(user_id: str) -> None:
         if tx is None:
+            if helper_client.root_process():
+                # root holds only the helper's roles (pg_ident): the helper's direct delete, with the revocation note
+                with store.get("helper").write.helper() as wtx:
+                    sessions_repo.delete_user_sessions(wtx, user_id)
+                return
             sessions.revoke_user_sessions(user_id)
             return
         if spoilt:
@@ -383,49 +522,55 @@ def ldap_sync_apply(
             spoilt.append(exc)
             raise
 
+    from . import store
+    from .auth import helper_client
+    from .store.repos import sessions as sessions_repo
+
+    # the changes the answers call for; made by root (directly, or by the helper for a Hub-started pass)
+    planned: list[tuple[dict, dict]] = []
     for user, status in checked:
+        if status is None or not status.get("active", False):
+            if status is None and stopped:
+                continue                # "entry gone" answers of a doubtful pass wait for snapshot confirmation
+            if status is None:
+                out["removed"] += 1
+            planned.append((user, {"user_id": str(user["id"]), "deactivate": True}))
+        else:
+            planned.append((user, {"user_id": str(user["id"]), "groups": list(status.get("groups") or [])}))
+    try:
+        results = _apply_changes(pol, [c for _u, c in planned], credential) if planned else {}
+    except Exception as exc:  # noqa: BLE001 - nothing known changed: every leaver's sessions still go below
+        log.warning("LDAP sync could not apply its changes (%s)", exc)
+        results = {}
+
+    for user, change in planned:
+        res = results.get(change["user_id"]) or {"result": "failed", "role": ""}
         try:
-            if status is None or not status.get("active", False):
-                if status is None and stopped:
-                    continue            # "entry gone" answers of a doubtful pass wait for snapshot confirmation
-                if status is None:
-                    out["removed"] += 1
-                try:
-                    users.update_user(user["id"], active=False, disabled_by="ldap_sync", deprovision=True)
-                except Exception as exc:  # noqa: BLE001 - sessions are revoked whatever happened
-                    log.warning("Could not mark LDAP user %s inactive (%s); revoking sessions anyway", user.get("username"), exc)
+            if change.get("deactivate"):
+                if res.get("result") != "deactivated":
+                    log.warning("Could not mark LDAP user %s inactive; revoking sessions anyway", user.get("username"))
                     event_sink.emit(
                         "enterprise.user_changed",
                         {"type": "hub", "id": user.get("username") or user["id"]},
                         {"target": user.get("username") or user["id"], "action": "ldap_sync_disable_failed", "role": ""},
                     )
+                    _revoke(user["id"])
+                elif tx is not None:
+                    _revoke(user["id"])     # the trigger ended them; the note and the device markers go in tx
+            elif res.get("result") == "admin_refused":
+                log.warning("Scheduled LDAP sync refused admin-class role %s for %s; role kept",
+                            res.get("role"), user.get("username"))
+                event_sink.emit(
+                    "enterprise.user_changed",
+                    {"type": "hub", "id": user.get("username") or user["id"]},
+                    {"target": user.get("username") or user["id"], "action": "ldap_sync_admin_refused",
+                     "role": res.get("role") or ""},
+                )
+            elif res.get("result") == "kept":
+                log.info("Scheduled LDAP sync keeps the Hub-given role of %s", user.get("username"))
+            elif res.get("result") == "failed":
+                log.warning("Could not update the role of LDAP user %s; revoking sessions anyway", user.get("username"))
                 _revoke(user["id"])
-            else:
-                new_role = status.get("role")
-                if new_role and new_role != user.get("role") and rbac.is_admin_role(new_role):
-                    log.warning(
-                        "Scheduled LDAP sync refused admin-class role %s for %s; role kept",
-                        new_role,
-                        user.get("username"),
-                    )
-                    event_sink.emit(
-                        "enterprise.user_changed",
-                        {"type": "hub", "id": user.get("username") or user["id"]},
-                        {"target": user.get("username") or user["id"], "action": "ldap_sync_admin_refused", "role": new_role},
-                    )
-                elif new_role and new_role != user.get("role") and rbac.is_admin_role(user.get("role") or ""):
-                    log.info("Scheduled LDAP sync keeps the Hub-given role of %s", user.get("username"))
-                elif new_role and new_role != user.get("role"):
-                    try:
-                        users.update_user(user["id"], role=new_role)
-                    except Exception as exc:  # noqa: BLE001
-                        log.warning(
-                            "Could not update LDAP user %s role to %s (%s); revoking sessions anyway",
-                            user.get("username"),
-                            new_role,
-                            exc,
-                        )
-                        _revoke(user["id"])
         except Exception as exc:  # noqa: BLE001
             log.warning("Scheduled LDAP sync failed for %s: %s", user.get("username"), exc)
             if tx is not None:

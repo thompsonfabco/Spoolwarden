@@ -3,6 +3,7 @@ device markers (F-067 / E22a), and secret delegation."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -12,6 +13,7 @@ import re
 import secrets
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 from uuid import UUID
 
@@ -198,6 +200,40 @@ def _now_utc() -> dt.datetime:
 def _strip_ctrl(val: str | None) -> str:
     """Strip ASCII control characters (ord < 0x20)."""
     return "".join(ch for ch in str(val or "") if ord(ch) >= 0x20)
+
+
+def _is_root() -> bool:
+    """Root (the setup helper, the CLI) is the only OS user `pg_ident` maps to the helper's database roles."""
+    from .auth import helper_client
+
+    return helper_client.root_process()
+
+
+def _require_root(what: str) -> None:
+    from .auth import helper_client
+
+    helper_client.require_root(what)
+
+
+@contextlib.contextmanager
+def open_account_read(session_token: str = "", *, what: str = "reading accounts") -> Iterator[Any]:
+    """Read transaction for account rows: the helper's read role as root; in the kit server the service read role
+    under the caller's own session (`ctx.begin_user`, RLS self/manager/admin, design 4.2). No live session: fails
+    closed with PermissionDenied, never the helper's role."""
+    from . import store
+    from .store.errors import PermissionDenied
+
+    if _is_root():
+        with store.get("helper").read.helper() as rtx:
+            yield rtx
+        return
+    if not session_token:
+        raise PermissionDenied(f"{what} needs the caller's session in the kit server")
+    token_hash = hashlib.sha256(str(session_token).encode("utf-8")).digest()
+    with store.get("service").read.user(token_hash) as (rtx, row):
+        if row is None:
+            raise PermissionDenied("session is not valid")
+        yield rtx
 
 
 def _is_admin_role(role_id: str, *, tx: Any = None) -> bool:
@@ -682,6 +718,7 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
     if user_id is None:
         if tx is not None:
             return lockout_repo.clear_all_counters(tx)
+        _require_root("clearing every lockout counter")
         with store.get("helper").write.helper() as wtx:
             return lockout_repo.clear_all_counters(wtx)
     return revoke_device_markers(user_id, tx=tx)
@@ -770,46 +807,45 @@ def _disable_owned_service_accounts(user_id: str, username: str = "") -> None:
         pass
 
 
-def list_users(*, include_inactive: bool = True, tx: Any = None) -> list[dict]:
-    """Return user accounts from PostgreSQL (`identity.app_user`)."""
-    from . import store
+def list_users(*, include_inactive: bool = True, session_token: str = "", tx: Any = None) -> list[dict]:
+    """Return user accounts from PostgreSQL (`identity.app_user`). In the kit server only the rows the caller's
+    session sees (`session_token`, see `open_account_read`)."""
     from .store.repos import users as users_repo
 
     if tx is not None:
         rows = users_repo.list_users(tx, include_inactive=include_inactive)
         return [_record_to_dict(r) for r in rows]
-    with store.get("helper").read.helper() as rtx:
+    with open_account_read(session_token, what="listing accounts") as rtx:
         rows = users_repo.list_users(rtx, include_inactive=include_inactive)
         return [_record_to_dict(r) for r in rows]
 
 
-def get_user(user_id: str, *, tx: Any = None) -> dict | None:
-    """Return a user account by id from PostgreSQL, or None."""
+def get_user(user_id: str, *, session_token: str = "", tx: Any = None) -> dict | None:
+    """Return a user account by id from PostgreSQL, or None. In the kit server through the caller's session
+    (`session_token`): an account that session may not see reads as None."""
     if not user_id:
         return None
-    from . import store
     from .store.repos import users as users_repo
 
     if tx is not None:
         rec = users_repo.get_by_id(tx, user_id)
         return _enrich_user(tx, rec) if rec is not None else None
-    with store.get("helper").read.helper() as rtx:
+    with open_account_read(session_token, what="reading an account") as rtx:
         rec = users_repo.get_by_id(rtx, user_id)
         return _enrich_user(rtx, rec) if rec is not None else None
 
 
-def get_by_username(username: str, *, tx: Any = None) -> dict | None:
-    """Return a user account by case-insensitive username from PostgreSQL, or None."""
+def get_by_username(username: str, *, session_token: str = "", tx: Any = None) -> dict | None:
+    """Return a user account by case-insensitive username from PostgreSQL, or None (kit server: as `get_user`)."""
     clean = (username or "").strip().lower()
     if not clean:
         return None
-    from . import store
     from .store.repos import users as users_repo
 
     if tx is not None:
         rec = users_repo.get_by_username(tx, clean)
         return _enrich_user(tx, rec) if rec is not None else None
-    with store.get("helper").read.helper() as rtx:
+    with open_account_read(session_token, what="reading an account") as rtx:
         rec = users_repo.get_by_username(rtx, clean)
         return _enrich_user(rtx, rec) if rec is not None else None
 
@@ -909,6 +945,7 @@ def create_user(
 
     if tx is not None:
         return _run(tx)
+    _require_root("creating an account")
     with store.get("helper").write.helper() as wtx:
         return _run(wtx)
 
@@ -985,6 +1022,7 @@ def update_user(
     if tx is not None:
         out = _run(tx)
     else:
+        _require_root("changing an account")
         with store.get("helper").write.helper() as wtx:
             out = _run(wtx)
 
@@ -1023,6 +1061,7 @@ def delete_user(user_id: str, *, deprovision: bool = False, tx: Any = None) -> N
     if tx is not None:
         _run(tx)
     else:
+        _require_root("deleting an account")
         with store.get("helper").write.helper() as wtx:
             _run(wtx)
 
@@ -1076,6 +1115,7 @@ def set_password(
     if tx is not None:
         _run(tx)
     else:
+        _require_root("setting a password")
         with store.get("helper").write.helper() as wtx:
             _run(wtx)
 
@@ -1106,6 +1146,7 @@ def verify_local_password(user_id: str, password: str, *, tx: Any = None) -> boo
 
     if tx is not None:
         return _run(tx)
+    _require_root("checking a password")
     with store.get("helper").read.helper() as rtx:
         return _run(rtx)
 
@@ -1201,10 +1242,10 @@ def find_external_user(
     *,
     issuer: str | None = None,
     subject: str | None = None,
+    session_token: str = "",
     tx: Any = None,
 ) -> dict | None:
-    """Look up a federated account by `(source, issuer, subject)` in PostgreSQL."""
-    from . import store
+    """Look up a federated account by `(source, issuer, subject)` in PostgreSQL (kit server: as `get_user`)."""
     from .store.repos import users as users_repo
 
     iss, subj = _split_issuer_subject(source, external_id, issuer, subject)
@@ -1213,7 +1254,7 @@ def find_external_user(
     if tx is not None:
         rec = users_repo.get_by_federated(tx, source, iss, subj)
         return _record_to_dict(rec) if rec is not None else None
-    with store.get("helper").read.helper() as rtx:
+    with open_account_read(session_token, what="looking up a federated account") as rtx:
         rec = users_repo.get_by_federated(rtx, source, iss, subj)
         return _record_to_dict(rec) if rec is not None else None
 
@@ -1246,8 +1287,29 @@ def claim_ldap_accounts(old_host: str, *, tx: Any = None) -> list[dict]:
 
     if tx is not None:
         return _run(tx)
+    _require_root("claiming LDAP accounts")
     with store.get("helper").write.helper() as wtx:
         return _run(wtx)
+
+
+def federated_role_for_groups(source_cfg: dict, groups: tuple[str, ...] | list[str]) -> str:
+    """The role a directory's groups map to, as `policy.role_for_groups` computes it inside `api.user_upsert_federated`
+    (design 4.3): `group_rules` in order (exact or case-insensitive), then `group_map` in the order of the user's
+    groups (exact before case-insensitive, the later entry winning), then the default role. For root's LDAP pass,
+    which holds the helper's roles and so cannot call that function."""
+    names = [str(g) for g in (groups or ()) if str(g)]
+    exact = set(names)
+    lower = {g.lower() for g in names}
+    for rule in source_cfg.get("group_rules") or []:
+        grp = str(rule.get("group") or "")
+        if grp and (grp in exact or grp.lower() in lower) and rule.get("role"):
+            return str(rule["role"])
+    gmap = [(str(k), str(v)) for k, v in (source_cfg.get("group_map") or {}).items()]
+    for grp in names:
+        hits = [role for key, role in gmap if key == grp] or [role for key, role in gmap if key.lower() == grp.lower()]
+        if hits:
+            return hits[-1]
+    return str(source_cfg.get("default_role") or "viewer")
 
 
 def upsert_external_user(
@@ -1347,6 +1409,7 @@ def get_secret(key: str, *, tx: Any = None) -> str | None:
         if tx is not None:
             raw_hash = fed_repo.scim_token_get_hash(tx)
         else:
+            _require_root("reading the SCIM token")
             with store.get("helper").read.helper() as rtx:
                 raw_hash = fed_repo.scim_token_get_hash(rtx)
         return raw_hash.hex() if raw_hash is not None else None
@@ -1381,6 +1444,7 @@ def set_secret(key: str, value: str, *, updated_by: str = "helper", tx: Any = No
         if tx is not None:
             fed_repo.scim_token_set_hash(tx, digest)
             return
+        _require_root("setting the SCIM token")
         with store.get("helper").write.helper() as wtx:
             fed_repo.scim_token_set_hash(wtx, digest)
         return
@@ -1405,6 +1469,7 @@ def delete_secret(key: str, *, tx: Any = None) -> None:
         if tx is not None:
             fed_repo.scim_token_set_hash(tx, None)
             return
+        _require_root("removing the SCIM token")
         with store.get("helper").write.helper() as wtx:
             fed_repo.scim_token_set_hash(wtx, None)
 
