@@ -1328,3 +1328,15 @@ def test_r2_f086_a4_a_hundred_addresses_never_push_out_a_neighbour():
             refused += 1
     assert oidc_auth._pop_flow("victim", now) is not None
     assert refused == 150 - 99                                     # the /64 holds 100; the newcomers wait
+
+
+def test_r3_the_setup_page_offers_the_claim_and_says_when_the_bind_password_went():
+    """The LDAP claim on the Hub setup page (Enterprise tab, LDAP section, behind a confirmation dialog), and the CA
+    save's message when the stored bind password was removed (X-e-06)."""
+    js = (PKG / "setup_static" / "setup_enterprise.js").read_text(encoding="utf-8")
+    assert 'asking(ldapBox, "enterprise/ldap/claim"' in js and "ldapSave, ldapTest, ldapClaim" in js
+    assert "ldap_bind_password_cleared" in js and "ent_cert_ca_saved_ldap_pw_cleared" in js
+    cat = json.loads((PKG.parents[1] / "strings" / "en.json").read_text(encoding="utf-8"))
+    for key in ("ent_ldap_claim", "ent_ldap_claim_host", "ent_ldap_claim_error", "ent_ldap_claim_text",
+                "ent_ldap_claim_confirm", "ent_ldap_claimed", "ent_cert_ca_saved_ldap_pw_cleared"):
+        assert key in cat, key

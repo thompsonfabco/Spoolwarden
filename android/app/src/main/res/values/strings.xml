@@ -6601,6 +6601,13 @@
     <string name="ent_ldap_default_role">Default role</string>
     <string name="ent_ldap_save">Save LDAP settings</string>
     <string name="ent_ldap_test">Test connection</string>
+    <string name="ent_ldap_claim">Claim accounts of a renamed server</string>
+    <string name="ent_ldap_claim_host">Old LDAP server host</string>
+    <string name="ent_ldap_claim_error">Enter the old server host.</string>
+    <string name="ent_ldap_claim_text">Only when the same directory now answers under the server address saved above: its accounts signed in under the old host are moved to the new one, so sign-in and sync find them again. Accounts of a different directory must not be claimed.</string>
+    <string name="ent_ldap_claim_confirm">Claim accounts</string>
+    <!-- 1=count -->
+    <string name="ent_ldap_claimed">%1$d account(s) claimed for the configured directory.</string>
     <string name="ent_ldap_saved">LDAP settings saved.</string>
     <string name="ent_ldap_test_ok">Directory connection succeeded.</string>
     <!-- 1=reason -->
@@ -6640,6 +6647,7 @@
     <string name="ent_cert_ca_pem">Trusted CA certificate (PEM)</string>
     <string name="ent_cert_ca_save">Save Enterprise CA</string>
     <string name="ent_cert_ca_saved">Enterprise CA saved.</string>
+    <string name="ent_cert_ca_saved_ldap_pw_cleared">Enterprise CA saved. The stored LDAP bind password was removed: enter it again in the LDAP section.</string>
     <string name="ent_act_title">User activity</string>
     <string name="ent_act_filter_user">User</string>
     <string name="ent_act_filter_action">Action</string>
