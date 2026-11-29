@@ -6,3 +6,16 @@ Type=oneshot
 ExecStart=/opt/filament-kit/backup.sh
 Nice=10
 IOSchedulingClass=idle
+# Hardening that leaves the backup's root work alone (F-059): it reads the kit's folders and the Spoolman database
+# and writes /var/backups/filament-kit and the event store; its scratch folder is a private /tmp.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
