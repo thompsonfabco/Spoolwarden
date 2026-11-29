@@ -47,7 +47,7 @@ if [ "$rc" -eq 0 ]; then
     mv -f "$tmp.enc" "$out"
     encrypted=true
 elif [ "$rc" -eq 2 ]; then
-    # no backup password: the archive stays plain, and it never held the master key (F-097)
+    # no backup password (base install only; Enterprise requires one and exits 1): archive stays plain (F-097)
     out="$base"
     mv -f "$tmp" "$out"
     encrypted=false
@@ -59,7 +59,7 @@ else
 fi
 
 # Keep backup.keep_days days (14 unless set on the setup page): the nightly ones, the page's and a restore's own.
-if ! find "$DEST" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.gz.enc' -o -name 'filament-kit-backup-*.zip' -o -name 'filament-kit-backup-*.zip.enc' -o -name 'pre-restore-*.zip' -o -name 'pre-restore-*.zip.enc' \) \
+if ! find "$DEST" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.gz.enc' -o -name 'filament-kit-backup-*.zip' -o -name 'filament-kit-backup-*.zip.enc' -o -name 'spoolwarden-backup-*.zip' -o -name 'spoolwarden-backup-*.zip.enc' -o -name 'pre-restore-*.zip' -o -name 'pre-restore-*.zip.enc' \) \
     -mtime +$((KEEP - 1)) -delete; then
     echo "warning: backup retention could not finish" >&2
 fi

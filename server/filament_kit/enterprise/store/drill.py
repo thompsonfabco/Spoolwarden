@@ -1,0 +1,350 @@
+"""Automated Enterprise PostgreSQL restore drill (storage revision 5 §11.4).
+
+Creates a throwaway PostgreSQL cluster on a private 0700 Unix socket with TCP
+disabled, bootstraps it, runs the exact production ``restore.run(...)`` sequence
+against it (reading live security state read-only from the production database),
+verifies row counts (allowing never-wider removals), audit chain integrity,
+start-up self-check, and five sample RLS reads, and tears down the throwaway
+cluster. This module contains no SQL of its own.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+
+from defusedxml import ElementTree as SafeET
+
+from ... import config
+from . import restore
+from .errors import StoreError
+from .types import DrillResult
+
+log = logging.getLogger(__name__)
+
+_LAST_DRILL_REL = Path("enterprise") / "last-drill.xml"
+_PG_CMD_TIMEOUT_S = 120
+
+
+def _last_drill_path() -> Path:
+    return config.paths().etc / _LAST_DRILL_REL
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _utc_iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _parse_dt(text: str | None) -> datetime:
+    if not text:
+        return _utc_now()
+    s = text.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _drill_base_dir() -> Path:
+    override = os.environ.get("FK_DRILL_TMP")
+    if override:
+        base = Path(override)
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+    var_tmp = Path("/var/tmp")
+    if var_tmp.is_dir():
+        return var_tmp
+    return Path(tempfile.gettempdir())
+
+
+def _postgres_uid_gid() -> tuple[int, int] | None:
+    if os.name == "nt":
+        return None
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return None
+    try:
+        import pwd
+        pw = pwd.getpwnam("postgres")
+        return pw.pw_uid, pw.pw_gid
+    except (ImportError, KeyError):
+        return None
+
+
+def _run_pg_cmd(argv: list[str], *, as_postgres: bool, label: str) -> None:
+    cmd = ["runuser", "-u", "postgres", "--", *argv] if as_postgres else argv
+    try:
+        res = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=_PG_CMD_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise StoreError(f"drill {label} failed: {exc}") from exc
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "").strip()
+        raise StoreError(f"drill {label} exited {res.returncode}: {err}")
+
+
+def _save_last_result(result: DrillResult) -> None:
+    path = _last_drill_path()
+    el = ET.Element(
+        "enterprise-drill",
+        version="1",
+        ok="true" if result.ok else "false",
+        at=_utc_iso(result.at),
+        duration_s=f"{result.duration_s:.3f}",
+        failures_in_a_row=str(result.failures_in_a_row),
+        reason=result.reason,
+    )
+    rem = ET.SubElement(el, "removed-by-never-wider")
+    for tbl, cnt in sorted(result.removed_by_never_wider.items()):
+        ET.SubElement(rem, "table", name=tbl, count=str(cnt))
+    ET.indent(el)
+    blob = ET.tostring(el, encoding="utf-8", xml_declaration=True) + b"\n"
+    try:
+        restore._atomic_write_bytes(path, blob, 0o640, group_kit=True)
+    except OSError:
+        log.warning("drill: could not persist last drill result to %s", path, exc_info=True)
+
+
+def last_result() -> DrillResult | None:
+    """Return the most recently persisted ``DrillResult``, or ``None`` if no drill has run."""
+    path = _last_drill_path()
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        el = SafeET.fromstring(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    if el.tag != "enterprise-drill":
+        return None
+    removed: dict[str, int] = {}
+    for item in el.iterfind("removed-by-never-wider/table"):
+        name = item.get("name") or ""
+        if name:
+            removed[name] = int(item.get("count") or "0")
+    return DrillResult(
+        ok=(el.get("ok") or "false").lower() == "true",
+        at=_parse_dt(el.get("at")),
+        duration_s=float(el.get("duration_s") or "0.0"),
+        failures_in_a_row=int(el.get("failures_in_a_row") or "0"),
+        removed_by_never_wider=removed,
+        reason=el.get("reason") or "",
+    )
+
+
+def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, Path, int, bool]:
+    """Initialize, start, and bootstrap a private throwaway PostgreSQL cluster.
+
+    Returns ``(pgdata, sock_dir, port, as_postgres)``.
+    """
+    pgdata = drill_dir / "pgdata"
+    sock_dir = drill_dir / "sock"
+    pg_log = drill_dir / "postgres.log"
+    sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    pgdata.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    pg_ids = _postgres_uid_gid()
+    as_postgres = pg_ids is not None
+    if os.name != "nt":
+        os.chmod(drill_dir, 0o711 if as_postgres else 0o700)
+        os.chmod(sock_dir, 0o700)
+        os.chmod(pgdata, 0o700)
+        if pg_ids is not None:
+            uid, gid = pg_ids
+            os.chown(sock_dir, uid, gid)
+            os.chown(pgdata, uid, gid)
+
+    initdb_bin = restore.find_pg_binary("initdb")
+    pg_ctl_bin = restore.find_pg_binary("pg_ctl")
+    psql_bin = restore.find_pg_binary("psql")
+    bootstrap_sql = Path(__file__).with_name("bootstrap.sql")
+    if not bootstrap_sql.is_file():
+        raise StoreError(f"bootstrap.sql not found at {bootstrap_sql}")
+
+    _run_pg_cmd(
+        [
+            str(initdb_bin),
+            "-D", str(pgdata),
+            "-U", "postgres",
+            "--auth=trust",
+            "--no-sync",
+            "-E", "UTF8",
+            "--locale=C",
+        ],
+        as_postgres=as_postgres,
+        label="initdb",
+    )
+
+    port = _pick_free_port()
+    opts = (
+        f"-c listen_addresses='' "
+        f"-c unix_socket_directories={sock_dir} "
+        f"-c port={port} "
+        f"-c fsync=off "
+        f"-c synchronous_commit=off "
+        f"-c full_page_writes=off "
+        f"-c timezone=UTC"
+    )
+    _run_pg_cmd(
+        [str(pg_ctl_bin), "-D", str(pgdata), "-l", str(pg_log), "-o", opts, "-w", "start"],
+        as_postgres=as_postgres,
+        label="pg_ctl start",
+    )
+
+    _run_pg_cmd(
+        [
+            str(psql_bin),
+            "-h", str(sock_dir),
+            "-p", str(port),
+            "-U", "postgres",
+            "-d", "postgres",
+            "-X",
+            "-v", "ON_ERROR_STOP=1",
+            "-f", str(bootstrap_sql),
+        ],
+        as_postgres=as_postgres,
+        label="bootstrap",
+    )
+    return pgdata, sock_dir, port, as_postgres
+
+
+def _stop_throwaway_cluster(pgdata: Path, *, as_postgres: bool) -> None:
+    try:
+        pg_ctl_bin = restore.find_pg_binary("pg_ctl")
+    except StoreError:
+        return
+    cmd = [str(pg_ctl_bin), "-D", str(pgdata), "-m", "immediate", "-w", "stop"]
+    if as_postgres:
+        cmd = ["runuser", "-u", "postgres", "--", *cmd]
+    try:
+        subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def run_drill(*, dump_path: Path | None = None) -> DrillResult:
+    """Run an end-to-end restore drill on a throwaway cluster via ``restore.run(...)``."""
+    started = time.monotonic()
+    now = _utc_now()
+    prev = last_result()
+    prev_failures = prev.failures_in_a_row if prev is not None else 0
+
+    base = _drill_base_dir()
+    drill_dir = base / f"spoolwarden-drill-{secrets.token_hex(8)}"
+    drill_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+
+    pgdata: Path | None = None
+    as_postgres = False
+    removed_by_never_wider: dict[str, int] = {}
+    live_conninfo: str | None = None
+    try:
+        live_conninfo = restore.default_live_conninfo("backup")
+
+        if dump_path is None:
+            actual_dump = drill_dir / "drill.dump"
+            manifest = restore.dump_to_file(actual_dump)
+        else:
+            actual_dump = Path(dump_path)
+            if not actual_dump.is_file():
+                raise StoreError(f"drill dump file not found: {actual_dump}")
+            sidecar = restore.manifest_sidecar_path(actual_dump)
+            if not sidecar.is_file():
+                raise StoreError(f"drill dump manifest sidecar not found: {sidecar}")
+            manifest = restore.read_dump_manifest(sidecar)
+
+        pgdata, sock_dir, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir)
+        target_conninfo = restore.make_conninfo(
+            host=str(sock_dir),
+            port=port,
+            dbname="spoolwarden",
+            user="sw_owner",
+            application_name="spoolwarden-drill",
+        )
+        drill_marker = drill_dir / "restore-pending.xml"
+        drill_work = drill_dir / "restore-work"
+
+        res = restore.run(
+            actual_dump,
+            allow_wider=False,
+            resume=False,
+            abandon=False,
+            target_conninfo=target_conninfo,
+            live_conninfo=live_conninfo,
+            marker_path=drill_marker,
+            work_dir=drill_work,
+        )
+        if not res.ok:
+            raise StoreError(f"drill restore did not succeed: {res.details}")
+
+        removed_by_never_wider = restore.verify_drill_counts(target_conninfo, manifest, res)
+        restore.verify_drill_audit_chain(target_conninfo)
+        restore.verify_drill_self_check(target_conninfo)
+        rls_passed = restore.verify_drill_rls_samples(target_conninfo)
+        if rls_passed < 5:
+            raise StoreError(f"drill RLS sample checks incomplete ({rls_passed}/5)")
+
+        duration_s = time.monotonic() - started
+        result = DrillResult(
+            ok=True,
+            at=now,
+            duration_s=duration_s,
+            failures_in_a_row=0,
+            removed_by_never_wider=removed_by_never_wider,
+            reason="",
+        )
+    except Exception as exc:  # noqa: BLE001
+        duration_s = time.monotonic() - started
+        result = DrillResult(
+            ok=False,
+            at=now,
+            duration_s=duration_s,
+            failures_in_a_row=prev_failures + 1,
+            removed_by_never_wider=removed_by_never_wider,
+            reason=str(exc) or type(exc).__name__,
+        )
+    finally:
+        if pgdata is not None:
+            _stop_throwaway_cluster(pgdata, as_postgres=as_postgres)
+        shutil.rmtree(drill_dir, ignore_errors=True)
+
+    _save_last_result(result)
+    restore.record_drill_event(
+        ok=result.ok,
+        duration_s=result.duration_s,
+        failures_in_a_row=result.failures_in_a_row,
+        removed_by_never_wider=result.removed_by_never_wider,
+        reason=result.reason,
+    )
+    return result
