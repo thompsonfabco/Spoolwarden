@@ -643,3 +643,38 @@ def test_x05_the_hard_link_exclusion_shape_works_with_gnu_tar(tmp_path):
     assert "var/lib/filament-kit/we[ird]*name.json" not in members
     assert "var/lib/filament-kit/profiles/builds/b1.tmp" not in members
     assert members["var/lib/filament-kit/link"].issym() and not any(n.endswith("/shadow") for n in members)
+
+
+# ---------------------------------------------------------------- rework 03: X-01 depth, X-g1-05 find
+
+
+def test_x01_the_backup_walk_takes_1500_nested_folders(kit):
+    import zipfile
+    fd = os.open(kit / "state", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for _ in range(1500):           # made through descriptors: the path is longer than PATH_MAX allows by name
+            os.mkdir("d", dir_fd=fd)
+            nfd = os.open("d", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        leaf = os.open("leaf.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=fd)
+        os.write(leaf, b"{}\n")
+        os.close(leaf)
+    finally:
+        os.close(fd)
+    z = backup.create()
+    with zipfile.ZipFile(z) as zf:
+        names = zf.namelist()
+    assert "files/var/lib/filament-kit/" + "d/" * 1500 + "leaf.json" in names
+    assert "files/var/lib/filament-kit/devices.json" in names
+
+
+def test_x05_the_hard_link_scan_never_stops_the_nightly_when_a_file_vanishes():
+    import re
+    import subprocess
+    text = (ROOT / "install" / "backup.sh").read_text(encoding="utf-8")
+    line = next(ln.strip() for ln in text.splitlines() if "-links +1" in ln)
+    assert re.fullmatch(r"\{ find .* 2>/dev/null \|\| true; \} \| sed .*", line), line
+    script = f'set -euo pipefail\np=var/lib/does-not-exist-here\nhardlinked=/dev/null\n{line}\necho survived\n'
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and r.stdout.strip() == "survived", (r.returncode, r.stdout, r.stderr)

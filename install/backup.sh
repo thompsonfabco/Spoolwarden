@@ -74,7 +74,8 @@ if [ "$(cat /proc/sys/fs/protected_hardlinks 2>/dev/null)" != 1 ]; then
     hardlinked="$work/hardlinked.txt"
     for p in var/lib/filament-kit var/lib/filament-kit-web; do
         if [ -d "/$p" ]; then
-            find "/$p" -type f -links +1 -printf '%P\n' | sed "s|^|$p/|" >> "$hardlinked"
+            # best effort: a file that vanishes during the scan makes find exit 1, which must not stop the backup
+            { find "/$p" -type f -links +1 -printf '%P\n' 2>/dev/null || true; } | sed "s|^|$p/|" >> "$hardlinked"
         fi
     done
     if [ -s "$hardlinked" ]; then
