@@ -1,4 +1,8 @@
-"""Spoolwarden Enterprise package: policy, RBAC, users, sessions, certificates, LDAP, SAML, OIDC, MFA, SIEM, SCIM, ACME, and service accounts."""
+"""Spoolwarden Enterprise package: policy, RBAC, users, sessions, certificates, LDAP, SAML, OIDC, MFA, SIEM, SCIM, ACME, and service accounts.
+
+Invariant 12: importing this package MUST NOT eagerly import the PostgreSQL driver or open any database handle.
+All PostgreSQL access lives lazily inside `enterprise.store` and is only reached when Enterprise is enabled.
+"""
 from __future__ import annotations
 
 from .. import config, modules

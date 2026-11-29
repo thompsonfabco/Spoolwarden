@@ -1,35 +1,25 @@
-"""Enterprise policy storage and validation (`etc/enterprise/enterprise.xml`)."""
+"""Enterprise policy storage and validation backed by PostgreSQL (`policy.document`, `policy.source_setting`,
+`policy.group_rule`, `policy.device_role`)."""
 from __future__ import annotations
 
-import contextlib
 import copy
-import errno
+import hashlib
 import ipaddress
 import os
 import re
-import secrets
-import shutil
-import subprocess
-import threading
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .. import config, demo, safe_fs
-
-try:
-    import fcntl
-except ImportError:  # Windows: msvcrt byte lock fallback
-    fcntl = None
-    import msvcrt
+from .. import config, safe_fs
 
 
 class PolicyError(ValueError):
-    """Raised when an enterprise policy file or change is invalid."""
+    """Raised when an enterprise policy document or change is invalid."""
 
 
 TOGGLE_KEYS = (
@@ -50,15 +40,18 @@ TOGGLE_KEYS = (
     "scim_enabled",
     "acme_enabled",
     "mtls_enabled",
+    "admins_local_only",
 )
 
 # LDAP sync runs by default once LDAP is configured (the scheduler pass checks every user
 # whenever ldap_sso is on and this is above 0). One place to change the default.
 DEFAULT_LDAP_SYNC_INTERVAL_S = 3600
 
-# Local audit retention in days; 0 = unset: the event store keeps events.keep_days (D8: turning the module on never
-# shortens the history; an administrator who sets it gets the shorter of the two)
+# Local audit retention in days; 0 = unset: effective retention uses events.keep_days with the 365-day Enterprise floor.
 SIEM_RETENTION_DEFAULT_DAYS = 0
+AUDIT_KEEP_FLOOR_DAYS = 365
+AUDIT_KEEP_CAP_DAYS = 3650
+AUDIT_KEEP_RAISED_NOTICE = "retention raised to 365 days by the Enterprise module"
 
 DEFAULTS: dict = {
     "toggles": {
@@ -70,8 +63,6 @@ DEFAULTS: dict = {
         "saml_sso": False,
         "activity_audit": True,
         "cert_management": True,
-        # Under multi-user login, tokens of devices paired before it are refused unless an administrator allows them
-        # (then they get the role devices.legacy_role). The one place this default lives.
         "allow_legacy_device_tokens": False,
         "mfa_enabled": False,
         "mfa_require_admins": False,
@@ -81,6 +72,7 @@ DEFAULTS: dict = {
         "scim_enabled": False,
         "acme_enabled": False,
         "mtls_enabled": False,
+        "admins_local_only": False,
     },
     "sessions": {
         "browser_idle_s": 28800,
@@ -88,9 +80,10 @@ DEFAULTS: dict = {
         "client_sliding_s": 2592000,
         "client_abs_s": 7776000,
         "max_sessions_per_user": 10,
-        # Client tokens issued to SAML/OIDC/LDAP sign-ins; defaults equal client_sliding_s/client_abs_s.
         "sso_client_sliding_s": 2592000,
         "sso_client_abs_s": 7776000,
+        "manager_min_aal": 1,
+        "admin_min_aal": 2,
     },
     "password": {
         "min_length": 12,
@@ -163,12 +156,8 @@ DEFAULTS: dict = {
     "network": {
         "trusted_proxies": [],
         "admin_allowlist": [],
-        # host:port of an HTTP CONNECT proxy for the kit's outbound enterprise traffic ("" = none; egress.py)
         "egress_proxy": "",
     },
-    # The role each kind of paired device is checked with while multi-user login or RBAC is on (api._rbac_denied).
-    # Defaults: the least each device needs for its own job (rbac.DEVICE_ROLES); legacy = paired phones and PCs
-    # (with multi-user login on, only those an administrator lets in), "device" (what the phone app and PC sync call).
     "devices": {
         "legacy_role": "device",
         "web_role": "device-web",
@@ -176,408 +165,80 @@ DEFAULTS: dict = {
         "station_role": "device-station",
         "cli_role": "device-cli",
         "ha_role": "device-ha",
-        # a Printer Station reader, whose calls the web unit makes for it (E14; api.READER_HEADER)
         "reader_role": "device-reader",
     },
 }
 
 DEVICE_ROLE_KEYS = tuple(DEFAULTS["devices"])
-# F-109: the device kinds whose role may never be administrator-class (rbac.is_admin_role): the internet-facing web
-# unit, the phone web app, Weigh Stations and the command line's own pairing have no administration to do. Legacy
-# phones and Home Assistant may be given one by an administrator; it then meets the admin allow-list (api._authed).
-NO_ADMIN_DEVICE_ROLE_KEYS = ("web_role", "intake_role", "station_role", "cli_role")
+# D-03 / §16.2 #16: no device kind (all 7 keys, including legacy_role, ha_role, and reader_role) may hold an
+# administrator-class role; enforced in Python here, in rbac.create_role/update_role, and by PostgreSQL triggers.
+NO_ADMIN_DEVICE_ROLE_KEYS = DEVICE_ROLE_KEYS
+
+_DEVICE_ROLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
-def device_role_problem(devices: dict) -> str | None:
-    """Why the `devices` section may not be saved, or None: a role id that does not exist, or a kind of
-    NO_ADMIN_DEVICE_ROLE_KEYS given an administrator-class role. Checked by every writer of the section
-    (validate_policy_change, `enterprise devices`); rbac.create_role/update_role keep it true afterwards, and
-    api._authed refuses at request time (F-109, E8b)."""
-    from . import rbac
-    for key in DEVICE_ROLE_KEYS:
-        role = str((devices or {}).get(key) or "").strip().lower()
-        if role and rbac.get_role(role) is None:
-            return f"devices.{key} names no role {role!r}"
-    for key in NO_ADMIN_DEVICE_ROLE_KEYS:
-        role = str((devices or {}).get(key) or "").strip().lower()
-        if role and rbac.is_admin_role(role):
-            return f"devices.{key} cannot be the administrator-class role {role!r}"
-    return None
-
-_THREAD_LOCKS_GUARD = threading.Lock()
-_THREAD_LOCKS: dict[Path, threading.RLock] = {}
-
-
-def _thread_lock_for(path: Path) -> threading.RLock:
-    key = path.resolve()
-    with _THREAD_LOCKS_GUARD:
-        lock = _THREAD_LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _THREAD_LOCKS[key] = lock
-        return lock
-
-
-def _win_lock(lk) -> None:
-    deadline = time.monotonic() + 60.0
-    while True:
-        lk.seek(0)
-        try:
-            msvcrt.locking(lk.fileno(), msvcrt.LK_NBLCK, 1)
-            return
-        except OSError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.005)
-
-
-def _flock(fd: int, how: int, where: Path) -> None:
-    """flock; as root bounded by safe_fs.ROOT_LOCK_WAIT_S and then safe_fs.LockWaitExpired (not an OSError: the
-    operation fails, no caller takes it for success), so a service-user process holding a lock (one handed to it by an
-    older release) cannot stall root's break-glass commands for good (F-077, E9)."""
-    safe_fs.flock(fd, how, where)
-
-
-def _give_by_table(path: Path, fd: int) -> bool:
-    """Give the open file or folder `fd` the owner (as root), group and mode perms.TABLE has for `path`; False (nothing
-    done) when the table has no entry for it."""
-    from .. import perms
-    key = perms.key_of(path)
-    if not perms.supported() or perms.lookup(key) is None:
-        return False
-    perms.apply(key, fd)
-    return True
-
-
-def _give_dir_by_table(folder: Path, dfd: int) -> bool:
-    """_give_by_table for the folder of the descriptor `dfd` (a search descriptor: reopened to read it)."""
-    from .. import perms
-    if not perms.supported() or perms.lookup(perms.key_of(folder)) is None:
-        return False
-    rfd = safe_fs.reopen_dir(dfd, folder)
-    try:
-        return _give_by_table(folder, rfd)
-    finally:
-        os.close(rfd)
-
-
-@contextlib.contextmanager
-def _locked_file(path: Path, *, readonly: bool = False):
-    """Acquire an in-process RLock and an OS-level flock/msvcrt lock on `path.with_suffix('.lock')`."""
-    tlock = _thread_lock_for(path)
-    with tlock:
-        lock_path = path.with_suffix(".lock")
-        if safe_fs.supported():
-            # POSIX: the folder is walked from its trusted root and the lock opened through its descriptor, so a
-            # link or a hard link the service user put in state/enterprise is refused, never followed (F-001)
-            try:
-                dfd = safe_fs.open_dir_of(lock_path.parent, create=not readonly)
-                try:
-                    if not readonly:
-                        try:
-                            _give_dir_by_table(lock_path.parent, dfd)
-                        except OSError:
-                            pass
-                    if readonly:
-                        fd = safe_fs.open_file(dfd, lock_path.name, os.O_RDONLY, where=lock_path)
-                    else:
-                        fd = safe_fs.open_file(dfd, lock_path.name, os.O_RDWR | os.O_CREAT, 0o600, where=lock_path)
-                finally:
-                    os.close(dfd)
-            except OSError as exc:
-                if not readonly or isinstance(exc, safe_fs.Refused):
-                    raise
-                if isinstance(exc, (FileNotFoundError, PermissionError)) or exc.errno in (
-                    errno.ENOENT,
-                    errno.EROFS,
-                    errno.EACCES,
-                    errno.EPERM,
-                ):
-                    yield
-                    return
-                raise
-            if not readonly:
-                try:
-                    if not _give_by_table(lock_path, fd):   # a lock in /etc stays root's (F-077), one in state/ the kit's
-                        _chown_kit_state(lock_path)
-                except OSError:
-                    pass
-            mode = "rb" if readonly else "r+b"
-        elif readonly:
-            try:
-                fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-            except OSError as exc:
-                if isinstance(exc, (FileNotFoundError, PermissionError)) or exc.errno in (
-                    errno.ENOENT,
-                    errno.EROFS,
-                    errno.EACCES,
-                    errno.EPERM,
-                ):
-                    yield
-                    return
-                raise
-            mode = "rb"
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            try:
-                _chown_kit_state(lock_path)
-            except OSError:
-                pass
-            mode = "r+b"
-        with os.fdopen(fd, mode) as lk:
-            win_locked = False
-            if fcntl is not None:
-                _flock(lk.fileno(), fcntl.LOCK_SH if readonly else fcntl.LOCK_EX, lock_path)
-            elif not readonly:
-                _win_lock(lk)
-                win_locked = True
-            try:
-                yield
-            finally:
-                if fcntl is None and win_locked:
-                    lk.seek(0)
-                    msvcrt.locking(lk.fileno(), msvcrt.LK_UNLCK, 1)
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 def _read_nofollow(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
-    if safe_fs.supported():
-        try:
-            dfd = safe_fs.open_dir_of(path.parent)
-        except FileNotFoundError:
-            return b""
-        try:
-            fd = safe_fs.open_file(dfd, path.name, os.O_RDONLY, where=path)
-        except FileNotFoundError:
-            return b""
-        finally:
-            os.close(dfd)
-        with os.fdopen(fd, "rb") as fh:
-            return fh.read(max_bytes)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    """Read a remaining root-owned file (TLS certs, root switches) without following links."""
     try:
-        fd = os.open(path, flags)
+        return safe_fs.read_bytes(path, max_bytes=max_bytes)
     except FileNotFoundError:
         return b""
-    with os.fdopen(fd, "rb") as fh:
-        return fh.read(max_bytes)
-
-
-def _tighten_win_acl(dest: Path) -> None:
-    """Best-effort Windows DACL tightening for sensitive files; skips under pytest."""
-    if os.name != "nt" or "PYTEST_CURRENT_TEST" in os.environ:
-        return
-    icacls = shutil.which("icacls")
-    if not icacls:
-        return
-    grants = ["*S-1-5-18:(F)", "*S-1-5-32-544:(F)"]
-    user = os.environ.get("USERNAME", "").strip()
-    if user:
-        grants.append(f"{user}:(F)")
-    try:
-        subprocess.run(
-            [icacls, str(dest), "/inheritance:r", "/grant:r", *grants],
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-    except Exception:
-        pass
-
-
-def _chgrp_kit(path: Path) -> None:
-    """Best-effort chgrp to `filament-kit` on POSIX so the service can read 0640 root-written files."""
-    if os.name == "nt":
-        return
-    try:
-        import grp
-
-        gid = grp.getgrnam("filament-kit").gr_gid
-        if safe_fs.supported():
-            safe_fs.change(path, gid=gid)       # through a descriptor: never a link's target (F-001)
-        else:
-            os.chown(path, -1, gid)
-    except (ImportError, KeyError, PermissionError, OSError):
-        pass
-
-
-def _chown_kit_state(path: Path) -> None:
-    """Best-effort chown to `filament-kit:filament-kit` when running as root on POSIX. Through descriptors from the
-    state folder down (safe_fs.change): a symlinked or hard-linked name there is refused, never followed (F-001)."""
-    if os.name == "nt":
-        return
-    try:
-        if os.geteuid() != 0:
-            return
-        import grp
-        import pwd
-
-        if not safe_fs.below(path, config.paths().state):
-            return                  # root's own file (a lock in /etc): never the service user's (F-077)
-        uid = pwd.getpwnam("filament-kit").pw_uid
-        gid = grp.getgrnam("filament-kit").gr_gid
-        state_ent = config.paths().state / "enterprise"
-        try:
-            if safe_fs.below(path.parent, state_ent):
-                safe_fs.change(path.parent, uid=uid, gid=gid)
-        except OSError:
-            pass
-        safe_fs.change(path, uid=uid, gid=gid)
-    except (AttributeError, ImportError, KeyError, PermissionError, OSError):
-        pass
-
-
-def _kit_gid() -> int | None:
-    try:
-        import grp
-
-        return grp.getgrnam("filament-kit").gr_gid
-    except (ImportError, KeyError):
-        return None
-
-
-def _write_atomic_fd(dest: Path, data: bytes, mode: int) -> None:
-    """POSIX `_write_atomic`: every step through the descriptor of `dest`'s folder, reached from its trusted root
-    without following a link (safe_fs); the temporary file is made O_EXCL | O_NOFOLLOW and renamed within that folder,
-    never over a link or a hard-linked file (F-001). A file and folder perms.TABLE names get its owner, group and mode
-    (the settings folder keeps its setgid bit: F-075); `mode` is for a file the table does not name."""
-    from .. import perms
-    key = perms.key_of(dest)
-    perm = perms.lookup(key)
-    dfd = safe_fs.open_dir_of(dest.parent, create=True)
-    tmp_name = f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
-    made = False
-    try:
-        gid = _kit_gid() if mode == 0o640 and perm is None else None
-        try:
-            folder_done = _give_dir_by_table(dest.parent, dfd)
-        except OSError:
-            folder_done = True
-        if mode == 0o640 and not folder_done:
-            try:
-                rfd = safe_fs.reopen_dir(dfd, dest.parent)
-                try:
-                    os.fchmod(rfd, 0o750)
-                    if gid is not None:
-                        try:
-                            os.fchown(rfd, -1, gid)
-                        except OSError:
-                            pass
-                finally:
-                    os.close(rfd)
-            except OSError:
-                pass
-        fmode = perm.mode if perm is not None else mode
-        fd = safe_fs.open_file(dfd, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, fmode,
-                               where=dest.parent / tmp_name)
-        made = True
-        with os.fdopen(fd, "wb") as fh:
-            if perm is not None:
-                perms.apply(key, fh.fileno())
-            else:
-                os.fchmod(fh.fileno(), mode)
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-            if gid is not None:
-                try:
-                    os.fchown(fh.fileno(), -1, gid)
-                except OSError:
-                    pass
-        safe_fs.replace(dfd, tmp_name, dest.name, where=dest)
-        made = False
-    except BaseException:
-        if made:
-            try:
-                os.unlink(tmp_name, dir_fd=dfd)
-            except OSError:
-                pass
-        raise
-    finally:
-        os.close(dfd)
-    if perm is None:
-        is_state_target = mode == 0o640 and dest.name in (
-            "sessions.xml",
-            "lockouts.xml",
-            "mfa_state.xml",
-            "sa_usage.xml",
-        )
-        if not is_state_target:
-            is_state_target = safe_fs.below(dest.parent, config.paths().state)
-        if is_state_target:
-            _chown_kit_state(dest)
-    if dest.name in ("enterprise.xml", "roles.xml", "sessions.xml"):
-        try:
-            from .. import web_access
-
-            web_access.reapply_enterprise_file_acl(dest)
-        except Exception:
-            pass
 
 
 def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
-    if safe_fs.supported():
-        _write_atomic_fd(dest, data, mode)
-        return
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt" and mode == 0o640:
-        try:
-            os.chmod(dest.parent, 0o750)
-        except OSError:
-            pass
-        _chgrp_kit(dest.parent)
-    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    try:
-        if os.name == "nt":
-            tmp.write_bytes(data)
-        else:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
-            with os.fdopen(fd, "wb") as fh:
-                os.fchmod(fh.fileno(), mode)
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            if mode == 0o640:
-                _chgrp_kit(tmp)
-        for tries in range(50):
+    """Delegate atomic writes of remaining root-owned files (TLS `certs.py`, root switches) to `pairing._write_atomic`."""
+    from .. import pairing, perms
+
+    safe_fs.makedirs(dest.parent)
+    pairing._write_atomic(dest, data, mode)
+    if perms.supported() and safe_fs.supported():
+        key = perms.key_of(dest)
+        if perms.lookup(key) is not None:
             try:
-                os.replace(tmp, dest)
-                break
-            except PermissionError:
-                if os.name != "nt" or tries == 49:
-                    raise
-                time.sleep(0.02)
-        if os.name != "nt":
-            is_state_target = mode == 0o640 and dest.name in (
-                "sessions.xml",
-                "lockouts.xml",
-                "mfa_state.xml",
-                "sa_usage.xml",
-            )
-            if not is_state_target:
-                try:
-                    state_root = config.paths().state.resolve()
-                    is_state_target = state_root in dest.resolve().parents
-                except OSError:
-                    is_state_target = False
-            if is_state_target:
-                _chown_kit_state(dest)
-            if dest.name in ("enterprise.xml", "roles.xml", "sessions.xml"):
-                try:
-                    from .. import web_access
-
-                    web_access.reapply_enterprise_file_acl(dest)
-                except Exception:
-                    pass
-        if os.name == "nt" and mode <= 0o600:
-            _tighten_win_acl(dest)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+                perms.fix(dest, key)
+            except OSError:
+                pass
 
 
-def _policy_path() -> Path:
-    return demo.where(config.paths().etc / "enterprise" / "enterprise.xml", "enterprise/enterprise.xml")
+def device_role_problem(devices: dict, *, tx: Any = None) -> str | None:
+    """Why the `devices` section may not be saved, or None: a role id that does not exist, or any of the 7
+    `NO_ADMIN_DEVICE_ROLE_KEYS` given an administrator-class role (D-03)."""
+    from . import rbac
+
+    for key in DEVICE_ROLE_KEYS:
+        role = str((devices or {}).get(key) or "").strip().lower()
+        if role and rbac.get_role(role, tx=tx) is None:
+            return f"devices.{key} names no role {role!r}"
+    for key in NO_ADMIN_DEVICE_ROLE_KEYS:
+        role = str((devices or {}).get(key) or "").strip().lower()
+        if role and rbac.is_admin_role(role, tx=tx):
+            return f"devices.{key} cannot be the administrator-class role {role!r}"
+    return None
+
+
+def effective_audit_keep_days(
+    pol: dict | None = None,
+    *,
+    events_keep_days: int | None = None,
+) -> tuple[int, str | None]:
+    """Compute effective Enterprise audit retention (§6.3, D-07):
+    `min(events.keep_days, siem.retention_days if > 0)`, raised to floor 365 (with notice) and capped at 3650."""
+    if events_keep_days is None:
+        try:
+            cfg = config.load()
+            events_keep_days = int((cfg.get("events") or {}).get("keep_days", 400))
+        except Exception:  # noqa: BLE001
+            events_keep_days = 400
+    base_days = int(events_keep_days)
+    siem_days = int(((pol or {}).get("siem") or {}).get("retention_days", 0) or 0)
+    raw = min(base_days, siem_days) if siem_days > 0 else base_days
+    if raw < AUDIT_KEEP_FLOOR_DAYS:
+        return AUDIT_KEEP_FLOOR_DAYS, AUDIT_KEEP_RAISED_NOTICE
+    return min(raw, AUDIT_KEEP_CAP_DAYS), None
 
 
 def _parse_bool(val: object, default: bool) -> bool:
@@ -592,12 +253,15 @@ def _parse_bool(val: object, default: bool) -> bool:
     return default
 
 
-def _parse_int(val: object, default: int, minimum: int = 1) -> int:
+def _parse_int(val: object, default: int, minimum: int = 1, maximum: int | None = None) -> int:
     try:
         parsed = int(val)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
-    return max(minimum, parsed)
+    out = max(minimum, parsed)
+    if maximum is not None:
+        out = min(maximum, out)
+    return out
 
 
 def _normalize_group_rules(raw_rules: object) -> list[dict[str, str]]:
@@ -620,9 +284,6 @@ def _normalize_str_list(raw_list: object) -> list[str]:
     return [str(v).strip() for v in raw_list if v is not None and str(v).strip()]
 
 
-_DEVICE_ROLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")   # a role id, as rbac's
-
-
 def _normalize_policy(data: dict | None) -> dict:
     out = copy.deepcopy(DEFAULTS)
     if not isinstance(data, dict):
@@ -638,8 +299,12 @@ def _normalize_policy(data: dict | None) -> dict:
     if isinstance(raw_sessions, dict):
         for key, default in DEFAULTS["sessions"].items():
             if key in raw_sessions:
-                minimum = 1 if key == "max_sessions_per_user" else 60
-                out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=minimum)
+                if key in ("manager_min_aal", "admin_min_aal"):
+                    out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=3)
+                elif key == "max_sessions_per_user":
+                    out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=1000)
+                else:
+                    out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=60)
 
     raw_pw = data.get("password")
     if isinstance(raw_pw, dict):
@@ -649,7 +314,7 @@ def _normalize_policy(data: dict | None) -> dict:
         out["password"]["history_count"] = _parse_int(raw_pw.get("history_count"), DEFAULTS["password"]["history_count"], minimum=0)
         if "check_common" in raw_pw:
             out["password"]["check_common"] = _parse_bool(raw_pw["check_common"], DEFAULTS["password"]["check_common"])
-        out["password"]["max_age_days"] = _parse_int(raw_pw.get("max_age_days"), DEFAULTS["password"]["max_age_days"], minimum=0)
+        out["password"]["max_age_days"] = _parse_int(raw_pw.get("max_age_days"), DEFAULTS["password"]["max_age_days"], minimum=0, maximum=3650)
         out["password"]["ip_rate_max"] = _parse_int(raw_pw.get("ip_rate_max"), DEFAULTS["password"]["ip_rate_max"], minimum=1)
         out["password"]["ip_rate_window_s"] = _parse_int(raw_pw.get("ip_rate_window_s"), DEFAULTS["password"]["ip_rate_window_s"], minimum=10)
 
@@ -748,6 +413,7 @@ def _normalize_policy(data: dict | None) -> dict:
                 out["network"][key] = norm_entries
         if "egress_proxy" in raw_net:
             from .egress import parse_proxy
+
             try:
                 proxy = parse_proxy(raw_net["egress_proxy"])
             except ValueError as exc:
@@ -781,11 +447,12 @@ def _parse_group_rules_xml(parent: ET.Element) -> list[dict[str, str]]:
     return rules
 
 
-def _parse_xml(raw: bytes) -> dict:
-    if not raw.strip():
+def _parse_xml(raw: bytes | str) -> dict:
+    raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
+    if not raw_bytes.strip():
         return copy.deepcopy(DEFAULTS)
     try:
-        root = DET.fromstring(raw)
+        root = DET.fromstring(raw_bytes)
     except (DefusedXmlException, ET.ParseError) as exc:
         raise PolicyError(f"Malformed enterprise policy XML: {exc}") from exc
     if root.tag != "enterprise-policy":
@@ -824,7 +491,10 @@ def _parse_xml(raw: bytes) -> dict:
 
     ldap_el = root.find("ldap")
     if ldap_el is not None:
-        for key in ("url", "starttls", "bind_dn", "base_dn", "user_filter", "group_attr", "nested_groups", "sync_interval_s", "default_role", "jit_provision", "verify_tls"):
+        for key in (
+            "url", "starttls", "bind_dn", "base_dn", "user_filter", "group_attr",
+            "nested_groups", "sync_interval_s", "default_role", "jit_provision", "verify_tls",
+        ):
             if key in ldap_el.attrib:
                 data["ldap"][key] = ldap_el.attrib[key]
         gm_el = ldap_el.find("group_map")
@@ -839,7 +509,10 @@ def _parse_xml(raw: bytes) -> dict:
 
     saml_el = root.find("saml")
     if saml_el is not None:
-        for key in ("sp_base_url", "idp_entity_id", "idp_sso_url", "idp_slo_url", "sign_requests", "role_attr", "default_role", "jit_provision"):
+        for key in (
+            "sp_base_url", "idp_entity_id", "idp_sso_url", "idp_slo_url",
+            "sign_requests", "role_attr", "default_role", "jit_provision",
+        ):
             if key in saml_el.attrib:
                 data["saml"][key] = saml_el.attrib[key]
         cert_el = saml_el.find("idp_cert_pem")
@@ -862,7 +535,10 @@ def _parse_xml(raw: bytes) -> dict:
 
     oidc_el = root.find("oidc")
     if oidc_el is not None:
-        for key in ("enabled", "issuer_url", "client_id", "redirect_uri", "scopes", "groups_claim", "default_role", "jit_provision", "allow_private_ip"):
+        for key in (
+            "enabled", "issuer_url", "client_id", "redirect_uri", "scopes",
+            "groups_claim", "default_role", "jit_provision", "allow_private_ip",
+        ):
             if key in oidc_el.attrib:
                 data["oidc"][key] = oidc_el.attrib[key]
         gm_el = oidc_el.find("group_map")
@@ -943,7 +619,9 @@ def _render_xml(pol: dict) -> bytes:
         f'client_abs_s={quoteattr(str(int(s["client_abs_s"])))} '
         f'max_sessions_per_user={quoteattr(str(int(s["max_sessions_per_user"])))} '
         f'sso_client_sliding_s={quoteattr(str(int(s["sso_client_sliding_s"])))} '
-        f'sso_client_abs_s={quoteattr(str(int(s["sso_client_abs_s"])))}/>'
+        f'sso_client_abs_s={quoteattr(str(int(s["sso_client_abs_s"])))} '
+        f'manager_min_aal={quoteattr(str(int(s.get("manager_min_aal", 1))))} '
+        f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 2))))}/>'
     )
 
     p = pol["password"]
@@ -1057,49 +735,242 @@ def _render_xml(pol: dict) -> bytes:
     lines.append("  </network>")
 
     dv = pol.get("devices") or DEFAULTS["devices"]
-    lines.append("  <devices " + " ".join(
-        f"{key}={quoteattr(_strip_ctrl(dv.get(key, DEFAULTS['devices'][key])))}" for key in DEVICE_ROLE_KEYS) + "/>")
+    lines.append(
+        "  <devices "
+        + " ".join(
+            f"{key}={quoteattr(_strip_ctrl(dv.get(key, DEFAULTS['devices'][key])))}"
+            for key in DEVICE_ROLE_KEYS
+        )
+        + "/>"
+    )
 
     lines.append("</enterprise-policy>")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def load_policy() -> dict:
-    """Load the enterprise policy from XML, returning defaults if not yet created."""
-    path = _policy_path()
-    try:
-        os.stat(path)
-    except FileNotFoundError:
-        return copy.deepcopy(DEFAULTS)
-    except OSError as exc:
-        raise PolicyError(f"Failed to access enterprise policy {path}: {exc}") from exc
-    try:
-        with _locked_file(path, readonly=True):
-            raw = _read_nofollow(path)
-    except OSError as exc:
-        raise PolicyError(f"Failed to read enterprise policy {path}: {exc}") from exc
-    return _parse_xml(raw)
+def _extract_pg_rows(pol: dict) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    """Build typed_cols, source_settings, group_rules, and device_roles for `repos.policy.append_version`."""
+    from .ldap_auth import server_identity
+
+    keep_days, _notice = effective_audit_keep_days(pol)
+    toggles_on = [k for k in TOGGLE_KEYS if pol["toggles"].get(k)]
+    typed_cols: dict[str, Any] = {
+        "toggles_on": toggles_on,
+        "admins_local_only": bool(pol["toggles"].get("admins_local_only", False)),
+        "password_max_age_days": int(pol["password"]["max_age_days"]),
+        "browser_idle_s": int(pol["sessions"]["browser_idle_s"]),
+        "browser_abs_s": int(pol["sessions"]["browser_abs_s"]),
+        "client_sliding_s": int(pol["sessions"]["client_sliding_s"]),
+        "client_abs_s": int(pol["sessions"]["client_abs_s"]),
+        "sso_client_sliding_s": int(pol["sessions"]["sso_client_sliding_s"]),
+        "sso_client_abs_s": int(pol["sessions"]["sso_client_abs_s"]),
+        "max_sessions_per_user": int(pol["sessions"]["max_sessions_per_user"]),
+        "manager_min_aal": int(pol["sessions"].get("manager_min_aal", 1)),
+        "admin_min_aal": int(pol["sessions"].get("admin_min_aal", 2)),
+        "audit_keep_days": int(keep_days),
+    }
+
+    issuers = {
+        "ldap": server_identity(pol["ldap"]),
+        "saml": str(pol["saml"].get("idp_entity_id") or "").strip(),
+        "oidc": str(pol["oidc"].get("issuer_url") or "").strip().rstrip("/"),
+    }
+    source_settings: list[dict[str, Any]] = []
+    group_rules: list[dict[str, Any]] = []
+    for src in ("ldap", "saml", "oidc"):
+        cfg = pol[src]
+        source_settings.append(
+            {
+                "source": src,
+                "issuer": issuers[src],
+                "jit": bool(cfg.get("jit_provision", True)),
+                "default_role": str(cfg.get("default_role") or "viewer").strip() or "viewer",
+            }
+        )
+        for ord_idx, rule in enumerate(cfg.get("group_rules") or ()):
+            grp = str(rule.get("group") or "").strip()
+            role_id = str(rule.get("role") or "").strip()
+            if grp and role_id:
+                group_rules.append(
+                    {
+                        "source": src,
+                        "kind": "rule",
+                        "ord": ord_idx,
+                        "group_exact": grp,
+                        "role_id": role_id,
+                    }
+                )
+        for ord_idx, (grp, role_id) in enumerate((cfg.get("group_map") or {}).items()):
+            g = str(grp).strip()
+            r = str(role_id).strip()
+            if g and r:
+                group_rules.append(
+                    {
+                        "source": src,
+                        "kind": "map",
+                        "ord": ord_idx,
+                        "group_exact": g,
+                        "role_id": r,
+                    }
+                )
+
+    device_roles: dict[str, str] = {
+        key: str(pol["devices"].get(key) or DEFAULTS["devices"][key]).strip().lower()
+        for key in DEVICE_ROLE_KEYS
+    }
+    return typed_cols, source_settings, group_rules, device_roles
 
 
-def save_policy(data: dict) -> dict:
-    """Normalize and atomically persist the enterprise policy."""
-    pol = _normalize_policy(data)
-    path = _policy_path()
-    with _locked_file(path):
-        _write_atomic(path, _render_xml(pol), 0o640)
+def _apply_break_glass_toggles(toggles: dict[str, bool]) -> dict[str, bool]:
+    from .store import break_glass
+
+    return break_glass.overlay_toggles(dict(toggles))
+
+
+def public_policy(*, read: Any = None, apply_break_glass: bool = True) -> Any:
+    """Pre-sign-in policy read via `ctx.public_policy()` (version, toggles_on, admins_local_only, active_admin_exists)."""
+    from . import store
+    from .store.repos import policy as policy_repo
+    from .store.types import PublicPolicyRow
+
+    if read is None:
+        proc = "helper" if _is_root() else "service"
+        read = store.get(proc).read
+    row = policy_repo.public_policy(read)
+    if not apply_break_glass:
+        return row
+    base_toggles = {k: (k in row.toggles_on) for k in TOGGLE_KEYS}
+    base_toggles["admins_local_only"] = bool(row.admins_local_only)
+    overlaid = _apply_break_glass_toggles(base_toggles)
+    return PublicPolicyRow(
+        version=row.version,
+        toggles_on=frozenset(k for k, on in overlaid.items() if on),
+        admins_local_only=bool(overlaid.get("admins_local_only", row.admins_local_only)),
+        active_admin_exists=bool(row.active_admin_exists),
+    )
+
+
+def load_policy(*, tx: Any = None, apply_break_glass: bool = True) -> dict:
+    """Load the latest enterprise policy version from PostgreSQL (`policy.document`), returning defaults if empty."""
+    from . import store
+    from .store.repos import policy as policy_repo
+
+    if tx is not None:
+        rec = policy_repo.current(tx)
+    else:
+        if _is_root():
+            with store.get("helper").read.helper() as rtx:
+                rec = policy_repo.current(rtx)
+        else:
+            with store.get("service").read.task("status") as rtx:
+                rec = policy_repo.current(rtx)
+
+    if rec is None:
+        pol = copy.deepcopy(DEFAULTS)
+    else:
+        pol = _parse_xml(rec.document)
+        pol["toggles"]["admins_local_only"] = bool(rec.admins_local_only)
+    if apply_break_glass:
+        pol["toggles"] = _apply_break_glass_toggles(pol["toggles"])
     return pol
 
 
-def get_toggles() -> dict[str, bool]:
-    """Return the current boolean feature toggles."""
-    pol = load_policy()
-    return {key: bool(pol["toggles"].get(key, DEFAULTS["toggles"][key])) for key in TOGGLE_KEYS}
+def policy_history(*, limit: int = 50, tx: Any = None) -> list[Any]:
+    """Return recent append-only `PolicyDocumentRecord` versions from PostgreSQL."""
+    from . import store
+    from .store.repos import policy as policy_repo
+
+    if tx is not None:
+        return policy_repo.history(tx, limit=limit)
+    if _is_root():
+        with store.get("helper").read.helper() as rtx:
+            return policy_repo.history(rtx, limit=limit)
+    with store.get("service").read.task("status") as rtx:
+        return policy_repo.history(rtx, limit=limit)
 
 
-def admin_login_path_exists(toggles: dict, users: list[dict]) -> bool:
-    """True when some active `administrator` signs in by a method `toggles` leaves on: a local account with
-    local_accounts on, or an LDAP/SAML/OIDC account with that sign-in on (SSO logins and LDAP sync keep an admin
-    role given on the Hub, so such an account stays an administrator)."""
+def save_policy(
+    data: dict,
+    *,
+    actor_type: str = "cli",
+    actor_id: str = "",
+    actor_name: str = "",
+    reason: str = "policy_update",
+    tx: Any = None,
+) -> dict:
+    """Normalize and append a new enterprise policy version in one PostgreSQL transaction
+    (`policy.document` + `source_setting` + `group_rule` + `device_role`)."""
+    from . import store
+    from .store.errors import ConstraintViolation
+    from .store.repos import policy as policy_repo
+
+    pol = _normalize_policy(data)
+    doc_bytes = _render_xml(pol)
+    doc_text = doc_bytes.decode("utf-8")
+    doc_sha = hashlib.sha256(doc_bytes).digest()
+    typed_cols, source_settings, group_rules, device_roles = _extract_pg_rows(pol)
+
+    def _run(wtx: Any) -> dict:
+        try:
+            policy_repo.append_version(
+                wtx,
+                document=doc_text,
+                document_sha256=doc_sha,
+                typed_cols=typed_cols,
+                source_settings=source_settings,
+                group_rules=group_rules,
+                device_roles=device_roles,  # type: ignore[arg-type]
+                actor_type=actor_type,  # type: ignore[arg-type]
+                actor_id=str(actor_id or ""),
+                actor_name=str(actor_name or ""),
+                reason=str(reason or "")[:500],
+            )
+        except ConstraintViolation as exc:
+            raise PolicyError(str(exc)) from exc
+        return pol
+
+    if tx is not None:
+        return _run(tx)
+    with store.get("helper").write.helper() as wtx:
+        return _run(wtx)
+
+
+def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, bool]:
+    """Return the current boolean feature toggles (uses `ctx.public_policy()` when `tx is None`)."""
+    if tx is not None:
+        pol = load_policy(tx=tx, apply_break_glass=apply_break_glass)
+        return {key: bool(pol["toggles"].get(key, DEFAULTS["toggles"][key])) for key in TOGGLE_KEYS}
+    pub = public_policy(apply_break_glass=apply_break_glass)
+    out = {key: (key in pub.toggles_on) for key in TOGGLE_KEYS}
+    out["admins_local_only"] = bool(pub.admins_local_only)
+    return out
+
+
+def _user_is_admin_class(user: dict, *, tx: Any = None) -> bool:
+    from . import rbac
+
+    if user.get("admin_class") is True:
+        return True
+    role = str(user.get("role") or "").strip()
+    if not role:
+        return False
+    return role == "administrator" or rbac.is_admin_role(role, tx=tx)
+
+
+def admin_login_path_exists(toggles: dict, users: list[dict], *, tx: Any = None) -> bool:
+    """True when some active administrator signs in by a method `toggles` leaves on.
+
+    Under `admins_local_only` (§5.6(b) #4), counts ONLY active local administrators with `local_accounts` on.
+    """
+    if toggles.get("admins_local_only"):
+        if not toggles.get("local_accounts"):
+            return False
+        return any(
+            u.get("active", True) is True
+            and (u.get("source") or "local") == "local"
+            and _user_is_admin_class(u, tx=tx)
+            for u in users
+        )
     login_sources = {
         src
         for src, on in (
@@ -1111,47 +982,144 @@ def admin_login_path_exists(toggles: dict, users: list[dict]) -> bool:
         if on
     }
     return any(
-        u.get("active", True) and u.get("role") == "administrator" and (u.get("source") or "local") in login_sources
+        u.get("active", True) is True
+        and (u.get("source") or "local") in login_sources
+        and _user_is_admin_class(u, tx=tx)
         for u in users
     )
 
 
-def admin_login_lost(toggles: dict, users: list[dict]) -> bool:
-    """True when multi-user login is on and no active administrator in `users` could sign in under `toggles`: no
-    enabled sign-in method (admin_login_path_exists) and no setup code standing in for one. The code counts only as
-    setup_code_fallback_effective says (off once an administrator exists, I4), never the raw policy toggle."""
+def admin_login_lost(toggles: dict, users: list[dict], *, tx: Any = None) -> bool:
+    """True when multi-user login is on and no active administrator in `users` could sign in under `toggles`."""
     return bool(
         toggles.get("multiuser_login")
         and not setup_code_fallback_effective(toggles, users)
-        and not admin_login_path_exists(toggles, users)
+        and not admin_login_path_exists(toggles, users, tx=tx)
     )
 
 
-def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
-    """Validate that a proposed policy does not lock out all administrators or disable all auth methods."""
-    from . import users
+def check_admins_local_only_user(
+    source: str,
+    role_id: str,
+    username: str = "",
+    *,
+    pol: dict | None = None,
+    tx: Any = None,
+) -> None:
+    """§5.6(b) #5: refuse giving an administrator-class role to a non-local account while `admins_local_only` is on."""
+    from . import rbac
 
-    # Bare SAML/OIDC account ids are claimed by the issuer configured NOW, before this change can switch it.
-    users.migrate_federated_ids()
+    src = str(source or "local").strip().lower()
+    if src == "local":
+        return
+    if not rbac.is_admin_role(str(role_id or "").strip(), tx=tx):
+        return
+    policy_doc = pol if pol is not None else load_policy(tx=tx, apply_break_glass=False)
+    if (policy_doc.get("toggles") or {}).get("admins_local_only"):
+        who = f" ({username})" if username else ""
+        raise PolicyError(
+            f"admins_local_only is enabled: non-local account{who} cannot hold administrator-class role {role_id!r}"
+        )
+
+
+def check_admins_local_only_role(
+    role_id: str,
+    new_perms: dict[str, int],
+    *,
+    pol: dict | None = None,
+    active_users: list[dict] | None = None,
+    tx: Any = None,
+) -> None:
+    """§5.6(b) #5: refuse elevating a role to administrator-class while `admins_local_only` is on and any active
+    non-local account holds that role (naming the accounts)."""
+    from . import rbac
+
+    if not rbac.is_admin_permissions(new_perms):
+        return
+    policy_doc = pol if pol is not None else load_policy(tx=tx, apply_break_glass=False)
+    if not (policy_doc.get("toggles") or {}).get("admins_local_only"):
+        return
+    if active_users is None:
+        from . import users as users_mod
+
+        active_users = users_mod.list_users(include_inactive=False, tx=tx)
+    offenders = sorted(
+        str(u.get("username") or u.get("id") or "")
+        for u in active_users
+        if u.get("active", True) is True
+        and (u.get("source") or "local") != "local"
+        and str(u.get("role") or "") == role_id
+    )
+    if offenders:
+        raise PolicyError(
+            f"admins_local_only is enabled: role {role_id!r} cannot become administrator-class while held by "
+            f"non-local account(s): {', '.join(offenders)}"
+        )
+
+
+def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: Any = None) -> None:
+    """Validate that a proposed policy does not violate lockout, `admins_local_only` (§5.6(b)), device role (D-03),
+    audit retention (§6.3), egress, SAML, or mTLS invariants."""
     pol = _normalize_policy(new_policy)
     toggles = pol["toggles"]
+
+    # §6.3 / D-07: refuse siem.retention_days in 1..364 or > 3650 while Enterprise is on.
+    raw_siem_days = (new_policy.get("siem") or {}).get("retention_days") if isinstance(new_policy, dict) else None
+    if raw_siem_days is not None and raw_siem_days != "":
+        try:
+            siem_days = int(raw_siem_days)
+        except (TypeError, ValueError) as exc:
+            raise PolicyError(f"Invalid siem.retention_days: {raw_siem_days!r}") from exc
+        if siem_days < 0 or (1 <= siem_days < AUDIT_KEEP_FLOOR_DAYS) or siem_days > AUDIT_KEEP_CAP_DAYS:
+            raise PolicyError(
+                f"siem.retention_days must be 0 (unset) or between {AUDIT_KEEP_FLOOR_DAYS} and "
+                f"{AUDIT_KEEP_CAP_DAYS} while the Enterprise module is enabled"
+            )
+
     active_admins = [
         u for u in active_users
-        if u.get("active", True) and u.get("role") == "administrator"
+        if u.get("active", True) is True and _user_is_admin_class(u, tx=tx)
     ]
+
+    # §5.6(b): all admins_local_only checks (#1, #2, #3; #4 lives in admin_login_path_exists; #5 in user/role ops).
+    if toggles.get("admins_local_only"):
+        non_local_admins = sorted(
+            str(u.get("username") or u.get("id") or "")
+            for u in active_admins
+            if (u.get("source") or "local") != "local"
+        )
+        if non_local_admins:
+            raise PolicyError(
+                "Cannot enable admins_local_only while active non-local account(s) hold an administrator-class "
+                f"role (demote them first): {', '.join(non_local_admins)}"
+            )
+        local_admins = [u for u in active_admins if (u.get("source") or "local") == "local"]
+        if not toggles.get("local_accounts"):
+            raise PolicyError(
+                "Cannot disable local_accounts or enable admins_local_only while local_accounts is off"
+            )
+        if not local_admins:
+            raise PolicyError(
+                "Cannot enable admins_local_only without at least one active local administrator"
+            )
 
     if toggles["multiuser_login"]:
         if not active_admins:
             raise PolicyError("Cannot enable multiuser_login without at least one active administrator")
         if not (toggles["local_accounts"] or toggles["ldap_sso"] or toggles["saml_sso"] or toggles.get("oidc_sso")):
             raise PolicyError(
-                "Cannot enable multiuser_login when all authentication methods (local_accounts, ldap_sso, saml_sso, oidc_sso) are disabled"
+                "Cannot enable multiuser_login when all authentication methods "
+                "(local_accounts, ldap_sso, saml_sso, oidc_sso) are disabled"
+            )
+        if toggles.get("admins_local_only") and not toggles.get("local_accounts"):
+            raise PolicyError(
+                "Cannot disable local_accounts while both admins_local_only and multiuser_login are enabled"
             )
 
     if not toggles["setup_code_fallback"] and not active_admins:
         raise PolicyError("Cannot disable setup_code_fallback without at least one active administrator")
 
-    if admin_login_lost(toggles, active_users):
+    if admin_login_lost(toggles, active_users, tx=tx):
         raise PolicyError(
             "Cannot save a policy under which no active administrator can sign in "
             "(turn on local_accounts or setup_code_fallback, or keep an administrator on an enabled sign-in method)"
@@ -1165,36 +1133,41 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
         mapped.extend(str(v) for v in (sec_cfg.get("group_map") or {}).values())
         mapped.extend(str(r.get("role") or "") for r in (sec_cfg.get("group_rules") or []) if isinstance(r, dict))
         for role_id in mapped:
-            if role_id.strip() and rbac.is_admin_role(role_id.strip()):
-                raise PolicyError(f"{sec} cannot map directory or SSO users to the administrator-class role {role_id.strip()!r}")
+            if role_id.strip() and rbac.is_admin_role(role_id.strip(), tx=tx):
+                raise PolicyError(
+                    f"{sec} cannot map directory or SSO users to the administrator-class role {role_id.strip()!r}"
+                )
 
-    problem = device_role_problem(pol.get("devices") or {})
+    problem = device_role_problem(pol.get("devices") or {}, tx=tx)
     if problem:
         raise PolicyError(problem)
 
-    from . import egress                # P10: an endpoint written as this machine or a refused address class
+    from . import egress
+
     for what, host in egress.endpoints(pol):
         why = egress.host_refused(host)
         if why:
             raise PolicyError(f"{what}: {host!r} is {why}, which enterprise egress may not reach")
 
     if toggles["saml_sso"] and not str(pol["saml"].get("idp_entity_id") or "").strip():
-        raise PolicyError("Cannot enable saml_sso without idp_entity_id (the IdP entity ID every assertion's Issuer must match)")
+        raise PolicyError(
+            "Cannot enable saml_sso without idp_entity_id (the IdP entity ID every assertion's Issuer must match)"
+        )
 
-    if toggles.get("mtls_enabled") and not demo.is_on():
+    if toggles.get("mtls_enabled"):
         if not (config.paths().etc / "enterprise" / "mtls_ca.pem").is_file():
             raise PolicyError("Cannot enable mtls_enabled without an installed Enterprise CA bundle (mtls_ca.pem)")
 
 
 # I4 (F-006): once an active administrator account exists, the setup code stops being an administrator
 # credential under multi-user login; only `sudo spoolwarden enterprise setup-code-fallback on` at the Hub turns it
-# back on (break-glass). This default is the one place that choice lives.
+# back on (break-glass). This switch file stays a root-owned file outside PG (§13.2).
 SETUP_CODE_FALLBACK_AFTER_ADMIN = False
 
 
 def _setup_code_fallback_path() -> Path:
     """The break-glass switch: written by root only (the command line), read by the kit server and the helper."""
-    return config.paths().etc / "enterprise" / "setup_code_fallback"     # never the demo's folder
+    return config.paths().etc / "enterprise" / "setup_code_fallback"
 
 
 def setup_code_fallback_break_glass() -> bool | None:
@@ -1212,19 +1185,23 @@ def set_setup_code_fallback_break_glass(on: bool) -> None:
     _write_atomic(_setup_code_fallback_path(), b"on\n" if on else b"off\n", 0o640)
 
 
-def _active_admin_exists(user_list: list[dict] | None = None) -> bool:
-    from . import rbac, users
-    try:
-        listed = users.list_users() if user_list is None else user_list
-    except Exception:  # noqa: BLE001 - an unreadable users store fails closed: as if an administrator existed
-        return True
-    for u in listed:
+def _active_admin_exists(user_list: list[dict] | None = None, *, admins_local_only: bool = False) -> bool:
+    if user_list is None:
+        try:
+            return bool(public_policy().active_admin_exists)
+        except Exception:  # noqa: BLE001 - fail closed: as if an administrator existed
+            return True
+    from . import rbac
+
+    for u in user_list:
         if u.get("active", True) is not True:
+            continue
+        if admins_local_only and (u.get("source") or "local") != "local":
             continue
         role = str(u.get("role") or "")
         try:
-            admin = role == "administrator" or rbac.is_admin_role(role)
-        except Exception:  # noqa: BLE001 - an unreadable roles store fails closed too
+            admin = u.get("admin_class") is True or role == "administrator" or rbac.is_admin_role(role)
+        except Exception:  # noqa: BLE001 - fail closed
             return True
         if admin:
             return True
@@ -1233,11 +1210,12 @@ def _active_admin_exists(user_list: list[dict] | None = None) -> bool:
 
 def setup_code_fallback_effective(toggles: dict | None = None, user_list: list[dict] | None = None) -> bool:
     """May the setup code stand in for an enterprise login (multi-user login)? The policy toggle can only turn it off;
-    while an active administrator exists it is on only when the root command line switched it on (I4)."""
+    while an active administrator exists (via `ctx.public_policy()` pre-sign-in or `user_list`) it is on only when the
+    root command line switched it on (I4)."""
     tg = get_toggles() if toggles is None else toggles
     if not bool(tg.get("setup_code_fallback", DEFAULTS["toggles"]["setup_code_fallback"])):
         return False
-    if not _active_admin_exists(user_list):
+    if not _active_admin_exists(user_list, admins_local_only=bool(tg.get("admins_local_only", False))):
         return True
     glass = setup_code_fallback_break_glass()
     return SETUP_CODE_FALLBACK_AFTER_ADMIN if glass is None else glass

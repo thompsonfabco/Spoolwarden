@@ -10,10 +10,13 @@ resolves it and applies its own destination rules; a literal IP address is still
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import re
 import socket
+import ssl
 import urllib.parse
+import urllib.request
 
 PROXY_RESPONSE_LIMIT = 8192     # bytes of the proxy's CONNECT answer read before giving up
 DEFAULT_TIMEOUT_S = 10.0
@@ -284,14 +287,90 @@ def create_connection(address: tuple[str, int], timeout: float | None = DEFAULT_
     host = str(address[0])
     if not valid_host(host):        # it goes into the CONNECT line: never a CR, LF or space
         raise EgressError(f"not a host name or address: {host[:60]!r}")
-    if proxy is True:               # the saved proxy by name: connect only to an address the filter lets through
-        via = (proxy_address(via[0]), via[1])
+    if proxy is True or literal_address(str(via[0])) is None:  # saved proxy or hostname proxy: resolve & filter (F-082)
+        via = (proxy_address(str(via[0])), int(via[1]))
     sock = socket.create_connection(via, timeout, source_address)
     try:
         return tunnel(sock, host, int(address[1]))
     except BaseException:
         sock.close()
         raise
+
+
+class HTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection whose socket is opened exclusively through `egress.create_connection` (F-082)."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int | None = None,
+        *,
+        pinned_ip: str | None = None,
+        proxy: tuple[str, int] | None | bool = True,
+        **kwargs,
+    ):
+        super().__init__(host, port=port, **kwargs)
+        self._pinned_ip = pinned_ip
+        self._egress_proxy = proxy
+
+    def connect(self) -> None:
+        target_host = self._pinned_ip or self.host
+        sock = create_connection(
+            (target_host, self.port),
+            self.timeout,
+            self.source_address,
+            proxy=self._egress_proxy,
+        )
+        if self._tunnel_host:
+            server_hostname = self._tunnel_host
+            self.sock = sock
+            self._tunnel()
+        else:
+            server_hostname = self.host
+        self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+class HTTPSHandler(urllib.request.HTTPSHandler):
+    """Hardened urllib HTTPSHandler routing every connection through `egress.HTTPSConnection` (F-082)."""
+
+    def __init__(
+        self,
+        *,
+        context: ssl.SSLContext | None = None,
+        pinned_ip: str | None = None,
+        proxy: tuple[str, int] | None | bool = True,
+        debuglevel: int = 0,
+    ):
+        super().__init__(debuglevel=debuglevel, context=context)
+        self._pinned_ip = pinned_ip
+        self._egress_proxy = proxy
+
+    def https_open(self, req):
+        return self.do_open(
+            lambda h, **kw: HTTPSConnection(
+                h,
+                pinned_ip=self._pinned_ip,
+                proxy=self._egress_proxy,
+                **kw,
+            ),
+            req,
+            context=self._context,
+        )
+
+
+def build_https_opener(
+    context: ssl.SSLContext | None = None,
+    *,
+    pinned_ip: str | None = None,
+    proxy: tuple[str, int] | None | bool = True,
+) -> urllib.request.OpenerDirector:
+    """Build an HTTPS-only OpenerDirector (no FileHandler, FTPHandler, HTTPHandler, or redirects) using `HTTPSHandler`."""
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.UnknownHandler())
+    opener.add_handler(HTTPSHandler(context=context, pinned_ip=pinned_ip, proxy=proxy))
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    return opener
 
 
 def _host_of(url: str) -> str:

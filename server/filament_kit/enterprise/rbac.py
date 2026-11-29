@@ -1,17 +1,10 @@
-"""Role-based access control (built-in and custom roles in `etc/enterprise/roles.xml`)."""
+"""Role-based access control (built-in, device, and custom roles backed by PostgreSQL `policy.role`)."""
 from __future__ import annotations
 
 import copy
+import os
 import re
-import xml.etree.ElementTree as ET
-from pathlib import Path
-from xml.sax.saxutils import quoteattr
-
-import defusedxml.ElementTree as DET
-from defusedxml import DefusedXmlException
-
-from .. import config, demo
-from .policy import _locked_file, _read_nofollow, _write_atomic
+from typing import Any
 
 
 class RoleError(ValueError):
@@ -96,12 +89,10 @@ BUILTIN_ROLES: dict[str, dict] = {
     },
 }
 
-# The roles a paired device's token is checked with (api._rbac_denied), chosen per kind of device in the policy's
-# `devices` section. Each is what that device's own routes need and nothing more; its scope list in api.py still
-# narrows it to those routes. Not offered for user accounts (list_roles leaves them out), never overridden by roles.xml.
-# The calls each one must allow are replayed by test_enterprise_fix_g3_kitapi.py (read from each client's code).
+# The roles a paired device's token is checked with (`ctx.begin_device(kind)`), chosen per kind of device in the
+# policy's `devices` section. None of these is ever administrator-class (enforced by DB trigger & policy check).
 DEVICE_ROLES: dict[str, dict] = {
-    "device": {          # a paired phone (the Android app) or PC sync: what those two clients call, no administration
+    "device": {
         "id": "device",
         "name": "Paired phone or PC",
         "builtin": True,
@@ -114,7 +105,7 @@ DEVICE_ROLES: dict[str, dict] = {
             "devices.stations": RW, "devices.alerts": RW,
         },
     },
-    "device-web": {      # the web unit (api.WEB_ROUTES): its pages, the connector's tools and its preset writes
+    "device-web": {
         "id": "device-web",
         "name": "Web unit",
         "builtin": True,
@@ -127,7 +118,7 @@ DEVICE_ROLES: dict[str, dict] = {
             "devices.readers": RW, "devices.stations": RO, "devices.alerts": RW,
         },
     },
-    "device-intake": {   # the kit's own phone web app: the web unit's routes and its voice and alert settings
+    "device-intake": {
         "id": "device-intake",
         "name": "Phone web app",
         "builtin": True,
@@ -140,30 +131,31 @@ DEVICE_ROLES: dict[str, dict] = {
             "devices.readers": RW, "devices.stations": RW, "devices.alerts": RW,
         },
     },
-    "device-reader": {   # a Printer Station reader, through the web unit's reader API (web/reader.py, E14): the
-                         # printer list and a printer's slots (read), loading and unloading a slot; nothing else
+    "device-reader": {
         "id": "device-reader",
         "name": "Printer Station reader",
         "builtin": True,
         "sections": {sec: NA for sec in SECTIONS},
         "functions": {"printers.manage": RO, "printers.slots": RW},
     },
-    "device-station": {  # a Weigh Station: /api/station/* only
+    "device-station": {
         "id": "device-station",
         "name": "Weigh Station",
         "builtin": True,
         "sections": {sec: NA for sec in SECTIONS},
         "functions": {"devices.stations": RW},
     },
-    "device-cli": {      # the command line's own pairing: printer map/report/slots, spools, catalog, history, voice
+    "device-cli": {
         "id": "device-cli",
         "name": "Command line",
         "builtin": True,
         "sections": {sec: NA for sec in SECTIONS},
-        "functions": {"printers.manage": RW, "printers.slots": RW, "spools.inventory": RW, "analytics.view": RO,
-                      "devices.stations": RW},
+        "functions": {
+            "printers.manage": RW, "printers.slots": RW, "spools.inventory": RW,
+            "analytics.view": RO, "devices.stations": RW,
+        },
     },
-    "device-ha": {       # Home Assistant (viewer and control pairings; the viewer's scope list keeps it to reads)
+    "device-ha": {
         "id": "device-ha",
         "name": "Home Assistant",
         "builtin": True,
@@ -177,8 +169,8 @@ DEVICE_ROLES: dict[str, dict] = {
 }
 
 
-def _roles_path() -> Path:
-    return demo.where(config.paths().etc / "enterprise" / "roles.xml", "enterprise/roles.xml")
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 def _coerce_level(val: object) -> int:
@@ -215,79 +207,87 @@ def _normalize_functions(functions: dict | None) -> dict[str, int]:
     return out
 
 
-def _parse_roles_xml(raw: bytes) -> dict[str, dict]:
-    if not raw.strip():
-        return {}
-    try:
-        root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError) as exc:
-        raise RoleError(f"Malformed roles XML: {exc}") from exc
-    if root.tag != "enterprise-roles":
-        raise RoleError("Invalid roles root element")
+def _record_to_dict(rec: Any) -> dict:
+    sections = {sec: int(rec.sections.get(sec, NA)) for sec in SECTIONS}
+    functions = {fn: int(lvl) for fn, lvl in (rec.functions or {}).items() if fn in ALL_FUNCTIONS}
+    return {
+        "id": rec.id,
+        "name": rec.name,
+        "builtin": bool(rec.builtin),
+        "device": bool(rec.device),
+        "admin_class": bool(rec.admin_class),
+        "sections": sections,
+        "functions": functions,
+    }
 
-    roles: dict[str, dict] = {}
-    for role_el in root.findall("role"):
-        rid = role_el.attrib.get("id", "").strip()
-        if not rid or rid in BUILTIN_ROLES or rid in DEVICE_ROLES:
+
+def _open_read_tx():
+    from . import store
+
+    if _is_root():
+        return store.get("helper").read.helper()
+    return store.get("service").read.task("status")
+
+
+def list_roles(*, include_device: bool = False, tx: Any = None) -> list[dict]:
+    """Return all built-in roles followed by custom roles from PostgreSQL (`policy.role`)."""
+    from .store.repos import roles as roles_repo
+
+    if tx is not None:
+        rows = roles_repo.list_roles(tx)
+    else:
+        with _open_read_tx() as rtx:
+            rows = roles_repo.list_roles(rtx)
+
+    by_id = {r.id: _record_to_dict(r) for r in rows}
+    out = [copy.deepcopy(by_id.get(rid, BUILTIN_ROLES[rid])) for rid in BUILTIN_ROLES]
+    if include_device:
+        out.extend(copy.deepcopy(by_id.get(rid, DEVICE_ROLES[rid])) for rid in DEVICE_ROLES)
+    for rid in sorted(by_id):
+        if rid in BUILTIN_ROLES or rid in DEVICE_ROLES or by_id[rid].get("device"):
             continue
-        name = role_el.attrib.get("name", rid)
-        sections = {sec: NA for sec in SECTIONS}
-        for sec_el in role_el.findall("section"):
-            sname = sec_el.attrib.get("name", "")
-            if sname in SECTIONS:
-                sections[sname] = _coerce_level(sec_el.attrib.get("level", "NA"))
-        functions: dict[str, int] = {}
-        for fn_el in role_el.findall("function"):
-            fname = fn_el.attrib.get("name", "")
-            if fname in ALL_FUNCTIONS:
-                functions[fname] = _coerce_level(fn_el.attrib.get("level", "NA"))
-        roles[rid] = {
-            "id": rid,
-            "name": name,
-            "builtin": False,
-            "sections": sections,
-            "functions": functions,
-        }
-    return roles
-
-
-def _render_roles_xml(roles: dict[str, dict]) -> bytes:
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<enterprise-roles version="1">']
-    for rid in sorted(roles):
-        role = roles[rid]
-        lines.append(f"  <role id={quoteattr(role['id'])} name={quoteattr(role['name'])}>")
-        for sec in SECTIONS:
-            lvl = LEVEL_NAMES[role["sections"].get(sec, NA)]
-            lines.append(f"    <section name={quoteattr(sec)} level={quoteattr(lvl)}/>")
-        for fn in sorted(role.get("functions", {})):
-            lvl = LEVEL_NAMES[role["functions"][fn]]
-            lines.append(f"    <function name={quoteattr(fn)} level={quoteattr(lvl)}/>")
-        lines.append("  </role>")
-    lines.append("</enterprise-roles>")
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-def list_roles() -> list[dict]:
-    """Return all built-in roles followed by custom roles."""
-    path = _roles_path()
-    with _locked_file(path, readonly=True):
-        custom = _parse_roles_xml(_read_nofollow(path))
-    out = [copy.deepcopy(BUILTIN_ROLES[rid]) for rid in BUILTIN_ROLES]
-    out.extend(copy.deepcopy(custom[rid]) for rid in sorted(custom))
+        out.append(copy.deepcopy(by_id[rid]))
     return out
 
 
-def get_role(role_id: str) -> dict | None:
+def get_role(role_id: str, *, tx: Any = None) -> dict | None:
     """Return a role dict by id, or None if not found."""
     if role_id in BUILTIN_ROLES:
         return copy.deepcopy(BUILTIN_ROLES[role_id])
     if role_id in DEVICE_ROLES:
         return copy.deepcopy(DEVICE_ROLES[role_id])
-    path = _roles_path()
-    with _locked_file(path, readonly=True):
-        custom = _parse_roles_xml(_read_nofollow(path))
-    role = custom.get(role_id)
-    return copy.deepcopy(role) if role is not None else None
+    if not role_id:
+        return None
+    from .store.repos import roles as roles_repo
+
+    if tx is not None:
+        rec = roles_repo.get_role(tx, role_id)
+    else:
+        with _open_read_tx() as rtx:
+            rec = roles_repo.get_role(rtx, role_id)
+    return _record_to_dict(rec) if rec is not None else None
+
+
+def _role_perms(role: dict) -> dict[str, int]:
+    sec_levels = role.get("sections", {})
+    fn_overrides = role.get("functions", {})
+    return {fn: int(fn_overrides.get(fn, sec_levels.get(sec, NA))) for sec, fns in SECTIONS.items() for fn in fns}
+
+
+def _refuse_admin_device_role(role_id: str, role: dict, *, tx: Any = None) -> None:
+    """D-03 / F-109: a role assigned to any device kind (`policy.NO_ADMIN_DEVICE_ROLE_KEYS`, all 7 kinds) cannot be
+    administrator-class. An unreadable policy fails closed."""
+    if not is_admin_permissions(_role_perms(role)):
+        return
+    from . import policy
+
+    try:
+        devices = policy.load_policy(tx=tx).get("devices") or {}
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        raise RoleError(f"the enterprise policy could not be read to check device roles: {exc}") from exc
+    for key in policy.NO_ADMIN_DEVICE_ROLE_KEYS:
+        if str(devices.get(key) or "").strip().lower() == role_id:
+            raise RoleError(f"Role {role_id!r} is devices.{key}: it cannot be administrator-class")
 
 
 def create_role(
@@ -295,8 +295,14 @@ def create_role(
     name: str,
     sections: dict | None = None,
     functions: dict | None = None,
+    *,
+    tx: Any = None,
 ) -> dict:
-    """Create and persist a new custom role."""
+    """Create and persist a new custom role in PostgreSQL (`policy.role`)."""
+    from . import store
+    from .store.errors import ConstraintViolation
+    from .store.repos import roles as roles_repo
+
     rid = (role_id or "").strip().lower()
     if not _ROLE_ID_RE.match(rid):
         raise RoleError("Invalid role_id: must match ^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -305,23 +311,22 @@ def create_role(
     clean_name = "".join(ch for ch in str(name or "") if ord(ch) >= 0x20).strip() or rid
     norm_sec = _normalize_sections(sections)
     norm_fn = _normalize_functions(functions)
+    candidate = {"id": rid, "name": clean_name, "builtin": False, "sections": norm_sec, "functions": norm_fn}
 
-    path = _roles_path()
-    with _locked_file(path):
-        custom = _parse_roles_xml(_read_nofollow(path))
-        if rid in custom:
+    def _run(wtx: Any) -> dict:
+        if roles_repo.get_role(wtx, rid) is not None:
             raise RoleError(f"Role {rid!r} already exists")
-        role = {
-            "id": rid,
-            "name": clean_name,
-            "builtin": False,
-            "sections": norm_sec,
-            "functions": norm_fn,
-        }
-        _refuse_admin_device_role(rid, role)
-        custom[rid] = role
-        _write_atomic(path, _render_roles_xml(custom), 0o640)
-        return copy.deepcopy(role)
+        _refuse_admin_device_role(rid, candidate, tx=wtx)
+        try:
+            rec = roles_repo.create_role(wtx, role_id=rid, name=clean_name, sections=norm_sec, functions=norm_fn)
+        except ConstraintViolation as exc:
+            raise RoleError(str(exc)) from exc
+        return _record_to_dict(rec)
+
+    if tx is not None:
+        return _run(tx)
+    with store.get("helper").write.helper() as wtx:
+        return _run(wtx)
 
 
 def update_role(
@@ -329,99 +334,113 @@ def update_role(
     name: str | None = None,
     sections: dict | None = None,
     functions: dict | None = None,
+    *,
+    tx: Any = None,
 ) -> dict:
-    """Update an existing custom role."""
-    if role_id in BUILTIN_ROLES:
+    """Update an existing custom role in PostgreSQL (`policy.role`)."""
+    from . import policy, store
+    from .store.errors import ConstraintViolation
+    from .store.repos import roles as roles_repo
+
+    if role_id in BUILTIN_ROLES or role_id in DEVICE_ROLES:
         raise RoleError(f"Cannot modify built-in role {role_id!r}")
-    path = _roles_path()
-    with _locked_file(path):
-        custom = _parse_roles_xml(_read_nofollow(path))
-        if role_id not in custom:
+
+    def _run(wtx: Any) -> dict:
+        existing = roles_repo.get_role(wtx, role_id)
+        if existing is None:
             raise RoleError(f"Role {role_id!r} not found")
-        role = custom[role_id]
+        if existing.builtin or existing.device:
+            raise RoleError(f"Cannot modify built-in role {role_id!r}")
+        clean_name = existing.name
         if name is not None:
             clean_name = "".join(ch for ch in str(name) if ord(ch) >= 0x20).strip()
             if not clean_name:
                 raise RoleError("Role name cannot be empty")
-            role["name"] = clean_name
+        merged_sec = {sec: int(existing.sections.get(sec, NA)) for sec in SECTIONS}
         if sections is not None:
-            merged_sec = dict(role["sections"])
             for sec, lvl in sections.items():
                 if sec not in SECTIONS:
                     raise RoleError(f"Unknown section: {sec!r}")
                 merged_sec[sec] = _coerce_level(lvl)
-            role["sections"] = merged_sec
-        if functions is not None:
-            role["functions"] = _normalize_functions(functions)
-        _refuse_admin_device_role(role_id, role)
-        _write_atomic(path, _render_roles_xml(custom), 0o640)
-        return copy.deepcopy(role)
+        norm_fn = dict(existing.functions or {}) if functions is None else _normalize_functions(functions)
+        candidate = {
+            "id": role_id,
+            "name": clean_name,
+            "builtin": False,
+            "sections": merged_sec,
+            "functions": norm_fn,
+        }
+        _refuse_admin_device_role(role_id, candidate, tx=wtx)
+        # §5.6(b) #5: refuse turning a role held by any active non-local account into admin-class under admins_local_only.
+        policy.check_admins_local_only_role(role_id, _role_perms(candidate), tx=wtx)
+        try:
+            rec = roles_repo.update_role(
+                wtx,
+                role_id,
+                name=clean_name if name is not None else None,
+                sections=merged_sec if sections is not None else None,
+                functions=norm_fn if functions is not None else None,
+            )
+        except ConstraintViolation as exc:
+            raise RoleError(str(exc)) from exc
+        return _record_to_dict(rec)
+
+    if tx is not None:
+        return _run(tx)
+    with store.get("helper").write.helper() as wtx:
+        return _run(wtx)
 
 
-def _refuse_admin_device_role(role_id: str, role: dict) -> None:
-    """F-109: a role the policy gives a device kind that may not be administrator-class
-    (policy.NO_ADMIN_DEVICE_ROLE_KEYS) cannot be made administrator-class, nor created so under an id such a kind
-    names. An unreadable policy refuses an administrator-class role (fail closed)."""
-    sec_levels, fn_overrides = role.get("sections", {}), role.get("functions", {})
-    perms = {fn: fn_overrides.get(fn, sec_levels.get(sec, NA)) for sec, fns in SECTIONS.items() for fn in fns}
-    if not is_admin_permissions(perms):
-        return
-    from . import policy
-    try:
-        devices = policy.load_policy().get("devices") or {}
-    except policy.PolicyError as exc:
-        raise RoleError(f"the enterprise policy could not be read to check device roles: {exc}") from exc
-    for key in policy.NO_ADMIN_DEVICE_ROLE_KEYS:
-        if str(devices.get(key) or "").strip().lower() == role_id:
-            raise RoleError(f"Role {role_id!r} is devices.{key}: it cannot be administrator-class")
+def delete_role(role_id: str, in_use_roles: set[str] | list[str] | tuple[str, ...] = (), *, tx: Any = None) -> None:
+    """Delete a custom role from PostgreSQL, rejecting built-in or in-use roles."""
+    from . import store
+    from .store.errors import ConstraintViolation
+    from .store.repos import roles as roles_repo
 
-
-def delete_role(role_id: str, in_use_roles: set[str] | list[str] | tuple[str, ...] = ()) -> None:
-    """Delete a custom role, rejecting built-in or in-use roles."""
-    if role_id in BUILTIN_ROLES:
+    if role_id in BUILTIN_ROLES or role_id in DEVICE_ROLES:
         raise RoleError(f"Cannot delete built-in role {role_id!r}")
     if role_id in set(in_use_roles):
         raise RoleError(f"Cannot delete role {role_id!r}: still assigned to one or more users")
-    path = _roles_path()
-    with _locked_file(path):
-        custom = _parse_roles_xml(_read_nofollow(path))
-        if role_id not in custom:
+
+    def _run(wtx: Any) -> None:
+        try:
+            deleted = roles_repo.delete_role(wtx, role_id)
+        except ConstraintViolation as exc:
+            raise RoleError(f"Cannot delete role {role_id!r}: {exc}") from exc
+        if not deleted:
             raise RoleError(f"Role {role_id!r} not found")
-        del custom[role_id]
-        _write_atomic(path, _render_roles_xml(custom), 0o640)
+
+    if tx is not None:
+        _run(tx)
+        return
+    with store.get("helper").write.helper() as wtx:
+        _run(wtx)
 
 
-def effective_permissions(role_id: str) -> dict[str, int]:
+def effective_permissions(role_id: str, *, tx: Any = None) -> dict[str, int]:
     """Compute effective per-function permission levels for `role_id`."""
-    role = get_role(role_id)
+    role = get_role(role_id, tx=tx)
     if role is None:
         return {fn: NA for fn in ALL_FUNCTIONS}
-    sec_levels = role.get("sections", {})
-    fn_overrides = role.get("functions", {})
-    out: dict[str, int] = {}
-    for sec, fns in SECTIONS.items():
-        sec_default = sec_levels.get(sec, NA)
-        for fn in fns:
-            out[fn] = fn_overrides.get(fn, sec_default)
-    return out
+    return _role_perms(role)
 
 
-def allows(role_id: str, fn_key: str, need_level: int) -> bool:
+def allows(role_id: str, fn_key: str, need_level: int, *, tx: Any = None) -> bool:
     """Return True if `role_id` grants at least `need_level` for `fn_key`."""
     if fn_key not in ALL_FUNCTIONS:
         return False
-    return effective_permissions(role_id).get(fn_key, NA) >= need_level
+    return effective_permissions(role_id, tx=tx).get(fn_key, NA) >= need_level
 
 
-def is_subset_of(candidate_role_or_perms: str | dict[str, int], caller_role_id: str) -> bool:
+def is_subset_of(candidate_role_or_perms: str | dict[str, int], caller_role_id: str, *, tx: Any = None) -> bool:
     """Return True if every permission in `candidate_role_or_perms` is <= `caller_role_id`'s effective level."""
-    if get_role(caller_role_id) is None:
+    if get_role(caller_role_id, tx=tx) is None:
         return False
-    caller_perms = effective_permissions(caller_role_id)
+    caller_perms = effective_permissions(caller_role_id, tx=tx)
     if isinstance(candidate_role_or_perms, str):
-        if get_role(candidate_role_or_perms) is None:
+        if get_role(candidate_role_or_perms, tx=tx) is None:
             return False
-        candidate_perms = effective_permissions(candidate_role_or_perms)
+        candidate_perms = effective_permissions(candidate_role_or_perms, tx=tx)
     elif isinstance(candidate_role_or_perms, dict):
         candidate_perms = candidate_role_or_perms
     else:
@@ -429,11 +448,11 @@ def is_subset_of(candidate_role_or_perms: str | dict[str, int], caller_role_id: 
     return all(int(candidate_perms.get(fn, NA)) <= caller_perms.get(fn, NA) for fn in ALL_FUNCTIONS)
 
 
-def is_admin_role(role_id: str) -> bool:
+def is_admin_role(role_id: str, *, tx: Any = None) -> bool:
     """Return True if `role_id` is `administrator` or grants RW on enterprise.*, system.*, or devices.paired."""
     if (role_id or "").strip().lower() == "administrator":
         return True
-    return is_admin_permissions(effective_permissions(role_id))
+    return is_admin_permissions(effective_permissions(role_id, tx=tx))
 
 
 def is_admin_permissions(perms: dict) -> bool:
@@ -511,7 +530,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/api/export", "spools.import_export"),
     ("/api/labels", "spools.labels"),
     ("/api/sync", "presets.sync"),
-    ("/api/profiles", "presets.manage"),     # line, update and restore writes; the PC sync calls /api/sync only
+    ("/api/profiles", "presets.manage"),
     ("/api/undo", "analytics.undo"),
     ("/api/alerts", "devices.alerts"),
     ("/api/label-reader/corrections", "recent.corrections"),
@@ -548,12 +567,11 @@ def _match_subpath(rest: str, rules: tuple[tuple[str, str], ...], default: str) 
     return default
 
 
-# The printer routes' keys by the fixed segment after the printer id (`/api/printers/<id>/<segment>/...`).
 _PRINTER_SEGMENTS: dict[str, str] = {
     "camera": "printers.camera",
     "camera.mjpeg": "printers.camera",
     "slots": "printers.slots",
-    "auto": "printers.slots",            # auto/choose, auto/cancel
+    "auto": "printers.slots",
     "control": "printers.control",
     "command": "printers.control",
     "pause": "printers.control",
@@ -563,8 +581,7 @@ _PRINTER_SEGMENTS: dict[str, str] = {
 
 
 def _printer_permission(rest: str) -> str:
-    """The key of a printer route from what follows its base path: `/<id>/<segment>/...`. Only the segment after the
-    id counts, never text inside the id (ids are slugs of the owner's names: "camera-lab", "stopwatch")."""
+    """The key of a printer route from what follows its base path: `/<id>/<segment>/...`."""
     parts = rest.strip("/").split("/")
     return _PRINTER_SEGMENTS.get(parts[1] if len(parts) > 1 else "", "printers.manage")
 
@@ -583,21 +600,26 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("enterprise.audit", RO)
     if clean_path == "/setup/api/export/enterprise_activity.csv":
         return ("enterprise.audit", RO)
-    if clean_path == "/setup/api/job/log":       # the whole job log: not for every reader of the logs
+    if clean_path == "/setup/api/job/log":
         return ("system.logs", RW)
-    if clean_path == "/setup/api/flash/provision":   # it issues a reader token, as /setup/api/readers does
+    if clean_path == "/setup/api/flash/provision":
         return ("devices.readers", RW)
     if clean_path == "/setup/api/languages" or clean_path.startswith("/setup/api/languages/"):
-        return ("spools.inventory", RO) if need == RO else ("system.settings", RW)   # install / remove a pack
+        return ("spools.inventory", RO) if need == RO else ("system.settings", RW)
     if clean_path == "/setup/api/restore" or clean_path.startswith("/setup/api/restore/"):
         return ("system.backups", RW)
-    if clean_path in ("/api/info", "/api/health", "/api/hub", "/api/status", "/intake/api/hub", "/intake/api/health", "/setup/api/overview"):
+    if clean_path in (
+        "/api/info", "/api/health", "/api/hub", "/api/status",
+        "/intake/api/hub", "/intake/api/health", "/setup/api/overview",
+    ):
         return ("spools.inventory", RO)
     if clean_path == "/setup/api/webapp":
         return ("spools.inventory", RO) if need == RO else ("system.settings", RW)
     if clean_path in ("/api/storage-use", "/setup/api/storage-use", "/intake/api/storage-use"):
         return ("spools.storage", RO)
-    if clean_path in ("/api/languages", "/intake/api/languages") or clean_path.startswith(("/api/strings/", "/intake/api/strings/")):
+    if clean_path in ("/api/languages", "/intake/api/languages") or clean_path.startswith(
+        ("/api/strings/", "/intake/api/strings/")
+    ):
         return ("spools.inventory", RO)
     if clean_path == "/api/intake/add":
         return ("recent.intake", RW)
@@ -621,7 +643,9 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         or (len(parts) == 7 and parts[0] == "intake" and parts[1] == "api" and parts[2] == "printers" and bool(parts[3]) and parts[4] == "usage" and bool(parts[5]) and parts[6] == "undo")
     ):
         return ("analytics.undo", RW)
-    if clean_path in ("/api/events", "/setup/api/events", "/intake/api/events") or clean_path.startswith(("/api/events/", "/setup/api/events/", "/intake/api/events/")):
+    if clean_path in ("/api/events", "/setup/api/events", "/intake/api/events") or clean_path.startswith(
+        ("/api/events/", "/setup/api/events/", "/intake/api/events/")
+    ):
         return ("analytics.view", need)
 
     for prefix, fn_key in _EXACT_OR_PREFIX_ROUTES:
@@ -692,11 +716,22 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("system.settings", need)
 
     if clean_path.startswith(
-        ("/intake/api/intake", "/intake/api/recent", "/intake/api/scan", "/intake/api/corrections", "/api/intake", "/api/recent")
+        (
+            "/intake/api/intake",
+            "/intake/api/recent",
+            "/intake/api/scan",
+            "/intake/api/corrections",
+            "/api/intake",
+            "/api/recent",
+        )
     ):
         return (_match_subpath(clean_path, (("/corrections", "recent.corrections"),), "recent.intake"), need)
 
-    if upper_method in ("POST", "PUT", "PATCH", "DELETE") and clean_path.startswith(("/setup/api/", "/api/")) and not clean_path.startswith("/api/auth/"):
+    if (
+        upper_method in ("POST", "PUT", "PATCH", "DELETE")
+        and clean_path.startswith(("/setup/api/", "/api/"))
+        and not clean_path.startswith("/api/auth/")
+    ):
         return ("system.settings", RW)
 
     return None
