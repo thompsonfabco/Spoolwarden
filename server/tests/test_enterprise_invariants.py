@@ -518,3 +518,26 @@ def test_invariant_13_zero_enterprise_xml_state_files_when_enabled(tmp_path, mon
                 found_xml.append(str(p.relative_to(tmp_path)))
 
     assert found_xml == [], f"retired Enterprise XML files were written while Enterprise is ON: {found_xml}"
+
+
+def test_phishing_resistant_toggles_are_refused_while_no_provider_is_phishing_resistant(monkeypatch):
+    """REF-A-04 / ruling second look: require_phishing_resistant_* is refused at save (policy and the helper's
+    policy_set) while no registered provider is phishing-resistant; one registered provider lifts the refusal."""
+    from filament_kit.enterprise.auth import registry
+
+    from types import SimpleNamespace
+
+    plain = SimpleNamespace(id="plain_only", phishing_resistant=False)
+    monkeypatch.setattr(registry, "all_providers", lambda: (plain,))
+    for key in policy.PHISHING_RESISTANT_TOGGLES:
+        asked = {"toggles": {key: True}}
+        assert policy.phishing_resistant_toggle_problem(asked)
+        assert policy.phishing_resistant_toggle_problem({"toggles": {key: False}}) is None
+        with pytest.raises(policy.PolicyError):
+            policy.validate_policy_change(asked, [])
+        with pytest.raises(setup_helper.Refused) as exc:      # refused before any store access
+            setup_helper._enterprise_policy_set({"toggles": {key: True}})
+        assert exc.value.status == 400 and exc.value.extra.get("field") == "toggles"
+    phr = SimpleNamespace(id="phr_key", phishing_resistant=True)
+    monkeypatch.setattr(registry, "all_providers", lambda: (plain, phr))
+    assert policy.phishing_resistant_toggle_problem({"toggles": {policy.PHISHING_RESISTANT_TOGGLES[0]: True}}) is None

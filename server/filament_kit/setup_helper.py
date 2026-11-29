@@ -2822,6 +2822,12 @@ def _enterprise_policy_set(req: dict) -> dict:
         raise Refused(400, str(e), field=e.section) from None
     if not updates:
         raise Refused(400, "at least one policy section is required", field="policy")
+    # a phishing-resistant requirement is refused while no registered provider can meet it (the registry decides)
+    pol_req = req.get("policy") if isinstance(req.get("policy"), dict) else {}
+    for asked in (req, pol_req, {"toggles": updates.get("toggles") or {}}):
+        phr_problem = policy.phishing_resistant_toggle_problem(asked)
+        if phr_problem:
+            raise Refused(400, phr_problem, field="toggles")
     demo.stop()
     with _store().read.helper() as rtx:
         cur = _pg_load_policy(rtx)
