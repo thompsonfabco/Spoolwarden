@@ -6620,6 +6620,14 @@
     <string name="ent_act_csv_failed">Could not export CSV: %1$s</string>
     <string name="ent_signin_mfa_required">Multi-factor authentication code required.</string>
     <string name="ent_signin_password_change_required">You must change your password before signing in.</string>
+    <string name="ent_client_login_title">Allow this sign-in?</string>
+    <!-- 1=client 2=port 3=user -->
+    <string name="ent_client_login_ask">A program on this computer (%1$s, local port %2$s) asks to sign in as %3$s.</string>
+    <!-- 1=user -->
+    <string name="ent_client_login_ask_app">The Spoolwarden app on your phone asks to sign in as %1$s.</string>
+    <string name="ent_client_login_warn">Allow it only if you started this sign-in yourself just now.</string>
+    <string name="ent_client_login_allow">Allow</string>
+    <string name="ent_client_login_cancel">Cancel</string>
     <string name="ent_toggle_allow_legacy_device_tokens">Allow legacy device tokens</string>
     <string name="ent_toggle_allow_legacy_device_tokens_hint">Accept older paired device bearer tokens alongside user sessions.</string>
     <string name="ent_toggle_mfa_enabled">Multi-factor authentication (MFA)</string>

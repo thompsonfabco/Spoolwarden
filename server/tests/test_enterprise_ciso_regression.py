@@ -218,7 +218,7 @@ def test_c2_delegated_sso_and_partial_role_merge_escalation_blocked():
     tok, _ = sessions.create_session(delegate, kind="browser", auth_method="local")
 
     sc = _make_setup_client()
-    sc.cookies.set("fk_session", tok)
+    sc.cookies.set("__Host-fk_session", tok)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
 
     # Cannot set default_role="administrator" in ldap_save / saml_save / oidc_save
@@ -572,7 +572,7 @@ def test_l2_l5_l6_cert_ca_constraint_siem_crlf_and_mfa_recovery_consistency():
     u = users.create_user("rec_user", "operator", password="recovery-password-123")
     tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
     sc = _make_setup_client()
-    sc.cookies.set("fk_session", tok)
+    sc.cookies.set("__Host-fk_session", tok)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
 
     r_enr = sc.post("/setup/api/auth/mfa/enroll", headers=origin_hdr, json={})
@@ -659,7 +659,7 @@ def test_round2_c3_intake_rbac_and_set_toggles_escalation_blocked():
     tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
 
     sc = _make_setup_client()
-    sc.cookies.set("fk_session", tok)
+    sc.cookies.set("__Host-fk_session", tok)
     r = sc.post(
         "/setup/api/enterprise/toggles",
         headers={"Origin": "https://workshop-hub:8710"},
@@ -856,7 +856,7 @@ def test_round8_mfa_disable_single_verification():
     tok, _ = sessions.create_session(u, mfa_enrolled=True)
 
     sc = _make_setup_client()
-    sc.cookies.set("fk_session", tok)
+    sc.cookies.set("__Host-fk_session", tok)
     r = sc.post(
         "/setup/api/auth/mfa/disable",
         headers={"Origin": "https://workshop-hub:8710"},
@@ -894,7 +894,7 @@ def test_round8_admin_only_routes_reject_non_admin_with_rbac_off():
     tok, _ = sessions.create_session(u)
 
     sc = _make_setup_client()
-    sc.cookies.set("fk_session", tok)
+    sc.cookies.set("__Host-fk_session", tok)
     hdr = {"Origin": "https://workshop-hub:8710"}
     for path, payload in (
         ("/setup/api/enterprise/saml/sp-key", {}),
@@ -920,7 +920,7 @@ def test_round9_multiuser_login_enforces_rbac_when_rbac_toggle_off(spoolman_url)
     for role in ("viewer", "sync"):
         u = users.create_user(f"u_{role}_r9", role, password="correct-horse-battery-1")
         tok, _ = sessions.create_session(u)
-        sc.cookies.set("fk_session", tok)
+        sc.cookies.set("__Host-fk_session", tok)
         assert sc.post("/setup/api/modules", headers=origin_hdr, json={}).status_code == 403
         assert sc.post("/setup/api/pair", headers=origin_hdr, json={}).status_code == 403
         assert ac.post("/api/intake/add", headers={"Authorization": f"Bearer {tok}"}, json={}).status_code == 403
@@ -951,7 +951,7 @@ def test_round9_setup_mfa_confirm_invalidates_pending_after_five_failures():
     tok, _ = sessions.create_session(u)
 
     sc = _make_setup_client()
-    sc.cookies.set("fk_session", tok)
+    sc.cookies.set("__Host-fk_session", tok)
     hdr = {"Origin": "https://workshop-hub:8710"}
     r_enroll = sc.post("/setup/api/auth/mfa/enroll", headers=hdr, json={})
     assert r_enroll.status_code == 200
@@ -1062,7 +1062,7 @@ def test_round10_setup_events_strips_audit_for_viewer_and_operator(monkeypatch):
     for uname, role in (("viewer_r10", "viewer"), ("op_r10", "operator")):
         u = users.create_user(uname, role, password="correct-horse-battery-1")
         tok, _ = sessions.create_session(u)
-        sc.cookies.set("fk_session", tok)
+        sc.cookies.set("__Host-fk_session", tok)
         r = sc.get("/setup/api/events?kinds=auth.,enterprise.,cert.")
         assert r.status_code == 200
         kinds = [e.get("kind", "") for e in r.json().get("events", [])]
@@ -1083,7 +1083,7 @@ def test_round10_change_password_and_mfa_enroll_lockout(spoolman_url):
     u_pw = users.create_user("pw_lock_r10", "operator", password="correct-horse-battery-1")
     tok_pw, _ = sessions.create_session(u_pw)
     sc = _make_setup_client()
-    sc.cookies.set("fk_session", tok_pw)
+    sc.cookies.set("__Host-fk_session", tok_pw)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
     for _ in range(5):
         r = sc.post(
@@ -1141,7 +1141,7 @@ def test_round11_sso_mgr_and_backup_mgr_admin_gates():
     tok_sso, _ = sessions.create_session(u_sso, kind="browser", auth_method="local")
 
     sc = _make_real_helper_setup_client()
-    sc.cookies.set("fk_session", tok_sso)
+    sc.cookies.set("__Host-fk_session", tok_sso)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
 
     assert sc.post("/setup/api/enterprise/ldap", headers=origin_hdr, json={"bind_password": "secret"}).status_code == 403
@@ -1167,7 +1167,7 @@ def test_round11_sso_mgr_and_backup_mgr_admin_gates():
     )
     u_bak = users.create_user("backup_mgr_r11", "backup_mgr", password="correct-horse-battery-1")
     tok_bak, _ = sessions.create_session(u_bak, kind="browser", auth_method="local")
-    sc.cookies.set("fk_session", tok_bak)
+    sc.cookies.set("__Host-fk_session", tok_bak)
     assert sc.post("/setup/api/modules", headers=origin_hdr, json={}).status_code == 403
 
 
@@ -1182,7 +1182,7 @@ def test_round11_saml_idp_cert_rotation_replaces_and_clears_idp_certs_pem():
     u_admin = users.create_user("admin_saml_r11", "administrator", password="correct-horse-battery-1")
     tok_admin, _ = sessions.create_session(u_admin, kind="browser", auth_method="local")
     sc = _make_real_helper_setup_client()
-    sc.cookies.set("fk_session", tok_admin)
+    sc.cookies.set("__Host-fk_session", tok_admin)
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
 
     r_rot = sc.post("/setup/api/enterprise/saml", headers=origin_hdr, json={"idp_cert_pem": new_cert})
@@ -1264,7 +1264,7 @@ def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
         host_ok=lambda _r: True,
     ).routes())
     ic = TestClient(app, client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
-    ic.cookies.set("fk_session", tok_view)
+    ic.cookies.set("__Host-fk_session", tok_view)
     r = ic.post("/intake/api/add", headers={"Origin": "https://workshop-hub:8710"}, json={})
     assert r.status_code == 403
 
@@ -1288,7 +1288,7 @@ def test_round12_setup_state_redacts_for_non_admin_when_rbac_off_and_allowlist_p
     u_view = users.create_user("viewer_setup_r12", "viewer", password="correct-horse-battery-1")
     tok_view, _ = sessions.create_session(u_view, kind="browser", auth_method="local")
     sc = _make_setup_client()
-    sc.cookies.set("fk_session", tok_view)
+    sc.cookies.set("__Host-fk_session", tok_view)
 
     r = sc.get("/setup/api/state")
     assert r.status_code == 200

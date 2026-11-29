@@ -142,7 +142,7 @@ def test_setup_service_accounts_routes_and_privilege_escalation_block():
 
     # Custom role with enterprise.users cannot escalate to administrator
     mgr_tok, _ = sessions.create_session(mgr, kind="browser", auth_method="local")
-    c.cookies.set("fk_session", mgr_tok)
+    c.cookies.set("__Host-fk_session", mgr_tok)
     esc = c.post(
         "/setup/api/enterprise/service-accounts",
         headers=origin_hdr,
@@ -153,7 +153,7 @@ def test_setup_service_accounts_routes_and_privilege_escalation_block():
 
     # Administrator can create, list, and revoke
     admin_tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
-    c.cookies.set("fk_session", admin_tok)
+    c.cookies.set("__Host-fk_session", admin_tok)
 
     created = c.post(
         "/setup/api/enterprise/service-accounts",

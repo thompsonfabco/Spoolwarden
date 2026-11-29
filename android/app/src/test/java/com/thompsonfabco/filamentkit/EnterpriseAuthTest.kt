@@ -286,6 +286,7 @@ class EnterpriseAuthTest {
         }
 
         val vm = EnterpriseLoginViewModel(api, session, fakeSettings)
+        val completed = MutableStateFlow(false)
         val authUrl = vm.buildSamlAuthUrl("$baseUrl/")
         val parsed = Uri.parse(authUrl)
         assertEquals("/auth/saml/login", parsed.path)
@@ -294,6 +295,19 @@ class EnterpriseAuthTest {
         val challenge = parsed.getQueryParameter("code_challenge")
         assertNotNull(challenge)
         assertTrue(Regex("^[A-Za-z0-9_-]{43}$").matches(challenge!!))
+        val state = parsed.getQueryParameter("state")
+        assertNotNull(state)
+        assertTrue(Regex("^[A-Za-z0-9_-]{32}$").matches(state!!))
+
+        // a callback without the state this sign-in sent (a link someone else started) is refused, nothing exchanged
+        vm.handleSamlCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=forged&state=other")) {
+            completed.value = true
+        }
+        assertEquals("Sign-in failed.", vm.state.value.error)
+        vm.handleSamlCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=forged")) {
+            completed.value = true
+        }
+        assertEquals(0, server.requestCount)
 
         server.enqueue(
             MockResponse(
@@ -309,8 +323,7 @@ class EnterpriseAuthTest {
             ),
         )
 
-        val completed = MutableStateFlow(false)
-        vm.handleSamlCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=code-123")) {
+        vm.handleSamlCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=code-123&state=$state")) {
             completed.value = true
         }
 

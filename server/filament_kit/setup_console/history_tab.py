@@ -20,6 +20,7 @@ import anyio
 from starlette.responses import Response, StreamingResponse
 
 from .. import alerts_api, csv_io, event_sink, events, health, redact, trusted, undo
+from ..enterprise.sessions import SESSION_COOKIE
 from ..spoolman import SpoolmanError
 from .texts import say
 
@@ -338,7 +339,7 @@ def routes(page) -> list[tuple]:
     async def report_start(request, body):
         req = {"op": "job", "name": "report", "code": body.get("code", "")}
         if getattr(request.state, "enterprise_user", None) is not None:
-            req["enterprise_session"] = request.cookies.get("fk_session", "")
+            req["enterprise_session"] = request.cookies.get(SESSION_COOKIE, "")
         await page._helper(req)
         page.audit(request, "Hub report started")
         return {"ok": True, "name": "report"}
@@ -346,7 +347,7 @@ def routes(page) -> list[tuple]:
     async def _serve_report(request, code):
         req = {"op": "report_open", "code": code}
         if getattr(request.state, "enterprise_user", None) is not None:
-            req["enterprise_session"] = request.cookies.get("fk_session", "")
+            req["enterprise_session"] = request.cookies.get(SESSION_COOKIE, "")
         reply, fh = await page._helper_file(req)
         name = reply["download"]
         page.audit(request, f"Hub report {name} downloaded")

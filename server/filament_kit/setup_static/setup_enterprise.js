@@ -141,13 +141,10 @@ function enterpriseSignInCard() {
         if (/^\d{6}$/.test(raw)) payload.code = raw;
         else payload.recovery_code = raw;
         const data = await postAuthJson("auth/mfa/verify", payload, { Accept: "application/json" });
-        if (data.redirect_uri) {
-          let u = null;
-          try { u = new URL(data.redirect_uri); } catch (_) { u = null; }
-          if (u && u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && !u.username && !u.password && Boolean(u.port)) {
-            location.assign(u.href);
-            return;
-          }
+        // a client sign-in (PC sync, Android): the Hub's "allow this sign-in?" page issues the code, never this reply
+        if (typeof data.redirect_uri === "string" && data.redirect_uri.startsWith("/auth/client-login/consent?")) {
+          location.assign(data.redirect_uri);
+          return;
         }
         if (data.must_change_password) {
           showPasswordChange(currentPassword, !!data.mfa_enroll_required);

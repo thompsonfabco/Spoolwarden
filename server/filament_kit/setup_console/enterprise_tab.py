@@ -28,10 +28,12 @@ Setup Console routes (mounted under /setup/api by setup_console/__init__.py):
 
 Root auth routes (mounted at app root by setup_page.py via auth_routes(page)):
     GET  /auth/login                          minimal CSP-safe login page
-    POST /auth/login                          local or LDAP login (sets fk_session cookie)
-    POST /auth/logout                         clear fk_session cookie and revoke session
+    POST /auth/login                          local or LDAP login (sets __Host-fk_session cookie)
+    POST /auth/logout                         clear __Host-fk_session cookie and revoke session
     GET  /auth/me                             current authenticated session user
-    GET  /auth/client-login                   PKCE interactive login for Android / PC-Sync
+    GET  /auth/client-login                   PKCE interactive login for Android / PC-Sync (signed-in browser)
+    GET  /auth/client-login/consent           "allow this sign-in?" page every client sign-in passes through
+    POST /auth/client-login/consent           the user allowed it: issue the PKCE code and redirect to the client
     GET  /auth/saml/metadata.xml              SP SAML metadata
     GET  /auth/saml/login                     initiate SAML SSO redirect
     POST /auth/saml/acs                       SAML Assertion Consumer Service
@@ -40,6 +42,7 @@ Root auth routes (mounted at app root by setup_page.py via auth_routes(page)):
 from __future__ import annotations
 
 import copy
+import html
 import ipaddress
 import logging
 import re
@@ -59,19 +62,25 @@ from ..enterprise import certs, ldap_auth, policy, rbac, saml_auth, sessions, us
 log = logging.getLogger(__name__)
 
 SESSION_COOKIE = sessions.SESSION_COOKIE
-_SSO_NONCE_COOKIE = "fk_sso_nonce"
+_SSO_NONCE_COOKIE = "__Host-fk_sso_nonce"   # __Host-: Secure, Path=/, no Domain (no sibling host can plant one)
 _ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _ACCESS_LEVELS = frozenset({"NA", "RO", "RW"})
 _VALID_PROVIDERS = frozenset({"local", "ldap"})
 _MAX_PEM_BYTES = 256 * 1024
 _MAX_SAML_BYTES = 512 * 1024
 _MAX_PENDING_STATES = 1000
+_MAX_PENDING_PER_CLIENT = 20     # pending SSO sign-ins one client address may hold; its own oldest goes first
+_APP_REDIRECT_URI = "spoolwarden://auth/callback"   # the Android app's PKCE callback (only with S256)
+_CLIENT_LOGIN_TTL_S = 300        # how long the "allow this sign-in" page stays valid
+_CONSENT_COOKIE = "__Host-fk_consent"   # binds an "allow this sign-in" page to the browser that signed in
+_CONSENT_LOCK = threading.Lock()
+_CONSENT: dict[str, dict] = {}   # id -> one pending client sign-in waiting for the user's Allow (single use)
 
 _SAML_PKCE_LOCK = threading.Lock()
-_SAML_PKCE_STATE: dict[str, tuple[str, str, str, str, float]] = {}
+_SAML_PKCE_STATE: dict[str, tuple[str, str, str, str, float, str]] = {}
 _FALLBACK_CHALLENGE_LOCK = threading.RLock()
 _OIDC_STATE_LOCK = threading.Lock()
-_OIDC_STATE: dict[str, tuple[str, str, str, str, str, str, float]] = {}
+_OIDC_STATE: dict[str, tuple[str, str, str, str, str, str, float, str]] = {}
 
 
 def _check_rate_limit(page, request: Request, bucket: str) -> JSONResponse | None:
@@ -88,6 +97,14 @@ def _check_rate_limit(page, request: Request, bucket: str) -> JSONResponse | Non
             headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
         )
     return None
+
+
+def _oidc_refused(status: int, message: str, err: Exception):
+    """A fixed reply with a reference for anonymous OIDC callers; the IdP's or the policy's detail goes to the log."""
+    from ..setup_page import Refused
+    ref = secrets.token_hex(6)
+    log.warning("OIDC sign-in refused (ref %s): %s", ref, err)
+    return Refused(status, message, ref=ref)
 
 
 def _effective_candidate_perms(sections: dict, functions: dict | None) -> dict[str, int]:
@@ -204,10 +221,13 @@ def _clear_session_cookie(resp: Response) -> None:
     resp.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=True, samesite="lax")
 
 
-def _safe_redirect_uri(uri: str | None) -> bool:
-    """Allow only `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...`."""
+def _safe_redirect_uri(uri: str | None, challenge_method: str | None = None) -> bool:
+    """Allow only `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...`, or exactly the Android app's
+    `spoolwarden://auth/callback` when the client asked for PKCE S256 (`challenge_method`)."""
     if not isinstance(uri, str) or not uri:
         return False
+    if uri == _APP_REDIRECT_URI:
+        return challenge_method == "S256"
     if "\\" in uri or any(ord(c) <= 0x20 or ord(c) == 0x7f for c in uri):
         return False
     parsed = urlparse(uri)
@@ -235,17 +255,43 @@ def _safe_relay_state(relay_state: object) -> str:
     return "/setup"
 
 
-def _store_saml_pkce(req_id: str, redirect_uri: str, code_challenge: str, state: str, client_type: str) -> None:
+def _pending_client(page, request: Request) -> str:
+    """Whom a pending SSO sign-in counts against: the client address (loopback is one client), an IPv6 client by
+    its /64, since one host can hold a whole /64 of addresses."""
+    key = page._client_key(request)
+    try:
+        addr = ipaddress.ip_address(key)
+    except ValueError:
+        return key
+    return str(ipaddress.ip_network(f"{addr}/64", strict=False)) if addr.version == 6 else key
+
+
+def _admit_pending(store: dict, client: str, now: float, exp_at: int) -> bool:
+    """Make room in a pending-SSO store for one more entry of `client` (entry[-1]): expired entries go first, then the
+    client's own oldest beyond _MAX_PENDING_PER_CLIENT; when still full, the oldest of the biggest holder
+    (saml_auth.pending_victim). False only when the caller itself is that holder. Hold the store's lock."""
+    for k in [k for k, v in store.items() if v[exp_at] <= now]:
+        del store[k]
+    mine = [k for k, v in store.items() if v[-1] == client]   # insertion order: oldest first
+    while len(mine) >= _MAX_PENDING_PER_CLIENT:
+        del store[mine.pop(0)]
+    while len(store) >= _MAX_PENDING_STATES:
+        victim = saml_auth.pending_victim([(float(n), k, v[-1]) for n, (k, v) in enumerate(store.items())], client)
+        if victim is None:
+            return False
+        del store[victim]
+    return True
+
+
+def _store_saml_pkce(req_id: str, redirect_uri: str, code_challenge: str, state: str, client_type: str,
+                     client: str = "") -> bool:
     now = time.time()
     exp = now + saml_auth.REQUEST_TTL_S
     with _SAML_PKCE_LOCK:
-        expired = [k for k, v in _SAML_PKCE_STATE.items() if v[4] <= now]
-        for k in expired:
-            del _SAML_PKCE_STATE[k]
-        while len(_SAML_PKCE_STATE) >= _MAX_PENDING_STATES:
-            oldest = next(iter(_SAML_PKCE_STATE))
-            del _SAML_PKCE_STATE[oldest]
-        _SAML_PKCE_STATE[req_id] = (redirect_uri, code_challenge, state, client_type, exp)
+        if not _admit_pending(_SAML_PKCE_STATE, client, now, 4):
+            return False
+        _SAML_PKCE_STATE[req_id] = (redirect_uri, code_challenge, state, client_type, exp, client)
+    return True
 
 
 def _pop_saml_pkce(req_id: str) -> tuple[str, str, str, str] | None:
@@ -899,6 +945,7 @@ def routes(page) -> list[tuple]:
             ("role_attr", role_attr),
             ("default_role", default_role), ("jit_provision", jit_provision),
             ("group_map", group_map),
+            ("group_rules", body.get("group_rules")),
         ):
             if v is not None:
                 saml_patch[k] = v
@@ -1770,6 +1817,115 @@ def _auth_endpoints(page) -> list[tuple]:
             headers={"Cache-Control": "no-store"},
         )
 
+    def _pkce_consent_reply(user: dict, client_type: str, code_challenge: str, redirect_uri: str, state: str,
+                            json_extra: dict | None = None, **pkce_kw) -> Response:
+        """The one place a client sign-in (PC sync, Android, any loopback client) gets its PKCE code: never at once,
+        only after the user allows it on the consent page (`/auth/client-login/consent`). Every route that signs a
+        client in (client-login, the SAML ACS, the OIDC callback, MFA verify) calls this instead of issuing the code.
+        The pending record is single use, lives _CLIENT_LOGIN_TTL_S, and is bound to this browser by a cookie."""
+        now = time.time()
+        rec_id, bind = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+        rec = {"user": dict(user), "client_type": client_type or "client", "code_challenge": code_challenge.strip(),
+               "redirect_uri": redirect_uri.strip(), "state": state or "", "bind": bind,
+               "exp": now + _CLIENT_LOGIN_TTL_S, "pkce_kw": pkce_kw}
+        with _CONSENT_LOCK:
+            for k in [k for k, v in _CONSENT.items() if v["exp"] <= now]:
+                del _CONSENT[k]
+            while len(_CONSENT) >= _MAX_PENDING_STATES:   # every entry follows a completed sign-in
+                del _CONSENT[next(iter(_CONSENT))]
+            _CONSENT[rec_id] = rec
+        url = f"/auth/client-login/consent?{urlencode({'id': rec_id})}"
+        if json_extra is not None:
+            resp: Response = JSONResponse({**json_extra, "redirect_uri": url}, headers={"Cache-Control": "no-store"})
+        else:
+            resp = RedirectResponse(url, status_code=302)
+        resp.set_cookie(_CONSENT_COOKIE, bind, max_age=_CLIENT_LOGIN_TTL_S, path="/", secure=True, httponly=True,
+                        samesite="lax")
+        return resp
+
+    def _consent_record(request: Request, rec_id: str, *, pop: bool) -> dict:
+        bind = request.cookies.get(_CONSENT_COOKIE) or ""
+        with _CONSENT_LOCK:
+            rec = _CONSENT.get(rec_id or "")
+            if rec is None or not bind or not secrets.compare_digest(rec["bind"], bind):
+                rec = None
+            elif pop:
+                del _CONSENT[rec_id]
+        if rec is None or rec["exp"] <= time.time():
+            raise Refused(403, "this sign-in request has expired; start it again from the app")
+        return rec
+
+    def _consent_page(rec_id: str, rec: dict) -> HTMLResponse:
+        """The page that names the client and its local port and asks the signed-in user to allow the sign-in; the
+        code is issued only by its same-origin POST, so a link alone (from a local program) gets no code."""
+        from ..station.page import catalogue_text
+        redirect_uri = rec["redirect_uri"]
+        parsed = urlparse(redirect_uri)
+        app = redirect_uri == _APP_REDIRECT_URI
+        username = str(rec["user"].get("username") or "")
+        esc = html.escape
+        if app:
+            ask = catalogue_text("ent_client_login_ask_app", "The {product} app on your phone asks to sign in as {user}.",
+                                 user=username)
+        else:
+            ask = catalogue_text(
+                "ent_client_login_ask",
+                "A program on this computer ({client}, local port {port}) asks to sign in as {user}.",
+                client=rec["client_type"], port=str(parsed.port or ""), user=username,
+            )
+        title = catalogue_text("ent_client_login_title", "Allow this sign-in?")
+        body = (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            f"<title>{esc(title)}</title></head>"
+            f"<body><main><h1>{esc(title)}</h1><p>{esc(ask)}</p>"
+            f"<p>{esc(catalogue_text('ent_client_login_warn', 'Allow it only if you started this sign-in yourself just now.'))}</p>"
+            "<form method='post' action='/auth/client-login/consent'>"
+            f"<input type='hidden' name='id' value='{esc(rec_id, quote=True)}'>"
+            f"<button type='submit'>{esc(catalogue_text('ent_client_login_allow', 'Allow'))}</button></form>"
+            f"<p><a href='/setup'>{esc(catalogue_text('ent_client_login_cancel', 'Cancel'))}</a></p>"
+            "</main></body></html>"
+        )
+        target = _APP_REDIRECT_URI.split("//")[0] if app else f"http://{parsed.netloc}"
+        csp = HEADERS["Content-Security-Policy"].replace("form-action 'none'", f"form-action 'self' {target}")
+        # the form's POST must carry this origin (guard_auth's Origin check): no-referrer would send "null"
+        return HTMLResponse(body, headers={**HEADERS, "Content-Security-Policy": csp, "Referrer-Policy": "same-origin"})
+
+    async def consent_get(request: Request):
+        demo.stop()
+        rec_id = request.query_params.get("id") or ""
+        return _consent_page(rec_id, _consent_record(request, rec_id, pop=False))
+
+    async def consent_post(request: Request):
+        demo.stop()
+        if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+            raise Refused(403, "cross-site PKCE request refused")
+        try:
+            raw_form = (await http_body.read_bytes(request, MAX_BODY)).decode("utf-8")
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except UnicodeDecodeError:
+            raise Refused(400, "malformed form body") from None
+        form = {k: v[0] for k, v in parse_qs(raw_form, keep_blank_values=True).items() if v}
+        rec = _consent_record(request, form.get("id") or "", pop=True)
+        user = rec["user"]
+        current = await anyio.to_thread.run_sync(users.get_user, str(user.get("id") or ""))
+        if current is None or current.get("active") is not True:
+            raise Refused(401, "not authenticated")
+        try:
+            code = await anyio.to_thread.run_sync(
+                lambda: sessions.create_pkce_code(user, rec["client_type"], rec["code_challenge"], rec["redirect_uri"],
+                                                  **rec["pkce_kw"])
+            )
+        except sessions.SessionError as e:
+            raise Refused(400, str(e)) from e
+        redirect_uri, state = rec["redirect_uri"], rec["state"]
+        sep = "&" if "?" in redirect_uri else "?"
+        params = urlencode({"code": code, **({"state": state} if state else {})})
+        resp = RedirectResponse(f"{redirect_uri}{sep}{params}", status_code=302)
+        resp.delete_cookie(_CONSENT_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+        return resp
+
     async def client_login(request: Request):
         demo.stop()
         if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
@@ -1779,7 +1935,8 @@ def _auth_endpoints(page) -> list[tuple]:
         code_challenge = q.get("code_challenge")
         state = q.get("state") or ""
         client_type = (q.get("client_type") or "client").strip()
-        if not _safe_redirect_uri(redirect_uri):
+        challenge_method = q.get("code_challenge_method")
+        if not _safe_redirect_uri(redirect_uri, challenge_method):
             raise Refused(400, "invalid redirect_uri", field="redirect_uri")
         if not isinstance(code_challenge, str) or not code_challenge.strip():
             raise Refused(400, "code_challenge is required", field="code_challenge")
@@ -1806,20 +1963,10 @@ def _auth_endpoints(page) -> list[tuple]:
             )
             if need_mfa:
                 raise Refused(403, "mfa_enroll_required")
-        try:
-            code = await anyio.to_thread.run_sync(
-                lambda: sessions.create_pkce_code(
-                    {"id": pub_user["id"], "username": pub_user["username"], "role": pub_user["role"]},
-                    client_type,
-                    code_challenge.strip(),
-                    redirect_uri.strip(),
-                )
-            )
-        except sessions.SessionError as e:
-            raise Refused(400, str(e)) from e
-        sep = "&" if "?" in redirect_uri else "?"
-        params = urlencode({"code": code, **({"state": state} if state else {})})
-        return RedirectResponse(f"{redirect_uri.strip()}{sep}{params}", status_code=302)
+        return _pkce_consent_reply(
+            {"id": pub_user["id"], "username": pub_user["username"], "role": pub_user["role"]},
+            client_type, code_challenge, redirect_uri, state,
+        )
 
     async def saml_metadata(request: Request):
         demo.stop()
@@ -1849,7 +1996,7 @@ def _auth_endpoints(page) -> list[tuple]:
         ):
             raise Refused(403, "cross-site PKCE login request rejected")
         if redirect_uri is not None or code_challenge is not None:
-            if not _safe_redirect_uri(redirect_uri):
+            if not _safe_redirect_uri(redirect_uri, q.get("code_challenge_method")):
                 raise Refused(400, "invalid redirect_uri", field="redirect_uri")
             if not isinstance(code_challenge, str) or not code_challenge.strip():
                 raise Refused(400, "code_challenge is required", field="code_challenge")
@@ -1858,14 +2005,18 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(403, "SAML SSO is disabled")
         next_path = (q.get("next") or "")[:256]
         relay_state = _safe_relay_state(next_path) if next_path else ""
+        client = _pending_client(page, request)
         try:
             url, req_id = await anyio.to_thread.run_sync(
-                lambda: saml_auth.build_authn_request(pol["saml"], relay_state=relay_state)
+                lambda: saml_auth.build_authn_request(pol["saml"], relay_state=relay_state, client=client)
             )
+        except saml_auth.PendingLimit as e:
+            raise Refused(429, str(e)) from e
         except saml_auth.SamlError as e:
             raise Refused(400, str(e)) from e
         if redirect_uri and code_challenge:
-            _store_saml_pkce(req_id, redirect_uri.strip(), code_challenge.strip(), state, client_type)
+            if not _store_saml_pkce(req_id, redirect_uri.strip(), code_challenge.strip(), state, client_type, client):
+                raise Refused(429, "too many SAML sign-ins are in progress; try again in a few minutes")
         resp = RedirectResponse(url, status_code=302)
         resp.set_cookie(
             _SSO_NONCE_COOKIE,
@@ -2026,15 +2177,7 @@ def _auth_endpoints(page) -> list[tuple]:
 
         if pkce_entry is not None and not mfa_enroll_needed:
             redirect_uri, code_challenge, state, client_type = pkce_entry
-            try:
-                pkce_code = await anyio.to_thread.run_sync(
-                    lambda: sessions.create_pkce_code(user, client_type, code_challenge, redirect_uri)
-                )
-            except sessions.SessionError as e:
-                raise Refused(400, str(e)) from e
-            sep = "&" if "?" in redirect_uri else "?"
-            params = urlencode({"code": pkce_code, **({"state": state} if state else {})})
-            resp = RedirectResponse(f"{redirect_uri}{sep}{params}", status_code=302)
+            resp = _pkce_consent_reply(user, client_type, code_challenge, redirect_uri, state)
             resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="none")
             return resp
 
@@ -2358,31 +2501,16 @@ def _auth_endpoints(page) -> list[tuple]:
         pkce_state = str(challenge.get("state") or "")
         client_type = str(challenge.get("client_type") or "desktop")
         if redirect_uri and code_challenge:
-            pkce_code = await anyio.to_thread.run_sync(
-                lambda: sessions.create_pkce_code(pub_user, client_type, code_challenge, redirect_uri)
-            )
-            sep = "&" if "?" in redirect_uri else "?"
-            params = urlencode({"code": pkce_code, **({"state": pkce_state} if pkce_state else {})})
-            target_url = f"{redirect_uri}{sep}{params}"
             _emit(
                 "auth.login",
                 {"type": "hub", "id": pub_user["username"]},
                 {"method": challenge.get("auth_method") or "local", "ip": page._client_key(request), "surface": "setup"},
             )
             page.audit(request, f"user {pub_user['username']} signed in (MFA)")
+            json_extra = None
             if "application/json" in (request.headers.get("accept") or "").lower():
-                payload_pkce: dict = {
-                    "ok": True,
-                    "user": pub_user,
-                    "code": pkce_code,
-                    "redirect_uri": target_url,
-                }
-                if pkce_state:
-                    payload_pkce["state"] = pkce_state
-                if must_change:
-                    payload_pkce["must_change_password"] = True
-                return JSONResponse(payload_pkce, headers={"Cache-Control": "no-store"})
-            return RedirectResponse(target_url, status_code=302)
+                json_extra = {"ok": True, "user": pub_user, **({"must_change_password": True} if must_change else {})}
+            return _pkce_consent_reply(pub_user, client_type, code_challenge, redirect_uri, pkce_state, json_extra)
 
         raw_token, sess = await anyio.to_thread.run_sync(
             lambda: sessions.create_session(
@@ -2487,7 +2615,7 @@ def _auth_endpoints(page) -> list[tuple]:
         ):
             raise Refused(403, "cross-site PKCE login request rejected")
         if redirect_uri or code_challenge:
-            if not _safe_redirect_uri(redirect_uri):
+            if not _safe_redirect_uri(redirect_uri, q.get("code_challenge_method")):
                 raise Refused(400, "invalid redirect_uri", field="redirect_uri")
             if not isinstance(code_challenge, str) or not code_challenge.strip():
                 raise Refused(400, "code_challenge is required", field="code_challenge")
@@ -2496,22 +2624,22 @@ def _auth_endpoints(page) -> list[tuple]:
             f"{request.url.scheme}://{request.url.netloc}/auth/oidc/callback"
         )
         ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
+        client = _pending_client(page, request)
         try:
             url, meta = await anyio.to_thread.run_sync(
-                lambda: oidc_auth.build_auth_url(oidc_cfg, oidc_redirect, ca_pem=ca_pem)
+                lambda: oidc_auth.build_auth_url(oidc_cfg, oidc_redirect, ca_pem=ca_pem, client=client)
             )
+        except oidc_auth.PendingLimit as e:
+            raise Refused(429, str(e)) from e
         except Exception as e:  # noqa: BLE001
-            raise Refused(400, str(e)) from e
+            raise _oidc_refused(400, "OIDC sign-in could not start", e) from None
         oidc_state = meta["state"]
         now = time.time()
         with _OIDC_STATE_LOCK:
-            expired = [k for k, v in _OIDC_STATE.items() if v[6] <= now]
-            for k in expired:
-                del _OIDC_STATE[k]
-            while len(_OIDC_STATE) >= _MAX_PENDING_STATES:
-                oldest = next(iter(_OIDC_STATE))
-                del _OIDC_STATE[oldest]
-            _OIDC_STATE[oidc_state] = (next_path, redirect_uri, code_challenge, pkce_state, client_type, oidc_redirect, now + 600)
+            if not _admit_pending(_OIDC_STATE, client, now, 6):
+                raise Refused(429, "too many OIDC sign-ins are in progress; try again in a few minutes")
+            _OIDC_STATE[oidc_state] = (next_path, redirect_uri, code_challenge, pkce_state, client_type, oidc_redirect,
+                                       now + 600, client)
         resp = RedirectResponse(url, status_code=302)
         resp.set_cookie(
             _SSO_NONCE_COOKIE,
@@ -2550,7 +2678,7 @@ def _auth_endpoints(page) -> list[tuple]:
             entry = _OIDC_STATE.pop(oidc_state, None)
         if entry is None or entry[6] <= now:
             raise Refused(400, "invalid or expired OIDC state")
-        next_path, redirect_uri, code_challenge, pkce_state, client_type, oidc_redirect, _ = entry
+        next_path, redirect_uri, code_challenge, pkce_state, client_type, oidc_redirect, _, _ = entry
         oidc_cfg = pol.get("oidc") or {}
         client_secret = await anyio.to_thread.run_sync(users.get_secret, "oidc_client_secret") or ""
         ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
@@ -2572,7 +2700,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 {"type": "hub", "id": "oidc"},
                 {"username": "", "method": "oidc", "ip": page._client_key(request), "reason": "oidc_error"},
             )
-            raise Refused(401, str(e)) from e
+            raise _oidc_refused(401, "OIDC authentication failed", e) from None
         try:
             user = await _external_user_login(page, "oidc", ext, oidc_cfg)
         except (users.UserError, users.AuthError) as e:
@@ -2603,12 +2731,7 @@ def _auth_endpoints(page) -> list[tuple]:
         _emit("auth.login", {"type": "hub", "id": username}, {"method": "oidc", "ip": page._client_key(request), "surface": "setup"})
         page.audit(request, f"user {username} signed in via OIDC")
         if redirect_uri and code_challenge and not mfa_enroll_needed:
-            pkce_code = await anyio.to_thread.run_sync(
-                lambda: sessions.create_pkce_code(user, client_type, code_challenge, redirect_uri)
-            )
-            sep = "&" if "?" in redirect_uri else "?"
-            params = urlencode({"code": pkce_code, **({"state": pkce_state} if pkce_state else {})})
-            resp = RedirectResponse(f"{redirect_uri}{sep}{params}", status_code=302)
+            resp = _pkce_consent_reply(user, client_type, code_challenge, redirect_uri, pkce_state)
             resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
             return resp
         raw_token, sess = await anyio.to_thread.run_sync(
@@ -2637,6 +2760,8 @@ def _auth_endpoints(page) -> list[tuple]:
         ("/auth/mfa/verify", guard_auth(mfa_verify_post, check_origin=True), "POST"),
         ("/auth/mfa/disable", guard_auth(mfa_disable_post, check_origin=True), "POST"),
         ("/auth/client-login", guard_auth(client_login), "GET"),
+        ("/auth/client-login/consent", guard_auth(consent_get), "GET"),
+        ("/auth/client-login/consent", guard_auth(consent_post, check_origin=True), "POST"),
         ("/auth/oidc/login", guard_auth(oidc_login), "GET"),
         ("/auth/oidc/callback", guard_auth(oidc_callback), "GET"),
         ("/auth/saml/metadata.xml", guard_auth(saml_metadata), "GET"),

@@ -21,7 +21,7 @@ from .. import config, demo
 from . import rbac
 from .policy import DEFAULTS, _locked_file, _read_nofollow, _write_atomic, load_policy
 
-SESSION_COOKIE = "fk_session"
+SESSION_COOKIE = "__Host-fk_session"   # __Host-: Secure, Path=/, no Domain, so no sibling host or plain-http page can set it
 PKCE_TTL_S = 120
 MFA_CHALLENGE_TTL_S = 180
 _DEFAULT_CLIENT_ABS_S = 7776000
