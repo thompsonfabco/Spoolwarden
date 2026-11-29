@@ -330,7 +330,7 @@ def test_a_first_write_as_root_leaves_the_hubs_owner_and_mode_and_the_hub_can_wr
     monkeypatch.setattr(os, "lchown", lambda path, uid, gid: chowned.append(("dir", Path(path).name, uid, gid)))
     s = EventStore(state / "events")
     s.write("print.paused", PRINTER, {"type": "cli"}, now=at(2026, 11, 17))
-    assert ("dir", "events", 4242, 4343) in chowned
+    assert ("fd", (state / "events").stat().st_ino, 4242, 4343) in chowned      # the folder by its descriptor (F-062)
     files = {n: (state / "events" / n).stat().st_ino for n in ("2026-11.xml", "next-id", "conditions.xml", ".lock")}
     for name, ino in files.items():                                         # every created file handed over
         assert ("fd", ino, 4242, 4343) in chowned, name
@@ -408,11 +408,11 @@ def test_replace_is_retried_while_a_reader_holds_the_file(store, monkeypatch):  
     monkeypatch.setattr(events, "REPLACE_PAUSE", 0)
     real, left = os.replace, [3]
 
-    def flaky(a, b):
+    def flaky(a, b, **kw):                                  # kw: the folder descriptors (F-062)
         if left[0] > 0:
             left[0] -= 1
             raise PermissionError(13, "in use by another process")
-        return real(a, b)
+        return real(a, b, **kw)
     monkeypatch.setattr(os, "replace", flaky)
     ev = store.write("print.paused", PRINTER, HUB)
     assert left[0] == 0 and [c["id"] for c in store.conditions()] == [ev["id"]]
@@ -421,7 +421,7 @@ def test_replace_is_retried_while_a_reader_holds_the_file(store, monkeypatch):  
 def test_replace_that_never_works_is_a_clear_error_and_writes_nothing(store, monkeypatch):    # item 2
     monkeypatch.setattr(events, "RETRY_REPLACE", True)
     monkeypatch.setattr(events, "REPLACE_PAUSE", 0)
-    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "in use")))
+    monkeypatch.setattr(os, "replace", lambda a, b, **kw: (_ for _ in ()).throw(PermissionError(13, "in use")))
     with pytest.raises(EventError, match="another program keeps it open"):
         store.write("print.started", PRINTER, HUB)
     monkeypatch.undo()
@@ -431,7 +431,8 @@ def test_replace_that_never_works_is_a_clear_error_and_writes_nothing(store, mon
 def test_without_the_retry_a_permission_error_is_raised_as_it_is(store, monkeypatch):         # POSIX unchanged
     monkeypatch.setattr(events, "RETRY_REPLACE", False)
     calls = []
-    monkeypatch.setattr(os, "replace", lambda a, b: calls.append(1) or (_ for _ in ()).throw(PermissionError(13, "x")))
+    monkeypatch.setattr(os, "replace",
+                        lambda a, b, **kw: calls.append(1) or (_ for _ in ()).throw(PermissionError(13, "x")))
     with pytest.raises(PermissionError):
         store.write("print.started", PRINTER, HUB)
     assert calls == [1]
@@ -504,11 +505,11 @@ def test_a_lost_counter_does_not_repeat_the_id_held_by_a_raised_condition(store)
 def test_a_failed_conditions_update_does_not_hide_the_written_event(store, monkeypatch):      # item 4
     real, calls = store._save_conditions, []
 
-    def boom(conds):
+    def boom(conds, *d):                                     # d: the store folder's descriptor (F-062)
         calls.append(1)
         if len(calls) == 1:
             raise OSError(5, "disk trouble")
-        return real(conds)
+        return real(conds, *d)
     monkeypatch.setattr(store, "_save_conditions", boom)
     ev = store.write("print.paused", PRINTER, HUB)                  # no error: the event is committed
     assert ev["id"] == 1 and [e["id"] for e in store.read()["events"]] == [1]
@@ -520,11 +521,11 @@ def test_a_failed_conditions_update_does_not_hide_the_written_event(store, monke
 def test_the_next_write_completes_a_missed_conditions_update(store, monkeypatch):             # item 4
     real, calls = store._save_conditions, []
 
-    def boom(conds):
+    def boom(conds, *d):                                     # d: the store folder's descriptor (F-062)
         calls.append(1)
         if len(calls) == 1:
             raise OSError(5, "disk trouble")
-        return real(conds)
+        return real(conds, *d)
     monkeypatch.setattr(store, "_save_conditions", boom)
     store.write("print.paused", PRINTER, HUB)
     store.write("spool.low", {"type": "spool", "id": "7"}, HUB)
