@@ -134,7 +134,9 @@ def _kinds() -> dict[str, Kind]:
     add("enterprise.db_state", ("info", "warn", "bad", "ok"), ("state", "reason", "check", "major", "schema", "detail"))
     add("enterprise.db_drill", ("ok", "warn", "bad"), ("ok", "duration_s", "failures", "reason", "removed"))
     add("enterprise.db_upgraded", ("ok", "info"), ("from_major", "to_major", "cluster", "dropped_old"))
-    add("enterprise.break_glass", ("bad", "warn", "info"), ("action", "state", "reason", "actor"))
+    # db_reachable: the command line's break-glass (cli.py); login: the break-glass file's state (store/break_glass.py)
+    add("enterprise.break_glass", ("bad", "warn", "info"), ("action", "state", "reason", "actor", "db_reachable",
+                                                             "login"))
     add("enterprise.context_key_rotated", "info", ("actor", "reason"))
     return out
 
