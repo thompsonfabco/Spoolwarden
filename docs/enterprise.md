@@ -52,13 +52,17 @@ the second-factor seeds) are encrypted with one key in `/etc/filament-kit/enterp
 root, group `filament-kit`, mode 0640. The Hub service must read the key to use the secrets, so it is readable by the
 service account. Anyone who gets code execution as `filament-kit` can read the key and decrypt the secrets.
 
-The code also accepts the key from the environment variable `SPOOLWARDEN_SECRETS_KEY` or from a systemd credential
-named `enterprise_master_key`. Spoolwarden does not ship a unit that supplies either. **Known limit:** the root helper and the command line also write
-secrets. If a process that writes a secret finds neither the variable nor the credential, it creates a new `master.key`
-on disk, and secrets saved that way cannot be read by a service that uses a different key. So the credential must be
-given to every unit that writes secrets: `filament-kit.service`, `filament-kit-setup@.service` and
-`filament-kit-setup-job@.service`, and the command line must have the variable set too. If you cannot do all of that,
-do not use the credential. While either is in use, `sudo spoolwarden enterprise rotate-master-key` refuses to run.
+Key credential mode. Where systemd 250 or later and `systemd-creds` are present, `features apply` moves the key into an
+encrypted systemd credential (`/etc/credstore.encrypted/spoolwarden-enterprise-master-key`, root only, bound to this
+host) and removes `master.key`. Four units are given the credential through the drop-in `30-enterprise-master-key.conf`:
+`filament-kit.service`, `filament-kit-setup@.service`, `filament-kit-setup-job@.service` and
+`filament-kit-backup.service`. The root command line decrypts the same credential itself. While a credential is in use,
+no process makes or reads `master.key`, and `sudo spoolwarden enterprise rotate-master-key` refuses to run.
+`sudo spoolwarden enterprise key-mode` shows the setting and where the key is held. `key-mode file` puts the key back in
+`master.key` (mode 0640, as above); `key-mode credential` or `auto` (the default) uses the credential where the host
+supports it. Every change of the mode is an audit event. The code also accepts the key from the environment variable
+`SPOOLWARDEN_SECRETS_KEY`; Spoolwarden does not ship a unit that sets it. A credential is bound to this host: to move
+the Hub, use `key-export` and `key-import` (see "Backups").
 
 **Keep a copy of the key off the Hub** (on a different machine or in a password manager). If the key is lost, every
 second-factor seed and every LDAP, OIDC, SCIM and webhook secret, and the ACME account key, cannot be read any more:
@@ -69,13 +73,14 @@ plain backup unreadable, so take a new backup after rotating.
 
 - Turn on multi-user login, and require MFA for administrators (`mfa_require_admins`). MFA is off by default and is not
   required for administrators.
-- Keep Spoolman on `127.0.0.1` if nothing else needs it, and set an admin allow-list. Set trusted proxies only if a reverse proxy really is in front of the Hub: a proxy listed but not there makes anyone who can reach it able to choose the client address.
+- Keep Spoolman on `127.0.0.1` if nothing else needs it, and set an admin allow-list. Set trusted proxies only if a reverse proxy really is in front of the Hub: a proxy listed but not there makes anyone who can reach it able to choose the client address. A reverse proxy on the Hub itself must be listed (see "Network").
 - Prefer SAML or OIDC with MFA at the identity provider over LDAP.
 - Leave `verify_tls` on for LDAP. Use `ldaps://` or StartTLS: plain `ldap://` (loopback excepted) and AES-CBC encrypted
   SAML assertions are always refused and cannot be switched on. Leave `allow_private_ip` (OIDC, ACME, webhook) off unless
   the endpoint really is on your network.
-- Set a backup password only if you also keep it safe: with a password, the backups contain the master key.
-- Keep the master key's copy off the Hub, and keep the SIEM's anchors (see Audit).
+- Set a backup password to encrypt the backups and keep it safe. No backup contains the master key, so keep a copy of the
+  key off the Hub (`key-export`, see "Backups").
+- Keep the SIEM's anchors (see Audit). Without forwarding the audit trail has no tamper evidence.
 - After `disable-login` or `emergency-unlock` the page is protected by the setup code alone. Turn multi-user login on
   again as soon as you can.
 
@@ -139,6 +144,13 @@ once and for 15 minutes. Issue it:
 - on the Hub setup page: Enterprise, Users, the user's "MFA Enrollment Code" button;
 - or at the Hub: `sudo spoolwarden enterprise mfa-enrol-code <user>`.
 
+The root helper keeps its own copy of each second factor in a root-only store (its own key, never the master key, never
+in a backup). The seed is made there when the user enrols on the Hub page, the Hub keeps no copy of it, and the helper
+checks the code itself before it seals a session. No root operation from the Hub page runs without a second factor
+checked by the helper, and a password alone is never sealed. Accounts enrolled before this release keep signing in but
+reach no root operation until they enrol again, and so do all accounts after a restore to another host (the helper's
+store is not in a backup; a new enrolment with a new code starts it).
+
 If MFA is required for administrators and no administrator is enrolled yet, nobody can reach the Hub page to issue a
 code, so use the command line. `sudo spoolwarden enterprise reset-mfa <user>` clears an enrolment.
 A wrong authenticator, recovery or enrolment code counts toward the lockout. A correct password alone does not reset
@@ -177,13 +189,17 @@ addresses used together can push out other people's pending sign-ins; the person
 
 Once an administrator exists, the setup code is no longer an administrator credential under multi-user login. It
 stays a confirmation for the changes that need it. These always ask for it, even for an administrator session: removing
-the backup password, opening a backup, and the backup and restore jobs. SSO and LDAP administrators also confirm root
-operations with it. Computers "trusted" by the setup page do not stand in for a sign-in under multi-user login.
+the backup password, opening a backup, and the backup and restore jobs. Computers "trusted" by the setup page do not stand in for a sign-in under multi-user login.
 
 To let the code stand in for a login again, run `sudo spoolwarden enterprise setup-code-fallback on` on the Hub (and
 `off` to end it). The policy setting can only turn the fallback off. The switch file is writable by root only. Every
 use of the setup code under multi-user login is recorded as a bad event and raises the Hub alert "Setup code used in
 place of a sign-in", which is on by default. While there is no administrator at all, the code still works as before.
+
+With the fallback off, the root helper cannot verify a session of an SSO or LDAP administrator (or one made through the
+kit's API), so it never seals it, and the code does not turn such a session into a login for root operations. Those
+administrators cannot run root operations from the Hub page. They use a local administrator account (password and a
+second factor checked by the root helper) or the root command line.
 
 With an admin allow-list set, every change and every code-protected read from a computer that is not signed in must
 come from an address on the list.
@@ -224,6 +240,13 @@ Only a connection from one of them has its `X-Forwarded-For` read. Every `X-Forw
 rightmost address that is not a trusted proxy is the client. A trusted proxy that sends no `X-Forwarded-For` gives no
 client address, and the Hub treats it as not on the home network. The home-network checks, the lockout counters, the
 rate limits and the admin allow-list all use that address.
+
+**A reverse proxy on the Hub itself** connects from loopback, so add `127.0.0.1/32` (and `::1/128`) to the trusted
+proxies (Enterprise, Network Posture). If it is not listed, loopback counts as the home network and every client behind
+the proxy is treated as local by the setup, sign-in and SCIM checks. With Enterprise on, the Hub shows the status row
+`hub.proxy-untrusted` (in `spoolwarden status` and the other status views) for a week after a request from this machine
+carried `X-Forwarded-For` while loopback is not a trusted proxy. The web unit's own requests do not raise it. This is
+separate from the admin allow-list, where `127.0.0.1` must not be listed.
 
 **Admin allow-list.** When set, administrators can use their role only from the listed addresses, and so can anyone who
 is not signed in but brings the setup code. Do not list `127.0.0.1`: the web unit sends the browser's own address when it
@@ -266,16 +289,23 @@ attempts in a row the Checks row for SIEM forwarding needs a look. Syslog over T
 counting. Plain syslog is allowed and warned about. A webhook on a private address is refused unless `allow_private_ip`
 is set. A syslog collector may be on a private address; loopback and link-local syslog addresses are always refused. Switching forwarding off,
 moving the target, changing the webhook secret or CA bundle, switching the Feature off and a restore that stops
-forwarding are each announced to the SIEM that was set before the change.
+forwarding are each recorded, and a notice is attempted to the SIEM that was set before the change. The attempt waits
+5 seconds at most and is not guaranteed: if the SIEM cannot be reached the change goes ahead, and the notice stays in the
+event store.
 
 **The hash chain.** Each security event stores a hash of itself and the one before it. The export carries the columns
-`prev_hash`, `entry_hash` and `payload`, so an auditor can recompute the chain. Every hour, when the chain has moved,
-the Hub sends a `siem.anchor` event with the head of the chain to the SIEM.
+`prev_hash`, `entry_hash` and `payload`, so an auditor can recompute the chain. While forwarding is on, the Hub sends a
+`siem.anchor` event with the head of the chain to the SIEM once an hour, whether or not the chain has moved (so it also
+shows that forwarding is alive). An anchor travels in the same queue as the other events, so an outage delays it. Events
+written after the newest anchor the SIEM holds are covered by none: someone with write access to the store can change
+that tail, up to about an hour of events, without a mismatch. Rows the export marks `outside-chain` (events of kinds
+that were not chained) are not covered either.
 
-What this proves: an export that does not match the anchors the SIEM holds was edited, truncated or had events
-deleted. What it does not prove: the hash is not keyed. Someone who can rewrite the whole store and who also controls
-the SIEM, or who edits it before the first anchor is sent, can build a consistent chain. Tamper evidence therefore
-relies on the anchors held by the SIEM. Keep them there.
+**With forwarding off, no anchors are sent**, so there is no tamper evidence at all for that period. The chain is not
+keyed, so anyone who can rewrite the whole store can rebuild it to look consistent. What the chain proves: an export
+that does not match the anchors the SIEM holds was edited, truncated or had events deleted. What it does not prove: the
+hash is not keyed. Someone who can rewrite the whole store and who also controls the SIEM can build a consistent chain.
+Tamper evidence therefore relies on the anchors held by the SIEM. Keep them there.
 
 **Retention.** The Hub deletes whole month files, and only after the month has ended more than `events.keep_days` ago
 (default 400, from 30 to 3650), so an event can stay up to about 31 days longer. The
@@ -284,17 +314,22 @@ turning the Feature on never shortens the history. When set, the shorter of the 
 
 ## Backups
 
-- Without a backup password, a backup (a page backup, a download, or the nightly) does not contain `master.key`. It does
-  contain the encrypted secrets and the user list with the password hashes. Without the key, the secrets cannot be read.
-- With a backup password set, the backups are encrypted (`.zip.enc`, and the nightly `.tar.gz.enc`) and contain
-  `master.key` together with everything else.
-  The backup password is then the only barrier: whoever has the file and its password can decrypt every IdP, LDAP, SCIM
-  and second-factor secret on any machine. Choose a long password and keep it away from the backup.
-- `backup_password` itself is never in a backup, and neither are the root helper's session seals.
-- A restore of a backup without a key keeps this Hub's own master key. That only helps while it is the key that encrypted
-  the backup. After a rotation, or on a rebuilt or new Hub, the secrets and second-factor seeds in a plain backup cannot be
-  read, and every enrolled local account fails its second factor until you reset it. A backup that holds a key brings its
-  own.
+- No backup contains `master.key` (nor the key mode switch or the credential): not a page backup, a download, the
+  nightly, or the copy made before a restore, with or without a backup password. A backup holds the encrypted secrets and
+  the user list with the password hashes. Without the key, the secrets cannot be read.
+- With a backup password set, the backups are encrypted (`.zip.enc`, and the nightly `.tar.gz.enc`). The password then
+  protects the user list and password hashes; keep it long and away from the backup.
+- To move to another host with the key: `sudo spoolwarden enterprise key-export --out FILE` asks for a passphrase twice (at
+  least 12 characters) and writes a file with mode 0600, never over an existing file. Copy it, then on the new Hub run
+  `sudo spoolwarden enterprise key-import FILE` (it asks for the passphrase and a confirmation, and restarts the Hub
+  service). Both record an event; `key-import` records every attempt, refused ones too.
+- `backup_password` itself is never in a backup, and neither are the root helper's session seals,
+  its second-factor store and the key. A restore says how many such files it left out and keeps this Hub's own key mode.
+- A restore keeps this Hub's own master key. That only helps while it is the key that encrypted the backup. After a
+  rotation, or on a rebuilt or new Hub, the secrets and second-factor seeds in a backup cannot be read, and every
+  enrolled local account fails its second factor until you reset it, unless you first brought the old key over with
+  `key-import`. The root helper's own second-factor store is not in the backup either, so after a restore to another host
+  every account enrols again before it can use root operations from the Hub page.
 - Backups are kept for `backup.keep_days` (default 14). They hold the users, password hashes and events as they were.
 - A restore ends every enterprise session and every root seal and every pending sign-in or second-factor step. Everyone signs in again.
 - Page backups skip a file or folder that is a symbolic link or a hard link in the backed-up folders, and log "skipped",
@@ -320,6 +355,8 @@ records an event.
 | `enterprise setup-code-fallback on\|off` | Lets the setup code stand in for a login again, or stops it |
 | `enterprise revoke-all-sessions` | Ends every session and every root seal |
 | `enterprise rotate-master-key` | Makes a new master key and re-encrypts every secret |
+| `enterprise key-mode [auto\|credential\|file]` | Shows or sets where the master key is kept |
+| `enterprise key-export --out FILE`, `key-import FILE` | Moves the master key to another Hub, wrapped under a passphrase |
 | `enterprise clear-allowlist` | Empties the admin allow-list |
 | `enterprise devices [--legacy allow\|block] [--role KIND=ROLE]` | Shows or sets how paired devices sign in |
 | `enterprise egress [--proxy host:port \| --no-proxy]` | Rewrites the outbound allow-list, sets or clears the egress proxy |
@@ -353,10 +390,9 @@ the month file is pruned. There is no per-user data export yet.
   and decrypt the authenticator seeds itself while the key is readable by the service account.
 - A compromised Hub service can keep a seal's idle timer alive, by making root operations as that session, until the
   seal's absolute end.
-- The hash chain is unkeyed (see Audit).
+- The hash chain is unkeyed: tamper evidence exists only against anchors the SIEM already holds, and none while
+  forwarding is off (see Audit).
 - LDAP sign-in has no second factor at the Hub.
-- A process that writes a secret creates a new on-disk `master.key` when it finds no key and the service uses only the
-  credential (see "The master key").
 - The egress drop-in goes stale when an endpoint's address changes, until `enterprise egress` is run.
 - With an egress proxy, the check that a resolved name is not private is the proxy's job.
 - The Android app and PC sync receive the sign-in through a custom-scheme redirect (`spoolwarden://`) or a loopback
