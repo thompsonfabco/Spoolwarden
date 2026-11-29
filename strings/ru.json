@@ -3743,7 +3743,7 @@
   "alert_notify_unsupported_hint": "Откройте Hub по его публичному адресу с сертификатом, которому доверяет этот браузер.",
   "settings_group_alerts": "Оповещения",
   "settings_alerts_desc": "О чём и куда {product} отправляет предупреждения.",
-  "settings_alerts_summary": "Вкл. {count} из 8",
+  "settings_alerts_summary": "Вкл. {count} из {total}",
   "settings_alerts_last_spool": "Только если это последняя катушка этого филамента",
   "settings_alerts_running_low": "Заканчивается, если меньше",
   "settings_alerts_running_low_unit": "г",

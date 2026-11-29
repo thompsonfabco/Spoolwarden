@@ -14,7 +14,7 @@ const loadAlerts = () => api("alerts");
 const ALERTS_GROUP = ["alerts", "settings_group_alerts", "warning", (d) => alertsGroup(d), "alerts"];
 const alertsOnCount = (al) => (al.types || []).filter((x) => x.on).length;
 // the phone list's one-line state and the title-row badge
-const alertsState = (al) => axt("settings_alerts_summary", { count: alertsOnCount(al) });
+const alertsState = (al) => axt("settings_alerts_summary", { count: alertsOnCount(al), total: (al.types || []).length });
 
 const alertsRange = (min, max) => (v) => (/^\d+$/.test(v.trim()) && +v >= min && +v <= max ? null : axt("alerts_error_whole", { low: min, high: max }));
 

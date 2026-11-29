@@ -3513,7 +3513,7 @@
   "alert_notify_unsupported_hint": "Öffnen Sie den Hub über seine öffentliche Adresse, die ein von diesem Browser vertrauenswürdiges Zertifikat besitzt.",
   "settings_group_alerts": "Benachrichtigungen",
   "settings_alerts_desc": "Worüber {product} Sie informiert und wo.",
-  "settings_alerts_summary": "{count} von 8 an",
+  "settings_alerts_summary": "{count} von {total} an",
   "settings_alerts_last_spool": "Nur wenn es die letzte Spule dieses Filaments ist",
   "settings_alerts_running_low": "Geht zur Neige unter",
   "settings_alerts_running_low_unit": "g",

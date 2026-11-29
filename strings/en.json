@@ -3513,7 +3513,7 @@
   "alert_notify_unsupported_hint": "Open the Hub at its public address, which has a certificate this browser trusts.",
   "settings_group_alerts": "Alerts",
   "settings_alerts_desc": "What {product} warns you about, and where.",
-  "settings_alerts_summary": "{count} of 8 on",
+  "settings_alerts_summary": "{count} of {total} on",
   "settings_alerts_last_spool": "Only when it is the last spool of that filament",
   "settings_alerts_running_low": "Running low under",
   "settings_alerts_running_low_unit": "g",

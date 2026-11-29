@@ -4492,8 +4492,8 @@
     <string name="alert_notify_unsupported_hint">Open the Hub at its public address, which has a certificate this browser trusts.</string>
     <string name="settings_group_alerts">Alerts</string>
     <string name="settings_alerts_desc">What Spoolwarden warns you about, and where.</string>
-    <!-- 1=count -->
-    <string name="settings_alerts_summary">%1$d of 8 on</string>
+    <!-- 1=count 2=total -->
+    <string name="settings_alerts_summary">%1$d of %2$s on</string>
     <string name="settings_alerts_last_spool">Only when it is the last spool of that filament</string>
     <string name="settings_alerts_running_low">Running low under</string>
     <string name="settings_alerts_running_low_unit">g</string>
