@@ -705,3 +705,37 @@ def test_service_account_create_route_records_owner():
     assert r.status_code == 200, r.text
     sa = service_accounts.list_service_accounts()[0]
     assert sa["owner_id"] == boss["id"]
+
+
+# ---------------------------------------------------------------------------
+# Rework 02
+# ---------------------------------------------------------------------------
+
+
+def test_scim_cannot_reactivate_an_admin_disabled_on_the_hub():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    u = users.upsert_external_user("saml", "https://idp.example|nid-carol", "carol", "operator")
+    users.update_user(u["id"], role="administrator")
+    users.update_user(u["id"], active=False)                    # a Hub administrator turned her off
+    with pytest.raises(scim.ScimError):
+        scim.patch_user_from_scim(u["id"], {"active": True})
+    assert users.get_user(u["id"])["active"] is False
+
+
+def test_scim_cannot_reactivate_a_hub_disabled_user_but_can_undo_its_own():
+    a = users.upsert_external_user("saml", "https://idp.example|nid-a", "amy", "viewer")
+    users.update_user(a["id"], active=False)
+    with pytest.raises(scim.ScimError, match="disabled on the Hub"):
+        scim.patch_user_from_scim(a["id"], {"active": True})
+    b = users.upsert_external_user("saml", "https://idp.example|nid-b", "bea", "viewer")
+    scim.patch_user_from_scim(b["id"], _patch_inactive())
+    assert scim.patch_user_from_scim(b["id"], {"active": True})["active"] is True
+
+
+def test_scim_deprovision_ignores_other_changes_riding_along():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    u = users.upsert_external_user("oidc", "https://idp.example|s-cy", "cy", "viewer")
+    users.update_user(u["id"], role="administrator")
+    scim.patch_user_from_scim(u["id"], {"active": False, "displayName": "renamed"})
+    got = users.get_user(u["id"])
+    assert got["active"] is False and got["display_name"] != "renamed"

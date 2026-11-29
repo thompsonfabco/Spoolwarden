@@ -227,7 +227,7 @@ def create_user_from_scim(payload: dict, source: str | None = None) -> dict:
 
     if "active" in payload and not _parse_bool(payload["active"], default=True):
         try:
-            created = users.update_user(created["id"], active=False)
+            created = users.update_user(created["id"], active=False, disabled_by="scim")
         except users.UserError as exc:
             raise ScimError(str(exc)) from exc
 
@@ -243,8 +243,6 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
         return None
     if existing.get("source") == "local":
         raise ScimError("Cannot modify local accounts via SCIM")
-    # The current role is not checked: deprovisioning (active=false) must work whatever role the user holds;
-    # only a role being assigned is validated below.
 
     updates: dict = {}
 
@@ -313,6 +311,13 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
     else:
         _apply_attrs(payload)
 
+    if updates.get("active") is False:
+        # Deprovisioning works whatever role the user holds; nothing else rides along with it.
+        updates = {"active": False}
+    else:
+        _validate_scim_role(existing.get("role", ""))
+        if updates.get("active") is True and not existing.get("active", True) and existing.get("disabled_by") != "scim":
+            raise ScimError("SCIM cannot re-activate an account that was disabled on the Hub")
     if "role" in updates:
         _validate_scim_role(updates["role"])
 
@@ -320,7 +325,7 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
         return _to_scim_user(existing)
 
     try:
-        updated = users.update_user(user_id, **updates)
+        updated = users.update_user(user_id, disabled_by="scim", **updates)
     except users.UserError as exc:
         raise ScimError(str(exc)) from exc
     return _to_scim_user(updated)

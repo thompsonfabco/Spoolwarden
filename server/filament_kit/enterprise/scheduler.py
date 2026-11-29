@@ -142,7 +142,7 @@ def _sync_ldap_users(pol: dict) -> int:
             synced += 1
             if status is None or not status.get("active", False):
                 try:
-                    users.update_user(user["id"], active=False)
+                    users.update_user(user["id"], active=False, disabled_by="ldap_sync")
                 except OSError as exc:
                     log.warning("Could not mark LDAP user %s inactive (%s); revoking sessions anyway", user.get("username"), exc)
                 sessions.revoke_user_sessions(user["id"])

@@ -376,6 +376,7 @@ def _parse_users_xml(raw: bytes) -> list[dict]:
                 "created_at": el.attrib.get("created_at", ""),
                 "updated_at": el.attrib.get("updated_at", ""),
                 "last_login_at": el.attrib.get("last_login_at", ""),
+                "disabled_by": el.attrib.get("disabled_by", ""),
                 "fails": fails,
                 "password_history": pw_history,
             }
@@ -404,7 +405,8 @@ def _render_users_xml(users: list[dict]) -> bytes:
             f"mfa_last_step={quoteattr(str(int(u.get('mfa_last_step', 0))))} "
             f"created_at={quoteattr(_strip_ctrl(u.get('created_at', '')))} "
             f"updated_at={quoteattr(_strip_ctrl(u.get('updated_at', '')))} "
-            f"last_login_at={quoteattr(_strip_ctrl(u.get('last_login_at', '')))}"
+            f"last_login_at={quoteattr(_strip_ctrl(u.get('last_login_at', '')))} "
+            f"disabled_by={quoteattr(_strip_ctrl(u.get('disabled_by', '')))}"
         )
         fails = u.get("fails") or []
         pw_history = u.get("password_history") or []
@@ -572,8 +574,13 @@ def update_user(
     email: str | None = None,
     active: bool | None = None,
     must_change_password: bool | None = None,
+    disabled_by: str = "hub",
 ) -> dict:
-    """Update user metadata or role; refuses demoting or disabling the last active administrator."""
+    """Update user metadata or role; refuses demoting or disabling the last active administrator.
+
+    `disabled_by` records who turned the account off (`hub`, `scim`, `ldap_sync`), so SCIM can only turn back on
+    an account that SCIM turned off.
+    """
     etc_path = _users_path()
     ext_path = _ext_users_path()
     target: dict | None = None
@@ -592,6 +599,10 @@ def update_user(
         if was_active_admin and not will_be_active_admin and _active_admin_count(merged_for_admin, exclude_id=user_id) == 0:
             raise UserError("Cannot demote or disable the last active administrator")
         role_changed = new_role != found["role"]
+        if found["active"] and not new_active:
+            found["disabled_by"] = _strip_ctrl(disabled_by) or "hub"
+        elif new_active:
+            found["disabled_by"] = ""
         found["role"] = new_role
         found["active"] = new_active
         if display_name is not None:
