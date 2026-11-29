@@ -81,7 +81,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     tools = tools if tools is not None else mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)
 
     mcp = MCPServer("filament-kit", title="Filament inventory", instructions=mcp_tools.instructions(cfg, tools.storage_list() if live else None),
-                    version=__version__, auth_server_provider=auth.Provider(store, public),
+                    version=__version__, auth_server_provider=auth.Provider(store, public, admin_required=enterprise_login_required),
                     auth=auth.auth_settings(public))
     mcp_tools.register(mcp, tools)
 

@@ -1950,6 +1950,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 user_agent=request.headers.get("user-agent", ""),
                 must_change_password=must_change,
                 mfa_enroll_required=mfa_enroll_needed,
+                mfa_satisfied=False,     # a password alone: refused once the account has a second factor (F-064)
             )
         )
         if ldap_reservations:
@@ -2154,6 +2155,7 @@ def _auth_endpoints(page) -> list[tuple]:
             auth_method=str(sess.get("auth_method") or ""),
             saml_name_id=str(sess.get("saml_name_id") or ""),
             saml_session_index=str(sess.get("saml_session_index") or ""),
+            mfa_satisfied=bool(sess.get("mfa_satisfied")),
         )
 
     async def saml_metadata(request: Request):
@@ -2345,6 +2347,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 auth_method="saml",
                 saml_name_id=str(ext.get("name_id") or ""),
                 saml_session_index=str(ext.get("session_index") or ""),
+                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one (ruling 1)
             )
             resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="none")
             return resp
@@ -2359,6 +2362,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 mfa_enroll_required=mfa_enroll_needed,
                 saml_name_id=str(ext.get("name_id") or ""),
                 saml_session_index=str(ext.get("session_index") or ""),
+                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one (ruling 1)
             )
         )
         target = _safe_relay_state(relay_state)
@@ -2620,10 +2624,8 @@ def _auth_endpoints(page) -> list[tuple]:
             })
         except Refused:
             log.warning("MFA marker for user %s not written by the setup helper", sess["user_id"])
-        await anyio.to_thread.run_sync(sessions.clear_mfa_enroll_required, sess["user_id"])
-        await anyio.to_thread.run_sync(
-            lambda: sessions.sync_user_sessions(sess["user_id"], mfa_enrolled=True)
-        )
+        # this session passed the new factor; every other session of the account goes (F-064)
+        await anyio.to_thread.run_sync(sessions.confirm_mfa_enrolment, sess["user_id"], sess["id"])
         _emit("auth.mfa_enrolled", {"type": "hub", "id": sess["username"]}, {"username": sess["username"], "method": "totp"})
         page.audit(request, f"user {sess['username']} enrolled in MFA")
         return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
@@ -2772,7 +2774,8 @@ def _auth_endpoints(page) -> list[tuple]:
             json_extra = None
             if "application/json" in (request.headers.get("accept") or "").lower():
                 json_extra = {"ok": True, "user": pub_user, **({"must_change_password": True} if must_change else {})}
-            return _pkce_consent_reply(pub_user, client_type, code_challenge, redirect_uri, pkce_state, json_extra)
+            return _pkce_consent_reply(pub_user, client_type, code_challenge, redirect_uri, pkce_state, json_extra,
+                                       mfa_satisfied=True)
 
         raw_token, sess = await anyio.to_thread.run_sync(
             lambda: sessions.create_session(
@@ -2782,6 +2785,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 client_ip=page._client_key(request),
                 user_agent=request.headers.get("user-agent", ""),
                 must_change_password=must_change,
+                mfa_satisfied=True,
             )
         )
         _emit(
@@ -2994,7 +2998,7 @@ def _auth_endpoints(page) -> list[tuple]:
         page.audit(request, f"user {username} signed in via OIDC")
         if redirect_uri and code_challenge and not mfa_enroll_needed:
             resp = _pkce_consent_reply(user, client_type, code_challenge, redirect_uri, pkce_state,
-                                       auth_method="oidc")
+                                       auth_method="oidc", mfa_satisfied=False)
             resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
             return resp
         raw_token, sess = await anyio.to_thread.run_sync(
@@ -3005,6 +3009,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 client_ip=page._client_key(request),
                 user_agent=request.headers.get("user-agent", ""),
                 mfa_enroll_required=mfa_enroll_needed,
+                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one (ruling 1)
             )
         )
         resp = RedirectResponse(next_path, status_code=302)

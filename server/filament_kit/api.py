@@ -1801,6 +1801,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 user_agent=request.headers.get("user-agent", ""),
                 must_change_password=must_change,
                 mfa_enroll_required=mfa_enroll_needed,
+                mfa_satisfied=False,     # a password alone: refused once the account has a second factor (F-064)
             )
             if ldap_reservations:
                 enterprise.users.clear_reservations(ldap_reservations, client_ip)
@@ -2005,6 +2006,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 client_ip=client_ip,
                 user_agent=request.headers.get("user-agent", ""),
                 must_change_password=must_change,
+                mfa_satisfied=True,
             )
             try:
                 event_sink.emit(
@@ -2226,8 +2228,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     status = int(reply.get("status") or 400)
                     return _err(status, "mfa_enroll_failed", reply.get("error") or "MFA update failed")
             enterprise.mfa.clear_enroll_failures(user["id"])
-            enterprise.sessions.clear_mfa_enroll_required(user["id"])
-            enterprise.sessions.sync_user_sessions(user["id"], mfa_enrolled=True)
+            # this session passed the new factor; every other session of the account goes (F-064)
+            enterprise.sessions.confirm_mfa_enrolment(user["id"], user.get("session_id"))
             enterprise.mfa.pop_enroll_pending(user["id"])
             try:
                 event_sink.emit(

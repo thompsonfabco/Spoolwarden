@@ -108,6 +108,7 @@ def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict], list[dict]]
                 "must_change_password": _parse_bool_attr(el.attrib.get("must_change_password", "0")),
                 "mfa_enrolled": _parse_bool_attr(el.attrib.get("mfa_enrolled", "0")),
                 "mfa_enroll_required": _parse_bool_attr(el.attrib.get("mfa_enroll_required", "false")),
+                "mfa_satisfied": _parse_bool_attr(el.attrib.get("mfa_satisfied", "0")),
             }
         )
 
@@ -126,6 +127,7 @@ def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict], list[dict]]
                 "auth_method": el.attrib.get("auth_method", ""),
                 "saml_name_id": el.attrib.get("saml_name_id", ""),
                 "saml_session_index": el.attrib.get("saml_session_index", ""),
+                "mfa_satisfied": _parse_bool_attr(el.attrib.get("mfa_satisfied", "0")),
             }
         )
 
@@ -178,7 +180,8 @@ def _render_sessions_xml(
             f"saml_session_index={quoteattr(_strip_ctrl(s.get('saml_session_index', '')))} "
             f"must_change_password={quoteattr('1' if s.get('must_change_password') else '0')} "
             f"mfa_enrolled={quoteattr('1' if s.get('mfa_enrolled') else '0')} "
-            f"mfa_enroll_required={quoteattr('true' if s.get('mfa_enroll_required') else 'false')}/>"
+            f"mfa_enroll_required={quoteattr('true' if s.get('mfa_enroll_required') else 'false')} "
+            f"mfa_satisfied={quoteattr('1' if s.get('mfa_satisfied') else '0')}/>"
         )
     for p in pkce_codes:
         lines.append(
@@ -193,7 +196,8 @@ def _render_sessions_xml(
             f"expires_at={quoteattr(repr(float(p['expires_at'])))} "
             f"auth_method={quoteattr(_strip_ctrl(p.get('auth_method', '')))} "
             f"saml_name_id={quoteattr(_strip_ctrl(p.get('saml_name_id', '')))} "
-            f"saml_session_index={quoteattr(_strip_ctrl(p.get('saml_session_index', '')))}/>"
+            f"saml_session_index={quoteattr(_strip_ctrl(p.get('saml_session_index', '')))} "
+            f"mfa_satisfied={quoteattr('1' if p.get('mfa_satisfied') else '0')}/>"
         )
     for c in mfa_challenges:
         lines.append(
@@ -227,11 +231,13 @@ def create_session(
     mfa_enrolled: bool | None = None,
     mfa_enroll_required: bool = False,
     sso_lifetime: bool | None = None,
+    mfa_satisfied: bool = False,
 ) -> tuple[str, dict]:
     """Create a new browser or client session and return `(raw_token, session_dict)`.
 
     A client session of an SSO sign-in (`auth_method` saml/oidc/ldap, or `sso_lifetime=True`) takes the policy's
-    `sso_client_sliding_s`/`sso_client_abs_s` lifetimes.
+    `sso_client_sliding_s`/`sso_client_abs_s` lifetimes. `mfa_satisfied` records that this sign-in passed the local
+    second factor; a session without it is refused once its local account has one (F-064, `validate_session`).
     """
     if kind not in ("browser", "client"):
         raise SessionError(f"Invalid session kind: {kind!r}")
@@ -284,6 +290,7 @@ def create_session(
         "must_change_password": must_chg,
         "mfa_enrolled": mfa_enr,
         "mfa_enroll_required": bool(mfa_enroll_required),
+        "mfa_satisfied": bool(mfa_satisfied),
     }
 
     path = _sessions_path()
@@ -322,8 +329,17 @@ def local_mfa_required(toggles: dict, user: dict) -> bool:
     )
 
 
+def second_factor_missing(credential: dict, *, enrolled: bool, source: str | None) -> bool:
+    """P7 (F-064): a credential of a local account that has a second factor counts only if it was issued after that
+    factor was checked (`mfa_satisfied`). A password-only session issued before the account enrolled (or while it
+    needed to) is refused from the moment it enrols, whichever path enrolled it. SSO, LDAP and SCIM accounts have no
+    local second factor (ruling 1)."""
+    return str(source or "local") == "local" and bool(enrolled) and not credential.get("mfa_satisfied")
+
+
 def validate_session(token: str, *, touch: bool = True) -> dict | None:
-    """Validate a raw session token, optionally renewing idle/sliding expiry."""
+    """Validate a raw session token, optionally renewing idle/sliding expiry. The session is re-checked against the
+    account's state now (active, role, second factor, MFA policy, password age), never only its state at issue."""
     if not isinstance(token, str) or not token:
         return None
     target_hash = _sha256_hex(token)
@@ -386,10 +402,17 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
     if u is not None:
         if not u.get("active", True):
             return None
+        if second_factor_missing(matched, enrolled=bool(u.get("mfa_enabled", False)), source=u.get("source")):
+            return None
         out["role"] = u["role"]
         out["mfa_enrolled"] = bool(u.get("mfa_enabled", False))
         out["must_change_password"] = bool(u.get("must_change_password", False))
     elif user_store_unreadable:
+        if second_factor_missing(
+            matched, enrolled=bool(matched.get("mfa_enrolled", False)),
+            source="local" if matched.get("auth_method") not in _SSO_AUTH_METHODS else matched.get("auth_method"),
+        ):
+            return None
         out["user_unverified"] = True       # role and `active` are the session's cached copy: callers refuse (F-060)
         out["mfa_enrolled"] = bool(matched.get("mfa_enrolled", False))
         if matched.get("must_change_password"):
@@ -487,6 +510,33 @@ def clear_must_change_password(user_id: str) -> None:
             _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
 
 
+def confirm_mfa_enrolment(user_id: str, session_id: str | None) -> int:
+    """An enrolment of `user_id` was confirmed in session `session_id` (its new factor's code checked there): that
+    session now counts as having passed the second factor, and every other session of the account, its pending PKCE
+    codes and MFA challenges are revoked (F-064: a password-only token taken before enrolment never survives it).
+    Returns the count of sessions revoked."""
+    path = _sessions_path()
+    with _locked_file(path):
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        kept: list[dict] = []
+        gone: list[str] = []
+        for s in sessions:
+            if s["user_id"] != user_id:
+                kept.append(s)
+            elif session_id and s["id"] == session_id:
+                s["mfa_satisfied"] = True
+                s["mfa_enrolled"] = True
+                s["mfa_enroll_required"] = False
+                kept.append(s)
+            else:
+                gone.append(s["id"])
+        kept_pkce = [p for p in pkce_codes if p["user_id"] != user_id]
+        kept_mfa = [c for c in mfa_challenges if c["user_id"] != user_id]
+        _write_atomic(path, _render_sessions_xml(kept, kept_pkce, kept_mfa), 0o640)
+    _forget_seals(gone)
+    return len(gone)
+
+
 def clear_mfa_enroll_required(user_id: str) -> None:
     """Clear `mfa_enroll_required` on all active sessions for `user_id`."""
     path = _sessions_path()
@@ -572,11 +622,13 @@ def create_pkce_code(
     auth_method: str = "",
     saml_name_id: str = "",
     saml_session_index: str = "",
+    mfa_satisfied: bool = False,
 ) -> str:
     """Create a 120-second single-use PKCE authorization code bound to `code_challenge` (S256).
 
     `auth_method` is how the user signed in; with a SAML sign-in the NameID and SessionIndex are carried into the
-    client session the code is exchanged for, so SAML single logout also ends it.
+    client session the code is exchanged for, so SAML single logout also ends it. `mfa_satisfied` (the sign-in behind
+    the code passed the local second factor) is carried into that session too.
     """
     if not code_challenge or not isinstance(code_challenge, str):
         raise SessionError("code_challenge is required")
@@ -597,6 +649,7 @@ def create_pkce_code(
         "auth_method": _strip_ctrl(auth_method),
         "saml_name_id": _strip_ctrl(saml_name_id),
         "saml_session_index": _strip_ctrl(saml_session_index),
+        "mfa_satisfied": bool(mfa_satisfied),
     }
 
     path = _sessions_path()
@@ -660,6 +713,8 @@ def exchange_pkce_code(
     u = users.get_user(matched["user_id"])
     if u is None or u.get("active") is not True:
         raise SessionError("Account is disabled or missing")
+    if second_factor_missing(matched, enrolled=bool(u.get("mfa_enabled", False)), source=u.get("source")):
+        raise SessionError("Invalid or expired authorization code")
     pol = load_policy()
     max_age_days = int(pol.get("password", {}).get("max_age_days", 0) or 0)
     expired = users.is_password_expired(u, max_age_days)
@@ -679,6 +734,7 @@ def exchange_pkce_code(
         saml_name_id=matched.get("saml_name_id", ""),
         saml_session_index=matched.get("saml_session_index", ""),
         sso_lifetime=matched.get("auth_method", "") in _SSO_AUTH_METHODS or u.get("source", "local") != "local",
+        mfa_satisfied=bool(matched.get("mfa_satisfied")),
     )
 
 

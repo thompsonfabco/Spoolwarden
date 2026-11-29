@@ -132,10 +132,28 @@ class Store:
 # ---------- OAuth provider ----------
 
 class Provider:
-    """mcp OAuthAuthorizationServerProvider over a Store."""
+    """mcp OAuthAuthorizationServerProvider over a Store.
 
-    def __init__(self, store: Store, public_url: str):
+    `admin_required()` True (the Enterprise module's multi-user login is on): only a grant an enterprise administrator
+    approved counts (F-069, P7). Each grant records who approved it (`approved_by`, set by /login when an
+    administrator signed the approval); codes, access and refresh tokens without it are refused while multi-user
+    login is on, so a connector approved with the passphrase alone must be approved again by an administrator.
+    The mark is checked on every use, so it holds across the toggle going off and on."""
+
+    def __init__(self, store: Store, public_url: str, admin_required=None):
         self.store, self.public = store, public_url.rstrip("/")
+        self.admin_required = admin_required
+
+    def _grant_ok(self, entry: dict) -> bool:
+        if self.admin_required is None or entry.get("approved_by"):
+            return True
+        try:
+            need = bool(self.admin_required())
+        except Exception:  # noqa: BLE001 - the policy cannot be read: an administrator's approval is asked (fail closed)
+            need = True
+        if need:
+            log.debug("oauth grant refused: not approved by an administrator")
+        return not need
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         c = self.store.d["clients"].get(client_id)
@@ -183,15 +201,19 @@ class Provider:
         if not c or c["client_id"] != client.client_id or c["expires_at"] < time.time():
             log.debug("oauth code refused: missing_or_expired")
             return None
-        return AuthorizationCode(code=authorization_code, **{k: v for k, v in c.items() if k != "code"})
+        if not self._grant_ok(c):
+            return None
+        return AuthorizationCode(code=authorization_code,
+                                 **{k: v for k, v in c.items() if k not in ("code", "approved_by")})
 
-    def _issue(self, client_id: str, scopes: list[str], resource: str | None) -> OAuthToken:
+    def _issue(self, client_id: str, scopes: list[str], resource: str | None, approved_by: str = "") -> OAuthToken:
         st = self.store
         access, refresh, now = secrets.token_urlsafe(32), secrets.token_urlsafe(40), int(time.time())
+        mark = {"approved_by": approved_by} if approved_by else {}
         st.d["access"][_h(access)] = {"client_id": client_id, "scopes": scopes, "resource": resource,
-                                      "expires_at": now + ACCESS_TTL}
+                                      "expires_at": now + ACCESS_TTL, **mark}
         st.d["refresh"][_h(refresh)] = {"client_id": client_id, "scopes": scopes, "resource": resource,
-                                        "expires_at": now + REFRESH_TTL, "access": _h(access)}
+                                        "expires_at": now + REFRESH_TTL, "access": _h(access), **mark}
         st.save()
         return OAuthToken(access_token=access, token_type="Bearer", expires_in=ACCESS_TTL, refresh_token=refresh,
                           scope=" ".join(scopes))
@@ -199,10 +221,15 @@ class Provider:
     async def exchange_authorization_code(self, client: OAuthClientInformationFull,
                                           authorization_code: AuthorizationCode) -> OAuthToken:
         with self.store.lock:
-            if self.store.d["codes"].pop(_h(authorization_code.code), None) is None:
+            c = self.store.d["codes"].pop(_h(authorization_code.code), None)
+            if c is None:
                 log.debug("oauth code exchange refused: already_used")
                 raise TokenError("invalid_grant", "code already used")
-            return self._issue(client.client_id, authorization_code.scopes, authorization_code.resource)
+            if not self._grant_ok(c):
+                self.store.save()
+                raise TokenError("invalid_grant", "an administrator must approve this connector")
+            return self._issue(client.client_id, authorization_code.scopes, authorization_code.resource,
+                               str(c.get("approved_by") or ""))
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
         st, key = self.store, _h(refresh_token)
@@ -218,6 +245,8 @@ class Provider:
         if r["client_id"] != client.client_id or r["expires_at"] < time.time():
             log.debug("oauth refresh refused: mismatch_or_expired")
             return None
+        if not self._grant_ok(r):
+            return None
         return RefreshToken(token=refresh_token, client_id=r["client_id"], scopes=r["scopes"],
                             expires_at=r["expires_at"], resource=r.get("resource"))
 
@@ -232,7 +261,11 @@ class Provider:
             st.d["access"].pop(old.get("access", ""), None)
             st.d["used"][_h(refresh_token.token)] = {"client_id": client.client_id, "at": time.time(),
                                                      "expires_at": old["expires_at"]}
-            return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource)
+            if not self._grant_ok(old):
+                st.save()
+                raise TokenError("invalid_grant", "an administrator must approve this connector")
+            return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource,
+                               str(old.get("approved_by") or ""))
 
     def _end_client(self, client_id: str) -> None:
         """Revoke every token of a client whose rotated-out refresh token came back (the copy leaked)."""
@@ -248,6 +281,8 @@ class Provider:
         a = self.store.d["access"].get(_h(token))
         if not a or a["expires_at"] < time.time():
             log.debug("oauth access token refused: missing_or_expired")
+            return None
+        if not self._grant_ok(a):
             return None
         return AccessToken(token=token, client_id=a["client_id"], scopes=a["scopes"], expires_at=a["expires_at"],
                            resource=a.get("resource"))
@@ -492,6 +527,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         if not ok:
             log.debug("login refused: wrong_passphrase")
             return _page(intro, 401, **ask, form=_form(rid, _say("signin_wrong"), admin=admin))
+        approved_by = ""
         if admin:
             refused = "signin_admin_wrong"
             if admin_check is not None:
@@ -505,6 +541,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             if refused is not None:
                 log.debug("login refused: administrator sign-in (%s)", refused)
                 return _page(intro, 401, **ask, form=_form(rid, _say(refused), admin=True))
+            approved_by = str(form.get("admin_username", "")).strip()   # the grant records its approver (F-069)
         lockout.release(attempt)
         store.pending.pop(rid, None)
         p, now = pend["params"], time.time()
@@ -514,7 +551,8 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                                           "client_id": pend["client_id"], "code_challenge": p["code_challenge"],
                                           "redirect_uri": p["redirect_uri"],
                                           "redirect_uri_provided_explicitly": p["redirect_uri_provided_explicitly"],
-                                          "resource": p.get("resource")}
+                                          "resource": p.get("resource"),
+                                          **({"approved_by": approved_by} if approved_by else {})}
             store.save()
         return RedirectResponse(construct_redirect_uri(p["redirect_uri"], code=code, state=p.get("state")), 302)
 
