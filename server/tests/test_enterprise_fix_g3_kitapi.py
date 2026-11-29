@@ -578,12 +578,14 @@ def test_the_hub_checks_the_approving_administrator(sm, spoolman_url):
         pol = policy.load_policy()
         pol["network"]["admin_allowlist"] = ["10.9.9.0/24"]
         policy.save_policy(pol)
-        assert check("boss", ADMIN_PW, "", "203.0.113.9") == "signin_admin_ip_denied"
+        # F-030: a refused address gets the wrong-password result, so the refusal cannot show the password was right
+        assert check("boss", "wrong-password-123", "", "203.0.113.9") == "signin_admin_wrong"
+        assert check("boss", ADMIN_PW, "", "203.0.113.9") == "signin_admin_wrong"
         assert check("boss", ADMIN_PW, "", "10.9.9.5") is None
         # only the web unit's own token makes the loopback a proxy hop: a phone's token does not
         phone_tok = _device("phone")
         phone = SimpleNamespace(base=kit.base, _ctx=lambda: None, _token=lambda: phone_tok)
-        assert web_app.hub_admin_check(lambda: phone, "boss", ADMIN_PW, "", "10.9.9.5") == "signin_admin_ip_denied"
+        assert web_app.hub_admin_check(lambda: phone, "boss", ADMIN_PW, "", "10.9.9.5") == "signin_admin_wrong"
         assert sessions.list_sessions() == []
     finally:
         running.stop()
@@ -732,11 +734,16 @@ def test_the_web_unit_hop_uses_every_forwarded_line_and_unmaps_the_address(sm):
     def login(*forwarded: str):
         return c.post("/api/auth/login", json=body,
                       headers=[(api.WEB_UNIT_HOP, web), *(("x-forwarded-for", f) for f in forwarded)])
+    wrong = c.post("/api/auth/login", json={**body, "password": "wrong-password-123"},
+                   headers=[(api.WEB_UNIT_HOP, web), ("x-forwarded-for", "10.9.1.1"), ("x-forwarded-for", "192.168.5.5")])
+    assert wrong.status_code == 401
     r = login("10.9.1.1", "192.168.5.5")                # the last line is the hop the web unit added
-    assert r.status_code == 403 and r.json()["error"] == "admin_ip_denied", r.text
+    # F-030: the refusal is the wrong-password reply, status and body
+    assert r.status_code == wrong.status_code and r.json() == wrong.json(), r.text
     assert login("192.168.5.5", "10.9.1.1").status_code == 200
     assert login("::ffff:10.9.1.1").status_code == 200
-    assert login().status_code == 403                    # a hop that names no browser
+    r = login()                                          # a hop that names no browser
+    assert r.status_code == wrong.status_code and r.json() == wrong.json(), r.text
 
 
 def test_module_off_the_web_token_and_the_connector_keep_their_base_behaviour(sm):
