@@ -983,3 +983,113 @@ def test_r1_xe_external_id_of_a_federated_account_is_qualified():
     assert r.get("ok"), r
     stored = next(u for u in users._load_merged_users() if u["username"] == "fed1")["external_id"]
     assert stored == users.federated_external_id(users.configured_issuer("oidc"), "sub-1")
+
+
+# ---------------------------------------------------------------- round 3: a bounded root store (F-066), X-e-R1
+
+
+def _kit_only_account() -> dict:
+    """An account only the service user wrote (ext_users.xml), with a session record it wrote too."""
+    now = "2026-11-29T00:00:00Z"
+    ext = {"id": "usr_kitonly00000000", "username": "ldap-kit", "role": "viewer", "display_name": "", "email": "",
+           "source": "ldap", "external_id": "uid=x", "active": True, "must_change_password": False,
+           "password_hash": "", "password_changed_at": now, "mfa_enabled": False, "mfa_secret_enc": "",
+           "mfa_recovery_hashes": "", "mfa_last_step": 0, "created_at": now, "updated_at": now, "last_login_at": "",
+           "fails": [], "password_history": []}
+    users._ext_users_path().parent.mkdir(parents=True, exist_ok=True)
+    users._ext_users_path().write_bytes(users._render_users_xml([ext]))
+    return ext
+
+
+def test_r3_an_account_root_does_not_know_gets_no_store_entry():
+    """R02 item 1: enrol_confirm from a kit-written record of a kit-only account made a store entry for it."""
+    from filament_kit.enterprise import root_mfa
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    ext = _kit_only_account()
+    tok, _ = sessions.create_session(ext, kind="browser", auth_method="ldap")
+    _call("enterprise_mfa_enrol_confirm", tok, user_id=ext["id"], code="123456")
+    _call("enterprise_mfa_enrol_begin", tok, user_id=ext["id"], enrol_code="ABCD-EFGH-IJKL-MNOP")
+    _call("enterprise_auth_mfa", user_id=ext["id"], mfa_code="123456")
+    _call("enterprise_auth_mfa", user_id="usr_invented0000000", mfa_code="123456")
+    for path in (root_mfa._path(), getattr(root_mfa, "_fails_path", root_mfa._path)()):
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        assert ext["id"] not in text and "usr_invented" not in text, path
+
+
+def test_r3_an_unusable_store_blocks_no_other_accounts_sign_in():
+    """R02 item 1: a store past the read cap made every local password sign-in answer 401."""
+    from filament_kit.enterprise import root_mfa
+    admin, secret = _enrolled_admin()
+    users.create_user("plain", "operator", password=MGR_PW)
+    big = b'<?xml version="1.0"?>\n<enterprise-mfa-root version="2">' + b" " * (3 * 1024 * 1024) + \
+        b"</enterprise-mfa-root>\n"
+    root_mfa._path().write_bytes(big)
+    getattr(root_mfa, "_fails_path", root_mfa._path)().write_bytes(big)
+    setup_helper._REPLY_EVENTS.clear()
+    r = _call("enterprise_auth_local", username="plain", password=MGR_PW)
+    assert r.get("ok") is True, r                       # the password step goes on
+    assert any(e["kind"] == "check.failed" for e in r.get("events", [])), r
+    assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok") is True
+    assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret))["status"] == 409
+
+
+def test_r3_pending_enrolments_are_capped_and_expire(monkeypatch):
+    from filament_kit.enterprise import root_mfa
+    monkeypatch.setattr(root_mfa, "MAX_PENDING", 2, raising=False)
+    accounts = [users.create_user(f"u{i}", "operator", password=MGR_PW) for i in range(3)]
+    _multiuser()
+    got = []
+    for u in accounts:
+        tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
+        code, _ = root_mfa.issue_enrol_code(u["id"])
+        got.append(_call("enterprise_mfa_enrol_begin", tok, user_id=u["id"], enrol_code=code))
+    assert got[0].get("secret") and got[1].get("secret")
+    assert got[2]["status"] == 429, got[2]
+    # an expired pending enrolment goes at the next write, and its place is free again
+    state = root_mfa._load()
+    state[accounts[0]["id"]]["pending_until"] = 1.0
+    root_mfa._write(root_mfa._path(), state)
+    tok, _ = sessions.create_session(accounts[2], kind="browser", auth_method="local")
+    code, _ = root_mfa.issue_enrol_code(accounts[2]["id"])
+    assert _call("enterprise_mfa_enrol_begin", tok, user_id=accounts[2]["id"], enrol_code=code).get("secret")
+    assert accounts[0]["id"] not in root_mfa._load()
+
+
+def test_r3_one_pending_enrolment_per_account():
+    from filament_kit.enterprise import root_mfa
+    u = users.create_user("solo", "operator", password=MGR_PW)
+    root_mfa.issue_enrol_code(u["id"])
+    root_mfa.begin(u["id"])
+    root_mfa.begin(u["id"])
+    raw = root_mfa._path().read_text(encoding="utf-8")
+    assert raw.count(u["id"]) == 1
+
+
+def test_r3_the_store_never_grows_past_its_read_cap(monkeypatch):
+    from filament_kit.enterprise import root_mfa
+    u = users.create_user("solo", "operator", password=MGR_PW)
+    root_mfa.issue_enrol_code(u["id"])
+    before = root_mfa._path().read_bytes()
+    monkeypatch.setattr(root_mfa, "MAX_FILE_BYTES", len(before) + 10, raising=False)
+    others = [users.create_user(f"o{i}", "operator", password=MGR_PW) for i in range(3)]
+    with pytest.raises(root_mfa.RootMfaError):
+        for o in others:
+            root_mfa.issue_enrol_code(o["id"])
+    assert len(root_mfa._path().read_bytes()) <= len(before) + 10
+    assert root_mfa._load()                             # still readable
+
+
+def test_r3_xe_an_already_qualified_external_id_is_kept():
+    """R02 item 3: "issuer|sub" was qualified again into "issuer|issuer|sub"."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    pol = policy.load_policy()
+    pol["oidc"]["issuer_url"] = "https://idp.example.test"
+    policy.save_policy(pol)
+    qualified = users.federated_external_id(users.configured_issuer("oidc"), "sub-2")
+    r = _call("enterprise_user_op", tok, action="create", username="fed2", source="oidc", external_id=qualified)
+    assert r.get("ok"), r
+    stored = next(u for u in users._load_merged_users() if u["username"] == "fed2")["external_id"]
+    assert stored == qualified

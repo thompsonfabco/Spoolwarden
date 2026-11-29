@@ -2125,11 +2125,13 @@ def _enterprise_user_op(req: dict) -> dict:
             source = req.get("source") or "local"
             external_id = req.get("external_id") or ""
             if external_id and source in ("saml", "oidc"):
-                # X-e-R1: a federated id is stored only as the one qualifying function makes it (issuer|subject)
+                # X-e-R1: a federated id is stored only as the one qualifying function makes it (issuer|subject);
+                # only a bare id is qualified (users' own bare-id check), so an id already qualified stays as it is
                 issuer = users.configured_issuer(source)
                 if not issuer:
                     raise Refused(400, f"no {source} issuer is configured for external_id", field="external_id")
-                external_id = users.federated_external_id(issuer, external_id)
+                if users._has_bare_federated([{"source": source, "external_id": external_id}], {source: issuer}):
+                    external_id = users.federated_external_id(issuer, external_id)
             active = req.get("active") if "active" in req else req.get("enabled")
             # F-121: an account asked for as disabled is made disabled, in the same one write
             res = users.create_user(
@@ -2390,18 +2392,45 @@ def _needs_second_factor(root_u: dict) -> bool:
     return sessions.local_mfa_required(policy.get_toggles(), root_u)
 
 
-def _helper_gate(uid: str) -> float:
+def _root_store_broken(e: Exception) -> None:
+    """Root's second-factor files cannot be read or written (damaged, oversized): a stored event and a journal line.
+    Only the operations on factors root holds fail closed; other accounts' sign-in goes on (F-066 round 3)."""
+    _reply_event("check.failed", {"type": "hub", "id": "root_mfa"},
+                 {"text": f"the root helper's second-factor files cannot be used ({str(e)[:160]}); at the Hub: "
+                          "sudo spoolwarden enterprise reset-mfa for the accounts concerned"}, {"type": "page"})
+
+
+def _helper_gate(uid: str, *, password_step: bool = False) -> float | None:
     """The helper's own failure delay for this account (root_mfa.FREE_FAILS): one try, reserved as a failure before
-    it is checked (refund it when right); refused like a wrong try while the delay runs."""
+    it is checked (refund it when right); refused like a wrong try while the delay runs. Only accounts root knows
+    (a local, active account in root's own users file) are counted, so the service user cannot make entries for
+    accounts it invents. Unreadable counts: the password step goes on uncounted (the kit's own lockout still runs),
+    a factor operation is refused (fail closed)."""
     from .enterprise import root_mfa
+    root_u = _root_user(uid)
+    if root_u is None or root_u.get("active") is not True or (root_u.get("source") or "local") != "local":
+        raise Refused(401, _WRONG_LOGIN)
     try:
         stamp = root_mfa.reserve(uid)
-    except (OSError, root_mfa.RootMfaError):
-        stamp = None
+    except (OSError, root_mfa.RootMfaError) as e:
+        _root_store_broken(e)
+        if password_step:
+            return None
+        raise Refused(409, _NO_ROOT_FACTOR) from None
     if stamp is None:
         _SECURITY_LOG.warning("setup helper: sign-in try for account %s refused while its delay runs", uid)
         raise Refused(401, _WRONG_LOGIN)
     return stamp
+
+
+def _refund(uid: str, stamp: float | None, **kw) -> None:
+    from .enterprise import root_mfa
+    if stamp is None:
+        return
+    try:
+        root_mfa.refund(uid, stamp, **kw)
+    except (OSError, root_mfa.RootMfaError) as e:
+        _root_store_broken(e)
 
 
 def _enterprise_auth_local(req: dict) -> dict:
@@ -2415,9 +2444,9 @@ def _enterprise_auth_local(req: dict) -> dict:
         raise Refused(400, "password is required", field="password")
     root_u = _root_user_by_name(username)
     stamp = None
-    if root_u is not None:
+    if root_u is not None and root_u.get("active") is True and (root_u.get("source") or "local") == "local":
         try:
-            stamp = _helper_gate(root_u["id"])
+            stamp = _helper_gate(root_u["id"], password_step=True)
         except Refused:
             users.dummy_verify(pw)
             raise
@@ -2427,11 +2456,11 @@ def _enterprise_auth_local(req: dict) -> dict:
         user = users.authenticate_local(username, pw, record_lockout=False, check_lockout=False)
     except users.AuthError as e:
         if root_u is not None and stamp is not None and getattr(e, "reason", "") != "bad_password":
-            root_mfa.refund(root_u["id"], stamp)        # only a wrong password counts
+            _refund(root_u["id"], stamp)                # only a wrong password counts
         raise Refused(401, str(e)) from e
     except users.UserError as e:
-        if root_u is not None and stamp is not None:
-            root_mfa.refund(root_u["id"], stamp)
+        if root_u is not None:
+            _refund(root_u["id"], stamp)
         raise Refused(400, str(e)) from e
     root_u = _root_user(user.get("id"))
     if root_u is not None:
@@ -2439,8 +2468,7 @@ def _enterprise_auth_local(req: dict) -> dict:
         # the helper has also checked its second factor (I15)
         from .enterprise import sessions
         pending = _needs_second_factor(root_u)
-        if stamp is not None:
-            root_mfa.refund(root_u["id"], stamp, clear_all=not pending)
+        _refund(root_u["id"], stamp, clear_all=not pending)
         try:
             sessions.grant_root_seal(user["id"], factor_pending=pending)
         except (OSError, sessions.SessionError):
@@ -2468,7 +2496,8 @@ def _enterprise_auth_mfa(req: dict) -> dict:
     try:
         if not root_mfa.enrolled(uid):
             raise Refused(409, _NO_ROOT_FACTOR)
-    except root_mfa.RootMfaError:
+    except root_mfa.RootMfaError as e:
+        _root_store_broken(e)
         raise Refused(409, _NO_ROOT_FACTOR) from None
     if not _root_factor_ok(uid, code):
         raise Refused(401, "invalid MFA code")
@@ -2485,11 +2514,11 @@ def _root_factor_ok(uid: str, code: str) -> bool:
     try:
         ok = root_mfa.verify(uid, code)
     except (OSError, root_mfa.RootMfaError) as e:
-        _SECURITY_LOG.warning("setup helper: second factor of account %s not checked (%s)", uid, e)
-        root_mfa.refund(uid, stamp)
+        _root_store_broken(e)
+        _refund(uid, stamp)
         raise Refused(409, _NO_ROOT_FACTOR) from None
     if ok:
-        root_mfa.refund(uid, stamp, clear_all=True)
+        _refund(uid, stamp, clear_all=True)
     return ok
 
 
@@ -2526,11 +2555,20 @@ def _enterprise_mfa_enrol_begin(req: dict) -> dict:
             stamp = _helper_gate(uid)
         except Refused:
             raise Refused(429, "account is temporarily locked due to failed attempts") from None
-        if not root_mfa.consume_enrol_code(uid, str(req.get("enrol_code") or "")):
+        try:
+            spent = root_mfa.consume_enrol_code(uid, str(req.get("enrol_code") or ""))
+        except root_mfa.RootMfaError as e:
+            _root_store_broken(e)
+            raise Refused(409, "the Hub's second-factor files cannot be used just now") from None
+        if not spent:
             raise Refused(403, "invalid or expired enrolment code", field="enrol_code")
-        root_mfa.refund(uid, stamp)
+        _refund(uid, stamp)
     demo.stop()
-    secret, recovery = root_mfa.begin(uid)
+    try:
+        secret, recovery = root_mfa.begin(uid)
+    except root_mfa.RootMfaError as e:
+        _root_store_broken(e)
+        raise Refused(429, str(e)) from None
     return {"secret": secret, "uri": mfa.provisioning_uri(secret, str(root_u.get("username") or "")),
             "recovery_codes": recovery}
 
@@ -2541,6 +2579,9 @@ def _enterprise_mfa_enrol_confirm(req: dict) -> dict:
     from .enterprise import root_mfa, users
     uid = _text(req, "user_id", 128, word=True)
     _self_session(req, uid)
+    root_u = _root_user(uid)
+    if root_u is None or root_u.get("active") is not True or (root_u.get("source") or "local") != "local":
+        raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
     code = req.get("code")
     if not isinstance(code, str) or not code.strip():
         raise Refused(400, "code is required", field="code")
@@ -2549,9 +2590,14 @@ def _enterprise_mfa_enrol_confirm(req: dict) -> dict:
     except Refused:
         raise Refused(429, "account is temporarily locked due to failed attempts") from None
     demo.stop()
-    if not root_mfa.confirm(uid, code):
+    try:
+        done = root_mfa.confirm(uid, code)
+    except root_mfa.RootMfaError as e:
+        _root_store_broken(e)
+        raise Refused(409, "the Hub's second-factor files cannot be used just now") from None
+    if not done:
         raise Refused(400, "invalid TOTP verification code", field="code")
-    root_mfa.refund(uid, stamp)
+    _refund(uid, stamp)
     if not users.set_mfa_marker(uid, True):
         log.warning("setup helper: the MFA marker of account %s was not written", uid)
     _clear_user_seals(uid)              # sessions sealed under the earlier factor end with it
@@ -2565,7 +2611,11 @@ def _enterprise_mfa_enrol_code(req: dict) -> dict:
     root_u = _root_user(uid)
     if root_u is None or (root_u.get("source") or "local") != "local":
         raise Refused(400, "MFA of an SSO account is handled by its identity provider", field="user_id")
-    code, until = root_mfa.issue_enrol_code(uid)
+    try:
+        code, until = root_mfa.issue_enrol_code(uid)
+    except root_mfa.RootMfaError as e:
+        _root_store_broken(e)
+        raise Refused(409, "the Hub's second-factor files cannot be used just now") from None
     return {"enrol_code": code, "expires_at": int(until), "ttl_s": root_mfa.ENROL_CODE_TTL_S}
 
 

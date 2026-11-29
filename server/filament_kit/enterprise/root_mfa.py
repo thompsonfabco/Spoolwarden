@@ -5,8 +5,9 @@ factors it relies on, with secrets the kit server cannot read.
   which the kit unit reads (I13). It never goes to the kit unit and never into a backup; after a restore to another
   host root's seeds cannot be read, and those accounts enrol again (fail closed).
 - The seed store, root-mfa/store.xml (root:root 600): for each account its seed (AES-GCM under that key), recovery code
-  hashes, the last accepted step, a pending enrolment, the administrator-issued enrolment code (I11, hash only) and the
-  helper's own failure count.
+  hashes, the last accepted step, a pending enrolment and the administrator-issued enrolment code (I11, hash only);
+  the helper's own failure counts sit beside it in root-mfa/fails.xml. Entries exist only for accounts root knows and
+  only after a root-checked step; both files are bounded (MAX_PENDING, MAX_FAIL_ACCOUNTS, MAX_FILE_BYTES).
 - Enrolment happens here: begin() makes the seed and the recovery codes and hands them out once (the kit shows the
   QR code and keeps no copy: the known limit is that moment, when the kit sees the seed it shows); confirm() takes it
   only with a valid code from it. A first enrolment needs the enrolment code.
@@ -42,6 +43,12 @@ _MAX_FAILS_KEPT = 64
 ENROL_PENDING_TTL_S = 600.0     # a begun enrolment must be confirmed within this
 ENROL_CODE_TTL_S = 15 * 60      # an administrator's enrolment code (I11)
 RECOVERY_CODES = 10
+# Bounds of the two files (F-066 round 3): entries are made only for accounts root knows, after a root-checked step
+# (the enrolment code or a factor root holds); expired ones are pruned at every write; a write that would pass the read
+# cap is refused (the file stays as it was), so the file can never grow past what it can be read back at.
+MAX_PENDING = 32                # enrolments begun and not yet confirmed, all accounts together (one per account)
+MAX_FAIL_ACCOUNTS = 2000        # accounts with failures kept (the oldest go first)
+MAX_FILE_BYTES = 2 * 1024 * 1024
 
 # Owner, group and mode of each file here (P2): this module's entry of the root file table (perms.TABLE).
 FOLDER = "root-mfa"
@@ -50,9 +57,10 @@ PERMS = {
     f"{FOLDER}/mfa.key": ("root", "root", 0o600),
     f"{FOLDER}/store.xml": ("root", "root", 0o600),
     f"{FOLDER}/store.lock": ("root", "root", 0o600),
+    f"{FOLDER}/fails.xml": ("root", "root", 0o600),
 }
 # never in a backup (E11 a): the key; without it the store is unreadable, so a restore brings no seed back
-BACKUP_EXCLUDE = (f"{FOLDER}/mfa.key", f"{FOLDER}/store.lock")
+BACKUP_EXCLUDE = (f"{FOLDER}/mfa.key", f"{FOLDER}/store.lock", f"{FOLDER}/fails.xml")
 
 _LOCK = threading.RLock()
 
@@ -67,6 +75,11 @@ def _dir() -> Path:
 
 def _path() -> Path:
     return _dir() / "store.xml"
+
+
+def _fails_path() -> Path:
+    """The helper's failure counts, apart from the factors: a damaged count never takes a factor with it."""
+    return _dir() / "fails.xml"
 
 
 def _key_path() -> Path:
@@ -214,15 +227,43 @@ def _render(state: dict[str, dict]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def _load() -> dict[str, dict]:
+def _read(path: Path) -> dict[str, dict]:
     try:
-        return _parse(_read_nofollow(_path()))
+        raw = _read_nofollow(path, max_bytes=MAX_FILE_BYTES + 1)
     except OSError as exc:
-        raise RootMfaError(f"the second-factor store cannot be read ({type(exc).__name__})") from exc
+        raise RootMfaError(f"{path.name} cannot be read ({type(exc).__name__})") from exc
+    if len(raw) > MAX_FILE_BYTES:
+        raise RootMfaError(f"{path.name} is larger than it may be")
+    return _parse(raw)
+
+
+def _write(path: Path, state: dict[str, dict]) -> None:
+    data = _render(state)
+    if len(data) > MAX_FILE_BYTES:
+        raise RootMfaError(f"{path.name} would be larger than it may be; nothing was written")
+    _write_atomic(path, data, 0o600)
+
+
+def _prune(state: dict[str, dict], now: float) -> None:
+    """Expired pending enrolments and enrolment codes go; an entry left with nothing in it goes."""
+    for uid in list(state):
+        e = state[uid]
+        if e.get("pending") and float(e.get("pending_until") or 0) <= now:
+            e["pending"], e["pending_recovery"], e["pending_until"] = "", [], 0.0
+        if e.get("code_hash") and float(e.get("code_until") or 0) <= now:
+            e["code_hash"], e["code_until"] = "", 0.0
+        e["fails"] = []
+        if not (e.get("enrolled") or e.get("secret") or e.get("pending") or e.get("code_hash")):
+            del state[uid]
+
+
+def _load() -> dict[str, dict]:
+    return _read(_path())
 
 
 def _save(state: dict[str, dict]) -> None:
-    _write_atomic(_path(), _render(state), 0o600)
+    _prune(state, time.time())
+    _write(_path(), state)
 
 
 def _entry(state: dict, user_id: str) -> dict:
@@ -252,8 +293,7 @@ def clear(user_id: str) -> None:
         state = _load()
         if user_id not in state:
             return
-        fails = state[user_id].get("fails") or []
-        state[user_id] = _blank() | {"fails": fails}
+        state[user_id] = _blank()
         _save(state)
 
 
@@ -302,6 +342,11 @@ def begin(user_id: str) -> tuple[str, list[str]]:
     plain, hashes = mfa.generate_recovery_codes(RECOVERY_CODES)
     with _FileLock(readonly=False):
         state = _load()
+        now = time.time()
+        _prune(state, now)
+        others = sum(1 for uid, x in state.items() if uid != user_id and x.get("pending"))
+        if others >= MAX_PENDING:
+            raise RootMfaError("too many enrolments are waiting to be confirmed; try again in a few minutes")
         e = _entry(state, user_id)
         e["pending"], e["pending_recovery"] = _seal(user_id, secret), list(hashes)
         e["pending_until"] = time.time() + ENROL_PENDING_TTL_S
@@ -362,40 +407,50 @@ def _left(fails: list[float], now: float) -> float:
     return max(0.0, max(fails) + min(DELAY_CAP_S, 2.0 ** (len(fails) - FREE_FAILS)) - now)
 
 
+def _load_fails() -> dict[str, dict]:
+    return _read(_fails_path())
+
+
+def _save_fails(state: dict[str, dict], now: float) -> None:
+    kept = {uid: {**_blank(), "fails": _live_fails(e, now)} for uid, e in state.items() if _live_fails(e, now)}
+    if len(kept) > MAX_FAIL_ACCOUNTS:
+        newest = sorted(kept, key=lambda uid: max(kept[uid]["fails"]), reverse=True)[:MAX_FAIL_ACCOUNTS]
+        kept = {uid: kept[uid] for uid in newest}
+    _write(_fails_path(), kept)
+
+
 def wait_left(user_id: str, now: float | None = None) -> float:
     """Seconds this account must still wait before the helper checks another password or code of it (0: none)."""
     now = time.time() if now is None else now
     with _FileLock(readonly=True):
-        e = _load().get(user_id)
+        e = _load_fails().get(user_id)
     return _left(_live_fails(e, now), now)
 
 
 def reserve(user_id: str) -> float | None:
     """One try, counted as a failure before it is checked (refund() takes it back when it was right); None while the
-    account's delay runs. Check and count are one step under the lock, so parallel tries each count."""
+    account's delay runs. Check and count are one step under the lock, so parallel tries each count. The caller gates
+    only accounts root knows (setup_helper._helper_gate)."""
     now = time.time()
     with _FileLock(readonly=False):
-        state = _load()
-        e = _entry(state, user_id)
-        fails = _live_fails(e, now)
+        state = _load_fails()
+        fails = _live_fails(state.get(user_id), now)
         if _left(fails, now) > 0:
             return None
-        e["fails"] = (fails + [now])[-_MAX_FAILS_KEPT:]
-        _save(state)
+        state[user_id] = {**_blank(), "fails": (fails + [now])[-_MAX_FAILS_KEPT:]}
+        _save_fails(state, now)
     return now
 
 
 def refund(user_id: str, stamp: float, *, clear_all: bool = False) -> None:
+    now = time.time()
     with _FileLock(readonly=False):
-        state = _load()
+        state = _load_fails()
         e = state.get(user_id)
         if e is None:
             return
-        if clear_all:
-            e["fails"] = []
-        else:
-            fails = list(e.get("fails") or [])
-            if stamp in fails:
-                fails.remove(stamp)
-            e["fails"] = fails
-        _save(state)
+        fails = [] if clear_all else list(e.get("fails") or [])
+        if stamp in fails:
+            fails.remove(stamp)
+        e["fails"] = fails
+        _save_fails(state, now)
