@@ -681,6 +681,66 @@ def test_p2_every_settings_and_enterprise_state_name_in_the_code_is_in_the_table
     assert missing == {}, "\n".join(f"{k}: {', '.join(v)}" for k, v in sorted(missing.items()))
 
 
+# ---------------------------------------------------------------- round 3 (refuter a-R02)
+
+
+def test_f077_disable_login_fails_loudly_when_root_gives_up_on_the_event_stores_lock(kit, monkeypatch, capsys):
+    """Refuter a-R02 #1: with the service user holding state/events/.lock, root's `enterprise disable-login` saved
+    the policy, dropped its audit event in event_sink._write and exited 0 (E9, E13)."""
+    from filament_kit import cli
+    events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})      # the store exists
+    held = os.open(kit / "state" / "events" / ".lock", os.O_RDWR)
+    fcntl.flock(held, fcntl.LOCK_EX)                     # the service user holds the store's lock
+    _fake_root(monkeypatch)
+    _short_root_wait(monkeypatch)
+    out: list = []
+
+    def run():
+        try:
+            out.append(cli.main(["enterprise", "disable-login", "--yes"]))
+        except BaseException as e:  # noqa: BLE001 - the test looks at what it is
+            out.append(e)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(20)
+    os.close(held)
+    t.join(10)
+    monkeypatch.undo()
+    assert out and out[0] != 0, "disable-login reported success though its audit event was not written"
+    assert isinstance(out[0], int), f"an uncaught {type(out[0]).__name__}, not an error exit"
+    assert "was not written" in capsys.readouterr().err
+
+
+def test_p1_root_never_reads_a_state_file_that_is_a_second_name_of_another_file(kit, monkeypatch):
+    """Refuter a-R02 #2 (E13): with fs.protected_hardlinks=0 the service user hard-links a root-only file into its
+    state folder; root's statexml read took it and wrote its content into a new XML form the service user owns."""
+    from filament_kit.profiles import statexml
+    secret = kit / "etc" / "reader-setup.json"
+    secret.write_text('{"dir": "v1", "token": "ROOT-SECRET"}\n')
+    os.chmod(secret, 0o600)
+    lib = kit / "state" / "library"
+    lib.mkdir(parents=True)
+    os.link(secret, lib / "current.json")                # what the service user can do with protected_hardlinks=0
+    _fake_root(monkeypatch)
+    got = statexml.read(lib / "current.json", keep_version=True)
+    monkeypatch.undo()
+    assert got is None or "ROOT-SECRET" not in str(got)
+    assert not (lib / "current.xml").exists() or b"ROOT-SECRET" not in (lib / "current.xml").read_bytes()
+
+
+def test_p1_root_still_moves_a_plain_json_state_file_to_its_xml_form(kit, monkeypatch):
+    """E13's exception: root's own move names the file twice for a moment and is not refused."""
+    from filament_kit.profiles import statexml
+    lib = kit / "state" / "library"
+    lib.mkdir(parents=True)
+    (lib / "current.json").write_text('{"dir": "v1"}\n')
+    _fake_root(monkeypatch)
+    got = statexml.read(lib / "current.json")
+    monkeypatch.undo()
+    assert got is not None and got.get("dir") == "v1"
+    assert (lib / "current.xml").is_file() and os.stat(lib / "current.xml").st_nlink == 1
+
+
 # ---------------------------------------------------------------- F-107: the root units' confinement
 
 
@@ -733,8 +793,6 @@ NONROOT = "the branch for a process that is not root; root took the safe_fs bran
 TRUSTED = "the trusted root itself (the state or settings folder), whose parent only root changes"
 OPERATOR = "a path the operator names on the command line (sudo's own user chose it)"
 PRIMITIVE = "the anchoring primitive: opens a trusted base without following its last part"
-DIR_FD = "a _Dir method: relative to the store folder's descriptor on POSIX (the path form is Windows only)"
-WEB = "the module helpers for the web unit's own files (web/event_outbox.py, web/push.py: never root) and Windows"
 NOFILE = "reads no file and writes none"
 ROOTONLY = "a root-only folder (the backups folder, /run/filament-kit-setup): no service user can plant a name"
 
@@ -763,8 +821,6 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("apply.py", "_write_enterprise_egress", ".unlink"): (1, SYS + " (the kit unit's drop-in)"),
     ("apply.py", "write_hub_dropin", ".rmdir"): (1, SYS),
     ("apply.py", "write_hub_dropin", ".unlink"): (1, SYS),
-    ("bridge/printer_report.py", "read_saved", "os.open"): (1, "the kit server's read (setup console), never root"),
-    ("bridge/printer_report.py", "save", ".unlink"): (1, NONROOT + " (_drop_old_as_root)"),
     ("cli.py", "_run_removal", "open"): (1, "uninstall's own stdin file in its mkdtemp folder"),
     ("cli.py", "cmd_cert", ".mkdir"): (2, ETC),
     ("cli.py", "cmd_library_add", "open"): (1, OPERATOR + "; read only"),
@@ -812,17 +868,6 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("enterprise/secrets_store.py", "commit_new_kek", "os.replace"): (1, ETC),
     ("enterprise/sessions.py", "_SealsLock.__enter__", ".mkdir"): (1, ETC),
     ("enterprise/sessions.py", "_SealsLock.__enter__", "os.open"): (1, ETC + " (and the owner is checked)"),
-    ("events.py", "EventStore._atomic", ".unlink"): (1, DIR_FD),
-    ("events.py", "EventStore._ensure_root", ".chmod"): (1, DIR_FD),
-    ("events.py", "EventStore._heal", ".unlink"): (1, DIR_FD),
-    ("events.py", "EventStore.prune", ".unlink"): (1, DIR_FD),
-    ("events.py", "_Dir.__init__", ".mkdir"): (1, WIN),
-    ("events.py", "_Dir.chmod", "os.chmod"): (1, WIN),
-    ("events.py", "_Dir.chown", "os.lchown"): (1, WIN),
-    ("events.py", "_Dir.unlink", "os.unlink"): (1, WIN),
-    ("events.py", "_open", "os.open"): (1, WEB),
-    ("events.py", "_replace", "os.replace"): (1, WEB),
-    ("events.py", "_sync_dir", "os.open"): (1, WEB),
     ("nofollow.py", "open_dir", "os.open"): (1, PRIMITIVE),
     ("pairing.py", "_locked", ".mkdir"): (1, TRUSTED),
     ("pairing.py", "_refuse_links", "os.open"): (1, NONROOT),
@@ -865,20 +910,18 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ('apply.py', '_Exec.write', 'cmd:chown'): (1, "root's own system paths (the unit files and drop-ins it wrote)"),
     ('apply.py', '_station_pairing_owner', 'cmd:chown'): (3, '/etc/filament-kit-station is root:station 0750: the station user cannot plant a name there'),
     ('apply.py', '_station_voice', 'cmd:chmod'): (1, "root's /opt resources folder"),
-    ('demo/__init__.py', 'leave', 'shutil.rmtree'): (1, "shutil.rmtree avoids link attacks (fd based) and state/demo sits in the state folder, whose parent is root's"),
-    ('demo/__init__.py', 'recorded', '.mkdir'): (1, NONROOT),
-    ('demo/__init__.py', 'start', '.mkdir'): (1, TRUSTED),
-    ('demo/__init__.py', 'start', 'tempfile.mkstemp'): (1, "latent: start() cannot run (MOUNTABLE False); the marker's rename and unlink go through safe_fs"),
-    ('events.py', 'EventStore._append', '.open'): (2, DIR_FD),
-    ('events.py', 'EventStore._atomic', '.open'): (1, DIR_FD),
-    ('events.py', '_Dir.read', '.open'): (1, DIR_FD),
-    ('events.py', '_FileLock._open', '.open'): (1, DIR_FD),
-    ('profiles/statexml.py', '_open_read', 'os.open'): (1, NONROOT),
-    ('profiles/statexml.py', 'write_plain', '.mkdir'): (1, "a build's temp folder, not the state folder"),
     ('safe_fs.py', 'link', 'os.link'): (2, NONROOT),
     ('safe_fs.py', 'link', 'os.unlink'): (1, NONROOT + " (a link swapped in at the source: its new name removed)"),
     ('safe_fs.py', 'rename', 'os.replace'): (1, NONROOT),
     ('safe_fs.py', 'unlink', '.unlink'): (1, NONROOT),
+    ("safe_fs.py", "chmod", "os.chmod"): (1, NONROOT + " (the gateway: as root it is change())"),
+    ("safe_fs.py", "chown", "os.lchown"): (1, NONROOT + " (the gateway: as root it is change())"),
+    ("safe_fs.py", "fsync_dir", "os.open"): (1, NONROOT + " (the gateway; read-only folder open)"),
+    ("safe_fs.py", "makedirs", ".mkdir"): (1, NONROOT + " (the gateway: as root open_dir_of(create=True))"),
+    ("safe_fs.py", "open_path", "os.open"): (1, NONROOT + " (the gateway: as root open_file through the folder)"),
+    ("safe_fs.py", "open_read", "os.open"): (1, NONROOT + " (the gateway: as root open_file through the folder)"),
+    ("safe_fs.py", "rmtree", "shutil.rmtree"): (1, "shutil.rmtree works by descriptors and never follows a link "
+                                                  "(avoids_symlink_attacks); a link at the top is refused first"),
     ('web_access.py', '_copy', 'shutil.copyfileobj'): (1, 'copies between two descriptors'),
     ('web_access.py', 'migrate', '.mkdir'): (1, TRUSTED),
     ('web_access.py', 'pair', '.mkdir'): (1, TRUSTED),
@@ -895,7 +938,6 @@ NET = '`.open` here is a network opener (urllib, ldap3, http), not a file'
 CLI_OWN = 'a file the operator names on the command line, or a read only'
 ROOT_SYS = "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there"
 GROUP_F = 'group f owns it (E2: backup.py, backup.sh, the restore and its upload); their F-097..F-104 work'
-BYROLE = "listed by its role, not traced call by call (X-a-05): its writes are the kit server's (User=filament-kit) and a root command reaches them only for files directly in the state folder or the settings folder"
 TOOL = 'release and build tooling, run by a developer or CI on their own checkout'
 READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
 
@@ -925,17 +967,17 @@ MODULE_REASON: dict[str, str] = {
     'intake.py': K,
     'intake_history.py': K,
     'languages.py': READ,
-    'library.py': BYROLE,
+    'library.py': "traced (X-a-05): root reaches it in-process from `modules apply` (apply._library_missing -> load: the pointers through statexml, index.json and the owner's entries through safe_fs.read_bytes/is_file) and from `catalog token` (write_token/remove_token: etc/github_token, the settings folder, root's). The listed writes below state/library (update, rollback, adopt, add, remove_local, _prune, _drop_state) run as filament-kit: the library unit is User=filament-kit and the CLI wrapper runs `catalog update/rollback/add/adopt` through runuser",
     'local_intake_install.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (the local reader's /opt folder and its unit)",
     'local_reader.py': "the local reader's token in the settings folder (root's) and its HTTP",
     'menu_ui.py': 'the terminal (/dev/tty), no state file',
     'orders_import.py': CLI_OWN,
     'output.py': 'no file: `install` is a word in a printed command, terminal size',
-    'profiles/builds.py': BYROLE,
-    'profiles/generate.py': BYROLE,
-    'profiles/lines.py': BYROLE,
-    'profiles/updates.py': BYROLE,
-    'reader_config.py': BYROLE,
+    'profiles/builds.py': "traced (X-a-05): the build unit and `presets` commands run as filament-kit (the CLI wrapper's runuser default); root reaches only request_rebuild (from `config`), which writes through pairing._write_atomic and make_state_dir (safe_fs as root)",
+    'profiles/generate.py': 'traced (X-a-05): its writes are called only from builds.run_build (the build job, filament-kit); root imports it for constants (profiles/index.py)',
+    'profiles/lines.py': 'traced (X-a-05): the `lines` commands (run as filament-kit by the wrapper) and the kit server; no root command writes the line store',
+    'profiles/updates.py': 'traced (X-a-05): called only from builds.apply_updates (`presets updates`, run as filament-kit by the wrapper)',
+    'reader_config.py': 'traced (X-a-05): imported only by the kit server (setup_console/device_tab.py) and the web unit (web/reader.py); no root process writes reader-config.xml',
     'reader_flash.py': "the pending flash in the settings folder (root's): O_EXCL | O_NOFOLLOW",
     'reader_setup.py': 'the reader build for the sudo user: a mkdtemp copy handed to them (follow_symlinks=False), and an output file they named',
     'reader_tokens.py': "a read only (O_NOFOLLOW where it matters), nothing is changed (and the kit's own token store)",
@@ -1335,8 +1377,19 @@ def _classify(c: ast.Call, aliases: dict[str, str] | None = None) -> str | None:
     a = f.attr
     base = aliases.get(base, base) if base else base
     if base in ("os", "shutil", "io", "builtins", "tempfile", "sqlite3"):
-        if base == "os" and a in OS_OPS and {k.arg for k in c.keywords} & {"dir_fd", "src_dir_fd", "dst_dir_fd"}:
-            return None                                       # relative to a descriptor
+        kws = {k.arg: k.value for k in c.keywords}
+        if base == "os" and a in OS_OPS and kws.keys() & {"dir_fd", "src_dir_fd", "dst_dir_fd"}:
+            # relative to a descriptor, but still able to follow a link at the last name (E12): os.open needs a
+            # no-follow flag, chmod/chown/link/stat follow_symlinks=False; mkdir/unlink/rename/replace never follow
+            if a == "open" and len(c.args) > 1:
+                names = {x.id for x in ast.walk(c.args[1]) if isinstance(x, ast.Name)} | \
+                        {x.attr for x in ast.walk(c.args[1]) if isinstance(x, ast.Attribute)}
+                safe = any("nofollow" in x.lower() for x in names) or names & {"_WALK", "_NODE"}
+                return None if safe else "os.open(dir_fd, follows)"
+            if a in ("chmod", "chown", "lchown", "link", "stat"):
+                fs = kws.get("follow_symlinks")
+                return None if isinstance(fs, ast.Constant) and fs.value is False else f"os.{a}(dir_fd, follows)"
+            return None
         return _op(base, a)
     if base in SAFE_BASES:
         return None
@@ -1361,6 +1414,11 @@ def _sites_in(src: str, mod: str = "<snippet>") -> collections.Counter:
                 op = _classify(ch, aliases)
                 if op:
                     found[(mod, q or "<module>", op)] += 1
+            if isinstance(ch, (ast.Assign, ast.AnnAssign)) and isinstance(ch.value, (ast.List, ast.Tuple)):
+                fake = ast.Call(func=ast.Name(id="_", ctx=ast.Load()), args=[ch.value], keywords=[])
+                cmd = _command(fake)            # a command list kept in a variable and run later (E12)
+                if cmd:
+                    found[(mod, q or "<module>", cmd)] += 1
             visit(ch, q)
     visit(tree, "")
     return found
@@ -1410,8 +1468,186 @@ def test_p1_the_classifier_sees_path_io_aliased_and_command_file_operations(snip
     assert sum(_sites_in(snippet).values()) >= 1, snippet
 
 
-def test_p1_the_event_store_has_no_path_based_operation_left_on_posix():
-    """events.py: every listed site is a _Dir method or a Windows/web-unit helper, none in the store's own code."""
-    for (mod, qual, _op), (_n, reason) in ALLOW.items():
-        if mod == "events.py":
-            assert reason in (DIR_FD, WIN, WEB), qual
+def test_p1_the_scope_modules_have_no_listed_site_left():
+    """The SCOPE modules (below) are held by construction, so the walk finds nothing in them and lists nothing."""
+    assert not [k for k in _sites() if k[0] in SCOPE]
+    assert not [k for k in _listed() if k[0] in SCOPE]
+
+
+# ---------------------------------------------------------------- P1 by construction (E12)
+#
+# The modules in SCOPE (the ones root runs against folders a service account owns, whose file operations were made
+# safe in this work) reach the file system ONLY through the wrapper modules safe_fs and nofollow, which are reviewed
+# and tested directly. The test does not look for call shapes: it fails on any name a scope module takes from os,
+# shutil, pathlib, zipfile, tarfile, sqlite3, tempfile, io, glob, fcntl, subprocess, importlib, builtins or an XML
+# parser module (by import, alias, from-import, getattr, __import__) that is not on the short reasoned list below, on
+# the builtin open, and on any of Path's file-system methods used on any object but the wrappers. A package function it
+# calls that touches the file system itself must be on AREA_WRAPPERS. The rest of the package stays under the listed
+# walk above (OTHER_SITES): extending SCOPE is the lead's call (report a-03).
+
+SCOPE = ("events.py", "profiles/statexml.py", "demo/__init__.py", "bridge/printer_report.py")
+WRAPPERS = ("safe_fs.py", "nofollow.py")
+FORBIDDEN = {"os", "shutil", "pathlib", "zipfile", "tarfile", "sqlite3", "tempfile", "io", "glob", "fcntl", "subprocess",
+             "importlib", "builtins", "xml", "defusedxml", "codecs", "mmap"}
+OS_NAMES_OK = {   # descriptor-only operations, constants and process facts: none takes a path
+    "name", "sep", "environ", "getpid", "geteuid", "getuid", "getgid", "stat_result", "fstat", "fchmod", "fchown",
+    "fsync", "close", "read", "write", "lseek", "ftruncate", "fdopen", "dup", "set_blocking", "path"}
+OS_PATH_OK = {"abspath", "join", "basename", "dirname", "normpath", "split", "splitext"}     # string helpers only
+NAMES_OK = {
+    "pathlib": {"Path", "PurePath", "PurePosixPath"},        # the type: its file-system methods are refused below
+    "fcntl": {"LOCK_EX", "LOCK_SH", "LOCK_UN", "LOCK_NB"},   # constants: the flock itself is safe_fs.flock
+    "xml.etree.ElementTree": {"Element", "SubElement", "fromstring", "tostring", "indent", "ParseError",
+                              "ElementTree"},                # parse bytes, write to an open file; no ET.parse(path)
+    "defusedxml.ElementTree": {"fromstring", "ParseError"},  # bytes only
+    "defusedxml": {"DefusedXmlException"},
+    "tempfile": {"gettempdir"},     # a name only: the demo's lock path in /tmp (X-a-06; root's wait on it is bounded)
+}
+PATH_FS = {"open", "read_text", "read_bytes", "write_text", "write_bytes", "mkdir", "unlink", "touch", "chmod", "lchmod",
+           "iterdir", "glob", "rglob", "exists", "is_file", "is_dir", "is_symlink", "stat", "lstat", "resolve",
+           "samefile", "rmdir", "symlink_to", "hardlink_to", "readlink", "walk", "lchown", "chown", "is_mount",
+           "is_fifo", "is_socket", "is_block_device", "is_char_device", "expanduser", "absolute"}
+AREA_WRAPPERS = {   # package functions a scope module may call that touch the file system themselves, with why
+    ("pairing", "_write_atomic"): "as root every step through safe_fs (X-02), tested in g1 and test_root_links",
+    ("pairing", "make_state_dir"): "as root each part made through its parent's descriptor (safe_fs.open_dir_of)",
+    ("inventory", "seed"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
+    ("printers", "seed_usage"): "the demo's sample, written only by demo.start(), which refuses first (MOUNTABLE False)",
+}
+OWN_OBJECTS = {"safe_fs", "nofollow"}
+
+
+def _os_name_ok(name: str) -> bool:
+    return name in OS_NAMES_OK or name.startswith(("O_", "SEEK_", "W_OK", "R_OK"))
+
+
+def _scope_problems(src: str, mod: str = "<snippet>", funcs_with_fs: dict | None = None) -> list[str]:
+    """What breaks the scope rule in `src` (empty when it reaches the file system only through the wrappers)."""
+    tree = ast.parse(src)
+    bound: dict[str, str] = {}                  # local name -> forbidden module it stands for
+    pkg_alias: dict[str, str] = {}              # local name -> package module stem
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                top = a.name.split(".")[0]
+                if top in FORBIDDEN:
+                    bound[a.asname or top] = a.name if a.asname else top
+        elif isinstance(n, ast.ImportFrom) and n.module and n.level == 0 and n.module.split(".")[0] in FORBIDDEN:
+            ok = NAMES_OK.get(n.module, set()) | ({x for x in OS_NAMES_OK} if n.module == "os" else set())
+            for a in n.names:
+                if a.name not in ok:
+                    out.append(f"{mod}:{n.lineno} from {n.module} import {a.name}")
+        elif isinstance(n, ast.ImportFrom) and n.level >= 1:
+            for a in n.names:
+                pkg_alias[a.asname or a.name] = a.name
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in bound:
+            m = bound[n.value.id]
+            if m == "os":
+                if not _os_name_ok(n.attr):
+                    out.append(f"{mod}:{n.lineno} os.{n.attr}")
+            elif n.attr not in NAMES_OK.get(m, set()):
+                out.append(f"{mod}:{n.lineno} {m}.{n.attr}")
+        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Attribute) and n.value.attr == "path" \
+                and isinstance(n.value.value, ast.Name) and bound.get(n.value.value.id) == "os":
+            if n.attr not in OS_PATH_OK:
+                out.append(f"{mod}:{n.lineno} os.path.{n.attr}")
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            if n.func.id in ("open", "__import__", "exec", "eval"):
+                out.append(f"{mod}:{n.lineno} {n.func.id}()")
+            elif n.func.id == "getattr" and n.args and isinstance(n.args[0], ast.Name) and n.args[0].id in bound:
+                m = bound[n.args[0].id]
+                key = n.args[1].value if len(n.args) > 1 and isinstance(n.args[1], ast.Constant) else None
+                if not (isinstance(key, str) and (_os_name_ok(key) if m == "os" else key in NAMES_OK.get(m, set()))):
+                    out.append(f"{mod}:{n.lineno} getattr({m}, {key!r})")
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            recv = n.func.value.id if isinstance(n.func.value, ast.Name) else None
+            a = n.func.attr
+            if recv in OWN_OBJECTS or recv in bound:
+                pass
+            elif a in PATH_FS or (a in ("rename", "replace") and len(n.args) == 1 and not n.keywords):
+                out.append(f"{mod}:{n.lineno} .{a}() (a Path file-system method)")
+            if recv in pkg_alias and funcs_with_fs is not None:
+                stem = pkg_alias[recv]
+                if a in funcs_with_fs.get(stem, set()) and (stem, a) not in AREA_WRAPPERS:
+                    out.append(f"{mod}:{n.lineno} {stem}.{a}() touches the file system itself")
+    return out
+
+
+def _functions_with_fs() -> dict[str, set[str]]:
+    """Per package module stem: its top-level functions that touch the file system directly (any name the scope rule
+    refuses), so a scope module calling one is caught."""
+    out: dict[str, set[str]] = {}
+    for mod in _all_modules():
+        if mod in WRAPPERS:
+            continue
+        tree = ast.parse((PKG / mod).read_text(encoding="utf-8"))
+        names = set()
+        for f in tree.body:
+            if isinstance(f, ast.FunctionDef):
+                body = ast.Module(body=[f], type_ignores=[])
+                hdr = "".join(ast.unparse(x) + "\n" for x in tree.body if isinstance(x, (ast.Import, ast.ImportFrom)))
+                if _scope_problems(hdr + ast.unparse(body)):
+                    names.add(f.name)
+        out.setdefault(Path(mod).stem, set()).update(names)
+    return out
+
+
+def test_p1_scope_modules_reach_the_file_system_only_through_the_wrappers():
+    fs = _functions_with_fs()
+    problems = [p for mod in SCOPE for p in _scope_problems((PKG / mod).read_text(encoding="utf-8"), mod, fs)]
+    assert problems == [], "file-system access outside safe_fs/nofollow:\n" + "\n".join(problems)
+
+
+@pytest.mark.parametrize("snippet", [
+    "import os\ndef f(n, d):\n    os.chmod(n, 0o777, dir_fd=d)\n",
+    "import os\ndef f(a, b, d):\n    os.link(a, b, src_dir_fd=d, dst_dir_fd=d)\n",
+    "import os\ndef f(n, d):\n    os.open(n, os.O_WRONLY | os.O_TRUNC, dir_fd=d)\n",
+    "import subprocess\ndef f(p):\n    cmd = ['chown', 'root', str(p)]\n    subprocess.run(cmd)\n",
+    "def f(p):\n    p.open('w')\n",
+    "import io\ndef f(p):\n    io.open(p, 'w')\n",
+    "from os import chmod\ndef f(p):\n    chmod(p, 0o777)\n",
+    "import os as o\ndef f(p):\n    o.unlink(p)\n",
+    "import os\ndef f(p):\n    getattr(os, 'unlink')(p)\n",
+    "def f(p):\n    __import__('os').unlink(p)\n",
+    "import importlib\ndef f(p):\n    importlib.import_module('shutil').rmtree(p)\n",
+    "import os\ndef f(p):\n    return os.path.exists(p)\n",
+    "def f(p):\n    return open(p).read()\n",
+    "import xml.etree.ElementTree as ET\ndef f(p):\n    return ET.parse(p)\n",
+])
+def test_p1_the_scope_rule_refuses_every_way_to_the_file_system(snippet):
+    assert _scope_problems(snippet), snippet
+
+
+def test_p1_the_scope_rule_lets_descriptor_work_and_the_wrappers_through():
+    ok = ("import os\nimport stat\nfrom pathlib import Path\nfrom . import safe_fs\n"
+          "def f(p: Path, fd):\n    st = os.fstat(fd)\n    os.fchmod(fd, 0o644)\n    safe_fs.unlink(p / 'x')\n"
+          "    return Path(os.path.abspath(p)).name, getattr(os, 'O_NOFOLLOW', 0), stat.S_ISREG(st.st_mode)\n")
+    assert _scope_problems(ok) == []
+
+
+_LINKY = {"chmod", "chown", "lchown", "link", "stat", "utime", "getxattr", "setxattr"}
+
+
+def test_p1_the_wrappers_never_follow_a_link_through_a_folder_descriptor():
+    """E12: a dir_fd= call is not safe by itself. In safe_fs and nofollow every os.open relative to a descriptor names
+    a no-follow flag (NOFOLLOW, or _WALK/_NODE which hold it) and every chmod/chown/link/stat there passes
+    follow_symlinks=False."""
+    bad = []
+    for mod in WRAPPERS:
+        for n in ast.walk(ast.parse((PKG / mod).read_text(encoding="utf-8"))):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                    and n.func.value.id == "os"):
+                continue
+            kws = {k.arg: k.value for k in n.keywords}
+            if not kws.keys() & {"dir_fd", "src_dir_fd", "dst_dir_fd"}:
+                continue
+            if n.func.attr == "open":
+                names = {x.id for x in ast.walk(n.args[1]) if isinstance(x, ast.Name)} | \
+                        {x.attr for x in ast.walk(n.args[1]) if isinstance(x, ast.Attribute)}
+                if not names & {"NOFOLLOW", "O_NOFOLLOW", "_WALK", "_NODE"}:
+                    bad.append(f"{mod}:{n.lineno} os.open without a no-follow flag")
+            elif n.func.attr in _LINKY:
+                fs = kws.get("follow_symlinks")
+                if not (isinstance(fs, ast.Constant) and fs.value is False):
+                    bad.append(f"{mod}:{n.lineno} os.{n.func.attr} follows a link")
+    assert bad == []
