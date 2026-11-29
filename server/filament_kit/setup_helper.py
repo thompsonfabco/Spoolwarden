@@ -1321,6 +1321,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
         if action == "delete" and role_id:
             if rbac.get_role(role_id) is not None and not rbac.is_subset_of(role_id, caller_role):
                 return "cannot delete role exceeding caller permissions"
+            if rbac.get_role(role_id) is not None and caller_role != "administrator" and rbac.is_admin_role(role_id):
+                return "only an administrator may delete an administrator-class role"
         elif action == "create":
             sections = req.get("sections")
             functions = req.get("functions") if req.get("functions") is not None else req.get("overrides")
@@ -1337,11 +1339,15 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
                 }
                 if not rbac.is_subset_of(cand_perms, caller_role):
                     return "cannot create role with permissions exceeding caller permissions"
+                if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
+                    return "only an administrator may create an administrator-class role"
         elif action == "update" and role_id:
             existing = rbac.get_role(role_id)
             if existing is not None:
                 if not rbac.is_subset_of(role_id, caller_role):
                     return "cannot modify role exceeding caller permissions"
+                if caller_role != "administrator" and rbac.is_admin_role(role_id):
+                    return "only an administrator may change an administrator-class role"
                 sections = req.get("sections")
                 functions = req.get("functions") if "functions" in req else req.get("overrides")
                 if (sections is None or isinstance(sections, dict)) and (functions is None or isinstance(functions, dict)):
@@ -1366,6 +1372,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
                     }
                     if not rbac.is_subset_of(cand_perms, caller_role):
                         return "cannot update role with permissions exceeding caller permissions"
+                    if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
+                        return "only an administrator may make a role administrator-class"
     return None
 
 

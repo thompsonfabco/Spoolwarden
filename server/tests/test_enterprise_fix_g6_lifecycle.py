@@ -934,3 +934,23 @@ def test_unreadable_disable_list_fails_closed():
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"<not-xml")
     assert service_accounts.verify_token(tok) is None
+
+
+def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles():
+    role = _all_rw_role()
+    rbac.create_role("helpers", "Helpers", {"spools": rbac.RO}, {})
+    rbac.create_role("sysadm", "Sys admins", {"system": rbac.RW}, {})
+    users.create_user("hal", "helpers", password=ADMIN_PW)
+    cases = [
+        {"action": "update", "id": "helpers", "sections": {"enterprise": "RW"}},      # role held by another user
+        {"action": "create", "id": "newadm", "name": "New", "sections": {"system": "RW"}},
+        {"action": "update", "id": "sysadm", "sections": {"spools": "RO"}},           # already admin-class
+        {"action": "delete", "id": "sysadm"},
+    ]
+    for req in cases:
+        msg = setup_helper._enterprise_subset_violation("enterprise_role_op", req, role, rbac, users)
+        assert msg and "administrator" in msg, req
+    for req in cases:
+        assert setup_helper._enterprise_subset_violation("enterprise_role_op", req, "administrator", rbac, users) is None
+    ok = {"action": "update", "id": "helpers", "sections": {"spools": "RW"}}
+    assert setup_helper._enterprise_subset_violation("enterprise_role_op", ok, role, rbac, users) is None
