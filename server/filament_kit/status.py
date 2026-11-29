@@ -515,6 +515,14 @@ def low_spools(cfg: dict | None = None) -> int | None:
         return sum(1 for c in events.conditions() if c["condition"]["key"].startswith("spool-low:"))
     except (events.EventError, OSError):
         return None
+    except Exception as exc:  # noqa: BLE001
+        try:
+            from .enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+            if isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError)):
+                return None
+        except ImportError:
+            pass
+        raise
 
 
 def alerts_rows(cfg: dict | None = None) -> Iterator[Row]:
@@ -584,9 +592,10 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
     try:
         from .enterprise.store import health
         row = health.status_row()
-    except Exception as e:  # noqa: BLE001 - a status view never fails because one row could not be built
-        yield Row(FAIL, f"Enterprise database status could not be read ({e.__class__.__name__}: {e})",
-                  "Check the database service: sudo spoolwarden enterprise db status",
+    except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
+        from .station.page import say
+        yield Row(FAIL, say("ent_db_unavailable_banner"),
+                  say("ent_db_check_unreachable_fix", command="spoolwarden"),
                   group="Hub", key="hub.enterprise-db")
         return
     raw_state = str(row.get("state") or "fail")

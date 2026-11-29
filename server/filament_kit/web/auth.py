@@ -521,8 +521,8 @@ def lan_only(app: Any, lan_cidrs: Iterable[str]) -> Any:
 
 def _is_store_unavailable(exc: BaseException) -> bool:
     try:
-        from ..enterprise.store.errors import StoreUnavailable
-        return isinstance(exc, StoreUnavailable)
+        from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+        return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
     except Exception:  # noqa: BLE001
         return False
 

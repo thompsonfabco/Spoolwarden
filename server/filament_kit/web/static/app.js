@@ -136,7 +136,10 @@ function says(e, o = {}) {
   if (!(e instanceof SW.HubError)) text = (e && e.message) || String(e);
   else if (e.timeout) text = SW.t("common_timeout");
   else if (e.unreachable) text = SW.t("common_hub_unreachable");
-  else if (isEntDbUnavailable(e)) text = entDbBannerText(e.text("")) || SW.t("shell_error_status", { status: e.status });
+  else if (e.status === 503 && (e.error === "ent_db_unavailable" || e.data?.error === "ent_db_unavailable")) {
+    text = (typeof window !== "undefined" && window.SW_TEXT && window.SW_TEXT.ent_db_unavailable_banner
+      ? SW.t("ent_db_unavailable_banner") : e.text("")) || SW.t("shell_error_status", { status: e.status });
+  }
   else if (e.status === 403 && e.error === "bad origin") text = SW.t("shell_error_bad_origin");
   else if (e.status === 403 && (e.error === "home network only" || e.data?.error === "home network only")) text = SW.t("common_offline_text");
   else if (e.status === 500) text = SW.t("shell_error_internal");

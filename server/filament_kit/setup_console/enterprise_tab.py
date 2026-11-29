@@ -430,7 +430,12 @@ def _serialize_credential(cred) -> dict:
     }
 
 
-def _redacted_sso(pol: dict | None = None, *, scim_token_set: bool | None = None) -> dict:
+def _redacted_sso(
+    pol: dict | None = None,
+    *,
+    scim_token_set: bool | None = None,
+    include_secrets: bool = True,
+) -> dict:
     """`scim_token_set` comes from the helper (`enterprise_sso_status`): the token hash is the helper role's."""
     if pol is None:
         pol = policy.load_policy()
@@ -438,14 +443,14 @@ def _redacted_sso(pol: dict | None = None, *, scim_token_set: bool | None = None
     ldap_cfg = pol.get("ldap") if isinstance(pol.get("ldap"), dict) else {}
     saml_cfg = pol.get("saml") if isinstance(pol.get("saml"), dict) else {}
     oidc_cfg = pol.get("oidc") if isinstance(pol.get("oidc"), dict) else {}
-    known = redact.known_values()
+    known = redact.known_values() if include_secrets else ()
     return {
         "ldap": {
             "enabled": bool(toggles.get("ldap_sso", False)),
-            "url": redact.text(str(ldap_cfg.get("url") or ""), known),
+            "url": redact.text(str(ldap_cfg.get("url") or ""), known) if known else str(ldap_cfg.get("url") or ""),
             "starttls": bool(ldap_cfg.get("starttls", False)),
             "bind_dn": str(ldap_cfg.get("bind_dn") or ""),
-            "bind_password_set": bool(users.get_secret("ldap_bind_pw")),
+            "bind_password_set": bool(users.get_secret("ldap_bind_pw")) if include_secrets else False,
             "base_dn": str(ldap_cfg.get("base_dn") or ""),
             "user_filter": str(ldap_cfg.get("user_filter") or ""),
             "group_attr": str(ldap_cfg.get("group_attr") or ""),
@@ -458,11 +463,11 @@ def _redacted_sso(pol: dict | None = None, *, scim_token_set: bool | None = None
             "enabled": bool(toggles.get("saml_sso", False)),
             "sp_base_url": str(saml_cfg.get("sp_base_url") or ""),
             "idp_entity_id": str(saml_cfg.get("idp_entity_id") or ""),
-            "idp_sso_url": redact.text(str(saml_cfg.get("idp_sso_url") or ""), known),
-            "idp_slo_url": redact.text(str(saml_cfg.get("idp_slo_url") or ""), known),
+            "idp_sso_url": redact.text(str(saml_cfg.get("idp_sso_url") or ""), known) if known else str(saml_cfg.get("idp_sso_url") or ""),
+            "idp_slo_url": redact.text(str(saml_cfg.get("idp_slo_url") or ""), known) if known else str(saml_cfg.get("idp_slo_url") or ""),
             "idp_cert_set": bool(str(saml_cfg.get("idp_cert_pem") or "").strip()),
             "idp_certs_count": len([c for c in (saml_cfg.get("idp_certs_pem") or []) if str(c).strip()]),
-            "sp_key_set": bool(users.get_secret("saml_sp_key")),
+            "sp_key_set": bool(users.get_secret("saml_sp_key")) if include_secrets else False,
             "role_attr": str(saml_cfg.get("role_attr") or "groups"),
             "group_map": dict(saml_cfg.get("group_map") or {}),
             "default_role": str(saml_cfg.get("default_role") or "viewer"),
@@ -470,10 +475,10 @@ def _redacted_sso(pol: dict | None = None, *, scim_token_set: bool | None = None
         },
         "oidc": {
             "enabled": bool(toggles.get("oidc_sso", False)),
-            "issuer_url": redact.text(str(oidc_cfg.get("issuer_url") or ""), known),
+            "issuer_url": redact.text(str(oidc_cfg.get("issuer_url") or ""), known) if known else str(oidc_cfg.get("issuer_url") or ""),
             "client_id": str(oidc_cfg.get("client_id") or ""),
-            "client_secret_set": bool(users.get_secret("oidc_client_secret")),
-            "redirect_uri": redact.text(str(oidc_cfg.get("redirect_uri") or ""), known),
+            "client_secret_set": bool(users.get_secret("oidc_client_secret")) if include_secrets else False,
+            "redirect_uri": redact.text(str(oidc_cfg.get("redirect_uri") or ""), known) if known else str(oidc_cfg.get("redirect_uri") or ""),
             "scopes": str(oidc_cfg.get("scopes") or "openid profile email groups"),
             "groups_claim": str(oidc_cfg.get("groups_claim") or "groups"),
             "group_map": dict(oidc_cfg.get("group_map") or {}),
@@ -541,6 +546,21 @@ def routes(page) -> list[tuple]:
 
     # ---------- overview & toggles ----------
     async def overview(request, body):
+        if demo.is_on():
+            cfg = config.load()
+            on = modules.enabled(cfg)
+            pol = copy.deepcopy(policy.DEFAULTS)
+            toggles = dict(pol["toggles"])
+            cert_summary = {"configured": False, "demo": True} if toggles.get("cert_management") else None
+            return {
+                "enabled": "enterprise" in on,
+                "toggles": toggles,
+                "policy": pol,
+                "counts": {"users": 0, "roles": 0, "sessions": 0},
+                "cert_summary": cert_summary,
+                "rbac": _rbac_schema(),
+                "database": None,
+            }
         cfg = config.load()
         on = modules.enabled(cfg)
         toggles = await anyio.to_thread.run_sync(policy.get_toggles)
@@ -990,6 +1010,8 @@ def routes(page) -> list[tuple]:
 
     # ---------- SSO (LDAP & SAML) ----------
     async def sso_get(request, body):
+        if demo.is_on():
+            return _redacted_sso(copy.deepcopy(policy.DEFAULTS), scim_token_set=None, include_secrets=False)
         # one boolean, asked without the code: no lockout count and no code_used event per page load
         from ..enterprise.auth import helper_client
         try:
@@ -1149,12 +1171,25 @@ def routes(page) -> list[tuple]:
         # the directory checks first, outside any transaction; then one short transaction under the request's grant
         # (checked again there: checks that outlast the 60 s grant end in a 401) for the changes they call for
         # the accounts and their changes are the helper's: it takes this request's code or administrator session
-        cred = {"code": body.get("code", ""), "enterprise_session": request.cookies.get(SESSION_COOKIE) or "",
-                "client": page._client_key(request)}
+        cred = {
+            "code": body.get("code", ""),
+            "enterprise_session": request.cookies.get(SESSION_COOKIE) or "",
+            "client": page._client_key(request),
+        }
+        grant_ref = getattr(request.state, "setup_code_grant_ref", None)
+        if grant_ref:
+            cred["grant_ref"] = grant_ref
         checked = await anyio.to_thread.run_sync(lambda: scheduler.ldap_sync_check(pol, credential=cred))
+        expected_gone = (
+            await anyio.to_thread.run_sync(scheduler._load_gone_snapshot)
+            if confirm
+            else None
+        )
         res = await page.code_tx(
             request,
-            lambda tx: scheduler.ldap_sync_apply(pol, checked, confirm=confirm, tx=tx, credential=cred),
+            lambda tx: scheduler.ldap_sync_apply(
+                pol, checked, confirm=confirm, expected_gone=expected_gone, tx=tx, credential=cred
+            ),
         )
         _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"},
               {"provider": "ldap", "action": f"{'sync_confirmed' if confirm else 'sync_run'}:{res['gone']}/{res['checked']}"})
@@ -1263,12 +1298,16 @@ def routes(page) -> list[tuple]:
 
     # ---------- certs ----------
     async def certs_get(request, body):
+        if demo.is_on():
+            pol = copy.deepcopy(policy.DEFAULTS)
+            toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
+            acme_cfg = dict(pol.get("acme") or {})
+            acme_out = {**acme_cfg, "enabled": bool(toggles.get("acme_enabled", False))}
+            return {"cert": None, "ca_installed": False, "acme": acme_out, "demo": True}
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
         acme_cfg = dict(pol.get("acme") or {})
         acme_out = {**acme_cfg, "enabled": bool(toggles.get("acme_enabled", False))}
-        if demo.is_on():
-            return {"cert": None, "ca_installed": False, "acme": acme_out, "demo": True}
         r = await page._helper({"op": "cert_info"})
         ca_installed = await anyio.to_thread.run_sync(lambda: bool(users.get_secret("ca_bundle")))
         return {"cert": r.get("cert"), "ca_installed": ca_installed, "acme": acme_out}
@@ -1414,6 +1453,25 @@ def routes(page) -> list[tuple]:
 
     # ---------- SIEM ----------
     async def siem_get(request, body):
+        if demo.is_on():
+            pol = copy.deepcopy(policy.DEFAULTS)
+            toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
+            siem_cfg = dict(pol.get("siem") or {})
+            return {
+                "enabled": bool(toggles.get("siem_forwarding", False)),
+                "siem": siem_cfg,
+                "webhook_secret_set": False,
+                "status": {
+                    "forwarding": False,
+                    "waiting": 0,
+                    "not_delivered": 0,
+                    "failures": 0,
+                    "failing": False,
+                    "last_error": "",
+                    "cursor_error": "",
+                    "warnings": [],
+                },
+            }
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
         siem_cfg = dict(pol.get("siem") or {})
@@ -1794,6 +1852,14 @@ def routes(page) -> list[tuple]:
 
     # ---------- network ----------
     async def network_get(request, body):
+        if demo.is_on():
+            pol = copy.deepcopy(policy.DEFAULTS)
+            net_cfg = dict(pol.get("network") or {})
+            return {
+                "network": net_cfg,
+                "trusted_proxies": list(net_cfg.get("trusted_proxies") or []),
+                "admin_allowlist": list(net_cfg.get("admin_allowlist") or []),
+            }
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         net_cfg = dict(pol.get("network") or {})
         return {
@@ -1884,6 +1950,20 @@ def routes(page) -> list[tuple]:
     ] + _auth_endpoints(page)
 
 
+_FORBIDDEN_PROOF_KEYS = frozenset({
+    "jwks_override", "ca_pem", "client_secret", "bind_pw", "opener", "before_bind", "enterprise_session",
+})
+
+
+def _sanitize_proof(raw: dict) -> dict:
+    """Drop internal override and underscore-prefixed keys from client-supplied factor proofs."""
+    return {
+        k: v
+        for k, v in raw.items()
+        if isinstance(k, str) and not k.startswith("_") and k not in _FORBIDDEN_PROOF_KEYS
+    }
+
+
 def _auth_endpoints(page) -> list[tuple]:
     """Auth endpoints mounted both at root (`/auth/*`) and under `/setup/api/auth/*`."""
     from ..setup_page import BAD_HOST, HEADERS, HOME_ONLY, MAX_BODY, Refused, _principal_from_session_dict, _store_error_json
@@ -1910,6 +1990,40 @@ def _auth_endpoints(page) -> list[tuple]:
                 cfg = await anyio.to_thread.run_sync(config.load)
                 if "enterprise" not in modules.enabled(cfg):
                     return JSONResponse({"error": "enterprise_disabled"}, 404)
+                raw_sess = request.cookies.get(SESSION_COOKIE)
+                if isinstance(raw_sess, str) and raw_sess:
+                    sess = await anyio.to_thread.run_sync(sessions.validate_session, raw_sess)
+                    if sess is not None:
+                        pol = await anyio.to_thread.run_sync(policy.load_policy)
+                        denied = await anyio.to_thread.run_sync(
+                            _admin_login_denied, request, pol, sess, sess.get("auth_method") or "session"
+                        )
+                        if denied is not None:
+                            return denied
+                        sess_restrictions = tuple(sess.get("restrictions") or ())
+                        if sess_restrictions:
+                            from ..enterprise.auth import restrictions as ent_restrictions
+                            if not ent_restrictions.allowed_during_restriction(
+                                "hub", request.method, request.url.path, sess_restrictions
+                            ):
+                                code = ent_restrictions.denial_code(sess_restrictions)
+                                if code == "must_change_password":
+                                    return JSONResponse(
+                                        {"error": "password_change_required", "password_change_required": True},
+                                        403,
+                                        headers={"Cache-Control": "no-store"},
+                                    )
+                                if code == "mfa_enroll_required":
+                                    return JSONResponse(
+                                        {"error": "mfa_enroll_required", "mfa_enroll_required": True},
+                                        403,
+                                        headers={"Cache-Control": "no-store"},
+                                    )
+                                return JSONResponse(
+                                    {"error": code, code: True},
+                                    403,
+                                    headers={"Cache-Control": "no-store"},
+                                )
                 return await fn(request)
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
@@ -2129,7 +2243,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 "client_type": str(sess.get("client_type") or "client"),
             }
 
-        if eff_pkce is not None and not mfa_enroll and not must_change:
+        if eff_pkce is not None and not restrictions and not mfa_enroll and not must_change:
             payload = {"ok": True, "user": user_dict}
             use_json = json_response
             resp = _pkce_consent_reply(
@@ -2392,33 +2506,21 @@ def _auth_endpoints(page) -> list[tuple]:
             else:
                 # no token to check it with: the kit server cannot list sessions without one (fails closed)
                 raise Refused(401, "not authenticated")
-        account_source = str(user.get("source") or rec.get("pkce_kw", {}).get("auth_method") or "local")
-        if account_source == "local" and source_token:
-            from ..enterprise.auth import helper_client
-            reply = await anyio.to_thread.run_sync(
-                lambda: helper_client.call(
-                    "enterprise_pkce_create_local",
-                    {
-                        "code_challenge": rec["code_challenge"],
-                        "redirect_uri": rec["redirect_uri"],
-                        "client_type": rec["client_type"],
-                    },
-                    client=page._client_key(request),
-                    enterprise_session=source_token,
+        from ..enterprise.auth import signin
+        try:
+            code = await anyio.to_thread.run_sync(
+                lambda: signin.create_pkce_handoff(
+                    user,
+                    code_challenge=rec["code_challenge"],
+                    redirect_uri=rec["redirect_uri"],
+                    client_type=rec["client_type"],
+                    client_ip=page._client_key(request),
+                    source_token=source_token,
+                    pkce_kw=rec.get("pkce_kw"),
                 )
             )
-            code = str(reply.get("code") or "")
-            if not code:
-                raise Refused(503, "ent_db_unavailable", code="ent_db_unavailable")
-        else:
-            try:
-                code = await anyio.to_thread.run_sync(
-                    lambda: sessions.create_federated_pkce_code(
-                        user, rec["client_type"], rec["code_challenge"], rec["redirect_uri"], **rec["pkce_kw"]
-                    )
-                )
-            except sessions.SessionError as e:
-                raise Refused(400, str(e)) from e
+        except signin.FactorError as exc:
+            raise Refused(exc.http_status, str(exc), code=exc.code) from exc
         redirect_uri, state = rec["redirect_uri"], rec["state"]
         sep = "&" if "?" in redirect_uri else "?"
         params = urlencode({"code": code, **({"state": state} if state else {})})
@@ -2543,7 +2645,7 @@ def _auth_endpoints(page) -> list[tuple]:
         if outcome.state == "REFUSED":
             return _format_hub_outcome(request, outcome)
         ch_data = dict(outcome.challenge.data) if outcome.challenge is not None else {}
-        url = str(ch_data.get("url") or "")
+        url = str(ch_data.get("redirect_url") or ch_data.get("url") or "")
         if not url:
             raise Refused(400, "SAML sign-in could not start")
         cookie_val = outcome.pending_ref or str(ch_data.get("request_id") or "")
@@ -2848,7 +2950,16 @@ def _auth_endpoints(page) -> list[tuple]:
             proof = {"code": code, "enterprise_session": token}
             if password:
                 proof["password"] = password
-            signin.revoke_credential(principal, principal.id, credential_id or "totp", proof, ctx)
+            target_cred_id = credential_id
+            if not target_cred_id:
+                try:
+                    creds = users.list_credentials(principal.id, session_token=token, cred_type="totp", state="active")
+                except AttributeError:
+                    creds = []
+                if creds:
+                    first = creds[0]
+                    target_cred_id = str(first.get("id") if isinstance(first, dict) else getattr(first, "id", ""))
+            signin.revoke_credential(principal, principal.id, target_cred_id, proof, ctx)
 
         await anyio.to_thread.run_sync(_run)
         page.audit(request, f"user {principal.username} disabled MFA")
@@ -2896,7 +3007,7 @@ def _auth_endpoints(page) -> list[tuple]:
         if outcome.state == "REFUSED":
             return _format_hub_outcome(request, outcome)
         ch_data = dict(outcome.challenge.data) if outcome.challenge is not None else {}
-        url = str(ch_data.get("url") or "")
+        url = str(ch_data.get("redirect_url") or ch_data.get("url") or "")
         if not url:
             raise Refused(400, "OIDC sign-in could not start")
         oidc_state = str(ch_data.get("state") or outcome.pending_ref)
@@ -3026,15 +3137,15 @@ def _auth_endpoints(page) -> list[tuple]:
                 return JSONResponse({"error": "temporarily_unavailable", "ref": ref}, 503, headers=no_store)
             if found.get("user_id"):
                 target = {"id": found["user_id"], "username": ""}
+        try:
+            await anyio.to_thread.run_sync(lambda: oidc_auth.remember_logout_jti(claims))
+        except oidc_auth.OidcError as e:
+            return _refuse(e)
         revoked = 0
         if target is not None or not claims["sub"]:
             uid = target["id"] if target else ""
             revoked = await anyio.to_thread.run_sync(lambda: sessions.revoke_sessions_by_oidc(uid, claims["sid"]))
             _drop_consents(uid, claims["sid"])
-        try:                # recorded only now: a revoke that failed leaves the provider's retry acceptable
-            await anyio.to_thread.run_sync(lambda: oidc_auth.remember_logout_jti(claims))
-        except oidc_auth.OidcError as e:
-            return _refuse(e)
         name = str((target or {}).get("username") or claims["sub"] or claims["sid"])
         _emit(
             "enterprise.session_revoked",
@@ -3071,10 +3182,11 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, str(e)) from None
         provider_id = _str_field(body, "provider", required=True, max_len=64)
         pkce_params = _extract_pkce_from_body_or_query(request, body)
-        proof_or_init = body.get("proof") if isinstance(body.get("proof"), dict) else {
+        raw_proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items()
             if k not in ("provider", "redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type")
         }
+        proof_or_init = _sanitize_proof(raw_proof)
 
         def _run():
             from ..enterprise.auth import registry, signin
@@ -3112,10 +3224,11 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "pending_ref is required", field="pending_ref")
         provider_id = _str_field(body, "provider", required=True, max_len=64)
         pkce_params = _extract_pkce_from_body_or_query(request, body) or _pop_sso_ui_meta(pending_ref).get("pkce")
-        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+        raw_proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items()
             if k not in ("pending_ref", "mfa_token", "provider", "redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type")
         }
+        proof = _sanitize_proof(raw_proof)
 
         def _run():
             from ..enterprise.auth import registry, signin
@@ -3159,8 +3272,8 @@ def _auth_endpoints(page) -> list[tuple]:
         except http_body.BadBody as e:
             raise Refused(400, str(e)) from None
         provider_id = _str_field(body, "provider", required=True, max_len=64)
-        req_data = {k: v for k, v in body.items() if k != "provider"}
-        req_data.setdefault("enterprise_session", token)
+        req_data = _sanitize_proof({k: v for k, v in body.items() if k != "provider"})
+        req_data["enterprise_session"] = token
 
         def _run():
             from ..enterprise.auth import registry, signin
@@ -3191,10 +3304,12 @@ def _auth_endpoints(page) -> list[tuple]:
         except http_body.BadBody as e:
             raise Refused(400, str(e)) from None
         provider_id = _str_field(body, "provider", required=True, max_len=64)
-        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+        raw_proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k != "provider"
         }
-        proof = {**proof, "enterprise_session": token, "session_id": principal.session_id or ""}
+        proof = _sanitize_proof(raw_proof)
+        proof["enterprise_session"] = token
+        proof["session_id"] = principal.session_id or ""
 
         def _run():
             from ..enterprise.auth import registry, signin

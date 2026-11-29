@@ -87,14 +87,14 @@ def _admins_local_only_message() -> str:
 def _store_error_response(e: Exception) -> JSONResponse | None:
     """Translate PostgreSQL store and helper refusal exceptions (never 401 on DB outage)."""
     try:
-        from .enterprise.store.errors import PermissionDenied, SchemaIncompatibleError, StoreUnavailable
+        from .enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable
     except ImportError:
-        StoreUnavailable = SchemaIncompatibleError = PermissionDenied = ()  # type: ignore[assignment]
+        StoreUnavailable = SchemaIncompatibleError = RoleCheckError = PermissionDenied = ()  # type: ignore[assignment]
     try:
         from .enterprise.auth.helper_client import HelperRefused
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
-    if StoreUnavailable and isinstance(e, StoreUnavailable):
+    if (StoreUnavailable and isinstance(e, StoreUnavailable)) or (RoleCheckError and isinstance(e, RoleCheckError)):
         return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
     if SchemaIncompatibleError and isinstance(e, SchemaIncompatibleError):
         return _err(503, "schema_incompatible", str(e) or "Enterprise database schema is incompatible", code="schema_incompatible")
@@ -128,8 +128,8 @@ def _to_response(e: Exception) -> JSONResponse:
         return _err(400, "bad_request", str(e))
     if isinstance(e, HTTPException):  # e.g. a malformed or oversized multipart body from request.form()
         return _http_error(e)
-    if isinstance(e, demo.DemoError):      # a stop of the demo (409), or a demo refusal (400)
-        return _err(409 if isinstance(e, demo.NotInDemo) else 400, e.code, e.message)
+    if isinstance(e, demo.DemoError):      # a stop of the demo or disabled-in-enterprise (409), or a demo refusal (400)
+        return _err(409 if isinstance(e, (demo.NotInDemo, demo.DisabledInEnterprise)) else 400, e.code, e.message)
     if isinstance(e, ProfileError):
         if e.status >= 500:
             log.error("profiles error %s", e.code, exc_info=e)
@@ -435,14 +435,18 @@ def _enterprise_info(cfg: dict, on: frozenset[str]) -> dict:
     if "enterprise" not in on:
         return {"enabled": False, "login_required": False, "methods": []}
     from .enterprise import store as ent_store
-    pub = ent_store.get("service").read.public_policy()
-    toggles = set(pub.toggles_on)
+    from .enterprise.store import break_glass
+    from .enterprise.store.errors import StoreUnavailable
     try:
-        from .enterprise.store import break_glass
-        overlay = break_glass.overlay_toggles({k: True for k in toggles})
-        toggles = {k for k, v in overlay.items() if v}
-    except ImportError:
-        pass
+        pub = ent_store.get("service").read.public_policy()
+        toggles = set(pub.toggles_on)
+        admins_local_only = bool(pub.admins_local_only)
+    except StoreUnavailable:
+        if break_glass.is_active():
+            return {"enabled": True, "login_required": False, "admins_local_only": False, "methods": []}
+        raise
+    overlay = break_glass.overlay_toggles({k: True for k in toggles})
+    toggles = {k for k, v in overlay.items() if v}
     methods: list[str] = []
     if "local_accounts" in toggles:
         methods.append("local")
@@ -455,7 +459,7 @@ def _enterprise_info(cfg: dict, on: frozenset[str]) -> dict:
     return {
         "enabled": True,
         "login_required": "multiuser_login" in toggles,
-        "admins_local_only": bool(pub.admins_local_only),
+        "admins_local_only": admins_local_only,
         "methods": methods,
     }
 
@@ -573,7 +577,14 @@ def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None 
     if "enterprise" not in modules.enabled(config.load()):
         return False
     from . import enterprise
-    toggles = enterprise.policy.load_policy().get("toggles") or {}
+    from .enterprise.store import break_glass
+    from .enterprise.store.errors import StoreUnavailable
+    try:
+        toggles = enterprise.policy.load_policy().get("toggles") or {}
+    except StoreUnavailable:
+        if break_glass.is_active():
+            return False
+        raise
     if not (bool(toggles.get("multiuser_login")) and not bool(toggles.get("allow_legacy_device_tokens"))):
         return False
     return _device_kind(device, scope) in _LEGACY_KINDS
@@ -591,10 +602,17 @@ def _device_caller(device: str, scope: str | None, reader: str = "") -> tuple[di
     from . import enterprise
     from .enterprise import store as ent_store
     from .enterprise.auth.types import Principal
+    from .enterprise.store import break_glass
+    from .enterprise.store.errors import StoreUnavailable
     kind = "reader" if reader and scope == "web" else _device_kind(device, scope)
     device_key = f"{kind}_role"
-    with ent_store.get("service").read.device(device_key) as (_tx, resolved_role):
-        role_id = str(resolved_role or "")
+    try:
+        with ent_store.get("service").read.device(device_key) as (_tx, resolved_role):
+            role_id = str(resolved_role or "")
+    except StoreUnavailable:
+        if break_glass.is_active():
+            return None, None
+        raise
     perms = enterprise.rbac.effective_permissions(role_id) if role_id else {}
     principal = Principal.from_device(device_key, role_id, perms)
     return {"type": "device", "id": device, "kind": kind, "role": role_id}, principal
@@ -1748,6 +1766,32 @@ def _intake_web_app(cfg: dict, sm: Spoolman, claude, hosts=None) -> list:
             *Reader(tools, sm, lan_cidrs=lan_cidrs).routes()]
 
 
+_FORBIDDEN_PROOF_KEYS = frozenset({
+    "jwks_override", "ca_pem", "client_secret", "bind_pw", "opener", "before_bind", "enterprise_session",
+})
+
+
+def _sanitize_proof(raw: dict) -> dict:
+    """Drop internal override and underscore-prefixed keys from client-supplied factor proofs."""
+    return {
+        k: v
+        for k, v in raw.items()
+        if isinstance(k, str) and not k.startswith("_") and k not in _FORBIDDEN_PROOF_KEYS
+    }
+
+
+async def _refuse_web_token(request: Request) -> JSONResponse | None:
+    """Refuse a paired web-unit Bearer token on routes reserved for direct API or user callers."""
+    header = request.headers.get("authorization", "")
+    scheme, _, tok = header.partition(" ")
+    raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else None
+    if raw_tok:
+        got = await run_in_threadpool(pairing.authorize, raw_tok, request.headers.get("x-spoolwarden-client"))
+        if got is not None and got[1] == "web":
+            return _err(403, "forbidden", "the web unit's token is for the web unit's routes only")
+    return None
+
+
 def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hub=None,
                mapper: mapping.Mapper | None = None, enabled_modules: frozenset[str] | None = None,
                setup: dict | None = None) -> Starlette:
@@ -2009,13 +2053,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
 
     @_handle
     async def auth_mfa_verify(request: Request):
-        header = request.headers.get("authorization", "")
-        scheme, _, tok = header.partition(" ")
-        raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else None
-        if raw_tok:
-            got = await run_in_threadpool(pairing.authorize, raw_tok, request.headers.get("x-spoolwarden-client"))
-            if got is not None and got[1] == "web":
-                return _err(403, "forbidden", "the web unit's token is for the web unit's routes only")
+        if (refused := await _refuse_web_token(request)) is not None:
+            return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
         body = await _json(request)
@@ -2191,6 +2230,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
     # ---------- generic factor routes (Invariant 9) ----------
     @_handle
     async def auth_factors_available(request: Request):
+        if (refused := await _refuse_web_token(request)) is not None:
+            return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
 
@@ -2210,6 +2251,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
 
     @_handle
     async def auth_factor_begin(request: Request):
+        if (refused := await _refuse_web_token(request)) is not None:
+            return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
         body = await _json(request)
@@ -2219,9 +2262,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         client = _opt(body, "client", str, "api")
         pkce_challenge = _opt(body, "pkce_challenge", str, "")
         redirect_uri = _opt(body, "redirect_uri", str, "")
-        proof_or_init = body.get("proof") if isinstance(body.get("proof"), dict) else {
+        raw_proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k not in ("provider", "client", "pkce_challenge", "redirect_uri")
         }
+        proof_or_init = _sanitize_proof(raw_proof)
 
         def _run():
             from .enterprise.auth import registry, signin
@@ -2244,6 +2288,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
 
     @_handle
     async def auth_factor_verify(request: Request):
+        if (refused := await _refuse_web_token(request)) is not None:
+            return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
         body = await _json(request)
@@ -2253,9 +2299,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             raise BadRequest("pending_ref is required", "pending_ref")
         if not isinstance(provider_id, str) or not provider_id.strip():
             raise BadRequest("provider is required", "provider")
-        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+        raw_proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k not in ("pending_ref", "mfa_token", "provider")
         }
+        proof = _sanitize_proof(raw_proof)
 
         def _run():
             from .enterprise.auth import registry, signin
@@ -2305,8 +2352,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         provider_id = body.get("provider")
         if not isinstance(provider_id, str) or not provider_id.strip():
             raise BadRequest("provider is required", "provider")
-        req_data = {k: v for k, v in body.items() if k != "provider"}
-        req_data.setdefault("enterprise_session", getattr(request.state, "token", "") or "")
+        req_data = _sanitize_proof({k: v for k, v in body.items() if k != "provider"})
+        req_data["enterprise_session"] = getattr(request.state, "token", "") or ""
 
         def _run():
             from .enterprise.auth import registry, signin
@@ -2341,14 +2388,12 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         provider_id = body.get("provider")
         if not isinstance(provider_id, str) or not provider_id.strip():
             raise BadRequest("provider is required", "provider")
-        proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
+        raw_proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k != "provider"
         }
-        proof = {
-            **proof,
-            "enterprise_session": getattr(request.state, "token", "") or "",
-            "session_id": principal.session_id or "",
-        }
+        proof = _sanitize_proof(raw_proof)
+        proof["enterprise_session"] = getattr(request.state, "token", "") or ""
+        proof["session_id"] = principal.session_id or ""
 
         def _run():
             from .enterprise.auth import registry, signin

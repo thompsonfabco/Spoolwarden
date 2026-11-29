@@ -1217,7 +1217,7 @@ class PgEventStore:
     def _pg_commit(self, ev: dict) -> dict:
         from . import iso_time
         from .enterprise.store import audit_spool
-        from .enterprise.store.errors import StoreUnavailable
+        from .enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
         from .enterprise.store.repos import events as events_repo
 
         at_dt = iso_time.parse_utc(ev["at"]) or datetime.now(timezone.utc).replace(microsecond=0)
@@ -1239,7 +1239,7 @@ class PgEventStore:
                     undo_of=ev.get("undo_of"),
                     data=ev["data"],
                 )
-        except StoreUnavailable:
+        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError):
             try:
                 audit_spool.spool_event(
                     kind=ev["kind"],

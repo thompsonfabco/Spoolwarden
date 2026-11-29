@@ -126,8 +126,8 @@ def _grant_denied_text() -> str:
 
 def _is_store_unavailable(exc: BaseException) -> bool:
     try:
-        from .enterprise.store.errors import StoreUnavailable
-        return isinstance(exc, StoreUnavailable)
+        from .enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+        return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
     except ImportError:
         return False
 
@@ -135,14 +135,14 @@ def _is_store_unavailable(exc: BaseException) -> bool:
 def _store_error_json(exc: BaseException) -> JSONResponse | None:
     """Map PostgreSQL store and helper refusal errors to HTTP responses (never 401 on DB down)."""
     try:
-        from .enterprise.store.errors import PermissionDenied, SchemaIncompatibleError, StoreUnavailable
+        from .enterprise.store.errors import PermissionDenied, RoleCheckError, SchemaIncompatibleError, StoreUnavailable
     except ImportError:
-        StoreUnavailable = SchemaIncompatibleError = PermissionDenied = ()  # type: ignore[assignment]
+        StoreUnavailable = SchemaIncompatibleError = RoleCheckError = PermissionDenied = ()  # type: ignore[assignment]
     try:
         from .enterprise.auth.helper_client import HelperRefused
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
-    if StoreUnavailable and isinstance(exc, StoreUnavailable):
+    if (StoreUnavailable and isinstance(exc, StoreUnavailable)) or (RoleCheckError and isinstance(exc, RoleCheckError)):
         return JSONResponse(
             {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
             503,
@@ -180,7 +180,26 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
 def _public_policy():
     """Read PublicPolicyRow via ctx.public_policy() before sign-in."""
     from .enterprise import store
-    return store.get("service").read.public_policy()
+    from .enterprise.store import break_glass
+    from .enterprise.store.errors import StoreUnavailable
+    try:
+        return store.get("service").read.public_policy()
+    except StoreUnavailable:
+        if break_glass.is_active():
+            return None
+        raise
+
+
+def _load_admin_allowlist() -> list:
+    from .enterprise.store import break_glass
+    from .enterprise.store.errors import StoreUnavailable
+    try:
+        pol = policy.load_policy()
+    except StoreUnavailable:
+        if break_glass.is_active():
+            return []
+        raise
+    return list((pol.get("network") or {}).get("admin_allowlist") or [])
 
 
 def _toggles_from_public(pub) -> dict[str, bool]:
@@ -646,6 +665,10 @@ class SetupPage:
             policy.load_policy()
         except Exception as exc:  # noqa: BLE001 - an unreadable policy cannot say who the proxies are: not home
             if _is_store_unavailable(exc):
+                from .enterprise.store import break_glass
+                from .enterprise.store.errors import StoreUnavailable
+                if isinstance(exc, StoreUnavailable) and break_glass.is_active():
+                    return lan.is_lan(self._effective_client_ip(request), nets)
                 raise
             log.warning("setup: the Enterprise policy cannot be read; refusing as not on the home network")
             return False
@@ -954,8 +977,7 @@ class SetupPage:
                     )
                 )
                 if ent_on and is_admin_allowlist_path:
-                    pol = await anyio.to_thread.run_sync(policy.load_policy)
-                    allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+                    allowlist = await anyio.to_thread.run_sync(_load_admin_allowlist)
                     if allowlist and not self._admin_ip_allowed(request, allowlist):
                         return JSONResponse({"error": "admin_ip_denied"}, 403)
                 pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
@@ -979,8 +1001,7 @@ class SetupPage:
                         principal = _principal_from_session_dict(user.get("_session") or user, user.get("permissions") or {})
                         request.state.principal = principal
                         if principal.admin_class or await anyio.to_thread.run_sync(rbac.is_admin_role, user.get("role", "")):
-                            pol = await anyio.to_thread.run_sync(policy.load_policy)
-                            allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+                            allowlist = await anyio.to_thread.run_sync(_load_admin_allowlist)
                             if allowlist and not self._admin_ip_allowed(request, allowlist):
                                 return JSONResponse({"error": "admin_ip_denied"}, 403)
 
@@ -998,8 +1019,7 @@ class SetupPage:
                     or request.headers.get("x-setup-code", "").strip()
                     or request.cookies.get(trusted.COOKIE)
                 ):
-                    pol = await anyio.to_thread.run_sync(policy.load_policy)
-                    allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+                    allowlist = await anyio.to_thread.run_sync(_load_admin_allowlist)
                     if allowlist and not self._admin_ip_allowed(request, allowlist):
                         return JSONResponse({"error": "admin_ip_denied"}, 403)
 

@@ -556,8 +556,8 @@ class IntakeApp:
     @staticmethod
     def _is_store_unavailable(exc: BaseException) -> bool:
         try:
-            from ..enterprise.store.errors import StoreUnavailable
-            return isinstance(exc, StoreUnavailable)
+            from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
+            return isinstance(exc, (StoreUnavailable, RoleCheckError, SchemaIncompatibleError))
         except Exception:  # noqa: BLE001
             return False
 
@@ -623,7 +623,7 @@ class IntakeApp:
         if not tok:
             return None
         from ..enterprise import store
-        from ..enterprise.store.errors import StoreUnavailable
+        from ..enterprise.store.errors import RoleCheckError, SchemaIncompatibleError, StoreUnavailable
         token_hash = hashlib.sha256(tok.encode("utf-8")).digest()
         try:
             with store.get(self._store_process).read.user(token_hash) as (_tx, row):
@@ -660,7 +660,7 @@ class IntakeApp:
                     "active": True,
                     "principal": principal,
                 }
-        except StoreUnavailable:
+        except (StoreUnavailable, RoleCheckError, SchemaIncompatibleError):
             raise
         except Exception:  # noqa: BLE001 - invalid/expired session cookie -> None
             return None
@@ -980,7 +980,7 @@ class IntakeApp:
             except ReadError as e:
                 return JSONResponse({"error": e.message, "read_id": e.read_id}, 502)
             except Exception as e:  # noqa: BLE001 - a refusal is shown on the phone; a crash is logged only
-                if pub is not None and self._is_store_unavailable(e):
+                if self._is_store_unavailable(e):
                     return self._db_unavailable_json()
                 from .. import http_body
                 if isinstance(e, http_body.BodyTooLarge):
