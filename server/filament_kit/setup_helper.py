@@ -428,6 +428,8 @@ _SCHEMAS: dict[str, dict] = {
                            "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
                            "filter": _n_raw(1024)},
     "enterprise_approver_check": dict(_USER_REF),
+    "enterprise_oidc_logout_target": {"issuer": _n_text(2048), "subject": _n_text(1024)},
+    "enterprise_sso_status": {},
     "enterprise_sessions_revoke_all": {},
     "cert_info": {},
     "cert_renew_self": {"extra_dns": _n_list(_n_text(253), 100), "hosts": _n_list(_n_text(253), 100),
@@ -1841,6 +1843,7 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "local_intake_token_remove": ("devices.paired", _RW),
     "session_seals_drop": ("enterprise.users", _RW),
     "enterprise_sessions_revoke_all": ("enterprise.users", _RW),
+    "enterprise_sso_status": ("enterprise.sso", _RO),
 }
 _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "backup": ("system.backups", _RW),
@@ -4898,6 +4901,30 @@ def _enterprise_approver_check(req: dict) -> dict:
     return {"approver": ok}
 
 
+def _enterprise_oidc_logout_target(req: dict) -> dict:
+    """For the kit server's OIDC back-channel logout, after it verified the provider's logout token: the account
+    of `(oidc, issuer, subject)`, only for the issuer the policy configures. Account rows are the helper's to read
+    without that account's session (design 4.2); this answers the id and the user name and nothing else."""
+    issuer = _text(req, "issuer", 2048).rstrip("/")
+    subject = _text(req, "subject", 1024)
+    with _store().read.helper() as tx:
+        pol = _pg_load_policy(tx)
+        configured = str((pol.get("oidc") or {}).get("issuer_url") or "").strip().rstrip("/")
+        if not configured or issuer != configured:
+            return {"user_id": None, "username": None}
+        rec = _repos().users.get_by_federated(tx, "oidc", configured, subject)
+    if rec is None:
+        return {"user_id": None, "username": None}
+    return {"user_id": rec.id, "username": rec.username}
+
+
+def _enterprise_sso_status(req: dict) -> dict:
+    """What the Hub's SSO page shows about values only the helper may read: whether a SCIM token is set."""
+    with _store().read.helper() as tx:
+        token_hash = _repos().federation.scim_token_get_hash(tx)
+    return {"scim_token_set": bool(token_hash)}
+
+
 def _enterprise_sessions_revoke_all(req: dict) -> dict:
     """The Hub page's "revoke all sessions": every seal and every session, with the wildcard revocation note, in
     one helper transaction (deleting every session is the helper's, design 4.2)."""
@@ -4939,6 +4966,8 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_service_account_op": _enterprise_service_account_op,
        "enterprise_scim_op": _enterprise_scim_op,
        "enterprise_approver_check": _enterprise_approver_check,
+       "enterprise_oidc_logout_target": _enterprise_oidc_logout_target,
+       "enterprise_sso_status": _enterprise_sso_status,
        "enterprise_sessions_revoke_all": _enterprise_sessions_revoke_all,
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
@@ -4959,6 +4988,7 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_change_password",      # authenticated user self-service password change without setup code
                "enterprise_scim_op",              # SCIM bearer-token authenticated user provisioning
                "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
+               "enterprise_oidc_logout_target",   # the configured issuer's account id for a verified logout token
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
 
 

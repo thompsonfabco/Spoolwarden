@@ -430,7 +430,8 @@ def _serialize_credential(cred) -> dict:
     }
 
 
-def _redacted_sso(pol: dict | None = None) -> dict:
+def _redacted_sso(pol: dict | None = None, *, scim_token_set: bool | None = None) -> dict:
+    """`scim_token_set` comes from the helper (`enterprise_sso_status`): the token hash is the helper role's."""
     if pol is None:
         pol = policy.load_policy()
     toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
@@ -481,7 +482,7 @@ def _redacted_sso(pol: dict | None = None) -> dict:
         },
         "scim": {
             "enabled": bool(toggles.get("scim_enabled", False)),
-            "token_set": bool(users.get_secret("scim_token")),
+            "token_set": scim_token_set,
         },
     }
 
@@ -878,7 +879,14 @@ def routes(page) -> list[tuple]:
     async def sessions_list(request, body):
         if demo.is_on():
             return {"sessions": []}
-        sess_list = await anyio.to_thread.run_sync(sessions.list_sessions)
+        # a signed-in caller sees the sessions its own session may see (service role, RLS); the code alone: the
+        # helper's listing (enterprise_get), as before
+        tok = request.cookies.get(SESSION_COOKIE) or ""
+        if getattr(request.state, "enterprise_user", None) is not None and tok:
+            sess_list = await anyio.to_thread.run_sync(lambda: sessions.list_sessions(session_token=tok))
+        else:
+            r = await page._helper({"op": "enterprise_get", "code": body.get("code", "")})
+            sess_list = r.get("sessions") or []
         return {"sessions": sess_list}
 
     async def sessions_revoke(request, body):
@@ -886,7 +894,8 @@ def routes(page) -> list[tuple]:
         sid = _valid_id(request.path_params.get("session_id", ""), "session_id")
         caller = getattr(request.state, "enterprise_user", None)
         if caller is not None:
-            all_sess = await anyio.to_thread.run_sync(sessions.list_sessions)
+            tok = request.cookies.get(SESSION_COOKIE) or ""
+            all_sess = await anyio.to_thread.run_sync(lambda: sessions.list_sessions(session_token=tok))
             target_sess = next((s for s in all_sess if s.get("id") == sid), None)
             if target_sess is not None and target_sess.get("user_id"):
                 await _check_target_user_subset(request, target_sess["user_id"])
@@ -950,7 +959,14 @@ def routes(page) -> list[tuple]:
 
     # ---------- SSO (LDAP & SAML) ----------
     async def sso_get(request, body):
-        return await anyio.to_thread.run_sync(_redacted_sso)
+        try:
+            r = await page._helper({"op": "enterprise_sso_status", "code": body.get("code", "")})
+            token_set = bool(r.get("scim_token_set"))
+        except Refused as e:
+            if e.status >= 500:
+                raise
+            token_set = None    # the helper does not take this sign-in (e.g. unsealed): shown as unknown
+        return await anyio.to_thread.run_sync(lambda: _redacted_sso(scim_token_set=token_set))
 
     async def ldap_save(request, body):
         demo.stop()
@@ -1539,7 +1555,8 @@ def routes(page) -> list[tuple]:
         caller = getattr(request.state, "enterprise_user", None)
         if caller is not None:
             from ..enterprise import service_accounts
-            all_sa = await anyio.to_thread.run_sync(service_accounts.list_service_accounts)
+            tok = request.cookies.get(SESSION_COOKIE) or ""
+            all_sa = await anyio.to_thread.run_sync(lambda: service_accounts.list_service_accounts(session_token=tok))
             target_sa = next((s for s in all_sa if s.get("id") == sa_id), None)
             if target_sa is None:
                 raise Refused(404, f"service account {sa_id!r} not found")
@@ -2942,8 +2959,16 @@ def _auth_endpoints(page) -> list[tuple]:
             return _refuse(e)
         target = None
         if claims["sub"]:
-            ext_id = users.federated_external_id(claims["iss"], claims["sub"])
-            target = await anyio.to_thread.run_sync(lambda: users.find_external_user("oidc", ext_id))
+            # no session here: the account is looked up by the helper, for the configured issuer only
+            from ..enterprise.auth import helper_client
+            found = await anyio.to_thread.run_sync(
+                lambda: helper_client.call(
+                    "enterprise_oidc_logout_target",
+                    {"issuer": str(claims["iss"] or ""), "subject": str(claims["sub"])},
+                )
+            )
+            if found.get("user_id"):
+                target = {"id": found["user_id"], "username": found.get("username") or ""}
         revoked = 0
         if target is not None or not claims["sub"]:
             uid = target["id"] if target else ""
