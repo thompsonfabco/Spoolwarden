@@ -256,17 +256,36 @@ def _cap_entries(entries: dict[str, float], limit: int = MAX_STATE_ENTRIES) -> d
     return dict(kept)
 
 
+def pending_victim(aged: list[tuple[float, str, str]], client: str) -> str | None:
+    """A full pending-sign-in store must still let a new client in: the key to evict is the oldest entry of the client
+    holding the most entries (`aged` is (age, key, owner)); None when only the caller itself holds that many (the
+    caller is then refused). A flood from many addresses so costs the flooders their own entries, never a newcomer."""
+    counts: dict[str, int] = {}
+    for _, _, owner in aged:
+        counts[owner] = counts.get(owner, 0) + 1
+    if not counts:
+        return None
+    top = max(counts.values())
+    for _, key, owner in sorted(aged):
+        if counts[owner] == top and owner != client:
+            return key
+    return None
+
+
 def _admit_request(reqs: dict[str, float], owners: dict[str, str], client: str) -> None:
     """Make room for one more of `client`'s requests (expired ones are already gone): first its own oldest beyond
-    MAX_PENDING_PER_CLIENT, then refuse when the rest are other clients' live requests. A flood from a few addresses
-    can so never push out someone else's sign-in."""
+    MAX_PENDING_PER_CLIENT; when the store is still full, the oldest of the biggest holder (pending_victim)."""
     mine = sorted((v, k) for k, v in reqs.items() if owners.get(k) == client)
     while len(mine) >= MAX_PENDING_PER_CLIENT:
         _, oldest = mine.pop(0)
         reqs.pop(oldest, None)
         owners.pop(oldest, None)
-    if len(reqs) >= MAX_STATE_ENTRIES:
-        raise PendingLimit("too many SAML sign-ins are in progress; try again in a few minutes")
+    while len(reqs) >= MAX_STATE_ENTRIES:
+        victim = pending_victim([(v, k, owners.get(k, "")) for k, v in reqs.items()], client)
+        if victim is None:
+            raise PendingLimit("too many SAML sign-ins are in progress; try again in a few minutes")
+        reqs.pop(victim, None)
+        owners.pop(victim, None)
 
 
 def _record_request_id(req_id: str, now: float, client: str = "") -> None:

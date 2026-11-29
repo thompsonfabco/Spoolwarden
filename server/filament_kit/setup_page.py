@@ -455,8 +455,14 @@ class SetupPage:
         cfg = config.load()
         nets = lan.parse_lan((cfg.get("web") or {}).get("lan") or ())
         # behind a trusted proxy (an Enterprise setting) the peer is the proxy: decide on the client it forwarded for
-        ip = self._effective_client_ip(request) if "enterprise" in modules.enabled(cfg) else self._ip(request)
-        return lan.is_lan(ip, nets)
+        if "enterprise" not in modules.enabled(cfg):
+            return lan.is_lan(self._ip(request), nets)
+        try:
+            policy.load_policy()
+        except Exception:  # noqa: BLE001 - an unreadable policy cannot say who the proxies are: not home
+            log.warning("setup: the Enterprise policy cannot be read; refusing as not on the home network")
+            return False
+        return lan.is_lan(self._effective_client_ip(request), nets)
 
     def _host_ok(self, request: Request) -> bool:
         return host_ok(request, self.hosts)

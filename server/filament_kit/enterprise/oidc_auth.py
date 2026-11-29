@@ -360,15 +360,34 @@ def _cap_states(states: dict[str, dict], limit: int = MAX_STATE_ENTRIES) -> dict
     return dict(kept)
 
 
+def pending_victim(aged: list[tuple[float, str, str]], client: str) -> str | None:
+    """A full pending-sign-in store must still let a new client in: the key to evict is the oldest entry of the client
+    holding the most entries (`aged` is (age, key, owner)); None when only the caller itself holds that many (the
+    caller is then refused). A flood from many addresses so costs the flooders their own entries, never a newcomer."""
+    counts: dict[str, int] = {}
+    for _, _, owner in aged:
+        counts[owner] = counts.get(owner, 0) + 1
+    if not counts:
+        return None
+    top = max(counts.values())
+    for _, key, owner in sorted(aged):
+        if counts[owner] == top and owner != client:
+            return key
+    return None
+
+
 def _admit_flow(states: dict[str, dict], client: str) -> None:
     """Make room for one more of `client`'s flows (expired ones are already gone): first its own oldest beyond
-    MAX_PENDING_PER_CLIENT, then refuse when the rest are other clients' live flows. A flood from a few addresses can
-    so never push out someone else's sign-in."""
+    MAX_PENDING_PER_CLIENT; when the store is still full, the oldest of the biggest holder (pending_victim)."""
     mine = sorted((float(v.get("expires_at", 0.0)), k) for k, v in states.items() if v.get("client") == client)
     while len(mine) >= MAX_PENDING_PER_CLIENT:
         states.pop(mine.pop(0)[1], None)
-    if len(states) >= MAX_STATE_ENTRIES:
-        raise PendingLimit("too many OIDC sign-ins are in progress; try again in a few minutes")
+    while len(states) >= MAX_STATE_ENTRIES:
+        victim = pending_victim(
+            [(float(v.get("expires_at", 0.0)), k, str(v.get("client") or "")) for k, v in states.items()], client)
+        if victim is None:
+            raise PendingLimit("too many OIDC sign-ins are in progress; try again in a few minutes")
+        states.pop(victim, None)
 
 
 def _store_flow(state: str, nonce: str, code_verifier: str, redirect_uri: str, now: float, client: str = "") -> None:

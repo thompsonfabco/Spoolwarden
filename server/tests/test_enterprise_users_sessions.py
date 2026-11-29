@@ -394,17 +394,16 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     assert me.json()["authenticated"] is True
     assert me.json()["user"]["username"] == "web_admin"
 
-    # /auth/client-login asks first (F-031); the page's same-origin POST redirects with the PKCE code
+    # /auth/client-login asks first (F-031): its consent page's same-origin POST redirects with the PKCE code
     verifier = "setup-pkce-verifier-1234567890"
     ask = c.get(
         "/auth/client-login",
         params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier), "state": "xyz"},
-        follow_redirects=False,
     )
     assert ask.status_code == 200
     form = {html.unescape(k): html.unescape(v)
             for k, v in re.findall(r"<input type='hidden' name='([^']*)' value='([^']*)'>", ask.text)}
-    redir = c.post("/auth/client-login", data=form, headers=origin_hdr, follow_redirects=False)
+    redir = c.post("/auth/client-login/consent", data=form, headers=origin_hdr, follow_redirects=False)
     assert redir.status_code == 302
     loc = urlparse(redir.headers["location"])
     qs = parse_qs(loc.query)

@@ -38,7 +38,9 @@ def enterprise_env(tmp_path, monkeypatch):
     monkeypatch.setattr(sessions, "_RATE_LIMIT_BUCKETS", {})
     enterprise_tab._SAML_PKCE_STATE.clear()
     enterprise_tab._OIDC_STATE.clear()
+    getattr(enterprise_tab, "_CONSENT", {}).clear()
     yield
+    getattr(enterprise_tab, "_CONSENT", {}).clear()
     enterprise_tab._SAML_PKCE_STATE.clear()
     enterprise_tab._OIDC_STATE.clear()
 
@@ -114,6 +116,17 @@ def test_f019_home_network_gate_checks_the_client_behind_a_trusted_proxy():
     assert page._lan(_req("192.168.1.30", ["203.0.113.5"])) is True   # not a trusted proxy: its own address
 
 
+def test_f019_unreadable_policy_closes_the_gate(monkeypatch):
+    _trust_proxy()
+    page = SetupPage.__new__(SetupPage)
+
+    def boom():
+        raise policy.PolicyError("corrupt")
+    monkeypatch.setattr(policy, "load_policy", boom)
+    assert page._lan(_req("127.0.0.1", ["203.0.113.5"])) is False
+    assert page._lan(_req("127.0.0.1", [])) is False
+
+
 def test_f019_module_off_keeps_the_raw_peer():
     _trust_proxy()
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
@@ -135,7 +148,7 @@ def test_f019_auth_and_scim_routes_refuse_an_internet_client_behind_the_proxy():
     assert c.get("/auth/me", headers={"X-Forwarded-For": "192.168.1.20"}).status_code == 200
 
 
-# ---------- F-031: the loopback client login asks before it issues a code ----------
+# ---------- F-031: every client sign-in asks before it issues a code ----------
 
 def _signed_in(c: TestClient, username: str = "pc_user") -> dict:
     u = users.create_user(username, "operator", password="correct-horse-battery-1")
@@ -149,6 +162,28 @@ def _form_fields(page_html: str) -> dict:
             for m in re.finditer(r"<input type='hidden' name='([^']*)' value='([^']*)'>", page_html)}
 
 
+def _to_consent(c: TestClient, r) -> tuple[dict, object]:
+    """Follow a sign-in reply to the consent page: no code may have been sent anywhere on the way."""
+    assert r.status_code == 302, r.text
+    loc = r.headers["location"]
+    assert "code=" not in loc and loc.startswith("/auth/client-login/consent?"), loc
+    page = c.get(loc, follow_redirects=False)
+    assert page.status_code == 200, page.text
+    assert "code=" not in page.text
+    return _form_fields(page.text), page
+
+
+def _allow(c: TestClient, fields: dict, verifier: str, netloc: str = "127.0.0.1:9999") -> dict:
+    r = c.post("/auth/client-login/consent", data=fields, headers=ORIGIN, follow_redirects=False)
+    assert r.status_code == 302, r.text
+    loc = urlparse(r.headers["location"])
+    assert (loc.netloc, loc.path) == (netloc, "/cb")
+    qs = parse_qs(loc.query)
+    tok, _ = sessions.exchange_pkce_code(qs["code"][0], verifier)
+    assert sessions.validate_session(tok) is not None
+    return qs
+
+
 def test_f031_client_login_shows_a_consent_page_and_issues_no_code_on_get():
     _policy()
     c = _client()
@@ -156,58 +191,120 @@ def test_f031_client_login_shows_a_consent_page_and_issues_no_code_on_get():
     verifier = "pc-sync-verifier-1234567890-abcdefghij"
     r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier),
                                              "state": "xyz", "client_type": "pc-sync"}, follow_redirects=False)
-    assert r.status_code == 200, r.headers.get("location")
-    assert "location" not in r.headers
-    assert "code=" not in r.text
-    assert "pc-sync" in r.text and "9999" in r.text and "pc_user" in r.text
-    csp = r.headers["content-security-policy"]
+    fields, page = _to_consent(c, r)
+    assert set(fields) == {"id"}
+    assert "pc-sync" in page.text and "9999" in page.text and "pc_user" in page.text
+    csp = page.headers["content-security-policy"]
     assert "form-action 'self' http://127.0.0.1:9999" in csp and "frame-ancestors 'none'" in csp
-    assert r.headers["referrer-policy"] == "same-origin"
+    assert page.headers["referrer-policy"] == "same-origin"
 
 
-def test_f031_only_the_same_origin_signed_post_issues_the_code():
+def test_f031_only_the_same_origin_post_from_this_browser_issues_the_code_once():
     _policy()
     c = _client()
     _signed_in(c)
     verifier = "pc-sync-verifier-1234567890-abcdefghij"
-    page = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
-                                                "code_challenge": _s256(verifier), "state": "xyz",
-                                                "client_type": "pc-sync"})
-    fields = _form_fields(page.text)
-    assert set(fields) >= {"redirect_uri", "code_challenge", "state", "client_type", "exp", "sig"}
-    # no Origin, or another origin: refused
-    assert c.post("/auth/client-login", data=fields, follow_redirects=False).status_code == 403
-    assert c.post("/auth/client-login", data=fields, headers={"Origin": "https://evil.example"},
+    r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
+                                             "code_challenge": _s256(verifier), "state": "xyz",
+                                             "client_type": "pc-sync"}, follow_redirects=False)
+    fields, _ = _to_consent(c, r)
+    # no Origin, another origin, a cross-site fetch: refused
+    assert c.post("/auth/client-login/consent", data=fields, follow_redirects=False).status_code == 403
+    assert c.post("/auth/client-login/consent", data=fields, headers={"Origin": "https://evil.example"},
                   follow_redirects=False).status_code == 403
-    # the form's token binds the request: another challenge or a forged token is refused
-    assert c.post("/auth/client-login", data={**fields, "code_challenge": _s256("attacker-verifier-0000000000000000")},
-                  headers=ORIGIN, follow_redirects=False).status_code == 403
-    assert c.post("/auth/client-login", data={**fields, "sig": "0" * 64}, headers=ORIGIN,
+    assert c.post("/auth/client-login/consent", data=fields, headers={**ORIGIN, "Sec-Fetch-Site": "cross-site"},
                   follow_redirects=False).status_code == 403
-    r = c.post("/auth/client-login", data=fields, headers=ORIGIN, follow_redirects=False)
-    assert r.status_code == 302
-    loc = urlparse(r.headers["location"])
-    assert (loc.scheme, loc.netloc, loc.path) == ("http", "127.0.0.1:9999", "/cb")
-    qs = parse_qs(loc.query)
-    assert qs["state"] == ["xyz"]
-    tok, _ = sessions.exchange_pkce_code(qs["code"][0], verifier)
-    assert sessions.validate_session(tok) is not None
+    # another browser (no binding cookie) cannot use the id, a forged id is refused
+    other = _client()
+    _signed_in(other, "someone_else")
+    assert other.post("/auth/client-login/consent", data=fields, headers=ORIGIN,
+                      follow_redirects=False).status_code == 403
+    assert c.post("/auth/client-login/consent", data={"id": "forged"}, headers=ORIGIN,
+                  follow_redirects=False).status_code == 403
+    assert _allow(c, fields, verifier)["state"] == ["xyz"]
+    # single use: the same Allow cannot mint a second code
+    assert c.post("/auth/client-login/consent", data=fields, headers=ORIGIN,
+                  follow_redirects=False).status_code == 403
 
 
-def test_f031_post_with_another_session_or_an_expired_form_is_refused():
+def test_f031_expired_consent_is_refused():
     _policy()
     c = _client()
     _signed_in(c)
-    page = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
-                                                "code_challenge": _s256("v" * 43)})
-    fields = _form_fields(page.text)
-    assert c.post("/auth/client-login", data={**fields, "exp": str(int(time.time()) - 1)}, headers=ORIGIN,
+    r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
+                                             "code_challenge": _s256("v" * 43)}, follow_redirects=False)
+    fields, _ = _to_consent(c, r)
+    enterprise_tab._CONSENT[fields["id"]]["exp"] = time.time() - 1
+    assert c.post("/auth/client-login/consent", data=fields, headers=ORIGIN,
                   follow_redirects=False).status_code == 403
-    other = _client()
-    _signed_in(other, "someone_else")
-    assert other.post("/auth/client-login", data=fields, headers=ORIGIN, follow_redirects=False).status_code == 403
-    anon = _client()
-    assert anon.post("/auth/client-login", data=fields, headers=ORIGIN, follow_redirects=False).status_code == 401
+
+
+def test_f031_oidc_loopback_sign_in_needs_the_users_allow(oidc_endpoint, monkeypatch):
+    """The refuter's attack: a local program opens /auth/oidc/login with its own loopback port and challenge; with a
+    live IdP session the browser reaches the callback without a click. No code may reach the port before Allow."""
+    _oidc_policy()
+    victim = _client("192.168.1.20")
+    attacker_verifier = "attacker-verifier-0123456789-abcdefghijk"
+    r = victim.get("/auth/oidc/login", params={"redirect_uri": "http://127.0.0.1:4444/cb",
+                                               "code_challenge": _s256(attacker_verifier),
+                                               "code_challenge_method": "S256", "state": "s"},
+                   follow_redirects=False)
+    assert r.status_code == 302
+    st = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+    monkeypatch.setattr(oidc_auth, "exchange_and_verify", lambda *a, **k: {
+        "external_id": "sub-v", "username": "victim", "role": "operator", "email": "", "display_name": ""})
+    r = victim.get("/auth/oidc/callback", params={"code": "idp-code", "state": st}, follow_redirects=False)
+    fields, page = _to_consent(victim, r)
+    assert "4444" in page.text and "victim" in page.text
+    assert _allow(victim, fields, attacker_verifier, "127.0.0.1:4444")["state"] == ["s"]   # only after Allow
+
+
+def test_f031_saml_loopback_sign_in_needs_the_users_allow(monkeypatch):
+    """The SAML start PC sync and Android use: the ACS answers with the consent page, never the client's code."""
+    _saml_policy()
+    c = _client("192.168.1.20")
+    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    r = c.get("/auth/saml/login", params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier),
+                                          "code_challenge_method": "S256", "state": "pc-state"},
+              follow_redirects=False)
+    assert r.status_code == 302
+    req_id = c.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    monkeypatch.setattr(saml_auth, "process_acs_response", lambda resp, cfg: {
+        "in_response_to": req_id, "external_id": "alice@example.com", "username": "alice", "role": "operator",
+        "email": "", "display_name": "", "session_index": ""})
+    r = c.post("/auth/saml/acs", data={"SAMLResponse": base64.b64encode(b"<x/>").decode(), "RelayState": ""},
+               follow_redirects=False)
+    fields, _ = _to_consent(c, r)
+    assert _allow(c, fields, verifier)["state"] == ["pc-state"]
+
+
+def test_f031_mfa_verify_of_a_client_sign_in_answers_the_consent_page():
+    from filament_kit.enterprise import mfa
+    _policy()
+    u = users.create_user("mfa_pc", "operator", password="correct-horse-battery-1")
+    secret = mfa.generate_totp_secret()
+    _, rec_hashes = mfa.generate_recovery_codes()
+    users.set_user_mfa(u["id"], True, mfa.secrets_store.encrypt_secret(f"mfa:{u['id']}", secret), rec_hashes,
+                       last_step=int(1_700_000_000.0 // 30))
+    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    tok = sessions.create_mfa_challenge(users.get_user(u["id"]), "local", client_type="pc-sync",
+                                        redirect_uri="http://127.0.0.1:9999/cb", code_challenge=_s256(verifier),
+                                        state="m")
+    c = _client()
+    r = c.post("/auth/mfa/verify", headers={**ORIGIN, "Accept": "application/json"},
+               json={"mfa_token": tok, "code": mfa.totp_code(secret)})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "code" not in body and body["redirect_uri"].startswith("/auth/client-login/consent?")
+    page = c.get(body["redirect_uri"])
+    assert _allow(c, _form_fields(page.text), verifier)["state"] == ["m"]
+
+
+def test_f031_no_route_issues_a_pkce_code_but_the_consent_post():
+    src = Path(enterprise_tab.__file__).read_text(encoding="utf-8")
+    assert src.count("sessions.create_pkce_code(") == 1
+    i = src.index("sessions.create_pkce_code(")
+    assert src.rindex("async def ", 0, i) == src.index("async def consent_post")
 
 
 # ---------- F-044: __Host- cookie names ----------
@@ -330,13 +427,55 @@ def test_f051_one_client_only_evicts_its_own_oldest_pending_login():
     assert saml_auth._consume_request_id(ids[-1], now) is True
 
 
-def test_f051_full_store_refuses_new_starts_instead_of_evicting(oidc_endpoint):
+def test_f051_full_store_evicts_the_biggest_holders_oldest_not_a_newcomer(oidc_endpoint):
     now = time.time()
-    for n in range(oidc_auth.MAX_STATE_ENTRIES):
-        oidc_auth._store_flow(f"s{n}", "n", "v", "r", now, f"client-{n % 60}")
-    with pytest.raises(oidc_auth.PendingLimit):
-        oidc_auth._store_flow("late", "n", "v", "r", now, "client-new")
-    assert oidc_auth._pop_flow("s0", now) is not None
+    oidc_auth._store_flow("first", "n", "v", "r", now, "first-user")
+    for n in range(oidc_auth.MAX_STATE_ENTRIES - 1):
+        oidc_auth._store_flow(f"s{n}", "n", "v", "r", now + n * 1e-3, f"client-{n % 50}")
+    oidc_auth._store_flow("late", "n", "v", "r", now + 5, "client-new")       # no PendingLimit: someone made room
+    assert oidc_auth._pop_flow("late", now) is not None
+    assert oidc_auth._pop_flow("first", now) is not None
+    assert oidc_auth._pop_flow("s0", now) is None                             # the biggest holder's oldest went
+    assert saml_auth.pending_victim([(1.0, "a", "x"), (2.0, "b", "y"), (3.0, "c", "y")], "z") == "b"
+    # a tie with the caller: another top holder pays; only a caller that alone holds the most is refused
+    assert saml_auth.pending_victim([(1.0, "a", "y"), (2.0, "b", "x"), (3.0, "c", "x"), (4.0, "d", "y")], "y") == "b"
+    assert saml_auth.pending_victim([(1.0, "a", "x"), (2.0, "b", "y"), (3.0, "c", "y")], "y") is None
+
+
+@pytest.mark.parametrize("flow", ["saml", "oidc"])
+def test_f051_fifty_flooding_addresses_cannot_stop_a_new_sign_in(flow, oidc_endpoint):
+    (_saml_policy if flow == "saml" else _oidc_policy)()
+    path = f"/auth/{flow}/login"
+    first = _client("192.168.1.20")
+    assert first.get(path, follow_redirects=False).status_code == 302
+    first_id = first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    refused = _flood(path)
+    assert refused == 0
+    newcomer = _client("192.168.1.77")
+    assert newcomer.get(path, follow_redirects=False).status_code == 302
+    if flow == "saml":
+        assert saml_auth._consume_request_id(first_id, time.time()) is True
+    else:
+        assert oidc_auth._pop_flow(first_id, time.time()) is not None
+
+
+def test_f051_an_ipv6_host_counts_once_per_64():
+    _saml_policy()
+    cfg = config.load()
+    cfg.setdefault("web", {})["lan"] = ["192.168.0.0/16", "10.0.0.0/8", "fd00:1::/64"]
+    config.save(cfg)
+    first = _client("192.168.1.20")
+    first.get("/auth/saml/login", follow_redirects=False)
+    first_id = first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    for n in range(50):
+        fake = _client(f"fd00:1::{n + 1:x}")
+        for _ in range(20):
+            assert fake.get("/auth/saml/login", follow_redirects=False).status_code == 302
+    owners: dict[str, str] = {}
+    reqs, _ = saml_auth._parse_state_xml(saml_auth._requests_path().read_bytes(), owners)
+    assert sum(1 for o in owners.values() if o == "fd00:1::/64") == saml_auth.MAX_PENDING_PER_CLIENT
+    assert _client("192.168.1.77").get("/auth/saml/login", follow_redirects=False).status_code == 302
+    assert saml_auth._consume_request_id(first_id, time.time()) is True
 
 
 def test_f051_oidc_first_users_callback_still_succeeds_after_the_flood(oidc_endpoint, monkeypatch):
