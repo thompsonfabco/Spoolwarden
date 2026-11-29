@@ -6497,7 +6497,7 @@
     <string name="check_siem_fix">check the SIEM target under Enterprise, SIEM Forwarding</string>
     <!-- 1=error -->
     <string name="check_siem_cursor">SIEM forwarding cannot save how far it got (%1$s); the position is kept in memory until the Hub restarts</string>
-    <string name="check_siem_cursor_fix">check siem-cursor.xml in the event store folder: it must be a plain file the Hub can write</string>
+    <string name="check_siem_cursor_fix">Check the Enterprise database connection and permissions: sudo spoolwarden enterprise db status</string>
     <!-- 1=count -->
     <string name="check_siem_not_delivered">SIEM forwarding: %1$d events never reached the SIEM (see the siem.gap events)</string>
     <string name="check_siem_no_tls">SIEM syslog is sent without TLS</string>
@@ -6826,4 +6826,65 @@
     <string name="ent_siem_test_ok">Test SIEM event delivered.</string>
     <!-- 1=reason -->
     <string name="ent_siem_test_fail">SIEM test failed: %1$s</string>
+    <!-- 1=major 2=schema 3=used 4=max -->
+    <string name="ent_db_check_ok">Enterprise database connected (PostgreSQL %1$s, schema %2$s, pool %3$s/%4$s)</string>
+    <!-- 1=since -->
+    <string name="ent_db_check_unreachable">Enterprise database unreachable since %1$s</string>
+    <string name="ent_db_check_unreachable_fix">Check the database service: sudo spoolwarden enterprise db status</string>
+    <!-- 1=actual 2=required -->
+    <string name="ent_db_check_schema_old">Enterprise database schema (%1$s) is older than this Hub requires (%2$s)</string>
+    <string name="ent_db_check_schema_old_fix">Run migrations: sudo spoolwarden enterprise db migrate</string>
+    <!-- 1=actual 2=compatible_from -->
+    <string name="ent_db_check_schema_new">Enterprise database schema (%1$s) is newer than this Hub supports (compatible from %2$s)</string>
+    <string name="ent_db_check_schema_new_fix">Update the Hub to match the database schema</string>
+    <!-- 1=check -->
+    <string name="ent_db_check_role_failed">Enterprise database role check failed (%1$s)</string>
+    <string name="ent_db_check_role_failed_fix">Re-apply database roles and permissions: sudo spoolwarden modules apply</string>
+    <string name="ent_db_check_break_glass">Enterprise break-glass override is active (login enforcement paused)</string>
+    <string name="ent_db_check_break_glass_fix">Clear break-glass once access is restored: sudo spoolwarden enterprise break-glass clear</string>
+    <!-- 1=step -->
+    <string name="ent_db_check_restore_incomplete">An Enterprise database restore did not finish (step: %1$s)</string>
+    <string name="ent_db_check_restore_incomplete_fix">Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)</string>
+    <!-- 1=count -->
+    <string name="ent_db_check_spool_backlog">Enterprise audit spool has %1$d events waiting to drain</string>
+    <string name="ent_db_check_spool_backlog_fix">Ensure the database is running and run: sudo spoolwarden enterprise db maintain</string>
+    <!-- 1=at -->
+    <string name="ent_db_check_drill_ok">Last Enterprise restore drill passed (%1$s)</string>
+    <!-- 1=failures 2=reason -->
+    <string name="ent_db_check_drill_failed">Enterprise restore drill failed (%1$s in a row; last: %2$s)</string>
+    <string name="ent_db_check_drill_failed_fix">Run a drill to inspect the failure: sudo spoolwarden enterprise db drill</string>
+    <!-- 1=major 2=default_major -->
+    <string name="ent_db_check_major_old">PostgreSQL %1$s is below this system\'s default (%2$s)</string>
+    <string name="ent_db_check_major_old_fix">Upgrade the cluster before upgrading Ubuntu: sudo spoolwarden enterprise db upgrade</string>
+    <!-- 1=percent -->
+    <string name="ent_db_check_disk_high">Enterprise database data folder is %1$s%% full</string>
+    <string name="ent_db_check_disk_high_fix">Free disk space or check audit retention in Enterprise > SIEM Forwarding</string>
+    <!-- 1=percent -->
+    <string name="ent_db_check_bloat">Enterprise database has %1$s%% dead tuples</string>
+    <string name="ent_db_check_bloat_fix">Run database maintenance: sudo spoolwarden enterprise db maintain</string>
+    <string name="ent_db_unavailable_banner">Enterprise database is unavailable. Sign-in and changes are paused until it returns.</string>
+    <string name="ent_db_panel_title">Database</string>
+    <string name="ent_db_panel_mode_local">Local PostgreSQL</string>
+    <string name="ent_db_panel_mode_remote">Remote PostgreSQL</string>
+    <string name="ent_db_panel_schema">Schema version</string>
+    <string name="ent_db_panel_last_drill">Last restore drill</string>
+    <string name="ent_db_panel_spool">Audit spool backlog</string>
+    <string name="ent_auth_provider_password_label">Password</string>
+    <string name="ent_auth_provider_password_prompt">Enter your password</string>
+    <string name="ent_auth_provider_totp_label">Authenticator app</string>
+    <string name="ent_auth_provider_totp_prompt">Enter the 6-digit code from your authenticator app</string>
+    <string name="ent_auth_provider_recovery_label">Recovery code</string>
+    <string name="ent_auth_provider_recovery_prompt">Enter one of your single-use recovery codes</string>
+    <string name="ent_auth_provider_ldap_label">Directory (LDAP)</string>
+    <string name="ent_auth_provider_ldap_prompt">Sign in with your directory username and password</string>
+    <string name="ent_auth_provider_saml_label">Single sign-on (SAML)</string>
+    <string name="ent_auth_provider_saml_prompt">Continue to your identity provider</string>
+    <string name="ent_auth_provider_oidc_label">Single sign-on (OIDC)</string>
+    <string name="ent_auth_provider_oidc_prompt">Continue to your identity provider</string>
+    <string name="ent_auth_step_up_title">Confirm your identity</string>
+    <string name="ent_auth_step_up_text">This action requires a recent second-factor verification.</string>
+    <string name="ent_auth_browser_signin_btn">Sign in with browser</string>
+    <string name="ent_auth_admins_local_only_denied">Administrator accounts must sign in with a local account.</string>
+    <string name="ent_policy_admins_local_only">Administrators must be local accounts</string>
+    <string name="ent_policy_admins_local_only_help">Block administrator roles on LDAP, SAML, and OIDC accounts and refuse federated administrator sign-in.</string>
 </resources>

@@ -1,407 +1,582 @@
-# Enterprise: security model, hardening and data handling
+# Enterprise: security model, storage, hardening and operations
 
-This page is for the person who runs the Hub. It says what the Enterprise Feature does, what it trusts, how to switch
-it on in a safe order, and what it keeps. Commands start with `sudo spoolwarden enterprise` and run on the Hub itself.
+This page is for the administrator who runs the Hub. It describes what the Enterprise module adds, how its PostgreSQL
+database and access model work, how to harden and monitor it, how to back up, restore, upgrade and recover it, and how
+it handles personal data. Commands start with `sudo spoolwarden enterprise` and run on the Hub itself.
 
 ## What it adds
 
-The Enterprise Feature adds multi-user sign-in, roles, sign-in by LDAP, SAML or OIDC, user provisioning by SCIM,
-a second factor for local accounts, a tamper-evident audit trail with SIEM forwarding, certificate management
-(ACME, and an optional client-certificate requirement on the Hub port) and a firewall for the Hub's outbound traffic.
+The Enterprise module adds multi-user sign-in, role-based access control (RBAC), sign-in by LDAP, SAML or OIDC, user
+provisioning by SCIM 2.0, local second-factor authentication (TOTP with recovery codes), per-session assurance levels and
+step-up verification, a PostgreSQL-backed tamper-evident audit trail with SIEM forwarding, certificate management (ACME
+and optional mutual TLS on the Hub port) and an outbound firewall for the Hub service.
 
-Turn it on with `sudo spoolwarden features on enterprise`. With the Feature off, sign-in, permissions and the paired
-devices behave as they did before it was installed. The settings below do nothing until it is on. The Feature is
-still in testing and has not been released.
+Turn it on with `sudo spoolwarden features on enterprise` followed by `sudo spoolwarden features apply` (or
+`--modules ...,enterprise` at install time). With the module off, sign-in, permissions, paired devices and the file-based
+event store behave exactly as in the base install, and PostgreSQL is never connected to or started. Demo mode refuses to
+start while the Enterprise module is on.
 
-## Trust model
+---
 
-Two things are the root boundary:
+## 1. Storage layout, roles and trust boundary
 
-- The root command line (`sudo spoolwarden ...`). Whoever has root on the Hub can change anything.
-- The root setup helper. The Hub page asks it to make the changes that need root. It checks who is asking before it
-  acts.
+When Enterprise is on, its accounts, credentials, sessions, seals, federation state, policy history, roles, configuration
+secrets and audit trail live in PostgreSQL (a dedicated local cluster by default, or an organisation-hosted server).
 
-The Hub service runs as the unprivileged account `filament-kit`. It cannot write `/etc/filament-kit`, so it cannot
-change the Enterprise policy, the roles, the local user list or the stored secrets. It can write the state folder
-`/var/lib/filament-kit`, which holds the sessions, the second-factor state, the lockout counters and the users that
-came from LDAP, SAML, OIDC or SCIM. It can also read the master key (below).
+### Database schemas by domain
 
-What this means in practice:
+The `public` schema is dropped. Objects are grouped by domain, and a checked-in manifest (`manifest.xml`) drives grants,
+row-level security, views, backups, retention and monthly partitioning:
 
-- A flaw in the Hub service does not let an attacker change the policy, the roles or the local accounts. It does
-  expose some things: the service can read every local password hash (the user file is readable by its group) and the
-  master key. It can also write the file of SSO users, so a compromised service can create an SSO administrator. After
-  that, only the setup code stands between it and the root operations of the Hub page.
-- A root operation started from the Hub page needs a session that the root helper itself sealed when a local account
-  signed in with its password (or the setup code as a confirmation, see "Setup code"). A session record written into
-  the state folder carries no seal and gets no root access for the root operations. (The one exception is changing an
-  account's own second factor, which any valid session may do for its own account.) The root helper keeps each seal's idle and absolute
-  expiry in its own records, renews the idle timer only when the seal is used for a root operation, and drops the seal
-  when the Hub removes the session for any reason. A console that stays open longer than the idle time without a root
-  operation signs in again for the next one. The helper writes its security events (such as use of the setup code) to
-  the system journal as well as handing them to the Hub, whatever the log level.
-- Changing a password, disabling or deleting an account, resetting its second factor, signing out, or revoking all
-  sessions ends the root access of that account's sessions.
-- Root commands refuse to act through a symbolic link or a hard link in the Enterprise folders, or on a file owned by
-  another user. The error names the path.
+| Schema | Contents |
+|---|---|
+| `identity` | Accounts (`app_user`), credential types and per-type credential tables (`credential`, `credential_password`, `credential_totp`, `recovery_code`), enrolment codes, helper failure counters, service accounts, CIDRs, disable records and monthly usage logs |
+| `auth` | Active sessions, browser seals and seal credentials, pending sign-ins, helper sign-in proofs, PKCE codes, per-request setup-code grants, revocation marks, lockout counters, attempts and known-network markers |
+| `federation` | SAML requests and assertion replay cache, OIDC flows and back-channel logout JTI replay cache, SCIM bearer token hash |
+| `policy` | Append-only policy versions (`document`), derived per-source settings, group-mapping rules, typed device roles (`device_role`), function catalogue, roles, role grants and encrypted configuration secrets |
+| `audit` | Monthly-partitioned events (`event`), event kind catalogue (`kind`), hash-chain head (`chain_head`), active conditions with full raising-event copies (`condition`), chain starts, spool drain deduplication (`spool_seen`), prune log and SIEM target cursors |
+| `ops` | Schema version state, applied migrations, process-to-role map, task grants, operational notes and ACME account records |
+| `restore_state` | Never-dropped `restore_pending` marker table readable by every login role for start-up self-checks |
+| `ctx` | Per-transaction HMAC context key (`ctx.key`, excluded from backups) and context functions |
+| `api` | `SECURITY DEFINER` write functions used by the Hub service (and `api.event_append` / `api.kind_security` also used by the root helper) |
+| `v_self`, `v_manager`, `v_auditor`, `v_admin` | Generated `security_barrier` read views scoped by access level |
 
-### The master key
+Entity identifiers use prefixed random text keys (`usr_`, `ses_`, `sa_`, `cr_` + 16 hex characters) generated by
+`ops.new_id()`. All timestamps are UTC (`timestamptz`). No table uses JSON/JSONB.
 
-Stored secrets (the LDAP bind password, the OIDC client secret, the SCIM and webhook secrets, the ACME account key and
-the second-factor seeds) are encrypted with one key in `/etc/filament-kit/enterprise/master.key`. The file is owned by
-root, group `filament-kit`, mode 0640. The Hub service must read the key to use the secrets, so it is readable by the
-service account. Anyone who gets code execution as `filament-kit` can read the key and decrypt the secrets.
+### Database roles and OS-user mapping
 
-Key credential mode. Where systemd 250 or later and `systemd-creds` are present, `features apply` moves the key into an
-encrypted systemd credential (`/etc/credstore.encrypted/spoolwarden-enterprise-master-key`, root only, bound to this
-host) and removes `master.key`. Four units are given the credential through the drop-in `30-enterprise-master-key.conf`:
-`filament-kit.service`, `filament-kit-setup@.service`, `filament-kit-setup-job@.service` and
-`filament-kit-backup.service`. The root command line decrypts the same credential itself. While a credential is in use,
-no process makes or reads `master.key`, and `sudo spoolwarden enterprise rotate-master-key` refuses to run.
-`sudo spoolwarden enterprise key-mode` shows the setting and where the key is held. `key-mode file` puts the key back in
-`master.key` (mode 0640, as above); `key-mode credential` or `auto` (the default) uses the credential where the host
-supports it. Every change of the mode is an audit event. The code also accepts the key from the environment variable
-`SPOOLWARDEN_SECRETS_KEY`; Spoolwarden does not ship a unit that sets it. A credential is bound to this host: to move
-the Hub, use `key-export` and `key-import` (see "Backups").
+Every Hub program connects with least-privilege database roles. No runtime role owns any table, view or function, and all
+roles are `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT`:
 
-**Keep a copy of the key off the Hub** (on a different machine or in a password manager). If the key is lost, every
-second-factor seed and every LDAP, OIDC, SCIM and webhook secret, and the ACME account key, cannot be read any more:
-for each local account run `sudo spoolwarden enterprise reset-mfa <user>`, then the user enrols again, and the secrets must be entered again. A rotation also makes the secrets in every older
-plain backup unreadable, so take a new backup after rotating.
+| Role | Login | Mapped OS user (local) | Purpose |
+|---|---|---|---|
+| `sw_owner` | yes | `root` (`db migrate`, `restore`, `maintain`) | Owns schemas, tables and triggers; manages partitions and migrations |
+| `sw_views` | no | — | Owns `v_*` security-barrier views; `SELECT` on base tables under RLS |
+| `sw_ctx` | no | — | Owns `ctx.*` and `auth.second_factor_required`; reads `ctx.key` and auth state |
+| `sw_mint` | no | — | Owns `auth.session_mint`; sole role allowed to `INSERT` into `auth.session` |
+| `sw_api` | no | — | Owns `api.*`, `policy.role_for_groups`, `audit._f`, `audit.payload_v2`; performs service-writable DML under RLS |
+| `sw_service_r` | yes | `filament-kit` | Read-only Hub service queries through `v_*` views, `ctx.public_policy()` and `ctx.begin_*` |
+| `sw_service_w` | yes | `filament-kit` | Hub service writes solely through `api.*` functions; no direct table or view access |
+| `sw_web_r` | yes | `filament-kit-web` | Web unit read-only access (`ctx.public_policy()`, `ctx.begin_user()`, `v_self` policy/role views); **no write role** |
+| `sw_helper_r` | yes | `root` (helper, CLI) | Direct read access for the root setup helper and root CLI |
+| `sw_helper_w` | yes | `root` (helper, CLI, maintenance timer) | Direct writes to root-owned tables (accounts, credentials, policy, roles, seals, local PKCE) plus `auth.session_mint` and `api.event_append` |
+| `sw_backup` | yes | `root` (backup, restore, drill) | Read-only `SELECT` across backup-eligible schemas (`ctx` excluded) |
 
-## Hardening checklist
+### Files that stay outside the database
 
-- Turn on multi-user login, and require MFA for administrators (`mfa_require_admins`). MFA is off by default and is not
-  required for administrators.
-- Keep Spoolman on `127.0.0.1` if nothing else needs it, and set an admin allow-list. Set trusted proxies only if a reverse proxy really is in front of the Hub: a proxy listed but not there makes anyone who can reach it able to choose the client address. A reverse proxy on the Hub itself must be listed (see "Network").
-- Prefer SAML or OIDC with MFA at the identity provider over LDAP.
-- Leave `verify_tls` on for LDAP. Use `ldaps://` or StartTLS: plain `ldap://` (loopback excepted) and AES-CBC encrypted
-  SAML assertions are always refused and cannot be switched on. Leave `allow_private_ip` (OIDC, ACME, webhook) off unless
-  the endpoint really is on your network.
-- Set a backup password to encrypt the backups and keep it safe. No backup contains the master key, so keep a copy of the
-  key off the Hub (`key-export`, see "Backups").
-- Keep the SIEM's anchors (see Audit). Without forwarding the audit trail has no tamper evidence.
-- After `disable-login` or `emergency-unlock` the page is protected by the setup code alone. Turn multi-user login on
-  again as soon as you can.
+PostgreSQL does not hold host keys, TLS private keys, root break-glass switches or the base install's own files:
 
-## Switching it on, in order
+- **Keys:** `/etc/filament-kit/enterprise/master.key` (or its encrypted systemd credential) and `/etc/filament-kit/root-mfa/mfa.key` (root `0600`).
+- **Root switches and config:** `key_mode`, `setup_code_fallback`, `break-glass.xml`, `database.xml`, `restore-pending.xml`, and remote credentials under `/etc/filament-kit/enterprise/db/` (root `0700`, files `0600`).
+- **TLS material:** `cert.pem`, `key.pem`, `csr_key.pem`, `acme_csr_key.pem`, `mtls_*`.
+- **Audit spools:** `/etc/filament-kit/enterprise/audit-spool/` (root `0700`) and `/var/lib/filament-kit/enterprise/audit-spool/` (`filament-kit` `0700`).
+- **Base-install break-glass:** `/etc/filament-kit/setup_code`, `.plain`, `setup_lockout.xml`, `setup_trusted.xml`, and `/var/lib/filament-kit/events/` (used while Enterprise is off).
 
-1. Turn the Feature on and apply it.
-2. Create an administrator: `sudo spoolwarden enterprise create-admin <name>`. Multi-user login cannot be switched on
-   while there is no active administrator, and it cannot be switched on with every sign-in method off.
-3. Switch on multi-user login. Set up roles at the same time (the Roles section of the Enterprise page; the built-in
-   roles are a start). Sign in as the administrator before you do anything else.
-4. Add the other sign-in methods and users: more local accounts, then LDAP, SAML, OIDC or SCIM, each tested with an
-   account that is not the only administrator.
+### Root-equivalent assets
 
-The Hub refuses to switch multi-user login on with no active administrator or with every sign-in method off. It also
-refuses a policy under which no active administrator can sign in, counting the setup code as a sign-in only while the
-fallback is actually in effect (it is off once an administrator exists, see "Setup code"), and it refuses a change on the
-Hub that would take away the last administrator who can sign in. It refuses to map
-directory or SSO groups to an administrator-class role: an administrator is made on the Hub, never by a directory or an
-IdP. 
+Anyone with read/write access to any of the following effectively controls the Enterprise deployment:
 
-**Client certificates (mTLS) are not a sign-in.** Switching them on makes the Hub's whole HTTPS port require a client
-certificate signed by your CA (`mtls_ca.pem`, which must be installed first). No certificate is mapped to a user. Every
-client of that port then needs a certificate: browsers, phones, PC sync and Home Assistant. Loopback health checks use
-`mtls_client.pem` when it exists. Whether the web unit keeps working is not verified. Try it with a spare client first, and
-keep the root command line at hand to switch it off.
+- `root` on the Hub (`sudo spoolwarden ...` and the root setup helper socket `/run/filament-kit-setup/setup.sock`);
+- the `postgres` OS account and the PostgreSQL data folder `/var/lib/postgresql/<major>/spoolwarden` (mode `0700`);
+- the cluster configuration under `/etc/postgresql/<major>/spoolwarden/` (root:`postgres` `0640`, byte-checked on every apply);
+- the Unix socket directory `/run/spoolwarden-db`;
+- `ctx.key` inside PostgreSQL (leaking it allows forging contexts only inside an existing database session; rotate with `sudo spoolwarden enterprise db rotate-context-key`);
+- the PostgreSQL server log (`/var/log/postgresql/postgresql-<major>-spoolwarden.log`, which logs role names and errors, never bind parameters);
+- `/etc/filament-kit/enterprise/restore-pending.xml` and `/var/backups/filament-kit/restore-<id>/` (`live.xml` holds token hashes and live security state during a restore and is retained for 7 days).
 
-### Devices paired before multi-user login
+Root commands refuse to follow symbolic links or hard links in Enterprise folders, or operate on files owned by another user.
 
-With multi-user login on, a phone or PC paired before it is blocked by default. To let them in, switch on "Allow legacy
-device tokens" (Sessions & Password Policy), or run `sudo spoolwarden enterprise devices --legacy allow`. They then get
-the role `device`. Change it with `--role legacy=<role>`. `sudo spoolwarden enterprise devices` shows the current
-settings. There is no migration: a policy file that already holds this setting keeps it.
+### The master key and root MFA key
 
-While multi-user login or roles are on, every paired device is checked against a role. The defaults give each kind
-only what its own job calls:
+- **Master key** encrypts configuration secrets (`policy.config_secret`: LDAP bind password, OIDC client secret, SAML SP key, webhook secret, CA bundle) and the ACME account key (`ops.acme_account`) using AES-256-GCM (`enc:v1:`). In file mode it lives at `/etc/filament-kit/enterprise/master.key` (`root:filament-kit` `0640`).
+- **Key credential mode.** Where systemd 250+ and `systemd-creds` are available, `features apply` moves the master key into `/etc/credstore.encrypted/spoolwarden-enterprise-master-key` (root-only, host-bound) and deletes `master.key`. Three units receive it via `30-enterprise-master-key.conf`: `filament-kit.service`, `filament-kit-setup@.service` and `filament-kit-setup-job@.service`. (`filament-kit-backup.service` does not read the master key.) While credential mode is active, `rotate-master-key` refuses to run. Inspect or switch modes with `sudo spoolwarden enterprise key-mode [auto|credential|file]`. Every mode change is audited. `SPOOLWARDEN_SECRETS_KEY` is also accepted from the environment (no shipped unit sets it).
+- **Root MFA key** (`/etc/filament-kit/root-mfa/mfa.key`, root `0600`) encrypts TOTP seeds (`identity.credential_totp`, `enc:v2:` with per-row AAD). The Hub service never has access to this key or to `identity.credential_totp`.
+- **Keep a copy of the master key off the Hub** using `sudo spoolwarden enterprise key-export --out FILE` (see "Backup and restore"). Neither key is ever placed inside a backup archive.
 
-| Device | Role | Meant for |
+---
+
+## 2. Hardening
+
+### Local cluster configuration
+
+`sudo spoolwarden features apply` provisions a dedicated PostgreSQL cluster named `spoolwarden` (Ubuntu 24.04 LTS: PostgreSQL 16; Ubuntu 26.04 LTS: PostgreSQL 18) without modifying any existing cluster on the host. Configuration is byte-checked on every apply; drift is rewritten and logged as `check.failed`:
+
+- **`/etc/postgresql/<major>/spoolwarden/conf.d/50-spoolwarden.conf`:**
+  - `listen_addresses = ''` and `ssl = off` (no TCP listener at all on the local cluster).
+  - `unix_socket_directories = '/run/spoolwarden-db'` and `unix_socket_permissions = 0770`.
+  - `max_connections = 60`, `superuser_reserved_connections = 3`, `reserved_connections = 4` (`pg_use_reserved_connections` granted `WITH INHERIT TRUE` to `sw_helper_w` and `sw_owner`).
+  - `password_encryption = 'scram-sha-256'`, `wal_level = replica`, `max_wal_senders = 0`, `max_replication_slots = 0`, `archive_mode = off`, `shared_preload_libraries = ''`, `jit = off`.
+  - `timezone = 'UTC'`, `log_timezone = 'UTC'`, `log_connections = on`, `log_disconnections = on`, `log_statement = 'none'`, `log_min_duration_statement = -1`, `log_parameter_max_length = 0`, `log_parameter_max_length_on_error = 0`.
+- **`/etc/tmpfiles.d/spoolwarden-db.conf`:** creates `/run/spoolwarden-db` with mode `2750` (`postgres:spoolwarden-db`). The setgid bit assigns the socket to group `spoolwarden-db` without adding `postgres` to that group. Only `filament-kit.service` and `filament-kit-web.service` receive `SupplementaryGroups=spoolwarden-db` through `40-enterprise-db.conf`.
+- **`/etc/postgresql/<major>/spoolwarden/pg_hba.conf`** (`root:postgres` `0640`): allows only local `peer map=spoolwarden` for the seven login roles and `local all postgres peer`, followed by explicit `local all all reject`, `host all all 0.0.0.0/0 reject`, and `host all all ::/0 reject`.
+- **`/etc/postgresql/<major>/spoolwarden/pg_ident.conf`**: maps `filament-kit` to `sw_service_r`/`sw_service_w`, `filament-kit-web` to `sw_web_r`, and `root` to `sw_helper_r`/`sw_helper_w`/`sw_owner`/`sw_backup`.
+- **No password or remote login for `postgres`:** do not set a password on the local `postgres` account or expose TCP.
+- **Core dumps disabled:** `LimitCORE=0` is set via drop-ins on `postgresql@<major>-spoolwarden.service`, `filament-kit.service`, `filament-kit-web.service` and `filament-kit-setup@.service`.
+- **Full-disk encryption:** PostgreSQL does not encrypt its data directory on disk; enable full-disk encryption (LUKS) on the Hub host.
+
+### Hardening checklist
+
+- Turn on multi-user login and require MFA for administrators (`mfa_require_admins`). MFA is off by default.
+- Consider enabling `admins_local_only` once you have verified a local administrator with MFA (see "The access model").
+- Set a strong backup password. A backup password is required while Enterprise is on because dumps contain password hashes, personal data and the audit trail. Keep an offline copy of the master key (`key-export`).
+- Keep Spoolman bound to `127.0.0.1` if no external printer or tool needs direct port 7912 access, and configure an admin IP allow-list.
+- Configure trusted proxies only for reverse proxies actually in front of the Hub, and **include `127.0.0.1/32` (and `::1/128`) if a reverse proxy runs on the Hub host itself** (see "Network").
+- Prefer SAML or OIDC with IdP-enforced MFA over LDAP. Leave `verify_tls` on for LDAP (plain `ldap://` outside loopback and AES-CBC SAML assertions are always refused). Leave `allow_private_ip` off unless the endpoint is genuinely on your private network.
+- Enable SIEM forwarding and retain `siem.anchor` events in your SIEM. Without forwarding, the audit trail has no tamper evidence.
+- After `disable-login` or `emergency-unlock`, clear break-glass and restore multi-user login as soon as possible.
+
+---
+
+## 3. The access model
+
+### Row-level security and per-request validity
+
+Every domain table has `ENABLE` and `FORCE ROW LEVEL SECURITY`. Policies read a per-transaction setting (`app.ctx`)
+signed with an HMAC-SHA256 key (`ctx.key`) readable only by `sw_ctx`, bound to the current login role, backend PID and
+transaction start timestamp.
+
+On every authenticated request, the first transaction calls `ctx.begin_user(sha256(token))` on a fresh connection. That
+single database function verifies token existence, idle/sliding/absolute expiry, active user status, revocation marks,
+enrolled-second-factor enforcement (refusing AAL-1 sessions once a local user enrols a second factor), password expiry or
+`must_change_password`, mandatory factor enrolment (`auth.second_factor_required`), and seal validity. If a later write
+transaction in the same request opens `ctx.begin_user` and receives a refusal or a different session/user, the request
+aborts with HTTP 401 and writes nothing.
+
+Read roles access tables only through `security_barrier` views (`v_self`, `v_manager`, `v_auditor`, `v_admin`). Secret
+and secret-hash columns never appear in any view.
+
+### Assurance levels and step-up
+
+Every session records the authentication methods proven (`amr`), its Authenticator Assurance Level (`aal`: 1, 2 or 3),
+whether a phishing-resistant factor was used (`phishing_resistant`), and `auth_time`:
+
+- Policy columns `manager_min_aal` and `admin_min_aal` (default `1`) set the minimum assurance required for manager-level
+  and administrator-level database views (`ctx.at_least`, `ctx.is_admin`).
+- Sensitive RBAC operations can require recent high-assurance verification. When a session does not meet the required
+  `aal` or freshness window, the Hub returns HTTP `403` with `{"error": "step_up_required", ...}` and the user completes
+  an in-session second-factor check through the root helper (`enterprise_factor_step_up`), which can only raise assurance
+  upward.
+
+### Restricted sessions
+
+When a local account has `must_change_password`, an expired password (`password_max_age_days`), or lacks an enrolled
+second factor while policy requires one (`auth.second_factor_required`), `ctx.begin_user` returns `restrictions`
+(`change_password` and/or `enrol_factor`) and marks the database context restricted:
+
+- **In PostgreSQL:** a restricted context reaches only the `self` level (`ctx.is_admin()` and `ctx.at_least('manager'|'auditor')` return `false`; `ctx.visible_users()` returns only the caller). Its allowed writes are limited to `api.session_touch`, revoking its own session, and its own helper password/factor enrolment operations.
+- **In HTTP surfaces:** a single allow-list in `enterprise/auth/restrictions.py` permits only the password-change, factor-enrolment and sign-out routes until every restriction clears.
+
+### `admins_local_only`: administrators through SSO or LDAP
+
+The policy toggle `admins_local_only` controls whether federated (LDAP, SAML, OIDC, SCIM) accounts may hold
+administrator-class roles. Change it on the Hub page (Enterprise > Overview & Toggles) or with
+`sudo spoolwarden enterprise policy set admins_local_only on|off`:
+
+- **`admins_local_only = false` (default):**
+  - Neither group mapping nor SCIM can assign an administrator-class role; an existing Hub administrator must grant it explicitly through the root helper.
+  - Federated sessions are minted by the Hub service with `aal = 1` and `phishing_resistant = false`, and are **never sealed**.
+  - A federated administrator can act at administrator level on kit-API routes and `v_admin` views, but cannot perform root-sealed Hub-page operations without the setup code (and only while `setup_code_fallback_effective` is on) or the root command line.
+- **`admins_local_only = true` (hardened option):**
+  - Database trigger `admins_local_only_guard` and `auth.session_mint` refuse administrator-class roles and sign-ins for any non-local account. `ctx.public_policy().active_admin_exists` counts local administrators only.
+  - Policy validation refuses enabling it while any active non-local account holds an administrator-class role (demote them first) or when no active local administrator exists or `local_accounts` is off. While `admins_local_only` and `multiuser_login` are both on, `local_accounts` cannot be switched off, and the root helper refuses any user or role edit that would place an administrator-class role on a non-local account.
+
+### Browser-only seals at AAL 2 and sites with MFA off
+
+Root-level operations initiated from the Hub setup page (users, roles, policy, secrets, certificates, backups, restores)
+require a **sealed** browser session (`auth.session_seal` + `auth.seal_credential`) or a valid setup-code confirmation:
+
+- Only the root helper (`sw_helper_w`) creates seals, atomically during local session minting or step-up, and **only for `kind = 'browser'` sessions at `aal >= 2`** (`SEAL_MIN_AAL = 2`). Client sessions (Android, desktop sync, API clients) and federated sessions are never sealed.
+- A seal stays valid only while its session is live, within its idle and absolute timers, and while every credential recorded in `auth.seal_credential` remains `active`. Changing the password (the old password becomes `previous`), removing a factor or ending the session immediately voids the seal.
+- **Sites with MFA switched off:** local password-only sign-ins succeed and receive an `aal = 1` session, which is **never sealed**. Those administrators can use all kit-API routes and views, but **cannot** execute root-sealed operations from the Hub page. To run root-level operations with MFA off, use either:
+  - the setup code (when no active administrator exists yet, or after `sudo spoolwarden enterprise setup-code-fallback on`; every use is audited as `auth.setup_code_used`), or
+  - the root command line (`sudo spoolwarden ...`).
+  To obtain sealed browser sessions, issue an enrolment code (`sudo spoolwarden enterprise mfa-enrol-code <user>`) and enrol a second factor.
+
+### What a compromised Hub service can and cannot do
+
+If an attacker gains full code execution as the `filament-kit` OS user, they hold `sw_service_r`, `sw_service_w` and the
+master key:
+
+- **Still possible:**
+  - Capture passwords or factor codes typed during the compromise (the service terminates TLS) and act as any user whose live session token passes through it.
+  - Assert arbitrary IdP groups via `api.user_upsert_federated` to create or re-map federated accounts to any non-admin role reachable by the policy's group mapping (including manager-level reads of non-admin accounts if a mapped role has `enterprise.users` read).
+  - Under `admins_local_only = false`, mint an unsealed federated session for any active federated account that already holds an administrator-class role and act at administrator level through `v_admin` and `api.*` functions.
+  - Read all audit events (task `siem`) and decrypt configuration secrets (via the master key).
+  - Disrupt availability: lock accounts, refund its own counters, disable service accounts, revoke sessions, burn pending sign-ins, append well-formed false events, or fill its connection limit (`sw_helper_w` and `sw_owner` retain reserved slots).
+- **Prevented by PostgreSQL and the root boundary:**
+  - Cannot read local password hashes, TOTP seeds (no grant, and encrypted under root-only `mfa.key`), recovery codes or enrolment codes.
+  - Cannot list other users' rows without a valid proof-bound context, lift session restrictions, or use an AAL-1 session after a second factor is enrolled.
+  - Cannot mint any local account session (`auth.session_mint` checks `session_user` against `helper_w`), nor create, extend or reuse a root seal, nor perform root-sealed operations.
+  - Cannot modify policy, roles, role grants, device roles, local accounts, configuration secrets or service-account definitions, nor assign an administrator-class role to any account.
+  - Cannot edit, delete or prune audit events, forge a chain hash, or drop helper-emitted events (the helper writes directly to PostgreSQL or its root-only spool).
+  - Cannot run DDL, create temporary tables/functions, load extensions or read database server files.
+
+---
+
+## 4. Remote PostgreSQL server
+
+Enterprise supports an organisation-hosted PostgreSQL 16, 17 or 18 server configured in
+`/etc/filament-kit/enterprise/database.xml` (`root:filament-kit` `0640`, no secrets inside):
+
+```xml
+<enterprise-database version="1">
+  <server mode="remote" host="pg1.corp.example" hostaddr="10.20.0.15" port="5432" dbname="spoolwarden_hub"
+          sslmode="verify-full" sslrootcert="/etc/filament-kit/enterprise/db/ca.pem" auth="cert" min_tls="TLSv1.3"/>
+  <roles service_r="hub_service_r" service_w="hub_service_w" web_r="hub_web_r" helper_r="hub_helper_r"
+         helper_w="hub_helper_w" owner="hub_owner" backup="hub_backup" views="hub_views" ctx="hub_ctx"
+         mint="hub_mint" api="hub_api"/>
+</enterprise-database>
+```
+
+### DBA provisioning script and `pg_hba.conf`
+
+Have your DBA create the 11 roles (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT`), grant
+the four NOLOGIN definer roles (`views`, `ctx`, `mint`, `api`) to the `owner` role `WITH INHERIT FALSE, SET TRUE`, grant
+`pg_use_reserved_connections` to `helper_w` and `owner` `WITH INHERIT TRUE` (when `reserved_connections > 0`), create the
+UTF-8 database owned by `owner` (`LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`, `timezone = 'UTC'`), revoke `PUBLIC`,
+grant `CONNECT` to the login roles, and apply per-role connection limits and timeouts. Restrict `pg_hba.conf` to TLS from
+the Hub's single IP address:
+
+```text
+hostssl  spoolwarden_hub  hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub_helper_w,hub_owner,hub_backup  10.20.0.40/32  cert
+```
+
+(Or `scram-sha-256` in place of `cert`.) Generate the exact SQL matching your `database.xml` via `remote.render_dba_script`.
+
+### TLS, credentials and start-up refusals
+
+- `hostaddr` is pinned so Hub processes never rely on runtime DNS while libpq still validates the server certificate hostname against `host`.
+- Always enforced on TCP connections: `sslmode=verify-full`, explicit `sslrootcert` (private CA PEM), `ssl_min_protocol_version=TLSv1.2` (`TLSv1.3` recommended), `gssencmode=disable`, `target_session_attrs=read-write`, `connect_timeout=5`, and either client certificates (`cert`) or `require_auth=scram-sha-256 channel_binding=require`.
+- Per-role credentials live in `/etc/filament-kit/enterprise/db/` (`root` `0700`, files `0600`) as `<process>.crt`/`.key` or `<process>.pass`. `apply` writes `41-enterprise-db-remote.conf` using systemd `LoadCredential=` so `filament-kit.service` receives only `service_r`/`service_w` and `filament-kit-web.service` receives only `web_r`. Root reads `helper_*`, `owner` and `backup` directly.
+- **The Hub refuses to open the store** (and reports the exact reason in the Checks row) if:
+  - TCP is configured without `sslmode=verify-full`, or `sslrootcert` is missing or set to `system`;
+  - authentication would allow `password` or `md5`;
+  - any configured role is a superuser or has `CREATEROLE`, `CREATEDB`, `REPLICATION` or `BYPASSRLS`;
+  - any runtime role is a member of another configured role or owns any database object;
+  - two processes share the same login role, or `current_user` differs from the configured role;
+  - the server is older than PostgreSQL 16 or the database encoding is not `UTF8`.
+
+### Confinement and trust change for remote mode
+
+In local mode the root setup helper runs with `PrivateNetwork=yes` and `RestrictAddressFamilies=AF_UNIX`. In remote mode,
+`apply` writes a drop-in for `filament-kit-setup@.service` setting `PrivateNetwork=no`,
+`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `IPAddressDeny=any` and `IPAddressAllow=<pinned hostaddr>/32` so the
+helper can reach the remote database over TLS. Note also that moving the database onto another server places the remote
+PostgreSQL administrators and host inside your Enterprise trust boundary (they can inspect or rewrite database rows;
+audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
+
+---
+
+## 5. Monitoring and maintenance
+
+### The `enterprise_db` Checks row
+
+`spoolwarden status`, the Hub page Overview, the Enterprise "Database" panel, the phone web app and the Android app (read-only) report the `hub.enterprise-db` check across 11 states:
+
+| State | Meaning | Action |
 |---|---|---|
-| Phone app, PC sync (legacy) | `device` | what the Android app and PC sync call; no administration |
-| Web unit | `device-web` | the web app's pages, the Claude connector's tools, preset writes |
-| Kit's phone web app | `device-intake` | the web unit's calls plus voice and alert settings |
-| Weigh Station | `device-station` | the station calls only |
-| Command line pairing | `device-cli` | printer map, report and slots, spools, history |
-| Home Assistant | `device-ha` | the pairing's own reads and controls |
+| Connected (`ok`) | PostgreSQL major version, schema version and pool utilisation (`used/max`) | None |
+| Unreachable (`fail`) | Database unreachable since timestamp; Enterprise sign-in paused (`503`) | `sudo spoolwarden enterprise db status` |
+| Schema too old (`fail`) | Database schema is behind what this Hub requires | `sudo spoolwarden enterprise db migrate` |
+| Schema too new (`fail`) | Database schema `compatible_from` is newer than this Hub supports | Update the Hub (or restore pre-migrate dump) |
+| Role check failed (`fail`) | Start-up self-check failed a role, ownership, encoding or TLS rule | `sudo spoolwarden modules apply` |
+| Break-glass active (`warn`) | `/etc/filament-kit/enterprise/break-glass.xml` is pausing login enforcement | `sudo spoolwarden enterprise break-glass clear` |
+| Restore incomplete (`fail`) | A restore stopped mid-way; store stays closed | `sudo spoolwarden enterprise db restore --resume` (or `--abandon`) |
+| Audit spool backlog (`warn`) | Spooled events are waiting to drain into PostgreSQL | `sudo spoolwarden enterprise db maintain` |
+| Restore drill passed / failed (`ok` / `warn` / `fail`) | Latest monthly drill result; two failures in a row escalate | `sudo spoolwarden enterprise db drill` |
+| Cluster major old (`warn`) | Local PostgreSQL major is below the OS default | `sudo spoolwarden enterprise db upgrade` |
+| Data folder high (`warn`) | PostgreSQL data folder exceeds 80% full | Free disk space or review retention under Enterprise > SIEM Forwarding |
+| Dead tuples high (`warn`) | Table bloat exceeds 30% dead tuples | `sudo spoolwarden enterprise db maintain` (or `REINDEX CONCURRENTLY`) |
 
-Set them with `sudo spoolwarden enterprise devices --role KIND=ROLE` (kinds: `legacy`, `web`, `intake`, `station`,
-`cli`, `ha`). These built-in device roles are not shown for users and a custom role file cannot replace them.
-Approving the Claude connector needs an enterprise administrator login while multi-user login is on.
+### Logs and scheduled maintenance
 
-## Signing in
+- **PostgreSQL server log (local):** `/var/log/postgresql/postgresql-<major>-spoolwarden.log`.
+- **Maintenance timer:** `filament-kit-db-maint.timer` runs `sudo spoolwarden enterprise db maintain` as root every 15 minutes. Each pass drains the root audit spool, calls `ops.partition_ensure()` (keeping 3 months ahead), applies monthly partition retention, batch-deletes expired flow rows and setup-code grants (<= 1,000 per batch), checks disk usage and dead-tuple bloat, runs weekly `ANALYZE` and runs the monthly restore drill.
 
-**Local accounts.** Passwords are at least 12 characters by default, checked against a list of common passwords, and
-the last 5 are remembered. User names may be up to 64 characters. Browser sessions end after 8 hours idle or 24 hours.
-Phone, PC and other client sessions last up to 30 days without use and 90 days in all. A user may hold 10 sessions. Client tokens from SSO and LDAP sign-ins can be given a shorter life
-(`sso_client_sliding_s` and `sso_client_abs_s`; by default they equal the client lifetimes above).
+---
 
-**Second factor for local accounts.** The setting "MFA" applies to local accounts only. A user enrols an
-authenticator app (TOTP) and gets recovery codes. The first enrolment needs a code from an administrator. The code works
-once and for 15 minutes. Issue it:
+## 6. Switching on, signing in, SSO and network
 
-- on the Hub setup page: Enterprise, Users, the user's "MFA Enrollment Code" button;
-- or at the Hub: `sudo spoolwarden enterprise mfa-enrol-code <user>`.
+### Switching Enterprise on, in order
 
-The root helper keeps its own copy of each second factor in a root-only store (its own key, never the master key, never
-in a backup). The seed is made there when the user enrols on the Hub page, the Hub keeps no copy of it, and the helper
-checks the code itself before it seals a session. No root operation from the Hub page runs without a second factor
-checked by the helper, and a password alone is never sealed. Accounts enrolled before this release keep signing in but
-reach no root operation until they enrol again, and so do all accounts after a restore to another host (the helper's
-store is not in a backup; a new enrolment with a new code starts it).
+1. Enable and apply the module: `sudo spoolwarden features on enterprise && sudo spoolwarden features apply`. (This creates the local PostgreSQL cluster, applies the 4 base migrations, generates `ctx.key`, imports existing file events and sets up drop-ins.)
+2. Create a local administrator: `sudo spoolwarden enterprise create-admin <name>`. Multi-user login cannot be enabled while no active administrator exists or while every sign-in method is off.
+3. Enable multi-user login and review roles under Enterprise > Users & Roles. Sign in as the administrator before proceeding.
+4. Enrol a second factor (`sudo spoolwarden enterprise mfa-enrol-code <user>`) and enable `mfa_require_admins`.
+5. Configure additional local accounts or LDAP, SAML, OIDC and SCIM, testing each with a non-sole-administrator account.
 
-If MFA is required for administrators and no administrator is enrolled yet, nobody can reach the Hub page to issue a
-code, so use the command line. `sudo spoolwarden enterprise reset-mfa <user>` clears an enrolment.
-A wrong authenticator, recovery or enrolment code counts toward the lockout. A correct password alone does not reset
-the counter. A damaged second-factor state file makes every local password sign-in refuse (event `auth.login_failed`
-with reason `mfa_state_unreadable`). Restore the file from a backup, or remove it as root. A missing file reads as empty, and every
-account that is marked as enrolled is then refused ("the state of an enrolled account is missing"), administrators too.
-Run `sudo spoolwarden enterprise reset-mfa <user>` for each of them, then have them enrol again with a new code. An
-older state file refuses every account that enrolled after that backup in the same way.
+The Hub refuses any policy change that would leave no active administrator able to sign in, and refuses mapping directory
+or IdP groups to an administrator-class role.
 
-**Users who sign in by SAML, OIDC or SCIM** have the second factor of their identity provider. The local MFA does not
-apply to them and is not offered to them. An SSO sign-in never lands on a local account, whatever the name or e-mail.
+**Client certificates (mTLS) are not a sign-in.** Enabling mTLS requires a client certificate signed by `mtls_ca.pem` on
+the Hub's entire HTTPS port for every client (browsers, phones, desktop sync, Home Assistant). Loopback health checks use
+`mtls_client.pem` when present. Test with a spare client first and keep root shell access ready.
 
-**LDAP has no second factor at all.** The directory password is the only thing checked. Prefer SAML or OIDC with MFA at
-the identity provider where you can.
+### Paired devices and device roles
 
-**Lockout.** After 5 wrong passwords within 10 minutes an ordinary account is locked until the window passes
-(`lock_max` and `lock_window_s` in the policy). Administrators are not locked out. After `lock_max` failures each
-try waits 2 seconds, doubling up to 300 seconds, counted per account and per client network (an IPv4 /24 or IPv6 /64).
-Every sign-in goes through one gate per account, in lanes. Networks with a successful sign-in for that account in the last 30 days
-come first, then networks inside the admin allow-list or `web.lan`, then every other network. All unknown networks share
-one queue per account with room for 3 waiting tries; one more gets the wrong-password answer at once. Known networks are
-never refused because of another network's queue. During an attack on an account, a user (an administrator or not) on a
-brand-new network can therefore be refused while the unknown-network queue is full: sign in from a known network, or use the root command line. The account's total
-failures slow a try by at most 3 seconds. A sign-in from an address outside the admin allow-list
-gets the same "Invalid username or password" answer as a wrong password. There is also a limit on tries per client
-address (20 in 5 minutes by default).
+With multi-user login on, phones and PCs paired before Enterprise are blocked unless "Allow legacy device tokens" is
+switched on (`sudo spoolwarden enterprise devices --legacy allow`). Every paired device kind is mapped in
+`policy.device_role` and **no device key may ever name an administrator-class role** (enforced in policy validation and
+database triggers):
 
-**Sign-in for PC sync and the Android app.** A client that signs in through a browser (SAML, OIDC or the password page)
-shows a page "Allow this sign-in?" that names the program and its local port, or the phone app. Allow it only when you
-started the sign-in yourself a moment ago. The page is valid for 5 minutes and works once. Pending SSO sign-ins are limited: a
-client address (an IPv6 /64 counts as one) that holds 20 loses its oldest one when it starts another. When the store of
-1000 is full, the oldest pending sign-in of the biggest holder is dropped. That holder can be someone else, so many
-addresses used together can push out other people's pending sign-ins; the person then starts again.
+| Device kind | Default role | Meant for |
+|---|---|---|
+| `legacy` (phone app, desktop sync) | `device` | Legacy paired phone app and desktop sync calls; no administration |
+| `web` (Web unit) | `device-web` | Web app pages, the MCP connector's tools, preset writes |
+| `intake` (Hub phone web app) | `device-intake` | Web unit calls plus voice and alert settings |
+| `station` (Weigh Station) | `device-station` | Weigh Station calls only |
+| `cli` (CLI pairing) | `device-cli` | Printer map, report and slots, spools, history |
+| `ha` (Home Assistant) | `device-ha` | Home Assistant reads and controls |
+| `reader` (Tag Reader) | `device-reader` | Tag Reader calls only |
 
-## Setup code
+Change mappings with `sudo spoolwarden enterprise devices --role KIND=ROLE`. Built-in device roles cannot be assigned to
+user accounts or modified. Approving the MCP connector requires an enterprise administrator login while multi-user login
+is on.
 
-Once an administrator exists, the setup code is no longer an administrator credential under multi-user login. It
-stays a confirmation for the changes that need it. These always ask for it, even for an administrator session: removing
-the backup password, opening a backup, and the backup and restore jobs. Computers "trusted" by the setup page do not stand in for a sign-in under multi-user login.
+### Signing in
 
-To let the code stand in for a login again, run `sudo spoolwarden enterprise setup-code-fallback on` on the Hub (and
-`off` to end it). The policy setting can only turn the fallback off. The switch file is writable by root only. Every
-use of the setup code under multi-user login is recorded as a bad event and raises the Hub alert "Setup code used in
-place of a sign-in", which is on by default. While there is no administrator at all, the code still works as before.
+- **Local accounts:** passwords are stored in `identity.credential_password` as OWASP PHC scrypt hashes (`$scrypt$ln=17,r=8,p=1$...`, with transparent rehash on sign-in), minimum 12 characters by default, checked against common passwords, keeping a history of 5. Every local password and factor check runs inside the root helper; the Hub service never reads password hashes or TOTP seeds. Browser sessions expire after 8 h idle / 24 h absolute; client sessions after 30 d sliding / 90 d absolute (SSO/LDAP client lifetimes can be shortened via `sso_client_sliding_s` and `sso_client_abs_s`); default cap 10 sessions per user.
+- **Second factor for local accounts:** TOTP authenticator app plus single-use salted recovery codes. First enrolment requires a single-use administrator enrolment code (valid 15 minutes), issued from Enterprise > Users or `sudo spoolwarden enterprise mfa-enrol-code <user>`. Adding a second factor when one is already active requires same-request step-up. `sudo spoolwarden enterprise reset-mfa <user>` clears second-factor credentials. Wrong authenticator, recovery or enrolment codes count toward lockout; a correct password alone does not clear the counter.
+- **Federated accounts (SAML, OIDC, LDAP, SCIM):** hold no local second-factor credentials (enforced by database trigger `credential_local_only`). SAML and OIDC rely on the identity provider's MFA; LDAP has no second factor at the Hub. Federated sign-in never lands on a local account.
+- **Lockout and sign-in lanes:** after `lock_max` (default 5) failures in `lock_window_s` (default 10 min), ordinary accounts lock until the window passes. Administrators are not locked out; instead each try waits 2 s doubling up to 300 s per account and per network (IPv4 `/24` or IPv6 `/64`). Sign-ins queue in per-account lanes (30-day known networks first, then admin allow-list / `web.lan`, then unknown networks capped at 3 waiting tries). Per-IP rate limits (default 20 in 5 min) also apply.
+- **Android app and desktop sync (PKCE browser hand-off):** both clients open `/auth/client-login` with PKCE `S256` (Android via Chrome Custom Tab to `spoolwarden://auth/callback`; desktop sync via system browser to a loopback port), show a 5-minute single-use "Allow this sign-in?" consent page, and exchange the code at `POST /api/auth/exchange`. Client sessions minted via PKCE record the real first-factor `auth_method` (`local`, `ldap`, `saml` or `oidc`, never `pkce`). Pending sign-ins are capped at 20 per client IP and 100 per IPv6 `/64`.
 
-With the fallback off, the root helper cannot verify a session of an SSO or LDAP administrator (or one made through the
-kit's API), so it never seals it, and the code does not turn such a session into a login for root operations. Those
-administrators cannot run root operations from the Hub page. They use a local administrator account (password and a
-second factor checked by the root helper) or the root command line.
+### Setup code
 
-With an admin allow-list set, every change and every code-protected read from a computer that is not signed in must
-come from an address on the list.
+Once an active administrator exists, the setup code is no longer an administrator credential under multi-user login. It
+remains a required confirmation for removing the backup password, opening a backup, and backup/restore jobs. Trusted
+computers do not stand in for an enterprise sign-in under multi-user login.
 
-## Single sign-on
+To temporarily allow the setup code as a login fallback, run `sudo spoolwarden enterprise setup-code-fallback on` on the
+Hub (`off` to end it). The policy UI can only switch fallback off; the root-only switch file controls enabling it. Every
+use of the setup code under multi-user login records `auth.setup_code_used` and raises the default Hub alert. On each
+unlocked request (whether via explicit `X-Setup-Code` or a trusted-computer token), the helper issues a 60-second
+per-request `auth.code_grant` held strictly in that single request's memory and dropped on response.
 
-**SAML.** The IdP entity ID is required: the Hub refuses to switch SAML on without it, and every assertion's issuer
-must match it. A response must carry exactly one assertion (plain or encrypted); anything else is refused. The assertion or the response must be
-signed. A signed response that carries an unsigned assertion is accepted, so the IdP must sign what it sends. Accounts are identified by the issuer and the name ID together. If you switch to another IdP (another
-entity ID), the same people become new accounts and need their roles again. The old accounts stay as they are and can be
-disabled. SAML needs the signing libraries from "Enterprise packages".
+### Single sign-on and SCIM
 
-**OIDC.** Set the issuer URL, client ID, redirect URI and the client secret. The Hub reads the provider's discovery
-document when you apply, and signs in with PKCE. A discovery that fails is a warning in the apply output. Accounts are identified by issuer and subject. Endpoints at private addresses are
-refused unless `allow_private_ip` is set.
+- **SAML:** requires the IdP entity ID; every assertion issuer must match it. Responses must carry exactly one assertion (plain or encrypted) and either the assertion or response must be signed (AES-CBC encrypted assertions are refused). Accounts are keyed by `(source, issuer, subject)`. Group-to-role mapping runs in PostgreSQL (`policy.role_for_groups`), never assigns an admin-class role, and preserves an existing Hub-assigned admin-class role unless `admins_local_only` is on. A real role change automatically ends the account's sessions.
+- **OIDC:** verifies ID tokens and back-channel logout tokens with PyJWT (`cryptography`) using SSRF-pinned JWKS fetches, enforcing PKCE, `iss`/`aud`/`azp`/`exp`/`iat`/`nbf`/`nonce`, `jti` replay protection (`federation.oidc_logout_jti`) and `sid`-based session revocation. Private endpoints are refused unless `allow_private_ip` is set.
+- **LDAP:** requires `ldaps://` with a DNS hostname (an IP fails hostname verification) or `ldap://` with StartTLS; referrals are never followed. Hourly directory sync (enabled when `sync_interval_s > 0`) disables removed/disabled directory users and ends their sessions without touching users during directory outages. Re-keying after an LDAP host rename uses `enterprise_ldap_claim`.
+- **SCIM 2.0:** `/scim/v2/` authenticated by a SHA-256-hashed bearer token (`federation.scim_token`). Filters supported: `userName eq "x"` and `externalId eq "x"`. SCIM cannot create local accounts, assign admin-class roles, or re-enable Hub-disabled accounts. Deprovisioning always succeeds even if it removes the last administrator (`enterprise.admin_login_lost` alert; recover with `sudo spoolwarden enterprise enable-local-accounts` and a local admin). Disabling or deleting an owner automatically disables their service accounts.
 
-**LDAP.** Use an `ldaps://` URL with the server's DNS name, or `ldap://` with StartTLS. An `ldaps://` URL with an IP
-address fails the hostname check, so use the name. Certificates are verified by default. Referrals are never followed.
-New directory users get the default role (`viewer`) unless a group rule says otherwise. When LDAP is on, the Hub checks
-every directory user once an hour (the interval is fixed; `sync_interval_s` only switches the sync on, when above 0, or
-off): a user removed from the directory or disabled
-there is disabled here, and their sessions end. While the directory cannot be reached, nobody is disabled. Sign-in and sync never remove an administrator role that was given
-on the Hub. To change it, change it on the Hub.
+### Network, egress firewall and packages
 
-**SCIM.** The endpoint is `/scim/v2/` with a bearer token you create on the Hub. Users can be created, read, changed
-and deleted. The only list filters are `userName eq "x"` and `externalId eq "x"`. Groups are listed read-only. SCIM
-cannot re-enable an account disabled on the Hub. Deprovisioning always wins: deactivating or deleting a user, or
-removing them from LDAP, is never refused, even when it removes the last administrator who could sign in. In that case
-the Hub records the bad event `enterprise.admin_login_lost` and raises the Hub alert "No administrator can sign in any
-more" (on by default). The way back is `sudo spoolwarden enterprise
-enable-local-accounts` and a local administrator. Service accounts stop when the user who created them is disabled or
-deleted.
+- **Trusted proxies and same-host reverse proxies:** only connections from listed proxy CIDRs have `X-Forwarded-For` parsed (rightmost non-proxy address wins; missing header counts as non-LAN). **If a reverse proxy runs on the Hub host itself, add `127.0.0.1/32` (and `::1/128`) to trusted proxies** under Enterprise > Network Posture; otherwise loopback traffic is treated as local. The Hub raises status check `hub.proxy-untrusted` for 7 days whenever an unlisted loopback request carries `X-Forwarded-For`. Do **not** put `127.0.0.1` in the admin IP allow-list.
+- **Admin allow-list:** restricts administrator actions and unauthenticated setup-code requests to listed CIDRs. Clear with `sudo spoolwarden enterprise clear-allowlist`.
+- **Spoolman on port 7912:** listens on all interfaces by default and raises a warning while Enterprise is on. To bind locally, set `"spoolman": {"host": "127.0.0.1"}` in `/etc/filament-kit/config.json` and run `sudo spoolwarden features apply`.
+- **Outbound firewall:** `20-enterprise-egress.conf` restricts `filament-kit.service` to private ranges plus resolved IPs of enabled LDAP, OIDC, ACME and SIEM endpoints (never "any"). DNS changes are not detected automatically; refresh with `sudo spoolwarden enterprise egress`. Use `--proxy host:port` (`--no-proxy` to clear) to route OIDC, ACME and SIEM through an HTTP CONNECT proxy (LDAP still connects directly; literal private/loopback/link-local addresses remain refused).
+- **Enterprise packages:** `features apply` installs PostgreSQL packages via `apt` (`postgresql-common`, `postgresql-16`, `postgresql-client-16`, `libpq5`) and hash-pinned Python wheels (`psycopg`, `psycopg-pool`, `PyJWT`, `signxml`, `ldap3`, `cryptography`, etc.) from `enterprise-requirements.txt` with `--require-hashes`.
 
-## Network
+### Audit trail, hash chain and retention
 
-**Trusted proxies and client addresses.** Put the addresses of your reverse proxies in the policy's trusted proxies.
-Only a connection from one of them has its `X-Forwarded-For` read. Every `X-Forwarded-For` line counts, and the
-rightmost address that is not a trusted proxy is the client. A trusted proxy that sends no `X-Forwarded-For` gives no
-client address, and the Hub treats it as not on the home network. The home-network checks, the lockout counters, the
-rate limits and the admin allow-list all use that address.
+- **Security events are always recorded** regardless of the "User activity audit" toggle. When Enterprise is on, all events are written into monthly-partitioned `audit.event` (partitioned by `stored_at`) via `api.event_append` inside the caller's transaction, last before `COMMIT`. Security events commit atomically with their state change (lock timeout aborts the transaction with `503`); non-security events use a savepoint and spill to the local audit spool on failure.
+- **Continuous event IDs:** turning Enterprise on verifies and imports the base install's file events (`chain_version = 1`) and continues the gapless ID sequence and hash chain (`chain_version = 2`). Turning Enterprise off carries the ID and chain head back to `/var/lib/filament-kit/events/`; if the database is unreachable when disabling, IDs advance past the `events/db-high.xml` high-water mark by 10,000 and the next re-enable writes an `audit.chain_merge` event linking both heads.
+- **SIEM forwarding:** reads `audit.event` using cursors in `audit.siem_target` (at-least-once delivery, exponential backoff, `siem.gap` on pruned/overflowed backlogs > 10,000, Checks warning after 5 consecutive failures). Syslog over TLS (octet counting) is the default; plain syslog warns; loopback/link-local syslog is refused; private webhooks require `allow_private_ip`. Forwarding changes, disabling Enterprise and restores attempt a 5-second notice to the previous SIEM target (best-effort; not guaranteed if the SIEM is unreachable, and always recorded in `audit.event`).
+- **The hash chain (unkeyed; SIEM-anchored):** every security event hashes its canonical payload (`sw-event-v2`) with the previous security event's hash inside `api.event_append`. While SIEM forwarding is on, the Hub sends an hourly `siem.anchor` event carrying the chain head (even when idle, as a heartbeat). **Tamper evidence exists only against anchors already held by the SIEM:**
+  - Events written **after the newest anchor held by the SIEM** (up to roughly one hour of tail events) are not yet anchored and could be altered by someone with superuser/owner/DBA access without contradicting existing SIEM anchors.
+  - **With SIEM forwarding off, no anchors are sent**, so there is no tamper evidence for that period. Because the hash chain is unkeyed, anyone who can rewrite the database (or who controls both the Hub database and the SIEM) can recompute a self-consistent chain. Keep SIEM forwarding on and protect SIEM-stored anchors.
+  - Non-security events (`outside-chain`) are not part of the security chain. Export the trail at any time (even with Enterprise off) with `sudo spoolwarden enterprise audit export`.
+- **Effective retention:** `audit_keep_days` is `min(events.keep_days, siem.retention_days if > 0)` (capped at 3,650 days) with an **Enterprise floor of 365 days**. Lower base-install `events.keep_days` values are automatically raised to 365 while Enterprise is on (with a notice), and `siem.retention_days` values of `1`–`364` are refused while Enterprise is on (`0` follows `events.keep_days`, default 400). Retention drops whole monthly partitions (`DETACH PARTITION` + `DROP TABLE`) in a single transaction, recording an anchor in `audit.prune_log` and `audit.pruned`, and refuses to drop any partition whose highest event ID has not yet been delivered to an active SIEM target.
 
-**A reverse proxy on the Hub itself** connects from loopback, so add `127.0.0.1/32` (and `::1/128`) to the trusted
-proxies (Enterprise, Network Posture). If it is not listed, loopback counts as the home network and every client behind
-the proxy is treated as local by the setup, sign-in and SCIM checks. With Enterprise on, the Hub shows the status row
-`hub.proxy-untrusted` (in `spoolwarden status` and the other status views) for a week after a request from this machine
-carried `X-Forwarded-For` while loopback is not a trusted proxy. The web unit's own requests do not raise it. This is
-separate from the admin allow-list, where `127.0.0.1` must not be listed.
+---
 
-**Admin allow-list.** When set, administrators can use their role only from the listed addresses, and so can anyone who
-is not signed in but brings the setup code. Do not list `127.0.0.1`: the web unit sends the browser's own address when it
-forwards a request. Clear the list with `sudo spoolwarden enterprise clear-allowlist`.
+## 7. Upgrades and rollbacks
 
-**Spoolman on port 7912.** Spoolman listens on every address by default, and this is unchanged, because printers and
-other machines reach it there. It has no sign-in. With Enterprise on, every status view shows "needs a look" with the
-text "Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on." To close it, set
-`"spoolman": {"host": "127.0.0.1"}` in `/etc/filament-kit/config.json`, then run `sudo spoolwarden features apply`.
-Only `0.0.0.0` and `127.0.0.1` are accepted. Printers and other machines then cannot reach Spoolman directly, so check
-what uses it first. The warning follows the unit that was applied: it clears only after the apply.
+- **PostgreSQL minor versions:** arrive through normal Ubuntu `apt` security updates. Sign-in and Enterprise changes pause briefly (returning `503 ent_db_unavailable`) while the cluster restarts, then resume automatically.
+- **PostgreSQL major versions (before upgrading Ubuntu):** run `sudo spoolwarden enterprise db upgrade`. It stops Hub units, takes a pre-upgrade dump, runs `pg_upgradecluster` to the target major, re-verifies configuration, grants, policies and start-up self-checks, and restarts the units while keeping the old cluster stopped until you run `sudo spoolwarden enterprise db upgrade --drop-old`. The Checks row warns whenever the local cluster major is below the system default.
+- **Schema migrations:** `modules apply` and updates run `sudo spoolwarden enterprise db migrate` as `sw_owner` in a single transaction (taking a pre-migrate dump to `/var/backups/filament-kit/pre-migrate-<from>-<to>-<date>.dump` when migrations are pending). If a migration fails, the entire transaction rolls back and the updater restores the previous release.
+- **Rolling back a Hub release:** schema changes follow an expand-and-contract discipline (`compatible_from` only advances one release after an expansion). When an older release runs `db migrate` over a newer compatible schema (`compatible_from <= required`), it applies nothing, never drops or revokes anything, and renders only its own manifest entries additively. If the target release is older than `compatible_from`, `spoolwarden update --rollback` refuses before installing anything, and the Hub keeps Enterprise closed with a Checks row directing you to update or restore the pre-migrate dump.
 
-**Outbound firewall.** The Hub service may open connections only to the private address ranges and a short list of
-fixed addresses. With Enterprise on, an added drop-in
-(`/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf`) allows the resolved addresses of your LDAP
-server, OIDC provider (its endpoints), ACME directory, syslog host and webhook host, for the features that are switched
-on. It never allows "any". A name that does not resolve gets nothing and a warning. The file is rewritten by
-`features apply`, and when you save the policy from the page. **DNS changes are not noticed.** After an endpoint's
-address changes, run `sudo spoolwarden enterprise egress`; it rewrites the file and restarts the Hub service only if it
-changed.
+---
 
-To send OIDC, ACME and SIEM traffic through an HTTP CONNECT proxy: `sudo spoolwarden enterprise egress --proxy
-host:port` (`--no-proxy` to stop). Then the drop-in allows only the proxy's address (plus the LDAP server's, since LDAP
-cannot use the proxy). The Hub then needs no outside DNS: the proxy resolves the names, so the proxy's own rules decide
-which hosts it reaches. The Hub still refuses literal private, loopback and link-local addresses itself.
+## 8. Backup, restore and disaster recovery
 
-**Enterprise packages.** `features apply` installs LDAP, SAML and the other libraries from a pinned list with checked
-hashes. Only the hash list ships with the release; the packages are downloaded. A hash mismatch or no network gives a warning and nothing unpinned is installed. The
-pinned `cryptography` replaces a different installed version.
+### Logical snapshot dump
 
-## Audit
+`filament-kit-backup.service` and manual backups (`sudo spoolwarden backup create` or the Backup tab) include
+`enterprise/spoolwarden.dump` created as `sw_backup` using a consistent exported snapshot (`pg_dump --snapshot=<id> --data-only --format=custom --compress=6 --enable-row-security`). The included schemas and excluded tables come from `manifest.xml`:
 
-Security events are always recorded, whatever "User activity audit" says: sign-ins, failed sign-ins, users, roles,
-policy, sessions, SSO, certificates, and the audit trail itself. The switch only governs the other event kinds.
+- **Backed up:** accounts, credentials, policy history and derived rows, roles and grants, service accounts, encrypted configuration secrets, SAML/OIDC replay caches, revocations, audit events, conditions and SIEM targets.
+- **Excluded (`schema-only`):** active sessions, seals, seal credentials, pending sign-ins, proofs, PKCE codes, code grants, lockout counters/attempts, known-network markers, enrolment codes, helper attempts, OIDC flows and SAML requests. Every restore therefore signs everyone out.
 
-**SIEM forwarding** reads the Hub's event store, so an outage or restart delays events and does not lose them. Delivery
-is at least once: an event can arrive twice. A failed delivery is retried with a growing pause. Events the store deleted
-before they were sent, or a backlog over 10,000 events, are reported to the SIEM as a `siem.gap` event. After 5 failed
-attempts in a row the Checks row for SIEM forwarding needs a look. Syslog over TLS is the default and uses octet
-counting. Plain syslog is allowed and warned about. A webhook on a private address is refused unless `allow_private_ip`
-is set. A syslog collector may be on a private address; loopback and link-local syslog addresses are always refused. Switching forwarding off,
-moving the target, changing the webhook secret or CA bundle, switching the Feature off and a restore that stops
-forwarding are each recorded, and a notice is attempted to the SIEM that was set before the change. The attempt waits
-5 seconds at most and is not guaranteed: if the SIEM cannot be reached the change goes ahead, and the notice stays in the
-event store.
+### Encryption, keys and key transport
 
-**The hash chain.** Each security event stores a hash of itself and the one before it. The export carries the columns
-`prev_hash`, `entry_hash` and `payload`, so an auditor can recompute the chain. While forwarding is on, the Hub sends a
-`siem.anchor` event with the head of the chain to the SIEM once an hour, whether or not the chain has moved (so it also
-shows that forwarding is alive). An anchor travels in the same queue as the other events, so an outage delays it. Events
-written after the newest anchor the SIEM holds are covered by none: someone with write access to the store can change
-that tail, up to about an hour of events, without a mismatch. Rows the export marks `outside-chain` (events of kinds
-that were not chained) are not covered either.
+- A **backup password is required** while Enterprise is on; backups are encrypted (`.zip.enc` / `.tar.gz.enc`).
+- **Neither `master.key` (nor its systemd credential), nor `mfa.key`, nor `backup_password`, nor `/etc/filament-kit/enterprise/db/*`, nor `restore-pending.xml` is ever included in a backup.**
+- To carry the master key to a new or rebuilt Hub: run `sudo spoolwarden enterprise key-export --out FILE` (passphrase >= 12 characters, mode `0600`, refuses overwrite), copy it securely, and run `sudo spoolwarden enterprise key-import FILE` on the destination Hub. Both operations (including refused attempts) are audited.
+- Backups skip symlinks, hard links and paths longer than 1,024 characters and log what was skipped.
 
-**With forwarding off, no anchors are sent**, so there is no tamper evidence at all for that period. The chain is not
-keyed, so anyone who can rewrite the whole store can rebuild it to look consistent. What the chain proves: an export
-that does not match the anchors the SIEM holds was edited, truncated or had events deleted. What it does not prove: the
-hash is not keyed. Someone who can rewrite the whole store and who also controls the SIEM can build a consistent chain.
-Tamper evidence therefore relies on the anchors held by the SIEM. Keep them there.
+### Automatic verification and monthly restore drills
 
-**Retention.** The Hub deletes whole month files, and only after the month has ended more than `events.keep_days` ago
-(default 400, from 30 to 3650), so an event can stay up to about 31 days longer. The
-Enterprise setting "Audit retention" (days) can shorten it. `0` is the default and means follow `events.keep_days`;
-turning the Feature on never shortens the history. When set, the shorter of the two applies, with a floor of 30 days.
+At write time, backups record the dump SHA-256, PostgreSQL major, schema version, `compatible_from`, per-table row counts,
+chain head and partition ranges, and verify the table of contents with `pg_restore --list`.
 
-## Backups
+Once a month (or on demand via `sudo spoolwarden enterprise db drill`), the maintenance timer runs the **exact same**
+restore sequence (`store/restore.py`) against a throwaway PostgreSQL cluster under `/var/tmp/spoolwarden-drill-<rand>`
+using a read-only snapshot of live security state (never writing the production host marker). It verifies row counts
+(accounting for never-wider removals), runs chain verification from anchor to head, runs the start-up self-check and five
+sample RLS reads, deletes the throwaway cluster, and updates the Checks row (two consecutive failures escalate).
 
-- No backup contains `master.key` (nor the key mode switch or the credential): not a page backup, a download, the
-  nightly, or the copy made before a restore, with or without a backup password. A backup holds the encrypted secrets and
-  the user list with the password hashes. Without the key, the secrets cannot be read.
-- With a backup password set, the backups are encrypted (`.zip.enc`, and the nightly `.tar.gz.enc`). The password then
-  protects the user list and password hashes; keep it long and away from the backup.
-- To move to another host with the key: `sudo spoolwarden enterprise key-export --out FILE` asks for a passphrase twice (at
-  least 12 characters) and writes a file with mode 0600, never over an existing file. Copy it, then on the new Hub run
-  `sudo spoolwarden enterprise key-import FILE` (it asks for the passphrase and a confirmation, and restarts the Hub
-  service). Both record an event; `key-import` records every attempt, refused ones too.
-- `backup_password` itself is never in a backup, and neither are the root helper's session seals,
-  its second-factor store and the key. A restore says how many such files it left out and keeps this Hub's own key mode.
-- A restore keeps this Hub's own master key. That only helps while it is the key that encrypted the backup. After a
-  rotation, or on a rebuilt or new Hub, the secrets and second-factor seeds in a backup cannot be read, and every
-  enrolled local account fails its second factor until you reset it, unless you first brought the old key over with
-  `key-import`. The root helper's own second-factor store is not in the backup either, so after a restore to another host
-  every account enrols again before it can use root operations from the Hub page.
-- Backups are kept for `backup.keep_days` (default 14). They hold the users, password hashes and events as they were.
-- A restore ends every enterprise session and every root seal and every pending sign-in or second-factor step. Everyone signs in again.
-- Page backups skip a file or folder that is a symbolic link or a hard link in the backed-up folders, and log "skipped",
-  and leave out paths longer than 1024 characters. A restore skips them the same way, with a warning. The nightly backup
-  stores a link as a link; it leaves hard-linked files out only where the kernel setting `fs.protected_hardlinks` is off.
+### Restore runbook (`--resume`, `--abandon`, `--allow-wider`)
 
-## Break-glass commands
+Run `sudo spoolwarden enterprise db restore DUMP [--allow-wider] [--resume | --abandon]` (or start a restore job from
+the Backup tab). Restore runs in six crash-safe steps while keeping the Enterprise store closed:
 
-All run on the Hub with `sudo`, including `status` and the plain `devices` list, because they read the policy in
-`/etc/filament-kit`. Every command that changes something
-records an event.
+0. Writes `/etc/filament-kit/enterprise/restore-pending.xml` (`step="started"`).
+1. If the live database is readable, takes a pre-restore dump and records live security state to `/var/backups/filament-kit/restore-<id>/live.xml` (root `0600`). If the live database is unreadable, records `mode="disaster"`.
+2. In one transaction as `sw_owner`: writes `restore_state.restore_pending` (`step="schema"`), drops data schemas (`ops`, `identity`, `auth`, `federation`, `policy`, `audit`) plus `ctx`, `api` and `v_*` (keeping `restore_state`), rebuilds the schema up to the dump's version (`migrate --to <v> --no-render`, RLS not yet forced), creates partitions for the dump's ranges, and clears migration seed rows so data-only load never hits duplicate keys.
+3. Runs `pg_restore --data-only --single-transaction --role=sw_owner` and advances markers to `loaded`.
+4. In one transaction as `sw_owner`: migrates forward to the current schema version, applies the **never-wider rules** (strictly in order: live policy first, then live roles/grants, then accounts/credentials/service accounts/SCIM), raises `audit.chain_head.last_id` so event IDs never repeat, writes a fresh `ctx.key`, renders the full manifest (grants, forced RLS, policies, views), runs the end-of-migrate RLS gate, appends `audit.restored` and deletes `restore_state.restore_pending`.
+5. Removes `/etc/filament-kit/enterprise/restore-pending.xml` (retaining `restore-<id>/` for 7 days) and restarts the units.
+
+**Crash recovery:** while either `/etc/filament-kit/enterprise/restore-pending.xml` or `restore_state.restore_pending`
+exists, every process refuses to open the Enterprise store (`503 ent_db_unavailable`):
+
+- **`--resume`:** resumes cleanly from whichever step was interrupted (after step 2 or 3 it restarts cleanly from step 2 using the saved dump and `live.xml`; after step 4 it verifies the render gate, removes the host marker and starts the units).
+- **`--abandon` (same-host restore):** if interrupted before step 2, removes the marker file; if interrupted at or after step 2, replays the restore sequence using the pre-restore dump and `live.xml` to put the previous state back.
+- **`--abandon` (disaster mode, no pre-restore dump):** removes **only** `/etc/filament-kit/enterprise/restore-pending.xml` and deliberately leaves `restore_state.restore_pending` in the database so the store remains closed until a clean restore completes.
+
+### Never-wider rules and `--allow-wider`
+
+On a same-host restore (`live.xml` present), restored data never widens access beyond what was live immediately before
+the restore:
+
+- **Policy (applied first):** the live latest policy document (with its source settings, group rules and device roles) is appended as a new version on top of restored history so an older backup cannot weaken MFA, `admins_local_only`, session lifetimes or group mappings.
+- **Roles and grants (applied second):** the live custom role set and grants replace the dump's (built-in roles stay untouched), and any restored account whose role no longer exists live is removed.
+- **Accounts, credentials, service accounts and SCIM (applied third):** accounts present in the dump but deleted live are deleted; accounts in both keep `active = live AND dump` and the live role; live credentials replace dump credentials so revoked factors and old passwords never return; service accounts keep only live entries with live hashes/disable state; the SCIM token keeps the live hash.
+- **`--allow-wider` (root-only, interactive confirmation):** skips the account, credential and service-account narrowing rules so you can recover an account deleted by mistake. Live policy and roles are **always** carried forward.
+
+### Disaster recovery and moving to another host
+
+1. Install Spoolwarden on the host and turn Enterprise on (`sudo spoolwarden features on enterprise && sudo spoolwarden features apply`).
+2. Import the master key: `sudo spoolwarden enterprise key-import FILE`.
+3. Run `sudo spoolwarden enterprise db restore DUMP` (disaster mode when no live state exists).
+
+In disaster mode, the dump's policy, roles and password hashes stand, while **all service-account keys and the SCIM bearer
+token are invalidated** and must be reissued. Because TOTP seeds are encrypted under the host's root MFA key
+(`/etc/filament-kit/root-mfa/mfa.key`, which is never backed up), **all TOTP accounts must re-enrol after a restore to
+another host** using `sudo spoolwarden enterprise mfa-enrol-code <user>` (until `root-mfa key-export` is built in a later
+release). On the same host with its `mfa.key` intact, TOTP credentials keep working.
+
+---
+
+## 9. Break-glass runbook
+
+### Behaviour when the database is unreachable
+
+If PostgreSQL is stopped or unreachable, Enterprise **fails closed**:
+
+- Every Enterprise sign-in (local, LDAP, SAML, OIDC, PKCE, service accounts, SCIM) and session check returns HTTP `503` (`ent_db_unavailable`), never `401`, so clients keep their tokens across transient outages.
+- `ctx.public_policy()` fails closed (login assumed required, administrator assumed to exist, legacy device tokens refused).
+- Base Hub functions that need no Enterprise user (Spoolman sync, printer bridges, TLS listener, `/api/hub`) keep running, and the Hub page shows a read-only status banner and the `enterprise_db` Checks row.
+
+### Using `/etc/filament-kit/enterprise/break-glass.xml`
+
+Run `sudo spoolwarden enterprise emergency-unlock` (or `disable-login`) on the Hub. This writes
+`/etc/filament-kit/enterprise/break-glass.xml` (`root:filament-kit` `0640`, `login="off"`), which overlays
+`multiuser_login = false` and `rbac = false` even while PostgreSQL is down. The Hub then falls back to the base install's
+setup code for non-Enterprise administration until you run `sudo spoolwarden enterprise break-glass clear` once the
+database is back.
+
+- **Works without the database:** `emergency-unlock`, `disable-login`, `break-glass clear`, `setup-code [--new]`, `trust ...`, `enterprise setup-code-fallback on|off`, `enterprise key-mode`, `enterprise key-export`, and `enterprise db status|start|restore|upgrade`.
+- **Refused while the database is unreachable:** `reset-password`, `reset-mfa`, `create-admin`, `mfa-enrol-code`, `rotate-master-key`, `key-import`, and `enable-local-accounts`.
+- **Per-host scope:** `break-glass.xml` lives on the local filesystem. If you later run multiple Hub instances against one database, break-glass must be enabled and cleared on each Hub host individually.
+
+### Audit spools during outages
+
+While PostgreSQL is unreachable, root commands and the root helper append hash-chained XML files to
+`/etc/filament-kit/enterprise/audit-spool/` (root `0700`, also mirrored to the system journal), and the Hub service
+spools to `/var/lib/filament-kit/enterprise/audit-spool/` (`filament-kit` `0700`, with the same trust boundary as the
+service). When PostgreSQL returns, the helper, maintenance timer and service drain their spools through
+`api.event_append` using `audit.spool_seen` for exactly-once deduplication; a missing or tampered spool file records a
+high-severity `audit.spool_broken` event.
+
+---
+
+## 10. Growth paths
+
+The current build ships the hooks needed so future scale and high-availability features can be added without breaking
+existing tables or client APIs:
+
+- **Hooks already built:** prefixed random text IDs (no cross-instance sequence coordination), zero in-process security state, `fresh`/`lagging` read-handle tags (both targeting the primary now), manifest-driven schema/backup/retention rendering, `wal_level = replica`, remote PostgreSQL mode, transaction-local settings only, transaction-scoped advisory locks, configurable driver `prepare_threshold`, and `p_generation` parameters on singleton write functions (`api.acme_account_put`, `api.siem_target_update`).
+- **Planned future packages (not built yet):**
+  - **Tuning profiles:** preset memory/connection profiles (`small`, `medium`, `large`) in `database.xml` rendered into `50-spoolwarden.conf`.
+  - **`move-to-remote` and `db upgrade --from-dump`:** automated migration from local to remote PostgreSQL and offline major upgrades when old binaries are no longer installed. (Today, perform local-to-remote migration manually using backup/restore and `database.xml`.)
+  - **Multiple Hub instances:** shared lease/fencing table (`ops.lease`), instance registry (`ops.instance`), shared rate windows (`auth.rate_window`), and `root-mfa key-export` to share `mfa.key` across Hubs.
+  - **PgBouncer transaction pooling:** supported by transaction-local settings and `prepare_threshold=None` (for remote deployments only; helper and owner continue connecting directly).
+  - **Read replicas:** `<read-replica>` configuration with lag checking for `lagging` reads after primary context validation.
+  - **Point-in-time recovery (`pgBackRest`):** continuous WAL archiving (`archive_mode = on`), encrypted repository and `enterprise db restore --to-time`.
+  - **Reporting role (`sw_report`):** read-only reporting login over `v_auditor` and `v_admin`.
+- **Out of scope by design:** sharding, multi-primary clusters, partial logical replication, multi-tenancy in one database and cross-region active-active.
+
+---
+
+## Break-glass and database command reference
+
+All commands run on the Hub with `sudo` and record an audit event (spooled if PostgreSQL is down):
 
 | Command | What it does |
 |---|---|
-| `enterprise status` | Shows whether the Feature is on, the login policy, user and session counts |
-| `enterprise create-admin <name>` | Creates an administrator (password typed twice) |
+| `enterprise status` | Shows module status, login policy, user/session counts and database summary |
+| `enterprise db status` | Shows local/remote mode, PostgreSQL major, schema version, pool, drill and spool status |
+| `enterprise db start` | Starts the local `spoolwarden` PostgreSQL cluster |
+| `enterprise db migrate [--to N] [--no-render]` | Runs pending migrations transactionally and renders manifest grants/RLS/views |
+| `enterprise db maintain` | Runs one maintenance pass (spool drain, partitions, retention, cleanup, bloat/disk check) |
+| `enterprise db restore DUMP [--allow-wider] [--resume \| --abandon]` | Runs, resumes or abandons a crash-safe in-place database restore |
+| `enterprise db drill` | Runs an end-to-end restore verification drill in a throwaway cluster |
+| `enterprise db upgrade [--drop-old]` | Upgrades the local PostgreSQL cluster major version via `pg_upgradecluster` |
+| `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
+| `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
+| `enterprise audit export` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
+| `enterprise create-admin <name>` | Creates a local administrator (password prompted twice) |
 | `enterprise reset-password <user>` | Sets a local user's password |
-| `enterprise reset-mfa <user>` | Clears a local user's second-factor enrolment |
-| `enterprise mfa-enrol-code <user>` | Issues the single-use enrolment code (15 minutes) |
-| `enterprise disable-login` | Turns multi-user login off |
-| `enterprise emergency-unlock` | Turns multi-user login off, revokes all sessions, clears lockouts |
+| `enterprise reset-mfa <user>` | Clears a local user's second-factor credentials |
+| `enterprise mfa-enrol-code <user>` | Issues a single-use 15-minute enrolment code |
+| `enterprise disable-login` | Writes `break-glass.xml` (`login="off"`) to pause multi-user login |
+| `enterprise emergency-unlock` | Writes `break-glass.xml`, and if DB is reachable revokes all sessions/seals and clears lockouts |
+| `enterprise break-glass clear` | Removes `break-glass.xml` to resume normal login enforcement |
 | `enterprise enable-local-accounts` | Turns local sign-in back on |
-| `enterprise setup-code-fallback on\|off` | Lets the setup code stand in for a login again, or stops it |
+| `enterprise setup-code-fallback on\|off` | Allows or stops the setup code from standing in for an admin login |
 | `enterprise revoke-all-sessions` | Ends every session and every root seal |
-| `enterprise rotate-master-key` | Makes a new master key and re-encrypts every secret |
-| `enterprise key-mode [auto\|credential\|file]` | Shows or sets where the master key is kept |
-| `enterprise key-export --out FILE`, `key-import FILE` | Moves the master key to another Hub, wrapped under a passphrase |
-| `enterprise clear-allowlist` | Empties the admin allow-list |
-| `enterprise devices [--legacy allow\|block] [--role KIND=ROLE]` | Shows or sets how paired devices sign in |
-| `enterprise egress [--proxy host:port \| --no-proxy]` | Rewrites the outbound allow-list, sets or clears the egress proxy |
+| `enterprise rotate-master-key` | Generates a new master key and re-encrypts `policy.config_secret` and `ops.acme_account` in one transaction |
+| `enterprise key-mode [auto\|credential\|file]` | Shows or changes where the master key is stored |
+| `enterprise key-export --out FILE`, `key-import FILE` | Exports or imports the master key wrapped under a passphrase |
+| `enterprise clear-allowlist` | Empties the admin IP allow-list |
+| `enterprise devices [--legacy allow\|block] [--role KIND=ROLE]` | Shows or sets paired-device role mappings |
+| `enterprise egress [--proxy host:port \| --no-proxy]` | Rewrites the outbound allow-list or configures the HTTP CONNECT proxy |
+
+## Uninstall behaviour
+
+- **Default (`uninstall.sh`):** stops and disables `postgresql@<major>-spoolwarden`, keeping the cluster, its data directory and its configuration intact.
+- **`--purge`:** runs `pg_dropcluster --stop <major> spoolwarden` only if `.fk-installed` is present, removes only PostgreSQL packages installed by Spoolwarden, removes `/etc/tmpfiles.d/spoolwarden-db.conf`, the `spoolwarden-db` group, all `filament-kit*.service.d` drop-ins and `/etc/credstore.encrypted/spoolwarden-enterprise-master-key`.
+- **Remote database:** never modified by uninstall; `uninstall.sh` prints the DBA drop script instead.
 
 ## Data handling
 
-What the Feature stores about people:
+What the Enterprise module stores about people in PostgreSQL:
 
-- Local users (`/etc/filament-kit/enterprise/users.xml`): user name, display name, e-mail, role, password hash, status.
-- Users from LDAP, SAML, OIDC or SCIM (state folder): the same fields and the external id. Disabled ones are kept until
-  you delete them. The list of renamed external ids is kept too (`federated_ids.xml`).
-- Service accounts: name, role and the account that created them.
-- Pending SSO sign-ins (state folder): the client address and the sign-in's state, until they finish or expire.
-- Known-network markers: which networks (an IPv4 /24 or IPv6 /64) signed in successfully for an account in the last 30 days.
-- Second-factor state (state folder): the encrypted authenticator seed, recovery-code hashes, and the single-use
-  enrolment codes as hashes.
-- Active sessions: user, role, client address and browser user agent, until the session ends or expires.
-- The event store: user names and client addresses. A failed sign-in records the name that was typed.
-- Lockout counters hold hashed keys of names and networks.
+- **Users (`identity.app_user`):** username, display name, e-mail, role, source, external issuer/subject (for federated accounts), status, timestamps. Disabled federated accounts remain until deleted.
+- **Credentials (`identity.credential*`):** PHC scrypt password hashes and history, encrypted TOTP seeds, salted recovery-code hashes, single-use enrolment-code hashes.
+- **Service accounts (`identity.service_account*`):** name, role, owner, SHA-256 token hash, expiry, CIDR allow-list, monthly usage logs.
+- **Ephemeral sign-in state (`auth.*`, `federation.*`):** active sessions (user, role, client IP, user agent, assurance metadata), pending sign-ins, PKCE codes, SAML/OIDC flow records, 30-day known-network markers (IPv4 `/24` or IPv6 `/64`), and hashed lockout counters.
+- **Audit trail (`audit.event`, `audit.condition`):** acting and target user names, client addresses, typed event values and failed-login typed usernames (subject and actor fields truncated at 1,000 characters).
 
-Retention: events follow "Retention" above. Backups keep a copy of all of it for `backup.keep_days`. Sessions go when they end or expire. The Feature sends data only to what you
-configure: the SIEM, the LDAP server, the identity provider and the ACME directory.
-
-Deleting a user removes the user record and the second-factor entry and enrolment code. **Events keep the user name** until
-the month file is pruned. There is no per-user data export yet.
+Deleting a user cascades to their credentials, enrolment codes, sessions and seals. **Audit events retain the username**
+until their monthly partition is dropped by retention (`audit_keep_days`, minimum 365 days under Enterprise). Backups
+retain snapshots for `backup.keep_days` (default 14). Outbound data is sent only to configured SIEM, LDAP, SAML/OIDC and
+ACME endpoints.
 
 ## Known limits
 
-- A compromised Hub service that captures an administrator's password while they sign in can get a sealed session
-  without the second factor and then run the root helper's administrator operations, because it can read the master key
-  and decrypt the authenticator seeds itself while the key is readable by the service account.
-- A compromised Hub service can keep a seal's idle timer alive, by making root operations as that session, until the
-  seal's absolute end.
-- The hash chain is unkeyed: tamper evidence exists only against anchors the SIEM already holds, and none while
-  forwarding is off (see Audit).
+- A compromised Hub service that captures a user's password and factor code live during sign-in can relay them to the root helper (TLS terminates in the Hub service).
+- A compromised Hub service can keep an already-sealed browser session's idle timer alive until its absolute expiry by making root requests with its live token.
+- The audit hash chain is unkeyed: tamper evidence holds only against `siem.anchor` heads already stored by the SIEM, and there is no tamper evidence while forwarding is off or for unanchored tail events after the latest anchor.
 - LDAP sign-in has no second factor at the Hub.
-- The egress drop-in goes stale when an endpoint's address changes, until `enterprise egress` is run.
-- With an egress proxy, the check that a resolved name is not private is the proxy's job.
-- The Android app and PC sync receive the sign-in through a custom-scheme redirect (`spoolwarden://`) or a loopback
-  port. The Hub relies on PKCE and on the "Allow this sign-in?" page. Another app on the phone that registers the same
-  scheme can receive the code if you allow the sign-in.
-- Many networks together can try more passwords against an administrator than one network can. Each network is
-  delayed on its own, and the account-wide slow-down is small.
-- During an attack on an administrator, a brand-new network can be refused (see Lockout).
-- The marker that says an account is enrolled protects against loss or damage of the second-factor state. It does not
-  protect against a process that can write that state.
-- A Hub with many nested folders or the open-file limit reached makes a backup skip the folders it could not enter, and logs
-  where it stopped.
+- The outbound egress drop-in goes stale when an endpoint's IP address changes until `sudo spoolwarden enterprise egress` is run; with an egress proxy, validating resolved IPs against private ranges is the proxy's responsibility.
+- Android and desktop sync rely on PKCE plus the "Allow this sign-in?" consent page; another Android app registering `spoolwarden://` could receive the authorization code if a user confirms an uninitiated prompt.
+- Distributed password-guessing across many distinct client networks is slowed per network with a bounded account-wide slowdown; during an active attack, sign-ins from a brand-new unknown network may be refused while known networks continue working.
+- With a remote PostgreSQL server, the root helper is permitted outbound TCP to the single pinned database address, and the database host's administrators become a trust anchor.
+- After a disaster restore onto a different host, TOTP accounts must re-enrol until `root-mfa key-export` is available.
+- Database administration is intentionally absent from the phone web app and Android app; break-glass and upgrades remain root-only on the Hub.
