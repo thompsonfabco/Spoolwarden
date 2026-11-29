@@ -46,8 +46,9 @@ def pending_victim(aged: list[tuple[float, str, str]], client: str) -> str | Non
 def drops_for(aged: list[tuple[float, str, str]], client: str, store_limit: int) -> list[str]:
     """The keys to drop so one more of `client`'s entries fits (`aged` = (age, key, owner) of the live entries):
     first the client's own oldest beyond MAX_PENDING_PER_CLIENT; then, when its /64 is at MAX_PENDING_PER_NETWORK,
-    the oldest of the biggest holder inside that /64; then, while the store is at `store_limit`, the oldest of the
-    biggest holder overall. Raises Full when the caller itself is the holder that would have to pay."""
+    the oldest of the biggest holder inside that /64 (the caller's own oldest when it is that holder); then, while
+    the store is at `store_limit`, the oldest of the biggest holder overall. Raises Full only when the whole store is
+    full and the caller itself is the holder that would have to pay."""
     live = sorted(aged)
     drop: list[str] = []
     mine = [e for e in live if e[2] == client]
@@ -59,8 +60,8 @@ def drops_for(aged: list[tuple[float, str, str]], client: str, store_limit: int)
         same_net = [e for e in live if network_of(e[2]) == net]
         while len(same_net) >= MAX_PENDING_PER_NETWORK:
             victim = pending_victim(same_net, client)
-            if victim is None:
-                raise Full("too many sign-ins from this network are in progress")
+            if victim is None:      # the caller holds the most in its /64: it pays with its own oldest
+                victim = next(e[1] for e in same_net if e[2] == client)
             drop.append(victim)
             same_net = [e for e in same_net if e[1] != victim]
             live = [e for e in live if e[1] != victim]
