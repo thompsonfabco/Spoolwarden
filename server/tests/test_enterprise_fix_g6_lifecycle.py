@@ -627,8 +627,7 @@ def _oidc_login(cfg: dict, priv, jwk: dict, sub: str, username: str) -> dict:
 
     opener = SimpleNamespace(open=lambda req, timeout=10.0: _Resp({"id_token": id_token}))
     ext = oidc_auth.exchange_and_verify("code-1", meta["state"], cfg, opener=opener, jwks_override={"keys": [jwk]})
-    extra = {"legacy_external_id": ext["legacy_external_id"]} if "legacy_external_id" in ext else {}
-    return users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext["role"], **extra)
+    return users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext["role"])
 
 
 def _rsa_jwk():
@@ -657,12 +656,61 @@ def test_oidc_issuer_change_with_same_sub_gives_a_new_account():
         _oidc_login(_oidc_cfg("https://idp-b.example.com"), priv, jwk, "sub-1", "alice")
 
 
-def test_oidc_legacy_record_is_upgraded_under_the_configured_issuer():
+def _bare_federated_record(source: str, subject: str, username: str, role: str = "viewer") -> dict:
+    """A record as stored before accounts were keyed on the issuer (bare subject)."""
+    path = users._ext_users_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rec = {"id": f"usr_{secrets.token_hex(8)}", "username": username, "role": role, "source": source,
+           "external_id": subject, "active": True}
+    existing = users._read_users_file(path) if path.exists() else []
+    path.write_bytes(users._render_users_xml(existing + [rec]))
+    return rec
+
+
+def _set_issuer(source: str, issuer: str):
+    pol = policy.load_policy()
+    if source == "oidc":
+        pol["oidc"]["issuer_url"] = issuer
+    else:
+        pol["saml"]["idp_entity_id"] = issuer
+    policy.save_policy(pol)
+
+
+def test_oidc_bare_record_is_claimed_by_the_configured_issuer():
     priv, jwk = _rsa_jwk()
-    legacy = users.upsert_external_user("oidc", "sub-old", "olga", "viewer")       # stored before the issuer key
+    _set_issuer("oidc", "https://idp-a.example.com")
+    legacy = _bare_federated_record("oidc", "sub-old", "olga")
     got = _oidc_login(_oidc_cfg("https://idp-a.example.com"), priv, jwk, "sub-old", "olga")
     assert got["id"] == legacy["id"]
     assert users.get_user(legacy["id"])["external_id"] == "https://idp-a.example.com|sub-old"
+    log = (users._federated_ids_log_path()).read_text(encoding="utf-8")
+    assert legacy["id"] in log and "https://idp-a.example.com" in log
+
+
+@pytest.mark.parametrize("source", ["oidc", "saml"])
+def test_issuer_switch_never_hands_a_bare_admin_record_to_the_new_idp(source):
+    old_iss, new_iss = "https://idp-a.example.com", "https://idp-b.example.com"
+    _set_issuer(source, old_iss)
+    boss = _bare_federated_record(source, "sub-1", "boss", role="administrator")    # the only administrator
+    # an administrator switches the IdP through the helper (the path every policy change takes)
+    setup_helper._enterprise_policy_set(
+        {"oidc": {"issuer_url": new_iss}} if source == "oidc" else {"saml": {"idp_entity_id": new_iss}})
+    assert users.configured_issuer(source) == new_iss
+    if source == "oidc":
+        priv, jwk = _rsa_jwk()
+        newcomer = _oidc_login(_oidc_cfg(new_iss), priv, jwk, "sub-1", "mallory")
+    else:
+        newcomer = users.upsert_external_user("saml", users.federated_external_id(new_iss, "sub-1"), "mallory", "viewer")
+    assert newcomer["id"] != boss["id"] and newcomer["role"] == "viewer"
+    old = users.get_user(boss["id"])
+    assert old["external_id"] == f"{old_iss}|sub-1" and old["role"] == "administrator" and old["username"] == "boss"
+
+
+def test_scim_created_federated_record_is_stored_under_the_configured_issuer():
+    _set_issuer("saml", "https://idp.example/metadata")
+    created = scim.create_user_from_scim({"userName": "sam", "externalId": "nid-sam", "source": "saml"})
+    assert users.get_user(created["id"])["external_id"] == "https://idp.example/metadata|nid-sam"
+    assert created["externalId"] == "nid-sam"
 
 
 # ---------------------------------------------------------------------------
@@ -733,13 +781,12 @@ def test_scim_cannot_reactivate_a_hub_disabled_user_but_can_undo_its_own():
     assert scim.patch_user_from_scim(b["id"], {"active": True})["active"] is True
 
 
-def test_scim_deprovision_ignores_other_changes_riding_along():
+def test_scim_deprovision_with_role_still_checks_the_role():
     users.create_user("boss", "administrator", password=ADMIN_PW)
     u = users.upsert_external_user("oidc", "https://idp.example|s-cy", "cy", "viewer")
-    users.update_user(u["id"], role="administrator")
-    scim.patch_user_from_scim(u["id"], {"active": False, "displayName": "renamed"})
-    got = users.get_user(u["id"])
-    assert got["active"] is False and got["display_name"] != "renamed"
+    with pytest.raises(scim.ScimError):
+        scim.patch_user_from_scim(u["id"], {"active": False, "roles": [{"value": "administrator"}]})
+    assert users.get_user(u["id"])["role"] == "viewer"
 
 
 def _mgr_client():
@@ -832,3 +879,55 @@ def test_ldap_sync_keeps_a_hub_given_admin_role(monkeypatch):
                         lambda name, cfg, bind_pw="", ca_pem="", **kw: {"active": True, "role": "viewer"})
     scheduler._sync_ldap_users(policy.load_policy())
     assert users.get_user(u["id"])["role"] == "administrator"
+
+
+
+def _etc_read_only(monkeypatch):
+    """The kit service's view: /etc/filament-kit is read-only (ProtectSystem=strict), the state folder is not."""
+    import errno
+    from pathlib import Path
+
+    real = service_accounts._write_atomic
+    etc_root = config.paths().etc.resolve()
+
+    def _write(dest, data, mode=0o600):
+        if etc_root in Path(dest).resolve().parents:
+            raise OSError(errno.EROFS, "Read-only file system", str(dest))
+        return real(dest, data, mode)
+
+    monkeypatch.setattr(service_accounts, "_write_atomic", _write)
+
+
+def test_scim_deprovision_disables_owned_service_accounts_with_etc_read_only(monkeypatch, emitted):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    owner = users.upsert_external_user("saml", "https://idp.example|nid-ops", "ops", "operator")
+    tok, sa = service_accounts.create_service_account("ci", "viewer", created_by="ops", owner_id=owner["id"])
+    _etc_read_only(monkeypatch)
+    scim.patch_user_from_scim(owner["id"], _patch_inactive())
+    assert service_accounts.verify_token(tok) is None
+    assert ("enterprise.service_account_changed",
+            {"target": sa["id"], "action": "disabled_owner_removed", "role": "viewer"}) in emitted
+    # re-activating the owner does not silently bring the token back
+    users.update_user(owner["id"], active=True)
+    assert users.get_user(owner["id"])["active"] is True
+    assert service_accounts.verify_token(tok) is None
+    assert next(a for a in service_accounts.list_service_accounts() if a["id"] == sa["id"])["active"] is False
+
+
+def test_account_made_before_owner_links_is_disabled_by_creator_name(monkeypatch):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    owner = users.create_user("lin", "operator", password=ADMIN_PW)
+    tok, _ = service_accounts.create_service_account("old-ci", "viewer", created_by="lin")     # no owner_id
+    _etc_read_only(monkeypatch)
+    users.delete_user(owner["id"])
+    assert service_accounts.verify_token(tok) is None
+
+
+def test_unreadable_disable_list_fails_closed():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    tok, _ = service_accounts.create_service_account("ci", "viewer")
+    assert service_accounts.verify_token(tok) is not None
+    path = service_accounts._disabled_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"<not-xml")
+    assert service_accounts.verify_token(tok) is None

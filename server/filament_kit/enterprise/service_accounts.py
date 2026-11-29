@@ -227,9 +227,12 @@ def list_service_accounts() -> list[dict]:
     usage_path = _usage_path()
     with _locked_file(usage_path, readonly=True):
         usage = _parse_usage_xml(_read_nofollow(usage_path))
+    disabled = _read_disabled()
     for acc in accounts:
         if acc["id"] in usage:
             acc["last_used_at"] = usage[acc["id"]]
+        if acc["id"] in disabled:
+            acc["active"] = False
     return [_public_account(a) for a in accounts]
 
 
@@ -249,21 +252,93 @@ def revoke_service_account(sa_id: str) -> bool:
     return True
 
 
-def disable_owned_by(user_id: str) -> list[str]:
-    """Deactivate every active service account owned by `user_id`; return their ids and emit one event each."""
+def _disabled_path() -> Path:
+    # Under the state folder: the kit service (ProtectSystem=strict, /etc read-only) and the root helper can both
+    # write it, so a deprovisioning done by either process really disables the accounts.
+    return demo.where(config.paths().state / "enterprise" / "sa_disabled.xml", "enterprise/sa_disabled.xml")
+
+
+def _read_disabled() -> dict[str, dict]:
+    path = _disabled_path()
+    with _locked_file(path, readonly=True):
+        raw = _read_nofollow(path)
+    return _parse_disabled_xml(raw)
+
+
+def _parse_disabled_xml(raw: bytes) -> dict[str, dict]:
+    if not raw.strip():
+        return {}
+    try:
+        root = DET.fromstring(raw)
+    except (DefusedXmlException, ET.ParseError) as exc:
+        raise ServiceAccountError(f"Malformed service account disable list XML: {exc}") from exc
+    if root.tag != "service-accounts-disabled":
+        raise ServiceAccountError("Invalid service account disable list root element")
+    return {
+        el.attrib["id"]: dict(el.attrib)
+        for el in root.findall("account")
+        if el.attrib.get("id")
+    }
+
+
+def _render_disabled_xml(entries: dict[str, dict]) -> bytes:
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<service-accounts-disabled version="1">']
+    for sa_id in sorted(entries):
+        e = entries[sa_id]
+        lines.append(
+            f"  <account id={quoteattr(_strip_ctrl(sa_id))} owner_id={quoteattr(_strip_ctrl(e.get('owner_id', '')))} "
+            f"reason={quoteattr(_strip_ctrl(e.get('reason', '')))} at={quoteattr(_strip_ctrl(e.get('at', '')))}/>"
+        )
+    lines.append("</service-accounts-disabled>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def disable_owned_by(user_id: str, username: str = "") -> list[str]:
+    """Disable every active service account owned by `user_id` (or, for an account made before owners were
+    recorded, created by `username`); return their ids and emit one event each.
+
+    The disable is recorded in the state folder, which every process can write, and verify_token refuses those
+    tokens from then on; re-activating the owner does not bring them back (an administrator makes a new account).
+    The `active` flag in /etc is also cleared where this process may write there.
+    """
     clean_id = (user_id or "").strip()
+    clean_name = (username or "").strip().lower()
     if not clean_id:
         return []
     path = _accounts_path()
-    disabled: list[dict] = []
-    with _locked_file(path):
+    with _locked_file(path, readonly=True):
         accounts = _parse_accounts_xml(_read_nofollow(path))
-        for acc in accounts:
-            if acc.get("owner_id") == clean_id and acc.get("active"):
-                acc["active"] = False
+    owned = [
+        acc for acc in accounts
+        if acc.get("active")
+        and (
+            acc.get("owner_id") == clean_id
+            or (not acc.get("owner_id") and clean_name and (acc.get("created_by") or "").strip().lower() == clean_name)
+        )
+    ]
+    if not owned:
+        return []
+    disabled: list[dict] = []
+    flag_path = _disabled_path()
+    with _locked_file(flag_path):
+        entries = _parse_disabled_xml(_read_nofollow(flag_path))
+        for acc in owned:
+            if acc["id"] not in entries:
+                entries[acc["id"]] = {"owner_id": clean_id, "reason": "owner_removed", "at": _now_iso()}
                 disabled.append(acc)
         if disabled:
-            _write_atomic(path, _render_accounts_xml(accounts), 0o640)
+            _write_atomic(flag_path, _render_disabled_xml(entries), 0o640)
+    try:
+        with _locked_file(path):
+            accounts = _parse_accounts_xml(_read_nofollow(path))
+            ids = {acc["id"] for acc in disabled}
+            for acc in accounts:
+                if acc["id"] in ids:
+                    acc["active"] = False
+            if ids:
+                _write_atomic(path, _render_accounts_xml(accounts), 0o640)
+    except OSError:
+        pass  # /etc is read-only to the kit service; the state record above is what verify_token reads
     from .. import event_sink
 
     for acc in disabled:
@@ -310,6 +385,11 @@ def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
             return None
         if matched.get("owner_id") and not _owner_usable(matched["owner_id"]):
             return None
+        try:
+            if matched["id"] in _read_disabled():
+                return None
+        except (OSError, ServiceAccountError):
+            return None  # an unreadable disable list fails closed
 
         cidrs = matched.get("allowed_cidrs") or []
         if cidrs:

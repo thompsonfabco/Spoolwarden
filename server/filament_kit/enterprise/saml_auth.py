@@ -783,8 +783,6 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
 
     return {
         "external_id": users.federated_external_id(idp_entity_id, name_id),
-        # Records stored before accounts were keyed on entityID|NameID; the Issuer was checked just above.
-        "legacy_external_id": name_id,
         "name_id": name_id,
         "username": username,
         "display_name": display_name,

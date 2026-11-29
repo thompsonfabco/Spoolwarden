@@ -329,15 +329,14 @@ async def _external_user_login(page, source: str, ext: dict, cfg: dict) -> dict:
                 ext["role"],
                 display_name=ext.get("display_name", ""),
                 email=ext.get("email", ""),
-                legacy_external_id=str(ext.get("legacy_external_id") or ""),
             )
         )
+    if source in ("saml", "oidc"):
+        await anyio.to_thread.run_sync(users.migrate_federated_ids)
     existing = await anyio.to_thread.run_sync(users.get_by_username, ext["username"])
     if existing is None or not existing.get("active", True) or existing.get("source") != source:
         raise Refused(401, "Account not provisioned or disabled")
-    stored_ext = existing.get("external_id") or ""
-    legacy_ext = str(ext.get("legacy_external_id") or "")
-    if stored_ext and stored_ext != ext["external_id"] and not (legacy_ext and "|" not in stored_ext and stored_ext == legacy_ext):
+    if existing.get("external_id") and existing.get("external_id") != ext["external_id"]:
         raise Refused(401, "Account not provisioned or disabled")
     return existing
 

@@ -211,6 +211,10 @@ def create_user_from_scim(payload: dict, source: str | None = None) -> dict:
     role = _extract_role(payload) or "viewer"
     _validate_scim_role(role)
     resolved_source = _resolve_scim_source(payload, source)
+    issuer = users.configured_issuer(resolved_source)
+    if issuer and "|" not in external_id:
+        # Stored like a sign-in's id, so the record matches only an identity from the configured issuer.
+        external_id = users.federated_external_id(issuer, external_id)
 
     try:
         created = users.create_user(
@@ -312,8 +316,8 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
         _apply_attrs(payload)
 
     if updates.get("active") is False:
-        # Deprovisioning works whatever role the user holds; nothing else rides along with it.
-        updates = {"active": False}
+        # Deprovisioning works whatever role the user holds (a role in the same request is still checked below).
+        pass
     else:
         _validate_scim_role(existing.get("role", ""))
         if updates.get("active") is True and not existing.get("active", True) and existing.get("disabled_by") != "scim":

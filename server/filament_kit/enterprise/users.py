@@ -662,17 +662,17 @@ def update_user(
             # enterprise_tab.py in filament-kit.service handles session revocation.
             pass
     if active is not None and not new_active:
-        _disable_owned_service_accounts(user_id)
+        _disable_owned_service_accounts(user_id, target.get("username", ""))
     return _public_user(target)
 
 
-def _disable_owned_service_accounts(user_id: str) -> None:
-    """Disable the service accounts `user_id` created; tokens of a gone or inactive owner are refused
-    at verification anyway, so a read-only store here is not fatal."""
+def _disable_owned_service_accounts(user_id: str, username: str = "") -> None:
+    """Disable the service accounts `user_id` owns (recorded in the state folder, writable by every process).
+    Should that fail, tokens of a gone or inactive owner are still refused at verification."""
     from . import service_accounts
 
     try:
-        service_accounts.disable_owned_by(user_id)
+        service_accounts.disable_owned_by(user_id, username)
     except (OSError, service_accounts.ServiceAccountError):
         pass
 
@@ -724,7 +724,7 @@ def delete_user(user_id: str) -> None:
         # setup_helper runs with ProtectSystem=strict where /var/lib/filament-kit is read-only;
         # enterprise_tab.py in filament-kit.service handles session revocation.
         pass
-    _disable_owned_service_accounts(user_id)
+    _disable_owned_service_accounts(user_id, target.get("username", ""))
 
 
 def set_password(
@@ -1040,6 +1040,81 @@ def federated_external_id(issuer: str, subject: str) -> str:
     return f"{(issuer or '').strip()}|{(subject or '').strip()}"
 
 
+_FEDERATED_SOURCES = ("saml", "oidc")
+
+
+def configured_issuer(source: str, pol: dict | None = None) -> str:
+    """The issuer the policy names for a federated source: SAML idp_entity_id, OIDC issuer_url ("" if none)."""
+    pol = pol if pol is not None else load_policy()
+    if source == "saml":
+        return str((pol.get("saml") or {}).get("idp_entity_id") or "").strip()
+    if source == "oidc":
+        return str((pol.get("oidc") or {}).get("issuer_url") or "").strip().rstrip("/")
+    return ""
+
+
+def _federated_ids_log_path() -> Path:
+    return demo.where(config.paths().state / "enterprise" / "federated_ids.xml", "enterprise/federated_ids.xml")
+
+
+def _has_bare_federated(u_list: list[dict], issuers: dict[str, str]) -> bool:
+    return any(
+        issuers.get(u.get("source", "")) and u.get("external_id") and "|" not in u["external_id"] for u in u_list
+    )
+
+
+def migrate_federated_ids() -> int:
+    """Rewrite SAML/OIDC records that hold a bare subject to `issuer|subject` under the issuer configured now.
+
+    Bare ids come from before accounts were keyed on the issuer, or from SCIM while no issuer was configured. Each
+    rewrite is recorded in `state/enterprise/federated_ids.xml`. It runs before every policy change
+    (validate_policy_change), on each scheduler pass and before an SSO sign-in, so a bare record is claimed by the
+    issuer configured before any switch; afterwards only the exact `issuer|subject` matches. Returns the count.
+    """
+    pol = load_policy()
+    issuers = {src: configured_issuer(src, pol) for src in _FEDERATED_SOURCES}
+    if not any(issuers.values()):
+        return 0
+    done: list[tuple[str, str, str]] = []
+    for path in (_ext_users_path(), _users_path()):
+        try:
+            if not _has_bare_federated(_read_users_file(path), issuers):
+                continue
+            with _locked_file(path):
+                u_list = _parse_users_xml(_read_nofollow(path))
+                changed = False
+                for u in u_list:
+                    iss = issuers.get(u.get("source", ""), "")
+                    if iss and u.get("external_id") and "|" not in u["external_id"]:
+                        u["external_id"] = federated_external_id(iss, u["external_id"])
+                        done.append((u["id"], u["source"], iss))
+                        changed = True
+                if changed:
+                    _write_atomic(path, _render_users_xml(u_list), 0o640)
+        except OSError:
+            # A store this process cannot write is rewritten by the other one (root helper or kit service).
+            continue
+    if done:
+        log_path = _federated_ids_log_path()
+        try:
+            with _locked_file(log_path):
+                raw = _read_nofollow(log_path)
+                lines = raw.decode("utf-8").splitlines() if raw.strip() else []
+                body = [ln for ln in lines if ln.strip().startswith("<migrated ")]
+                now = _now_iso()
+                body.extend(
+                    f"  <migrated user_id={quoteattr(uid)} source={quoteattr(src)} "
+                    f"issuer={quoteattr(_strip_ctrl(iss))} at={quoteattr(now)}/>"
+                    for uid, src, iss in done
+                )
+                out = ['<?xml version="1.0" encoding="utf-8"?>', '<federated-id-migrations version="1">', *body,
+                       "</federated-id-migrations>"]
+                _write_atomic(log_path, ("\n".join(out) + "\n").encode("utf-8"), 0o640)
+        except OSError:
+            pass
+    return len(done)
+
+
 def _jit_role_kept_if_admin(found: dict, new_role: str) -> str:
     """The role an SSO login writes. An admin-class role given on the Hub is kept: the IdP mapping can never grant
     one, so it never takes one away either (only the Hub demotes an administrator). This keeps every active
@@ -1056,14 +1131,11 @@ def upsert_external_user(
     role: str,
     display_name: str = "",
     email: str = "",
-    *,
-    legacy_external_id: str = "",
 ) -> dict:
     """Create or update a JIT-provisioned external (LDAP/SAML/OIDC) user.
 
-    SAML and OIDC pass `external_id` as `issuer|subject` (`federated_external_id`). A record stored before that
-    change holds the bare subject; the caller passes it as `legacy_external_id` only when the asserting issuer is
-    the configured one, and the record is upgraded to the full id on that match.
+    SAML and OIDC pass `external_id` as `issuer|subject` (`federated_external_id`) and match only that: records
+    stored with a bare subject are rewritten under the issuer configured at the time by `migrate_federated_ids`.
     """
     if source not in ("ldap", "saml", "oidc"):
         raise UserError(f"Invalid external source: {source!r}")
@@ -1076,24 +1148,15 @@ def upsert_external_user(
         raise UserError("SSO JIT cannot provision administrator accounts")
     clean_display = _strip_ctrl(display_name)
     clean_email = _strip_ctrl(email)
-    clean_legacy_id = _strip_ctrl(legacy_external_id)
-    if clean_legacy_id == clean_ext_id or "|" in clean_legacy_id:
-        clean_legacy_id = ""
+    if source in _FEDERATED_SOURCES:
+        migrate_federated_ids()
 
     def _match_ext(u_list: list[dict]) -> dict | None:
         if clean_ext_id:
-            found = next(
+            return next(
                 (u for u in u_list if u["source"] == source and u["external_id"] == clean_ext_id),
                 None,
             )
-            if found is None and clean_legacy_id:
-                found = next(
-                    (u for u in u_list if u["source"] == source and u["external_id"] == clean_legacy_id),
-                    None,
-                )
-                if found is not None:
-                    found["external_id"] = clean_ext_id
-            return found
         return next(
             (
                 u

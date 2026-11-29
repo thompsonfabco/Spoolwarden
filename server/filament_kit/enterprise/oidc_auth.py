@@ -691,8 +691,6 @@ def exchange_and_verify(
 
     return {
         "external_id": federated_external_id(iss, sub),
-        # A record stored before accounts were keyed on iss|sub matches only under the configured issuer.
-        "legacy_external_id": sub if expected_issuer and iss == str(cfg.get("issuer_url") or "").strip().rstrip("/") else "",
         "username": username,
         "display_name": display_name,
         "email": email,

@@ -866,6 +866,10 @@ def admin_login_path_exists(toggles: dict, users: list[dict]) -> bool:
 
 def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     """Validate that a proposed policy does not lock out all administrators or disable all auth methods."""
+    from . import users
+
+    # Bare SAML/OIDC account ids are claimed by the issuer configured NOW, before this change can switch it.
+    users.migrate_federated_ids()
     pol = _normalize_policy(new_policy)
     toggles = pol["toggles"]
     active_admins = [

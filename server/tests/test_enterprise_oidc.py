@@ -246,7 +246,6 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
     )
     assert res == {
         "external_id": f"{cfg['issuer_url']}|sub-alice",
-        "legacy_external_id": "sub-alice",
         "username": "alice",
         "display_name": "Alice Admin",
         "email": "alice@example.com",

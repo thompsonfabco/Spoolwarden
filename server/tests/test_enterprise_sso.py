@@ -495,7 +495,6 @@ def test_saml_process_acs_response_success_and_replay_rejection():
     info = saml_auth.process_acs_response(resp_b64, cfg)
     assert info == {
         "external_id": "https://idp.example.com/metadata|ext-alice-123",
-        "legacy_external_id": "ext-alice-123",
         "name_id": "ext-alice-123",
         "username": "alice",
         "display_name": "Alice SAML",

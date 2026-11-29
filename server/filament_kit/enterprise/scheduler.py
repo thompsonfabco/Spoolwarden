@@ -184,6 +184,10 @@ def run_once() -> dict:
     if demo.is_on():
         return {"skipped": "demo"}
     pol = policy.load_policy()
+    try:
+        users.migrate_federated_ids()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Federated account id migration failed: %s", exc)
     cert_alert = _check_cert_expiry()
     acme_renewed = _check_acme_renewal(pol)
     ldap_synced = _sync_ldap_users(pol)
