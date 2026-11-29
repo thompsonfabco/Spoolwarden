@@ -1064,14 +1064,9 @@ def _active_admin_count(users: list[dict], *, exclude_id: str | None = None) -> 
 
 def _admin_login_path_lost(remaining: list[dict]) -> bool:
     """True when, under the current policy, no active administrator in `remaining` could sign in."""
-    from .policy import admin_login_path_exists
+    from .policy import admin_login_lost
 
-    toggles = load_policy()["toggles"]
-    return bool(
-        toggles.get("multiuser_login")
-        and not toggles.get("setup_code_fallback")
-        and not admin_login_path_exists(toggles, remaining)
-    )
+    return admin_login_lost(load_policy()["toggles"], remaining)
 
 
 def _require_admin_login_path(remaining: list[dict]) -> None:
