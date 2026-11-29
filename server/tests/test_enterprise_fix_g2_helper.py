@@ -24,7 +24,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, event_sink, events, pairing, setup_code, setup_helper, setup_page, trusted
+from filament_kit import audit_read, cli, config, event_sink, events, pairing, setup_code, setup_helper, setup_page, trusted
 from filament_kit.enterprise import acme_client, certs, policy, scheduler, secrets_store, sessions, users
 
 CODE = "13572468"
@@ -821,7 +821,7 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
     assert r.status_code == 200, r.text
     journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("filament_kit.setup_helper")]
     assert any("event auth.setup_code_used" in m and "op=check" in m for m in journal), journal
-    stored = [e for e in events.store()._events_after(0, (), audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False)) if e["kind"] == "auth.setup_code_used"]
+    stored = [e for e in events.store()._events_after(0, (), audit=audit_read.decide(None, module_on=False)) if e["kind"] == "auth.setup_code_used"]
     assert stored and stored[-1]["severity"] == "bad"
     assert alerts.is_alert(stored[-1])
 

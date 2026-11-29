@@ -2276,7 +2276,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                         return _err(400, "invalid_mfa_code", "invalid TOTP verification code")
                     raise BadRequest("no pending MFA enrollment; call /api/auth/mfa/enroll first", "code")
                 enterprise.users.set_user_mfa(user["id"], True, enterprise.mfa.ROOT_SEED, [], 0)
-                enterprise.sessions.clear_mfa_enroll_required(user["id"])
+                enterprise.sessions.confirm_mfa_enrolment(user["id"], user.get("session_id"))
                 enterprise.sessions.sync_user_sessions(user["id"], mfa_enrolled=True)
                 try:
                     event_sink.emit(
