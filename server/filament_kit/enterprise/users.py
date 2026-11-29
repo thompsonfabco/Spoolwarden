@@ -609,15 +609,30 @@ def _overflow_key(key: str) -> str:
     return key + "|net:*"
 
 
-def _net_counter_key(lockouts: dict[str, list[float]], key: str, client: str) -> str:
+def _trusted_ranges(policy: dict | None = None) -> list:
+    """The admin allow-list and the configured web.lan: networks bounded by configuration."""
+    try:
+        pol = policy if policy is not None else load_policy()
+        ranges = list((pol.get("network") or {}).get("admin_allowlist") or [])
+    except Exception:  # noqa: BLE001 - an unreadable policy only loses the range rule
+        ranges = []
+    try:
+        ranges += list((config.load().get("web") or {}).get("lan") or [])
+    except Exception:  # noqa: BLE001 - an unreadable config only loses the range rule
+        pass
+    return ranges
+
+
+def _net_counter_key(lockouts: dict[str, list[float]], key: str, client: str, policy: dict | None = None) -> str:
     """The counter an administrator key's failures from `client` go to: that network's own, or (once the account
     already counts `_MAX_NET_KEYS_PER_ACCOUNT` networks that never signed in) the shared per-account overflow counter.
-    A network with a known-network marker always keeps its own counter."""
+    Only unknown networks ever share it: a network with a known-network marker, or inside the admin allow-list or the
+    configured web.lan, always keeps its own counter (those are bounded by the marker cap and by configuration)."""
     own = _net_key(key, client)
     if own in lockouts:
         return own
     known = "known:" + own
-    if known in lockouts:
+    if known in lockouts or _in_ranges(client, _trusted_ranges(policy)):
         return own
     prefix = key + "|net:"
     count = sum(1 for k in lockouts if k.startswith(prefix) and not k.endswith("|net:*")
@@ -737,7 +752,7 @@ def reserve_attempt(
         if not lockouts.get(key) and legacy_fails:
             lockouts[key] = list(legacy_fails)
         horizon = _horizon(lock_window, admin=admin)
-        decide = (_net_counter_key(lockouts, key, client) if client else "") if admin else key
+        decide = (_net_counter_key(lockouts, key, client, policy) if client else "") if admin else key
         if decide:
             fails = [t for t in lockouts.get(decide, []) if t > now - horizon]
             if _must_wait(fails, now, lock_max, admin=admin):
@@ -859,7 +874,7 @@ def login_precheck(*, name: str = "", user_id: str = "", client: str = "",
     refuse = False
     for key, admin in keys:
         if admin:
-            raw = lockouts.get(_net_counter_key(lockouts, key, client), []) if client else []
+            raw = lockouts.get(_net_counter_key(lockouts, key, client, pol), []) if client else []
         else:
             raw = lockouts.get(key, [])
         fails = [t for t in raw if t > now - _horizon(lock_window, admin=admin)]

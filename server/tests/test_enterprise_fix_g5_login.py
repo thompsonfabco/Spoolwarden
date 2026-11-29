@@ -1406,3 +1406,32 @@ def test_w1_thousand_networks_on_three_admins_never_overflow_the_store(monkeypat
     assert users.login_precheck(user_id=other["id"], client="10.55.0.20", policy=pol)[1] == "proven"
     with pytest.raises(users.AuthError):
         users.check_lockout("plainy")
+
+
+# ---------------------------------------------------------------------------
+# Round 9 (F-039): only unknown networks share the overflow counter
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("where", ["allowlist", "web_lan"])
+def test_v1_full_slots_and_a_delayed_overflow_never_hold_back_an_allowlist_or_lan_network(api_app, monkeypatch, where):
+    """Before: once 16 never-seen /64s held the per-network slots, an allow-list or web.lan network also landed on the
+    shared overflow counter and was refused while the attacker kept it delayed."""
+    pol = _toggles()
+    pw = "Tq7-zebra-lantern-51"
+    admin = users.create_user("chief12", "administrator", password=pw)
+    if where == "allowlist":
+        pol["network"]["admin_allowlist"] = ["203.0.113.0/24"]
+        policy.save_policy(pol)
+        good_ip = "203.0.113.5"
+    else:
+        good_ip = "10.60.0.5"        # inside the default web.lan
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    pol = policy.load_policy()
+    for n in range(users._MAX_NET_KEYS_PER_ACCOUNT + 10):   # 16 slots, then 10 failures on the shared counter
+        try:
+            users.reserve_attempt(admin["id"], admin=True, policy=pol, client=f"2001:db8:5:{n:x}::7", sleep=False)
+        except users.AuthError:
+            pass                                             # the shared counter's delay holds the attacker back
+    r = _api_client(api_app, good_ip).post("/api/auth/login", json={"username": "chief12", "password": pw})
+    assert r.status_code == 200, r.text
