@@ -482,7 +482,8 @@ def test_f047_root_cli_issues_a_code_for_the_create_admin_flow(monkeypatch, caps
     assert cli.main(["enterprise", "mfa-enrol-code", "chief"]) == 0
     out = capsys.readouterr().out
     code = next(w for w in out.split() if w.count("-") == 3 and len(w) == 19)
-    assert mfa.consume_enrol_code(boss["id"], code) is True
+    from filament_kit.enterprise import root_mfa     # the code is kept and checked by the root helper (E11 c)
+    assert root_mfa.consume_enrol_code(boss["id"], code) is True
 
 
 # ---------------------------------------------------------------------------

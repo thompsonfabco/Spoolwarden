@@ -14,6 +14,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -101,6 +102,7 @@ def _admin_client():
     admin = users.create_user("boss_g7", "administrator", password=PASSWORD)
     # F-002: a root operation takes only a session the helper sealed after checking the password
     assert setup_helper.handle({"op": "enterprise_auth_local", "username": "boss_g7", "password": PASSWORD})["ok"]
+    enterprise_seal.second_step(admin["id"])         # I15: and the second factor root holds
     tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
     assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
     page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})

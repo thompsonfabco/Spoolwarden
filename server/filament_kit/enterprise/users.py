@@ -1136,8 +1136,9 @@ def create_user(
     source: str = "local",
     external_id: str = "",
     must_change_password: bool = False,
+    active: bool = True,
 ) -> dict:
-    """Create a new local or external user account."""
+    """Create a new local or external user account (`active=False`: made disabled, in the same one write)."""
     clean_user = _strip_ctrl(username).strip()
     if not clean_user:
         raise UserError("Username cannot be empty")
@@ -1177,7 +1178,7 @@ def create_user(
                 "email": _strip_ctrl(email),
                 "source": source,
                 "external_id": _strip_ctrl(external_id),
-                "active": True,
+                "active": active is not False,
                 "must_change_password": bool(must_change_password),
                 "password_hash": pw_hash,
                 "password_changed_at": now if pw_hash else "",

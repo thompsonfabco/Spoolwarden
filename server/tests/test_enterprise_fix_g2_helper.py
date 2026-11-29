@@ -14,6 +14,7 @@ import hmac
 import re
 import sys
 
+import enterprise_seal
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -75,6 +76,7 @@ def _sealed(username: str, password: str) -> str:
     r = setup_helper.handle({"op": "enterprise_auth_local", "username": username, "password": password,
                              "client": "loopback"})
     assert r.get("ok"), r
+    enterprise_seal.second_step(users.get_by_username(username)["id"])      # I15: and the factor root holds
     tok, _ = sessions.create_session(users.get_by_username(username), kind="browser", auth_method="local")
     setup_helper.handle({"op": "session_seal", "token": tok})
     return tok
@@ -119,7 +121,7 @@ def test_f002_helper_refuses_session_forged_in_kit_writable_state(tmp_path):
     r = setup_helper.handle({"op": "backup_password_remove", "enterprise_session": "fks_forged_by_service_user",
                              "client": "loopback"})
     assert r.get("ok") is False, r
-    assert r["status"] == 403 and r.get("field") == "code"      # an unsealed session at most asks for the code
+    assert r["status"] == 401           # an unsealed session is no login once the fallback is off (F-084)
 
 
 def test_f002_a_session_the_kit_server_made_alone_reaches_no_root_operation():
@@ -130,7 +132,7 @@ def test_f002_a_session_the_kit_server_made_alone_reaches_no_root_operation():
     r = setup_helper.handle({"op": "enterprise_policy_set", "enterprise_session": tok,
                              "toggles": {"activity_audit": True}, "client": "loopback"})
     assert r.get("ok") is False, r
-    assert r["status"] == 403 and r.get("field") == "code"
+    assert r["status"] == 401           # F-084: nor with the code, once the fallback is off
 
 
 def test_f002_an_account_the_service_user_writes_gets_no_seal():
@@ -346,6 +348,10 @@ def _ca():
             .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(minutes=5))
             .not_valid_after(now + dt.timedelta(days=30))
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                                         crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
             .sign(key, hashes.SHA256()))
     return key, cert
 
@@ -359,6 +365,7 @@ def _leaf(public_key, names, ca_key, ca_cert) -> str:
             .not_valid_after(now + dt.timedelta(days=20))
             .add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), critical=False)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
             .sign(ca_key, hashes.SHA256()))
     return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
 
@@ -383,6 +390,8 @@ def test_f035_a_mac_from_the_service_readable_key_installs_nothing():
 def test_f035_acme_install_takes_only_a_cert_for_roots_pending_key(emitted):
     _acme_policy()
     ca_key, ca_cert = _ca()
+    # the chain must verify to a CA root trusts (F-111): this test's CA is the configured CA bundle
+    users.set_secret("ca_bundle", ca_cert.public_bytes(serialization.Encoding.PEM).decode("ascii"))
     r = setup_helper.handle({"op": "acme_csr"})
     assert r.get("ok") is True, r
     csr = x509.load_pem_x509_csr(r["csr"].encode("ascii"))
@@ -731,7 +740,8 @@ def test_n1b_a_page_revoke_all_ends_root_access_even_when_the_records_are_writte
     tok = _sealed("boss", ADMIN_PW)
     tok_chief = _sealed("chief", "Kx9-quartz-meadow-2026")
     saved = sessions._sessions_path().read_bytes()
-    r = _admin_page(tok_chief).post("/setup/api/enterprise/sessions/revoke-all", json={}, headers=ORIGIN)
+    # dropping every seal needs the setup code too (F-113, cycle 2)
+    r = _admin_page(tok_chief).post("/setup/api/enterprise/sessions/revoke-all", json={"code": CODE}, headers=ORIGIN)
     assert r.status_code == 200, r.text
     sessions._sessions_path().write_bytes(saved)
     for t in (tok, tok_chief):
@@ -753,8 +763,9 @@ def test_n1c_a_seal_is_bound_to_its_session_record():
     assert r.get("ok") is False, r
 
 
-def test_n1d_dropping_seals_takes_no_code_from_an_unsealed_session():
-    """session_seals_drop only takes away: an SSO administrator's live session may run it without the code."""
+def test_n1d_dropping_every_seal_takes_no_unsealed_session():
+    """Cycle 2 (F-113): an unsealed record (an SSO session, or one the service user wrote) never drops every seal;
+    that needs the code with a sealed session, or the root command line. Cycle 1 let it through without the code."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     now = "2026-11-29T00:00:00Z"
@@ -768,6 +779,11 @@ def test_n1d_dropping_seals_takes_no_code_from_an_unsealed_session():
     sso_tok, _ = sessions.create_session(ext, kind="browser", auth_method="oidc")
     tok = _sealed("boss", ADMIN_PW)
     r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": sso_tok})
+    assert r.get("ok") is False, r
+    r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": sso_tok, "code": CODE})
+    assert r.get("ok") is False and r["status"] == 401, r
+    assert sessions.sealed_session(tok) is not None
+    r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": tok, "code": CODE})
     assert r.get("ok") is True, r
     assert sessions.sealed_session(tok) is None
     anon = setup_helper.handle({"op": "session_seals_drop", "all": True, "code": CODE})

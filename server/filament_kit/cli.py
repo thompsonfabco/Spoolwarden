@@ -6396,6 +6396,8 @@ def _cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        from .enterprise import root_mfa
+        root_mfa.clear(target["id"])            # the root helper's own copy of the factor goes too (I15)
         sessions.revoke_user_sessions(target["id"])
         sessions.clear_seals(target["id"])
         _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
@@ -6404,15 +6406,18 @@ def _cmd_enterprise(args) -> int:
         return 0
 
     if sub == "mfa-enrol-code":
-        from .enterprise import mfa
+        from .enterprise import mfa, root_mfa
 
         target = users.get_by_username(args.username)
         if target is None:
             _err_line(f"User {args.username!r} not found; nothing was changed")
             return 1
         try:
-            code, expires_at = mfa.issue_enrol_code(target["id"])
-        except (users.UserError, ValueError, KeyError) as e:
+            if (target.get("source") or "local") != "local":
+                raise users.UserError("MFA of an SSO account is handled by its identity provider")
+            # kept and checked by the root helper (I11 in the helper, E11 c)
+            code, expires_at = root_mfa.issue_enrol_code(target["id"])
+        except (users.UserError, ValueError, KeyError, root_mfa.RootMfaError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
         _enterprise_audit("enterprise.user_changed", {"target": target["username"], "action": "mfa_enrol_code_issued",

@@ -892,7 +892,8 @@ def _parse_seals_xml(raw: bytes) -> tuple[list[dict], list[dict]]:
     if root.tag != "enterprise-session-seals":
         raise SessionError("Invalid session seals root element")
     try:
-        grants = [{"user_id": el.attrib.get("user_id", ""), "expires_at": float(el.attrib.get("expires_at", "0"))}
+        grants = [{"user_id": el.attrib.get("user_id", ""), "expires_at": float(el.attrib.get("expires_at", "0")),
+                   "factor": el.attrib.get("factor", "done")}
                   for el in root.findall("grant")]
         seals = [{"token_hash": el.attrib.get("token_hash", ""), "user_id": el.attrib.get("user_id", ""),
                   "session_id": el.attrib.get("session_id", ""), "pw_stamp": el.attrib.get("pw_stamp", ""),
@@ -907,7 +908,8 @@ def _parse_seals_xml(raw: bytes) -> tuple[list[dict], list[dict]]:
 def _render_seals_xml(grants: list[dict], seals: list[dict]) -> bytes:
     lines = ['<?xml version="1.0" encoding="utf-8"?>', '<enterprise-session-seals version="1">']
     for g in grants:
-        lines.append(f"  <grant user_id={quoteattr(g['user_id'])} expires_at={quoteattr(repr(float(g['expires_at'])))}/>")
+        lines.append(f"  <grant user_id={quoteattr(g['user_id'])} factor={quoteattr(g.get('factor') or 'done')} "
+                     f"expires_at={quoteattr(repr(float(g['expires_at'])))}/>")
     for s in seals:
         lines.append(f"  <seal token_hash={quoteattr(s['token_hash'])} user_id={quoteattr(s['user_id'])} "
                      f"session_id={quoteattr(s.get('session_id', ''))} pw_stamp={quoteattr(s.get('pw_stamp', ''))} "
@@ -932,8 +934,10 @@ def _live_seals() -> tuple[list[dict], list[dict]]:
     return [g for g in grants if now < g["expires_at"]], [s for s in seals if _seal_live(s, now)]
 
 
-def grant_root_seal(user_id: str) -> None:
-    """Root helper only, right after it checked this local account's password: one session may be sealed for it."""
+def grant_root_seal(user_id: str, *, factor_pending: bool = False) -> None:
+    """Root helper only, right after it checked this local account's password: one session may be sealed for it.
+    `factor_pending`: the account has a second factor, so the grant is spent only once the helper has checked that
+    too (complete_root_grant, I15)."""
     if not user_id:
         return
     with _SealsLock(readonly=False):
@@ -942,8 +946,24 @@ def grant_root_seal(user_id: str) -> None:
         if len(mine) >= _MAX_ROOT_GRANTS_PER_USER:
             drop = id(min(mine, key=lambda g: g["expires_at"]))
             grants = [g for g in grants if id(g) != drop]
-        grants.append({"user_id": user_id, "expires_at": time.time() + ROOT_GRANT_TTL_S})
+        grants.append({"user_id": user_id, "expires_at": time.time() + ROOT_GRANT_TTL_S,
+                       "factor": "pending" if factor_pending else "done"})
         _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
+
+
+def complete_root_grant(user_id: str) -> bool:
+    """Root helper only, right after it checked this account's second factor itself: one grant waiting for it may now
+    be spent. False when no password check left one."""
+    if not user_id:
+        return False
+    with _SealsLock(readonly=False):
+        grants, seals = _live_seals()
+        hit = next((g for g in grants if g["user_id"] == user_id and g.get("factor") == "pending"), None)
+        if hit is None:
+            return False
+        hit["factor"] = "done"
+        _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
+    return True
 
 
 def seal_session(token: str, user_id: str, *, ttl_s: float, session_id: str = "", pw_stamp: str = "",
@@ -953,7 +973,7 @@ def seal_session(token: str, user_id: str, *, ttl_s: float, session_id: str = ""
         return False
     with _SealsLock(readonly=False):
         grants, seals = _live_seals()
-        spend = next((g for g in grants if g["user_id"] == user_id), None)
+        spend = next((g for g in grants if g["user_id"] == user_id and g.get("factor", "done") == "done"), None)
         if spend is None:
             _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
             return False
@@ -1067,7 +1087,9 @@ _FORGOTTEN: collections.deque = collections.deque(maxlen=4096)
 def _forget_seals(session_ids=(), *, everything: bool = False) -> None:
     """Wherever a session record goes (revoke, revoke-all, a user's sessions, the per-user cap, expiry), its root
     seal goes too. Root (the helper, the command line, a restore) drops it here; the kit server, which cannot write
-    root's file, asks the helper (op session_seals_forget: it only takes away, so it takes no credential)."""
+    root's file, asks the helper (op session_seals_forget). The helper drops only what the request can show it may
+    (F-113); a seal it keeps for a record that is gone is refused anyway, as the helper matches each seal to its
+    record."""
     ids = [str(i) for i in session_ids if i and str(i) not in _FORGOTTEN]
     if not everything and not ids:
         return

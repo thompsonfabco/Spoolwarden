@@ -15,6 +15,7 @@ import ssl
 import time
 from types import SimpleNamespace
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -744,9 +745,17 @@ def test_owner_gone_without_store_write_still_refuses_token():
 
 
 def test_service_account_create_route_records_owner():
+    """Through the real helper: the owner is the caller the helper resolved from its seal, not a request field
+    (F-090; the page-only helper this test used before passed the page's owner_id straight through)."""
     _multiuser_on()
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
-    c = _signed_in(_setup_client(), boss)
+    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "boss", "password": ADMIN_PW,
+                                "client": "loopback"}).get("ok")
+    enterprise_seal.second_step(boss["id"])          # I15: and the second factor root holds
+    c = _setup_client(helper=setup_helper.handle)
+    tok, _ = sessions.create_session(users.get_user(boss["id"]), kind="browser", auth_method="local")
+    setup_helper.handle({"op": "session_seal", "token": tok})
+    c.cookies.set(sessions.SESSION_COOKIE, tok)
     r = c.post("/setup/api/enterprise/service-accounts", headers=ORIGIN, json={"name": "ci", "role": "viewer"})
     assert r.status_code == 200, r.text
     sa = service_accounts.list_service_accounts()[0]
