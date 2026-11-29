@@ -257,6 +257,106 @@ def replace(dir_fd: int, src: str, dst: str, where=None) -> None:
     os.replace(src, dst, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
 
 
+def _as_root() -> bool:
+    return supported() and getattr(os, "geteuid", lambda: -1)() == 0
+
+
+def unlink(path, *, missing_ok: bool = False) -> None:
+    """Remove the name `path` (a link there is removed itself, never what it points to). As root through the folder's
+    descriptor, walked from its trusted root, so a folder on the way swapped for a link is never gone through (P1)."""
+    path = _abs(path)
+    if not _as_root():
+        path.unlink(missing_ok=missing_ok)
+        return
+    try:
+        dfd = open_dir_of(path.parent)
+    except FileNotFoundError:
+        if missing_ok:
+            return
+        raise
+    try:
+        _step("unlink", path)
+        os.unlink(path.name, dir_fd=dfd)
+    except FileNotFoundError:
+        if not missing_ok:
+            raise
+    finally:
+        os.close(dfd)
+
+
+def rename(src, dst) -> None:
+    """os.replace of `src` to `dst`, both names in one folder: as root through that folder's descriptor (P1). A link
+    at either name is moved or replaced itself, never followed."""
+    src, dst = _abs(src), _abs(dst)
+    if src.parent != dst.parent:
+        raise ValueError(f"{src} and {dst} are not in one folder")
+    if not _as_root():
+        os.replace(src, dst)
+        return
+    dfd = open_dir_of(src.parent)
+    try:
+        _step("rename", src)
+        os.replace(src.name, dst.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def link(src, dst) -> None:
+    """A second name `dst` for the file `src`, both in one folder, never for what a link at `src` points to
+    (follow_symlinks=False: a link swapped in at `src` gets the new name, not its target). As root through the folder's
+    descriptor (P1)."""
+    src, dst = _abs(src), _abs(dst)
+    if src.parent != dst.parent:
+        raise ValueError(f"{src} and {dst} are not in one folder")
+    if not _as_root():
+        if os.name == "nt":                 # Windows: no follow_symlinks for links; a dev machine, no other user
+            os.link(src, dst)
+            return
+        os.link(src, dst, follow_symlinks=False)
+        if not stat.S_ISREG(os.lstat(dst).st_mode):         # a link swapped in at `src`: its new name goes again
+            os.unlink(dst)
+            raise _refuse(src, "a link or not a regular file")
+        return
+    dfd = open_dir_of(src.parent)
+    try:
+        _step("link", src)
+        os.link(src.name, dst.name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+        got = nofollow.lstat_at(dst.name, dfd)
+        if got is not None and not stat.S_ISREG(got.st_mode):
+            os.unlink(dst.name, dir_fd=dfd)
+            raise _refuse(src, "a link or not a regular file")
+    finally:
+        os.close(dfd)
+
+
+ROOT_LOCK_WAIT_S = 60.0     # how long root waits for a lock another process holds, then the operation fails (F-077)
+
+
+class LockWaitExpired(RuntimeError):
+    """Root waited ROOT_LOCK_WAIT_S for a lock another process holds and gave up: the operation did NOT happen. Not
+    an OSError on purpose, so no `except OSError` around a store write takes it for a harmless file problem (E9)."""
+
+
+def flock(fd: int, how: int, where) -> None:
+    """fcntl.flock; as root bounded by ROOT_LOCK_WAIT_S (LockWaitExpired after it), so a process of a service user
+    that holds a lock it can open cannot stall root's commands for good (F-077). Everyone else waits as flock does."""
+    import fcntl
+    import time
+    if getattr(os, "geteuid", lambda: -1)() != 0:
+        fcntl.flock(fd, how)
+        return
+    deadline = time.monotonic() + ROOT_LOCK_WAIT_S
+    while True:
+        try:
+            fcntl.flock(fd, how | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise LockWaitExpired(f"another process holds {where} for over {int(ROOT_LOCK_WAIT_S)} s; nothing "
+                                      f"was changed (find it with: fuser -v {where})") from None
+            time.sleep(0.05)
+
+
 def change(path, *, mode: int | None = None, uid: int = -1, gid: int = -1, base=None,
            allowed: frozenset[int] | None = None) -> None:
     """Set the mode and/or owner of the file or folder `path` through a descriptor, never through a link: the folders

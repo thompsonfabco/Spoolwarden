@@ -584,7 +584,8 @@ def _load_lockouts(path: Path, *, writable: bool = True) -> dict[str, list[float
     except UserError:
         if writable:
             try:
-                path.replace(path.with_name(f"{path.name}.damaged-{int(time.time())}"))
+                from .. import safe_fs          # as root through the folder's descriptor (P1, E9)
+                safe_fs.rename(path, path.with_name(f"{path.name}.damaged-{int(time.time())}"))
             except OSError:
                 pass
             try:
