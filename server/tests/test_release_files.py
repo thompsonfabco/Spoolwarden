@@ -57,6 +57,8 @@ def test_release_workflow_pins_every_action_by_commit():
     uses = re.findall(r"^\s*(?:- )?uses: (\S+)(.*)$", text, re.M)      # `- name: X` then `uses:` is a step too
     assert uses and len(uses) == len([ln for ln in text.splitlines() if "uses:" in ln and not ln.lstrip().startswith("#")])
     for ref, rest in uses:
+        if ref == "./.github/workflows/server.yml":     # the server tests (F-119): this repository, this commit
+            continue
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), ref
         assert re.fullmatch(r"\s+# v\d+\.\d+\.\d+", rest), (ref, rest)
     assert "--require-hashes --only-binary :all: -r tools/release-signing-requirements.txt" in text

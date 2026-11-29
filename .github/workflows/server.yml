@@ -5,6 +5,8 @@ on:
     branches: ['**']
     tags: ['**']
   pull_request:
+  # release.yml runs these same jobs before it builds or signs anything (F-119)
+  workflow_call:
 
 permissions:
   contents: read
