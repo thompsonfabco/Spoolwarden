@@ -454,7 +454,7 @@ def test_db_maintain_and_drill_dispatch(monkeypatch, capsys):
 
 
 def test_db_restore_dispatches_all_modes(monkeypatch, capsys, tmp_path):
-    from filament_kit.enterprise.store import restore
+    from filament_kit.enterprise.store import drill, restore
 
     dump_file = tmp_path / "snap.dump"
     dump_file.write_bytes(b"PGDMP")
@@ -474,6 +474,15 @@ def test_db_restore_dispatches_all_modes(monkeypatch, capsys, tmp_path):
         )
 
     monkeypatch.setattr(restore, "run", fake_run)
+    # --allow-wider lists what would come back first (revision 5 section 11.5): the drill on the same dump
+    monkeypatch.setattr(
+        drill,
+        "never_wider_preview",
+        lambda path: (
+            DrillResult(True, datetime.now(timezone.utc), 0.1, 0, {}),
+            ("account usr_old (deleted since the backup)",),
+        ),
+    )
 
     rc, out, _err = _run_cli(
         monkeypatch, capsys, ["enterprise", "db", "restore", str(dump_file), "--allow-wider", "-y", "--json"]

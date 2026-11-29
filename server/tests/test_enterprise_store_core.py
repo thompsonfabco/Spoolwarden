@@ -517,7 +517,7 @@ def _make_self_check_conn(
             return [(cur_user, sess_user, version_num, encoding, *flags)]
         if "pg_class" in sql_text and "pg_proc" in sql_text:
             return [(owns_objects,)]
-        if "pg_auth_members" in sql_text:
+        if "pg_has_role" in sql_text:
             return [(member_of,)] if member_of is not None else []
         if "ops.process_role" in sql_text:
             return [(process_role,)] if process_role is not None else []

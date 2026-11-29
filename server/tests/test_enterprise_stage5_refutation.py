@@ -466,7 +466,7 @@ def test_manifest_and_migrations_stage5_invariants():
 
     cred_el = tables[("identity", "credential")]
     assert any(
-        d.attrib.get("role") == "sw_api" and d.attrib.get("ops") == "select(id,user_id,type,state)"
+        d.attrib.get("role") == "sw_api" and d.attrib.get("ops") == "select(user_id,type,state)"
         for d in cred_el.findall("./definer")
     )
 

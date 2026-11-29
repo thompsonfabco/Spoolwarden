@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import socket
 import threading
 from datetime import datetime, timezone
@@ -26,7 +27,6 @@ _SENT_CERT_ALERTS: set[tuple[str, int]] = set()
 # the pass instead (X-e-02, F-070), until an administrator confirms the exact snapshot (`enterprise ldap-sync --confirm`,
 # or the setup page). Accounts the directory itself marks disabled are always disabled: that answer is authoritative.
 LDAP_SYNC_MAX_DISABLE_SHARE = 0.25
-LDAP_SYNC_SNAPSHOT_NOTE = "ldap_sync_pending_gone"
 
 
 def _check_cert_expiry() -> dict | None:
@@ -142,47 +142,40 @@ def _check_acme_renewal(pol: dict) -> bool:
 
 
 def _save_gone_snapshot(gone_ids: list[str], *, tx: Any = None) -> None:
-    """Persist the stopped pass's `gone` user IDs in `ops.note` so `--confirm` only confirms that snapshot (F-070).
-    In the caller's `tx` (a pass the Hub page started with the setup code), a failure is raised, not swallowed."""
-    payload = ",".join(sorted(gone_ids))
-    if tx is not None:
-        from .store.repos import ops as ops_repo
+    """Persist the stopped pass's `gone` user IDs in `ops.ldap_sync_snapshot` so `--confirm` only confirms that snapshot
+    (F-070); an empty list clears it. In the caller's `tx` (a pass the Hub page started with the setup code), a failure
+    is raised, not swallowed."""
+    from .store.repos import ops as ops_repo
 
-        ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+    ids = sorted({str(x).strip() for x in gone_ids if str(x).strip()})
+    if tx is not None:
+        if not ids:
+            ops_repo.ldap_snapshot_clear(tx)
+            return
+        ops_repo.ldap_snapshot_put(
+            tx, pass_id=f"lsnap_{secrets.token_hex(12)}", server="", checked_count=0,
+            gone_user_ids=ids, ttl_s=ldap_auth.LDAP_SYNC_SNAPSHOT_TTL_S,
+        )
         return
     try:
-        from . import store
-        from .auth import helper_client
-        from .store.repos import ops as ops_repo
-
-        if helper_client.root_process():
-            with store.get("helper").write.helper() as wtx:
-                ops_repo.note_set(wtx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+        if ids:
+            ldap_auth.save_stopped_sync_snapshot("", 0, ids)
         else:
-            with store.get("service").write.task("maintenance") as wtx:
-                ops_repo.note_set(wtx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+            ldap_auth.clear_stopped_sync_snapshot()
     except Exception:  # noqa: BLE001
-        log.debug("Could not store LDAP sync pending snapshot note", exc_info=True)
+        log.debug("Could not store LDAP sync pending snapshot", exc_info=True)
 
 
 def _load_gone_snapshot(*, tx: Any = None) -> set[str] | None:
     """Return the saved snapshot of `gone` user IDs from the last stopped pass, or None if none is pending."""
     try:
-        from . import store
-        from .auth import helper_client
-        from .store.repos import ops as ops_repo
-
         if tx is not None:
-            row = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
-        elif helper_client.root_process():
-            with store.get("helper").read.helper() as rtx:
-                row = ops_repo.note_get(rtx, LDAP_SYNC_SNAPSHOT_NOTE)
-        else:
-            with store.get("service").read.task("status") as rtx:
-                row = ops_repo.note_get(rtx, LDAP_SYNC_SNAPSHOT_NOTE)
-        if row is None or not str(row[1] or "").strip():
-            return None
-        return {tok.strip() for tok in str(row[1]).split(",") if tok.strip()}
+            from .store.repos import ops as ops_repo
+
+            row = ops_repo.ldap_snapshot_get(tx)
+            return set(row.gone_user_ids) if row is not None and row.gone_user_ids else None
+        snap = ldap_auth.load_stopped_sync_snapshot()
+        return set(snap.gone_user_ids) if snap is not None and snap.gone_user_ids else None
     except Exception:  # noqa: BLE001
         if tx is not None:
             raise                       # the caller's transaction is spoilt: its pass ends
