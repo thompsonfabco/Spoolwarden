@@ -6,6 +6,7 @@
 -- sw_mint: single session minting entry point
 -- =========================================================================
 
+GRANT USAGE ON SCHEMA auth, identity, ops, policy TO sw_mint;
 GRANT CREATE ON SCHEMA auth TO sw_mint;
 SET ROLE sw_mint;
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
@@ -152,6 +153,7 @@ REVOKE CREATE ON SCHEMA auth FROM sw_mint;
 -- sw_api: federated role mapping and core service write API
 -- =========================================================================
 
+GRANT USAGE ON SCHEMA api, auth, ctx, federation, identity, ops, policy TO sw_api;
 GRANT CREATE ON SCHEMA api, policy TO sw_api;
 SET ROLE sw_api;
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;

@@ -3,6 +3,7 @@
 -- release: 0.6.12
 -- Audit hash-chain functions, event append API, SIEM target cursor API, and monthly partition helper.
 
+GRANT USAGE ON SCHEMA api, audit, ctx TO sw_api;
 GRANT CREATE ON SCHEMA api, audit TO sw_api;
 SET ROLE sw_api;
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
