@@ -21,6 +21,7 @@ import io
 import logging
 import os
 import re
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -39,7 +40,8 @@ from typing import Callable, Iterable
 
 from defusedxml import ElementTree as SafeET
 
-from . import API_VERSION, __version__, backup_crypt, config, demo, event_sink, events, modules, output, release
+from . import (API_VERSION, __version__, backup_crypt, config, demo, event_sink, events, modules, nofollow, output,
+    release, safe_fs)
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +51,7 @@ PREFIX = "filament-kit-backup"
 PRE_RESTORE = "pre-restore"
 NEW, OLD = ".fk-restore-new", ".fk-restore-old"
 MAX_MANIFEST = 16 * 2**20
+MAX_REL = 1024                 # the longest path below a root a backup holds (verify refuses longer; the walk skips it)
 MAX_TOTAL = 8 * 2**30          # what a zip may unpack to
 CHUNK = 2**20
 UPLOAD = "restore-upload"      # in the state folder: what the setup page received, until the restore job takes it
@@ -310,7 +313,105 @@ def _units(mods: Iterable[str]) -> dict[str, str]:
     return out
 
 
+def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) -> list[tuple[str, os.stat_result, str]]:
+    """One folder of `_walk` through its descriptor `dfd`, as os.walk lists it (its folders, then its files); the
+    folders to go into next, with what lstat saw of each. A file is read only when it is a regular file with one name
+    opened without following a link (X-01)."""
+    try:
+        rfd = safe_fs.reopen_dir(dfd, rel_dir or name)
+        try:
+            entries = sorted(os.listdir(rfd))
+        finally:
+            os.close(rfd)
+    except OSError as e:            # as os.walk: a folder that cannot be listed is left out, said in the log
+        nofollow.skipped(f"{name}/{rel_dir}" if rel_dir else name, f"not listed, the walk stops here ({e.strerror or e})")
+        return []
+    folders, files = [], []
+    for e in entries:
+        st = nofollow.lstat_at(e, dfd)
+        if st is None:
+            continue
+        (folders if stat.S_ISDIR(st.st_mode) else files).append((e, st))
+    keep = []
+    for d, dst in folders:
+        rel = f"{rel_dir}/{d}" if rel_dir else d
+        if _excluded(name, rel):
+            continue
+        if _bad_rel(rel):           # a name or depth the restore refuses would make the whole backup unrestorable
+            nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
+        w.folder(name, rel, dst.st_mode, *_names(dst))
+        keep.append((d, dst, rel))
+    for f, fst in files:
+        rel = f"{rel_dir}/{f}" if rel_dir else f
+        if _excluded(name, rel):
+            continue
+        if not encrypted and name == "etc/filament-kit" and rel == "enterprise/master.key":
+            continue
+        if not stat.S_ISREG(fst.st_mode):
+            continue        # sockets, links: nothing to keep
+        if _bad_rel(rel):
+            nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
+        fd = nofollow.open_node(f, dfd, f"{name}/{rel}", dirs=False)
+        if fd is None:
+            continue        # a link, a hard link or a swap: logged, nothing read through it
+        with os.fdopen(fd, "rb") as src:
+            got = os.fstat(src.fileno())
+            if (got.st_dev, got.st_ino) != (fst.st_dev, fst.st_ino):
+                nofollow.skipped(f"{name}/{rel}", "changed while it was being read")
+                continue
+            w.file(name, rel, src, fst.st_mtime, fst.st_mode, *_names(fst))
+    return keep
+
+
+def _walk_fd(w: _Writer, name: str, top: int, encrypted: bool) -> None:
+    """`_walk` below the root folder `top`, in os.walk's order, with an explicit stack (no recursion: any depth of
+    folders the service user makes is walked, X-01). Each folder is entered by name below its parent's descriptor
+    without following a link and must still be the folder that was listed. A parent's descriptor is closed as soon as
+    none of its folders is left to enter, so a chain of folders holds a few descriptors, not one per level."""
+    frames: list[list] = [[top, False, _walk_one(w, name, top, "", encrypted), 0]]   # [fd, close it, folders, next]
+    try:
+        while frames:
+            fr = frames[-1]
+            if fr[3] >= len(fr[2]):
+                frames.pop()
+                if fr[1]:
+                    os.close(fr[0])
+                continue
+            d, dst, rel = fr[2][fr[3]]
+            fr[3] += 1
+            try:
+                sub = safe_fs.open_dir_at(fr[0], d, dst, f"{name}/{rel}")
+            except OSError as e:
+                nofollow.skipped(f"{name}/{rel}", f"not walked ({e.strerror or e})")
+                continue
+            if fr[3] >= len(fr[2]):         # nothing more to enter in the parent: let it go now
+                frames.pop()
+                if fr[1]:
+                    os.close(fr[0])
+            frames.append([sub, True, [], 0])
+            frames[-1][2] = _walk_one(w, name, sub, rel, encrypted)
+    finally:
+        for fr in frames:
+            if fr[1]:
+                os.close(fr[0])
+
+
 def _walk(w: _Writer, *, encrypted: bool = True) -> None:
+    if safe_fs.supported():
+        for name, base in roots():
+            try:
+                dfd = safe_fs.open_dir(base)
+            except OSError:         # missing, a link or not a folder: nothing to keep
+                continue
+            try:
+                st = os.fstat(dfd)
+                w.folder(name, "", st.st_mode, *_names(st))
+                _walk_fd(w, name, dfd, encrypted)
+            finally:
+                os.close(dfd)
+        return
     for name, base in roots():
         try:
             st = os.lstat(base)
@@ -591,7 +692,7 @@ class Manifest:
 
 def _bad_rel(rel: str) -> bool:
     parts = rel.split("/")
-    return (not rel or rel.startswith("/") or "\\" in rel or "\0" in rel or len(rel) > 1024
+    return (not rel or rel.startswith("/") or "\\" in rel or "\0" in rel or len(rel) > MAX_REL
             or any(p in ("", ".", "..") for p in parts))
 
 
@@ -749,20 +850,31 @@ def _policy(it: Item, folder: tuple[int, int, int] | None = None) -> tuple[str, 
     return "root", "root", 0o600
 
 
-def _own(path: Path, it: Item, folder: tuple[int, int, int] | None = None) -> bool:
-    """The policy's mode, and its owners when they exist here; False when one does not exist yet."""
+def _own(base: Path, it: Item, folder: tuple[int, int, int] | None = None) -> bool:
+    """The policy's mode, and its owners when they exist here, for `it` in the root folder `base`; False when one does
+    not exist yet. Never through a link: the folders on the way are opened one part at a time without following one,
+    the item through its own descriptor, a hard-linked file is refused (safe_fs.Refused), so a name the restarted
+    service swapped for a link to a file of root's never has that file's mode or owner changed (F-003). The mode never
+    has setuid or sticky bits (only a root folder keeps the setgid bit the install in place has)."""
     owner, group, mode = _policy(it, folder)
-    os.chmod(path, mode)
-    if not _is_root():
-        return True
-    if owner.isdigit() and group.isdigit():
-        ids = (int(owner), int(group))
-    else:
-        ids = _ids(owner, group) or (_ids(owner, owner) if group != owner else None)
-    if ids is None:
-        return False
-    os.chown(path, *ids, follow_symlinks=False)
-    return True
+    mode &= 0o2777 if it.kind == "root" else 0o777
+    path = base / it.path if it.path else base
+    ids = None
+    missing = False
+    if _is_root():
+        if owner.isdigit() and group.isdigit():
+            ids = (int(owner), int(group))
+        else:
+            ids = _ids(owner, group) or (_ids(owner, owner) if group != owner else None)
+        missing = ids is None
+    if not safe_fs.supported():
+        os.chmod(path, mode)
+        if ids is not None:
+            os.chown(path, *ids, follow_symlinks=False)
+        return not missing
+    uid, gid = ids if ids is not None else (-1, -1)
+    safe_fs.change(path, mode=mode, uid=uid, gid=gid, base=base, allowed=safe_fs.owners(STATE_OWNER.get(it.root)))
+    return not missing
 
 
 def _spoolman_own(path: Path, it: Item) -> None:
@@ -771,6 +883,46 @@ def _spoolman_own(path: Path, it: Item) -> None:
     if _is_root():
         st = os.stat(path.parent)
         os.chown(path, st.st_uid, st.st_gid, follow_symlinks=False)
+
+
+def _put_spoolman_db(zf: zipfile.ZipFile, db_target: Path, it: Item) -> Path | None:
+    """The backup's Spoolman database in place of `db_target`; the earlier one's new name (None when there was none).
+    Spoolman's user owns the folder, so every step goes through the folder's descriptor: the new file is made with
+    O_CREAT | O_EXCL | O_NOFOLLOW under a random name, given its mode and owner through its own descriptor, and renamed
+    within the folder, so a link that user put there is never written through (F-017)."""
+    dfd = safe_fs.open_dir(db_target.parent)
+    tmp = f"{db_target.name}{NEW}.{secrets.token_hex(8)}"
+    made = False
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | safe_fs.NOFOLLOW | safe_fs.CLOEXEC, 0o600,
+                     dir_fd=dfd)
+        made = True
+        with os.fdopen(fd, "wb") as fh, zf.open("spoolman/spoolman.db") as src:
+            shutil.copyfileobj(src, fh, CHUNK)
+            fh.flush()
+            os.fchmod(fh.fileno(), it.mode & 0o664)
+            if _is_root():
+                st = os.fstat(dfd)
+                os.fchown(fh.fileno(), st.st_uid, st.st_gid)
+        db_old = None
+        if nofollow.lstat_at(db_target.name, dfd) is not None:
+            db_old = db_target.with_name(db_target.name + OLD)
+            os.replace(db_target.name, db_old.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        try:
+            os.replace(tmp, db_target.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except BaseException:
+            if db_old is not None:      # the caller's rollback does not know of it yet: put it back here
+                os.replace(db_old.name, db_target.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            raise
+        made = False
+        return db_old
+    finally:
+        if made:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+        os.close(dfd)
 
 
 def _extract(zf: zipfile.ZipFile, items: list[Item], target: Path, folder=None) -> None:
@@ -786,7 +938,7 @@ def _extract(zf: zipfile.ZipFile, items: list[Item], target: Path, folder=None) 
         with os.fdopen(fd, "wb") as out, zf.open(f"files/{it.root}/{it.path}") as src:
             shutil.copyfileobj(src, out, CHUNK)
     for it in sorted(items, key=lambda i: -i.path.count("/") if i.path else 1):     # folders last, deepest first
-        _own(target / it.path if it.path else target, it, folder)
+        _own(target, it, folder)
 
 
 def _stop_kit(run: Callable[[list[str]], int]) -> None:
@@ -828,6 +980,80 @@ def _password_bytes() -> bytes | None:
     except OSError:
         return None
     return data if data.strip() else None
+
+
+MASTER_KEY = "enterprise/master.key"     # in etc/filament-kit: the enterprise secrets' key (secrets_store)
+
+
+def _master_key_path() -> Path:
+    return config.paths().etc / MASTER_KEY
+
+
+def _master_key_bytes() -> bytes | None:
+    """The enterprise master key file as it is now (None when there is none or it cannot be read)."""
+    from .enterprise import policy as ent_policy
+    try:
+        data = ent_policy._read_nofollow(_master_key_path())
+    except OSError as e:
+        log.warning("restore: the enterprise master key could not be read (%s)", e)
+        return None
+    return data if data.strip() else None
+
+
+def _carry_master_key(m: Manifest, kept: bytes | None) -> None:
+    """A backup without the master key (a plain zip or nightly leaves it out) keeps this Hub's: the folder swap took it
+    away with the old etc/, and without it every enterprise secret and TOTP seed is unreadable (F-041). A backup that
+    holds one brings its own."""
+    if kept is None or any(i.root == "etc/filament-kit" and i.path == MASTER_KEY for i in m.files):
+        return
+    from .enterprise import policy as ent_policy
+    try:
+        ent_policy._write_atomic(_master_key_path(), kept, 0o640)      # root:filament-kit 640, as the restore gives it
+    except OSError as e:
+        log.warning("restore: could not put the enterprise master key back (%s)", e)
+
+
+def _revoke_sessions() -> None:
+    """Every enterprise session, PKCE code and pending MFA challenge the backup brought back is revoked, so a token
+    revoked after the backup was made does not work again (F-040). Before the services start; a store that cannot be
+    rewritten is removed. Its folder is opened once without following a link (safe_fs) and the store is looked at and
+    removed only through that descriptor: a folder swapped for a link is refused and nothing is done through it."""
+    from .enterprise import sessions
+    path = sessions._sessions_path()
+    if not safe_fs.supported():
+        if not path.exists() and not path.is_symlink():
+            return
+        try:
+            sessions.revoke_all_sessions()
+        except Exception as e:      # a damaged or refused store: no session in it may come back
+            log.warning("restore: the enterprise sessions could not be revoked (%s); removing them", e)
+            try:
+                path.unlink()
+            except OSError as e2:
+                log.warning("restore: the enterprise sessions file could not be removed (%s)", e2)
+        return
+    try:
+        dfd = safe_fs.open_dir_of(path.parent)
+    except FileNotFoundError:
+        return
+    except OSError as e:            # a link or a folder of another user: root does not act through it
+        log.error("restore: the enterprise sessions were NOT revoked: %s", e)
+        return
+    try:
+        if nofollow.lstat_at(path.name, dfd) is None:
+            return
+        try:
+            sessions.revoke_all_sessions()
+        except Exception as e:      # a damaged or refused store: no session in it may come back
+            log.warning("restore: the enterprise sessions could not be revoked (%s); removing them", e)
+            try:
+                os.unlink(path.name, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+            except OSError as e2:
+                log.error("restore: the enterprise sessions file could not be removed (%s)", e2)
+    finally:
+        os.close(dfd)
 
 
 def _prompt_password(ask: Callable[[str], str]) -> str:
@@ -958,6 +1184,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         _stop_kit(run)
         step("Putting the backup in place")
         kept_password = _password_bytes()   # a restore never replaces the Hub's backup password (it is not in the backup)
+        kept_master_key = _master_key_bytes()   # nor loses the enterprise master key a plain backup leaves out
         last_event = _last_event_id()       # the ids this Hub has given: the restored store must go on above them
         here = dict(roots())
         folders = {}            # each root folder's owner and mode on this install: the restored one keeps them
@@ -984,7 +1211,10 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                     else:
                         swapped.append((target, None))
                     os.replace(new, target)
-                if m.spoolman:
+                if m.spoolman and safe_fs.supported():
+                    db_target.parent.mkdir(parents=True, exist_ok=True)
+                    db_old = _put_spoolman_db(zf, db_target, m.spoolman)
+                elif m.spoolman:
                     db_target.parent.mkdir(parents=True, exist_ok=True)
                     tmp = db_target.with_name(db_target.name + NEW)
                     with open(tmp, "wb") as fh, zf.open("spoolman/spoolman.db") as src:
@@ -1009,6 +1239,8 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                     "sudo spoolwarden features apply")
             return 1
         _carry_event_ids(last_event)
+        _carry_master_key(m, kept_master_key)
+        _revoke_sessions()
         if kept_password is not None:       # the folder swap took it away with the old etc/: put the same bytes back
             try:
                 _put_password_file(kept_password)
@@ -1030,7 +1262,9 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         # the apply made the users the kit's modules need: the files restored before them get their owners now
         for i in m.items:
             try:
-                _own(here[i.root] / i.path if i.path else here[i.root], i, folders.get(i.root))
+                _own(here[i.root], i, folders.get(i.root))
+            except safe_fs.Refused as e:
+                log.warning("restore: %s", e)
             except OSError:
                 pass
         if not _no_systemd():          # they started under the apply, perhaps before their files were theirs

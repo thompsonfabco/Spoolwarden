@@ -119,9 +119,19 @@ def _as_root(monkeypatch):
     monkeypatch.setattr(os, "chown", lambda path, uid, gid, **kw: calls.append((os.fspath(path), uid, gid)),
                         raising=False)
     # a new file's owner is set on its open temp file (pairing._write_atomic), never by name
-    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: calls.append(("<open temp file>", uid, gid)),
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: calls.append((_fd_name(fd), uid, gid)),
                         raising=False)
     return calls
+
+def _fd_name(fd) -> str:
+    """What an fchown changes: a temp file (before its rename), else the file or folder the descriptor names (root now
+    hands locks and new folders over through descriptors, never by name)."""
+    try:
+        name = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return "<open temp file>"
+    return "<open temp file>" if name.endswith(".tmp") else name
+
 
 
 def test_root_write_gives_file_to_state_dir_owner(env, monkeypatch):
