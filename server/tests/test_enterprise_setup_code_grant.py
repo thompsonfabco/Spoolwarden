@@ -436,6 +436,25 @@ def test_ldap_sync_apply_after_a_database_error_goes_on_and_raises_at_the_end(en
     assert len([c for c in env.db if c[0] == "revocation_note"]) == 0
 
 
+@pytest.mark.parametrize("with_tx", [False, True], ids=["cli_or_scheduler", "page_under_grant"])
+def test_ldap_sync_confirm_without_a_snapshot_stops(env, monkeypatch, with_tx):
+    a = _ldap_user("usr_aaaa", "anna")
+    b = _ldap_user("usr_bbbb", "bert")
+    updated: list[str] = []
+    saved: list[list[str]] = []
+    monkeypatch.setattr(scheduler.users, "update_user", lambda uid, **kw: updated.append(uid))
+    monkeypatch.setattr(scheduler, "_load_gone_snapshot", lambda **kw: None)          # nothing stored
+    monkeypatch.setattr(scheduler, "_save_gone_snapshot", lambda ids, **kw: saved.append(list(ids)))
+    tx = SimpleNamespace(kind="setup_code", read_only=False) if with_tx else None
+    res = scheduler.ldap_sync_apply(POL, [(a, None), (b, None)], confirm=True, tx=tx)   # 2 of 2 gone: over the share
+    assert res["stopped"] is True and res["removed"] == 0
+    assert updated == []                                  # never removed without comparison
+    assert [c for c in env.db if c[0] in ("revocation_note", "revoke_user")] == []
+    assert saved == [["usr_aaaa", "usr_bbbb"]]            # this pass becomes the snapshot a later confirm checks
+    actions = [(e[2] or {}).get("action") for e in env.events if e[0] == "enterprise.sso_changed"]
+    assert actions == ["sync_stopped_no_snapshot:2/2"]
+
+
 def test_ldap_sync_pass_without_tx_is_check_then_apply(env, monkeypatch):
     calls: list[tuple] = []
     monkeypatch.setattr(scheduler, "ldap_sync_check", lambda pol: calls.append(("check",)) or [])

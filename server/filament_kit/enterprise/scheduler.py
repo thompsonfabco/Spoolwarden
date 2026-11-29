@@ -295,6 +295,16 @@ def ldap_sync_apply(
     if checked is None:
         return out
 
+    # the snapshot note: in `tx` when one is given, else as the scheduler and the command line always did
+    def _save(ids: list[str]) -> None:
+        _save_gone_snapshot(ids, tx=tx) if tx is not None else _save_gone_snapshot(ids)
+
+    def _load() -> set[str] | None:
+        return _load_gone_snapshot(tx=tx) if tx is not None else _load_gone_snapshot()
+
+    def _clear() -> None:
+        _save([])
+
     gone = [u for u, status in checked if status is None]
     gone_ids = sorted(str(u["id"]) for u in gone)
     out.update(
@@ -311,7 +321,7 @@ def ldap_sync_apply(
     if over_share:
         if not confirm:
             stopped = True
-            _save_gone_snapshot(gone_ids, tx=tx)
+            _save(gone_ids)
             log.warning(
                 "LDAP sync: %d of %d entries are gone (more than %d); no account removed until confirmed",
                 len(gone),
@@ -324,21 +334,28 @@ def ldap_sync_apply(
             snapshot = (
                 {str(uid) for uid in expected_gone}
                 if expected_gone is not None
-                else _load_gone_snapshot(tx=tx)
+                else _load()
             )
-            if snapshot is not None and (set(gone_ids) - snapshot):
+            if snapshot is None:
+                # nothing stored (or unreadable) to compare with: stop, never remove without comparison; this
+                # pass's answers become the snapshot a later confirm is checked against
                 stopped = True
-                _save_gone_snapshot(gone_ids, tx=tx)
+                _save(gone_ids)
+                log.warning("LDAP sync confirm refused: no stopped pass is on record to compare with")
+                action = f"sync_stopped_no_snapshot:{len(gone)}/{len(checked)}"
+            elif set(gone_ids) - snapshot:
+                stopped = True
+                _save(gone_ids)
                 log.warning(
                     "LDAP sync confirm refused: %d unexpected additional account(s) disappeared since snapshot",
                     len(set(gone_ids) - snapshot),
                 )
                 action = f"sync_stopped_snapshot_mismatch:{len(gone)}/{len(checked)}"
             else:
-                _clear_gone_snapshot(tx=tx)
+                _clear()
                 action = f"sync_confirmed:{len(gone)}/{len(checked)}"
     else:
-        _clear_gone_snapshot(tx=tx)
+        _clear()
 
     out["stopped"] = stopped
     if action:
