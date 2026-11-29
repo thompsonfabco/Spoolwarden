@@ -66,9 +66,9 @@ jobs:
           ./dist/filament-kit-sync/filament-kit-sync --help
           ./dist/filament-kit-sync/filament-kit-sync --help | grep -F install-timer > /dev/null
           version=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' pc-sync/fksync/__init__.py)
-          tar -tzf "dist/filament-kit-sync-linux-x86_64-$version.tar.gz" > "$RUNNER_TEMP/list"
+          tar -tzf "dist/spoolwarden-sync-linux-x86_64-$version.tar.gz" > "$RUNNER_TEMP/list"
           for f in install.sh uninstall.sh filament-kit-sync/filament-kit-sync; do
-            if ! grep -qxF "filament-kit-sync-linux-x86_64-$version/$f" "$RUNNER_TEMP/list"; then
+            if ! grep -qxF "spoolwarden-sync-linux-x86_64-$version/$f" "$RUNNER_TEMP/list"; then
               echo "::error::$f is not in the tarball"
               exit 1
             fi

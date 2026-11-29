@@ -227,15 +227,15 @@ jobs:
           }
           & $iscc "/DAppVersion=$env:VERSION" pc-sync/installer/filament-kit-sync.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath "dist/filament-kit-sync-setup-$env:VERSION.exe")) {
-            Write-Output "::error::dist/filament-kit-sync-setup-$env:VERSION.exe was not built"
+          if (-not (Test-Path -LiteralPath "dist/spoolwarden-sync-setup-$env:VERSION.exe")) {
+            Write-Output "::error::dist/spoolwarden-sync-setup-$env:VERSION.exe was not built"
             exit 1
           }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: sync
-          path: dist/filament-kit-sync-setup-${{ needs.version.outputs.version }}.exe
+          path: dist/spoolwarden-sync-setup-${{ needs.version.outputs.version }}.exe
           if-no-files-found: error
 
   sync-linux:
@@ -262,15 +262,15 @@ jobs:
           "$RUNNER_TEMP/venv-build/bin/python" -m pip install --require-hashes --only-binary :all: -r tools/release-sync-linux-requirements.txt
           # build.sh calls pyinstaller from PATH
           PATH="$RUNNER_TEMP/venv-build/bin:$PATH" bash pc-sync/linux/build.sh
-          if [ ! -f "dist/filament-kit-sync-linux-x86_64-$VERSION.tar.gz" ]; then
-            echo "::error::dist/filament-kit-sync-linux-x86_64-$VERSION.tar.gz was not built"
+          if [ ! -f "dist/spoolwarden-sync-linux-x86_64-$VERSION.tar.gz" ]; then
+            echo "::error::dist/spoolwarden-sync-linux-x86_64-$VERSION.tar.gz was not built"
             exit 1
           fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: sync-linux
-          path: dist/filament-kit-sync-linux-x86_64-${{ needs.version.outputs.version }}.tar.gz
+          path: dist/spoolwarden-sync-linux-x86_64-${{ needs.version.outputs.version }}.tar.gz
           if-no-files-found: error
 
   publish:
@@ -320,7 +320,7 @@ jobs:
             exit 1
           fi
           cp get.sh dist/get.sh
-          assets="spoolwarden-$VERSION.tar.gz spoolwarden.apk filament-kit-sync-setup-$VERSION.exe filament-kit-sync-linux-x86_64-$VERSION.tar.gz get.sh bambu_hardware.xml klipper_hardware.xml fk-printer-pack.tar.gz library.tar.gz"
+          assets="spoolwarden-$VERSION.tar.gz spoolwarden.apk spoolwarden-sync-setup-$VERSION.exe spoolwarden-sync-linux-x86_64-$VERSION.tar.gz get.sh bambu_hardware.xml klipper_hardware.xml fk-printer-pack.tar.gz library.tar.gz"
           (cd dist && sha256sum $assets > SHA256SUMS)
           # refuses (and writes no signature) when the key does not match PUBKEY in release.py
           python tools/sign_release.py sign dist/SHA256SUMS
@@ -356,7 +356,7 @@ jobs:
           prerelease: ${{ steps.pre.outputs.prerelease }}
           make_latest: ${{ steps.pre.outputs.make_latest }}
           # from the sums step: dist/spoolwarden-<version>.tar.gz, dist/spoolwarden.apk,
-          # dist/filament-kit-sync-setup-<version>.exe, dist/filament-kit-sync-linux-x86_64-<version>.tar.gz,
+          # dist/spoolwarden-sync-setup-<version>.exe, dist/spoolwarden-sync-linux-x86_64-<version>.tar.gz,
           # dist/get.sh, dist/bambu_hardware.xml, dist/klipper_hardware.xml, dist/fk-printer-pack.tar.gz,
           # dist/library.tar.gz (when built), dist/SHA256SUMS and dist/SHA256SUMS.sig
           files: ${{ steps.sums.outputs.files }}
