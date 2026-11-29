@@ -89,7 +89,8 @@ def _open_connection(
         if not allow_insecure and not _is_loopback_host(host):
             raise LdapError("LDAP requires LDAPS or StartTLS")
         log.warning("LDAP connection is using cleartext ldap:// without StartTLS")
-    kwargs: dict = {"auto_bind": False}
+    # auto_referrals off: a referral would send the bind (the service account's password) to a server it names
+    kwargs: dict = {"auto_bind": False, "auto_referrals": False}
     if bind_dn:
         kwargs["user"] = bind_dn
         kwargs["password"] = bind_pw

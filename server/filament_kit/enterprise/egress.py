@@ -3,18 +3,33 @@
 The kit's unit denies outbound traffic except to the home network ranges (install/systemd/filament-kit.service). With
 LDAP, OIDC, ACME or SIEM on, `modules apply` adds the addresses of exactly the configured endpoints
 (apply._enterprise_egress_dropin, from `endpoints()`), or, with an egress proxy set, the proxy's address only. The
-OIDC, ACME and SIEM clients connect through `create_connection`, which opens an HTTP CONNECT tunnel through that proxy
-to the address the client has already checked and pinned. LDAP (ldap3 opens its own sockets) is the one client that
-cannot use the proxy: its server's address stays allowed directly.
+OIDC, ACME and SIEM clients connect through `create_connection`, which opens an HTTP CONNECT tunnel through that proxy.
+With a proxy the clients do not resolve names themselves (`via_proxy`): they CONNECT to the host name and the proxy
+resolves it and applies its own destination rules; a literal IP address is still checked by the client first. LDAP
+(ldap3 opens its own sockets) is the one client that cannot use the proxy: its server's address stays allowed directly.
 """
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 import urllib.parse
 
 PROXY_RESPONSE_LIMIT = 8192     # bytes of the proxy's CONNECT answer read before giving up
 DEFAULT_TIMEOUT_S = 10.0
+# a DNS name as the endpoints and the unit file may carry it: letters, digits, hyphens, dots; nothing else
+_HOSTNAME = re.compile(r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?\Z", re.I)
+
+
+def valid_host(host: str) -> bool:
+    """A literal IP address or a well-formed DNS name (no control characters, spaces or other bytes)."""
+    if "%" in (host or ""):         # an IPv6 zone id may carry any text
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(_HOSTNAME.match(host or ""))
 
 
 class EgressError(OSError):
@@ -48,6 +63,8 @@ def parse_proxy(value: object) -> tuple[str, int] | None:
         ip = None
     if ip is not None and ip.is_unspecified:
         raise ValueError(f"egress proxy {text!r}: {host} is every address, not a proxy")
+    if not valid_host(host):
+        raise ValueError(f"egress proxy {text!r}: {host!r} is not a host name or address")
     return host, port
 
 
@@ -98,9 +115,12 @@ def create_connection(address: tuple[str, int], timeout: float | None = DEFAULT_
     via = current_proxy() if proxy is True else proxy
     if not via:
         return socket.create_connection(address, timeout, source_address)
+    host = str(address[0])
+    if not valid_host(host):        # it goes into the CONNECT line: never a CR, LF or space
+        raise EgressError(f"not a host name or address: {host[:60]!r}")
     sock = socket.create_connection(via, timeout, source_address)
     try:
-        return tunnel(sock, str(address[0]), int(address[1]))
+        return tunnel(sock, host, int(address[1]))
     except BaseException:
         sock.close()
         raise
@@ -113,16 +133,33 @@ def _host_of(url: str) -> str:
         return ""
 
 
-def endpoints(pol: dict, *, discover=None) -> list[tuple[str, str]]:
+def via_proxy() -> bool:
+    """True while an egress proxy is set: the clients then leave name resolution to the proxy. An unreadable policy
+    answers False here; the connection itself then fails closed in create_connection."""
+    try:
+        return current_proxy() is not None
+    except EgressError:
+        return False
+
+
+def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None) -> list[tuple[str, str]]:
     """(what, host) for every endpoint the kit service reaches for the toggles that are on: the LDAP server, the OIDC
     issuer and the endpoints its discovery document names, the ACME directory, the SIEM syslog host and webhook.
-    `discover(issuer_url) -> dict` fetches the OIDC discovery document (None: only the issuer)."""
+    `discover(issuer_url) -> dict` fetches the OIDC discovery document (None: only the issuer). A host that is not a
+    well-formed name or address (a discovery document is remote text) is left out, with a line in `notes`, as is a
+    discovery that failed."""
     toggles = pol.get("toggles") or {}
     out: list[tuple[str, str]] = []
+    said = notes if notes is not None else []
 
     def add(what: str, host: str) -> None:
         host = (host or "").strip().lower()
-        if host and (what, host) not in out:
+        if not host:
+            return
+        if not valid_host(host):
+            said.append(f"{what}: {host[:60]!r} is not a host name or address; it was left out")
+            return
+        if (what, host) not in out:
             out.append((what, host))
 
     if toggles.get("ldap_sso"):
@@ -133,8 +170,11 @@ def endpoints(pol: dict, *, discover=None) -> list[tuple[str, str]]:
         if issuer and discover is not None:
             try:
                 doc = discover(issuer) or {}
-            except Exception:  # noqa: BLE001 - the issuer stays allowed; apply says the rest could not be read
+            except Exception as exc:  # noqa: BLE001 - the issuer stays allowed; the note says why the rest is not
                 doc = {}
+                said.append(f"OIDC discovery at {_host_of(issuer)} failed ({str(exc)[:160]}): only the issuer is "
+                            "allowed, so a token, JWKS or user-info endpoint on another host cannot be reached; fix "
+                            "it, then: sudo spoolwarden enterprise egress")
             for key in ("authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint",
                         "end_session_endpoint"):
                 if isinstance(doc.get(key), str):

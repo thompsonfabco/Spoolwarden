@@ -636,6 +636,15 @@ def _map_role(groups: list[str], cfg: dict) -> str:
     return str(cfg.get("default_role") or "viewer")
 
 
+def _one_assertion(el) -> None:
+    """A Response carries at most one Assertion or EncryptedAssertion, anywhere in it (nested in Extensions, Advice or
+    another Response included): a second one is how signature wrapping hides an unsigned subject, so it is refused."""
+    tags = (f"{{{SAML_NS}}}Assertion", f"{{{SAML_NS}}}EncryptedAssertion")
+    found = sum(1 for e in el.iter() if e.tag in tags)
+    if found > 1:
+        raise SamlError(f"SAML Response must carry exactly one Assertion (found {found})")
+
+
 def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     """Verify a base64-encoded SAMLResponse (XMLDSig, InResponseTo, Audience, Recipient, time window)."""
     demo.stop()
@@ -656,6 +665,7 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         root = etree.fromstring(raw_xml, parser=parser)
     except Exception as exc:
         raise SamlError(f"Invalid SAMLResponse payload: {exc}") from exc
+    _one_assertion(root)
 
     # If the Response itself is unsigned and contains an EncryptedAssertion, decrypt first so
     # XMLVerifier can verify the inner Assertion's signature.
@@ -665,6 +675,7 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
             pre_enc, parser, etree, allow_cbc=bool(cfg.get("allow_cbc_encryption", False))
         )
         root.replace(pre_enc, decrypted_el)
+        _one_assertion(root)
 
     verified = _verify_xml_signature(root, certs, XMLVerifier)
     signed_el = verified.signed_xml
@@ -686,6 +697,7 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
                     enc_assertion, parser, etree, allow_cbc=bool(cfg.get("allow_cbc_encryption", False))
                 )
                 signed_el.replace(enc_assertion, assertion)
+                _one_assertion(signed_el)
     else:
         raise SamlError("Signed SAML element must be Assertion or Response")
 

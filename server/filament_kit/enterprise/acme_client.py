@@ -151,6 +151,11 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
         raise AcmeError(f"ACME URL is missing hostname: {url!r}")
     port = parsed.port or 443
     try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if egress.via_proxy():  # a name: the proxy resolves it and applies its own destination rules
+            return host.lower()
+    try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise AcmeError(f"Failed to resolve ACME host {host!r}: {exc}") from exc

@@ -473,17 +473,11 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
 
 
 def _spoolman_open_rows(cfg: dict) -> Iterator[Row]:
-    """With the Enterprise module on: a row while this machine's Spoolman listens beyond localhost (spoolman.host,
-    apply.SPOOLMAN_HOST_DEFAULT when unset), since its port has no sign-in, role or audit. The same
-    row reaches `spoolwarden status`, the Overview, the apps' checks and the health history (they all use rows())."""
-    import ipaddress
+    """With the Enterprise module on: a row while this machine's Spoolman listens beyond localhost, as its unit stands
+    (apply.spoolman_open: the drop-in apply wrote, not the setting), since its port has no sign-in, role or audit. The
+    same row reaches `spoolwarden status`, the Overview, the apps' checks and the health history (they all use rows())."""
     from . import apply
-    host = (cfg.get("spoolman") or {}).get("host") or apply.SPOOLMAN_HOST_DEFAULT
-    try:
-        local = ipaddress.ip_address(str(host)).is_loopback
-    except ValueError:
-        local = False
-    if not local:
+    if apply.spoolman_open():
         yield Row(FAIL, address_texts.say("check_spoolman_open"), address_texts.say("check_spoolman_open_fix"),
                   group="Spoolman", key="spoolman.open")
 

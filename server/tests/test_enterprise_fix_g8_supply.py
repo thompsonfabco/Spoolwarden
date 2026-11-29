@@ -57,10 +57,65 @@ def test_the_recipes_install_the_enterprise_extra_from_the_hashed_file():
     assert flow.count("bash tools/testenv.sh") >= 3     # every server job runs the recipe, so it gets the extra
 
 
-def test_no_enterprise_test_can_skip_on_a_missing_module():
-    """A skip does not fail the run (tools/testenv.sh), so a missing signxml used to pass silently."""
-    for p in sorted((ROOT / "server" / "tests").glob("test_enterprise_*.py")):
-        assert not re.search(r"\bimportorskip\(",p.read_text(encoding="utf-8")), p.name
+_PROBE = '''
+import pytest
+
+def test_skip():
+    pytest.skip("no signxml")
+
+@pytest.mark.skipif(True, reason="never here")
+def test_skipif():
+    pass
+
+@pytest.mark.xfail(reason="known")
+def test_xfail():
+    assert False
+
+@pytest.mark.xfail(reason="known")
+def test_xpass():
+    pass
+
+def test_importorskip():
+    pytest.importorskip("no_such_module_g8")
+
+def test_runs():
+    pass
+'''
+
+
+def test_a_skip_or_xfail_in_an_enterprise_test_fails_the_run(tmp_path):
+    """A skip does not fail the run (tools/testenv.sh), so a missing signxml used to pass silently. The suite's
+    conftest hooks turn every skip, skipif and xfail in test_enterprise_*.py into a failure; elsewhere a skip stays."""
+    import os
+    import subprocess
+    import sys
+    tests = Path(__file__).resolve().parent
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "conftest.py").write_text(
+        "import importlib.util, sys\n"
+        f"sys.path.insert(0, {str(tests)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('fk_suite_conftest', {str(tests / 'conftest.py')!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "for name in ('pytest_runtest_makereport', 'pytest_make_collect_report'):\n"
+        "    if hasattr(mod, name):\n"
+        "        globals()[name] = getattr(mod, name)\n", encoding="utf-8")
+    (tmp_path / "test_enterprise_probe.py").write_text(_PROBE, encoding="utf-8")
+    (tmp_path / "test_enterprise_modskip.py").write_text(
+        "import pytest\npytest.skip('module skipped', allow_module_level=True)\n", encoding="utf-8")
+    (tmp_path / "test_other_probe.py").write_text("import pytest\n\ndef test_skip():\n    pytest.skip('fine here')\n",
+                                                  encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider", "-c",
+                        str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path), "-p", "no:randomly", "--continue-on-collection-errors", str(tmp_path)],
+                       capture_output=True, text=True, timeout=120, env=env, cwd=tmp_path)
+    out = r.stdout + r.stderr
+    for name in ("test_skip", "test_skipif", "test_xfail", "test_xpass", "test_importorskip"):
+        assert re.search(rf"^(FAILED|ERROR) test_enterprise_probe\.py::{name}\b", out, re.M), (name, out[-3000:])
+    assert re.search(r"^PASSED test_enterprise_probe\.py::test_runs\b", out, re.M), out[-3000:]
+    assert re.search(r"^ERROR test_enterprise_modskip\.py", out, re.M), out[-3000:]
+    assert re.search(r"^SKIPPED .*test_other_probe\.py", out, re.M), out[-3000:]
+    assert "may not skip or xfail" in out and r.returncode == 1
 
 
 # ---------------------------------------------------------------- F-012: SAML signatures with the real signxml
@@ -228,53 +283,175 @@ def test_saml_an_hmac_or_no_algorithm_is_refused(idp, algorithm):
         saml_auth.process_acs_response(_b64(_response(rid, forged)), cfg)
 
 
-def _refused_or_signed_identity(b64: str, cfg: dict, signed_name: str) -> None:
-    """A wrapped response must never sign anyone in as the unsigned assertion's subject."""
-    try:
-        info = saml_auth.process_acs_response(b64, cfg)
-    except saml_auth.SamlError:
-        return
-    assert info["external_id"] == signed_name and info["role"] == "viewer", info
+def _refused_as_wrapped(b64: str, cfg: dict) -> None:
+    """A Response with more than one Assertion or EncryptedAssertion, anywhere in it, is refused before any of it is
+    used (before: it was accepted as the signed subject)."""
+    with pytest.raises(saml_auth.SamlError, match="exactly one Assertion"):
+        saml_auth.process_acs_response(b64, cfg)
 
 
-def test_saml_wrapping_a_duplicated_assertion_never_signs_in_the_unsigned_one(idp):
+def test_saml_wrapping_a_duplicated_assertion_is_refused(idp):
     cfg = _cfg(idp[0])
     for evil_first in (True, False):
         rid = _req(cfg)
-        aid = f"a8-{int(evil_first)}"           # a fresh ID each time: a reused one is refused as a replay
+        aid = f"a8-{int(evil_first)}"
         signed = _signed(_assertion(rid, "ext-alice", aid), idp, aid)
         evil = _assertion(rid, "ext-mallory", f"evil1-{int(evil_first)}", groups=("admins",))
-        inner = evil + signed if evil_first else signed + evil
-        _refused_or_signed_identity(_b64(_response(rid, inner)), cfg, "ext-alice")
+        _refused_as_wrapped(_b64(_response(rid, evil + signed if evil_first else signed + evil)), cfg)
 
 
-def test_saml_wrapping_a_moved_assertion_never_signs_in_the_unsigned_one(idp):
+def test_saml_wrapping_a_moved_assertion_is_refused(idp):
     """The signed assertion moved into samlp:Extensions, an unsigned one where the SP looks."""
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed = _signed(_assertion(rid, "ext-alice", "a9"), idp, "a9")
     evil = _assertion(rid, "ext-mallory", "evil2", groups=("admins",))
-    _refused_or_signed_identity(_b64(_response(rid, evil, extensions=signed)), cfg, "ext-alice")
+    _refused_as_wrapped(_b64(_response(rid, evil, extensions=signed)), cfg)
 
 
 def test_saml_wrapping_an_assertion_with_the_signed_id_is_refused(idp):
-    """An unsigned assertion carrying the signed one's ID, before it: the reference is ambiguous."""
+    """An unsigned assertion carrying the signed one's ID, before it."""
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed = _signed(_assertion(rid, "ext-alice", "a10"), idp, "a10")
     evil = _assertion(rid, "ext-mallory", "a10", groups=("admins",))
-    with pytest.raises(saml_auth.SamlError):
-        saml_auth.process_acs_response(_b64(_response(rid, evil + signed)), cfg)
+    _refused_as_wrapped(_b64(_response(rid, evil + signed)), cfg)
 
 
-def test_saml_wrapping_a_signed_response_inside_an_unsigned_one_never_signs_in_the_unsigned_one(idp):
+def test_saml_wrapping_a_signed_response_inside_an_unsigned_one_is_refused(idp):
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed_resp = _signed(_response(rid, _assertion(rid, "ext-alice", "a11")), idp, "resp_1")
     signed_resp = re.sub(r"^<\?xml[^>]*>", "", signed_resp)
     outer = _response(rid, _assertion(rid, "ext-mallory", "evil3", groups=("admins",)), rid="resp_evil",
                       extensions=signed_resp)
-    _refused_or_signed_identity(_b64(outer), cfg, "ext-alice")
+    _refused_as_wrapped(_b64(outer), cfg)
+
+
+def test_saml_an_encrypted_and_a_plain_assertion_together_are_refused(idp):
+    """Counted before anything is decrypted: an EncryptedAssertion next to a signed plain one."""
+    cfg = _cfg(idp[0])
+    rid = _req(cfg)
+    signed = _signed(_assertion(rid, "ext-alice", "a12"), idp, "a12")
+    enc = f'<saml:EncryptedAssertion xmlns:saml="{saml_auth.SAML_NS}"><x/></saml:EncryptedAssertion>'
+    _refused_as_wrapped(_b64(_response(rid, enc + signed)), cfg)
+
+
+# ---------------------------------------------------------------- F-012: LDAP with the real ldap3 library
+
+LDAP_CFG = {"url": "ldaps://dc.corp.example:636", "bind_dn": "cn=svc,dc=corp,dc=example",
+            "base_dn": "dc=corp,dc=example", "group_map": {"cn=admins,dc=corp,dc=example": "administrator"},
+            "default_role": "viewer", "verify_tls": True}
+LDAP_DIT = {
+    "cn=svc,dc=corp,dc=example": {"objectClass": ["person"], "cn": "svc", "userPassword": "svc-pw"},
+    "uid=alice,ou=people,dc=corp,dc=example": {
+        "objectClass": ["person"], "uid": "alice", "cn": "Alice A", "displayName": "Alice",
+        "mail": "alice@corp.example", "userPassword": "alice-pw", "memberOf": ["cn=admins,dc=corp,dc=example"]},
+    "uid=bob,ou=people,dc=corp,dc=example": {
+        "objectClass": ["person"], "uid": "bob", "cn": "Bob B", "userPassword": "bob-pw"},
+}
+
+
+@pytest.fixture
+def real_ldap(monkeypatch):
+    """The real ldap3 Server, Connection, filters, search and bind, over its in-memory directory (MOCK_SYNC) instead
+    of a socket. Returns the connections ldap_auth made."""
+    import ldap3
+    made = []
+    real = ldap3.Connection
+
+    def connection(server, **kw):
+        conn = real(server, client_strategy=ldap3.MOCK_SYNC, **kw)
+        for dn, attrs in LDAP_DIT.items():
+            conn.strategy.add_entry(dn, attrs)      # one directory per Server object; a second add is a no-op
+        made.append(conn)
+        return conn
+    monkeypatch.setattr(ldap3, "Connection", connection)
+    return made
+
+
+def test_ldap_service_bind_search_and_user_bind_with_the_real_library(real_ldap):
+    from filament_kit.enterprise import ldap_auth
+    info = ldap_auth.authenticate_ldap("alice", "alice-pw", dict(LDAP_CFG), bind_pw="svc-pw")
+    assert info["external_id"] == "uid=alice,ou=people,dc=corp,dc=example"
+    assert info["role"] == "administrator" and info["email"] == "alice@corp.example"
+    assert [c.user for c in real_ldap] == ["cn=svc,dc=corp,dc=example", "uid=alice,ou=people,dc=corp,dc=example"]
+
+
+def test_ldap_a_wrong_password_a_wrong_service_password_or_a_filter_injection_is_refused(real_ldap):
+    from filament_kit.enterprise import ldap_auth
+    with pytest.raises(ldap_auth.LdapError, match="Invalid username or password"):
+        ldap_auth.authenticate_ldap("alice", "nope", dict(LDAP_CFG), bind_pw="svc-pw")
+    with pytest.raises(ldap_auth.LdapError, match="bind failed"):
+        ldap_auth.authenticate_ldap("alice", "alice-pw", dict(LDAP_CFG), bind_pw="wrong")
+    for name in ("*", "al*", "alice)(uid=*", "*)(|(uid=bob"):
+        with pytest.raises(ldap_auth.LdapError, match="Invalid username or password"):
+            ldap_auth.authenticate_ldap(name, "alice-pw", dict(LDAP_CFG), bind_pw="svc-pw")
+
+
+def test_ldap_connections_never_follow_referrals(real_ldap):
+    """A referral would carry the bind to a server the directory names; before, ldap3's default (follow) was kept."""
+    from filament_kit.enterprise import ldap_auth
+    ldap_auth.authenticate_ldap("bob", "bob-pw", dict(LDAP_CFG), bind_pw="svc-pw")
+    assert real_ldap and all(c.auto_referrals is False for c in real_ldap)
+
+
+def _tls_cert(san):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "g8 ldap test")])
+    now = dt.datetime.now(dt.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=1))
+            .not_valid_after(now + dt.timedelta(days=1)).add_extension(x509.SubjectAlternativeName([san]), False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), True).sign(key, hashes.SHA256()))
+    return (cert.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+            key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                              serialization.NoEncryption()).decode("ascii"))
+
+
+def _tls_listener(tmp_path, cert_pem, key_pem) -> int:
+    """One TLS connection on this machine: the handshake, then it closes (no LDAP behind it)."""
+    (tmp_path / "c.pem").write_text(cert_pem + key_pem, encoding="ascii")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(tmp_path / "c.pem"))
+    if socket.has_dualstack_ipv6():     # "localhost" may be tried as ::1 first
+        srv = socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True)
+    else:
+        srv = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        conn, _ = srv.accept()
+        try:
+            with ctx.wrap_socket(conn, server_side=True) as s:
+                s.recv(1024)
+        except (OSError, ssl.SSLError):
+            pass
+        srv.close()
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+def test_ldaps_checks_the_server_name_against_its_certificate(tmp_path):
+    """Real ldap3 over a real TLS socket: a trusted certificate for another name is refused; one for this name passes
+    the TLS step (and then fails at the bind, there being no LDAP server behind it)."""
+    from cryptography import x509
+    from filament_kit.enterprise import ldap_auth
+    wrong_cert, wrong_key = _tls_cert(x509.DNSName("other.example"))
+    port = _tls_listener(tmp_path, wrong_cert, wrong_key)
+    cfg = {**LDAP_CFG, "url": f"ldaps://localhost:{port}"}
+    with pytest.raises(ldap_auth.LdapError) as bad:
+        ldap_auth.test_connection(cfg, bind_pw="svc-pw", ca_pem=wrong_cert)
+    assert re.search(r"match|hostname", str(bad.value), re.I), str(bad.value)
+    good_cert, good_key = _tls_cert(x509.DNSName("localhost"))
+    port = _tls_listener(tmp_path, good_cert, good_key)
+    cfg = {**LDAP_CFG, "url": f"ldaps://localhost:{port}"}
+    with pytest.raises(ldap_auth.LdapError) as other:
+        ldap_auth.test_connection(cfg, bind_pw="svc-pw", ca_pem=good_cert)
+    assert not re.search(r"match|hostname|certificate", str(other.value), re.I), str(other.value)
 
 
 # ---------------------------------------------------------------- F-013: hashed pins inside the release
@@ -366,6 +543,22 @@ def test_another_spoolman_host_is_refused():
         apply.plan(_plan_cfg(host="192.168.1.5"))
 
 
+@pytest.fixture
+def units(tmp_path, monkeypatch):
+    """Where apply.spoolman_bind reads the unit as apply wrote it (raising=False: the test still runs, and fails on its
+    assertion, on a tree without it)."""
+    root = tmp_path / "units"
+    monkeypatch.setattr(apply, "UNIT_ROOT", root, raising=False)
+    return root
+
+
+def _applied(root, cfg) -> None:
+    """What `modules apply` writes for Spoolman: apply.spoolman_dropin into the drop-in."""
+    dest = root / apply.SPOOLMAN_DROPIN.lstrip("/")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(apply.spoolman_dropin(cfg), encoding="utf-8")
+
+
 def _enterprise_on(host=None):
     c = config.load()
     c["modules"]["enterprise"] = True
@@ -376,8 +569,13 @@ def _enterprise_on(host=None):
     return config.load()
 
 
-def test_module_on_and_the_default_bind_warns_in_every_view(owned, monkeypatch, capsys):  # noqa: F811
+def _open_rows(cfg):
+    return [r for r in status.collect(cfg) if r.key == "spoolman.open"]
+
+
+def test_module_on_and_the_default_bind_warns_in_every_view(owned, units, monkeypatch, capsys):  # noqa: F811
     cfg = _enterprise_on()
+    _applied(units, cfg)
     text = status.address_texts.say("check_spoolman_open")
     rows = status.collect(cfg)                       # the Hub page's Overview and the kit API's checks
     (row,) = [r for r in rows if r.key == "spoolman.open"]
@@ -390,16 +588,37 @@ def test_module_on_and_the_default_bind_warns_in_every_view(owned, monkeypatch, 
     assert any(c["key"] == "spoolman.open" and c["now"] == "look" for c in health.health_view(store=store)["checks"])
 
 
-def test_no_warning_while_spoolman_is_kept_to_this_machine(owned):  # noqa: F811
+@pytest.mark.parametrize("host", ["127.0.0.2", "::1", "localhost", "0.0.0.0"])
+def test_a_value_apply_refuses_or_keeps_open_does_not_hide_the_warning(owned, units, host):  # noqa: F811
+    """apply accepts only 127.0.0.1 as closed; any other loopback spelling leaves the unit on 0.0.0.0 (before: the
+    warning took every loopback address as closed)."""
+    cfg = _enterprise_on(host=host)
+    if host != "0.0.0.0":
+        with pytest.raises(apply.ModuleError, match="spoolman.host"):
+            apply.plan(cfg)
+    assert _open_rows(cfg)
+
+
+def test_a_setting_not_applied_yet_does_not_hide_the_warning(owned, units):  # noqa: F811
+    """127.0.0.1 saved but `modules apply` not run: the unit still listens on 0.0.0.0."""
+    cfg = _enterprise_on()
+    _applied(units, cfg)
     cfg = _enterprise_on(host="127.0.0.1")
-    assert not [r for r in status.collect(cfg) if r.key == "spoolman.open"]
+    assert _open_rows(cfg)
 
 
-def test_no_warning_with_the_module_off(owned):  # noqa: F811
+def test_no_warning_once_apply_has_kept_spoolman_to_this_machine(owned, units):  # noqa: F811
+    cfg = _enterprise_on(host="127.0.0.1")
+    _applied(units, cfg)
+    assert apply.spoolman_bind() == "127.0.0.1"
+    assert not _open_rows(cfg)
+
+
+def test_no_warning_with_the_module_off(owned, units):  # noqa: F811
     c = config.load()
     c["modules"]["enterprise"] = False
     config.save(c)
-    assert not [r for r in status.collect(config.load()) if r.key == "spoolman.open"]
+    assert not _open_rows(config.load())
 
 
 # ---------------------------------------------------------------- F-029 / I8: egress to the endpoints only
@@ -557,3 +776,103 @@ def test_siem_syslog_connects_through_egress(monkeypatch):
     with pytest.raises(OSError, match="recorded"):
         siem._send_syslog({"kind": "x"}, {"syslog_host": "203.0.113.9", "syslog_port": 6514, "syslog_tls": True})
     assert seen == [("203.0.113.9", 6514)]
+
+
+# ---------------------------------------------------------------- F-029 rework: host names to the proxy, checked text
+
+def _no_local_dns(monkeypatch):
+    """Names do not resolve here (a Hub whose DNS only the proxy has); literal addresses still do."""
+    import ipaddress as ipa
+    real = socket.getaddrinfo
+
+    def refuse(host, *a, **k):
+        try:
+            ipa.ip_address(str(host))
+        except ValueError:
+            raise socket.gaierror("this Hub has no outside DNS") from None
+        return real(host, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+
+
+def _with_proxy(port: int = 3128) -> None:
+    policy.save_policy(_pol(network={"egress_proxy": f"127.0.0.1:{port}"}))
+
+
+def test_with_a_proxy_the_clients_leave_names_to_it(monkeypatch):
+    """Before: every client resolved the name itself first (failing without outside DNS) and sent the proxy an IP."""
+    _with_proxy()
+    _no_local_dns(monkeypatch)
+    assert oidc_auth._resolve_and_pin_ip("https://login.example.com/t") == "login.example.com"
+    assert acme_client._resolve_and_pin_ip("https://acme.example.org/directory") == "acme.example.org"
+    assert siem._validate_syslog_host("siem.example.net", 6514) == "siem.example.net"
+    assert siem._validate_webhook_url("https://hook.example.io/in") == "hook.example.io"
+
+
+def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch):
+    _with_proxy()
+    _no_local_dns(monkeypatch)
+    with pytest.raises(oidc_auth.OidcError):
+        oidc_auth._resolve_and_pin_ip("https://127.0.0.1/t")
+    with pytest.raises(siem.SiemError):
+        siem._validate_syslog_host("169.254.169.254", 6514)
+    with pytest.raises(siem.SiemError):
+        siem._validate_webhook_url("https://localhost/in")
+
+
+def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch):
+    px = _Proxy()
+    _with_proxy(px.port)
+    _no_local_dns(monkeypatch)
+    siem._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
+                      {"syslog_host": "siem.example.net", "syslog_port": 6514, "syslog_tls": False})
+    assert px.request.startswith(b"CONNECT siem.example.net:6514 HTTP/1.1\r\n")
+
+
+def test_a_host_with_control_characters_never_reaches_the_connect_line():
+    egress = _egress()
+    with pytest.raises(egress.EgressError, match="not a host name"):
+        egress.create_connection(("a.example\r\nX-Evil: 1", 443), 5, proxy=("127.0.0.1", 9))
+
+
+def test_apply_time_discovery_uses_the_enterprise_ca_bundle(monkeypatch):
+    """Before: discovery ran without the CA bundle the sign-in uses, so an IdP behind a private CA failed at apply."""
+    from filament_kit.enterprise import users
+    seen = []
+    monkeypatch.setattr(users, "get_secret", lambda name: "-----PEM-----" if name == "ca_bundle" else None)
+    monkeypatch.setattr(oidc_auth, "discover", lambda issuer, ca_pem="", **k: seen.append(ca_pem) or {})
+    apply._oidc_discover(_pol())("https://login.example.com")
+    assert seen == ["-----PEM-----"]
+
+
+def test_a_failed_discovery_is_said():
+    """Before: a failed discovery was swallowed; the token and JWKS hosts were then silently not allowed."""
+    pol = _pol(toggles={"oidc_sso": True}, oidc={"issuer_url": "https://login.example.com"})
+
+    def broken(issuer):
+        raise oidc_auth.OidcError("certificate verify failed")
+    text, notes = apply.enterprise_egress_text(pol, resolve=lambda h: ["198.51.100.1"], discover=broken)
+    assert "IPAddressAllow=198.51.100.1\n" in text
+    assert any("OIDC discovery" in n and "certificate verify failed" in n for n in notes), notes
+
+
+def test_remote_text_from_discovery_never_reaches_the_unit_file():
+    """The reviewer's case: a token_endpoint with a NUL and a directive behind it."""
+    pol = _pol(toggles={"oidc_sso": True}, oidc={"issuer_url": "https://login.example.com"})
+    doc = {"token_endpoint": "https://a\x00IPAddressAllow=any/x", "jwks_uri": "https://keys.example.com/k\nX=1"}
+    text, notes = apply.enterprise_egress_text(pol, resolve=lambda h: ["198.51.100.1"], discover=lambda i: doc)
+    assert re.fullmatch(r"[\x20-\x7e\n]*", text) and not re.search(r"\bany\b", text, re.I), repr(text)
+    assert "login.example.com" not in text      # no host name in the file at all, only parsed addresses
+    assert any("left out" in n for n in notes), notes
+
+
+def test_a_unit_line_with_a_control_character_is_refused():
+    for bad in ("[Service]\nIPAddressAllow=1.2.3.4\x00\n", "[Service]\r\nX=1\n", "IPAddressAllow=\x1b\n"):
+        with pytest.raises(apply.ApplyError, match="control character"):
+            apply._check_unit_text(bad)
+    apply._check_unit_text(apply.spoolman_dropin(_plan_cfg(host="127.0.0.1")))
+
+
+def test_an_egress_proxy_with_a_control_character_is_refused():
+    for bad in ("proxy\x00x:3128", "pro\x7fxy:3128", "proxy_x:3128"):
+        with pytest.raises(policy.PolicyError, match="egress_proxy"):
+            policy._normalize_policy({"network": {"egress_proxy": bad}})

@@ -161,8 +161,12 @@ def spoolman_allow(cfg: dict) -> list[str]:
 # spoolman.host: the address Spoolman listens on. The default (every address) is the one place to change if it ever
 # changes: printers and other machines reach port 7912 today. 127.0.0.1 keeps it to this machine.
 SPOOLMAN_HOST_DEFAULT = "0.0.0.0"
-SPOOLMAN_HOSTS = ("0.0.0.0", "127.0.0.1")
+# the one value that keeps Spoolman to this machine: apply accepts only it besides the default, and the status warning
+# (spoolman_open) treats only it as closed, read back from the unit apply wrote (spoolman_bind)
+SPOOLMAN_LOCAL_HOST = "127.0.0.1"
+SPOOLMAN_HOSTS = (SPOOLMAN_HOST_DEFAULT, SPOOLMAN_LOCAL_HOST)
 SPOOLMAN_EXEC = "/opt/spoolman/venv/bin/python -m uvicorn spoolman.main:app --host {host} --port 7912"
+UNIT_ROOT = Path("/")       # where spoolman_bind reads the unit files (tests point it at a folder)
 
 
 def spoolman_host(cfg: dict) -> str:
@@ -178,7 +182,22 @@ def spoolman_host(cfg: dict) -> str:
 
 def _spoolman_local(cfg: dict) -> bool:
     """spoolman.host keeps Spoolman to this machine."""
-    return (cfg.get("spoolman") or {}).get("host") == "127.0.0.1"
+    return (cfg.get("spoolman") or {}).get("host") == SPOOLMAN_LOCAL_HOST
+
+
+def spoolman_bind() -> str:
+    """The address Spoolman listens on as its unit stands now: the --host of the last ExecStart in the kit's drop-in
+    (what apply wrote), else the unit's own 0.0.0.0. Not the setting: a value apply refused, or one not applied yet,
+    does not count."""
+    text = _read_text(_under(UNIT_ROOT, SPOOLMAN_DROPIN)) or ""
+    starts = [ln[len("ExecStart="):] for ln in text.splitlines() if ln.startswith("ExecStart=")]
+    found = re.search(r"--host (\S+)", starts[-1]) if starts and starts[-1] else None
+    return found[1] if found else SPOOLMAN_HOST_DEFAULT
+
+
+def spoolman_open() -> bool:
+    """Spoolman answers beyond this machine: the status warning's one rule."""
+    return spoolman_bind() != SPOOLMAN_LOCAL_HOST
 
 
 def spoolman_dropin(cfg: dict) -> str:
@@ -187,8 +206,9 @@ def spoolman_dropin(cfg: dict) -> str:
     than the unit's own 0.0.0.0 replaces the unit's listen address."""
     text = f"[Service]\nIPAddressDeny=any\nIPAddressAllow={' '.join(['localhost', *spoolman_allow(cfg)])}\n"
     host = spoolman_host(cfg)
-    if host != "0.0.0.0":
+    if host != SPOOLMAN_HOST_DEFAULT:
         text += f"Environment=SPOOLMAN_HOST={host}\nExecStart=\nExecStart={SPOOLMAN_EXEC.format(host=host)}\n"
+    _check_unit_text(text)
     return text
 
 
@@ -1008,10 +1028,12 @@ def _enterprise_deps(ex: _Exec) -> None:
 
 
 def _oidc_discover(pol: dict) -> Callable[[str], dict]:
-    """The OIDC discovery fetch for egress: apply runs as root, outside the service's firewall."""
+    """The OIDC discovery fetch for egress: apply runs as root, outside the service's firewall, and trusts what the
+    service trusts (the enterprise CA bundle, as the OIDC sign-in does)."""
     def discover(issuer: str) -> dict:
-        from .enterprise import oidc_auth
-        return oidc_auth.discover(issuer, allow_private_ip=bool((pol.get("oidc") or {}).get("allow_private_ip")))
+        from .enterprise import oidc_auth, users
+        return oidc_auth.discover(issuer, users.get_secret("ca_bundle") or "",
+                                  allow_private_ip=bool((pol.get("oidc") or {}).get("allow_private_ip")))
     return discover
 
 
@@ -1026,10 +1048,10 @@ def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = d
     if not any(bool(toggles.get(k)) for k in _ENTERPRISE_EGRESS_TOGGLES):
         return None, []
     proxy = egress.proxy_from_policy(pol)
-    targets = egress.endpoints(pol, discover=None if proxy else discover)
+    notes: list[str] = []
+    targets = egress.endpoints(pol, discover=None if proxy else discover, notes=notes)
     if proxy:
         targets = [("network.egress_proxy", proxy[0]), *[t for t in targets if t[0] == "ldap.url"]]
-    notes: list[str] = []
     addrs: list[str] = []
     for what, host in targets:
         try:
@@ -1053,11 +1075,25 @@ def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = d
     addrs = _uniq(addrs)
     if not addrs:
         return None, notes
-    said = ", ".join(f"{w}={h}" for w, h in targets)
-    return ("[Service]\n"
+    # only parsed addresses and fixed words reach the unit file: no host name from a policy or a discovery document
+    said = ", ".join(_uniq(w.split()[0] for w, _ in targets))
+    text = ("[Service]\n"
             f"# Written from the enterprise policy ({said}). An address that changes needs: "
             "sudo spoolwarden enterprise egress\n"
-            f"IPAddressAllow={' '.join(addrs)}\n"), notes
+            f"IPAddressAllow={' '.join(addrs)}\n")
+    _check_unit_text(text)
+    return text, notes
+
+
+_UNIT_LINE = re.compile(r"[\x20-\x7e]*")
+
+
+def _check_unit_text(text: str) -> None:
+    """A drop-in apply writes holds printable ASCII lines only (no NUL, CR or other control character a value could
+    smuggle a directive with); anything else is refused."""
+    for line in text.split("\n"):
+        if not _UNIT_LINE.fullmatch(line):
+            raise ApplyError(f"refused to write a unit line with a control character: {line[:60]!r}")
 
 
 def _write_enterprise_egress(ex: _Exec, enterprise_on: bool, *, resolve: Callable[[str], list[str]] = default_resolve,
