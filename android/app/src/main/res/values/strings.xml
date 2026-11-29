@@ -6863,6 +6863,7 @@
     <string name="ent_db_check_bloat">Enterprise database has %1$s%% dead tuples</string>
     <string name="ent_db_check_bloat_fix">Run database maintenance: sudo spoolwarden enterprise db maintain</string>
     <string name="ent_db_unavailable_banner">Enterprise database is unavailable. Sign-in and changes are paused until it returns.</string>
+    <string name="ent_setup_code_grant_denied">This change is not allowed with the setup code. Sign in with an account that may make it.</string>
     <string name="ent_db_panel_title">Database</string>
     <string name="ent_db_panel_mode_local">Local PostgreSQL</string>
     <string name="ent_db_panel_mode_remote">Remote PostgreSQL</string>
