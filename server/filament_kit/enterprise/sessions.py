@@ -344,6 +344,7 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
         out["mfa_enrolled"] = bool(u.get("mfa_enabled", False))
         out["must_change_password"] = bool(u.get("must_change_password", False))
     elif user_store_unreadable:
+        out["user_unverified"] = True       # role and `active` are the session's cached copy: callers refuse (F-060)
         out["mfa_enrolled"] = bool(matched.get("mfa_enrolled", False))
         if matched.get("must_change_password"):
             out["must_change_password"] = True
