@@ -98,7 +98,10 @@ def test_f052_on_a_host_with_systemd_creds_every_unit_loads_the_key_as_an_encryp
     assert secrets_store.KEY_MODE_DEFAULT == "auto" and secrets_store.key_mode_setting() == "auto"
     assert apply._enterprise_key_mode(_ex(kit, monkeypatch))
     units = _dropins(kit)
-    assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service"}
+    # every unit that runs code reading or writing secrets or MFA state (DECISIONS E6): the kit, the root setup
+    # helper (it decrypts the root-held MFA copy before it seals), the setup jobs and the backup
+    assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service",
+                          "filament-kit-backup.service"}
     for unit, text in units.items():
         assert text is not None, unit
         assert (f"LoadCredentialEncrypted=enterprise_master_key:{secrets_store.credential_path()}\n" in text
@@ -174,7 +177,6 @@ def test_f052_rotation_never_writes_a_key_file_in_credential_mode(kit, creds, mo
 def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
     """Completeness: each shipped unit either gets the credential drop-in or is named here with why it needs none."""
     no_secrets = {
-        "filament-kit-backup.service": "backup.sh: the master key is in no backup (I14); reads no secret",
         "filament-kit-build.service": "profiles build as the kit user: no enterprise secret",
         "filament-kit-library.service": "library update: no enterprise secret",
         "filament-kit-station-pair.service": "the station's pairing: no enterprise secret",

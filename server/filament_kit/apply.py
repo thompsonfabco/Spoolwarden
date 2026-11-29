@@ -40,8 +40,10 @@ DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"
 SPOOLMAN_DROPIN = "/etc/systemd/system/spoolman.service.d/kit.conf"
 ENTERPRISE_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"
 # I13 (F-052): every unit that reads or writes enterprise secrets loads the master key as the encrypted credential
-# (enterprise/secrets_store.py) through this drop-in; the root command line decrypts it itself (systemd-creds)
-ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service")
+# (enterprise/secrets_store.py) through this drop-in, the backup unit too (DECISIONS E6); the root command line
+# decrypts it itself (systemd-creds)
+ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service",
+                        "filament-kit-backup.service")
 ENTERPRISE_KEY_DROPIN = "/etc/systemd/system/{unit}.d/30-enterprise-master-key.conf"
 _ENTERPRISE_EGRESS_TOGGLES = ("oidc_sso", "acme_enabled", "ldap_sso", "siem_forwarding")
 # station.page_from: which addresses the station's unit admits for its page, besides station.allow
