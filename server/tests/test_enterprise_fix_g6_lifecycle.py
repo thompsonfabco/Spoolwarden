@@ -297,14 +297,14 @@ def test_all_rw_custom_role_cannot_create_or_promote_an_administrator():
 def test_helper_subset_check_refuses_admin_role_for_non_administrator():
     role = _all_rw_role()
     msg = setup_helper._enterprise_subset_violation(
-        "enterprise_user_op", {"action": "create", "role": "administrator"}, role, rbac, users)
+        "enterprise_user_op", {"action": "create", "role": "administrator"}, role)
     assert msg and "administrator" in msg
     u = users.create_user("op", "operator", password=ADMIN_PW)
     msg = setup_helper._enterprise_subset_violation(
-        "enterprise_user_op", {"action": "update", "user_id": u["id"], "role": "administrator"}, role, rbac, users)
+        "enterprise_user_op", {"action": "update", "user_id": u["id"], "role": "administrator"}, role)
     assert msg and "administrator" in msg
     assert setup_helper._enterprise_subset_violation(
-        "enterprise_user_op", {"action": "create", "role": "administrator"}, "administrator", rbac, users) is None
+        "enterprise_user_op", {"action": "create", "role": "administrator"}, "administrator") is None
 
 
 # ---------------------------------------------------------------------------
@@ -842,9 +842,9 @@ def test_helper_refuses_non_administrator_acting_on_admin_account():
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     for action in ("set_password", "delete", "update"):
         msg = setup_helper._enterprise_subset_violation(
-            "enterprise_user_op", {"action": action, "user_id": boss["id"]}, role, rbac, users)
+            "enterprise_user_op", {"action": action, "user_id": boss["id"]}, role)
         assert msg and "administrator-class account" in msg, action
-    msg = setup_helper._enterprise_subset_violation("enterprise_mfa_reset", {"user_id": boss["id"]}, role, rbac, users)
+    msg = setup_helper._enterprise_subset_violation("enterprise_mfa_reset", {"user_id": boss["id"]}, role)
     assert msg and "administrator-class account" in msg
 
 
@@ -966,12 +966,12 @@ def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles()
         {"action": "delete", "id": "sysadm"},
     ]
     for req in cases:
-        msg = setup_helper._enterprise_subset_violation("enterprise_role_op", req, role, rbac, users)
+        msg = setup_helper._enterprise_subset_violation("enterprise_role_op", req, role)
         assert msg and "administrator" in msg, req
     for req in cases:
-        assert setup_helper._enterprise_subset_violation("enterprise_role_op", req, "administrator", rbac, users) is None
+        assert setup_helper._enterprise_subset_violation("enterprise_role_op", req, "administrator") is None
     ok = {"action": "update", "id": "helpers", "sections": {"spools": "RW"}}
-    assert setup_helper._enterprise_subset_violation("enterprise_role_op", ok, role, rbac, users) is None
+    assert setup_helper._enterprise_subset_violation("enterprise_role_op", ok, role) is None
 
 
 
@@ -1023,10 +1023,10 @@ def test_all_rw_role_cannot_create_an_admin_service_account():
     assert r.status_code == 403, r.text
     assert service_accounts.list_service_accounts() == []
     msg = setup_helper._enterprise_subset_violation(
-        "enterprise_service_account_op", {"action": "create", "role": "administrator"}, "allrw", rbac, users)
+        "enterprise_service_account_op", {"action": "create", "role": "administrator"}, "allrw")
     assert msg and "administrator" in msg
     assert setup_helper._enterprise_subset_violation(
-        "enterprise_service_account_op", {"action": "create", "role": "viewer"}, "allrw", rbac, users) is None
+        "enterprise_service_account_op", {"action": "create", "role": "viewer"}, "allrw") is None
 
 
 def test_helper_context_disable_is_durable_with_state_read_only(emitted):

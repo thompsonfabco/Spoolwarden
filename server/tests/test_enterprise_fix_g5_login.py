@@ -440,7 +440,8 @@ def test_f036_corrupt_state_is_not_overwritten_and_delete_prunes(pg_role_conn):
         ).fetchone()[0]
     assert gone_cnt == 0
     assert keep_cnt >= 1
-    assert enterprise_seal.root_factor(keep["id"], mfa.totp_code(keep_secret))["ok"] is True
+    from filament_kit.enterprise import root_mfa
+    assert root_mfa.verify(keep["id"], mfa.totp_code(keep_secret)) is True
 
 
 # ---------------------------------------------------------------------------

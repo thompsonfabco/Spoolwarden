@@ -375,7 +375,7 @@ def test_f077_root_gives_up_on_a_lock_held_by_another_process(kit, monkeypatch):
     def take():
         fd = os.open(lock_path, os.O_RDWR)
         try:
-            safe_fs.flock(fd, fcntl.LOCK_EX)
+            safe_fs.flock(fd, fcntl.LOCK_EX, lock_path)
             out.append("locked")
         except Exception as e:  # noqa: BLE001 - the test looks at what it is
             out.append(e)

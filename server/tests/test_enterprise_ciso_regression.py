@@ -446,7 +446,8 @@ def test_h4_crash_safe_master_key_rotation():
     assert count >= 2
     assert users.get_secret("ldap_bind_pw") == "bind-secret-value"
     assert users.get_secret("siem_webhook_secret") == "webhook-secret-value"
-    assert enterprise_seal.root_factor(u["id"], mfa.totp_code(secret))["ok"] is True
+    from filament_kit.enterprise import root_mfa
+    assert root_mfa.verify(u["id"], mfa.totp_code(secret)) is True
 
 
 # ---------------------------------------------------------------------------

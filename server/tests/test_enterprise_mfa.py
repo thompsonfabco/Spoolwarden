@@ -113,11 +113,11 @@ def test_mfa_enrollment_verify_and_disable_lifecycle():
     secret, rec_codes = root_mfa.begin(uid)
     assert len(secret) == 32
     assert len(rec_codes) == 10
-    uri = mfa.totp_uri(secret, "mfa_user")
+    uri = mfa.provisioning_uri(secret, "mfa_user")
     assert uri.startswith("otpauth://totp/")
     assert "mfa_user" in uri
     assert secret in uri
-    assert "<svg" in mfa.totp_qr_svg(uri)
+    assert "<svg" in mfa.qr_svg(uri)
 
     # Wrong code fails confirmation
     wrong = "000000" if mfa.totp_code(secret) != "000000" else "999999"

@@ -33,8 +33,9 @@ def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn):
     ev3 = events.write("enterprise.policy_changed", {"type": "hub", "id": "policy"}, {"type": "cli"}, {"key": "rbac"})
     assert [ev1["id"], ev2["id"], ev3["id"]] == [1, 2, 3]
 
-    ok, issues = siem.verify_chain()
-    assert ok is True and issues == []
+    from filament_kit import audit_read
+    rows = events.read(since=0, limit=100, audit=audit_read.decide({"role": "administrator"}))["events"]
+    assert siem.verify_chain(rows) is True
 
     # Tampering with a stored security event row in PostgreSQL invalidates the hash chain
     with pg_role_conn("sw_owner") as conn:
@@ -43,8 +44,8 @@ def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn):
         conn.execute("ALTER TABLE audit.event ENABLE TRIGGER USER")
         conn.commit()
 
-    ok_after, issues_after = siem.verify_chain()
-    assert ok_after is False and issues_after
+    rows_after = events.read(since=0, limit=100, audit=audit_read.decide({"role": "administrator"}))["events"]
+    assert siem.verify_chain(rows_after) is False
 
 
 def test_test_siem_webhook_delivery_and_hmac_signature(monkeypatch):

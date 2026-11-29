@@ -317,14 +317,16 @@ def exchange_test_pkce_code(
     outcome = signin.exchange_pkce(
         code,
         verifier,
+        None,
         ClientContext(
+            kind="client",
+            surface="pkce",
+            client_type="client",
             client_ip=client_ip,
             user_agent=user_agent,
-            client_kind="client",
-            client_type="client",
         ),
     )
-    assert outcome.status == "ok" and outcome.session_token and outcome.session is not None, outcome
+    assert outcome.state in ("COMPLETE", "RESTRICTED") and outcome.session_token and outcome.session is not None, outcome
     return outcome.session_token, dict(outcome.session)
 
 
