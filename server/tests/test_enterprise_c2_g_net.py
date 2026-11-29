@@ -11,11 +11,15 @@ lock never downgrades the base install. F-119: the release jobs need the server 
 from __future__ import annotations
 
 import ast
+import asyncio
+import http.client
 import os
 import re
 import socket
+import smtplib
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -192,7 +196,27 @@ def test_the_timer_run_says_nothing_when_nothing_changed(monkeypatch, capsys):
 # The network modules: whoever imports one (import, alias, from-import) or reaches one dynamically (__import__,
 # importlib, getattr) can open a connection.
 NET = ("socket", "ssl", "asyncio", "smtplib", "ftplib", "poplib", "imaplib", "telnetlib", "http.client",
-       "urllib.request", "xmlrpc.client", "httpx", "requests", "aiohttp", "ldap3", "websockets", "paho", "selectors")
+       "urllib.request", "xmlrpc.client", "httpx", "requests", "aiohttp", "ldap3", "websockets", "paho", "selectors",
+       "urllib3", "anthropic", "mcp", "pywebpush", "uvicorn", "zeroconf")
+# Every third-party package filament_kit imports, with what it is; a new one fails until it is placed here (the
+# network-capable ones are in NET as well, so they meet the rules below)
+THIRD_PARTY = {
+    "PIL": "images", "anthropic": "network: the Claude label reader", "anyio": "threads and locks (its connect_*"
+    " functions are refused in the Enterprise module)", "cryptography": "crypto", "defusedxml": "XML parsing",
+    "importlib_metadata": "vendored segno's version lookup", "ldap3": "network: LDAP, through egress.ldap_*",
+    "lxml": "XML", "mcp": "network: the connector (web unit)", "mcp_types": "the connector's types", "nfc": "the NFC "
+    "reader (USB)", "packaging": "version numbers", "paho": "network: printers' MQTT", "piper": "speech",
+    "pydantic": "the connector's models", "pywebpush": "network: web push", "segno": "QR codes", "serial": "USB "
+    "serial", "signxml": "SAML signatures", "starlette": "the Hub's web framework", "uvicorn": "network: serving",
+    "websockets": "network: Moonraker", "zeroconf": "network: Klipper discovery",
+}
+# Used only as a class base (a direct call would connect without the wrapper)
+BASE_ONLY = {"http.client.HTTPSConnection", "urllib.request.HTTPSHandler", "urllib.request.HTTPRedirectHandler"}
+# Method names that connect or resolve on any object (an event loop, anyio): refused in the Enterprise module
+# except on `egress`
+CONNECTING_METHODS = {"create_connection", "sock_connect", "getaddrinfo", "open_connection", "open_unix_connection",
+                      "create_datagram_endpoint", "create_unix_connection", "connect_tcp", "connect_unix",
+                      "create_tcp_listener", "start_server", "connect_ex"}
 DYNAMIC = {"__import__", "import_module", "find_spec", "find_loader", "load_module", "spec_from_file_location"}
 WRAPPER = "enterprise/egress.py"
 ENTERPRISE = ("enterprise/", "setup_console/enterprise_tab.py")
@@ -221,17 +245,50 @@ ENTERPRISE_PER_FILE = {
 # Outside the Enterprise module: what each file reaches (the Hub's own LAN, loopback and release traffic). None of it
 # is Enterprise egress, whose filter refuses exactly what these need (Spoolman on 127.0.0.1, printers on the LAN).
 OUTSIDE = {
-    "__main__.py": "uvicorn serving the Hub", "_vendor/": "vendored QR library",
-    "apply.py": "apply-time health checks and resolve()", "bridge/": "printers on the LAN (MQTT, FTPS, camera)",
-    "cli.py": "the command line's local checks", "csv_io.py": "Spoolman export", "hostaddr.py": "this machine",
-    "klipper_cli.py": "Moonraker on the LAN", "library.py": "the filament library download",
-    "local_reader.py": "the label reader on the LAN", "pairing.py": "this machine's addresses and certificate",
-    "release.py": "the signed release download", "setup_console/": "the Hub page's local checks",
-    "setup_page.py": "this machine", "setup_helper.py": "the root helper's unix socket", "spoolman.py": "Spoolman",
-    "station/": "the Weigh Station's Hub and voices", "station_client.py": "the Weigh Station",
-    "tagsources.py": "tag sources", "web/": "the web unit and its push sender", "backup.py": "this machine's name",
-    "config.py": "this machine's name", "hubport.py": "a free local port", "report.py": "this machine's name",
+    "__main__.py": "uvicorn serving the Hub",
+    "_vendor/segno/__init__.py": "vendored QR library",
+    "apply.py": "apply-time health checks and resolve()",
+    "backup.py": "this machine's name",
+    "bridge/camera.py": "printers on the LAN",
+    "bridge/connection.py": "printers on the LAN",
+    "bridge/discovery.py": "printers on the LAN",
+    "bridge/ftps.py": "printers on the LAN",
+    "bridge/klipper/discovery.py": "printers on the LAN",
+    "bridge/klipper/moonraker.py": "printers on the LAN",
+    "bridge/klipper/usage.py": "printers on the LAN",
+    "bridge/tlspin.py": "printers on the LAN",
+    "cli.py": "the command line's local checks",
+    "config.py": "this machine's name",
+    "csv_io.py": "Spoolman export",
+    "hostaddr.py": "this machine",
+    "hubport.py": "a free local port",
+    "intake.py": "the Claude label reader (Anthropic API)",
+    "klipper_cli.py": "Moonraker on the LAN",
+    "library.py": "the filament library download",
+    "local_reader.py": "the label reader on the LAN",
+    "pairing.py": "this machine's addresses and certificate",
+    "release.py": "the signed release download",
+    "report.py": "this machine's name",
+    "setup_console/voice_tab.py": "the Hub page's local checks",
+    "setup_helper.py": "the root helper's unix socket",
+    "setup_page.py": "this machine",
+    "spoolman.py": "Spoolman",
+    "station/__main__.py": "the Weigh Station",
+    "station/flow.py": "the Weigh Station",
+    "station/http.py": "the Weigh Station",
+    "station/pair_request.py": "the Weigh Station",
+    "station/panel_net.py": "the Weigh Station",
+    "station/server_api.py": "the Weigh Station",
+    "station/voice.py": "the Weigh Station",
+    "station_client.py": "the Weigh Station",
+    "tagsources.py": "tag sources",
     "updates.py": "the signed release download",
+    "web/__main__.py": "the web unit",
+    "web/app.py": "the web unit",
+    "web/auth.py": "the web unit",
+    "web/mcp_tools.py": "the web unit",
+    "web/push.py": "the web unit",
+    "web/slots.py": "the web unit",
 }
 
 
@@ -265,6 +322,7 @@ def net_uses(source: str) -> list[tuple[int, str]]:
                 elif _net_of(node.module):
                     out.append((node.lineno, f"import {_net_of(node.module)}"))
     parents = {ch: n for n in ast.walk(tree) for ch in ast.iter_child_nodes(n)}
+    bases = {id(b) for n in ast.walk(tree) if isinstance(n, ast.ClassDef) for b in n.bases}
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             f = node.func
@@ -286,24 +344,70 @@ def net_uses(source: str) -> list[tuple[int, str]]:
             full = alias[head] + text[len(head):]
             net = _net_of(full)
             if net and full != net:
-                out.append((node.lineno, full))
+                out.append((node.lineno, full + (" (base)" if id(node) in bases else "")))
     return out
+
+
+_NET_TOPS = {n.split(".")[0] for n in NET} - {"http", "urllib", "xmlrpc"}
+
+
+def enterprise_extra_reports(rel: str, source: str) -> list[str]:
+    """The one-level indirect forms (E19, the refuter's T1) in an Enterprise module: a network module reached through
+    another module (`egress.socket.create_connection`, `from .egress import socket`), `sys.modules`, a connecting
+    method on any object but egress (`loop.create_connection`), and a third-party import outside THIRD_PARTY."""
+    tree = ast.parse(source)
+    bad = []
+    parents = {ch: n for n in ast.walk(tree) for ch in ast.iter_child_nodes(n)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and not isinstance(parents.get(node), ast.Attribute):
+            parts = ast.unparse(node).split(".")
+            if any(seg in _NET_TOPS for seg in parts[1:]) and parts[0] not in _NET_TOPS:
+                bad.append(f"{rel}:{node.lineno} {ast.unparse(node)} (a network module through another)")
+        if isinstance(node, ast.Attribute) and ast.unparse(node).startswith("sys.modules"):
+            bad.append(f"{rel}:{node.lineno} sys.modules")
+        if isinstance(node, ast.ImportFrom):
+            if any(a.name.split(".")[0] in _NET_TOPS for a in node.names) and not _net_of(node.module or ""):
+                bad.append(f"{rel}:{node.lineno} from {node.module} import a network module")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in CONNECTING_METHODS:
+            if ast.unparse(node.func.value) != "egress":
+                bad.append(f"{rel}:{node.lineno} {ast.unparse(node.func)}")
+    return bad
+
+
+def third_party_reports(rel: str, source: str) -> list[str]:
+    bad = []
+    for node in ast.walk(ast.parse(source)):
+        mods = ([a.name for a in node.names] if isinstance(node, ast.Import) else
+                [node.module] if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module else [])
+        for m in mods:
+            top = m.split(".")[0]
+            if top not in sys.stdlib_module_names and top != "filament_kit" and top not in THIRD_PARTY:
+                bad.append(f"{rel}:{node.lineno} import {m} (not in THIRD_PARTY)")
+    return bad
 
 
 def wrapper_reports(rel: str, source: str) -> list[str]:
     """What breaks the rule in one file: in the Enterprise module (outside the wrapper) a network module that is not
     allowed, a name of one outside ENTERPRISE_ALLOWED, a dynamic import or a getattr on one; elsewhere a file that
     uses a network module and is not in OUTSIDE, or a dynamic import of one."""
-    uses = net_uses(source)
-    if not uses or rel == WRAPPER:
+    if rel == WRAPPER:
         return []
+    uses = net_uses(source)
     if not rel.startswith(ENTERPRISE):
-        if any(rel == k or (k.endswith("/") and rel.startswith(k)) for k in OUTSIDE):
+        if not uses:
+            return []
+        if rel in OUTSIDE:              # one entry per module (E18): a new module is never covered by a folder
             return [f"{rel}:{ln} {u}" for ln, u in uses if u.startswith("getattr")]
         return [f"{rel}:{ln} {u}" for ln, u in uses if u.startswith(("import ", "getattr"))][:1] or [
             f"{rel}: uses a network module and is not in OUTSIDE"]
-    bad = []
+    bad = enterprise_extra_reports(rel, source)
     for ln, use in uses:
+        base = use.endswith(" (base)")
+        use = use[:-7] if base else use
+        if use in BASE_ONLY or use.split("(")[0] in BASE_ONLY:
+            if not base:
+                bad.append(f"{rel}:{ln} {use} (only as a class base)")
+            continue
         if use.startswith("import "):
             ok = use[7:] in ENTERPRISE_ALLOWED
         elif use == "dynamic import" or use.startswith("getattr"):
@@ -330,6 +434,17 @@ PROBE_FORMS = {      # the refuter's seven outbound forms (N1), each must be rep
     "__import__": "def f(h):\n    __import__('socket').create_connection((h, 1))\n",
     "http.client": "import http.client\ndef f(h):\n    http.client.HTTPConnection(h).request('GET', '/')\n",
     "urllib": "from urllib import request\ndef f(u):\n    request.urlopen(u)\n",
+    # round 3 (T1): allowed names used to connect, and one-level indirect forms
+    "HTTPSConnection called": "import http.client\ndef f(h):\n    http.client.HTTPSConnection(h).request('GET', '/')\n",
+    "plain HTTPSHandler": ("import urllib.request\ndef f(u):\n    o = urllib.request.OpenerDirector()\n"
+                           "    o.add_handler(urllib.request.HTTPSHandler())\n    o.open(u)\n"),
+    "egress.socket": "from . import egress\ndef f(h):\n    egress.socket.create_connection((h, 1))\n",
+    "from .egress import socket": "from .egress import socket as s\ndef f(h):\n    s.create_connection((h, 1))\n",
+    "sys.modules": "import sys\ndef f(h):\n    sys.modules['socket'].create_connection((h, 1))\n",
+    "loop.create_connection": ("import asyncio\nasync def f(h):\n"
+                               "    await asyncio.get_running_loop().create_connection(asyncio.Protocol, h, 1)\n"),
+    "import urllib3": "import urllib3\ndef f(u):\n    urllib3.PoolManager().request('GET', u)\n",
+    "import anthropic": "import anthropic\ndef f():\n    anthropic.Anthropic()\n",
 }
 
 
@@ -348,10 +463,12 @@ def test_outbound_network_access_is_only_in_the_egress_wrapper():
         rel = path.relative_to(PKG).as_posix()
         bad += wrapper_reports(rel, path.read_text(encoding="utf-8"))
     assert bad == [], bad
-    stale = [k for k in OUTSIDE if not any(net_uses(p.read_text(encoding="utf-8")) for p in PKG.rglob("*.py")
-                                           if p.relative_to(PKG).as_posix() == k
-                                           or (k.endswith("/") and p.relative_to(PKG).as_posix().startswith(k)))]
+    stale = [k for k in OUTSIDE if not (PKG / k).is_file() or not net_uses((PKG / k).read_text(encoding="utf-8"))]
     assert stale == [], f"listed in OUTSIDE but no network use: {stale}"
+    assert not [k for k in OUTSIDE if k.endswith("/")], "OUTSIDE entries are modules, never folders (E18)"
+    unknown = [r for p in sorted(PKG.rglob("*.py"))
+               for r in third_party_reports(p.relative_to(PKG).as_posix(), p.read_text(encoding="utf-8"))]
+    assert unknown == [], unknown
 
 
 def test_the_allowed_seams_hold():
@@ -390,6 +507,138 @@ def test_the_allowed_seams_hold():
 
 
 REFUTER_ADDRESSES = [("127.0.0.1", 7912), ("fd00:ec2::254", 80), ("169.254.169.254", 80), ("fe80::1", 636)]
+
+
+@pytest.mark.parametrize("rel", ["setup_console/zz_new.py", "web/zz_new.py", "bridge/zz_new.py", "station/zz_new.py"])
+def test_a_new_module_in_a_listed_folder_is_not_covered(rel):
+    """The refuter's T2: folder entries in OUTSIDE let a new module in setup_console/ or web/ connect unseen (E18)."""
+    assert wrapper_reports(rel, "import socket\ndef f(h):\n    socket.create_connection((h, 1))\n")
+
+
+# ---------------------------------------------------------------- P10 at run time (E19): an audit hook on connect
+
+_CONNECTS: dict = {"on": False, "seen": []}
+
+
+def _connect_hook(event, args):
+    """Every socket.connect while a test drives an outbound path: the address, and whether the egress wrapper (or
+    ldap3, whose Server only egress.ldap_server makes) is on the stack. The connect is then refused, so nothing leaves
+    the test box."""
+    if event != "socket.connect" or not _CONNECTS["on"]:
+        return
+    sock, address = args
+    if getattr(sock, "family", None) == getattr(socket, "AF_UNIX", object()):
+        return
+    import traceback
+    files = [f.filename.replace("\\", "/") for f in traceback.extract_stack()]
+    wrapped = any(f.endswith("/enterprise/egress.py") or "/ldap3/" in f for f in files)
+    _CONNECTS["seen"].append((str(address[0]).split("%")[0], int(address[1]), wrapped))
+    raise OSError("connect refused by the test's audit hook")
+
+
+@pytest.fixture
+def connects(monkeypatch):
+    """The audit hook (installed once per process; on only inside this fixture) and a resolver: `answer(ip)` makes
+    every name resolve to ip. Yields the list of (address, port, through the wrapper) connects that were tried."""
+    if not getattr(sys, "_fk_c2_connect_hook", False):
+        sys.addaudithook(_connect_hook)
+        sys._fk_c2_connect_hook = True
+    state = {"ip": "93.184.215.14"}
+    real = socket.getaddrinfo
+
+    def fake(host, port, *a, **k):
+        try:
+            literal = egress.literal_address(str(host).strip("[]")) is not None
+        except ValueError:
+            literal = True
+        if literal:
+            return real(host, port, *a, **k)
+        ip = state["ip"]
+        fam = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        sockaddr = (ip, int(port or 0), 0, 0) if fam == socket.AF_INET6 else (ip, int(port or 0))
+        return [(fam, socket.SOCK_STREAM, 6, "", sockaddr)]
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+    _CONNECTS["seen"] = []
+    _CONNECTS["on"] = True
+    try:
+        yield SimpleNamespace(seen=_CONNECTS["seen"], answer=lambda ip: state.__setitem__("ip", ip))
+    finally:
+        _CONNECTS["on"] = False
+
+
+def _paths():
+    """Every Enterprise outbound path (E19), each as host -> a call that reaches it: OIDC discovery, the token and
+    JWKS fetches (the back-channel key fetch, when merged, is the same _fetch_json), ACME, SIEM webhook and syslog,
+    LDAP, and the egress proxy by name. SCIM makes no outbound connection."""
+    from filament_kit.enterprise import acme_client, ldap_auth, oidc_auth, siem
+
+    def web(h):
+        return f"[{h}]" if ":" in h else h
+    return {
+        "oidc discovery": lambda h: oidc_auth.discover(f"https://{web(h)}/t"),
+        "oidc token": lambda h: oidc_auth._fetch_json(f"https://{web(h)}/token", data=b"x=1"),
+        "oidc jwks": lambda h: oidc_auth._fetch_json(f"https://{web(h)}/jwks"),
+        "acme": lambda h: acme_client._http_request("GET", f"https://{web(h)}/directory"),
+        "siem webhook": lambda h: siem._send_webhook({"kind": "x"}, {"webhook_url": f"https://{web(h)}/in"}),
+        "siem syslog": lambda h: siem._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
+                                                   {"syslog_host": h, "syslog_port": 6514, "syslog_tls": False}),
+        "ldap": lambda h: ldap_auth.test_connection({"url": f"ldaps://{web(h)}:636", "base_dn": "dc=x"}, bind_pw="pw"),
+        "egress proxy": lambda h: (policy.save_policy(_pol(network={"egress_proxy": f"{web(h)}:3128"})),
+                                   egress.create_connection(("idp.example.com", 443), 5)),
+    }
+
+
+PATHS = ["oidc discovery", "oidc token", "oidc jwks", "acme", "siem webhook", "siem syslog", "ldap", "egress proxy"]
+
+
+def _drive(call, host):
+    try:
+        call(host)
+    except Exception:  # noqa: BLE001 - every path fails here (the hook refuses the connect); what counts is `seen`
+        pass
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_every_enterprise_outbound_path_connects_only_through_the_wrapper(path, connects):
+    """E19: driven against a name answering a public address (93.184.215.14; the hook stops the connect), each path tries exactly that address, from inside
+    egress.py (or ldap3 for LDAP); against a name answering each refused address, and that address as a literal, it
+    tries nothing."""
+    call = _paths()[path]
+    _drive(call, "endpoint.example.com")
+    assert connects.seen and all(ip == "93.184.215.14" and wrapped for ip, _, wrapped in connects.seen), connects.seen
+    for ip, _port in REFUTER_ADDRESSES:
+        connects.seen.clear()
+        connects.answer(ip)
+        _drive(call, "endpoint.example.com")
+        _drive(call, ip)
+        assert connects.seen == [], (path, ip, connects.seen)
+        connects.answer("93.184.215.14")
+
+
+RUNTIME_PROBES = {   # the refuter's forms, run: the hook sees each connect outside the wrapper
+    "socket.create_connection": lambda h: socket.create_connection((h, 1), 2),
+    "socket.socket().connect": lambda h: socket.socket().connect((socket.getaddrinfo(h, 1)[0][4][0], 1)),
+    "http.client.HTTPSConnection": lambda h: http.client.HTTPSConnection(h, 1, timeout=2).request("GET", "/"),
+    "OpenerDirector + HTTPSHandler": lambda h: _plain_opener().open(f"https://{h}:1/", timeout=2),
+    "smtplib.SMTP": lambda h: smtplib.SMTP(h, 1, timeout=2),
+    "asyncio.open_connection": lambda h: asyncio.run(asyncio.open_connection(h, 1)),
+}
+
+
+def _plain_opener():
+    o = urllib.request.OpenerDirector()
+    o.add_handler(urllib.request.HTTPSHandler())
+    return o
+
+
+@pytest.mark.parametrize("form", sorted(RUNTIME_PROBES))
+def test_the_audit_hook_catches_the_probe_forms_at_run_time(form, connects):
+    """A form the static walk would miss is still caught when a test drives it: a connect outside the wrapper."""
+    connects.answer("127.0.0.1")
+    _drive(RUNTIME_PROBES[form], "probe.example.com")
+    assert connects.seen and not any(wrapped for _, _, wrapped in connects.seen), connects.seen
+
+
 
 
 @pytest.mark.parametrize("addr", REFUTER_ADDRESSES, ids=[a for a, _ in REFUTER_ADDRESSES])
@@ -810,6 +1059,10 @@ def test_a_skip_raised_while_an_import_error_is_handled_fails_whatever_its_reaso
                          exc=pytest.skip.Exception("POSIX only"))
 
 
+# this probe's own missing import is the point of it: the run-time rule of the guard leaves it alone
+test_a_skip_raised_while_an_import_error_is_handled_fails_whatever_its_reason._fk_expects_import_error = True
+
+
 _PROBE = '''
 import pytest
 
@@ -844,6 +1097,14 @@ def test_needs_root():
 @pytest.mark.skipif(True, reason="Windows only: no fchown here")
 def test_platform_skip():
     pass
+
+
+def test_returns_after_an_import_failure():
+    try:
+        import filament_kit_no_such_module_c2  # noqa: F401,F811
+    except Exception:
+        return
+    assert False
 '''
 
 
@@ -853,7 +1114,8 @@ def test_the_guard_fails_both_skips_in_a_real_run(tmp_path):
     (tmp_path / "conftest.py").write_text(
         "import sys\n"
         f"sys.path.insert(0, {str(tests)!r})\n"
-        "from enterprise_no_skip import pytest_make_collect_report, pytest_runtest_makereport  # noqa: F401\n",
+        "from enterprise_no_skip import pytest_make_collect_report, pytest_runtest_call, pytest_runtest_makereport"
+        "  # noqa: F401\n",
         encoding="utf-8")
     (tmp_path / "test_enterprise_probe_c2.py").write_text(_PROBE, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
@@ -863,7 +1125,7 @@ def test_the_guard_fails_both_skips_in_a_real_run(tmp_path):
     out = r.stdout + r.stderr
     failing = ["test_marker_after_a_caught_import", "test_skip_inside_an_import_handler"]
     if sys.platform.startswith("linux"):
-        failing += ["test_posix_words_on_linux", "test_needs_root"]
+        failing += ["test_posix_words_on_linux", "test_needs_root", "test_returns_after_an_import_failure"]
     for name in failing:
         # a skipif marker is decided at setup: the guard's failure then reads ERROR
         assert re.search(rf"^(FAILED|ERROR) test_enterprise_probe_c2\.py::{name}\b", out, re.M), (name, out[-3000:])
@@ -886,7 +1148,8 @@ _DYNAMIC_CHECKS = {"find_spec", "import_module", "__import__", "find_loader", "l
 def import_guards(source: str):
     """(function, line, shape) for every import-guard shape (E15): a try whose body imports (statement or dynamic call)
     with any handler that does not re-raise (ImportError, Exception, BaseException, a tuple or bare), a dynamic
-    import or find_spec check, and a `sys.modules` membership or get check."""
+    import or find_spec check, a `sys.modules` membership or get check, `except*` (TryStar), `contextlib.suppress`
+    around an import, and an importlib.metadata probe (version, distribution, PackageNotFoundError) (E19)."""
     tree = ast.parse(source)
     owner: dict = {}
 
@@ -900,10 +1163,23 @@ def import_guards(source: str):
     def dynamic(n) -> bool:
         return isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] in _DYNAMIC_CHECKS
 
+    def imports_in(body) -> bool:
+        return any(isinstance(n, (ast.Import, ast.ImportFrom)) or dynamic(n) for b in body for n in ast.walk(b))
+
+    tries = (ast.Try, getattr(ast, "TryStar", ast.Try))
     for node in ast.walk(tree):
-        if isinstance(node, ast.Try):
-            imports = any(isinstance(n, (ast.Import, ast.ImportFrom)) or dynamic(n)
-                          for b in node.body for n in ast.walk(b))
+        if isinstance(node, (ast.With, ast.AsyncWith)) and imports_in(node.body) and any(
+                isinstance(i.context_expr, ast.Call) and ast.unparse(i.context_expr.func).split(".")[-1] == "suppress"
+                for i in node.items):
+            yield owner.get(node, "<module>"), node.lineno, "contextlib.suppress around an import"
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            if any(n.startswith(("importlib.metadata", "importlib_metadata", "pkg_resources")) for n in names):
+                yield owner.get(node, "<module>"), node.lineno, "importlib.metadata probe"
+        if isinstance(node, ast.Attribute) and ast.unparse(node).startswith(("importlib.metadata", "pkg_resources")):
+            yield owner.get(node, "<module>"), node.lineno, "importlib.metadata probe"
+        if isinstance(node, tries):
+            imports = imports_in(node.body)
             for h in node.handlers:
                 if imports and not any(isinstance(n, ast.Raise) for b in h.body for n in ast.walk(b)):
                     yield owner.get(node, "<module>"), h.lineno, f"except {ast.unparse(h.type) if h.type else ''}"
@@ -927,6 +1203,13 @@ GUARD_PROBES = {
                              "    except Exception:\n        return\n"),
     "sys.modules": "import sys\ndef t():\n    if 'x' not in sys.modules:\n        return\n",
     "sys.modules.get": "import sys\ndef t():\n    if sys.modules.get('x') is None:\n        return\n",
+    # round 3 (T3)
+    "contextlib.suppress": "import contextlib\ndef t():\n    with contextlib.suppress(ImportError):\n        import x\n",
+    "except*": "def t():\n    try:\n        import x\n    except* ImportError:\n        return\n",
+    "importlib.metadata": ("import importlib.metadata\ndef t():\n    try:\n        importlib.metadata.version('x')\n"
+                           "    except importlib.metadata.PackageNotFoundError:\n        return\n"),
+    "from importlib.metadata": ("from importlib.metadata import PackageNotFoundError, version\ndef t():\n"
+                                "    try:\n        version('x')\n    except PackageNotFoundError:\n        return\n"),
 }
 
 @pytest.mark.parametrize("shape", sorted(GUARD_PROBES))
