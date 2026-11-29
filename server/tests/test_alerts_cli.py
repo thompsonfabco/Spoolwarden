@@ -409,7 +409,7 @@ def test_config_show_prints_the_alerts_group_and_json_lists_it_without_a_key(cap
     doc = json.loads(run(capsys, "config", "show", "--json")[1])
     group = next(g for g in doc["groups"] if g["group"] == "Alerts")
     assert [i["label"] for i in group["items"]][:2] == ["Filament ran out", "Print paused"]
-    assert all(i["key"] is None for i in group["items"]) and group["items"][11]["value"] == 150
+    assert all(i["key"] is None for i in group["items"]) and group["items"][12]["value"] == 150
     assert not [k for k in doc["values"] if "alert" in k]
 
 
