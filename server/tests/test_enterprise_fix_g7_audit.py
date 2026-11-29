@@ -496,7 +496,7 @@ def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collecto
             "SELECT id, at, kind, severity, ARRAY[subject_type, subject_id, subject_name], "
             "ARRAY[actor_type, actor_id, actor_name], "
             "CASE WHEN condition_key IS NULL THEN NULL ELSE ARRAY[condition_key, condition_state] END, "
-            "undo_of, val_names, val_values FROM audit.event WHERE security ORDER BY id"
+            "undo_of, value_names, value_values FROM audit.event WHERE security ORDER BY id"
         ).fetchall()
         prev = bytes(32)
         for row in evs:
@@ -713,7 +713,7 @@ def test_f015_r2_a_forged_chain_without_the_anchored_event_fails(collector, drop
             "SELECT id, at, kind, severity, ARRAY[subject_type, subject_id, subject_name], "
             "ARRAY[actor_type, actor_id, actor_name], "
             "CASE WHEN condition_key IS NULL THEN NULL ELSE ARRAY[condition_key, condition_state] END, "
-            "undo_of, val_names, val_values FROM audit.event WHERE security ORDER BY id"
+            "undo_of, value_names, value_values FROM audit.event WHERE security ORDER BY id"
         ).fetchall()
         prev = bytes(32)
         for row in evs:

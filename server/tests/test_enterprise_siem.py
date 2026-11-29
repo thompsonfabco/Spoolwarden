@@ -8,7 +8,7 @@ import urllib.request
 
 import pytest
 
-from filament_kit import config, event_sink, events, pairing
+from filament_kit import config, event_kinds, event_sink, events, pairing
 from filament_kit.enterprise import policy, siem, users
 
 
@@ -29,12 +29,21 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
 
 def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn):
     ev1 = events.write("auth.login", {"type": "hub", "id": "u1"}, {"type": "user", "id": "u1", "name": "alice"}, {"method": "local"})
-    ev2 = events.write("spool.moved", {"type": "spool", "id": "1"}, {"type": "hub"}, {"slot": "1"})
-    ev3 = events.write("enterprise.policy_changed", {"type": "hub", "id": "policy"}, {"type": "cli"}, {"key": "rbac"})
+    # value names from the catalogue (event_kinds.py): the store refuses any other
+    ev2 = events.write("spool.moved", {"type": "spool", "id": "1"}, {"type": "hub"}, {"spool": "1", "after_slot": "1"})
+    ev3 = events.write("enterprise.policy_changed", {"type": "hub", "id": "policy"}, {"type": "cli"},
+                       {"setting": "rbac", "state": "saved"})
     assert [ev1["id"], ev2["id"], ev3["id"]] == [1, 2, 3]
 
     from filament_kit import audit_read
-    rows = events.read(since=0, limit=100, audit=audit_read.decide({"role": "administrator"}))["events"]
+
+    def chained():
+        """The security events read back (the chain covers those; spool.moved is outside it by kind)."""
+        evs = events.read(since=0, limit=100, audit=audit_read.decide({"role": "administrator"}))["events"]
+        return [e for e in evs if event_kinds.is_security(e["kind"])]
+
+    rows = chained()
+    assert [r["id"] for r in rows] == [ev1["id"], ev3["id"]]
     assert siem.verify_chain(rows) is True
 
     # Tampering with a stored security event row in PostgreSQL invalidates the hash chain
@@ -44,7 +53,7 @@ def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn):
         conn.execute("ALTER TABLE audit.event ENABLE TRIGGER USER")
         conn.commit()
 
-    rows_after = events.read(since=0, limit=100, audit=audit_read.decide({"role": "administrator"}))["events"]
+    rows_after = chained()
     assert siem.verify_chain(rows_after) is False
 
 

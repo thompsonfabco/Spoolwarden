@@ -181,9 +181,17 @@ def _same_text(v):
     return v.replace("\r\n", "\n").replace("\r", "\n") if isinstance(v, str) else v
 
 
+V2_PAYLOAD_PREFIX = "sw-event-v2|"     # audit.payload_v2 (0004_api_audit.sql)
+
+
 def chain_payload(ev: dict) -> str:
     """What an event's `entry_hash` covers: every stored field but the hashes, as canonical JSON (hashed, never
-    stored). An export carries this text, so anyone can recompute the chain."""
+    stored). An export carries this text, so anyone can recompute the chain. An event the Enterprise database
+    chained (`chain_version` 2) is covered by `audit.payload_v2` instead, so its payload is that text (storage design
+    revision 5, 8.4 event append: the Python mirror carried for exports and verification)."""
+    if ev.get("chain_version") == 2:
+        from .enterprise import siem
+        return siem.payload_v2(ev).decode("utf-8")
     body = {"id": int(ev["id"]), "at": ev["at"], "kind": ev["kind"], "severity": ev["severity"],
             "subject": {f: _same_text((ev.get("subject") or {}).get(f, "")) for f in ("type", "id", "name")},
             "actor": {f: _same_text((ev.get("actor") or {}).get(f, "")) for f in ("type", "id", "name")},
@@ -195,6 +203,10 @@ def chain_payload(ev: dict) -> str:
 
 
 def chain_hash(prev_hash: str, payload: str) -> str:
+    """The `entry_hash` of an event from its `prev_hash` and `chain_payload`. A database payload (its text starts with
+    `sw-event-v2|`; a file payload is JSON) is hashed as PostgreSQL does: sha256(prev_hash bytes || payload)."""
+    if payload.startswith(V2_PAYLOAD_PREFIX):
+        return hashlib.sha256(bytes.fromhex(prev_hash) + payload.encode("utf-8")).hexdigest()
     return hashlib.sha256((prev_hash + payload).encode("utf-8")).hexdigest()
 
 
