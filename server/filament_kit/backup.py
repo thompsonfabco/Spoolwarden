@@ -151,10 +151,8 @@ def _emit_event(kind: str, actor: str | None, data: dict[str, str]) -> None:
         return
     if actor == "hub":                  # the default: the request's own actor (the page, the command line) when it has one
         actor = event_sink.current_actor()
-    try:
-        events.write(kind, "hub", actor, data)
-    except (events.EventError, OSError) as e:
-        log.debug("event %s not written (%s)", kind, e)
+    # through the sink (the store when this process has none): the audit rules apply and the Hub forwards it
+    event_sink.emit_stored(kind, "hub", data, actor=actor)
 
 
 def roots() -> list[tuple[str, Path]]:

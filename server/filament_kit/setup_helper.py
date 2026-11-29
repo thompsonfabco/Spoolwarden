@@ -91,7 +91,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import config, demo, events, lan, logging_cfg, modules, setup_code, trusted
+from . import config, demo, lan, logging_cfg, modules, setup_code, trusted
 
 log = logging.getLogger(__name__)
 
@@ -382,10 +382,7 @@ def _emit_settings_changed(**data: str) -> None:
     `acting(cli)`; a request over the helper socket has no actor set, and it comes from the Hub page."""
     from . import event_sink
     actor = event_sink.current_actor_or("page")
-    try:
-        events.write("settings.changed", "hub", actor, {k: v for k, v in data.items() if v is not None})
-    except (events.EventError, OSError):
-        pass
+    event_sink.emit_stored("settings.changed", "hub", {k: v for k, v in data.items() if v is not None}, actor=actor)
 
 
 # ---------- the operations ----------
@@ -1562,12 +1559,11 @@ def _strip_hash(user: dict) -> dict:
 
 
 def _emit_enterprise_event(kind: str, **data: str) -> None:
+    """Through the event sink (the store when this process has no sink), so the audit rules apply and the Hub forwards
+    it to the SIEM."""
     from . import event_sink
     actor = event_sink.current_actor_or("page")
-    try:
-        events.write(kind, "hub", actor, {k: v for k, v in data.items() if v is not None})
-    except (events.EventError, OSError):
-        pass
+    event_sink.emit_stored(kind, "hub", {k: v for k, v in data.items() if v is not None}, actor=actor)
 
 
 def _enterprise_get(req: dict) -> dict:
@@ -1618,7 +1614,9 @@ def _enterprise_policy_set(req: dict) -> dict:
         raise Refused(400, str(e)) from e
     if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
-    _emit_enterprise_event("enterprise.policy_changed")
+    from .enterprise import siem
+    _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="saved",
+                           changes=siem.policy_changes(cur, saved) or None)
     return {"policy": saved}
 
 

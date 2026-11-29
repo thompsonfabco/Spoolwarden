@@ -11,7 +11,7 @@ import threading
 from datetime import datetime, timezone
 
 from .. import demo, event_sink
-from . import acme_client, certs, ldap_auth, policy, secrets_store, sessions, users
+from . import acme_client, certs, ldap_auth, policy, secrets_store, sessions, siem, users
 
 log = logging.getLogger("filament_kit.enterprise.scheduler")
 
@@ -42,17 +42,24 @@ def _check_cert_expiry() -> dict | None:
                 _SENT_CERT_ALERTS.discard(key)
         if dedup_key in _SENT_CERT_ALERTS:
             return None
-        _SENT_CERT_ALERTS.add(dedup_key)
 
+    # the shape event_kinds.py gives cert.expiring; the day counts as sent only once the event is written
+    data = {"subject": alert.get("subject") or "", "expires": alert.get("not_after") or "",
+            "days_left": alert.get("days_left")}
     try:
-        event_sink.emit(
+        ev = event_sink.emit(
             "cert.expiring",
-            {"type": "cert", "id": alert.get("subject") or "tls"},
-            alert,
-            actor={"type": "system", "name": "scheduler"},
+            {"type": "hub", "id": "tls", "name": str(alert.get("subject") or "")[:200]},
+            data,
+            actor={"type": "hub", "name": "scheduler"},
+            severity="bad" if threshold <= 7 else "warn",
         )
     except Exception as exc:  # noqa: BLE001
         log.warning("Failed to emit cert.expiring event: %s", exc)
+        ev = None
+    if ev is not None:
+        with _DEDUP_LOCK:
+            _SENT_CERT_ALERTS.add(dedup_key)
     return alert
 
 
@@ -188,8 +195,9 @@ def _loop(interval_s: float) -> None:
 
 
 def start(interval_s: float = 3600.0) -> None:
-    """Start the enterprise background scheduler thread if not already running."""
+    """Start the enterprise background scheduler thread if not already running (and the SIEM forwarder)."""
     global _THREAD
+    siem.start()
     with _LOCK:
         if _THREAD is not None and _THREAD.is_alive():
             return
@@ -206,6 +214,7 @@ def start(interval_s: float = 3600.0) -> None:
 def stop(timeout: float = 5.0) -> None:
     """Signal the enterprise background scheduler thread to stop and wait for exit."""
     global _THREAD
+    siem.stop(timeout)
     with _LOCK:
         _STOP_EVENT.set()
         thread = _THREAD
