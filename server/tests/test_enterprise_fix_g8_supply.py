@@ -63,8 +63,16 @@ import pytest
 def test_skip():
     pytest.skip("no signxml")
 
-@pytest.mark.skipif(True, reason="never here")
+@pytest.mark.skipif(True, reason="ModuleNotFoundError: No module named 'xmlsec'")
 def test_skipif():
+    pass
+
+@pytest.mark.skipif(True, reason="POSIX only: no symlinks or fchown on Windows")
+def test_windows_platform_skip():
+    pass
+
+@pytest.mark.skipif(True, reason="Windows only")
+def test_saml_platform_skip():
     pass
 
 @pytest.mark.xfail(reason="known")
@@ -83,9 +91,11 @@ def test_runs():
 '''
 
 
-def test_a_skip_or_xfail_in_an_enterprise_test_fails_the_run(tmp_path):
-    """A skip does not fail the run (tools/testenv.sh), so a missing signxml used to pass silently. The suite's
-    conftest hooks turn every skip, skipif and xfail in test_enterprise_*.py into a failure; elsewhere a skip stays."""
+def test_a_missing_module_skip_in_an_enterprise_test_fails_and_a_platform_skip_stays(tmp_path):
+    """A skip does not fail the run (tools/testenv.sh), so a missing signxml used to pass silently. In
+    test_enterprise_*.py the suite's conftest hooks fail a skip caused by a missing module or library, an xfail or
+    xpass, and on Linux any skip of a SAML or LDAP test; a platform skip (POSIX only, on Windows) stays a skip, and
+    other files keep their skips."""
     import os
     import subprocess
     import sys
@@ -102,7 +112,7 @@ def test_a_skip_or_xfail_in_an_enterprise_test_fails_the_run(tmp_path):
         "        globals()[name] = getattr(mod, name)\n", encoding="utf-8")
     (tmp_path / "test_enterprise_probe.py").write_text(_PROBE, encoding="utf-8")
     (tmp_path / "test_enterprise_modskip.py").write_text(
-        "import pytest\npytest.skip('module skipped', allow_module_level=True)\n", encoding="utf-8")
+        "import pytest\npytest.importorskip('no_such_module_g8')\n", encoding="utf-8")
     (tmp_path / "test_other_probe.py").write_text("import pytest\n\ndef test_skip():\n    pytest.skip('fine here')\n",
                                                   encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
@@ -110,10 +120,14 @@ def test_a_skip_or_xfail_in_an_enterprise_test_fails_the_run(tmp_path):
                         str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path), "-p", "no:randomly", "--continue-on-collection-errors", str(tmp_path)],
                        capture_output=True, text=True, timeout=120, env=env, cwd=tmp_path)
     out = r.stdout + r.stderr
-    for name in ("test_skip", "test_skipif", "test_xfail", "test_xpass", "test_importorskip"):
+    failing = ["test_skip", "test_skipif", "test_xfail", "test_xpass", "test_importorskip"]
+    if sys.platform.startswith("linux"):
+        failing.append("test_saml_platform_skip")     # on Linux a SAML or LDAP test may not skip at all
+    for name in failing:
         assert re.search(rf"^(FAILED|ERROR) test_enterprise_probe\.py::{name}\b", out, re.M), (name, out[-3000:])
     assert re.search(r"^PASSED test_enterprise_probe\.py::test_runs\b", out, re.M), out[-3000:]
     assert re.search(r"^ERROR test_enterprise_modskip\.py", out, re.M), out[-3000:]
+    assert re.search(r"^SKIPPED .*test_enterprise_probe\.py:\d+: POSIX only", out, re.M), out[-3000:]
     assert re.search(r"^SKIPPED .*test_other_probe\.py", out, re.M), out[-3000:]
     assert "may not skip or xfail" in out and r.returncode == 1
 
@@ -876,3 +890,17 @@ def test_an_egress_proxy_with_a_control_character_is_refused():
     for bad in ("proxy\x00x:3128", "pro\x7fxy:3128", "proxy_x:3128"):
         with pytest.raises(policy.PolicyError, match="egress_proxy"):
             policy._normalize_policy({"network": {"egress_proxy": bad}})
+
+
+def test_the_skip_rule_on_windows_and_linux():
+    """The rule itself, per platform: a missing module fails everywhere; a POSIX-only skip passes on Windows; on Linux
+    a SAML or LDAP test may not skip."""
+    from enterprise_no_skip import must_fail
+    sym = "tests/test_enterprise_fix_g1_rootfs.py::test_refuses_a_symlinked_state_dir"
+    assert not must_fail("POSIX only: no symlinks on Windows", sym, platform="win32")
+    assert not must_fail("needs root (fchown)", sym, platform="linux")
+    assert must_fail("could not import 'signxml': No module named 'signxml'", sym, platform="win32")
+    assert must_fail("ModuleNotFoundError: No module named 'ldap3'", sym, platform="win32")
+    saml = "tests/test_enterprise_sso.py::test_saml_process_acs_response_rejections"
+    assert must_fail("Windows only", saml, platform="linux")
+    assert not must_fail("POSIX only", saml, platform="win32")
