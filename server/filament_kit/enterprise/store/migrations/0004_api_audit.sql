@@ -1,6 +1,6 @@
 -- 0004_api_audit.sql
 -- kind: expand
--- release: 0.8.0
+-- release: 0.6.12
 -- Audit hash-chain functions, event append API, SIEM target cursor API, and monthly partition helper.
 
 GRANT CREATE ON SCHEMA api, audit TO sw_api;

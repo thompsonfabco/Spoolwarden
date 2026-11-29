@@ -831,15 +831,19 @@ def test_repos_roundtrips_credentials_signin_lockout_federation_sa_ops(pg_store:
 
         tid, _ = repos.credentials.begin_pending_totp(tx, u.id, _TEST_SEED, name="Phone")
         assert repos.credentials.get_pending_totp(tx, u.id) == (tid, _TEST_SEED)
-        assert repos.credentials.get_pending_totp(tx, u.id, tid) == (tid, _TEST_SEED)
+        with pytest.raises(TypeError):
+            repos.credentials.get_pending_totp(tx, u.id, tid)  # type: ignore[misc]
         assert repos.credentials.get_pending_totp(tx, u.id, credential_id=tid) == (tid, _TEST_SEED)
-        assert repos.credentials.get_pending_totp(tx, u.id, "cr_nonexistent0000") is None
+        assert repos.credentials.get_pending_totp(tx, u.id, credential_id="cr_nonexistent0000") is None
+        updated_seed = "enc:v2:dXBkYXRlZHNlZWQxMjM0"
+        repos.credentials.update_pending_totp_seed(tx, tid, updated_seed)
+        assert repos.credentials.get_pending_totp(tx, u.id, credential_id=tid) == (tid, updated_seed)
         meta, rec_id = repos.credentials.confirm_pending_totp(tx, u.id, tid, 42, _TEST_REC_HASHES)
         assert repos.credentials.get_pending_totp(tx, u.id) is None
         assert meta.state == "active"
         assert rec_id.startswith("cr_")
         got_totp = repos.credentials.get_totp_for_update(tx, u.id)
-        assert got_totp == (tid, _TEST_SEED, 42)
+        assert got_totp == (tid, updated_seed, 42)
         repos.credentials.update_totp_step(tx, tid, 43)
         matched_rec = repos.credentials.consume_recovery_code(tx, u.id, lambda h: h == _TEST_REC_HASHES[0])
         assert matched_rec == rec_id
@@ -1121,7 +1125,7 @@ def test_helper_delete_user_sessions_and_pending_totp(pg_store: Any) -> None:
     # Expired pending TOTP returns None from get_pending_totp.
     with helper.write.helper() as tx:
         tid, _ = repos.credentials.begin_pending_totp(tx, u.id, _TEST_SEED, ttl_s=60)
-        assert repos.credentials.get_pending_totp(tx, u.id, tid) == (tid, _TEST_SEED)
+        assert repos.credentials.get_pending_totp(tx, u.id, credential_id=tid) == (tid, _TEST_SEED)
         tx.cur.execute(
             "UPDATE identity.credential SET expires_at = now() - interval '10 seconds' WHERE id = %s",
             (tid,),

@@ -1,6 +1,6 @@
 -- 0003_api_core.sql
 -- kind: expand
--- release: 1.0.0
+-- release: 0.6.12
 
 -- =========================================================================
 -- sw_mint: single session minting entry point

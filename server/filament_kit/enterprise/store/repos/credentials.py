@@ -255,9 +255,18 @@ def begin_pending_totp(
     return cred_id, expires_at
 
 
+def update_pending_totp_seed(tx: Tx, credential_id: str, seed_enc: str) -> None:
+    """Update encrypted seed ciphertext for a pending TOTP credential. Handle: HW."""
+    tx.cur.execute(
+        "UPDATE identity.credential_totp SET seed_enc = %s WHERE credential_id = %s",
+        (seed_enc, credential_id),
+    )
+
+
 def get_pending_totp(
     tx: Tx,
     user_id: str,
+    *,
     credential_id: str | None = None,
 ) -> tuple[str, str] | None:
     """Lock and return (credential_id, seed_enc) for an unexpired pending TOTP credential. Handle: HW."""

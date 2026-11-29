@@ -262,10 +262,7 @@ class TotpProvider:
         with st.write.helper() as tx:
             cred_id, expires_at = creds_repo.begin_pending_totp(tx, account.id, seed_enc, name=name, ttl_s=600)
             bound_enc = _encrypt_totp_seed(account.id, secret_b32, cred_id)
-            tx.cur.execute(
-                "UPDATE identity.credential_totp SET seed_enc = %s WHERE credential_id = %s",
-                (bound_enc, cred_id),
-            )
+            creds_repo.update_pending_totp_seed(tx, cred_id, bound_enc)
         return EnrolChallenge(
             provider_id=self.id,
             credential_id=cred_id,
@@ -312,23 +309,7 @@ class TotpProvider:
             raise HelperRefused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
 
         with st.write.helper() as tx:
-            if cred_id:
-                tx.cur.execute(
-                    "SELECT c.id, t.seed_enc FROM identity.credential c "
-                    "JOIN identity.credential_totp t ON t.credential_id = c.id "
-                    "WHERE c.user_id = %s AND c.id = %s AND c.type = 'totp' AND c.state = 'pending' "
-                    "AND c.expires_at > now() FOR UPDATE",
-                    (account.id, cred_id),
-                )
-            else:
-                tx.cur.execute(
-                    "SELECT c.id, t.seed_enc FROM identity.credential c "
-                    "JOIN identity.credential_totp t ON t.credential_id = c.id "
-                    "WHERE c.user_id = %s AND c.type = 'totp' AND c.state = 'pending' "
-                    "AND c.expires_at > now() ORDER BY c.created_at DESC LIMIT 1 FOR UPDATE",
-                    (account.id,),
-                )
-            row = tx.cur.fetchone()
+            row = creds_repo.get_pending_totp(tx, account.id, credential_id=cred_id or None)
             if row is None:
                 raise HelperRefused(400, "No active pending TOTP enrolment found", code="bad_request")
             target_cred_id, seed_enc = str(row[0]), str(row[1])
