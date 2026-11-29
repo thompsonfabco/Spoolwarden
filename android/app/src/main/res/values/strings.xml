@@ -6659,13 +6659,12 @@
     <string name="ent_client_login_title">Allow this sign-in?</string>
     <!-- 1=client 2=host 3=port 4=user -->
     <string name="ent_client_login_ask">A program on this computer (%1$s, %2$s port %3$s) asks to sign in as %4$s.</string>
-    <!-- 1=client 2=host 3=user -->
-    <string name="ent_client_login_ask_app">An app on your phone (%1$s, sign-in link %2$s) asks to sign in as %3$s.</string>
+    <!-- 1=user 2=host -->
+    <string name="ent_client_login_ask_app">An app on your phone asks to sign in as %1$s through the sign-in link %2$s.</string>
     <string name="ent_client_login_warn">Allow it only if you started this sign-in yourself just now.</string>
     <string name="ent_client_login_allow">Allow</string>
     <string name="ent_client_login_cancel">Cancel</string>
     <string name="ent_client_kind_pc_sync">Spoolwarden PC sync</string>
-    <string name="ent_client_kind_android">Spoolwarden Android app</string>
     <string name="ent_client_kind_unknown">an unknown client</string>
     <string name="ent_toggle_allow_legacy_device_tokens">Allow legacy device tokens</string>
     <string name="ent_toggle_allow_legacy_device_tokens_hint">With multi-user sign-in on, still accept phones and computers paired before it, with the role set under Sessions &amp; Password Policy. Off unless you turn it on.</string>

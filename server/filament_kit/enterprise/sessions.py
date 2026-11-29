@@ -803,9 +803,10 @@ def consume_mfa_challenge(token: str) -> dict | None:
     return out
 
 
-# Starting an SSO sign-in guesses nothing (its pending store is capped per /64 on its own), so those buckets count
-# each address; every bucket that guards a secret counts an IPv6 client by its /64.
-_PER_ADDRESS_BUCKETS = frozenset({"saml_login", "oidc_login"})
+# Starting an SSO sign-in guesses nothing (its pending store is capped per /64 on its own), and a back-channel logout
+# carries a provider-signed token (only refused tokens are counted), so those buckets count each address; every bucket
+# that guards a secret counts an IPv6 client by its /64.
+_PER_ADDRESS_BUCKETS = frozenset({"saml_login", "oidc_login", "oidc_backchannel_logout"})
 
 
 def _rate_limit_client(ip: str, bucket: str = "") -> str:
@@ -854,6 +855,20 @@ def check_ip_rate_limit(ip: str, bucket: str, max_hits: int, window_s: int) -> i
                 for k in oldest_keys:
                     del _RATE_LIMIT_BUCKETS[k]
         return 0
+
+
+def peek_ip_rate_limit(ip: str, bucket: str, max_hits: int, window_s: int) -> int:
+    """Like `check_ip_rate_limit` but records nothing: the retry-after seconds when the bucket is already full, else 0.
+    For a route that counts only its failures (it records each one with `check_ip_rate_limit`)."""
+    if max_hits <= 0 or window_s <= 0:
+        return max(1, int(window_s or 1))
+    now = time.monotonic()
+    key = (str(bucket), _rate_limit_client(ip, str(bucket)))
+    with _RATE_LIMIT_LOCK:
+        live = [t for t in _RATE_LIMIT_BUCKETS.get(key, ()) if t > now - window_s]
+    if len(live) >= max_hits:
+        return max(1, int(math.ceil(live[0] + window_s - now)))
+    return 0
 
 
 def clear_rate_limits() -> None:

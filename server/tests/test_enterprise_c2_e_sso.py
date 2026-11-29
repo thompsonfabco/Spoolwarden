@@ -319,33 +319,44 @@ def test_f070_real_ldap3_says_no_such_object_for_a_gone_dn(monkeypatch):
         ldap_auth.sync_user_status("nobody", LDAP_CFG, bind_pw="svc-pw")
 
 
+_REGEX_RECEIVER = re.compile(r"^(re|_?[A-Z][A-Z0-9_]*)$")
+
+
+def _p5_unchecked(trees) -> set[tuple[str, str]]:
+    found = set()
+    for rel, tree, owner in trees:
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr == "paged_search" or node.func.attr == "search" and not _REGEX_RECEIVER.match(
+                    node.func.value.attr if isinstance(node.func.value, ast.Attribute)
+                    else getattr(node.func.value, "id", "")):
+                found.add((rel, owner.get(node, "<module>")))
+    return found
+
+
 def test_p5_every_ldap_search_result_is_checked():
-    """Class test (P5): every directory search in the server goes through ldap_auth._search or _entry_at_dn, which
-    read the result code; the one exception is lookup_only, a timing filler whose outcome is never used."""
+    """Class test (P5): every directory search in the package (any `.search(` whose receiver is not the `re` module
+    or a compiled pattern constant, and any `paged_search`), positional or keyword, goes through ldap_auth._search or
+    _entry_at_dn, which read the result code; the one exception is lookup_only, a timing filler whose outcome is never
+    used."""
     allowed = {("enterprise/ldap_auth.py", "_search"), ("enterprise/ldap_auth.py", "_entry_at_dn"),
                ("enterprise/ldap_auth.py", "lookup_only")}
-    found = set()
-    for path in PKG.rglob("*.py"):
-        rel = path.relative_to(PKG).as_posix()
-        src = path.read_text(encoding="utf-8")
-        if ".search(" not in src:
-            continue
-        tree = ast.parse(src)
-        for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(fn):
-                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "search"):
-                    continue
-                # in ldap_auth every .search( is a directory search; elsewhere one that names a base or filter
-                if rel == "enterprise/ldap_auth.py" or any(
-                        k.arg in ("search_base", "search_filter", None) for k in node.keywords):
-                    found.add((rel, fn.name))
+    found = _p5_unchecked(_package_trees())
     assert found == allowed, found ^ allowed
-    # and every caller that searches users reads entries only from the checked helpers
     src = (PKG / "enterprise" / "ldap_auth.py").read_text(encoding="utf-8")
     assert "conn.entries" not in src.replace("list(conn.entries)", "")
+
+
+def test_p5_the_class_test_catches_a_planted_search():
+    """The refuter's mutation: a positional conn.search in users.py; a paged search anywhere."""
+    src = 'def _s(conn):\n    conn.search("dc=x", "(uid=a)")\n    return list(conn.entries)\n\n\n' \
+          'def _p(c):\n    return c.extend.standard.paged_search("dc=x", "(uid=a)")\n\n\n' \
+          'def _r(text):\n    return re.search("x", text) or PATTERN.search(text)\n'
+    tree = ast.parse(src)
+    owner = {node: fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) for node in ast.walk(fn)}
+    assert _p5_unchecked([("enterprise/users.py", tree, owner)]) == {("enterprise/users.py", "_s"),
+                                                                       ("enterprise/users.py", "_p")}
 
 
 # ---------------------------------------------------------------------------
@@ -583,89 +594,148 @@ def test_f087_a_scim_client_cannot_pick_the_issuer():
     assert users.get_user(created["id"])["external_id"] == f"{ISS}|https://evil.example|sub-1"
 
 
-def _module_trees():
-    names = ["enterprise/users.py", "enterprise/scim.py", "enterprise/oidc_auth.py", "enterprise/saml_auth.py",
-             "enterprise/ldap_auth.py", "enterprise/scheduler.py", "enterprise/sessions.py",
-             "enterprise/service_accounts.py", "enterprise/policy.py", "setup_console/enterprise_tab.py", "api.py",
-             "setup_helper.py", "cli.py", "backup.py"]
-    for name in names:
-        src = (PKG / name).read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        parents = {}
-        for node in ast.walk(tree):
-            for child in ast.iter_child_nodes(node):
-                parents[child] = node
-        yield name, src, tree, parents
+def _package_trees():
+    """Every module of the server package (the vendored copies aside), parsed once: (relative path, tree, the
+    innermost function of each node)."""
+    out = []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG).as_posix()
+        if rel.startswith("_vendor/"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        owner = {}
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for node in ast.walk(fn):
+                    owner[node] = fn.name        # ast.walk is breadth-first: an inner function overwrites its outer one
+        out.append((rel, tree, owner))
+    return out
 
 
-def _enclosing(node, parents) -> str:
-    while node in parents:
-        node = parents[node]
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return node.name
-    return "<module>"
+def _bar(node) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and "|" in node.value
 
 
-# The one place external ids are built, split and compared (users.py), and the strings with "|" that are no
-# external id: each with its reason. A new entry fails until it goes through the one function or is listed here.
+def _names_an_external_id(node) -> bool:
+    for sub in ast.walk(node):
+        text = (sub.value if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                else sub.id if isinstance(sub, ast.Name) else sub.attr if isinstance(sub, ast.Attribute) else "")
+        if re.search(r"external_id|externalId|(?<![A-Za-z])ext_id", text):
+            return True
+    return False
+
+
+# The one place external ids are built, split and compared (users.py), and every other string with "|" in the
+# package, each with the reason it is no external id. A new one fails until it goes through the one function or is
+# listed here with its reason.
 _P3_HOME = {"federated_external_id", "external_id_matches", "claimed_external_id", "_external_id_is_bare",
             "federated_subject", "ldap_dn"}
 _P3_NOT_AN_ID = {
     ("enterprise/users.py", "_net_key"): "lockout key: account|net:<hash>",
     ("enterprise/users.py", "_known_key"): "known-network key",
     ("enterprise/users.py", "remember_network"): "known-network key",
-    ("enterprise/oidc_auth.py", "_remember_logout_jti"): "replay-store key of a logout token (hashed)",
+    ("enterprise/users.py", "_overflow_key"): "lockout overflow counter key",
+    ("enterprise/users.py", "_net_counter_key"): "lockout per-network counter key",
+    ("enterprise/users.py", "_net"): "lockout key filter",
+    ("enterprise/users.py", "clear_user_fails"): "lockout key split",
+    ("enterprise/users.py", "refund_attempt"): "lockout overflow key test",
+    ("enterprise/oidc_auth.py", "_logout_jti_key"): "replay-store key of a logout token (hashed)",
+    ("enterprise/siem.py", "_format_payload"): "CEF header fields",
     ("setup_helper.py", "_pw_stamp"): "password stamp of a root-held account",
+    ("alerts_cli.py", "cmd_list"): "table column titles",
+    ("alerts_cli.py", "cmd_set"): "usage text on|off",
+    ("alerts_cli.py", "follow"): "table column titles",
+    ("alerts_cli.py", "run_spools"): "table column titles",
+    ("alerts_cli.py", "show"): "table column titles",
+    ("bridge/hardware.py", "_build"): "bit-expression grammar operator",
+    ("bridge/printer_report.py", "_label_shape"): "regular expression alternation",
+    ("cli.py", "_markdown_table"): "Markdown table",
+    ("intake.py", "_cloud"): "prompt table",
+    ("intake.py", "_orders_text"): "prompt table",
+    ("inventory.py", "_new_filament"): "Spoolman comment separator",
+    ("inventory.py", "_write_items"): "Spoolman comment separator",
+    ("klipper_cli.py", "pack_info"): "shell pipe",
+    ("languages.py", "strings_js"): "JavaScript || operator",
+    ("report.py", "_checks_section"): "report line separator",
+    ("station/panel_flash.py", "flash"): "log line separator",
+    ("updates.py", "_restore"): "shell pipe",
 }
 
 
-def test_p3_every_federated_external_id_goes_through_the_one_function():
-    """Class test (P3): building (an f-string with "|"), splitting (partition/split/startswith on "|", `"|" in`)
-    and comparing (a comparison that names an external id) a federated id happens only in users.py's
-    federated_external_id family; sign-in, SCIM, migration, the LDAP sync and logout call it."""
+def _p3_strays(trees) -> list[str]:
     stray = []
-    callers: dict[str, set[str]] = {}
-    for name, src, tree, parents in _module_trees():
+    for rel, tree, owner in trees:
         for node in ast.walk(tree):
-            if not isinstance(node, (ast.Compare, ast.Call, ast.Name, ast.JoinedStr)):
+            fn = owner.get(node, "<module>")
+            if (rel == "enterprise/users.py" and fn in _P3_HOME) or (rel, fn) in _P3_NOT_AN_ID:
                 continue
-            where = (name, _enclosing(node, parents))
-            home = name == "enterprise/users.py" and where[1] in _P3_HOME
-            seg = (ast.get_source_segment(src, node) or "") if isinstance(node, (ast.Compare, ast.JoinedStr)) else ""
+            what = None
             if isinstance(node, ast.Compare):
-                names_id = bool(re.search(r"external_id|externalId|(?<![A-Za-z])ext_id", seg))
-                bar = any(isinstance(o, ast.Constant) and o.value == "|" for o in [node.left, *node.comparators])
-                if (names_id or bar) and not home:
-                    stray.append(f"{name}:{node.lineno} compare {seg[:80]}")
+                if _names_an_external_id(node) or any(
+                        isinstance(o, ast.Constant) and o.value == "|" for o in [node.left, *node.comparators]):
+                    what = "compare"
+            elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)) and (
+                    _bar(node.left) or _bar(node.right)):
+                what = "concatenation"
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if (node.func.attr in ("partition", "rpartition", "split", "rsplit", "startswith", "endswith")
-                        and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "|"
-                        and not home):
-                    stray.append(f"{name}:{node.lineno} split {(ast.get_source_segment(src, node) or '')[:80]}")
-                if node.func.attr in ("federated_external_id", "external_id_matches"):
-                    callers.setdefault(node.func.attr, set()).add(f"{name}:{where[1]}")
-            elif isinstance(node, ast.Name) and node.id in ("federated_external_id", "external_id_matches") \
-                    and isinstance(parents.get(node), ast.Call):
-                callers.setdefault(node.id, set()).add(f"{name}:{where[1]}")
-            elif isinstance(node, ast.JoinedStr):
-                consts = "".join(v.value for v in node.values if isinstance(v, ast.Constant))
-                if "|" in consts and not home and where not in _P3_NOT_AN_ID:
-                    stray.append(f"{name}:{node.lineno} builds {seg[:80]}")
+                if node.func.attr in ("join", "format") and _bar(node.func.value):
+                    what = node.func.attr
+                elif (node.func.attr in ("partition", "rpartition", "split", "rsplit", "startswith", "endswith")
+                      and node.args and _bar(node.args[0])):
+                    what = "split"
+            elif isinstance(node, ast.JoinedStr) and any(_bar(v) for v in node.values):
+                what = "f-string"
+            if what:
+                stray.append(f"{rel}:{node.lineno} ({fn}) {what}")
+    return stray
+
+
+def test_p3_every_federated_external_id_goes_through_the_one_function():
+    """Class test (P3): in every module of the package, building a string with "|" (f-string, +, %, .join,
+    .format), splitting on it, or comparing an external id happens only in users.py's federated_external_id family
+    or at a place listed with its reason; sign-in, SCIM, migration, the LDAP sync and logout call the one function."""
+    trees = _package_trees()
+    stray = _p3_strays(trees)
     assert not stray, "\n".join(stray)
+    callers: dict[str, set[str]] = {}
+    for rel, tree, owner in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                if name in ("federated_external_id", "external_id_matches"):
+                    callers.setdefault(name, set()).add(f"{rel}:{owner.get(node, '<module>')}")
     builders = callers.get("federated_external_id", set())
     for needed in ("enterprise/oidc_auth.py:exchange_and_verify", "enterprise/saml_auth.py:process_acs_response",
                    "enterprise/ldap_auth.py:authenticate_ldap", "enterprise/scim.py:_qualified",
-                   "enterprise/users.py:migrate_federated_ids",
+                   "enterprise/users.py:migrate_federated_ids", "enterprise/users.py:claim_ldap_accounts",
                    "setup_console/enterprise_tab.py:oidc_backchannel_logout"):
         assert needed in builders, (needed, builders)
     matchers = callers.get("external_id_matches", set())
     for needed in ("enterprise/users.py:_match_ext", "enterprise/users.py:find_external_user",
                    "setup_console/enterprise_tab.py:_external_user_login", "api.py:_do_login"):
         assert needed in matchers, (needed, matchers)
-    for key in _P3_NOT_AN_ID:                       # the list stays exact
-        name, fn = key
-        tree = ast.parse((PKG / name).read_text(encoding="utf-8"))
-        assert any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == fn for n in ast.walk(tree)), key
+    present = {(rel, fn) for rel, _t, owner in trees for fn in set(owner.values())}
+    assert set(_P3_NOT_AN_ID) <= present, set(_P3_NOT_AN_ID) - present      # the list stays exact
+
+
+def test_p3_the_class_test_catches_planted_strays():
+    """The refuter's mutations: an id built with +, .join and .format in scim.py and an f-string in a new module."""
+    planted = {
+        "enterprise/scim.py": 'def _a(iss, sub):\n    return iss + "|" + sub\n\n\ndef _b(iss, sub):\n'
+                              '    return "|".join((iss, sub))\n\n\ndef _c(iss, sub):\n    return "{}|{}".format(iss, sub)\n',
+        "enterprise/ref_stray.py": 'def build(iss, sub):\n    return f"{iss}|{sub}"\n',
+    }
+    trees = []
+    for rel, src in planted.items():
+        tree = ast.parse(src)
+        owner = {}
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef):
+                for node in ast.walk(fn):
+                    owner[node] = fn.name
+        trees.append((rel, tree, owner))
+    kinds = sorted(line.rsplit(" ", 1)[1] for line in _p3_strays(trees))
+    assert kinds == ["concatenation", "concatenation", "f-string", "format", "join"], kinds
 
 
 # ---------------------------------------------------------------------------
@@ -787,12 +857,22 @@ def test_f080_known_clients_are_named_only_on_their_own_kind_of_redirect():
     text = _consent_text(c, {"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256("v" * 43),
                              "client_type": "pc-sync"})
     assert "PC sync" in text
+    for kind in ("android", "pc-sync", "Spoolwarden for Android"):
+        text = _consent_text(c, {"redirect_uri": "spoolwarden://auth/callback", "code_challenge": _s256("v" * 43),
+                                 "code_challenge_method": "S256", "client_type": kind})
+        assert "spoolwarden://auth" in text and "An app on your phone asks" in text
+
+
+def test_f080_the_app_link_never_names_an_app():
+    """Round 2 (lead ruling): any phone app can claim the custom scheme and send client_type=android, so the page
+    names no app there, not even the product's own (before: "Spoolwarden Android app")."""
+    _toggles()
+    c = _client()
+    _signed_in(c, users.create_user("pc_user", "operator", password="correct-horse-battery-1"))
     text = _consent_text(c, {"redirect_uri": "spoolwarden://auth/callback", "code_challenge": _s256("v" * 43),
                              "code_challenge_method": "S256", "client_type": "android"})
-    assert "Android app" in text and "spoolwarden://auth" in text
-    text = _consent_text(c, {"redirect_uri": "spoolwarden://auth/callback", "code_challenge": _s256("v" * 43),
-                             "code_challenge_method": "S256", "client_type": "pc-sync"})
-    assert "an unknown client" in text and "PC sync" not in text
+    ask = re.search(r"<p>([^<]*asks to sign in[^<]*)</p>", text).group(1)
+    assert "Android" not in ask and "Spoolwarden" not in ask and "an unknown client" not in ask
 
 
 def test_f080_the_real_clients_send_their_known_type():
@@ -826,10 +906,13 @@ def idp(monkeypatch):
             return {"keys": [jwk]}
         raise oidc_auth.OidcError(f"unexpected fetch {url}")
     monkeypatch.setattr(oidc_auth, "_fetch_json", fetch)
+    monkeypatch.setattr(oidc_auth, "_LOGOUT_KEY_CACHE", {})
     # the policy keeps only the issuer: the keys' address comes from discovery, as against a real provider
-    monkeypatch.setattr(oidc_auth, "discover", lambda issuer_url, ca_pem="", **kw: {
-        "issuer": ISS, "authorization_endpoint": f"{ISS}/auth", "token_endpoint": f"{ISS}/token",
-        "jwks_uri": f"{ISS}/jwks"})
+    def disc(issuer_url, ca_pem="", **kw):
+        fetched.append(f"discovery {issuer_url}")
+        return {"issuer": ISS, "authorization_endpoint": f"{ISS}/auth", "token_endpoint": f"{ISS}/token",
+                "jwks_uri": f"{ISS}/jwks"}
+    monkeypatch.setattr(oidc_auth, "discover", disc)
     return SimpleNamespace(priv=priv, jwk=jwk, fetched=fetched)
 
 
@@ -876,7 +959,7 @@ def test_f042_logout_token_for_sub_and_sid_ends_that_provider_session(idp, emitt
     r = _post_logout(_client(), _logout_token(idp))
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "no-store"
-    assert idp.fetched == [f"{ISS}/jwks"]
+    assert idp.fetched == [f"discovery {ISS}", f"{ISS}/jwks"]
     assert sessions.validate_session(b1) is None and sessions.validate_session(c1) is None
     assert sessions.validate_session(b2) is not None                # another provider session of the same user
     assert ("enterprise.session_revoked",
@@ -994,3 +1077,254 @@ def test_f042_the_endpoint_is_off_with_oidc_off(idp):
 
 def test_f042_short_sso_client_lifetime_stays():
     assert policy.DEFAULTS["sessions"]["sso_client_abs_s"] <= policy.DEFAULTS["sessions"]["client_abs_s"]
+
+
+# ---------------------------------------------------------------------------
+# Round 2 (e-sso-R01): F-042 A1-A4, F-070 guard, F-071 CA bundle, F-120 events and claim, F-086 A4
+# ---------------------------------------------------------------------------
+
+
+def _lan6():
+    cfg = config.load()
+    cfg.setdefault("web", {})["lan"] = ["127.0.0.0/8", "192.168.0.0/16", "fd00:1::/64"]
+    config.save(cfg)
+
+
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+
+
+def test_r2_f042_a1_junk_from_a_neighbour_never_blocks_the_providers_logout(idp):
+    """Refuter A1: 25 junk POSTs from another address of the /64, then the provider's valid token (before: 429)."""
+    _lan6()
+    ann, b1, c1, b2 = _oidc_sessions()
+    attacker = _client("fd00:1::66")
+    for _ in range(25):
+        attacker.post("/auth/oidc/backchannel-logout", content="logout_token=x.y.z", headers=FORM)
+    assert attacker.post("/auth/oidc/backchannel-logout", content="logout_token=x.y.z",
+                         headers=FORM).status_code == 429                       # the junk sender is limited
+    r = _post_logout(_client("fd00:1::10"), _logout_token(idp))
+    assert r.status_code == 200, r.text
+    assert sessions.validate_session(b1) is None
+
+
+def test_r2_f042_a2_valid_logouts_are_not_counted(idp):
+    """Refuter A2: the 21st valid logout from the provider got 429; only refused tokens count."""
+    ann, b1, c1, b2 = _oidc_sessions()
+    c = _client()
+    got = [_post_logout(c, _logout_token(idp, sub=f"other-{n}", sid=f"s-{n}")).status_code for n in range(25)]
+    assert got == [200] * 25
+    assert _post_logout(c, _logout_token(idp)).status_code == 200
+    assert sessions.validate_session(b1) is None
+
+
+def test_r2_f042_a3_a_pending_consent_dies_with_the_logout(idp):
+    """Refuter A3: a consent page opened from the OIDC browser session, then the provider's logout: Allow must mint
+    nothing (before: a live client token with oidc_sid='sid-1')."""
+    ann, b1, c1, b2 = _oidc_sessions()
+    c = _client()
+    c.cookies.set(sessions.SESSION_COOKIE, b1)
+    verifier = "w" * 43
+    r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
+                                             "code_challenge": _s256(verifier), "client_type": "pc-sync"},
+              follow_redirects=False)
+    assert r.status_code == 302, r.text
+    rec_id = parse_qs(urlparse(r.headers["location"]).query)["id"][0]
+    assert _post_logout(_client(), _logout_token(idp)).status_code == 200
+    r2 = c.post("/auth/client-login/consent", content=urlencode({"id": rec_id}), headers={**FORM, **ORIGIN},
+                follow_redirects=False)
+    assert r2.status_code in (401, 403) and "code=" not in r2.headers.get("location", "")
+    assert not any(p.get("oidc_sid") for p in sessions._parse_sessions_xml(
+        sessions._sessions_path().read_bytes())[1])
+
+
+def test_r2_f042_a3_consent_from_the_oidc_callback_is_dropped_too(idp, monkeypatch):
+    ext = {"external_id": users.federated_external_id(ISS, "sub-ann"), "username": "ann", "role": "viewer",
+           "email": "", "display_name": "", "groups": [], "sid": "sid-5"}
+    monkeypatch.setattr(oidc_auth, "build_auth_url", lambda cfg, redirect_uri, **kw: (
+        f"{ISS}/auth?state=st-5", {"state": "st-5", "nonce": "n"}))
+    monkeypatch.setattr(oidc_auth, "exchange_and_verify", lambda *a, **k: dict(ext))
+    c = _client("192.168.1.20")
+    r = c.get("/auth/oidc/login", params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256("w" * 43),
+                                          "code_challenge_method": "S256", "state": "s"}, follow_redirects=False)
+    assert r.status_code == 302, r.text
+    r = c.get("/auth/oidc/callback", params={"code": "c", "state": "st-5"}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith("/auth/client-login/consent?"), r.text
+    rec_id = parse_qs(urlparse(r.headers["location"]).query)["id"][0]
+    assert _post_logout(_client(), _logout_token(idp, sid="sid-5")).status_code == 200
+    r2 = c.post("/auth/client-login/consent", content=urlencode({"id": rec_id}), headers={**FORM, **ORIGIN},
+                follow_redirects=False)
+    assert r2.status_code == 403
+
+
+def test_r2_f042_a3_consent_needs_its_browser_session_alive():
+    """Any end of the browser session (here a plain revoke) stops its pending consent."""
+    _toggles()
+    u = users.create_user("pc_user", "operator", password="correct-horse-battery-1")
+    c = _client()
+    tok, sess = sessions.create_session(users.get_user(u["id"]), kind="browser", auth_method="local")
+    c.cookies.set(sessions.SESSION_COOKIE, tok)
+    r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
+                                             "code_challenge": _s256("w" * 43)}, follow_redirects=False)
+    rec_id = parse_qs(urlparse(r.headers["location"]).query)["id"][0]
+    sessions.revoke_session(sess["id"])
+    r2 = c.post("/auth/client-login/consent", content=urlencode({"id": rec_id}), headers={**FORM, **ORIGIN},
+                follow_redirects=False)
+    assert r2.status_code == 401
+
+
+def test_r2_f042_a4_a_bad_token_costs_no_outbound_call(idp):
+    """Refuter A4: discovery and the key fetch ran before the token was looked at."""
+    _oidc_sessions()
+    for bad in (_logout_token(idp, _header={"alg": "none"}), _logout_token(idp, iss="https://evil.example"),
+                _logout_token(idp, events=None), "a.b.c", _logout_token(idp, iat=int(time.time()) - 7200)):
+        assert _post_logout(_client(), bad).status_code == 400
+    assert idp.fetched == []
+
+
+def test_r2_f042_a4_keys_are_cached(idp):
+    _oidc_sessions()
+    for n in range(3):
+        assert _post_logout(_client(), _logout_token(idp, sub=f"x-{n}", sid=f"y-{n}")).status_code == 200
+    assert idp.fetched == [f"discovery {ISS}", f"{ISS}/jwks"]
+
+
+def test_r2_f042_a4_a_failed_revoke_leaves_the_token_retryable(idp, monkeypatch):
+    ann, b1, c1, b2 = _oidc_sessions()
+    token = _logout_token(idp)
+    real = sessions.revoke_sessions_by_oidc
+    calls = []
+
+    def flaky(user_id="", sid=""):
+        calls.append(sid)
+        if len(calls) == 1:
+            raise OSError("sessions store busy")
+        return real(user_id, sid)
+    monkeypatch.setattr(sessions, "revoke_sessions_by_oidc", flaky)
+    assert _post_logout(_client(), token).status_code == 500
+    assert _post_logout(_client(), token).status_code == 200          # the provider's retry is no replay
+    assert sessions.validate_session(b1) is None
+    assert _post_logout(_client(), token).status_code == 400          # now it is
+
+
+def test_r2_f070_a5_a_directory_that_hides_everyone_stops_the_pass(monkeypatch, emitted):
+    """Refuter A5: the bind account lost read rights; every DN reads as noSuchObject (before: 10 of 10 disabled)."""
+    _ldap_on()
+    made = [_ldap_user(dn=f"uid=u{i},ou=people,dc=example,dc=test", username=f"u{i}")[0] for i in range(10)]
+    _fake_dir(monkeypatch, [])
+    scheduler._sync_ldap_users(policy.load_policy())
+    assert all(users.get_user(u["id"])["active"] for u in made)
+    assert ("enterprise.sso_changed", {"provider": "ldap", "action": "sync_stopped:10/10"}) in emitted
+    assert scheduler.LDAP_SYNC_MAX_DISABLE_SHARE <= 0.5
+
+
+def test_r2_f070_a5_a_few_leavers_still_go(monkeypatch):
+    _ldap_on()
+    made = [_ldap_user(dn=f"uid=u{i},ou=people,dc=example,dc=test", username=f"u{i}")[0] for i in range(10)]
+    _fake_dir(monkeypatch, [_Entry(f"uid=u{i},ou=people,dc=example,dc=test", {"memberOf": []}) for i in range(1, 10)])
+    scheduler._sync_ldap_users(policy.load_policy())
+    assert users.get_user(made[0]["id"])["active"] is False
+    assert all(users.get_user(u["id"])["active"] for u in made[1:])
+
+
+def _ca_pem() -> str:
+    import datetime as _dt
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test CA")])
+    now = _dt.datetime.now(_dt.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - _dt.timedelta(days=1))
+            .not_valid_after(now + _dt.timedelta(days=30))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(key, hashes.SHA256()))
+    return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+
+def test_r2_f071_a7_a_ca_bundle_change_drops_the_stored_bind_password(monkeypatch):
+    """Refuter A7: the trusted CA swapped while the bind password stayed stored (lead ruling: a CA change is a
+    re-target); the stored password is not sent under the new trust."""
+    _helper_ldap_configured()
+    monkeypatch.setattr(setup_helper, "_restart_kit", lambda: None)
+    emitted = []
+    monkeypatch.setattr(setup_helper, "_emit_enterprise_event", lambda kind, **data: emitted.append((kind, data)))
+    out = setup_helper._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": _ca_pem()})
+    assert out.get("ldap_bind_password_cleared") is True
+    assert not users.get_secret("ldap_bind_pw")
+    assert ("enterprise.policy_changed", {"setting": "ldap", "state": "bind_password_cleared",
+                                          "changes": "the CA bundle changed"}) in emitted
+
+
+def test_r2_f071_a7_a_fresh_password_with_the_ca_change_is_kept(monkeypatch):
+    _helper_ldap_configured()
+    monkeypatch.setattr(setup_helper, "_restart_kit", lambda: None)
+    pem = _ca_pem()
+    setup_helper._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": pem, "ldap_bind_password": "typed-now"})
+    assert users.get_secret("ldap_bind_pw") == "typed-now"
+    setup_helper._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": pem})       # the same bundle: no change
+    assert users.get_secret("ldap_bind_pw") == "typed-now"
+
+
+def test_r2_f120_a6_a_renamed_host_is_said_every_pass(monkeypatch, emitted):
+    """Refuter A6: after a URL host change every account was skipped silently."""
+    _ldap_on()
+    u, tok = _ldap_user()
+    pol = policy.load_policy()
+    pol["ldap"]["url"] = "ldaps://dc2.example.test:636"
+    policy.save_policy(pol)
+    _fake_dir(monkeypatch, [_Entry(KIM_DN, {"memberOf": [], "nsAccountLock": ["TRUE"]})])
+    scheduler._sync_ldap_users(policy.load_policy())
+    assert ("enterprise.user_changed", {"target": "kim", "action": "ldap_sync_other_directory", "role": ""}) in emitted
+
+
+def test_r2_f120_a6_claim_rekeys_the_accounts_so_sync_sees_them(monkeypatch):
+    _ldap_on()
+    u, tok = _ldap_user()
+    pol = policy.load_policy()
+    pol["ldap"]["url"] = "ldaps://dc2.example.test:636"
+    policy.save_policy(pol)
+    with pytest.raises(users.UserError):
+        users.claim_ldap_accounts("dc2.example.test")             # the configured one itself
+    claimed = users.claim_ldap_accounts("dir.example.test")
+    assert [c["username"] for c in claimed] == ["kim"]
+    assert users.get_user(u["id"])["external_id"] == f"ldap:dc2.example.test|{KIM_DN}"
+    _fake_dir(monkeypatch, [_Entry(KIM_DN, {"memberOf": [], "nsAccountLock": ["TRUE"]})])
+    scheduler._sync_ldap_users(policy.load_policy())
+    assert users.get_user(u["id"])["active"] is False and sessions.validate_session(tok) is None
+
+
+def test_r2_f120_a6_claim_from_the_page_and_the_command_line(monkeypatch):
+    from filament_kit import cli
+    _toggles(ldap_sso=True)
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    viewer = users.create_user("val", "viewer", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["ldap"].update({**LDAP_CFG, "url": "ldaps://dc2.example.test"})
+    policy.save_policy(pol)
+    a = users.upsert_external_user("ldap", f"ldap:dir.example.test|{KIM_DN}", "kim", "viewer")
+    b = users.upsert_external_user("ldap", "ldap:old3.example.test|uid=lee,dc=example,dc=test", "lee", "viewer")
+    r = _signed_in(_client(helper=_helper_call), viewer).post("/setup/api/enterprise/ldap/claim", headers=ORIGIN,
+                                                              json={"from_host": "dir.example.test"})
+    assert r.status_code == 403
+    r = _signed_in(_client(helper=_helper_call), boss).post("/setup/api/enterprise/ldap/claim", headers=ORIGIN,
+                                                            json={"from_host": "dir.example.test"})
+    assert r.status_code == 200 and r.json()["claimed"] == ["kim"], r.text
+    assert users.get_user(a["id"])["external_id"] == f"ldap:dc2.example.test|{KIM_DN}"
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    assert cli._main(["enterprise", "ldap-claim", "ldaps://old3.example.test:636", "--yes"]) == 0
+    assert users.get_user(b["id"])["external_id"] == "ldap:dc2.example.test|uid=lee,dc=example,dc=test"
+
+
+def test_r2_f086_a4_a_hundred_addresses_never_push_out_a_neighbour():
+    """Refuter A4: one host with 100 addresses in the /64, one pending login each (before: the neighbour's went)."""
+    now = time.time()
+    oidc_auth._store_flow("victim", "n", "v", "r", now, "fd00:1::1")
+    refused = 0
+    for n in range(150):
+        try:
+            oidc_auth._store_flow(f"a{n}", "n", "v", "r", now + (n + 1) * 1e-3, f"fd00:1::{0x100 + n:x}")
+        except oidc_auth.PendingLimit:
+            refused += 1
+    assert oidc_auth._pop_flow("victim", now) is not None
+    assert refused == 150 - 99                                     # the /64 holds 100; the newcomers wait

@@ -1873,25 +1873,75 @@ def migrate_federated_ids() -> int:
         except OSError:
             # A store this process cannot write is rewritten by the other one (root helper or kit service).
             continue
-    if done:
-        log_path = _federated_ids_log_path()
-        try:
-            with _locked_file(log_path):
-                raw = _read_nofollow(log_path)
-                lines = raw.decode("utf-8").splitlines() if raw.strip() else []
-                body = [ln for ln in lines if ln.strip().startswith("<migrated ")]
-                now = _now_iso()
-                body.extend(
-                    f"  <migrated user_id={quoteattr(uid)} source={quoteattr(src)} "
-                    f"issuer={quoteattr(_strip_ctrl(iss))} at={quoteattr(now)}/>"
-                    for uid, src, iss in done
-                )
-                out = ['<?xml version="1.0" encoding="utf-8"?>', '<federated-id-migrations version="1">', *body,
-                       "</federated-id-migrations>"]
-                _write_atomic(log_path, ("\n".join(out) + "\n").encode("utf-8"), 0o640)
-        except OSError:
-            pass
+    _log_federated_rewrites(done)
     return len(done)
+
+
+def _log_federated_rewrites(done: list[tuple[str, str, str]]) -> None:
+    """Append (user id, source, issuer) rewrites to `state/enterprise/federated_ids.xml`."""
+    if not done:
+        return
+    log_path = _federated_ids_log_path()
+    try:
+        with _locked_file(log_path):
+            raw = _read_nofollow(log_path)
+            lines = raw.decode("utf-8").splitlines() if raw.strip() else []
+            body = [ln for ln in lines if ln.strip().startswith("<migrated ")]
+            now = _now_iso()
+            body.extend(
+                f"  <migrated user_id={quoteattr(uid)} source={quoteattr(src)} "
+                f"issuer={quoteattr(_strip_ctrl(iss))} at={quoteattr(now)}/>"
+                for uid, src, iss in done
+            )
+            out = ['<?xml version="1.0" encoding="utf-8"?>', '<federated-id-migrations version="1">', *body,
+                   "</federated-id-migrations>"]
+            _write_atomic(log_path, ("\n".join(out) + "\n").encode("utf-8"), 0o640)
+    except OSError:
+        pass
+
+
+def claim_ldap_accounts(old_host: str) -> list[dict]:
+    """An administrator's word that the directory once reached as `old_host` (a host name or an ldap(s):// URL) is the
+    one configured now (a domain controller renamed, F-120): its LDAP accounts are re-keyed to the configured
+    directory, so sync and sign-in find them again. Each rewrite is recorded in federated_ids.xml. Returns the
+    accounts claimed (public). Raises UserError when no directory is configured or the two are the same."""
+    from .ldap_auth import server_identity
+    raw = (old_host or "").strip()
+    old = server_identity({"url": raw if "://" in raw else f"ldap://{raw}"})
+    new = configured_issuer("ldap")
+    if not old:
+        raise UserError("Name the old directory host")
+    if not new:
+        raise UserError("No LDAP server is configured")
+    if old == new:
+        raise UserError("The old host is the directory configured now")
+    done: list[tuple[str, str, str]] = []
+    claimed: list[dict] = []
+    for path in (_ext_users_path(), _users_path()):
+        try:
+            if not any(_ldap_of(u, old) for u in _read_users_file(path)):
+                continue
+            with _locked_file(path):
+                u_list = _parse_users_xml(_read_nofollow(path))
+                changed = False
+                for u in u_list:
+                    if _ldap_of(u, old):
+                        u["external_id"] = federated_external_id(new, federated_subject(u, old))
+                        done.append((u["id"], "ldap", new))
+                        claimed.append(_public_user(u))
+                        changed = True
+                if changed:
+                    _write_atomic(path, _render_users_xml(u_list), 0o640)
+        except OSError:
+            continue        # a store this process cannot write: run the command where it can (root: the CLI)
+    _log_federated_rewrites(done)
+    return claimed
+
+
+def _ldap_of(user: dict, server: str) -> bool:
+    """Whether `user` is an LDAP account keyed on the directory `server` (`ldap_auth.server_identity`)."""
+    return not _external_id_is_bare(user) and external_id_matches(
+        user, "ldap", federated_external_id(server, federated_subject(user, server)))
 
 
 def _jit_role_kept_if_admin(found: dict, new_role: str) -> str:

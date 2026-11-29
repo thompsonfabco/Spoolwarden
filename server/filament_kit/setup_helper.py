@@ -2203,8 +2203,12 @@ def _cert_upload(req: dict) -> dict:
 
 
 def _cert_ca_bundle(req: dict) -> dict:
-    from .enterprise import certs
+    from .enterprise import certs, users
     demo.stop()
+    fresh = req.get("ldap_bind_password")
+    if fresh is not None and (not isinstance(fresh, str) or not fresh or len(fresh) > 512):
+        raise Refused(400, "ldap_bind_password must be a non-empty string", field="ldap_bind_password")
+    before = users.get_secret("ca_bundle") or ""
     try:
         if req.get("delete") or req.get("bundle") is None:
             certs.cert_ca_bundle(None)
@@ -2215,8 +2219,19 @@ def _cert_ca_bundle(req: dict) -> dict:
             certs.cert_ca_bundle(bundle)
     except (certs.CertError, ValueError) as e:
         raise Refused(400, str(e)) from e
+    out: dict = {}
+    if (users.get_secret("ca_bundle") or "") != before and users.get_secret("ldap_bind_pw"):
+        # F-071: the trust the LDAP server is checked against changed, a re-target: the stored bind password is not
+        # sent under the new trust. A fresh one given with the change replaces it, else it is removed (type it again).
+        if fresh:
+            users.set_secret("ldap_bind_pw", fresh)
+        else:
+            users.delete_secret("ldap_bind_pw")
+            out["ldap_bind_password_cleared"] = True
+            _emit_enterprise_event("enterprise.policy_changed", setting="ldap", state="bind_password_cleared",
+                                   changes="the CA bundle changed")
     _restart_kit()
-    return {}
+    return out
 
 
 def _cert_acme_renew(req: dict) -> dict:

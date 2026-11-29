@@ -17,6 +17,7 @@ Setup Console routes (mounted under /setup/api by setup_console/__init__.py):
     GET  /enterprise/sso                      redacted LDAP & SAML configuration
     POST /enterprise/ldap                     save LDAP configuration
     POST /enterprise/ldap/test                test LDAP connection
+    POST /enterprise/ldap/claim               re-key the LDAP accounts of a renamed directory host (F-120)
     POST /enterprise/saml                     save SAML configuration
     POST /enterprise/saml/idp-metadata        import SAML IdP metadata
     POST /enterprise/saml/sp-key              generate SAML SP keypair
@@ -75,10 +76,10 @@ _MAX_PENDING_STATES = 1000
 _MAX_PENDING_PER_CLIENT = pending_cap.MAX_PENDING_PER_CLIENT
 _APP_REDIRECT_URI = "spoolwarden://auth/callback"   # the Android app's PKCE callback (only with S256)
 _CLIENT_LOGIN_TTL_S = 300        # how long the "allow this sign-in" page stays valid
-# The clients the consent page names: client_type -> whether it signs in through the app link (else a loopback port).
-# Any other client_type, or a known one on the wrong kind of redirect, is shown as an unknown client: the caller never
-# chooses the words the page shows.
-_KNOWN_CLIENTS = {"pc-sync": False, "android": True}
+# The loopback clients the consent page names. Any other client_type is shown as an unknown client: the caller never
+# chooses the words the page shows. A sign-in through the app link (custom scheme) is never named: any phone app can
+# register that scheme, so the page says only that an app on the phone asks (lead ruling; no App Links this cycle).
+_KNOWN_CLIENTS = frozenset({"pc-sync"})
 _CONSENT_COOKIE = "__Host-fk_consent"   # binds an "allow this sign-in" page to the browser that signed in
 _CONSENT_LOCK = threading.Lock()
 _CONSENT: dict[str, dict] = {}   # id -> one pending client sign-in waiting for the user's Allow (single use)
@@ -107,6 +108,38 @@ def _check_rate_limit(page, request: Request, bucket: str) -> JSONResponse | Non
             headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
         )
     return None
+
+
+def _rate_limit_reply(page, request: Request, bucket: str, *, record: bool) -> JSONResponse | None:
+    """`_check_rate_limit` for a route that counts only refusals: `record=False` only looks whether the address is
+    already over the limit, `record=True` counts one refusal."""
+    pol = policy.load_policy()
+    pw_cfg = pol.get("password") or {}
+    max_hits = int(pw_cfg.get("ip_rate_max", 20))
+    window_s = int(pw_cfg.get("ip_rate_window_s", 300))
+    check = sessions.check_ip_rate_limit if record else sessions.peek_ip_rate_limit
+    retry_after = check(page._client_key(request), bucket, max_hits, window_s)
+    if retry_after > 0:
+        return JSONResponse(
+            {"error": "rate limit exceeded", "retry_after": retry_after},
+            429,
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+    return None
+
+
+def _drop_consents(user_id: str, sid: str) -> int:
+    """A back-channel logout also ends the client sign-ins still waiting on their consent page: those of the provider
+    session `sid` (of `user_id` when the token named one), or with no sid every one of `user_id`."""
+    if not sid and not user_id:
+        return 0
+    with _CONSENT_LOCK:
+        gone = [k for k, rec in _CONSENT.items()
+                if (not user_id or str(rec["user"].get("id") or "") == user_id)
+                and (not sid or str((rec.get("pkce_kw") or {}).get("oidc_sid") or "") == sid)]
+        for k in gone:
+            del _CONSENT[k]
+    return len(gone)
 
 
 def _oidc_refused(status: int, message: str, err: Exception):
@@ -1015,6 +1048,24 @@ def routes(page) -> list[tuple]:
         page.audit(request, "enterprise LDAP connection tested")
         return {"ok": True, "reachable": True, "details": details}
 
+    async def ldap_claim(request, body):
+        """The page's form of `spoolwarden enterprise ldap-claim OLD_HOST`: the directory once reached as `from_host`
+        is the one configured now, so its accounts are re-keyed to it (sync and sign-in find them again)."""
+        demo.stop()
+        caller = getattr(request.state, "enterprise_user", None)
+        if caller is not None and (caller.get("role") or "").strip().lower() != "administrator":
+            raise Refused(403, "Administrator role required")
+        from_host = _str_field(body, "from_host", required=True, max_len=512) or ""
+        try:
+            claimed = await anyio.to_thread.run_sync(users.claim_ldap_accounts, from_host)
+        except users.UserError as e:
+            raise Refused(400, str(e), field="from_host") from e
+        for u in claimed:
+            _emit("enterprise.user_changed", {"type": "hub", "id": u["username"]},
+                  {"target": u["username"], "action": "ldap_claimed", "role": ""})
+        page.audit(request, f"enterprise LDAP accounts of {from_host} claimed for the configured directory")
+        return {"ok": True, "claimed": [u["username"] for u in claimed]}
+
     async def saml_save(request, body):
         demo.stop()
         caller = getattr(request.state, "enterprise_user", None)
@@ -1231,8 +1282,10 @@ def routes(page) -> list[tuple]:
             raise Refused(400, "ca_pem is required", field="ca_pem")
         from ..enterprise import siem
         await anyio.to_thread.run_sync(siem.notice_secret_change, "ca_bundle")    # the SIEM's TLS trust changes
-        await page._helper({
+        r = await page._helper({
             "op": "cert_ca_bundle",
+            **({"ldap_bind_password": body["ldap_bind_password"]}
+               if isinstance(body.get("ldap_bind_password"), str) and body["ldap_bind_password"] else {}),
             "code": body.get("code", ""),
             "delete": remove,
             "bundle": None if remove else ca_pem,
@@ -1243,7 +1296,9 @@ def routes(page) -> list[tuple]:
             {"action": "ca_removed" if remove else "ca_installed", "subject": "", "expires": "", "fingerprint": ""},
         )
         page.audit(request, "Enterprise CA bundle updated")
-        return {"ok": True, "ca_installed": not remove}
+        # a CA change with a stored LDAP bind password removes it unless a fresh one came along (F-071)
+        return {"ok": True, "ca_installed": not remove,
+                "ldap_bind_password_cleared": bool((r or {}).get("ldap_bind_password_cleared"))}
 
     # ---------- activity ----------
     async def activity(request, body):
@@ -1708,6 +1763,7 @@ def routes(page) -> list[tuple]:
         ("/enterprise/sso", g(sso_get), "GET"),
         ("/enterprise/ldap", w(ldap_save), "POST"),
         ("/enterprise/ldap/test", w(ldap_test), "POST"),
+        ("/enterprise/ldap/claim", w(ldap_claim), "POST"),
         ("/enterprise/saml", w(saml_save), "POST"),
         ("/enterprise/saml/idp-metadata", w(saml_idp_metadata), "POST"),
         ("/enterprise/saml/sp-key", w(saml_sp_key), "POST"),
@@ -2020,16 +2076,17 @@ def _auth_endpoints(page) -> list[tuple]:
         )
 
     def _pkce_consent_reply(user: dict, client_type: str, code_challenge: str, redirect_uri: str, state: str,
-                            json_extra: dict | None = None, **pkce_kw) -> Response:
+                            json_extra: dict | None = None, *, source_session: str = "", **pkce_kw) -> Response:
         """The one place a client sign-in (PC sync, Android, any loopback client) gets its PKCE code: never at once,
         only after the user allows it on the consent page (`/auth/client-login/consent`). Every route that signs a
         client in (client-login, the SAML ACS, the OIDC callback, MFA verify) calls this instead of issuing the code.
-        The pending record is single use, lives _CLIENT_LOGIN_TTL_S, and is bound to this browser by a cookie."""
+        The pending record is single use, lives _CLIENT_LOGIN_TTL_S, and is bound to this browser by a cookie.
+        `source_session` is the browser session it came from (client-login): Allow needs that session still alive."""
         now = time.time()
         rec_id, bind = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
         rec = {"user": dict(user), "client_type": client_type or "client", "code_challenge": code_challenge.strip(),
                "redirect_uri": redirect_uri.strip(), "state": state or "", "bind": bind,
-               "exp": now + _CLIENT_LOGIN_TTL_S, "pkce_kw": pkce_kw}
+               "exp": now + _CLIENT_LOGIN_TTL_S, "pkce_kw": pkce_kw, "source_session": source_session}
         with _CONSENT_LOCK:
             for k in [k for k, v in _CONSENT.items() if v["exp"] <= now]:
                 del _CONSENT[k]
@@ -2067,21 +2124,17 @@ def _auth_endpoints(page) -> list[tuple]:
         username = str(rec["user"].get("username") or "")
         esc = html.escape
         kind = str(rec.get("client_type") or "")
-        if _KNOWN_CLIENTS.get(kind) is not app:
-            kind = ""
-        if kind == "pc-sync":
-            client_name = catalogue_text("ent_client_kind_pc_sync", "{product} PC sync")
-        elif kind == "android":
-            client_name = catalogue_text("ent_client_kind_android", "{product} Android app")
-        else:
-            client_name = catalogue_text("ent_client_kind_unknown", "an unknown client")
         if app:
             ask = catalogue_text(
                 "ent_client_login_ask_app",
-                "An app on your phone ({client}, sign-in link {host}) asks to sign in as {user}.",
-                client=client_name, host=f"{parsed.scheme}://{parsed.netloc}", user=username,
+                "An app on your phone asks to sign in as {user} through the sign-in link {host}.",
+                host=f"{parsed.scheme}://{parsed.netloc}", user=username,
             )
         else:
+            if kind in _KNOWN_CLIENTS:
+                client_name = catalogue_text("ent_client_kind_pc_sync", "{product} PC sync")
+            else:
+                client_name = catalogue_text("ent_client_kind_unknown", "an unknown client")
             ask = catalogue_text(
                 "ent_client_login_ask",
                 "A program on this computer ({client}, {host} port {port}) asks to sign in as {user}.",
@@ -2126,6 +2179,11 @@ def _auth_endpoints(page) -> list[tuple]:
         current = await anyio.to_thread.run_sync(users.get_user, str(user.get("id") or ""))
         if current is None or current.get("active") is not True:
             raise Refused(401, "not authenticated")
+        source = str(rec.get("source_session") or "")
+        if source:          # the browser session it came from was ended meanwhile (logout, revoke, back-channel)
+            live = await anyio.to_thread.run_sync(lambda: sessions.list_sessions(str(user.get("id") or "")))
+            if not any(s.get("id") == source for s in live):
+                raise Refused(401, "not authenticated")
         try:
             code = await anyio.to_thread.run_sync(
                 lambda: sessions.create_pkce_code(user, rec["client_type"], rec["code_challenge"], rec["redirect_uri"],
@@ -2180,6 +2238,7 @@ def _auth_endpoints(page) -> list[tuple]:
             saml_name_id=str(sess.get("saml_name_id") or ""),
             saml_session_index=str(sess.get("saml_session_index") or ""),
             oidc_sid=str(sess.get("oidc_sid") or ""),
+            source_session=str(sess.get("id") or ""),
         )
 
     async def saml_metadata(request: Request):
@@ -3045,7 +3104,8 @@ def _auth_endpoints(page) -> list[tuple]:
         token's signature, issuer, audience, age, event and one-time jti are the whole check."""
         demo.stop()
         no_store = {"Cache-Control": "no-store"}
-        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "oidc_backchannel_logout")
+        bucket = "oidc_backchannel_logout"      # per exact address; only refused tokens count against it
+        limited = await anyio.to_thread.run_sync(lambda: _rate_limit_reply(page, request, bucket, record=False))
         if limited is not None:
             return limited
         pol = await anyio.to_thread.run_sync(policy.load_policy)
@@ -3054,6 +3114,7 @@ def _auth_endpoints(page) -> list[tuple]:
         from ..enterprise import oidc_auth
 
         def _refuse(err: Exception) -> JSONResponse:
+            _rate_limit_reply(page, request, bucket, record=True)
             ref = secrets.token_hex(6)
             log.warning("OIDC back-channel logout refused (ref %s): %s", ref, err)
             _emit(
@@ -3087,9 +3148,13 @@ def _auth_endpoints(page) -> list[tuple]:
             target = await anyio.to_thread.run_sync(lambda: users.find_external_user("oidc", ext_id))
         revoked = 0
         if target is not None or not claims["sub"]:
-            revoked = await anyio.to_thread.run_sync(
-                lambda: sessions.revoke_sessions_by_oidc(target["id"] if target else "", claims["sid"])
-            )
+            uid = target["id"] if target else ""
+            revoked = await anyio.to_thread.run_sync(lambda: sessions.revoke_sessions_by_oidc(uid, claims["sid"]))
+            _drop_consents(uid, claims["sid"])
+        try:                # recorded only now: a revoke that failed leaves the provider's retry acceptable
+            await anyio.to_thread.run_sync(lambda: oidc_auth.remember_logout_jti(claims))
+        except oidc_auth.OidcError as e:
+            return _refuse(e)
         name = str((target or {}).get("username") or claims["sub"] or claims["sid"])
         _emit(
             "enterprise.session_revoked",

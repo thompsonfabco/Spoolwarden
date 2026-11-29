@@ -317,6 +317,9 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
     monkeypatch.setattr(cli, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setenv("SUDO_USER", "opsadmin")
     users.create_user("alice_g7", "viewer", password=PASSWORD)
+    pol = policy.load_policy()          # ldap-claim re-keys accounts to the configured directory: one must be set
+    pol["ldap"]["url"] = "ldaps://dir.example.test"
+    policy.save_policy(pol)
     commands = _enterprise_subcommands()
     assert READ_ONLY <= set(commands)
     missing = {}

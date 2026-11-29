@@ -123,6 +123,24 @@ def _check_acme_renewal(pol: dict) -> bool:
         return False
 
 
+# A pass may disable at most this share of the directory accounts it checked (at least one): a directory that suddenly
+# hides most entries (the bind account lost read rights, a wrong base DN) stops the pass instead (X-e-02, F-070).
+LDAP_SYNC_MAX_DISABLE_SHARE = 0.25
+
+
+def _sync_event(user: dict, action: str, role: str = "") -> None:
+    """One enterprise.user_changed event of the sync; never raises."""
+    try:
+        event_sink.emit(
+            "enterprise.user_changed",
+            {"type": "hub", "id": user.get("username") or user["id"]},
+            {"target": user.get("username") or user["id"], "action": action, "role": role},
+            actor={"type": "hub", "name": "scheduler"},
+        )
+    except Exception:  # noqa: BLE001
+        log.warning("Could not record the LDAP sync event %s of %s", action, user.get("username"))
+
+
 def _sync_ldap_users(pol: dict) -> int:
     toggles = pol.get("toggles") or {}
     ldap_cfg = pol.get("ldap") or {}
@@ -136,14 +154,17 @@ def _sync_ldap_users(pol: dict) -> int:
     bind_pw = users.get_secret("ldap_bind_pw") or ""
     ca_pem = users.get_secret("ca_bundle") or ""
     server = ldap_auth.server_identity(ldap_cfg)
-    synced = 0
+    checked: list[tuple[dict, dict | None]] = []
     for user in users.list_users():
         if user.get("source") != "ldap" or not user.get("active"):
             continue
         # The DN stored at sign-in ("" for a SCIM-provisioned record that holds another externalId); None when the
-        # account belongs to another directory, which this one can neither confirm nor remove.
+        # account belongs to another directory, which this one can neither confirm nor remove: said every pass, so
+        # a renamed server is seen (claim the accounts with `enterprise ldap-claim`).
         user_dn = users.ldap_dn(user, server)
         if user_dn is None:
+            log.warning("Scheduled LDAP sync: %s belongs to another directory; not checked", user.get("username"))
+            _sync_event(user, "ldap_sync_other_directory")
             continue
         try:
             status = ldap_auth.sync_user_status(
@@ -155,19 +176,33 @@ def _sync_ldap_users(pol: dict) -> int:
             )
         except Exception as exc:  # noqa: BLE001 - a failed check keeps the account as it is
             log.warning("Scheduled LDAP sync could not check %s (%s); account kept", user.get("username"), exc)
-            try:
-                event_sink.emit(
-                    "enterprise.user_changed",
-                    {"type": "hub", "id": user.get("username") or user["id"]},
-                    {"target": user.get("username") or user["id"], "action": "ldap_sync_failed", "role": ""},
-                    actor={"type": "hub", "name": "scheduler"},
-                )
-            except Exception:  # noqa: BLE001
-                log.warning("Could not record the failed LDAP check of %s", user.get("username"))
+            _sync_event(user, "ldap_sync_failed")
             continue
+        checked.append((user, status))
+
+    leavers = [u for u, status in checked if status is None or not status.get("active", False)]
+    allowed = max(1, int(LDAP_SYNC_MAX_DISABLE_SHARE * len(checked)))
+    stopped = len(leavers) > allowed
+    if stopped:
+        log.warning("Scheduled LDAP sync would disable %d of %d accounts (more than %d); no account disabled",
+                    len(leavers), len(checked), allowed)
+        try:
+            event_sink.emit(
+                "enterprise.sso_changed",
+                {"type": "hub", "id": "ldap"},
+                {"provider": "ldap", "action": f"sync_stopped:{len(leavers)}/{len(checked)}"},
+                actor={"type": "hub", "name": "scheduler"},
+            )
+        except Exception:  # noqa: BLE001
+            log.warning("Could not record the stopped LDAP sync pass")
+
+    synced = 0
+    for user, status in checked:
         try:
             synced += 1
             if status is None or not status.get("active", False):
+                if stopped:
+                    continue            # the whole pass is in doubt: nobody is disabled, the event says so
                 try:
                     users.update_user(user["id"], active=False, disabled_by="ldap_sync", deprovision=True)
                 except Exception as exc:  # noqa: BLE001 - the sessions are revoked whatever happened
