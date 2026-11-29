@@ -405,7 +405,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/api/export", "spools.import_export"),
     ("/api/labels", "spools.labels"),
     ("/api/sync", "presets.sync"),
-    ("/api/profiles", "presets.sync"),
+    ("/api/profiles", "presets.manage"),     # line, update and restore writes; the PC sync calls /api/sync only
     ("/api/undo", "analytics.undo"),
     ("/api/alerts", "system.settings"),
     ("/api/label-reader/corrections", "recent.corrections"),
@@ -442,6 +442,27 @@ def _match_subpath(rest: str, rules: tuple[tuple[str, str], ...], default: str) 
     return default
 
 
+# The printer routes' keys by the fixed segment after the printer id (`/api/printers/<id>/<segment>/...`).
+_PRINTER_SEGMENTS: dict[str, str] = {
+    "camera": "printers.camera",
+    "camera.mjpeg": "printers.camera",
+    "slots": "printers.slots",
+    "auto": "printers.slots",            # auto/choose, auto/cancel
+    "control": "printers.control",
+    "command": "printers.control",
+    "pause": "printers.control",
+    "resume": "printers.control",
+    "stop": "printers.control",
+}
+
+
+def _printer_permission(rest: str) -> str:
+    """The key of a printer route from what follows its base path: `/<id>/<segment>/...`. Only the segment after the
+    id counts, never text inside the id (ids are slugs of the owner's names: "camera-lab", "stopwatch")."""
+    parts = rest.strip("/").split("/")
+    return _PRINTER_SEGMENTS.get(parts[1] if len(parts) > 1 else "", "printers.manage")
+
+
 def route_permission(method: str, path: str) -> tuple[str, int] | None:
     """Map an HTTP method and path under `/setup/api/*`, `/api/*`, or `/intake/api/*` to `(fn_key, RO|RW)`."""
     clean_path = (path or "").split("?", 1)[0]
@@ -456,8 +477,12 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("enterprise.audit", RO)
     if clean_path == "/setup/api/export/enterprise_activity.csv":
         return ("enterprise.audit", RO)
-    if clean_path == "/setup/api/job/log":
-        return ("system.logs", RO)
+    if clean_path == "/setup/api/job/log":       # the whole job log: not for every reader of the logs
+        return ("system.logs", RW)
+    if clean_path == "/setup/api/flash/provision":   # it issues a reader token, as /setup/api/readers does
+        return ("devices.readers", RW)
+    if clean_path == "/setup/api/languages" or clean_path.startswith("/setup/api/languages/"):
+        return ("spools.inventory", RO) if need == RO else ("system.settings", RW)   # install / remove a pack
     if clean_path == "/setup/api/restore" or clean_path.startswith("/setup/api/restore/"):
         return ("system.backups", RW)
     if clean_path in ("/api/info", "/api/health", "/api/hub", "/api/status", "/intake/api/hub", "/intake/api/health", "/setup/api/overview"):
@@ -497,43 +522,9 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         if clean_path == prefix or clean_path.startswith(prefix + "/"):
             return (fn_key, need)
 
-    if clean_path == "/intake/api/printers" or clean_path.startswith("/intake/api/printers/"):
-        if clean_path.startswith("/intake/api/printers/"):
-            return (
-                _match_subpath(
-                    clean_path,
-                    (
-                        ("/camera", "printers.camera"),
-                        ("/slots", "printers.slots"),
-                        ("/auto/choose", "printers.slots"),
-                        ("/auto/cancel", "printers.slots"),
-                        ("/command", "printers.control"),
-                    ),
-                    "printers.manage",
-                ),
-                need,
-            )
-        return ("printers.manage", need)
-
-    if clean_path.startswith(("/api/printers", "/setup/api/printers")):
-        return (
-            _match_subpath(
-                clean_path,
-                (
-                    ("/camera", "printers.camera"),
-                    ("/slots", "printers.slots"),
-                    ("/auto/choose", "printers.slots"),
-                    ("/auto/cancel", "printers.slots"),
-                    ("/control", "printers.control"),
-                    ("/command", "printers.control"),
-                    ("/pause", "printers.control"),
-                    ("/resume", "printers.control"),
-                    ("/stop", "printers.control"),
-                ),
-                "printers.manage",
-            ),
-            need,
-        )
+    for base in ("/intake/api/printers", "/api/printers", "/setup/api/printers"):
+        if clean_path.startswith(base):
+            return (_printer_permission(clean_path[len(base):]), need)
 
     if clean_path.startswith(("/api/spools", "/setup/api/spools")):
         return (
