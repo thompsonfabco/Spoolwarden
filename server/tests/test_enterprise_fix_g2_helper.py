@@ -864,7 +864,7 @@ def test_r2b_backups_leave_the_seals_out():
     assert backup._excluded("etc/filament-kit", "enterprise/session_seals.xml")
     assert backup._excluded("etc/filament-kit", "enterprise/session_seals.lock")
     script = (Path(__file__).resolve().parents[2] / "install" / "backup.sh").read_text(encoding="utf-8")
-    assert "--exclude='etc/filament-kit/enterprise/session_seals.xml'" in script
+    assert "filament_kit.backup nightly-tar" in script     # the nightly is written with the same exclusion list
 
 
 def test_r3_the_per_user_session_cap_ends_the_evicted_seal():

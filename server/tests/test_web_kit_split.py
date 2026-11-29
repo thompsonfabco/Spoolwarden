@@ -402,6 +402,19 @@ def test_read_cap_is_replaced_atomically_again(kit):
     assert not list(f.parent.glob("reads.xml.*tmp*"))
 
 
-def test_backup_keeps_the_acls():
+def test_backup_keeps_the_acls(monkeypatch):
+    # the nightly is written by filament_kit/backup.py (nightly-tar), which keeps ACLs and extended attributes as GNU
+    # tar's --acls --xattrs keep them (SCHILY.acl.access, SCHILY.xattr.*)
+    from filament_kit import backup
     text = (ROOT / "install/backup.sh").read_text(encoding="utf-8")
-    assert "--acls" in text and "--xattrs" in text
+    assert "filament_kit.backup nightly-tar" in text
+    entries = ((0x01, 6, 0xFFFFFFFF), (0x02, 4, 4242), (0x04, 4, 0xFFFFFFFF), (0x10, 4, 0xFFFFFFFF),
+               (0x20, 0, 0xFFFFFFFF))
+    blob = (2).to_bytes(4, "little") + b"".join(t.to_bytes(2, "little") + bytes([p, 0]) + i.to_bytes(4, "little")
+                                                for t, p, i in entries)
+    monkeypatch.setattr(backup.os, "listxattr", lambda fd: ["system.posix_acl_access", "user.grant"], raising=False)
+    monkeypatch.setattr(backup.os, "getxattr", lambda fd, n: blob if n.startswith("system.") else b"v", raising=False)
+    got = backup._pax_attrs(0, False)
+    acl = got["SCHILY.acl.access"]
+    assert acl.startswith("user::rw-,user:") and acl.endswith(":r--,group::r--,mask::r--,other::---"), acl
+    assert got["SCHILY.xattr.user.grant"] == "v"
