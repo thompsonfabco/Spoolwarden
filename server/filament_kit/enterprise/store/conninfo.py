@@ -1,0 +1,468 @@
+"""Parse /etc/filament-kit/enterprise/database.xml and build libpq connection parameters."""
+from __future__ import annotations
+
+import os
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import defusedxml.ElementTree as DET
+from defusedxml import DefusedXmlException
+
+from ... import config
+from .errors import RoleCheckError, StoreUnavailable
+from .types import ProcessName
+
+DEFAULT_ROLES: dict[str, str] = {
+    "service_r": "sw_service_r",
+    "service_w": "sw_service_w",
+    "web_r": "sw_web_r",
+    "helper_r": "sw_helper_r",
+    "helper_w": "sw_helper_w",
+    "owner": "sw_owner",
+    "backup": "sw_backup",
+    "views": "sw_views",
+    "ctx": "sw_ctx",
+    "mint": "sw_mint",
+    "api": "sw_api",
+}
+
+LOGIN_ROLE_KEYS: tuple[str, ...] = (
+    "service_r",
+    "service_w",
+    "web_r",
+    "helper_r",
+    "helper_w",
+    "owner",
+    "backup",
+)
+
+DEFINER_ROLE_KEYS: tuple[str, ...] = ("views", "ctx", "mint", "api")
+ALL_ROLE_KEYS: tuple[str, ...] = LOGIN_ROLE_KEYS + DEFINER_ROLE_KEYS
+
+PROCESS_ROLE_MAP: dict[ProcessName, tuple[str, str | None]] = {
+    "service": ("service_r", "service_w"),
+    "web": ("web_r", None),
+    "helper": ("helper_r", "helper_w"),
+    "owner": ("owner", "owner"),
+    "backup": ("backup", None),
+}
+
+_SYSTEMD_CRED_PREFIX: dict[str, tuple[str, ...]] = {
+    "service_r": ("db_r", "service_r"),
+    "service_w": ("db_w", "service_w"),
+    "web_r": ("web_r", "db_r"),
+    "helper_r": ("helper_r",),
+    "helper_w": ("helper_w",),
+    "owner": ("owner",),
+    "backup": ("backup",),
+}
+
+DEFAULT_PREPARE_THRESHOLD: int = 5
+_UNSET = object()
+
+
+def database_xml_path() -> Path:
+    """Return the path to database.xml (respecting FK_ETC)."""
+    return config.paths().etc / "enterprise" / "database.xml"
+
+
+def restore_pending_path() -> Path:
+    """Return the path to the host restore-pending.xml marker (respecting FK_ETC)."""
+    return config.paths().etc / "enterprise" / "restore-pending.xml"
+
+
+def credentials_dir_path() -> Path:
+    """Return the default directory holding remote PostgreSQL client credentials."""
+    return config.paths().etc / "enterprise" / "db"
+
+
+def read_restore_pending_file(path: Path | None = None) -> tuple[str, str] | None:
+    """Return (restore_id, step) if restore-pending.xml exists, else None.
+
+    Fails closed: if the file exists (including a symlink or unreadable/corrupt file),
+    returns ("", "unknown") rather than None so the store stays closed.
+    """
+    target = path if path is not None else restore_pending_path()
+    try:
+        exists = target.exists() or target.is_symlink()
+    except OSError:
+        return ("", "unknown")
+    if not exists:
+        return None
+    try:
+        text = target.read_text(encoding="utf-8")
+        root = DET.fromstring(text)
+        restore_id = (root.attrib.get("restore_id") or "").strip()
+        step = (root.attrib.get("step") or "unknown").strip() or "unknown"
+        return (restore_id, step)
+    except (OSError, DefusedXmlException, ET.ParseError, ValueError):
+        return ("", "unknown")
+
+
+def _parse_prepare_threshold(raw: str | None) -> int | None:
+    if raw is None or not raw.strip():
+        return DEFAULT_PREPARE_THRESHOLD
+    norm = raw.strip().lower()
+    if norm in ("none", "off", "disabled", "false"):
+        return None
+    try:
+        val = int(norm)
+    except ValueError as exc:
+        raise RoleCheckError(
+            f"invalid prepare_threshold in database.xml: {raw!r}",
+            check="prepare_threshold",
+        ) from exc
+    if val < 0:
+        raise RoleCheckError(
+            f"prepare_threshold must be >= 0 or 'none', got {val}",
+            check="prepare_threshold",
+        )
+    return val
+
+
+def _parse_port(raw: str | None, default: int) -> int:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        port = int(raw.strip())
+    except ValueError as exc:
+        raise RoleCheckError(f"invalid port in database.xml: {raw!r}", check="port") from exc
+    if not (1 <= port <= 65535):
+        raise RoleCheckError(f"port out of range in database.xml: {port}", check="port")
+    return port
+
+
+def _parse_optional_int(raw: str | None, name: str) -> int | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise RoleCheckError(f"invalid {name} in database.xml: {raw!r}", check=name) from exc
+
+
+def _validate_remote_delegate(
+    cfg_dict: dict[str, Any],
+    *,
+    server_version_num: int | None = None,
+    server_encoding: str | None = None,
+    role_attrs: dict[str, Any] | None = None,
+) -> None:
+    """Delegate all §7.5 remote-mode security refusals to remote.validate_remote_config."""
+    try:
+        from . import remote
+    except ImportError as exc:
+        raise RoleCheckError(
+            "remote PostgreSQL validator (enterprise.store.remote) is not available",
+            check="remote_validator",
+        ) from exc
+    remote.validate_remote_config(
+        cfg_dict,
+        server_version_num=server_version_num,
+        server_encoding=server_encoding,
+        role_attrs=role_attrs,
+    )
+
+
+@dataclass(frozen=True)
+class DatabaseConfig:
+    mode: Literal["local", "remote"]
+    dbname: str
+    port: int
+    roles: dict[str, str]
+    cluster: str = "spoolwarden"
+    major: int | None = None
+    socket_dir: str = "/run/spoolwarden-db"
+    host: str = ""
+    hostaddr: str = ""
+    sslmode: str = ""
+    sslrootcert: str = ""
+    auth: str = ""
+    require_auth: str = ""
+    min_tls: str = "TLSv1.2"
+    credentials_dir: str = ""
+    prepare_threshold: int | None = DEFAULT_PREPARE_THRESHOLD
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+def parse_database_xml(xml_text: str) -> DatabaseConfig:
+    """Parse database.xml text into a validated DatabaseConfig."""
+    try:
+        root = DET.fromstring(xml_text)
+    except (DefusedXmlException, ET.ParseError) as exc:
+        raise RoleCheckError(f"invalid database.xml: {exc}", check="database_xml") from exc
+
+    if root.tag != "enterprise-database":
+        raise RoleCheckError(
+            f"unexpected database.xml root element: {root.tag!r}",
+            check="database_xml",
+        )
+
+    server_el = root.find("server")
+    if server_el is None:
+        raise RoleCheckError("database.xml missing <server> element", check="database_xml")
+
+    mode_raw = (server_el.attrib.get("mode") or "").strip().lower()
+    if mode_raw not in ("local", "remote"):
+        raise RoleCheckError(
+            f"database.xml <server mode> must be 'local' or 'remote', got {mode_raw!r}",
+            check="mode",
+        )
+    mode: Literal["local", "remote"] = "local" if mode_raw == "local" else "remote"
+
+    dbname = (server_el.attrib.get("dbname") or "spoolwarden").strip()
+    if not dbname:
+        raise RoleCheckError("database.xml dbname must not be empty", check="dbname")
+
+    default_port = 5433 if mode == "local" else 5432
+    port = _parse_port(server_el.attrib.get("port"), default_port)
+
+    pool_el = root.find("pool")
+    prep_raw = server_el.attrib.get("prepare_threshold")
+    if prep_raw is None and pool_el is not None:
+        prep_raw = pool_el.attrib.get("prepare_threshold")
+    prepare_threshold = _parse_prepare_threshold(prep_raw)
+
+    roles = dict(DEFAULT_ROLES)
+    roles_el = root.find("roles")
+    if roles_el is not None:
+        for key in ALL_ROLE_KEYS:
+            if key in roles_el.attrib:
+                val = (roles_el.attrib.get(key) or "").strip()
+                if not val:
+                    raise RoleCheckError(
+                        f"database.xml role {key!r} must not be empty",
+                        check="roles",
+                    )
+                roles[key] = val
+
+    seen_roles: dict[str, str] = {}
+    for key in ALL_ROLE_KEYS:
+        rname = roles[key]
+        if rname in seen_roles:
+            raise RoleCheckError(
+                f"duplicate role {rname!r} shared by {seen_roles[rname]!r} and {key!r}",
+                check="shared_role",
+            )
+        seen_roles[rname] = key
+
+    if mode == "local":
+        cluster = (server_el.attrib.get("cluster") or "spoolwarden").strip()
+        major = _parse_optional_int(server_el.attrib.get("major"), "major")
+        socket_dir = (server_el.attrib.get("socket_dir") or "/run/spoolwarden-db").strip()
+        if not socket_dir:
+            raise RoleCheckError("database.xml local socket_dir must not be empty", check="socket_dir")
+        raw_cfg: dict[str, Any] = {
+            "mode": "local",
+            "cluster": cluster,
+            "major": major,
+            "socket_dir": socket_dir,
+            "port": port,
+            "dbname": dbname,
+            "roles": dict(roles),
+            "prepare_threshold": prepare_threshold,
+        }
+        return DatabaseConfig(
+            mode="local",
+            dbname=dbname,
+            port=port,
+            roles=roles,
+            cluster=cluster,
+            major=major,
+            socket_dir=socket_dir,
+            prepare_threshold=prepare_threshold,
+            raw=raw_cfg,
+        )
+
+    host = (server_el.attrib.get("host") or "").strip()
+    hostaddr = (server_el.attrib.get("hostaddr") or "").strip()
+    sslmode = (server_el.attrib.get("sslmode") or "").strip()
+    sslrootcert = (server_el.attrib.get("sslrootcert") or "").strip()
+    auth = (server_el.attrib.get("auth") or "").strip().lower()
+    min_tls = (server_el.attrib.get("min_tls") or "TLSv1.2").strip()
+    credentials_dir = (server_el.attrib.get("credentials_dir") or "").strip()
+
+    explicit_require_auth = (server_el.attrib.get("require_auth") or "").strip().lower()
+    if explicit_require_auth:
+        require_auth = explicit_require_auth
+    elif auth == "cert":
+        require_auth = "none"
+    elif auth in ("scram", "scram-sha-256"):
+        require_auth = "scram-sha-256"
+    else:
+        require_auth = auth
+
+    raw_cfg = dict(server_el.attrib)
+    raw_cfg.update({
+        "mode": "remote",
+        "host": host,
+        "hostaddr": hostaddr,
+        "port": port,
+        "dbname": dbname,
+        "sslmode": sslmode,
+        "sslrootcert": sslrootcert,
+        "auth": auth,
+        "require_auth": require_auth,
+        "min_tls": min_tls,
+        "credentials_dir": credentials_dir,
+        "roles": dict(roles),
+        "prepare_threshold": prepare_threshold,
+    })
+
+    _validate_remote_delegate(raw_cfg)
+
+    return DatabaseConfig(
+        mode="remote",
+        dbname=dbname,
+        port=port,
+        roles=roles,
+        host=host,
+        hostaddr=hostaddr,
+        sslmode=sslmode,
+        sslrootcert=sslrootcert,
+        auth=auth,
+        require_auth=require_auth,
+        min_tls=min_tls,
+        credentials_dir=credentials_dir,
+        prepare_threshold=prepare_threshold,
+        raw=raw_cfg,
+    )
+
+
+def load_config(path: Path | None = None) -> DatabaseConfig:
+    """Read and parse /etc/filament-kit/enterprise/database.xml."""
+    target = path if path is not None else database_xml_path()
+    try:
+        xml_text = target.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise StoreUnavailable(
+            f"Enterprise database configuration not found: {target}",
+            reason="config_missing",
+        ) from exc
+    except OSError as exc:
+        raise StoreUnavailable(
+            f"Cannot read Enterprise database configuration {target}: {exc}",
+            reason="config_unreadable",
+        ) from exc
+    return parse_database_xml(xml_text)
+
+
+def _resolve_credential_file(cfg: DatabaseConfig, role_key: str, suffix: str) -> str:
+    """Locate a per-role remote credential in systemd CREDENTIALS_DIRECTORY or etc/enterprise/db/."""
+    cred_dir_env = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir_env:
+        cred_base = Path(cred_dir_env)
+        for prefix in _SYSTEMD_CRED_PREFIX.get(role_key, (role_key,)):
+            candidate = cred_base / f"{prefix}.{suffix}"
+            if candidate.exists():
+                return str(candidate)
+    base_dir = Path(cfg.credentials_dir) if cfg.credentials_dir else credentials_dir_path()
+    return str(base_dir / f"{role_key}.{suffix}")
+
+
+def resolve_prepare_threshold(
+    cfg: DatabaseConfig,
+    override: int | None | object = _UNSET,
+) -> int | None:
+    """Return effective psycopg prepare_threshold (None disables prepared statements for PgBouncer)."""
+    if override is not _UNSET:
+        if override is not None and (not isinstance(override, int) or isinstance(override, bool) or override < 0):
+            raise ValueError(f"prepare_threshold must be a non-negative int or None, got {override!r}")
+        return override  # type: ignore[return-value]
+    return cfg.prepare_threshold
+
+
+def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
+    """Build libpq keyword parameters for the given login role key."""
+    if role_key not in LOGIN_ROLE_KEYS:
+        raise RoleCheckError(f"unknown login role key: {role_key!r}", check="role_key")
+    user = cfg.roles[role_key]
+
+    if cfg.mode == "local":
+        return {
+            "host": cfg.socket_dir,
+            "port": str(cfg.port),
+            "dbname": cfg.dbname,
+            "user": user,
+            "application_name": f"spoolwarden-{role_key}",
+            "connect_timeout": "5",
+        }
+
+    _validate_remote_delegate(cfg.raw)
+
+    params: dict[str, str] = {
+        "host": cfg.host,
+        "port": str(cfg.port),
+        "dbname": cfg.dbname,
+        "user": user,
+        "sslmode": cfg.sslmode,
+        "sslrootcert": cfg.sslrootcert,
+        "ssl_min_protocol_version": cfg.min_tls or "TLSv1.2",
+        "gssencmode": "disable",
+        "target_session_attrs": "read-write",
+        "application_name": f"spoolwarden-{role_key}",
+        "connect_timeout": "5",
+    }
+    if cfg.hostaddr:
+        params["hostaddr"] = cfg.hostaddr
+
+    if cfg.auth == "cert":
+        params["sslcert"] = _resolve_credential_file(cfg, role_key, "crt")
+        params["sslkey"] = _resolve_credential_file(cfg, role_key, "key")
+        params["require_auth"] = "none"
+    elif cfg.auth in ("scram", "scram-sha-256"):
+        params["passfile"] = _resolve_credential_file(cfg, role_key, "pass")
+        params["require_auth"] = "scram-sha-256"
+        params["channel_binding"] = "require"
+    else:
+        raise RoleCheckError(f"unsupported remote auth mode: {cfg.auth!r}", check="auth")
+
+    return params
+
+
+def _quote_libpq_value(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    if not escaped or any(ch.isspace() or ch in "'\\" for ch in value):
+        return f"'{escaped}'"
+    return escaped
+
+
+def build_conninfo(cfg: DatabaseConfig, role_key: str) -> str:
+    """Format a libpq key=value conninfo string for the given login role key."""
+    params = build_conninfo_params(cfg, role_key)
+    return " ".join(f"{k}={_quote_libpq_value(v)}" for k, v in params.items())
+
+
+def build_connect_kwargs(
+    cfg: DatabaseConfig,
+    role_key: str,
+    *,
+    prepare_threshold: int | None | object = _UNSET,
+) -> dict[str, Any]:
+    """Return kwargs suitable for psycopg.connect / ConnectionPool(kwargs=...)."""
+    return {
+        "prepare_threshold": resolve_prepare_threshold(cfg, prepare_threshold),
+    }
+
+
+__all__ = [
+    "DEFAULT_ROLES",
+    "LOGIN_ROLE_KEYS",
+    "DEFINER_ROLE_KEYS",
+    "ALL_ROLE_KEYS",
+    "PROCESS_ROLE_MAP",
+    "DEFAULT_PREPARE_THRESHOLD",
+    "DatabaseConfig",
+    "database_xml_path",
+    "restore_pending_path",
+    "credentials_dir_path",
+    "read_restore_pending_file",
+    "parse_database_xml",
+    "load_config",
+    "resolve_prepare_threshold",
+    "build_conninfo_params",
+    "build_conninfo",
+    "build_connect_kwargs",
+]
