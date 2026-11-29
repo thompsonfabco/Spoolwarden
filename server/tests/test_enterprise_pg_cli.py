@@ -158,8 +158,8 @@ def test_db_restore_argument_validation(monkeypatch, capsys):
 
 # ---------------------------------------------------------------- 2. DB-down behaviour (§10.2)
 
-def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, capsys):
-    from filament_kit.enterprise import policy, sessions, users
+def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, capsys, tmp_path):
+    from filament_kit.enterprise import policy, sessions, store as store_mod, users
     from filament_kit.enterprise.store import audit_spool, break_glass
 
     bg_calls: list[tuple[str, dict]] = []
@@ -170,12 +170,12 @@ def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, c
         "set_login_off",
         lambda *, reason, actor: bg_calls.append(("set_login_off", {"reason": reason, "actor": actor})),
     )
-    monkeypatch.setattr(
-        break_glass,
-        "clear",
-        lambda *, actor: bg_calls.append(("clear", {"actor": actor})) or True,
-    )
-    monkeypatch.setattr(policy, "load_policy", lambda: (_ for _ in ()).throw(StoreUnavailable("pg down")))
+    # the real clear runs on a stand-in override file: it audits itself, and with the database down that is the spool
+    override = tmp_path / "break-glass.xml"
+    override.write_text('<break-glass version="1" login="off"/>', encoding="utf-8")
+    monkeypatch.setattr(break_glass, "break_glass_path", lambda: override)
+    monkeypatch.setattr(store_mod, "get", lambda proc="service": (_ for _ in ()).throw(StoreUnavailable("pg down")))
+    monkeypatch.setattr(policy, "load_policy", lambda **kw: (_ for _ in ()).throw(StoreUnavailable("pg down")))
     monkeypatch.setattr(
         event_sink,
         "emit_stored",
@@ -213,7 +213,7 @@ def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, c
     assert doc["ok"] is True
     assert doc["cleared"] is True
     assert doc["break_glass"] is False
-    assert bg_calls[-1][0] == "clear"
+    assert not override.exists()
     assert any(ev["kind"] == "enterprise.break_glass" and ev["source"] == "root" for ev in spooled)
 
 
@@ -224,7 +224,7 @@ def test_emergency_unlock_with_db_reachable_revokes_and_clears(monkeypatch, caps
     actions: list[str] = []
     pol = {"toggles": {"multiuser_login": True}}
     monkeypatch.setattr(break_glass, "set_login_off", lambda *, reason, actor: actions.append(f"bg:{reason}"))
-    monkeypatch.setattr(policy, "load_policy", lambda: pol)
+    monkeypatch.setattr(policy, "load_policy", lambda **kw: pol)
     monkeypatch.setattr(policy, "save_policy", lambda p: actions.append(f"save:{p['toggles']['multiuser_login']}") or p)
     monkeypatch.setattr(sessions, "revoke_all_sessions", lambda: actions.append("revoke_all") or 3)
     monkeypatch.setattr(sessions, "clear_seals", lambda *a, **kw: actions.append("clear_seals"))
@@ -288,9 +288,17 @@ def test_key_import_refuses_when_enterprise_db_down(monkeypatch, capsys, tmp_pat
 
 
 def test_restore_pending_error_gives_resume_or_abandon_message(monkeypatch, capsys):
-    from filament_kit.enterprise import policy
+    import contextlib
 
-    monkeypatch.setattr(policy, "load_policy", lambda: (_ for _ in ()).throw(RestorePendingError("step=loaded")))
+    from filament_kit.enterprise import policy, store as store_mod
+
+    @contextlib.contextmanager
+    def helper():
+        yield object()
+
+    fake_store = SimpleNamespace(write=SimpleNamespace(helper=helper))
+    monkeypatch.setattr(store_mod, "get", lambda proc="helper": fake_store)
+    monkeypatch.setattr(policy, "load_policy", lambda **kw: (_ for _ in ()).throw(RestorePendingError("step=loaded")))
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "enable-local-accounts", "--yes"])
     assert rc == 1
     assert db_cli.RESTORE_INCOMPLETE_MSG in " ".join(err.split())
@@ -738,15 +746,26 @@ def test_audit_export_real_pg_works_when_enterprise_module_is_off(pg_db, pg_stor
 # ---------------------------------------------------------------- 7. admins_local_only CLI
 
 def test_policy_set_admins_local_only_validates_and_saves(monkeypatch, capsys):
-    from filament_kit.enterprise import policy, users
+    import contextlib
+
+    from filament_kit.enterprise import policy, store as store_mod, users
 
     saved_pols: list[dict] = []
     audited: list[tuple[str, dict]] = []
-    monkeypatch.setattr(policy, "load_policy", lambda: {"toggles": {"local_accounts": True, "admins_local_only": False}})
-    monkeypatch.setattr(users, "list_users", lambda: [{"id": "usr_1", "source": "local", "role": "administrator", "active": True}])
-    monkeypatch.setattr(policy, "validate_policy_change", lambda pol, us: None)
-    monkeypatch.setattr(policy, "save_policy", lambda pol: saved_pols.append(pol) or pol)
-    monkeypatch.setattr(cli, "_enterprise_audit", lambda kind, data: audited.append((kind, data)))
+
+    class _Tx:
+        def event(self, kind, subject, actor, data, **kw):
+            audited.append((kind, data))
+
+    @contextlib.contextmanager
+    def helper():
+        yield _Tx()
+
+    monkeypatch.setattr(store_mod, "get", lambda proc="helper": SimpleNamespace(write=SimpleNamespace(helper=helper)))
+    monkeypatch.setattr(policy, "load_policy", lambda **kw: {"toggles": {"local_accounts": True, "admins_local_only": False}})
+    monkeypatch.setattr(users, "list_users", lambda **kw: [{"id": "usr_1", "source": "local", "role": "administrator", "active": True}])
+    monkeypatch.setattr(policy, "validate_policy_change", lambda pol, us, **kw: None)
+    monkeypatch.setattr(policy, "save_policy", lambda pol, **kw: saved_pols.append(pol) or pol)
 
     rc, out, _err = _run_cli(
         monkeypatch, capsys, ["enterprise", "policy", "set", "admins_local_only", "on", "--yes", "--json"]
@@ -763,7 +782,7 @@ def test_policy_set_admins_local_only_validates_and_saves(monkeypatch, capsys):
     monkeypatch.setattr(
         policy,
         "validate_policy_change",
-        lambda pol, us: (_ for _ in ()).throw(policy.PolicyError("demote non-local admin bob first")),
+        lambda pol, us, **kw: (_ for _ in ()).throw(policy.PolicyError("demote non-local admin bob first")),
     )
     rc, _out, err = _run_cli(
         monkeypatch, capsys, ["enterprise", "policy", "set", "admins_local_only", "on", "--yes"]

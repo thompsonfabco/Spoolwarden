@@ -395,7 +395,8 @@ def test_route_keys(method, path, expected):
 def test_the_sync_role_keeps_the_pc_sync_and_loses_preset_writes(sm):
     """The built-in sync role (PC sync service accounts) could create lines, accept updates and restore presets."""
     tok, _ = service_accounts.create_service_account("pc", "sync", expires_in_days=30)
-    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    # a service account is checked against the caller's address: a real one, not the test client's host name
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False, client=("127.0.0.1", 50000))
     assert c.get("/api/sync/state", headers=_h(tok)).status_code not in (401, 403)
     assert c.post("/api/sync/heartbeat", headers=_h(tok), json={}).status_code not in (401, 403)
     for path in ("/api/profiles/lines", "/api/profiles/updates/accept", "/api/profiles/restore-deleted"):

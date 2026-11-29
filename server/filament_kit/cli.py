@@ -6456,8 +6456,7 @@ def _cmd_enterprise_core(args) -> int:
         except StoreUnavailable:
             db_reachable = False
             output.note("Enterprise database is unreachable; break-glass file written to pause login enforcement.")
-        _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "disable_login",
-                                                     "db_reachable": "true" if db_reachable else "false"})
+        _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "disable_login"})
         if db_reachable:
             _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "disabled",
                                                             "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
@@ -6501,8 +6500,7 @@ def _cmd_enterprise_core(args) -> int:
             db_reachable = False
             output.note("Enterprise database is unreachable; break-glass file written. Sessions and lockout counters "
                         "were not cleared in the database.")
-        _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "emergency_unlock",
-                                                     "db_reachable": "true" if db_reachable else "false"})
+        _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "emergency_unlock"})
         if db_reachable:
             _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "emergency_unlock",
                                                             "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})

@@ -179,6 +179,7 @@ def _with_id_retry(
 
 from . import (  # noqa: E402
     credentials,
+    events,
     federation,
     lockout,
     ops,
@@ -187,12 +188,14 @@ from . import (  # noqa: E402
     secrets,
     service_accounts,
     sessions,
+    siem,
     signin,
     users,
 )
 
 __all__ = [
     "credentials",
+    "events",
     "federation",
     "lockout",
     "ops",
@@ -201,20 +204,8 @@ __all__ = [
     "secrets",
     "service_accounts",
     "sessions",
+    "siem",
     "signin",
     "users",
 ]
 
-
-def __getattr__(name: str) -> Any:
-    if name == "events":
-        from . import events
-
-        globals()["events"] = events
-        return events
-    if name == "siem":
-        from . import siem
-
-        globals()["siem"] = siem
-        return siem
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
