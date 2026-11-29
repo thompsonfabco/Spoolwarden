@@ -61,10 +61,17 @@ class GitHubUpdateSourceTest {
     private fun serveJson(path: String, json: String) =
         serveBytes(path, json.toByteArray(Charsets.UTF_8), "application/json")
 
-    private fun releaseJson(tag: String, includeApk: Boolean = true, sumsHash: String? = null): String {
+    private fun releaseJson(
+        tag: String,
+        includeApk: Boolean = true,
+        sumsHash: String? = null,
+        apks: List<String> = listOf("spoolwarden.apk"),
+    ): String {
         val assets = buildList {
             if (includeApk) {
-                add("""{"name":"filament-kit.apk","browser_download_url":"$baseUrl/assets/filament-kit.apk"}""")
+                for (apk in apks) {
+                    add("""{"name":"$apk","browser_download_url":"$baseUrl/assets/$apk"}""")
+                }
             }
             if (sumsHash != null) {
                 add("""{"name":"SHA256SUMS","browser_download_url":"$baseUrl/assets/SHA256SUMS"}""")
@@ -78,8 +85,8 @@ class GitHubUpdateSourceTest {
         val apkBytes = "fake-apk-payload-0.6.12".toByteArray()
         val hash = sha256(apkBytes)
         serveJson("/repos/thompsonfabco/Spoolwarden/releases/latest", releaseJson("v0.6.12", sumsHash = hash))
-        serveBytes("/assets/filament-kit.apk", apkBytes)
-        serveBytes("/assets/SHA256SUMS", "$hash  filament-kit.apk\n".toByteArray(), "text/plain")
+        serveBytes("/assets/spoolwarden.apk", apkBytes)
+        serveBytes("/assets/SHA256SUMS", "$hash  spoolwarden.apk\n".toByteArray(), "text/plain")
 
         val source = GitHubUpdateSource(apiBase = baseUrl, allowInsecureForTests = true)
         val info = source.info()
@@ -98,13 +105,51 @@ class GitHubUpdateSourceTest {
     }
 
     @Test
+    fun aReleaseOf0612OrOlderIsFoundByTheOldApkName() = runBlocking {
+        val apkBytes = "old-named-apk".toByteArray()
+        val hash = sha256(apkBytes)
+        serveJson(
+            "/repos/thompsonfabco/Spoolwarden/releases/latest",
+            releaseJson("v0.6.12", sumsHash = hash, apks = listOf("filament-kit.apk")),
+        )
+        serveBytes("/assets/filament-kit.apk", apkBytes)
+        serveBytes("/assets/SHA256SUMS", "$hash  filament-kit.apk\n".toByteArray(), "text/plain")
+
+        val source = GitHubUpdateSource(apiBase = baseUrl, allowInsecureForTests = true)
+        assertEquals("612", source.info().apkVersion)
+        val out = File(tempDir, "old.apk")
+        source.downloadApk(out) { _, _ -> }
+        assertArrayEquals(apkBytes, out.readBytes())
+    }
+
+    @Test
+    fun theNewApkNameWinsAndIsCheckedAgainstItsOwnSumsLine() = runBlocking {
+        val newApk = "new-named-apk".toByteArray()
+        val oldApk = "old-named-apk".toByteArray()
+        val sums = "${sha256(oldApk)}  filament-kit.apk\n${sha256(newApk)}  spoolwarden.apk\n"
+        serveJson(
+            "/repos/thompsonfabco/Spoolwarden/releases/latest",
+            releaseJson("v0.7.0", sumsHash = "x", apks = listOf("filament-kit.apk", "spoolwarden.apk")),
+        )
+        serveBytes("/assets/spoolwarden.apk", newApk)
+        serveBytes("/assets/filament-kit.apk", oldApk)
+        serveBytes("/assets/SHA256SUMS", sums.toByteArray(), "text/plain")
+
+        val source = GitHubUpdateSource(apiBase = baseUrl, allowInsecureForTests = true)
+        assertEquals("700", source.info().apkVersion)
+        val out = File(tempDir, "new.apk")
+        source.downloadApk(out) { _, _ -> }
+        assertArrayEquals(newApk, out.readBytes())
+    }
+
+    @Test
     fun downloadApkRejectsTamperedApkOnChecksumMismatch() = runBlocking {
         val realApk = "real-apk-bytes".toByteArray()
         val tamperedApk = "tampered-apk-bytes".toByteArray()
         val expectedHash = sha256(realApk)
         serveJson("/repos/thompsonfabco/Spoolwarden/releases/latest", releaseJson("v0.6.12", sumsHash = expectedHash))
-        serveBytes("/assets/filament-kit.apk", tamperedApk)
-        serveBytes("/assets/SHA256SUMS", "$expectedHash *filament-kit.apk\n".toByteArray(), "text/plain")
+        serveBytes("/assets/spoolwarden.apk", tamperedApk)
+        serveBytes("/assets/SHA256SUMS", "$expectedHash *spoolwarden.apk\n".toByteArray(), "text/plain")
 
         val source = GitHubUpdateSource(apiBase = baseUrl, allowInsecureForTests = true)
         source.info()
@@ -246,8 +291,8 @@ class GitHubUpdateSourceTest {
             val apkBytes = "end-to-end-apk-bytes".toByteArray()
             val hash = sha256(apkBytes)
             serveJson("/repos/thompsonfabco/Spoolwarden/releases/latest", releaseJson("v0.6.12", sumsHash = hash))
-            serveBytes("/assets/filament-kit.apk", apkBytes)
-            serveBytes("/assets/SHA256SUMS", "$hash  filament-kit.apk\n".toByteArray(), "text/plain")
+            serveBytes("/assets/spoolwarden.apk", apkBytes)
+            serveBytes("/assets/SHA256SUMS", "$hash  spoolwarden.apk\n".toByteArray(), "text/plain")
 
             val offlineHub = object : UpdateSource {
                 override suspend fun info(): ServerInfo = throw ApiError(0, "offline", "Hub offline")

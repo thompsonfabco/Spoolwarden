@@ -108,3 +108,34 @@ does not change the firewall.
 ## The command is `spoolwarden`
 
 - **The command is now `spoolwarden`.** Install and update put `spoolwarden` where `filament-kit` was; `spoolwarden --version` prints `Spoolwarden <version>`, and the help, messages and Fix lines name it. `filament-kit` still works for a time: it runs `spoolwarden` with the same arguments, input, output and exit code, and prints one line on standard error saying the name changed.
+
+## The downloads have new names
+
+The files on the Releases page now carry the Spoolwarden name, and only that name:
+
+| File | Up to 0.6.12 |
+|---|---|
+| `spoolwarden-<version>.tar.gz` (unpacks to `spoolwarden-<version>/`) | `filament-kit-<version>.tar.gz` |
+| `spoolwarden.apk` | `filament-kit.apk` |
+| `spoolwarden-sync-setup-<version>.exe` | `filament-kit-sync-setup-<version>.exe` |
+| `spoolwarden-sync-linux-x86_64-<version>.tar.gz` | `filament-kit-sync-linux-x86_64-<version>.tar.gz` |
+
+`get.sh`, `SHA256SUMS`, `SHA256SUMS.sig`, `bambu_hardware.xml`, `klipper_hardware.xml`, `library.tar.gz` and
+`fk-printer-pack.tar.gz` keep their names, and the install command stays the same.
+
+**What happens when you upgrade.**
+
+- **A Hub on 0.6.1 or newer:** nothing to do. `sudo spoolwarden update` and automatic updates find the new file.
+  Going back with `sudo spoolwarden update --rollback`, or to a version of 0.6.12 or older with `--version`, still
+  works.
+- **A Hub on 0.6.0 or older** looks only for the old name and stops with `release <version> has no
+  filament-kit-<version>.tar.gz`. Run the install command once on it:
+  `curl -fsSLO https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh && sudo bash get.sh`.
+  It updates the Hub in place and keeps your spools and settings.
+- **The Android app** updates from your Hub as before. Away from home, the 0.6.12 app finds no update on GitHub,
+  because it looks for `filament-kit.apk`; it updates the next time it reaches your Hub. From this version on the app
+  finds `spoolwarden.apk` on GitHub. To install by hand, download `spoolwarden.apk`.
+- **Slicer Sync** does not update itself: download the file with the new name and run it as before. It installs over
+  the earlier version; the programs, their folder, the scheduled task and the saved pairing keep their names.
+- **Saved links** to a download by its old name (`releases/latest/download/filament-kit.apk` and the like) stop
+  working; use the new name.

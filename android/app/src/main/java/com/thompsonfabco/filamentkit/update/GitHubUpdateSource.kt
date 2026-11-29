@@ -32,6 +32,7 @@ class GitHubUpdateSource(
     override val isGitHub: Boolean = true
 
     @Volatile private var latestApkUrl: String? = null
+    @Volatile private var latestApkName: String? = null
     @Volatile private var latestSumsUrl: String? = null
 
     override suspend fun info(): ServerInfo = withContext(Dispatchers.IO) {
@@ -71,7 +72,7 @@ class GitHubUpdateSource(
         val (major, minor, patch) = match.destructured
         val versionCode = major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()
 
-        var apkUrl: String? = null
+        val apkUrls = mutableMapOf<String, String>()
         var sumsUrl: String? = null
         val assets = root["assets"]?.jsonArray.orEmpty()
         for (item in assets) {
@@ -80,12 +81,15 @@ class GitHubUpdateSource(
             val downloadUrl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: continue
             if (!isAllowedAssetUrl(downloadUrl)) continue
             when (name) {
-                APK_ASSET_NAME -> apkUrl = downloadUrl
+                in APK_ASSET_NAMES -> apkUrls[name] = downloadUrl
                 SUMS_ASSET_NAME -> sumsUrl = downloadUrl
             }
         }
+        val apkName = APK_ASSET_NAMES.firstOrNull { it in apkUrls }
+        val apkUrl = apkName?.let { apkUrls[it] }
 
         latestApkUrl = apkUrl
+        latestApkName = apkName
         latestSumsUrl = sumsUrl
 
         ServerInfo(
@@ -102,7 +106,8 @@ class GitHubUpdateSource(
             latestApkUrl
         } ?: throw ApiError(404, "not_found", "No APK asset in latest GitHub release")
 
-        val expectedHash = latestSumsUrl?.let { fetchExpectedSha256(it) }
+        val apkName = latestApkName ?: APK_ASSET_NAMES.first()
+        val expectedHash = latestSumsUrl?.let { fetchExpectedSha256(it, apkName) }
         val part = File(to.parentFile, "${to.name}.part")
         try {
             withContext(Dispatchers.IO) {
@@ -167,7 +172,7 @@ class GitHubUpdateSource(
         }
     }
 
-    private suspend fun fetchExpectedSha256(sumsUrl: String): String? = withContext(Dispatchers.IO) {
+    private suspend fun fetchExpectedSha256(sumsUrl: String, apkName: String): String? = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(sumsUrl)
             .header("User-Agent", "Spoolwarden-Android/${BuildConfig.VERSION_NAME}")
@@ -197,7 +202,7 @@ class GitHubUpdateSource(
         } catch (e: IOException) {
             throw ApiError(0, "offline", e.message ?: "Could not download SHA256SUMS")
         }
-        SUMS_RE.find(text)?.groupValues?.get(1)
+        SUMS_RE.findAll(text).firstOrNull { it.groupValues[2] == apkName }?.groupValues?.get(1)
     }
 
     private fun isAllowedAssetUrl(url: String): Boolean {
@@ -211,11 +216,12 @@ class GitHubUpdateSource(
     }
 
     companion object {
-        private const val APK_ASSET_NAME = "filament-kit.apk"
+        /** The APK asset, preferred first: releases after 0.6.12 carry spoolwarden.apk, older ones filament-kit.apk. */
+        private val APK_ASSET_NAMES = listOf("spoolwarden.apk", "filament-kit.apk")
         private const val SUMS_ASSET_NAME = "SHA256SUMS"
         private const val MAX_SUMS_BYTES = 64 * 1024
         private val VERSION_RE = Regex("""^(0|[1-9]\d{0,3})\.(0|[1-9]\d?)\.(0|[1-9]\d?)$""")
-        private val SUMS_RE = Regex("""(?m)^([0-9a-fA-F]{64}) [ *]filament-kit\.apk\s*$""")
+        private val SUMS_RE = Regex("""(?m)^([0-9a-fA-F]{64}) [ *](\S+)\s*$""")
         private val ALLOWED_HOSTS = setOf(
             "github.com",
             "objects.githubusercontent.com",

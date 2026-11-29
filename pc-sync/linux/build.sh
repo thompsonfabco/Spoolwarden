@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the Linux PC sync package: dist/filament-kit-sync-linux-x86_64-<version>.tar.gz, holding
-#   filament-kit-sync-linux-x86_64-<version>/
+# Builds the Linux PC sync package: dist/spoolwarden-sync-linux-x86_64-<version>.tar.gz, holding
+#   spoolwarden-sync-linux-x86_64-<version>/
 #     filament-kit-sync/   the PyInstaller onedir build (pc-sync/fksync.spec)
 #     install.sh           installs it for this user (no root)
 #     uninstall.sh         removes it again (the token stays unless --purge)
@@ -15,7 +15,7 @@ die() { echo "error: $*" >&2; exit 1; }
 
 version=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' pc-sync/fksync/__init__.py)
 [ -n "$version" ] || die "no __version__ in pc-sync/fksync/__init__.py"
-name="filament-kit-sync-linux-x86_64-$version"
+name="spoolwarden-sync-linux-x86_64-$version"
 
 pyinstaller --noconfirm pc-sync/fksync.spec
 out=$(./dist/filament-kit-sync/filament-kit-sync --version)

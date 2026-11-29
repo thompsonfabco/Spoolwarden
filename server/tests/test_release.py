@@ -182,7 +182,7 @@ def test_verify_sums_needs_a_key_and_a_good_signature():
 
 def test_version_names():
     assert release.parse_version("1.20.3") == (1, 20, 3)
-    assert release.tarball_name("0.3.0") == "filament-kit-0.3.0.tar.gz"
+    assert release.tarball_name("0.3.0") == "spoolwarden-0.3.0.tar.gz"
     for bad in ("1.2", "v1.2.3", "1.2.3-rc1", "1.100.0", "01.2.3", "1.2.3/../x"):
         with pytest.raises(ReleaseError):
             release.parse_version(bad)
@@ -191,7 +191,7 @@ def test_version_names():
 # ---------------------------------------------------------------- a fake release server
 
 def make_tarball(version: str, *, extra: tarfile.TarInfo | None = None, top: str | None = None) -> bytes:
-    top = top or f"filament-kit-{version}"
+    top = top or f"spoolwarden-{version}"
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for name, data, mode in ((f"{top}/install.sh", b"#!/bin/bash\necho installed\n", 0o755),
@@ -209,8 +209,8 @@ class FakeRelease:
     /repos/o/r/releases/assets/<n> through a 302 (as GitHub does). Records every request's headers."""
 
     def __init__(self, priv, version="1.2.3", *, tamper_sig=False, tamper_tar=False, tarball=None, extra=None,
-                 unlisted=None, tamper_extra=False, drop=(), tar_unsigned=False, brand="filament-kit"):
-        """`brand`: the tarball's name prefix (the old `filament-kit` or the new `spoolwarden`);
+                 unlisted=None, tamper_extra=False, drop=(), tar_unsigned=False, brand="spoolwarden"):
+        """`brand`: the tarball's name prefix (the new `spoolwarden`, or `filament-kit` of 0.6.12 and older);
         `extra`: more assets {name: bytes}, listed in SHA256SUMS; `unlisted`: assets left out of it;
         `tamper_extra`: the extra assets are changed after SHA256SUMS was made; `drop`: assets the release does not
         carry at all; `tar_unsigned`: the (signed) SHA256SUMS does not list the tarball."""
@@ -303,8 +303,8 @@ def test_fetch_good_release(serve, key, tmp_path):
 
 
 def test_fetch_takes_the_new_tarball_name_and_still_the_old(serve, key, tmp_path):
-    assert release.tarball_names("1.2.3") == ("filament-kit-1.2.3.tar.gz", "spoolwarden-1.2.3.tar.gz")
-    assert release.tarball_name("1.2.3") == "filament-kit-1.2.3.tar.gz"          # what the kit publishes
+    assert release.tarball_names("1.2.3") == ("spoolwarden-1.2.3.tar.gz", "filament-kit-1.2.3.tar.gz")
+    assert release.tarball_name("1.2.3") == "spoolwarden-1.2.3.tar.gz"           # what releases after 0.6.12 publish
     for brand in ("filament-kit", "spoolwarden"):
         fr = serve(tarball=make_tarball("1.2.3", top=f"{brand}-1.2.3"), brand=brand)
         dl = tmp_path / brand
@@ -356,20 +356,20 @@ def test_wrong_key_refused(serve, tmp_path):
         release.fetch(tmp_path, repo="o/r", fetcher=release.Fetcher(fr.api), pubkey_b64=other)
 
 
-@pytest.mark.parametrize("dropped", ["SHA256SUMS", "SHA256SUMS.sig", "filament-kit-1.2.3.tar.gz"])
+@pytest.mark.parametrize("dropped", ["SHA256SUMS", "SHA256SUMS.sig", "spoolwarden-1.2.3.tar.gz"])
 def test_a_release_missing_an_asset_is_refused(serve, key, tmp_path, dropped):
     fr = serve(drop=(dropped,))
     with pytest.raises(ReleaseError, match=f"has no {dropped}"):
         release.fetch(tmp_path / "dl", repo="o/r", fetcher=release.Fetcher(fr.api), pubkey_b64=_pub(key))
-    assert not any(p.startswith("/dl/filament-kit") for p, _ in fr.requests)       # no tarball was fetched
+    assert not any(p.startswith("/dl/spoolwarden") for p, _ in fr.requests)        # no tarball was fetched
     assert not list((tmp_path / "dl").iterdir())
 
 
 def test_a_tarball_the_signed_sums_do_not_list_is_refused(serve, key, tmp_path):
     fr = serve(tar_unsigned=True)
-    with pytest.raises(ReleaseError, match="does not list filament-kit-1.2.3.tar.gz"):
+    with pytest.raises(ReleaseError, match="does not list spoolwarden-1.2.3.tar.gz"):
         release.fetch(tmp_path / "dl", repo="o/r", fetcher=release.Fetcher(fr.api), pubkey_b64=_pub(key))
-    assert not any(p.startswith("/dl/filament-kit") for p, _ in fr.requests)
+    assert not any(p.startswith("/dl/spoolwarden") for p, _ in fr.requests)
     assert not list((tmp_path / "dl").iterdir())
 
 
@@ -387,14 +387,14 @@ def test_no_key_no_download(serve, tmp_path):
     assert fr.requests == []
 
 
-@pytest.mark.parametrize("extra", ["../evil", "/abs", "filament-kit-1.2.3/link", "other/x"])
+@pytest.mark.parametrize("extra", ["../evil", "/abs", "spoolwarden-1.2.3/link", "other/x"])
 def test_extract_refuses_odd_entries(serve, key, tmp_path, extra):
     ti = tarfile.TarInfo(extra)
     if extra.endswith("link"):
         ti.type, ti.linkname = tarfile.SYMTYPE, "/etc/passwd"
     else:
         ti.size = 4
-    tar = tmp_path / "filament-kit-1.2.3.tar.gz"
+    tar = tmp_path / "spoolwarden-1.2.3.tar.gz"
     tar.write_bytes(make_tarball("1.2.3", extra=ti))
     with pytest.raises(ReleaseError, match="unexpected entry"):
         release.extract(tar, "1.2.3", tmp_path / "x")
@@ -402,8 +402,8 @@ def test_extract_refuses_odd_entries(serve, key, tmp_path, extra):
 
 
 def test_extract_needs_the_versions_folder(tmp_path):
-    tar = tmp_path / "filament-kit-1.2.3.tar.gz"
-    tar.write_bytes(make_tarball("1.2.3", top="filament-kit-9.9.9"))
+    tar = tmp_path / "spoolwarden-1.2.3.tar.gz"
+    tar.write_bytes(make_tarball("1.2.3", top="spoolwarden-9.9.9"))
     with pytest.raises(ReleaseError):
         release.extract(tar, "1.2.3", tmp_path / "x")
 
@@ -455,7 +455,7 @@ def test_cli_prints_only_the_folder_and_never_the_token(serve, key, tmp_path, mo
                        "--token-file", str(tok), "--keep", str(tmp_path / "keep")])
     out, err = capsys.readouterr()
     assert rc == 0
-    assert Path(out.strip()) == tmp_path / "w" / "unpacked" / "filament-kit-1.2.3"
+    assert Path(out.strip()) == tmp_path / "w" / "unpacked" / "spoolwarden-1.2.3"
     assert "SECRETVALUE" not in out + err
     assert release.verify_dir(tmp_path / "keep" / "1.2.3", "1.2.3", _pub(key)).is_file()
 
@@ -607,7 +607,7 @@ def test_make_release_tarball_passes_extract_and_the_sums_check(tmp_path, key):
     (dist / release.SIG).write_bytes(base64.b64encode(key.sign(sums)) + b"\n")
     assert release.verify_dir(dist, version, _pub(key)) == tarball
     root = release.extract(tarball, version, tmp_path / "x")
-    assert root == tmp_path / "x" / f"filament-kit-{version}"
+    assert root == tmp_path / "x" / f"spoolwarden-{version}"
     assert len(list(root.glob(f"filament_kit-{version}-*.whl"))) == 1
     assert (root / "LICENSE").is_file() and (root / "THIRD-PARTY.md").is_file()
     for rel in ("install.sh", "uninstall.sh", "install/backup.sh", "install/spoolwarden-cli.sh", "install/filament-kit-wrapper.sh",

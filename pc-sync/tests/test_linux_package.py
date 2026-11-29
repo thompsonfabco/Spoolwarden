@@ -86,7 +86,7 @@ def test_uninstall_run_keeps_the_data_unless_purge(tmp_path):
 
 def test_build_names_the_tarball():
     text = (LINUX / "build.sh").read_text(encoding="utf-8")
-    assert 'name="filament-kit-sync-linux-x86_64-$version"' in text
+    assert 'name="spoolwarden-sync-linux-x86_64-$version"' in text
     assert 'tar -C "$stage" --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"' in text
     assert "pyinstaller --noconfirm pc-sync/fksync.spec" in text
 
@@ -113,7 +113,7 @@ def test_release_builds_signs_and_publishes_the_tarball():
     assert 'pytest -n 16 --basetemp="$RUNNER_TEMP/pt" -rfEs pc-sync/tests' in job
     assert "secrets." not in job
     assert "needs: [version, server, sync, sync-linux]" in text
-    assert re.search(r'assets="[^"]*filament-kit-sync-linux-x86_64-\$VERSION\.tar\.gz', text)
+    assert re.search(r'assets="[^"]*spoolwarden-sync-linux-x86_64-\$VERSION\.tar\.gz', text)
 
 
 # --- fix round 1 ---------------------------------------------------------------------------------

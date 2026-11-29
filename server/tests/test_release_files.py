@@ -73,7 +73,7 @@ def test_release_workflow_pins_every_action_by_commit():
             assert not line or line.startswith("#") or re.fullmatch(
                 r"[\w-]+==[\w.]+ \\|    --hash=sha256:[0-9a-f]{64}( \\)?", line), line
     # M4: the sync installer is summed (one assets line now; test_release_workflow_sums_step_runs runs it)
-    assert re.search(r'assets="[^"]*filament-kit-sync-setup-\$VERSION\.exe', text)
+    assert re.search(r'assets="[^"]*spoolwarden-sync-setup-\$VERSION\.exe', text)
 
 
 def test_pc_sync_workflow():
@@ -1058,8 +1058,8 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     script = script.replace("python tools/sign_release.py sign dist/SHA256SUMS", "touch dist/SHA256SUMS.sig")
     dist = tmp_path / "dist"
     dist.mkdir()
-    for f in ("filament-kit-1.2.3.tar.gz", "filament-kit.apk", "filament-kit-sync-setup-1.2.3.exe",
-              "filament-kit-sync-linux-x86_64-1.2.3.tar.gz",
+    for f in ("spoolwarden-1.2.3.tar.gz", "spoolwarden.apk", "spoolwarden-sync-setup-1.2.3.exe",
+              "spoolwarden-sync-linux-x86_64-1.2.3.tar.gz",
               "bambu_hardware.xml", "klipper_hardware.xml", "fk-printer-pack.tar.gz") + (("library.tar.gz",) if with_library else ()):
         (dist / f).write_bytes(f.encode())
     (tmp_path / "get.sh").write_text("#!/bin/sh\n", encoding="utf-8")
@@ -1075,10 +1075,13 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     assert "library.tar.gz" in listed
     files = out.read_text()
     assert "dist/library.tar.gz" in files
-    for f in ("dist/filament-kit-1.2.3.tar.gz", "dist/get.sh", "dist/SHA256SUMS.sig", "dist/bambu_hardware.xml",
-              "dist/filament-kit-sync-linux-x86_64-1.2.3.tar.gz"):
+    for f in ("dist/spoolwarden-1.2.3.tar.gz", "dist/get.sh", "dist/SHA256SUMS.sig", "dist/bambu_hardware.xml",
+              "dist/spoolwarden-sync-linux-x86_64-1.2.3.tar.gz"):
         assert f in files
-    assert "filament-kit-sync-linux-x86_64-1.2.3.tar.gz" in listed     # the Linux PC sync is signed too
+    assert "spoolwarden-sync-linux-x86_64-1.2.3.tar.gz" in listed     # the Linux PC sync is signed too
+    assert "filament-kit-1.2.3.tar.gz" not in listed + files            # the tarball under the new name only
+    assert "spoolwarden.apk" in listed and "filament-kit.apk" not in listed + files     # the APK too
+    assert "filament-kit-sync-" not in listed + files                    # and both PC sync downloads
 
 
 # --- final review M12: get.sh on an existing install waits for no printer job, as the updater does ---------------

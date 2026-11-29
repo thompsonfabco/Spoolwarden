@@ -224,7 +224,7 @@ def test_uninstall_with_the_running_versions_copy_says_nothing_extra(tmp_path, f
 def test_uninstall_without_a_kept_release_says_how_to_get_one(tmp_path, fake_release, capsys):
     assert cli.cmd_uninstall(purge=False, yes=True, run=lambda cmd: 0) == 1
     err = capsys.readouterr().err
-    assert "no copy of a release is kept" in err and "filament-kit-1.2.0.tar.gz" in err and "./uninstall.sh" in err
+    assert "no copy of a release is kept" in err and "spoolwarden-1.2.0.tar.gz" in err and "./uninstall.sh" in err
 
 
 def _verify_fails_for(monkeypatch, *versions):

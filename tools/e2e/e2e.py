@@ -150,6 +150,13 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def tarball_in(dist: Path, version: str) -> str | None:
+    """The release tarball make_release.sh wrote to `dist`: spoolwarden-<v>.tar.gz, or filament-kit-<v>.tar.gz from a
+    tag of 0.6.12 or older (--previous)."""
+    return next((n for n in (f"spoolwarden-{version}.tar.gz", f"filament-kit-{version}.tar.gz")
+                 if (dist / n).is_file()), None)
+
+
 def installed_version() -> str | None:
     if not VENV_PY.exists():
         return None
@@ -266,7 +273,7 @@ class Releases:
         env = dict(self.build_env(), FK_DIST=str(dist), FK_NO_APP="1", FK_LIBRARY_SRC=str(self.work / "no-library"))
         r = self.run.sh(["bash", str(tree / "tools" / "make_release.sh")], name=f"make-release-{version}", env=env,
                         cwd=tree)
-        if r.returncode or not (dist / f"filament-kit-{version}.tar.gz").is_file():
+        if r.returncode or not tarball_in(dist, version):
             raise Fail(f"make_release.sh {version} failed: {r.stderr[-800:]}")
         self.built[version] = dist
         if self.tree is None:
@@ -299,7 +306,7 @@ class Releases:
         dist = self.work / f"dist-{tag}"
         env = dict(self.build_env(), FK_DIST=str(dist), FK_NO_APP="1", FK_LIBRARY_SRC=str(self.work / "no-library"))
         r = self.run.sh(["bash", str(tree / "tools" / "make_release.sh")], name=f"make-release-{tag}", env=env, cwd=tree)
-        if r.returncode or not (dist / f"filament-kit-{m[1]}.tar.gz").is_file():
+        if r.returncode or not tarball_in(dist, m[1]):
             raise Fail(f"make_release.sh of {tag} failed: {r.stderr[-800:]}")
         self.previous_built[tag] = (tree, m[1], dist)
         return self.previous_built[tag]
@@ -313,7 +320,7 @@ class Releases:
         out = self.www / "dl" / repo / version
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
-        tar = f"filament-kit-{version}.tar.gz"
+        tar = tarball_in(dist, version)
         shutil.copy2(dist / tar, out / tar)
         (out / "bambu_hardware.xml").write_bytes(hardware if hardware is not None
                                                  else (dist / "bambu_hardware.xml").read_bytes())
@@ -528,7 +535,7 @@ class E2E:
         run.check(sc, "spoolwarden status exits 0", st.returncode == 0, st.stdout[-1500:])
         kept = OPT / "releases" / self.v1
         run.check(sc, "verified release kept for rollback",
-                  sorted(os.listdir(kept)) == ["SHA256SUMS", "SHA256SUMS.sig", f"filament-kit-{self.v1}.tar.gz"]
+                  sorted(os.listdir(kept)) == ["SHA256SUMS", "SHA256SUMS.sig", f"spoolwarden-{self.v1}.tar.gz"]
                   if kept.is_dir() else False, str(kept))
 
     # ---- the host state a scenario starts from

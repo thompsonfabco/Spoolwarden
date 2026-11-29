@@ -42,7 +42,7 @@ def test_a_nightly_is_replaced_by_the_latest_release(env, srv, monkeypatch, caps
     monkeypatch.setattr(updates, "version_text", lambda: "1.0.0-nightly.20261110")
     run = Runner()
     assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=run) == 0
-    assert run.installed == ["filament-kit-1.0.0"]
+    assert run.installed == ["spoolwarden-1.0.0"]
     assert "Installed 1.0.0. The Hub is back." in capsys.readouterr().out
 
 
@@ -56,7 +56,7 @@ def test_a_newer_nightly_is_replaced_by_the_older_release(env, srv, monkeypatch,
     monkeypatch.setattr(updates, "_install_older", lambda cfg, v, run: older.append(v) or real(cfg, v, run))
     run = Runner()
     assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=run) == 0
-    assert run.installed == ["filament-kit-1.0.0"] and older == ["1.0.0"]
+    assert run.installed == ["spoolwarden-1.0.0"] and older == ["1.0.0"]
     assert "going back to the signed release 1.0.0 (older than this nightly's 1.1.0)" in capsys.readouterr().out
 
 

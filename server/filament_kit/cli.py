@@ -5542,7 +5542,7 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False) -> int:
     if kept is None:
         ver = updates.current_version()
         output.error("no copy of a release is kept, so there is no removal script to run.",
-                     f"download filament-kit-{ver}.tar.gz from the releases page, unpack it, then in its folder run:",
+                     f"download spoolwarden-{ver}.tar.gz from the releases page, unpack it, then in its folder run:",
                      cmd="sudo ./uninstall.sh" + (" --purge" if purge else ""))
         return 1
     if purge:
