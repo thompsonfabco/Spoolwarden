@@ -710,6 +710,52 @@ def account_lock(name: str) -> threading.Lock:
         return lock
 
 
+def client_network(client: str) -> str:
+    """The network a client's failures are counted under (IPv4 /24, IPv6 /64)."""
+    return _client_network(client)
+
+
+def login_precheck(*, name: str = "", user_id: str = "", client: str = "",
+                   policy: dict | None = None) -> tuple[bool, bool]:
+    """`(refuse, clean)` for a try at the account(s) named `name` (or `user_id`) from `client`, read-only.
+
+    `refuse`: the try would be refused anyway (an ordinary account or typed name locked, or this network's own
+    administrator delay running), so it is answered before it queues. `clean`: this network has no recent failures for
+    the account, so the try takes the priority lane of `login_gate`.
+    """
+    lock_max, lock_window = _lock_limits(policy)
+    clean_name = _strip_ctrl(name).strip().lower()
+    keys: list[tuple[str, bool]] = []
+    for u in _load_merged_users():
+        if (user_id and u["id"] == user_id) or (clean_name and u["username"].lower() == clean_name):
+            admin = _is_admin_role(u.get("role", ""))
+            keys.append((u["id"], admin))
+            if u.get("source") == "ldap":
+                keys.append((lockout_key_for_name(u["username"]), admin))
+    if not keys and clean_name:
+        keys.append((lockout_key_for_name(clean_name), False))
+    path = _lockouts_path()
+    try:
+        with _locked_file(path, readonly=True):
+            lockouts = _load_lockouts(path, writable=False)
+    except OSError:
+        return False, True
+    now = time.time()
+    refuse = False
+    clean = True
+    for key, admin in keys:
+        if admin:
+            raw = lockouts.get(_net_key(key, client), []) if client else []
+        else:
+            raw = lockouts.get(key, [])
+        fails = [t for t in raw if t > now - _horizon(lock_window, admin=admin)]
+        if fails:
+            clean = False
+        if _must_wait(fails, now, lock_max, admin=admin):
+            refuse = True
+    return refuse, clean
+
+
 def tarpit_seconds(*, name: str = "", user_id: str = "", policy: dict | None = None) -> float:
     """The account-wide slow-down owed before the next try at an administrator account (by login name or id); 0 for
     any other account. The caller sleeps it on the event loop inside the account's gate (`login_gate`)."""

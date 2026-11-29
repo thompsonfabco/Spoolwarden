@@ -1552,9 +1552,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if len(username) > enterprise.users.MAX_USERNAME_LEN:
             raise BadRequest("username is too long", "username")
 
-        def _do_login() -> dict | JSONResponse:
+        def _login_prelude() -> tuple[JSONResponse | None, str, bool]:
+            """The cheap refusals, before the try queues for its account: the address's rate limit, then a locked
+            account or this network's own administrator delay (answered as a wrong password, same work)."""
             pol = enterprise.policy.load_policy()
-            toggles = pol.get("toggles") or {}
             pw_cfg = pol.get("password") or {}
             client_ip = SetupPage._effective_client_ip(request)
             retry_after = enterprise.sessions.check_ip_rate_limit(
@@ -1568,7 +1569,28 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
                     status_code=429,
                     headers={"Retry-After": str(retry_after)},
-                )
+                ), client_ip, False
+            refuse, clean = enterprise.users.login_precheck(name=username.strip(), client=client_ip, policy=pol)
+            if refuse:
+                enterprise.users.dummy_verify(password)
+                enterprise.users.directory_lookup_only(username.strip(), pol)
+                try:
+                    event_sink.emit(
+                        "auth.login_failed",
+                        {"type": "hub", "id": username.strip()},
+                        {"username": username.strip(), "method": "local", "ip": client_ip, "reason": "locked"},
+                        actor={"type": "hub", "id": "", "name": ""},
+                    )
+                except Exception:
+                    pass
+                return _err(401, "invalid_credentials", "Invalid username or password"), client_ip, False
+            return None, client_ip, clean
+
+        def _do_login() -> dict | JSONResponse:
+            pol = enterprise.policy.load_policy()
+            toggles = pol.get("toggles") or {}
+            pw_cfg = pol.get("password") or {}
+            client_ip = SetupPage._effective_client_ip(request)
             uname = username.strip()
             user = None
             auth_method = "local"
@@ -1713,8 +1735,17 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
 
         from .enterprise import login_gate
         try:
-            # one try at a time per account, waited for on the event loop (no worker thread held while waiting)
-            async with login_gate.account_gate(username):
+            refused, pre_ip, pre_clean = await run_in_threadpool(_login_prelude)
+        except Exception as e:  # noqa: BLE001 - auth errors return 401
+            return _err(401, "invalid_credentials", str(e) or "invalid username or password")
+        if refused is not None:
+            return refused
+        try:
+            # one try at a time per account, waited for on the event loop (no worker thread held while waiting), in
+            # the lane of its client network: a network with no recent failures is served first, never refused
+            async with login_gate.account_gate(
+                username, enterprise.users.client_network(pre_ip), clean=pre_clean,
+            ):
                 delay = await run_in_threadpool(lambda: enterprise.users.tarpit_seconds(name=username))
                 await login_gate.slow_down(username, delay)
                 res = await run_in_threadpool(_do_login)
@@ -1753,7 +1784,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         from . import enterprise
         from .setup_page import SetupPage
 
-        def _do_mfa_verify() -> dict | JSONResponse:
+        def _mfa_prelude() -> tuple[JSONResponse | None, dict | None, str, bool]:
+            """The cheap refusals before the verification queues: the address's rate limit, then this network's own
+            administrator delay or a locked account."""
             pol = enterprise.policy.load_policy()
             pw_cfg = pol.get("password") or {}
             client_ip = SetupPage._effective_client_ip(request)
@@ -1768,7 +1801,19 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": retry_after},
                     status_code=429,
                     headers={"Retry-After": str(retry_after)},
-                )
+                ), None, client_ip, False
+            pre = enterprise.sessions.peek_mfa_challenge(mfa_token.strip())
+            if pre is None:
+                return None, None, client_ip, False
+            refuse, clean = enterprise.users.login_precheck(user_id=pre["user_id"], client=client_ip, policy=pol)
+            if refuse:
+                return _err(429, "account_locked", "account is temporarily locked due to failed attempts"), pre, client_ip, False
+            return None, pre, client_ip, clean
+
+        def _do_mfa_verify() -> dict | JSONResponse:
+            pol = enterprise.policy.load_policy()
+            pw_cfg = pol.get("password") or {}
+            client_ip = SetupPage._effective_client_ip(request)
             tok = mfa_token.strip()
             # the account's gate (async, in the route) and lock are held across the check, never the challenge lock
             pre = enterprise.sessions.peek_mfa_challenge(tok)
@@ -1886,11 +1931,14 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return out
 
         from .enterprise import login_gate
-        pre = await run_in_threadpool(enterprise.sessions.peek_mfa_challenge, mfa_token.strip())
+        refused, pre, pre_ip, pre_clean = await run_in_threadpool(_mfa_prelude)
+        if refused is not None:
+            return refused
         try:
-            # one verification at a time per account, waited for on the event loop; the administrator slow-down is
-            # slept here, never under the challenge lock every user's verification needs
-            async with (login_gate.account_gate(pre["username"]) if pre is not None else contextlib.nullcontext()):
+            # one verification at a time per account, waited for on the event loop, in its client network's lane; the
+            # administrator slow-down is slept here, never under the challenge lock every user's verification needs
+            async with (login_gate.account_gate(pre["username"], enterprise.users.client_network(pre_ip), clean=pre_clean)
+                        if pre is not None else contextlib.nullcontext()):
                 if pre is not None:
                     delay = await run_in_threadpool(lambda: enterprise.users.tarpit_seconds(user_id=pre["user_id"]))
                     await login_gate.slow_down(pre["username"], delay)

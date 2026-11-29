@@ -915,14 +915,12 @@ def test_z2_a_queue_at_one_admin_never_holds_the_thread_pool(api_app, monkeypatc
     assert admin_still_held, "the unrelated login waited for the admin's queue"
     assert probe["peak"] == 1
     assert {r.status_code for r in results} == {401}
-    refused = [r for r in results if "retry-after" in r.headers]
-    assert len(refused) >= 45 - 1 - login_gate.MAX_WAITING_PER_ACCOUNT
     assert all(r.json()["error"] == "invalid_credentials" for r in results)
 
 
 def test_z2_console_parallel_tries_one_verifier_at_a_time_and_a_bounded_queue():
-    """12 parallel console tries at one admin from 12 networks: one in the verifier at a time; past the queue cap the
-    rest get the wrong-password answer at once."""
+    """12 parallel console tries at one admin from one network: one in the verifier at a time; past that network's
+    queue cap the rest get the wrong-password answer at once."""
     import asyncio
 
     _toggles()
@@ -947,22 +945,22 @@ def test_z2_console_parallel_tries_one_verifier_at_a_time_and_a_bounded_queue():
     app = Starlette(routes=page.routes())
 
     async def main():
-        tries = [asyncio.ensure_future(_asgi_post(app, f"192.168.{40 + i}.5", "/auth/login",
+        tries = [asyncio.ensure_future(_asgi_post(app, "192.168.40.5", "/auth/login",
                                                   {"username": "boss6", "password": "wrong-password-1"}, ORIGIN))
                  for i in range(12)]
         refused_early = 0
         for _ in range(1000):
             refused_early = sum(1 for t in tries if t.done())
-            if refused_early >= 12 - 1 - login_gate.MAX_WAITING_PER_ACCOUNT:
+            if refused_early >= 12 - 1 - login_gate.MAX_WAITING_PER_NETWORK:
                 break
             await asyncio.sleep(0.01)
         go.set()
         return refused_early, await asyncio.gather(*tries)
 
     refused_early, results = asyncio.run(main())
-    assert refused_early == 12 - 1 - login_gate.MAX_WAITING_PER_ACCOUNT
+    assert refused_early == 12 - 1 - login_gate.MAX_WAITING_PER_NETWORK
     assert probe["peak"] == 1
-    assert probe["entries"] == 1 + login_gate.MAX_WAITING_PER_ACCOUNT
+    assert probe["entries"] == 1 + login_gate.MAX_WAITING_PER_NETWORK
     assert {r.status_code for r in results} == {401}
     assert {r.json()["error"] for r in results} == {"Invalid username or password"}
 
@@ -1015,3 +1013,164 @@ def test_z2_user_b_mfa_completes_while_admin_a_is_held_in_its_slow_down(api_app,
     assert rb.status_code == 401
     assert b_done_while_a_held
     assert ra.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Round 6 (F-039): cheap refusals before the queue, a queue cap per (account, network), and a priority lane for a
+# network with no recent failures: another network's queue never refuses the administrator. Ordering only.
+# ---------------------------------------------------------------------------
+
+
+def _dirty(key: str, ip: str) -> None:
+    """One recent failure for `key` from `ip`'s network (that network is then not clean, and not yet delayed)."""
+    lockouts = _lockouts()
+    lockouts[users._net_key(key, ip)] = [time.time() - 30]
+    users._write_atomic(users._lockouts_path(), users._render_lockouts_xml(lockouts), 0o640)
+
+
+async def _no_slow(name, seconds):
+    return None
+
+
+async def _until(pred, rounds: int = 1000) -> bool:
+    import asyncio
+
+    for _ in range(rounds):
+        if pred():
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
+def _run_lane_attack(app, path: str, attack_ip: str, attack_body, clean_ip: str, clean_body, hdr, account: str,
+                     inflight: int, held: threading.Event, entered: list):
+    """`inflight` tries from one network with the first held in the verifier, then one try from a clean network."""
+    import asyncio
+
+    async def main():
+        attackers = [asyncio.ensure_future(_asgi_post(app, attack_ip, path, attack_body(i), hdr)) for i in range(inflight)]
+        await _until(lambda: entered)
+        queued = getattr(login_gate, "queued", None)
+        await _until(lambda: queued is not None and queued(account) >= min(inflight - 1, 3), 300)
+        clean = asyncio.ensure_future(_asgi_post(app, clean_ip, path, clean_body, hdr))
+        await _until(lambda: clean.done() or (queued is not None and queued(account) >= min(inflight - 1, 3) + 1), 300)
+        held.set()
+        return await clean, await asyncio.gather(*attackers)
+
+    return asyncio.run(main())
+
+
+def test_y1_console_four_in_flight_from_one_address_never_refuse_a_clean_network(monkeypatch):
+    """Before: 4 console tries in flight from one address filled the account queue; the admin's right password from a
+    clean network got the queue-full 401."""
+    _toggles()
+    pw = "Tq7-zebra-lantern-81"
+    admin = users.create_user("boss8", "administrator", password=pw)
+    _dirty(admin["id"], "192.168.202.1")
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    held, entered = threading.Event(), []
+
+    def verify(req):
+        entered.append(req["password"])
+        if len(entered) == 1:
+            held.wait(20)
+        if req["password"] == pw:
+            return {"ok": True, **setup_helper._enterprise_auth_local(req)}
+        return {"ok": False, "status": 401, "error": "Invalid username or password"}
+
+    page = setup_page.SetupPage(helper=_RealHelper(verify_hook=verify), hosts=lambda: {"workshop-hub"})
+    app = Starlette(routes=page.routes())
+    clean, _ = _run_lane_attack(app, "/auth/login", "192.168.202.1",
+                                lambda i: {"username": "boss8", "password": "wrong-password-1"},
+                                "192.168.79.5", {"username": "boss8", "password": pw}, ORIGIN, "boss8", 4, held, entered)
+    assert clean.status_code == 200, clean.text
+    assert entered[1] == pw
+
+
+def test_y1_kit_api_five_in_flight_from_one_address_never_refuse_a_clean_network(api_app, monkeypatch):
+    """Before: 5 kit API tries in flight from one address left the admin's right password from a clean network refused."""
+    _toggles()
+    pw = "Tq7-zebra-lantern-82"
+    admin = users.create_user("boss9", "administrator", password=pw)
+    _dirty(admin["id"], "10.202.0.1")
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    held, entered = threading.Event(), []
+    real = users.authenticate_local
+
+    def probe(username, password, *a, **kw):
+        if (username or "").strip().lower() == "boss9":
+            entered.append(password)
+            if len(entered) == 1:
+                held.wait(20)
+        return real(username, password, *a, **kw)
+
+    monkeypatch.setattr(users, "authenticate_local", probe)
+    clean, _ = _run_lane_attack(api_app, "/api/auth/login", "10.202.0.1",
+                                lambda i: {"username": "boss9", "password": "wrong-password-1"},
+                                "10.79.0.5", {"username": "boss9", "password": pw}, {}, "boss9", 5, held, entered)
+    assert clean.status_code == 200, clean.text
+    assert entered[1] == pw
+
+
+def test_y1_ldap_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatch):
+    """The directory path: an LDAP administrator's right password from a clean network gets in past the queue."""
+    _ldap_on()
+    pol = policy.load_policy()
+    pol["ldap"]["jit_provision"] = False
+    policy.save_policy(pol)
+    dn = "uid=lboss,ou=people,dc=example,dc=test"
+    users.create_user("lboss", "administrator", source="ldap", external_id=dn)
+    _dirty(users.lockout_key_for_name("lboss"), "10.203.0.1")
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    held, entered = threading.Event(), []
+
+    def fake(uname, password, cfg, bind_pw="", ca_pem="", before_bind=None):
+        if before_bind is not None:
+            before_bind(dn)
+        entered.append(password)
+        if len(entered) == 1:
+            held.wait(20)
+        if password != "Dir-Password-2026!":
+            raise ldap_auth.LdapError("Invalid username or password")
+        return {"external_id": dn, "username": uname, "role": "operator", "display_name": "L", "email": ""}
+
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", fake)
+    clean, _ = _run_lane_attack(api_app, "/api/auth/login", "10.203.0.1",
+                                lambda i: {"username": "lboss", "password": "wrong-password-1"},
+                                "10.80.0.5", {"username": "lboss", "password": "Dir-Password-2026!"}, {}, "lboss", 5,
+                                held, entered)
+    assert clean.status_code == 200, clean.text
+    assert entered[1] == "Dir-Password-2026!"
+
+
+@pytest.mark.parametrize("route", ["api", "console"])
+def test_y1_mfa_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatch, route):
+    """Both MFA routes: the admin's right code from a clean network is verified past another network's queue."""
+    _toggles()
+    admin = users.create_user("boss10", "administrator", password="Tq7-zebra-lantern-83")
+    secret = _enrol(admin["id"])
+    _dirty(admin["id"], "192.168.204.1")
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    held, entered = threading.Event(), []
+    real = mfa.verify_user_mfa
+    good = mfa.totp_code(secret)
+
+    def probe(uid, code):
+        entered.append(code)
+        if len(entered) == 1:
+            held.wait(20)
+        return real(uid, code)
+
+    monkeypatch.setattr(mfa, "verify_user_mfa", probe)
+    pub = users.get_user(admin["id"])
+    tokens = [sessions.create_mfa_challenge(pub, "local") for _ in range(6)]
+    if route == "api":
+        app, path, hdr = api_app, "/api/auth/mfa/verify", {}
+    else:
+        page = setup_page.SetupPage(helper=_RealHelper(), hosts=lambda: {"workshop-hub"})
+        app, path, hdr = Starlette(routes=page.routes()), "/auth/mfa/verify", ORIGIN
+    clean, _ = _run_lane_attack(app, path, "192.168.204.1",
+                                lambda i: {"mfa_token": tokens[i], "code": _wrong_code(secret)},
+                                "192.168.81.5", {"mfa_token": tokens[5], "code": good}, hdr, "boss10", 5, held, entered)
+    assert clean.status_code == 200, clean.text
+    assert entered[1] == good
