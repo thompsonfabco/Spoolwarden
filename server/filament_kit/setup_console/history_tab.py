@@ -151,11 +151,16 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
     else:
         writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details"))
     from ..enterprise import siem
+    store = events.store()
+    event_sink.record_chain_start(store)        # E10: where each kind's chain starts, recorded before it is read
+    starts = event_sink.chain_starts(store)
     for ev in all_events:
         cells = siem.export_cells(ev)           # every shown column built from hashed fields: verify rebuilds them
         row = [cells[k] for k in siem.EXPORT_COLUMNS]
         if ent_on:
-            row.append(_safe_csv_cell(ev.get("prev_hash", "")))
+            outside = not ev.get("entry_hash") and int(ev.get("id") or 0) < starts.get(str(ev.get("kind")), 0)
+            # written before chaining covered its kind (E10): marked outside the chain, never shown as chained
+            row.append(siem.OUTSIDE_CHAIN if outside else _safe_csv_cell(ev.get("prev_hash", "")))
             row.append(_safe_csv_cell(ev.get("entry_hash", "")))
             row.append(_safe_csv_cell(events.chain_payload(ev) if ev.get("entry_hash") else ""))
         writer.writerow(row)

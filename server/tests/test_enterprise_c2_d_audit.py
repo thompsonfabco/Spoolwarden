@@ -45,6 +45,8 @@ def enterprise_env(tmp_path, monkeypatch):
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    (tmp_path / "backups").mkdir(exist_ok=True)
+    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
@@ -54,6 +56,8 @@ def enterprise_env(tmp_path, monkeypatch):
     monkeypatch.setattr(siem, "_retry_at", 0.0, raising=False)
     monkeypatch.setattr(siem, "_last_anchor", 0.0, raising=False)
     monkeypatch.setattr(siem, "_since_hint", None, raising=False)
+    monkeypatch.setattr(siem, "_mem_cursor", None, raising=False)
+    monkeypatch.setattr(siem, "_cursor_error", "", raising=False)
     setup_code.write(CODE)
     setup_helper._REPLY_EVENTS.clear()
     event_sink.set_sink(event_sink.StoreSink())
@@ -248,10 +252,7 @@ def test_f073_a_poison_event_is_set_aside_with_a_gap_and_the_head_moves_on(monke
                  {"setting": "poison", "state": "saved"})
     bad = events.store().last_id()
     _policy_events(2)
-    for _ in range(_QUARANTINE_AFTER - 1):
-        assert siem._pump() is False
-        assert not sent
-    assert siem._pump() is True
+    assert siem._pump() is True             # the target takes a probe: the refused event is judged at once
     gaps = [e for e in sent if e["kind"] == "siem.gap"]
     assert gaps and gaps[0]["data"]["reason"] == "quarantined" and gaps[0]["data"]["first"] == str(bad)
     assert gaps[0]["data"]["kind"] == "enterprise.policy_changed"
@@ -467,36 +468,85 @@ def _security_names_in(text: str) -> list[str]:
             or f",{k}," in text]
 
 
-# every GET route the Hub serves (kit API, Hub page, phone web app) whose path names events, activity, exports,
-# history, alerts, the audit, the report or the SIEM: the ones that answer with events, and what the others answer
-EVENT_ROUTES = {"/api/events": ("/api/events", "/api/events?kinds=auth,siem.,device.", "/api/events?activity=1"),
-                "/api/export/{set}.csv": ("/api/export/activity.csv",),
-                "/setup/api/events": (), "/setup/api/activity": (), "/setup/api/enterprise/activity": (),
-                "/setup/api/export/{set}.csv": (),            # the Hub page's: test_f076_every_setup_page_event_route
-                "/intake/api/events": (), "/intake/api/activity": ()}   # the phone app's: test_f076_the_phone_web_app
-OTHER_ROUTES = {
-    "/api/alerts": "alert types and numbers", "/setup/api/alerts": "alert types and numbers",
-    "/intake/api/alerts": "alert types and numbers",
-    "/api/intake/history": "label-reader reads", "/api/intake/history/{hid}": "label-reader reads",
-    "/api/intake/history/{hid}/photos/{n:int}": "a photo",
-    "/setup/api/intake/history": "label-reader reads", "/setup/api/intake/history/{hid}": "label-reader reads",
-    "/setup/api/intake/history/{hid}/photos/{n:int}": "a photo",
-    "/intake/api/history": "label-reader reads", "/intake/api/history/{hid}": "label-reader reads",
-    "/intake/api/history/{hid}/photos/{n:int}": "a photo",
-    "/intake/api/export/{name}": "usage, recent, spoolman-spools (no events)",
-    "/setup/api/export/printers.csv": "the printers list",
-    "/setup/api/enterprise/siem": "SIEM settings and counts (enterprise.audit route permission)",
-    "/setup/api/report/download": "the Hub report: system.logs and the code; carries recent events (X-d-01)"}
-_EVENTISH = re.compile(r"event|activity|export|history|alert|audit|report|siem")
+# The routes that answer with events are found from the app's handlers, not from their paths: a handler (with the
+# functions it closes over, its wrappers and its nested functions) that names one of the event readers below, or a
+# Hub events/export path, or the report download, reaches events. Every one found must be probed here.
+_EVENT_SOURCES = {"events_answer", "_call_events_answer", "newest", "export_csv", "_call_export",
+                  "_export_enterprise_activity", "_export_activity", "_serve_report", "_events_section"}
+_EVENT_CONSTS = ("/api/events", "/api/export", "report_open")
 
 
-def _get_paths(routes) -> set[str]:
+def _codes_of(fn) -> list:
+    out, seen, stack = [], set(), [fn]
+    while stack:
+        f = stack.pop()
+        f = getattr(f, "__func__", f)
+        if id(f) in seen:
+            continue
+        seen.add(id(f))
+        if getattr(f, "__wrapped__", None) is not None:
+            stack.append(f.__wrapped__)
+        code = getattr(f, "__code__", None)
+        if code is None:
+            continue
+        for cell in getattr(f, "__closure__", None) or ():
+            try:
+                v = cell.cell_contents
+            except ValueError:
+                continue
+            v = getattr(v, "__func__", v)
+            if callable(v) and str(getattr(v, "__module__", "")).startswith("filament_kit"):
+                stack.append(v)
+        todo = [code]
+        while todo:
+            c = todo.pop()
+            out.append(c)
+            todo.extend(k for k in c.co_consts if isinstance(k, types.CodeType))
+    return out
+
+
+def _reads_events(fn) -> bool:
+    for c in _codes_of(fn):
+        if set(c.co_names) & _EVENT_SOURCES or set(c.co_freevars) & _EVENT_SOURCES:
+            return True
+        if any(isinstance(k, str) and k.startswith(_EVENT_CONSTS) for k in c.co_consts):
+            return True
+    return False
+
+
+def _event_routes(routes) -> set[tuple[str, str]]:
     out = set()
     for r in routes:
-        if (isinstance(r, Route) and "GET" in (r.methods or ()) and _EVENTISH.search(r.path)
-                and r.path.startswith(("/api/", "/setup/api/", "/intake/api/"))):
-            out.add(r.path)
+        if isinstance(r, Route) and _reads_events(r.endpoint):
+            out |= {(m, r.path) for m in (r.methods or ()) if m != "HEAD"}
     return out
+
+
+# every event route of the Hub (kit API, Hub page, phone web app) and the test that probes it with callers that lack
+# the audit right; a new one fails test_f076_every_event_route_is_found_and_probed until it is added and probed
+KIT_PROBES = {("GET", "/api/events"): ("/api/events", "/api/events?kinds=auth,siem.,device.", "/api/events?activity=1"),
+              ("GET", "/api/export/{set}.csv"): ("/api/export/activity.csv",)}
+SETUP_PROBES = {("GET", "/setup/api/activity"): "/setup/api/activity", ("GET", "/setup/api/events"): "/setup/api/events",
+                ("GET", "/setup/api/enterprise/activity"): "/setup/api/enterprise/activity",
+                ("GET", "/setup/api/export/{set}.csv"): "/setup/api/export/activity.csv",
+                ("GET", "/setup/api/report/download"): "/setup/api/report/download",
+                ("POST", "/setup/api/report/download"): "/setup/api/report/download"}
+PHONE_PROBES = {("GET", "/intake/api/events"): "/intake/api/events?kinds=auth",
+                ("GET", "/intake/api/activity"): "/intake/api/activity",
+                ("GET", "/intake/api/export/{name}"): "/intake/api/export/recent"}
+# found by the walk but answering no event list, with the reason
+NO_EVENTS_RETURNED = {("POST", "/intake/api/events/{event}/undo"):
+                      "relays the Hub's undo of one undoable (spool, usage) event; security kinds are not undoable"}
+
+
+def test_f076_every_event_route_is_found_and_probed(spoolman_url):
+    sm = Spoolman(spoolman_url)
+    sm.ensure_fields()
+    found = _event_routes(create_app(sm=sm).routes)
+    probed = set(KIT_PROBES) | set(SETUP_PROBES) | set(PHONE_PROBES)
+    exempt = set(NO_EVENTS_RETURNED)
+    assert found == probed | exempt, (f"event routes found but not probed: {sorted(found - probed - exempt)}; "
+                                      f"probed but not found: {sorted((probed | exempt) - found)}")
 
 
 def _token(c, username, password):
@@ -511,8 +561,6 @@ def test_f076_every_kit_api_event_route_hides_security_events_from_callers_witho
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     app = create_app(sm=sm)
-    assert _get_paths(app.routes) == set(EVENT_ROUTES) | set(OTHER_ROUTES), \
-        f"classify these routes: {_get_paths(app.routes) ^ (set(EVENT_ROUTES) | set(OTHER_ROUTES))}"
     users.create_user("vu", "viewer", password=VIEWER_PW)
     users.create_user("boss", "administrator", password=ADMIN_PW)
     c = TestClient(app)
@@ -524,7 +572,7 @@ def test_f076_every_kit_api_event_route_hides_security_events_from_callers_witho
     finally:
         event_sink.set_sink(prev)
     _audit_events()
-    for urls in EVENT_ROUTES.values():
+    for urls in KIT_PROBES.values():
         for url in urls:
             for who, h in (("viewer", viewer), ("device", device)):
                 r = c.get(url, headers=h)
@@ -543,20 +591,40 @@ def _page_client(**cookies):
     return page, c
 
 
-SETUP_EVENT_ROUTES = {"/setup/api/activity": "/setup/api/activity", "/setup/api/events": "/setup/api/events",
-                      "/setup/api/enterprise/activity": "/setup/api/enterprise/activity",
-                      "/setup/api/export/{set}.csv": "/setup/api/export/activity.csv"}
+class _FileHelper:
+    """The root helper in process, with the file it hands back over the socket (op report_open) as a file."""
+
+    def __call__(self, req):
+        return setup_helper.handle(req)
+
+    def open_file(self, req):
+        r = setup_helper.handle(req)
+        fd = r.pop("fd", None)
+        return r, (os.fdopen(fd, "rb") if fd is not None else None)
+
+
+def _probe_setup(c, method, url, **kw):
+    if method == "POST":
+        return c.post(url, json={"code": CODE}, headers={"Origin": BASE, **kw.get("headers", {})})
+    return c.get(url, **kw)
 
 
 def test_f076_every_setup_page_event_route_decides_on_the_audit_right():
-    page, c = _page_client()
-    assert set(SETUP_EVENT_ROUTES) == {p for p in EVENT_ROUTES if p.startswith("/setup/")}
+    from filament_kit import report
     _audit_events()
-    # no user, the page not unlocked: none
-    for url in ("/setup/api/activity", "/setup/api/events"):
-        r = c.get(url)
-        assert r.status_code in (200, 401, 403), (url, r.text)
-        assert not _security_names_in(r.text), (url, _security_names_in(r.text))
+    report.collect(journal_fn=lambda unit, n: [])
+    page = setup_page.SetupPage(helper=_FileHelper(), hosts=lambda: {HOST})
+    c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url=BASE)
+    # no user, the page not unlocked: none (every probed route)
+    for (method, _path), url in SETUP_PROBES.items():
+        r = _probe_setup(c, method, url) if method == "GET" else c.post(url, json={}, headers={"Origin": BASE})
+        assert not _security_names_in(r.text), (method, url, r.status_code, _security_names_in(r.text))
+    # the Hub report goes to whoever holds system.logs and the code: it never carries security events (E10)
+    for (method, path), url in SETUP_PROBES.items():
+        if "report" in path:
+            r = _probe_setup(c, method, url, headers={"X-Setup-Code": CODE})
+            assert r.status_code == 200 and "Last 200 events" in r.text, (method, r.status_code, r.text[:200])
+            assert not _security_names_in(r.text.replace("  ", ",") + ","), (method, _security_names_in(r.text))
     # multi-user login, rbac off: a viewer user is no administrator and holds no audit right
     users.create_user("vu", "viewer", password=VIEWER_PW)
     pol = policy.load_policy()
@@ -620,7 +688,125 @@ def test_f076_the_phone_web_app_hides_security_events_without_a_signed_in_audit_
                                                                encoding="utf-8")
     app = make_app(Path(os.environ["FK_ETC"]).parent, Kit())
     c = signed(app, who=("192.168.1.20", 50000))
-    for url in ("/intake/api/events?kinds=auth", "/intake/api/activity"):
+    for (_m, path), url in PHONE_PROBES.items():
         r = c.get(url)
-        assert r.status_code == 200, (url, r.text)
-        assert not _security_names_in(r.text) and "spool.moved" in r.text, (url, r.text)
+        assert not _security_names_in(r.text), (url, r.text)
+        if "export" not in path:            # the export relays the Hub's /api/export, which strips (kit probes)
+            assert r.status_code == 200 and "spool.moved" in r.text, (url, r.text)
+
+
+# ---------------------------------------------------------------- round 2 (refuter d-R01)
+
+
+def test_f065_r2_a_restore_that_only_moves_the_egress_proxy_is_announced_over_the_old_route(monkeypatch):
+    """d-R01 test_a3: forwarding on, the restored policy changes only network.egress_proxy."""
+    _forwarding_on()
+    before = siem.audit_state()
+    pol = policy.load_policy()
+    pol["network"]["egress_proxy"] = "192.0.2.1:3128"
+    policy.save_policy(pol)
+    routes = []
+    monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: routes.append((ev["kind"], siem._ROUTE.proxy)))
+    ev = siem.notice_restore(before)
+    assert ev is not None and "network.egress_proxy" in ev["data"]["changes"]
+    assert routes == [("enterprise.policy_changed", None)], routes       # direct, as before the restore
+
+
+def test_f065_r2_every_announce_site_uses_the_one_classification():
+    """Every function that announces a policy change to the SIEM decides through delivery_changes (or
+    notice_delivery_change); the module and secret notices have their own single inputs. No module keeps a private
+    list of delivery fields."""
+    import filament_kit
+    root = Path(filament_kit.__file__).parent
+    own = {"notice_module_change": "modules.enterprise", "notice_secret_change": "DELIVERY_SECRETS",
+           "notice": "the notice itself", "notice_delivery_change": "the one entry"}
+    sites, private = {}, []
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            calls = {getattr(c.func, "attr", None) or getattr(c.func, "id", None)
+                     for c in ast.walk(fn) if isinstance(c, ast.Call)}
+            if calls & {"notice", "notice_delivery_change"} and fn.name not in own:
+                names = {getattr(n, "attr", None) or getattr(n, "id", None) for n in ast.walk(fn)}
+                sites[f"{path.name}:{fn.name}"] = bool(names & {"delivery_changes", "notice_delivery_change"})
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+                vals = {e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+                if {"syslog_host", "syslog_port", "syslog_tls", "webhook_url"} <= {v.split(".")[-1] for v in vals}:
+                    private.append(f"{path.name}:{node.lineno}")
+    assert sites and all(sites.values()), sites
+    assert {"siem.py:notice_restore", "enterprise_tab.py:_before_audit_change", "cli.py:_enterprise_egress"} <= set(sites)
+    assert len(private) == 1 and private[0].startswith("siem.py:"), f"a private list of delivery fields: {private}"
+
+
+@pytest.mark.parametrize("n", [2, 7])
+def test_f073_r2_poison_events_in_a_row_never_block_the_head(monkeypatch, n):
+    """d-R01 test_a1: failed sign-ins whose typed name a WAF refuses, then a good sign-in: all move."""
+    _forwarding_on()
+    siem.mark_start()
+    sent = []
+
+    def deliver(ev, cfg):
+        if "<script>" in str((ev.get("data") or {}).get("username", "")):
+            raise OSError("403 Forbidden by the WAF")
+        sent.append(ev)
+
+    monkeypatch.setattr(siem, "_deliver_event", deliver)
+    for i in range(n):
+        events.write("auth.login_failed", {"type": "hub", "id": f"x{i}"}, event_sink.HUB,
+                     {"username": f"<script>{i}", "method": "local", "reason": "bad_password"})
+    events.write("auth.login", {"type": "hub", "id": "boss"}, event_sink.HUB, {"method": "local"})
+    assert siem._pump() is True
+    assert "auth.login" in [e["kind"] for e in sent]
+    q = [e for e in sent if e["kind"] == "siem.gap" and e["data"]["reason"] == "quarantined"]
+    assert [e["data"]["first"] for e in q] == [str(i) for i in range(1, n + 1)]
+
+
+def test_f078_r2_an_unwritable_cursor_reports_once_holds_its_place_and_fails_the_check(monkeypatch):
+    """d-R01 test_a2: siem-cursor.xml is a folder, so it can be neither read nor replaced."""
+    from filament_kit import status
+    _forwarding_on()
+    _policy_events(3)
+    (events.store().root / siem.CURSOR_NOTE).mkdir()
+    monkeypatch.setattr(siem, "_mem_cursor", None, raising=False)
+    monkeypatch.setattr(siem, "_cursor_error", "", raising=False)
+    sent = []
+    monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
+    for _ in range(3):
+        siem._pump()
+    assert [e["id"] for e in sent].count(1) == 1, "events were sent again"
+    assert len([e for e in _kinds_stored("siem.gap") if e["data"]["reason"] == "cursor_lost"]) == 1
+    rows = {r.key: r for r in status.siem_rows()}
+    assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state == status.FAIL
+
+
+def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_chain(monkeypatch):
+    """d-R01 test_a6: a device.paired from before the upgrade (no hash) in the audit export: it verifies (E10)."""
+    import csv
+    import io
+    from filament_kit.setup_console import history_tab
+    old = event_kinds.is_security
+    monkeypatch.setattr(events.event_kinds, "is_security", lambda k: str(k).startswith(event_kinds.SECURITY_PREFIXES))
+    events.write("device.paired", {"type": "device", "id": "d1"}, event_sink.HUB, {"kind": "phone"})   # pre-upgrade
+    monkeypatch.setattr(events.event_kinds, "is_security", old)
+    event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
+    event_sink.emit("device.paired", {"type": "device", "id": "d2"}, {"kind": "phone"})
+    rows = list(csv.DictReader(io.StringIO(history_tab._export_enterprise_activity(days=30))))
+    first = next(r for r in rows if r["id"] == "1")
+    assert first["prev_hash"] == getattr(siem, "OUTSIDE_CHAIN", "outside-chain") and not first["entry_hash"]
+    assert siem.verify_chain(rows)
+    # a hash taken off an event written after the chain start is never outside the chain
+    later = next(r for r in rows if r["id"] == "3")
+    assert not siem.verify_chain([*[r for r in rows if r is not later], {**later, "entry_hash": ""}])
+
+
+def test_f076_r2_the_hub_report_leaves_security_events_out():
+    """d-R01 test_a4: the report's events section named auth.login_failed [hub:alice]."""
+    from filament_kit import report
+    events.write("auth.login_failed", {"type": "hub", "id": "alice"}, event_sink.HUB, {"username": "alice"})
+    events.write("spool.moved", {"type": "spool", "id": "7"}, event_sink.HUB, {"spool": "7"})
+    lines = report._events_section()
+    assert not any("auth." in ln or "alice" in ln for ln in lines), lines
+    assert any("spool.moved" in ln for ln in lines) and any("1 security events left out" in ln for ln in lines)

@@ -54,6 +54,8 @@ class StoreSink(NullSink):
         self.store = store if store is not None else events.store()
 
     def write(self, kind, subject, actor=None, data=None, **kw):
+        if event_kinds.is_security(kind):
+            record_chain_start(self.store, kind)
         try:
             return self.store.write(kind, subject, actor or current_actor(), data, **kw)
         except events.EventError as e:
@@ -106,6 +108,46 @@ class ReplySink(NullSink):
         except Exception:  # noqa: BLE001
             log.exception("event %s not handed over", kind)
         return None
+
+
+CHAIN_START_NOTE = "chain-start.xml"
+_chain_kinds_seen: set = set()
+
+
+def chain_starts(store) -> dict[str, int]:
+    """{kind: the first event id from which the store hash-chains that kind} (DECISIONS E10): an unhashed event of a
+    kind below its start was written before chaining covered the kind (an older version, or before F-095 made it a
+    security kind) and is outside the chain; at or above it, a missing hash is a failure. {} when unreadable."""
+    el = store.read_note(CHAIN_START_NOTE)
+    out: dict[str, int] = {}
+    for k in (el.findall("kind") if el is not None else ()):
+        try:
+            out[str(k.get("name"))] = int(k.get("from"))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def record_chain_start(store, kind: str | None = None) -> None:
+    """Record, once per kind, where the chain of each security kind starts: every security kind of the catalogue (and
+    `kind`) not yet in the note starts at the store's next id. Never raises."""
+    key = (str(getattr(store, "root", "")), kind)
+    if key in _chain_kinds_seen:
+        return
+    try:
+        import xml.etree.ElementTree as ET
+        have = chain_starts(store)
+        wanted = set(event_kinds.SECURITY_KINDS) | ({kind} if kind else set())
+        missing = sorted(wanted - set(have))
+        if missing:
+            start = store.last_id() + 1
+            root = ET.Element("chain-start", version="1")
+            for name, frm in sorted({**have, **{m: start for m in missing}}.items()):
+                ET.SubElement(root, "kind", name=name, **{"from": str(frm)})
+            store.write_note(CHAIN_START_NOTE, root)
+        _chain_kinds_seen.add(key)
+    except Exception as e:  # noqa: BLE001 - recorded at the next security event
+        log.warning("the chain start of %s could not be recorded: %s", kind, e)
 
 
 _sink = NullSink()

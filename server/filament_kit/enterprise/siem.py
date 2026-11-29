@@ -53,6 +53,8 @@ FLUSH_TIMEOUT_S = 5.0
 _retry_at = 0.0
 _last_anchor = 0.0
 _since_hint: int | None = None   # the oldest event that woke the forwarder, for a cursor not yet kept
+_mem_cursor: dict | None = None  # the cursor while its note cannot be written (F-078); None when the note is current
+_cursor_error = ""               # why the note cannot be written (the Checks row fails while it is set)
 _TIMEOUT_S = 5.0
 _WEBHOOK_RETRIES = 2
 _ORIG_URLOPEN = urllib.request.urlopen
@@ -60,6 +62,17 @@ _ORIG_CREATE_CONNECTION = socket.create_connection
 _LINK_LOCAL_V4 = ipaddress.ip_network("169.254.0.0/16")
 _LINK_LOCAL_V6 = ipaddress.ip_network("fe80::/10")
 _CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
+
+
+class _Route(threading.local):
+    proxy: tuple[str, int] | None | bool = True     # True: the saved policy's egress proxy (egress.create_connection)
+
+
+_ROUTE = _Route()           # a notice for a change already made (a restore) goes over the route set before it
+
+
+def _via_proxy() -> bool:
+    return egress.via_proxy() if _ROUTE.proxy is True else _ROUTE.proxy is not None
 
 
 class SiemError(RuntimeError):
@@ -79,6 +92,8 @@ def _int(v, default: int | None = 0) -> int | None:
 
 
 def _load_cursor() -> dict:
+    if _mem_cursor is not None:             # the note could not be written: the position held in memory is newer
+        return dict(_mem_cursor)
     el = events.store().read_note(CURSOR_NOTE)
     a = el.attrib if el is not None else {}
     return {"last": _int(a.get("last"), None), "failures": _int(a.get("failures")), "gaps": _int(a.get("gaps")),
@@ -87,6 +102,7 @@ def _load_cursor() -> dict:
 
 
 def _save_cursor(st: dict) -> None:
+    global _mem_cursor, _cursor_error
     attrs = {"version": "1", "last": str(st["last"] or 0), "failures": str(st["failures"]), "gaps": str(st["gaps"]),
              "anchored": str(st["anchored"]), "anchor-event": str(st["anchor_event"]),
              "stuck": str(st.get("stuck") or 0), "stuck-n": str(st.get("stuck_n") or 0)}
@@ -94,8 +110,11 @@ def _save_cursor(st: dict) -> None:
         attrs["error"] = _strip_crlf(st["error"])[:300]
     try:
         events.store().write_note(CURSOR_NOTE, ET.Element("siem-cursor", attrs))
+        _mem_cursor, _cursor_error = None, ""
     except (OSError, events.EventError) as e:
-        log.warning("SIEM cursor not saved (%s); events may be sent again", e)
+        if not _cursor_error:
+            log.error("SIEM cursor %s cannot be saved (%s): the position is kept in memory until it can", CURSOR_NOTE, e)
+        _mem_cursor, _cursor_error = dict(st), str(e)[:200]
 
 
 def _strip_crlf(value: str) -> str:
@@ -182,7 +201,7 @@ def _validate_syslog_host(host: str, port: int) -> str | None:
         if _is_disallowed_syslog_ip(ip):
             raise SiemError(f"Disallowed SIEM syslog IP address: {host!r}")
         return str(ip)
-    if egress.via_proxy():      # the proxy resolves the name; every address spelling is still checked here
+    if _via_proxy():            # the proxy resolves the name; every address spelling is still checked here
         try:
             return egress.name_for_proxy(low, _is_disallowed_syslog_ip)
         except ValueError as exc:
@@ -226,7 +245,7 @@ def _send_syslog(event: dict, cfg: dict) -> None:
     line = f"{len(msg)} ".encode("ascii") + msg if use_tls else msg + b"\n"
 
     target_host = pinned_ip if (pinned_ip and socket.create_connection is _ORIG_CREATE_CONNECTION) else host
-    sock = egress.create_connection((target_host, port), _TIMEOUT_S)   # the egress proxy, when set
+    sock = egress.create_connection((target_host, port), _TIMEOUT_S, proxy=_ROUTE.proxy)   # the egress proxy, when set
     try:
         sock.settimeout(_TIMEOUT_S)
         if use_tls:
@@ -280,7 +299,7 @@ def _validate_webhook_url(url: str, *, allow_private_ip: bool = False) -> str | 
         if _is_disallowed_webhook_ip(ip, allow_private_ip=allow_private_ip):
             raise SiemError(f"Disallowed SIEM webhook IP address: {url!r}")
         return str(ip)
-    if egress.via_proxy():      # the proxy resolves the name; every address spelling is still checked here
+    if _via_proxy():            # the proxy resolves the name; every address spelling is still checked here
         try:
             return egress.name_for_proxy(
                 host, lambda a: _is_disallowed_webhook_ip(a, allow_private_ip=allow_private_ip))
@@ -323,6 +342,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             (self._pinned_ip, self.port),
             self.timeout,
             self.source_address,
+            proxy=_ROUTE.proxy,
         )
         if self._tunnel_host:
             server_hostname = self._tunnel_host
@@ -441,16 +461,28 @@ def _report_gap(st: dict, first: int, last: int, reason: str, *, count: int | No
     event_sink.emit_stored("siem.gap", {"type": "hub", "id": "siem"}, data, actor=event_sink.HUB)
 
 
-def _try_next(store, ev: dict, cfg: dict) -> int | None:
-    """The id of the event after `ev` when the target takes it now, else None (the target is down, or there is none)."""
-    nxt = store.read(since=ev["id"], limit=1)["events"]
-    if not nxt:
-        return None
+def _probe_event() -> dict:
+    """What the forwarder sends to learn whether the target works at all after it refused an event (never stored)."""
+    return {"kind": "siem.probe", "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "actor": {"type": "hub"}, "subject": {"type": "hub", "id": "siem"},
+            "data": {"note": "delivery check after a refused event"}}
+
+
+def _refused(ev: dict, cfg: dict) -> str:
+    """After `ev` failed once: "down" when the target does not take a probe either (an outage: retry later), "taken"
+    when `ev` goes through on a try again, "poison" when the target takes the probe but refuses `ev`
+    `_QUARANTINE_AFTER` times in all. Each event is judged on its own, so poison events in a row never block."""
     try:
-        _deliver_event(nxt[0], cfg)
+        _deliver_event(_probe_event(), cfg)
     except Exception:  # noqa: BLE001
-        return None
-    return nxt[0]["id"]
+        return "down"
+    for _ in range(_QUARANTINE_AFTER - 1):
+        try:
+            _deliver_event(ev, cfg)
+            return "taken"
+        except Exception:  # noqa: BLE001
+            continue
+    return "poison"
 
 
 def _pump(upto: int | None = None) -> bool:
@@ -460,7 +492,9 @@ def _pump(upto: int | None = None) -> bool:
     Never fails open (F-078, F-073): a cursor that is missing, unreadable or from another store starts again at the
     oldest event kept (sending twice is safe, skipping is not) and says so with a `siem.gap`; a backlog longer than
     `_BACKLOG_MAX` skips only non-security events (reported as a gap), never a security one; an event the target refuses
-    `_QUARANTINE_AFTER` times while it takes the next one is set aside, named by id in a `siem.gap`, and the rest goes on."""
+    `_QUARANTINE_AFTER` times while it takes a probe is set aside, named by id in a `siem.gap`, and the rest goes on
+    (any number of them in a row). A cursor that cannot be saved is kept in memory (`_load_cursor`), so the lost
+    position is reported once and nothing is sent again in a loop; the Checks row fails until it can be saved."""
     global _retry_at, _since_hint
     with _PUMP_LOCK:
         cfg = _forwarding_cfg()
@@ -501,23 +535,21 @@ def _pump(upto: int | None = None) -> bool:
                 try:
                     _deliver_event(ev, cfg)
                 except Exception as exc:  # noqa: BLE001
-                    st["failures"] += 1
-                    st["error"] = str(exc)
-                    st["stuck"], st["stuck_n"] = ev["id"], (st["stuck_n"] + 1 if st["stuck"] == ev["id"] else 1)
-                    taken = _try_next(store, ev, cfg) if st["stuck_n"] >= _QUARANTINE_AFTER else None
-                    if taken is not None:           # the target works but refuses this one event: set it aside
-                        log.error("SIEM: event %s was refused %d times while later events are taken; set aside",
-                                  ev["id"], st["stuck_n"])
+                    verdict = _refused(ev, cfg)
+                    if verdict == "poison":         # the target works but refuses this one event: set it aside
+                        log.error("SIEM: event %s was refused %d times while the target works; set aside",
+                                  ev["id"], _QUARANTINE_AFTER)
                         _report_gap(st, ev["id"], ev["id"], "quarantined", kind=str(ev.get("kind") or ""))
-                        st["last"], st["stuck"], st["stuck_n"] = taken, 0, 0
-                        st["failures"], st["error"] = 0, ""
+                        st["last"], st["failures"], st["error"] = ev["id"], 0, ""
+                        continue
+                    if verdict == "down":
+                        st["failures"] += 1
+                        st["error"] = str(exc)
+                        _retry_at = time.monotonic() + min(_RETRY_MAX_S, _RETRY_BASE_S * (2 ** min(st["failures"] - 1, 16)))
                         _save_cursor(st)
-                        break
-                    _retry_at = time.monotonic() + min(_RETRY_MAX_S, _RETRY_BASE_S * (2 ** min(st["failures"] - 1, 16)))
-                    _save_cursor(st)
-                    log.warning("SIEM delivery of event %s failed (attempt %d), kept for a retry: %s",
-                                ev.get("id"), st["failures"], exc)
-                    return False
+                        log.warning("SIEM delivery of event %s failed (attempt %d), kept for a retry: %s",
+                                    ev.get("id"), st["failures"], exc)
+                        return False
                 st["last"] = ev["id"]
                 if st["failures"]:
                     log.warning("SIEM delivery works again after %d failed attempts", st["failures"])
@@ -695,11 +727,6 @@ def effective_policy(cur: dict, req: dict) -> dict:
     return policy._normalize_policy(merged_policy(cur, policy_updates(req)))
 
 
-def _target(pol: dict) -> dict:
-    return {k: (pol.get("siem") or {}).get(k) for k in ("syslog_host", "syslog_port", "syslog_tls", "webhook_url",
-                                                         "format")}
-
-
 def audit_state(cfg: dict | None = None) -> dict:
     """What decides whether events reach the SIEM: the module, the two switches and the target (for `notice_*`)."""
     from .. import config, modules
@@ -713,27 +740,31 @@ def audit_state(cfg: dict | None = None) -> dict:
 
 def _forwards(state: dict) -> bool:
     pol = state["policy"]
-    t = _target(pol)
+    t = pol.get("siem") or {}
     return bool(state["module"] and (pol.get("toggles") or {}).get("siem_forwarding") and
-                (t["syslog_host"] or t["webhook_url"]))
+                (t.get("syslog_host") or t.get("webhook_url")))
 
 
 def notice(setting: str, state: str, changes: str | None, *, subject_id: str = "enterprise",
-           to: dict | None = None, timeout: float = FLUSH_TIMEOUT_S) -> dict | None:
+           to: dict | None = None, via: tuple[str, int] | None | bool = True,
+           timeout: float = FLUSH_TIMEOUT_S) -> dict | None:
     """Record a security event for a change that stops or moves forwarding, and send it now, before the change: to
     the target set now (`flush`), or to `to` (a SIEM configuration saved before, for a change already made, as a
-    restore). Returns the event; never raises. A process that cannot reach the network (the root setup helper) only
-    records it."""
+    restore) over the egress route `via` (the proxy of that configuration; True: the saved policy's). Returns the
+    event; never raises. A process that cannot reach the network (the root setup helper) only records it."""
     try:
         ev = event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": subject_id},
                                     {"setting": setting, "state": state, "changes": changes or None})
         if ev is None:
             return None
         if to is not None:
+            _ROUTE.proxy = via
             try:
                 _deliver_event(ev, to)
             except Exception as exc:  # noqa: BLE001
                 log.warning("the SIEM did not take the notice of event %s: %s", ev.get("id"), exc)
+            finally:
+                _ROUTE.proxy = True
         elif not flush(ev["id"], timeout=timeout):
             log.warning("the SIEM did not take the notice of this change (event %s); it is kept in the event store",
                         ev.get("id"))
@@ -761,22 +792,24 @@ def notice_module_change(old_cfg: dict | None, new_cfg: dict) -> dict | None:
 
 def notice_restore(before: dict) -> dict | None:
     """After a restore put another state in place (before its services start): when it stops forwarding, turns the
-    module off or moves the target, a security event records that the restore changed it and goes to the target that
-    was set before the restore (`before` is `audit_state()` taken before)."""
+    module off or moves delivery (any field of DELIVERY_POLICY_FIELDS: the target, the egress proxy, ...), a security
+    event records that the restore changed it and goes to the target that was set before the restore, over the route
+    set before it (`before` is `audit_state()` taken before)."""
     try:
         after = audit_state()
         if not _forwards(before):
             return None
         stopped = not _forwards(after)
-        moved = not stopped and _target(before["policy"]) != _target(after["policy"])
+        moved = delivery_changes(before["policy"], after["policy"])
         if not stopped and not moved:
             return None
-        changes = policy_changes({"toggles": before["policy"].get("toggles"), "siem": before["policy"].get("siem")},
-                                 {"toggles": after["policy"].get("toggles"), "siem": after["policy"].get("siem")})
+        sections = {n.split(".", 1)[0] for n in (*DELIVERY_POLICY_FIELDS, *AUDIT_SWITCH_FIELDS)}
+        changes = policy_changes({k: before["policy"].get(k) for k in sorted(sections)},
+                                 {k: after["policy"].get(k) for k in sorted(sections)})
         if before["module"] and not after["module"]:
             changes = "; ".join(p for p in ("modules.enterprise: true -> false", changes) if p)
         return notice("restore", "disabling" if stopped else "retargeting", changes,
-                      to=dict(before["policy"].get("siem") or {}))
+                      to=dict(before["policy"].get("siem") or {}), via=egress.proxy_from_policy(before["policy"]))
     except Exception:  # noqa: BLE001
         log.warning("SIEM restore notice failed", exc_info=True)
         return None
@@ -796,6 +829,7 @@ def status() -> dict:
         warnings.append("syslog_without_tls")
     return {"forwarding": on, "waiting": waiting, "not_delivered": st["gaps"], "failures": st["failures"],
             "failing": on and st["failures"] >= _ALERT_AFTER, "last_error": st["error"] if on else "",
+            "cursor_error": _cursor_error if on else "",
             "warnings": warnings}
 
 
@@ -1009,6 +1043,7 @@ def _csv_safe(value) -> str:
 
 
 EXPORT_COLUMNS = ("id", "at", "kind", "actor_name", "subject_name", "details")
+OUTSIDE_CHAIN = "outside-chain"     # prev_hash of an exported event written before chaining covered its kind (E10)
 CHAIN_COLUMNS = ("prev_hash", "entry_hash", "payload")
 
 
@@ -1030,8 +1065,11 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
     `head_hash`, as a `siem.anchor` event sent them) matches its row. An anchor at or above the first row whose row is
     missing, or above the last row (the chain ends before it), fails: a deleted anchored event is tampering. Rendered
     column a row carries must be the one `export_cells` builds from its payload (an edit to any shown column fails),
-    and a row may carry no other column. False on any mismatch."""
-    rows = sorted(rows, key=lambda r: int(r["id"]))
+    and a row may carry no other column. A row the export marks outside the chain (prev_hash OUTSIDE_CHAIN, no hash:
+    written before chaining covered its kind, DECISIONS E10) is left out of the check, never counted as chained; an
+    anchor on it fails. False on any mismatch."""
+    rows = sorted((r for r in rows if not (r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash"))),
+                  key=lambda r: int(r["id"]))
     if not rows:
         return not anchors
     by_id = {}

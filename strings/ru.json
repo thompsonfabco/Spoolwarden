@@ -5359,6 +5359,8 @@
   "check_siem_ok": "Пересылка в SIEM работает (ожидают событий: {waiting})",
   "check_siem_failing": "Пересылка в SIEM не работает (неудачных попыток подряд: {count}, ожидают событий: {waiting}; они сохранены и будут отправлены снова)",
   "check_siem_fix": "проверьте адрес SIEM в разделе Enterprise, пересылка в SIEM",
+  "check_siem_cursor": "Пересылка в SIEM не может сохранить свою позицию ({error}); позиция хранится в памяти до перезапуска хаба",
+  "check_siem_cursor_fix": "проверьте siem-cursor.xml в папке хранилища событий: это должен быть обычный файл, доступный хабу для записи",
   "check_siem_not_delivered": "Пересылка в SIEM: событий, не дошедших до SIEM: {count} (см. события siem.gap)",
   "check_siem_no_tls": "Syslog для SIEM отправляется без TLS",
   "check_siem_no_tls_fix": "включите TLS для Syslog в разделе Enterprise, пересылка в SIEM",
