@@ -422,34 +422,16 @@ def _read(name: str) -> list:
 
 
 def _refuse_links(paths) -> None:
-    """OSError(ELOOP) when any of `paths` is a link. Opened with O_NOFOLLOW where the system has it (the open itself
-    refuses a link: no check, then a read); the lstat is the fallback."""
+    """OSError(ELOOP) when any of `paths` is a link. Through safe_fs.lstat: nothing is opened (a name swapped for a
+    device is never opened), and as root the folder is walked from its trusted root, never through a link (P1, E16);
+    one branch for every process, so no by-path open is left to fall back to."""
     for p in paths:
-        if _root_safe():            # root: the folder walked from its trusted root, the name only lstat'ed (nothing
-            try:                    # is opened, so a name swapped for a device on the way is never opened: P1)
-                dfd = safe_fs.open_dir_of(Path(p).parent)
-            except FileNotFoundError:
-                continue
-            except safe_fs.Refused:
-                raise OSError(errno.ELOOP, "a state file is a link", str(p)) from None
-            try:
-                st = nofollow.lstat_at(Path(p).name, dfd)
-            finally:
-                os.close(dfd)
-            if st is not None and stat.S_ISLNK(st.st_mode):
-                raise OSError(errno.ELOOP, "a state file is a link", str(p))
-            continue
         try:
-            if getattr(os, "O_NOFOLLOW", 0):
-                os.close(os.open(p, os.O_RDONLY | os.O_NOFOLLOW))
-            elif stat.S_ISLNK(os.lstat(p).st_mode):
-                raise OSError(errno.ELOOP, "a state file is a link", str(p))
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            if e.errno == errno.ELOOP:
-                raise OSError(errno.ELOOP, "a state file is a link", str(p)) from None
-            raise
+            st = safe_fs.lstat(p)
+        except safe_fs.Refused:
+            raise OSError(errno.ELOOP, "a state file is a link", str(p)) from None
+        if st is not None and stat.S_ISLNK(st.st_mode):
+            raise OSError(errno.ELOOP, "a state file is a link", str(p))
 
 
 def _write(name: str, obj: list) -> None:
