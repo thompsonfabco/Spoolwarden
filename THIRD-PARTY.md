@@ -8,7 +8,7 @@ This page lists the components a Spoolwarden release contains or the installer f
 - **Installed**: fetched by the installer or `pip` onto your computer from the project's own source (Ubuntu's
   package archive, PyPI, GitHub) and not redistributed by Spoolwarden.
 
-## Shipped in the server tarball (`filament-kit-<version>.tar.gz`)
+## Shipped in the server tarball (`spoolwarden-<version>.tar.gz`)
 
 | Component | Licence |
 |---|---|
@@ -84,7 +84,7 @@ From v0.3.0, for the station's speech (`station` extra in the same venv):
 
 ## The Android app
 
-Built by the release workflow and shipped as `filament-kit.apk`. Everything below is compiled into it.
+Built by the release workflow and shipped as `spoolwarden.apk`. Everything below is compiled into it.
 
 | Component | Licence |
 |---|---|
@@ -99,7 +99,7 @@ Built by the release workflow and shipped as `filament-kit.apk`. Everything belo
 | libzueci (in zxing-cpp's source) | BSD-3-Clause |
 | Test-only (not in the APK): JUnit 4 (EPL-1.0), Robolectric (MIT), AndroidX test, Espresso (Apache-2.0), MockWebServer and okhttp-tls (Apache-2.0); Google ML Kit barcode scanning (proprietary) and ZXing core (Apache-2.0), only in the scanner comparison test | |
 
-## The Windows PC sync (`filament-kit-sync-setup-<version>.exe`)
+## The Windows PC sync (`spoolwarden-sync-setup-<version>.exe`)
 
 | Component | Licence |
 |---|---|

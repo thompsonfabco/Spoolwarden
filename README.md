@@ -123,7 +123,7 @@ remote access, orders, the Filament Catalog and automatic updates are off until 
 
 ## The phone app
 
-On Android, install `filament-kit.apk` from the Releases page (Android 10 or newer), run `sudo spoolwarden pair`
+On Android, install `spoolwarden.apk` from the Releases page (Android 10 or newer), run `sudo spoolwarden pair`
 on the Hub and scan the QR code it prints: [Install the app](docs/install-android-app.md), then [Using the app](docs/android-app.md) for printers and spools. On an iPhone
 or in any phone browser, the `web` Feature (Web access) gives the same tasks as a web app you can put on the home screen:
 [Use the web app on an iPhone](docs/install-iphone-web-app.md). `sudo spoolwarden devices` lists paired phones, and `sudo spoolwarden devices forget <device>` removes one.
@@ -132,10 +132,10 @@ stopped answering), and the app (Android) can notify you with the app closed: [A
 
 ## Pair your PC
 
-For Slicer presets in Bambu Studio: install `filament-kit-sync-setup-<version>.exe` from the Releases page on the
+For Slicer presets in Bambu Studio: install `spoolwarden-sync-setup-<version>.exe` from the Releases page on the
 Windows PC with Bambu Studio, run `sudo spoolwarden pair --slicer-sync` on the Hub and paste the link it prints into
 the setup's console. It keeps both stable and Beta Bambu Studio current (v0.4.0). Step by step: [Pair your PC](docs/user-guide.md#pair-your-pc) in the guide. On Linux, use
-`filament-kit-sync-linux-x86_64-<version>.tar.gz` instead: [Slicer Sync on Linux](docs/user-guide.md#pc-sync-on-linux).
+`spoolwarden-sync-linux-x86_64-<version>.tar.gz` instead: [Slicer Sync on Linux](docs/user-guide.md#pc-sync-on-linux).
 
 <a id="the-reader"></a>
 ## Tag Reader

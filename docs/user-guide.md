@@ -128,7 +128,7 @@ The older names still work wherever a Setup name is asked for: `server` for `hub
 
 ## Install the app and pair your phone
 
-Step by step: [Install the app](install-android-app.md). In short: install `filament-kit.apk` from the
+Step by step: [Install the app](install-android-app.md). In short: install `spoolwarden.apk` from the
 Releases page (or from your Hub at `https://<computer name>.local/app.apk`; `:8710` after the name on a Hub that kept that port), run `sudo spoolwarden pair`
 on the Hub, and scan the QR code it prints, or pick the Hub in the app, compare the fingerprint, tap
 **It matches** and type the 6-digit code. (If you type the address, leave **Port** empty: the app tries 443 and then 8710.) The code expires after about 10 minutes and works once;
@@ -147,7 +147,7 @@ list to the Hub and installs the Slicer presets the Hub builds. One Hub works wi
 first PC that syncs is the one. To move to another PC, remove the first one with `sudo spoolwarden devices forget <device>`
 (see [Everyday commands](#everyday-commands)); the next PC that syncs then starts fresh, like a first install.
 
-1. On the PC, download `filament-kit-sync-setup-<version>.exe` from the same GitHub Releases page and run it.
+1. On the PC, download `spoolwarden-sync-setup-<version>.exe` from the same GitHub Releases page and run it.
    It does not need administrator rights. Windows may first show **Windows protected your PC** and say it
    prevented an unrecognized app from starting. That is because the program is not code-signed. If you downloaded
    it from the project's Releases page, click **More info**, then **Run anyway**. To check that the download is
@@ -155,7 +155,7 @@ first PC that syncs is the one. To move to another PC, remove the first one with
    file in the release's `SHA256SUMS`:
 
    ```
-   Get-FileHash .\filament-kit-sync-setup-<version>.exe -Algorithm SHA256
+   Get-FileHash .\spoolwarden-sync-setup-<version>.exe -Algorithm SHA256
    ```
 
    That check only shows the file arrived whole; it does not show who made it.
@@ -266,12 +266,12 @@ Slicer Sync also runs on Linux (x86_64) with Bambu Studio and Orca Slicer, wheth
 AppImage or from Flathub. It installs for your user only, without root. The Hub side is the same as above: one
 Hub works with one Slicer Sync PC.
 
-**Install.** Download `filament-kit-sync-linux-x86_64-<version>.tar.gz` from the release (check it against the
+**Install.** Download `spoolwarden-sync-linux-x86_64-<version>.tar.gz` from the release (check it against the
 release's `SHA256SUMS`), then:
 
 ```
-tar -xzf filament-kit-sync-linux-x86_64-<version>.tar.gz
-bash filament-kit-sync-linux-x86_64-<version>/install.sh
+tar -xzf spoolwarden-sync-linux-x86_64-<version>.tar.gz
+bash spoolwarden-sync-linux-x86_64-<version>/install.sh
 ```
 
 This puts the program in `~/.local/opt/filament-kit-sync`, links `~/.local/bin/filament-kit-sync`, and turns on a
@@ -1785,7 +1785,7 @@ token in a file only root can read and set `"updates": {"token_file": "/etc/fila
 
 **Updating from v0.3.0 to v0.4.0 with Slicer Sync (in this order).**
 1. Update the Hub: `sudo spoolwarden update`.
-2. Update Slicer Sync: run the new `filament-kit-sync-setup-<version>.exe` (Windows) or the new Linux `install.sh`.
+2. Update Slicer Sync: run the new `spoolwarden-sync-setup-<version>.exe` (Windows) or the new Linux `install.sh`.
 3. Close Bambu Studio, so Slicer Sync can run.
 4. On the Hub, see what the updates would change: `sudo spoolwarden presets updates --all`, then
    accept the ones you want: `sudo spoolwarden presets accept-updates --all`. These go to the primary Bambu Studio folder;
@@ -1804,7 +1804,7 @@ filament-kit-sync apply-updates --folder BambuStudioBeta-1234567890 --all
 
 Use `--dry-run` first to see what would be written. New Slicer presets still arrive in that folder by themselves.
 
-By hand: download the newer `filament-kit-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
+By hand: download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
 **Going back from v0.4.1 to v0.4.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced. The
 Spoolman allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0

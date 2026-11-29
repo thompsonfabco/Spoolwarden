@@ -51,14 +51,14 @@ installing anything if the check fails. Then it runs the installer. You can dele
 
 This does the same as the one command, by hand:
 
-1. Open the project's GitHub **Releases** page and download `filament-kit-<version>.tar.gz` (the newest
+1. Open the project's GitHub **Releases** page and download `spoolwarden-<version>.tar.gz` (the newest
    version number on the page) into your **Downloads** folder.
 2. In Terminal, unpack it and go into the folder. Replace `<version>` with the version number you downloaded:
 
    ```bash
    cd ~/Downloads
-   tar xzf filament-kit-<version>.tar.gz
-   cd filament-kit-<version>
+   tar xzf spoolwarden-<version>.tar.gz
+   cd spoolwarden-<version>
    ```
 
 3. Start the installer:
@@ -471,6 +471,6 @@ sudo spoolwarden uninstall
 This runs the uninstaller of the release copy Spoolwarden kept in `/opt/filament-kit/releases/`. It removes the
 programs and keeps your spools, settings and backups, so a later install picks up where you left off.
 `sudo spoolwarden uninstall --purge` deletes those too; it asks you to type `purge` first. If there is no kept
-copy, it says where to download the release file; unpack it (`tar xzf filament-kit-<version>.tar.gz`) and run
+copy, it says where to download the release file; unpack it (`tar xzf spoolwarden-<version>.tar.gz`) and run
 `sudo ./uninstall.sh` (or with `--purge`) in its folder instead. If you turned on remote
 access, nginx and certbot stay installed; remove them with `apt` if nothing else uses them.
