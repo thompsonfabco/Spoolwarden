@@ -12,6 +12,8 @@ No JSON is stored.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import os
 import shutil
@@ -114,9 +116,26 @@ def recorded(name: str) -> Path:
     return p
 
 
+# The root helper and the root command line decide on the demo once, before anything else, and then read and write
+# only the real places: the marker lives in the service user's state folder, so a marker that appears in the middle of a
+# root decision must not move a trust read (sessions, seals, users, policy, the break-glass switch) to a folder that
+# user writes (F-002).
+_REAL_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("demo_real_only", default=False)
+
+
+@contextlib.contextmanager
+def real_paths():
+    """Inside this block `where` gives the real place whatever the marker says."""
+    tok = _REAL_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _REAL_ONLY.reset(tok)
+
+
 def where(real: Path, name: str) -> Path:
     """`real` normally; the demo's own place for `name` while the demo is on. The one line a recorder needs."""
-    return recorded(name) if is_on() else real
+    return recorded(name) if not _REAL_ONLY.get() and is_on() else real
 
 
 def _give_to_state_owner(root: Path) -> None:

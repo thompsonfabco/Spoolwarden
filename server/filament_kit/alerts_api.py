@@ -163,6 +163,8 @@ MESSAGES = {
     "event_enterprise_user_changed": "User {user} was {action}.",
     "event_enterprise_policy_changed": "Enterprise policy {policy} was updated.",
     "event_cert_changed": "Certificate was {action}.",
+    "event_auth_setup_code_used": "The setup code was used in place of a sign-in ({op}).",
+    "event_enterprise_setup_code_fallback": "The setup code fallback was turned {state} at the Hub.",
     "event_siem_gap": "{count} events were not sent to the SIEM ({reason}).",
     "event_siem_anchor": "Audit chain anchor sent to the SIEM (event {head_id}).",
     "event_audit_rejected": "A security event was refused by the event store: {kind}.",
@@ -237,6 +239,7 @@ MESSAGES = {
     "alerts_type_device_down": "Device stopped answering",
     "alerts_type_device_down_hint": "A Weigh Station or a printer stopped answering.",
     "alerts_type_humidity": "High humidity",
+    "alerts_type_setup_code": "Setup code used in place of a sign-in",
     # refusals of a change to the alert settings (the Hub page, the command line)
     "alerts_error_body": "Send the alert settings as named values.",
     "alerts_error_unknown": "{field} is not an alert setting.",
@@ -262,14 +265,14 @@ MESSAGES = {
     "status_alerts_unreadable": "Alerts settings could not be read ({reason}).",
     "status_alerts_unreadable_fix": "Fix or remove alerts.xml in the Hub's state folder; the defaults apply meanwhile.",
     # the command line
-    "cli_alerts_heading": "Alerts · {count} of 8 on",
+    "cli_alerts_heading": "Alerts · {count} of {total} on",
     "cli_alerts_columns": "Key|Alert|Events|State",
     "cli_alerts_state_on": "on",
     "cli_alerts_state_off": "off",
     "cli_alerts_last_spool": "Spool running low only when it is the last spool of that filament: {state}",
     "cli_alerts_limits": "Running low under {grams} g · Storage warning at {warn} % used (bad at {bad} %, or under 1 GB free)",
     "cli_alerts_change": "Change them: sudo {command} alerts set -h",
-    "cli_alerts_summary": "{count} of 8 on · running low under {grams} g · storage warning at {warn} % used",
+    "cli_alerts_summary": "{count} of {total} on · running low under {grams} g · storage warning at {warn} % used",
     "cli_alerts_set_on": "{alert} alerts are on.",
     "cli_alerts_set_off": "{alert} alerts are off.",
     "cli_alerts_set_low": "Running low under {grams} g.",
@@ -587,6 +590,11 @@ def words(ev: dict) -> tuple[str, str]:
         action, role = _d(ev, "action"), _d(ev, "role")
         title = f"Service account {target} {action}".strip() if (target or action) else "Service account changed"
         return title, ", ".join(p for p in (target, action, role) if p)
+    if kind == "auth.setup_code_used":
+        op, ip, reason = _d(ev, "op"), _d(ev, "ip"), _d(ev, "reason")
+        return say("event_auth_setup_code_used", op=op), ", ".join(p for p in (op, reason, ip) if p)
+    if kind == "enterprise.setup_code_fallback":
+        return say("event_enterprise_setup_code_fallback", state=_d(ev, "state")), ""
     if kind == "cert.changed":
         action, subject = _d(ev, "action"), _d(ev, "subject")
         expires = _d(ev, "expires")

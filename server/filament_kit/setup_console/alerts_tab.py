@@ -46,6 +46,7 @@ def routes(page) -> list[tuple]:
                 raise Refused(400, str(e), field="since_at") from None
         client = (q.get("client") or "").strip()[:80]
         hide_enterprise_audit = False
+        anonymous_check = False
         user = getattr(request.state, "enterprise_user", None)
         if user is not None:
             from .. import enterprise
@@ -60,6 +61,15 @@ def routes(page) -> list[tuple]:
                 elif toggles.get("multiuser_login"):
                     if (role or "").strip().lower() != "administrator":
                         hide_enterprise_audit = True
+        else:
+            from .. import enterprise
+            from ..enterprise import policy
+
+            # F-016: with multi-user login off, a caller who has not unlocked the page sees no sign-in, Enterprise or
+            # certificate events, as on the activity feed
+            if enterprise.is_enabled():
+                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+                anonymous_check = not toggles.get("multiuser_login")
 
         def run() -> dict:
             return alerts_api.events_answer(since=since, since_at=since_at, wait=min(number(q, "wait", float) or 0, 5),
@@ -67,6 +77,11 @@ def routes(page) -> list[tuple]:
                                             alert=q.get("alert", "").lower() in ("1", "true", "yes"),
                                             callers=[f"client:{client}"] if client else [])
         res = await anyio.to_thread.run_sync(run)
+        if anonymous_check and isinstance(res, dict) and any(
+            str(ev.get("kind") or "").startswith(_ENTERPRISE_ACTIVITY_PREFIXES) for ev in res.get("events") or ()
+        ):
+            # asked only when such an event is in the answer: this feed is polled
+            hide_enterprise_audit = not await page._is_unlocked(request)
         if hide_enterprise_audit and isinstance(res, dict) and isinstance(res.get("events"), list):
             res["events"] = [
                 ev for ev in res["events"]

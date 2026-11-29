@@ -1,8 +1,6 @@
 """Periodic enterprise background scheduler (cert expiry alerts, ACME renewal, LDAP sync)."""
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
 import os
@@ -63,17 +61,11 @@ def _check_cert_expiry() -> dict | None:
     return alert
 
 
-def _install_cert_via_helper(cert_pem: str, key_pem: str) -> bool | None:
-    """Ask the root setup helper to install a renewed certificate over its Unix socket."""
+def _ask_helper(req: dict) -> dict | None:
+    """One request to the root setup helper over its Unix socket; None when there is no helper (tests, a dev PC)."""
     sock_path = os.environ.get("FK_SETUP_SOCKET", "/run/filament-kit-setup/setup.sock")
     if not hasattr(socket, "AF_UNIX") or not os.path.exists(sock_path):
         return None
-    try:
-        kek = secrets_store._load_or_create_kek(create=False)
-    except (secrets_store.SecretsError, OSError):
-        return None
-    mac = hmac.new(kek, (cert_pem + "\n" + key_pem).encode("utf-8"), hashlib.sha256).hexdigest()
-    req = {"op": "cert_upload", "cert": cert_pem, "key": key_pem, "acme_internal_mac": mac}
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(120)
         s.connect(sock_path)
@@ -87,31 +79,41 @@ def _install_cert_via_helper(cert_pem: str, key_pem: str) -> bool | None:
             data += chunk
     reply = json.loads(data or b"null")
     if not isinstance(reply, dict):
-        return False
+        return {"ok": False, "status": 500, "error": "the setup helper gave no reply"}
+    from .. import setup_helper
+    setup_helper.store_reply_events(reply)          # cert.changed: the helper cannot write the event store
     if not reply.get("ok") and reply.get("status") == 503:
         return None
-    if not reply.get("ok"):
-        log.warning("Scheduled ACME renewal helper install failed: %s", reply.get("error") or reply.get("status"))
-        return False
-    return True
+    return reply
 
 
 def _check_acme_renewal(pol: dict) -> bool:
+    """The certificate's key is made and kept by the root helper (op acme_csr); this process runs the ACME order for
+    that CSR, since it answers the HTTP-01 challenges, and hands back only the certificate (op acme_install)."""
     toggles = pol.get("toggles") or {}
     acme_cfg = pol.get("acme") or {}
     if not (toggles.get("acme_enabled") and acme_cfg.get("directory_url") and acme_cfg.get("domains")):
         return False
     try:
-        ca_pem = users.get_secret("ca_bundle") or ""
-        res = acme_client.renew_if_needed(acme_cfg, ca_pem=ca_pem, install=False)
-        if res is None:
+        if certs.cert_info()["days_left"] > int(acme_cfg.get("renew_days_before", 30)):
             return False
-        if isinstance(res, dict) and "cert_pem" in res and "key_pem" in res:
-            helper_res = _install_cert_via_helper(res["cert_pem"], res["key_pem"])
-            if helper_res is not None:
-                return helper_res
-            certs.cert_upload(res["cert_pem"], key_pem=res["key_pem"])
-            return True
+        ca_pem = users.get_secret("ca_bundle") or ""
+        csr_reply = _ask_helper({"op": "acme_csr"})
+        if csr_reply is None:
+            res = acme_client.renew_if_needed(acme_cfg, ca_pem=ca_pem, install=False)
+            if isinstance(res, dict) and res.get("cert_pem") and res.get("key_pem"):
+                certs.cert_upload(res["cert_pem"], key_pem=res["key_pem"])
+            return res is not None
+        if not csr_reply.get("ok"):
+            log.warning("Scheduled ACME renewal: the helper made no CSR: %s", csr_reply.get("error") or csr_reply.get("status"))
+            return False
+        res = acme_client.renew_if_needed(acme_cfg, ca_pem=ca_pem, install=False, csr_pem=str(csr_reply.get("csr") or ""))
+        if not isinstance(res, dict) or not res.get("cert_pem"):
+            return False
+        reply = _ask_helper({"op": "acme_install", "cert": res["cert_pem"]})
+        if reply is None or not reply.get("ok"):
+            log.warning("Scheduled ACME renewal helper install failed: %s", (reply or {}).get("error") or (reply or {}).get("status"))
+            return False
         return True
     except OSError as exc:
         log.warning("Scheduled ACME renewal skipped (read-only/permission error: %s)", exc)

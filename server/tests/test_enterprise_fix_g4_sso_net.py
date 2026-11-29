@@ -531,7 +531,11 @@ def test_f057_oidc_errors_reply_a_fixed_message_and_a_reference(monkeypatch, cap
 def test_f058_saml_save_stores_group_rules():
     _policy()
     admin = users.create_user("saml_admin", "administrator", password="correct-horse-battery-1")
+    # F-002: a root operation takes only a session the helper sealed after checking the password
+    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "saml_admin",
+                                "password": "correct-horse-battery-1"})["ok"]
     tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
     c = _client()
     c.cookies.set(sessions.SESSION_COOKIE, tok)
     rules = [{"group": "hub-ops", "role": "operator"}, {"group": "hub-viewers", "role": "viewer"}]

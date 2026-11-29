@@ -1046,7 +1046,9 @@ def test_helper_ops_are_the_closed_list():
                                      "enterprise_mfa_set", "enterprise_scim_op", "enterprise_saml_sp_key",
                                      "enterprise_service_account_op",
                                      "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle",
-                                     "cert_acme_renew"}
+                                     "cert_acme_renew", "session_seal", "session_unseal", "session_seals_drop",
+                                     "session_seals_forget", "acme_csr",
+                                     "acme_install"}
     assert set(setup_helper.JOBS) == {"apply", "update", "rollback", "check", "station_pair", "library_update",
                                       "library_rollback", "remote_issue",
                                       "backup", "restore", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change"}

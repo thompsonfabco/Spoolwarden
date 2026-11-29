@@ -4395,8 +4395,8 @@
     <!-- 1=reason -->
     <string name="status_alerts_unreadable">Alerts settings could not be read (%1$s).</string>
     <string name="status_alerts_unreadable_fix">Fix or remove alerts.xml in the Hub\'s state folder; the defaults apply meanwhile.</string>
-    <!-- 1=count -->
-    <string name="cli_alerts_heading">Alerts · %1$d of 8 on</string>
+    <!-- 1=count 2=total -->
+    <string name="cli_alerts_heading">Alerts · %1$d of %2$s on</string>
     <string name="cli_alerts_columns">Key|Alert|Events|State</string>
     <string name="cli_alerts_state_on">on</string>
     <string name="cli_alerts_state_off">off</string>
@@ -4405,8 +4405,8 @@
     <!-- 1=grams 2=warn 3=bad -->
     <string name="cli_alerts_limits">Running low under %1$s g · Storage warning at %2$s %% used (bad at %3$s %%, or under 1 GB free)</string>
     <string name="cli_alerts_change">Change them: sudo spoolwarden alerts set -h</string>
-    <!-- 1=count 2=grams 3=warn -->
-    <string name="cli_alerts_summary">%1$d of 8 on · running low under %2$s g · storage warning at %3$s %% used</string>
+    <!-- 1=count 2=total 3=grams 4=warn -->
+    <string name="cli_alerts_summary">%1$d of %2$s on · running low under %3$s g · storage warning at %4$s %% used</string>
     <!-- 1=alert -->
     <string name="cli_alerts_set_on">%1$s alerts are on.</string>
     <!-- 1=alert -->
@@ -6425,6 +6425,7 @@
     <!-- 1=rh 2=threshold -->
     <string name="event_text_humidity_ok">Humidity is %1$s %% (under %2$s %%).</string>
     <string name="alerts_type_humidity">High humidity</string>
+    <string name="alerts_type_setup_code">Setup code used in place of a sign-in</string>
     <string name="analytics_cost_title">Cost and waste</string>
     <!-- 1=cost 2=waste 3=percent -->
     <string name="analytics_cost_summary">Estimated filament cost: %1$s. Unfinished prints: %2$s (%3$s%%).</string>
@@ -6474,6 +6475,10 @@
     <string name="event_enterprise_policy_changed">Enterprise policy %1$s was updated.</string>
     <!-- 1=action -->
     <string name="event_cert_changed">Certificate was %1$s.</string>
+    <!-- 1=op -->
+    <string name="event_auth_setup_code_used">The setup code was used in place of a sign-in (%1$s).</string>
+    <!-- 1=state -->
+    <string name="event_enterprise_setup_code_fallback">The setup code fallback was turned %1$s at the Hub.</string>
     <!-- 1=count 2=reason -->
     <string name="event_siem_gap">%1$d events were not sent to the SIEM (%2$s).</string>
     <!-- 1=head_id -->

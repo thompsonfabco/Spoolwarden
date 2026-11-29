@@ -89,7 +89,10 @@ def _admin_client():
     pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True})
     policy.save_policy(pol)
     admin = users.create_user("boss_g7", "administrator", password=PASSWORD)
+    # F-002: a root operation takes only a session the helper sealed after checking the password
+    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "boss_g7", "password": PASSWORD})["ok"]
     tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
     page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
     c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
     c.cookies.set(sessions.SESSION_COOKIE, tok)
@@ -322,7 +325,8 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
         before = events.last_id()
         rc = None
         for who in ("alice_g7", f"new_{name.replace('-', '_')}"):
-            argv = ["enterprise", name] + [who for _ in positional] + flags
+            # a positional with fixed choices (setup-code-fallback on|off) takes its first choice
+            argv = ["enterprise", name] + [a.choices[0] if a.choices else who for a in positional] + flags
             rc = cli._main(argv)
             if rc == 0 or not positional:
                 break

@@ -1242,7 +1242,7 @@ class _ConfigMenu:
             return locations_cli.summary(self.storage_editor().rows), False
         if gid == "alerts":
             now = {k: self.value(_ITEMS["alert_" + k]) for k in alerts.KEYS}
-            return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v),
+            return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v), total=len(now),
                                   grams=self.value(it["alert_low"]), warn=self.value(it["alert_warn"])).replace(
                 " · ", sep), False
         if gid == "reader":
@@ -6158,7 +6158,14 @@ def _enterprise_devices(args) -> int:
 
 
 def cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions."""
+    """Root decisions read and write the real places only: a demo marker the service user plants must not move them
+    to the demo's folder."""
+    with demo.real_paths():
+        return _cmd_enterprise(args)
+
+
+def _cmd_enterprise(args) -> int:
+    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
@@ -6215,6 +6222,7 @@ def cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        sessions.clear_seals(target["id"])
         _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "password_reset"})
         output.emit({"username": args.username, "reset": True})
         output.result(f"Password updated for {args.username!r}.")
@@ -6250,6 +6258,7 @@ def cmd_enterprise(args) -> int:
         else:
             for sess in sessions.list_sessions():
                 sessions.revoke_session(sess["id"])
+        sessions.clear_seals()
         if hasattr(users, "clear_user_fails"):
             users.clear_user_fails()
         if hasattr(sessions, "clear_rate_limits"):
@@ -6283,6 +6292,7 @@ def cmd_enterprise(args) -> int:
             _err_line(f"{e}; nothing was changed")
             return 1
         sessions.revoke_user_sessions(target["id"])
+        sessions.clear_seals(target["id"])
         _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
         output.emit({"username": args.username, "mfa_reset": True})
         output.result(f"MFA reset for {args.username!r}.")
@@ -6312,11 +6322,26 @@ def cmd_enterprise(args) -> int:
         output.result("Enterprise admin IP allowlist cleared.")
         return 0
 
+    if sub == "setup-code-fallback":
+        # break-glass (I4): the only way to let the setup code stand in for a login again once an administrator exists
+        on = args.state == "on"
+        if on:
+            stop = _confirm("Let the setup code stand in for an administrator login under multi-user login?",
+                            "turning the setup code fallback on", yes=getattr(args, "yes", False))
+            if stop is not None:
+                return stop
+        policy.set_setup_code_fallback_break_glass(on)
+        _enterprise_audit("enterprise.setup_code_fallback", {"state": "on" if on else "off"})
+        output.emit({"setup_code_fallback": on})
+        output.result("Setup code fallback " + ("on: every use is recorded as a bad event." if on else "off."))
+        return 0
+
     if sub == "revoke-all-sessions":
         stop = _confirm("Revoke all active enterprise sessions?", "revoking all sessions", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
         count = sessions.revoke_all_sessions()
+        sessions.clear_seals()
         _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "cli"})
         output.emit({"revoked": count})
         output.result(f"Revoked {count} active session(s).")
@@ -7166,7 +7191,9 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
  ('`enterprise devices [--legacy allow\\|block] [--role KIND=ROLE]`',
   'Show or set how paired devices sign in under multi-user login (root to change)', '(none)'),
  ('`enterprise revoke-all-sessions [-y]`',
-  'Revoke all active enterprise sessions (root)', '(none)')]
+  'Revoke all active enterprise sessions (root)', '(none)'),
+ ('`enterprise setup-code-fallback on|off [-y]`',
+  'Let the setup code stand in for a login once an admin exists (break-glass), or stop it (root)', '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),
  ('pair --station', 'pair --weigh-station'),
@@ -7850,6 +7877,10 @@ def _build_parser():
                          help="the role a kind of device gets: legacy, web, intake, station, cli or ha (repeatable)")
     ent_ras = entsub.add_parser("revoke-all-sessions", help="revoke all active enterprise sessions (root)")
     _add_yes(ent_ras)
+    ent_scf = entsub.add_parser("setup-code-fallback",
+                                help="let the setup code stand in for a login once an admin exists, or stop it (root)")
+    ent_scf.add_argument("state", choices=("on", "off"), help="on (break-glass) or off")
+    _add_yes(ent_scf)
     ent_eg = entsub.add_parser("egress", help="rewrite the kit service's outbound allow-list from the enterprise "
                                               "endpoints, or set its egress proxy (root)")
     ent_eg_p = ent_eg.add_mutually_exclusive_group()
