@@ -150,12 +150,23 @@ def _should_audit(kind: str) -> bool:
     return True
 
 
+def _is_root() -> bool:
+    import os
+    return getattr(os, "geteuid", lambda: -1)() == 0
+
+
 def _write(kind, subject, actor, data, kw, to=None):
     if not _should_audit(kind):
         return None
     try:
         ev = (to or _sink).write(kind, subject, actor, data, **kw)
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        from . import safe_fs
+        if isinstance(e, safe_fs.LockWaitExpired) and event_kinds.is_security(kind) and _is_root():
+            # root gave up on the store's lock (another process holds it): a security event is never dropped in
+            # silence, the caller fails (E13); the change it reports may already be made, so say so
+            raise safe_fs.LockWaitExpired(f"the security event {kind} was not written: {e}. The change it records "
+                                          f"may already be made; check it, then run the command again.") from e
         log.exception("event %s not written", kind)
         return None
     if ev is not None:

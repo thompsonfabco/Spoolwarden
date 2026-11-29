@@ -26,6 +26,7 @@ from pathlib import Path
 from . import __version__
 from . import storage, storage_api
 from . import address_cli, address_texts, firstrun, getting_started, history_cli, hostaddr, hubport, alerts, alerts_api, alerts_cli, apply, config, demo, event_sink, inventory, klipper_cli, library, locations_cli, menu_ui, modules, output, pairing, qr, secret_input, spools_cli, steps, voice_cli
+from . import safe_fs
 from . import status as status_rows
 from .bridge import registry
 from .profiles import builds, lines as lines_mod
@@ -7386,6 +7387,9 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
             return output.NEEDS_SUDO
         except demo.NotInDemo as e:
             output.error(e.message)
+            return 1
+        except safe_fs.LockWaitExpired as e:     # root gave up on a lock another process holds: never a success (E9)
+            output.error(str(e), "find the process that holds it (fuser -v), stop it, and run the command again.")
             return 1
         except KeyboardInterrupt:
             output.out("Stopped.")
