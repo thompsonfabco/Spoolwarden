@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import ast
 import collections
+import contextlib
 import errno
 import fcntl
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -741,6 +743,192 @@ def test_p1_root_still_moves_a_plain_json_state_file_to_its_xml_form(kit, monkey
     assert (lib / "current.xml").is_file() and os.stat(lib / "current.xml").st_nlink == 1
 
 
+# ---------------------------------------------------------------- P1 at run time (E16): an audit hook while root works
+#
+# Installed once (an audit hook cannot be removed) and armed only inside `_armed()`: every open/os.*/shutil/tempfile/
+# sqlite3 file event on a path under a folder a service account can change (the state, web unit and Spoolman folders)
+# that is not made inside safe_fs/nofollow (their per-thread marker, nofollow.active()) is recorded with the module
+# frame that made it. Events by descriptor (an int path) or relative to a folder descriptor (dir_fd) are left to the
+# wrappers' rules; stat/lstat raise no audit event in CPython (reads of metadata only).
+
+_AUDIT: dict = {"armed": False, "roots": (), "hits": []}
+_PATH_EVENTS = {       # event -> (positions of path arguments, position of their dir_fd or None)
+    "open": ((0,), None), "os.chmod": ((0,), 2), "os.chown": ((0,), 3), "os.remove": ((0,), 1),
+    "os.rmdir": ((0,), 1), "os.mkdir": ((0,), 2), "os.rename": ((0, 1), 2), "os.link": ((0, 1), 2),
+    "os.symlink": ((1,), 2), "os.truncate": ((0,), None), "os.listdir": ((0,), None), "os.scandir": ((0,), None),
+    "os.utime": ((0,), 3), "os.setxattr": ((0,), None), "os.removexattr": ((0,), None), "os.chflags": ((0,), None),
+    "os.fwalk": ((0,), 4), "shutil.rmtree": ((0,), 1), "shutil.copyfile": ((0, 1), None),
+    "shutil.copytree": ((0, 1), None), "shutil.move": ((0, 1), None), "shutil.chown": ((0,), None),
+    "tempfile.mkstemp": ((0,), None), "tempfile.mkdtemp": ((0,), None), "sqlite3.connect": ((0,), None),
+}
+
+
+def _under_roots(p) -> str | None:
+    try:
+        s = os.fsdecode(os.fspath(p))
+    except TypeError:
+        return None
+    s = os.path.normpath(s if os.path.isabs(s) else os.path.join(os.getcwd(), s))
+    for r in _AUDIT["roots"]:
+        if s == r or s.startswith(r + os.sep):
+            return s
+    return None
+
+
+def _maker() -> str:
+    f = sys._getframe(2)
+    while f is not None:
+        name = f.f_code.co_filename.replace("\\", "/")
+        if "/filament_kit/" in name and not name.endswith(("/safe_fs.py", "/nofollow.py")):
+            return f"{name.split('/filament_kit/', 1)[1]}:{f.f_lineno} {f.f_code.co_name}"
+        f = f.f_back
+    return "<not the package>"
+
+
+def _audit(event: str, args: tuple) -> None:
+    if not _AUDIT["armed"] or event not in _PATH_EVENTS:
+        return
+    if getattr(nofollow, "active", lambda: False)():      # (a tree before E16 has no marker: nothing is exempt)
+        return
+    where, fd_at = _PATH_EVENTS[event]
+    if fd_at is not None and len(args) > fd_at and args[fd_at] not in (None, -100):
+        return                                          # relative to a folder descriptor
+    for i in where:
+        if i < len(args) and not isinstance(args[i], int):
+            hit = _under_roots(args[i])
+            if hit:
+                _AUDIT["hits"].append((event, hit, _maker()))
+
+
+sys.addaudithook(_audit)
+
+
+@contextlib.contextmanager
+def _armed():
+    p = config.paths()
+    roots = [p.state, p.web, Path(os.environ.get("FK_SPOOLMAN_DB", "/var/lib/spoolman/spoolman.db")).parent]
+    _AUDIT.update(roots=tuple(os.path.normpath(os.path.abspath(r)) for r in roots), hits=[], armed=True)
+    try:
+        yield _AUDIT["hits"]
+    finally:
+        _AUDIT["armed"] = False
+
+
+def _root_env(kit, monkeypatch):
+    from filament_kit import pairing, setup_code
+    monkeypatch.setenv("FK_SETUP_RUN", str(kit / "run"))
+    monkeypatch.setenv("FK_SETUP_SOCKET", str(kit / "no-helper.sock"))
+    monkeypatch.setenv("FK_WEB", str(kit / "web"))
+    (kit / "web").mkdir(exist_ok=True)
+    pairing.make_cert("fkhost", [], kit / "etc")
+    config.save({"modules": {"enterprise": True, "server": True, "spoolman": True}})
+    setup_code.write("13572468")
+    users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
+    users.create_user("op_u", "operator", password="Op-long-pass-4421")
+    events.write("print.paused", {"type": "printer", "id": "p-1"}, {"type": "cli"})
+
+
+PW = "Brand-new-pass-8812"
+ROOT_CLI = [   # every `enterprise` subcommand (checked below) and the other root commands the tests can run safely
+    ["enterprise", "status"], ["enterprise", "devices"], ["enterprise", "devices", "--legacy", "block"],
+    ["enterprise", "create-admin", "boss2"], ["enterprise", "reset-password", "op_u"],
+    ["enterprise", "reset-mfa", "op_u", "--yes"], ["enterprise", "mfa-enrol-code", "op_u"],
+    ["enterprise", "setup-code-fallback", "on"], ["enterprise", "setup-code-fallback", "off"],
+    ["enterprise", "clear-allowlist", "--yes"], ["enterprise", "revoke-all-sessions", "--yes"],
+    ["enterprise", "enable-local-accounts", "--yes"], ["enterprise", "emergency-unlock", "--yes"],
+    ["enterprise", "disable-login", "--yes"], ["enterprise", "rotate-master-key", "--yes"], ["enterprise", "egress"],
+    ["setup-code"], ["certificate"], ["certificate", "--renew", "--yes"], ["config", "show"],
+    ["locations", "add", "Shelf A"], ["events", "--json"],
+]
+# Ops the helper answers that would start a job or reach outside (systemd, USB, the network): driven with a request
+# the op refuses before acting, which still runs its parsing and the trust reads
+HELPER_ARGS = {"key_set": {"key": "sk-test-key-123"}, "passphrase_set": {"passphrase": "long-enough-passphrase-1"},
+               "backup_password_set": {"password": "Backup-pass-long-991"}, "setting": {"name": "x", "value": "y"},
+               "trust_rename": {"id": "x", "name": "n"}, "enterprise_secret_set": {"key": "ldap_bind_pw",
+                                                                                  "value": "s3cret"},
+               "cert_csr": {"cn": "hub.example.test"}, "port_change": {"port": "8711"}}
+
+
+def _drive_root_cli(monkeypatch) -> list:
+    from filament_kit import cli, secret_input
+    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: PW, raising=False)
+    monkeypatch.setattr(secret_input, "ask", lambda *a, **k: PW, raising=False)
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "y")
+    rcs = []
+    for argv in ROOT_CLI:
+        try:
+            rcs.append((argv, cli.main(list(argv))))
+        except BaseException as e:  # noqa: BLE001 - only the file events matter here
+            rcs.append((argv, type(e).__name__))
+    return rcs
+
+
+def _drive_helper_ops() -> list:
+    from filament_kit import setup_helper
+    out = []
+    for op in sorted(setup_helper.OPS):
+        if op in ("job", "apply", "module", "mode", "general", "general_group", "spoolman_url", "reader_usb",
+                  "cert_acme_renew", "backup_open", "restore_pin", "restore_password", "journal"):
+            req = {"op": op, "code": "13572468", "name": "\x00refused"}       # a request the op refuses first
+        else:
+            req = {"op": op, "code": "13572468", **HELPER_ARGS.get(op, {})}
+        out.append((op, setup_helper.handle(req).get("status")))
+    return out
+
+
+def test_p1_the_drive_covers_every_enterprise_subcommand_and_helper_op():
+    from filament_kit import cli
+    src = (PKG / "cli.py").read_text(encoding="utf-8")
+    subs = set(re.findall(r'entsub\.add_parser\("([a-z-]+)"', src))
+    assert subs == {a[1] for a in ROOT_CLI if a[0] == "enterprise"}
+    assert cli is not None
+
+
+@pytest.mark.parametrize("who", ["fake-root", "real-root"])
+def test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers(kit, monkeypatch, who):
+    """E16: every root CLI subcommand and helper op the tests can drive, with the audit hook armed: no file event on a
+    service-writable folder outside safe_fs/nofollow."""
+    if who == "real-root" and not AS_ROOT:
+        pytest.skip("real root: run as root (sudo -n), as tools/testenv.sh --root does")
+    _root_env(kit, monkeypatch)
+    if who == "fake-root":
+        _fake_root(monkeypatch)
+    with _armed() as hits:
+        rcs = _drive_root_cli(monkeypatch)
+        ops = _drive_helper_ops()
+    assert rcs and ops
+    assert hits == [], "unanchored file operations under a service folder:\n" + "\n".join(
+        f"  {e} {p}  <- {m}" for e, p, m in sorted(set(hits)))
+
+
+def test_p1_the_audit_hook_catches_a_path_operation_outside_the_wrappers(kit):
+    target = kit / "state" / "x.txt"
+    with _armed() as hits:
+        target.write_text("x")                              # by path, not through safe_fs
+    assert [h for h in hits if h[1] == str(target)]
+    with _armed() as hits:
+        safe_fs.unlink(target)                              # through the wrapper: marked
+    assert hits == []
+
+
+def test_x_a_06_the_demo_lock_is_root_owned_in_the_settings_folder(kit, monkeypatch):
+    from filament_kit import demo
+    lock = demo._demo_lock()
+    assert lock.path() == kit / "etc" / "demo.lock"
+    with lock:
+        pass
+    assert stat.S_IMODE(os.lstat(kit / "etc" / "demo.lock").st_mode) == 0o640
+    assert _perms().get("etc/demo.lock") == _perms().Perm("root", config.KIT_USER, 0o640)
+    victim = kit / "victim"
+    victim.write_text("keep")
+    os.unlink(kit / "etc" / "demo.lock")
+    os.symlink(victim, kit / "etc" / "demo.lock")
+    with pytest.raises(OSError):
+        with demo._demo_lock():
+            pass
+    assert victim.read_text() == "keep"
+
+
 # ---------------------------------------------------------------- F-107: the root units' confinement
 
 
@@ -1283,7 +1471,6 @@ OTHER_SITES: dict[tuple[str, str, str], int] = {
     ('storage.py', '_write', 'os.open'): 1,
     ('storage.py', '_write', 'os.replace'): 3,
     ('storage.py', '_write', 'os.unlink'): 1,
-    ('storage.py', 'load', 'os.open'): 1,
     ('tagsources.py', '_get', '.open'): 1,
     ('trusted.py', '_locked', 'open'): 1,
     ('updates.py', '_atomic_write', '.unlink'): 1,
@@ -1500,7 +1687,6 @@ NAMES_OK = {
                               "ElementTree"},                # parse bytes, write to an open file; no ET.parse(path)
     "defusedxml.ElementTree": {"fromstring", "ParseError"},  # bytes only
     "defusedxml": {"DefusedXmlException"},
-    "tempfile": {"gettempdir"},     # a name only: the demo's lock path in /tmp (X-a-06; root's wait on it is bounded)
 }
 PATH_FS = {"open", "read_text", "read_bytes", "write_text", "write_bytes", "mkdir", "unlink", "touch", "chmod", "lchmod",
            "iterdir", "glob", "rglob", "exists", "is_file", "is_dir", "is_symlink", "stat", "lstat", "resolve",
