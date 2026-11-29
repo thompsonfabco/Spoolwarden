@@ -1305,6 +1305,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not target_role.strip() or not rbac.is_subset_of(target_role.strip(), caller_role):
                 return "cannot create service account with role exceeding caller permissions"
+            if caller_role != "administrator" and rbac.is_admin_role(target_role.strip()):
+                return "only an administrator may give a service account an administrator-class role"
         elif action == "revoke":
             sa_id = req.get("sa_id")
             if isinstance(sa_id, str) and sa_id.strip():

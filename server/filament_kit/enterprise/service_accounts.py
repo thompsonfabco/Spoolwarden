@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import hmac
 import ipaddress
+import logging
 import secrets
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -18,6 +19,7 @@ from .. import config, demo
 from . import rbac
 from .policy import _locked_file, _read_nofollow, _write_atomic
 
+log = logging.getLogger("filament_kit.enterprise.service_accounts")
 
 class ServiceAccountError(ValueError):
     """Raised on invalid service account creation or management operations."""
@@ -253,8 +255,8 @@ def revoke_service_account(sa_id: str) -> bool:
 
 
 def _disabled_path() -> Path:
-    # Under the state folder: the kit service (ProtectSystem=strict, /etc read-only) and the root helper can both
-    # write it, so a deprovisioning done by either process really disables the accounts.
+    # Under the state folder, which the kit service can write (its /etc is read-only); the root helper writes the
+    # /etc account store instead. verify_token reads both.
     return demo.where(config.paths().state / "enterprise" / "sa_disabled.xml", "enterprise/sa_disabled.xml")
 
 
@@ -297,9 +299,10 @@ def disable_owned_by(user_id: str, username: str = "") -> list[str]:
     """Disable every active service account owned by `user_id` (or, for an account made before owners were
     recorded, created by `username`); return their ids and emit one event each.
 
-    The disable is recorded in the state folder, which every process can write, and verify_token refuses those
-    tokens from then on; re-activating the owner does not bring them back (an administrator makes a new account).
-    The `active` flag in /etc is also cleared where this process may write there.
+    The disable is written to both stores this process may write: the `active` flag in /etc (the root helper's)
+    and the disable list in the state folder (the kit service's). verify_token reads both, so the tokens stay
+    refused, also after the owner is re-activated (an administrator makes a new account). If neither store can be
+    written, a `disable_failed` event says so.
     """
     clean_id = (user_id or "").strip()
     clean_name = (username or "").strip().lower()
@@ -318,36 +321,49 @@ def disable_owned_by(user_id: str, username: str = "") -> list[str]:
     ]
     if not owned:
         return []
-    disabled: list[dict] = []
-    flag_path = _disabled_path()
-    with _locked_file(flag_path):
-        entries = _parse_disabled_xml(_read_nofollow(flag_path))
-        for acc in owned:
-            if acc["id"] not in entries:
-                entries[acc["id"]] = {"owner_id": clean_id, "reason": "owner_removed", "at": _now_iso()}
-                disabled.append(acc)
-        if disabled:
+    try:
+        already = _read_disabled()
+    except (OSError, ServiceAccountError):
+        already = {}
+    owned = [acc for acc in owned if acc["id"] not in already]
+    if not owned:
+        return []
+    ids = {acc["id"] for acc in owned}
+    # Two stores, written independently: the root helper may write only /etc, the kit service only the state
+    # folder. verify_token reads both, so either one makes the disable stick.
+    state_ok = etc_ok = False
+    try:
+        flag_path = _disabled_path()
+        with _locked_file(flag_path):
+            entries = _parse_disabled_xml(_read_nofollow(flag_path))
+            for acc in owned:
+                entries.setdefault(acc["id"], {"owner_id": clean_id, "reason": "owner_removed", "at": _now_iso()})
             _write_atomic(flag_path, _render_disabled_xml(entries), 0o640)
+        state_ok = True
+    except (OSError, ServiceAccountError) as exc:
+        log.info("Service account disable list not writable here (%s); using the account store", exc)
     try:
         with _locked_file(path):
             accounts = _parse_accounts_xml(_read_nofollow(path))
-            ids = {acc["id"] for acc in disabled}
             for acc in accounts:
                 if acc["id"] in ids:
                     acc["active"] = False
-            if ids:
-                _write_atomic(path, _render_accounts_xml(accounts), 0o640)
-    except OSError:
-        pass  # /etc is read-only to the kit service; the state record above is what verify_token reads
+            _write_atomic(path, _render_accounts_xml(accounts), 0o640)
+        etc_ok = True
+    except (OSError, ServiceAccountError) as exc:
+        log.info("Service account store not writable here (%s); using the disable list", exc)
     from .. import event_sink
 
-    for acc in disabled:
+    action = "disabled_owner_removed" if (state_ok or etc_ok) else "disable_failed"
+    if action == "disable_failed":
+        log.error("Could not record the disable of service accounts %s owned by %s", sorted(ids), clean_id)
+    for acc in owned:
         event_sink.emit(
             "enterprise.service_account_changed",
             {"type": "hub", "id": acc["id"]},
-            {"target": acc["id"], "action": "disabled_owner_removed", "role": acc.get("role", "")},
+            {"target": acc["id"], "action": action, "role": acc.get("role", "")},
         )
-    return [acc["id"] for acc in disabled]
+    return sorted(ids) if (state_ok or etc_ok) else []
 
 
 def _owner_usable(owner_id: str) -> bool:
