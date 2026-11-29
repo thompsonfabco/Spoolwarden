@@ -103,7 +103,7 @@ def _fresh_owner_db(pg_cluster):
 
     db_name = f"t_mig_{secrets.token_hex(6)}"
     with psycopg.connect(
-        host=str(pg_cluster.socket_dir),
+        host=pg_cluster.connect_host,
         port=pg_cluster.port,
         dbname="postgres",
         user="postgres",
@@ -125,7 +125,7 @@ def _fresh_owner_db(pg_cluster):
         )
     try:
         with psycopg.connect(
-            host=str(pg_cluster.socket_dir),
+            host=pg_cluster.connect_host,
             port=pg_cluster.port,
             dbname=db_name,
             user="sw_owner",
@@ -133,7 +133,7 @@ def _fresh_owner_db(pg_cluster):
             yield db_name, owner_conn
     finally:
         with psycopg.connect(
-            host=str(pg_cluster.socket_dir),
+            host=pg_cluster.connect_host,
             port=pg_cluster.port,
             dbname="postgres",
             user="postgres",

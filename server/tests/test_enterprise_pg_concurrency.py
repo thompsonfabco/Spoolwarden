@@ -84,9 +84,11 @@ def _run_parallel_on_role(
     n_tasks: int,
     worker_fn: Callable[[Any, int], Any],
     *,
-    max_conns: int = 6,
+    max_conns: int = 4,
 ) -> list[Any]:
-    """Run n_tasks concurrently across <= max_conns dedicated connections (respecting role CONNECTION LIMIT 8)."""
+    """Run n_tasks concurrently across <= max_conns dedicated connections.
+
+    Stays within the role's CONNECTION LIMIT of 8 alongside the store's own pool (service writes hold up to 4)."""
     pool_size = min(max_conns, n_tasks)
     conns: queue.Queue[Any] = queue.Queue()
     for _ in range(pool_size):
