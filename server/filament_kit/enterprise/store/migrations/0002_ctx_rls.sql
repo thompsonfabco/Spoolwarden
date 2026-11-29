@@ -1,0 +1,593 @@
+-- 0002_ctx_rls.sql
+-- kind: expand
+-- release: 0.6.12
+--
+-- Context HMAC key, per-transaction verified context functions, per-request
+-- session validity (ctx.begin_user), role subset check, and second-factor rule.
+
+CREATE TABLE ctx.key (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  ikey bytea NOT NULL CHECK (octet_length(ikey) = 64),
+  okey bytea NOT NULL CHECK (octet_length(okey) = 64),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+GRANT USAGE ON SCHEMA ctx, auth, policy, identity, ops TO sw_ctx;
+GRANT CREATE ON SCHEMA ctx, auth TO sw_ctx;
+
+SET ROLE sw_ctx;
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+
+-- ---------------------------------------------------------------- internal MAC & context storage
+-- Internal only: ctx._mac, ctx._set, and ctx._get are NEVER granted to any other role.
+
+CREATE FUNCTION ctx._mac(p bytea) RETURNS bytea
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT sha256(k.okey || sha256(k.ikey || p))
+    FROM ctx.key k
+$$;
+
+CREATE FUNCTION ctx._set(
+  p_kind text,
+  p_user text,
+  p_role text,
+  p_aal smallint,
+  p_session text,
+  p_task text,
+  p_admin boolean,
+  p_restricted boolean
+) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  body text;
+  mac bytea;
+BEGIN
+  body := array_to_string(ARRAY[
+    'c1',
+    p_kind,
+    coalesce(p_user, ''),
+    coalesce(p_role, ''),
+    p_aal::text,
+    coalesce(p_session, ''),
+    coalesce(p_task, ''),
+    CASE WHEN p_admin THEN '1' ELSE '0' END,
+    CASE WHEN p_restricted THEN '1' ELSE '0' END,
+    session_user::text,
+    pg_backend_pid()::text,
+    ((extract(epoch FROM transaction_timestamp()) * 1000000)::bigint)::text
+  ], '|');
+  mac := ctx._mac(convert_to(body, 'UTF8'));
+  IF mac IS NULL THEN
+    RAISE EXCEPTION 'context key not initialised' USING ERRCODE = '55000';
+  END IF;
+  PERFORM set_config('app.ctx', body || '|' || encode(mac, 'hex'), true);
+END $$;
+
+CREATE FUNCTION ctx._get() RETURNS text[]
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  raw text := current_setting('app.ctx', true);
+  p text[];
+  body text;
+  mac bytea;
+BEGIN
+  IF raw IS NULL OR raw = '' THEN
+    RETURN NULL;
+  END IF;
+  p := string_to_array(raw, '|');
+  IF cardinality(p) <> 13 OR p[1] <> 'c1' THEN
+    RETURN NULL;
+  END IF;
+  body := array_to_string(p[1:12], '|');
+  mac := ctx._mac(convert_to(body, 'UTF8'));
+  IF mac IS NULL
+     OR sha256(convert_to(encode(mac, 'hex'), 'UTF8')) IS DISTINCT FROM sha256(convert_to(p[13], 'UTF8'))
+     OR p[10] <> session_user::text
+     OR p[11] <> pg_backend_pid()::text
+     OR p[12] <> ((extract(epoch FROM transaction_timestamp()) * 1000000)::bigint)::text THEN
+    RETURN NULL;
+  END IF;
+  RETURN p;
+END $$;
+
+-- ---------------------------------------------------------------- context accessors
+
+CREATE FUNCTION ctx.kind() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT (ctx._get())[2]
+$$;
+
+CREATE FUNCTION ctx.user_id() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT nullif((ctx._get())[3], '')
+$$;
+
+CREATE FUNCTION ctx.role_id() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT nullif((ctx._get())[4], '')
+$$;
+
+CREATE FUNCTION ctx.aal() RETURNS smallint
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT ((ctx._get())[5])::smallint
+$$;
+
+CREATE FUNCTION ctx.task() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT nullif((ctx._get())[7], '')
+$$;
+
+CREATE FUNCTION ctx.restricted() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce((ctx._get())[9] = '1', true)
+$$;
+
+CREATE FUNCTION ctx.has(p_fn text, p_level smallint) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH c AS (SELECT (ctx._get())[4] AS role_id)
+  SELECT coalesce(
+    (SELECT g.level >= p_level
+       FROM policy.role_grant g, c
+      WHERE g.role_id = c.role_id
+        AND g.scope = 'function'
+        AND g.name = p_fn),
+    (SELECT g.level >= p_level
+       FROM policy.role_grant g, c
+      WHERE g.role_id = c.role_id
+        AND g.scope = 'section'
+        AND g.name = split_part(p_fn, '.', 1)),
+    false
+  )
+$$;
+
+CREATE FUNCTION ctx.is_admin() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH c AS (SELECT ctx._get() AS p),
+       d AS (SELECT admin_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  SELECT CASE
+    WHEN c.p IS NULL OR c.p[9] = '1' THEN false
+    WHEN c.p[2] = 'setup_code' THEN c.p[8] = '1'
+    WHEN c.p[2] IN ('user', 'service_account') THEN
+      EXISTS (SELECT 1 FROM policy.role r WHERE r.id = c.p[4] AND r.admin_class)
+      AND c.p[5]::smallint >= coalesce(d.admin_min_aal, 1::smallint)
+    ELSE false
+  END
+  FROM c LEFT JOIN d ON true
+$$;
+
+CREATE FUNCTION ctx.at_least(p_tier text, p_fn text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH c AS (SELECT ctx._get() AS p),
+       d AS (SELECT manager_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  SELECT CASE
+    WHEN c.p IS NULL THEN false
+    WHEN p_tier = 'member' THEN true
+    WHEN ctx.is_admin() THEN true
+    WHEN c.p[9] = '1' THEN false
+    WHEN p_tier = 'manager' THEN
+      c.p[2] IN ('user', 'service_account')
+      AND p_fn IS NOT NULL
+      AND ctx.has(p_fn, 1::smallint)
+      AND c.p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)
+    WHEN p_tier = 'auditor' THEN
+      ctx.has('enterprise.audit', 1::smallint) OR c.p[7] = 'siem'
+    ELSE false
+  END
+  FROM c LEFT JOIN d ON true
+$$;
+
+CREATE FUNCTION ctx.visible_users(p_fn text) RETURNS SETOF text
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  c text[] := ctx._get();
+BEGIN
+  IF c IS NULL THEN
+    RETURN;
+  END IF;
+  IF c[2] = 'user' THEN
+    RETURN NEXT c[3];
+  END IF;
+  IF ctx.at_least('manager', p_fn) THEN
+    RETURN QUERY
+      SELECT u.id
+        FROM identity.app_user u
+        JOIN policy.role r ON r.id = u.role_id
+       WHERE NOT r.admin_class
+         AND (c[2] <> 'user' OR u.id <> c[3]);
+  END IF;
+END $$;
+
+-- ---------------------------------------------------------------- pre-sign-in policy & RBAC subset
+
+CREATE FUNCTION ctx.public_policy()
+RETURNS TABLE (
+  version bigint,
+  toggles_on text[],
+  admins_local_only boolean,
+  active_admin_exists boolean
+)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH d AS (
+    SELECT doc.version, doc.toggles_on, doc.admins_local_only
+      FROM policy.document doc
+     ORDER BY doc.version DESC
+     LIMIT 1
+  )
+  SELECT d.version,
+         d.toggles_on,
+         d.admins_local_only,
+         EXISTS (
+           SELECT 1
+             FROM identity.app_user u
+             JOIN policy.role r ON r.id = u.role_id
+            WHERE u.active
+              AND r.admin_class
+              AND (NOT d.admins_local_only OR u.source = 'local')
+         )
+    FROM d
+$$;
+
+CREATE FUNCTION ctx.role_is_subset(p_sub text, p_sup text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT
+    p_sub IS NOT NULL
+    AND p_sup IS NOT NULL
+    AND EXISTS (SELECT 1 FROM policy.role WHERE id = p_sub)
+    AND EXISTS (SELECT 1 FROM policy.role WHERE id = p_sup)
+    AND NOT EXISTS (
+      SELECT 1
+        FROM policy.function f
+        LEFT JOIN policy.role_grant sub_fn
+          ON sub_fn.role_id = p_sub AND sub_fn.scope = 'function' AND sub_fn.name = f.name
+        LEFT JOIN policy.role_grant sub_sec
+          ON sub_sec.role_id = p_sub AND sub_sec.scope = 'section' AND sub_sec.name = f.section
+        LEFT JOIN policy.role_grant sup_fn
+          ON sup_fn.role_id = p_sup AND sup_fn.scope = 'function' AND sup_fn.name = f.name
+        LEFT JOIN policy.role_grant sup_sec
+          ON sup_sec.role_id = p_sup AND sup_sec.scope = 'section' AND sup_sec.name = f.section
+       WHERE coalesce(sub_fn.level, sub_sec.level, 0::smallint)
+           > coalesce(sup_fn.level, sup_sec.level, 0::smallint)
+    )
+$$;
+
+-- ---------------------------------------------------------------- second-factor rule & context openers
+
+CREATE FUNCTION auth.second_factor_required(p_user_id text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce((
+    SELECT u.source = 'local' AND (
+             'mfa_enabled' = ANY (d.toggles_on)
+             OR 'mfa_require_all_local' = ANY (d.toggles_on)
+             OR ('mfa_require_admins' = ANY (d.toggles_on) AND r.admin_class)
+           )
+      FROM identity.app_user u
+      JOIN policy.role r ON r.id = u.role_id,
+      LATERAL (
+        SELECT toggles_on FROM policy.document ORDER BY version DESC LIMIT 1
+      ) d
+     WHERE u.id = p_user_id
+  ), false)
+$$;
+
+CREATE FUNCTION ctx.begin_service_account(p_token_hash bytea, p_ip inet)
+RETURNS TABLE (service_account_id text, role_id text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  s identity.service_account%ROWTYPE;
+  t timestamptz := statement_timestamp();
+BEGIN
+  PERFORM set_config('app.ctx', '', true);
+  IF p_token_hash IS NULL OR octet_length(p_token_hash) <> 32 THEN
+    RETURN;
+  END IF;
+  SELECT * INTO s
+    FROM identity.service_account x
+   WHERE x.token_hash = p_token_hash
+     AND x.active
+     AND x.expires_at IS NOT NULL
+     AND x.expires_at > t
+     AND NOT EXISTS (
+       SELECT 1 FROM identity.service_account_disable d
+        WHERE d.service_account_id = x.id
+     )
+     AND (
+       (x.owner_id IS NULL AND x.created_by = 'cli')
+       OR EXISTS (
+         SELECT 1 FROM identity.app_user u
+          WHERE u.id = x.owner_id
+            AND u.active
+            AND ctx.role_is_subset(x.role_id, u.role_id)
+       )
+     )
+     AND (
+       NOT EXISTS (
+         SELECT 1 FROM identity.service_account_cidr c
+          WHERE c.service_account_id = x.id
+       )
+       OR (
+         p_ip IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM identity.service_account_cidr c
+            WHERE c.service_account_id = x.id
+              AND p_ip <<= c.cidr
+         )
+       )
+     );
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+  PERFORM ctx._set('service_account', NULL, s.role_id, 1::smallint, NULL, NULL, false, false);
+  RETURN QUERY SELECT s.id, s.role_id;
+END $$;
+
+CREATE FUNCTION ctx.begin_setup_code(p_grant_hash bytea) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  g auth.code_grant%ROWTYPE;
+BEGIN
+  PERFORM set_config('app.ctx', '', true);
+  IF p_grant_hash IS NULL OR octet_length(p_grant_hash) <> 32 THEN
+    RETURN false;
+  END IF;
+  SELECT * INTO g
+    FROM auth.code_grant
+   WHERE ref_hash = p_grant_hash
+     AND expires_at > statement_timestamp();
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  PERFORM ctx._set('setup_code', NULL, NULL, 1::smallint, NULL, NULL, g.admin_level, false);
+  RETURN true;
+END $$;
+
+CREATE FUNCTION ctx.begin_device(p_kind text) RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  rid text;
+BEGIN
+  PERFORM set_config('app.ctx', '', true);
+  IF p_kind IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SELECT dr.role_id INTO rid
+    FROM policy.device_role dr
+    JOIN policy.role r ON r.id = dr.role_id
+   WHERE dr.version = (SELECT max(version) FROM policy.document)
+     AND dr.kind = p_kind
+     AND NOT r.admin_class;
+  IF rid IS NULL THEN
+    RETURN NULL;
+  END IF;
+  PERFORM ctx._set('device', NULL, rid, 1::smallint, NULL, NULL, false, false);
+  RETURN rid;
+END $$;
+
+CREATE FUNCTION ctx.begin_task(p_task text) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  PERFORM set_config('app.ctx', '', true);
+  IF p_task IS NULL THEN
+    RETURN false;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1
+      FROM ops.task_grant g
+      JOIN ops.process_role pr ON pr.process = g.process
+     WHERE g.task = p_task
+       AND pr.role = session_user
+  ) THEN
+    RETURN false;
+  END IF;
+  PERFORM ctx._set('task', NULL, NULL, 1::smallint, NULL, p_task, false, false);
+  RETURN true;
+END $$;
+
+CREATE FUNCTION ctx.begin_user(p_token_hash bytea)
+RETURNS TABLE (
+  session_id text,
+  user_id text,
+  username text,
+  source text,
+  role_id text,
+  role_admin_class boolean,
+  kind text,
+  client_type text,
+  auth_method text,
+  amr text[],
+  aal smallint,
+  phishing_resistant boolean,
+  auth_time timestamptz,
+  expires_at timestamptz,
+  abs_expires_at timestamptz,
+  has_second_factor boolean,
+  sealed boolean,
+  restrictions text[],
+  policy_version bigint
+)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  s auth.session%ROWTYPE;
+  u identity.app_user%ROWTYPE;
+  r policy.role%ROWTYPE;
+  d policy.document%ROWTYPE;
+  z auth.session_seal%ROWTYPE;
+  t timestamptz := statement_timestamp();
+  two boolean;
+  is_sealed boolean := false;
+  pw_at timestamptz;
+  res text[] := '{}';
+BEGIN
+  PERFORM set_config('app.ctx', '', true);
+  IF p_token_hash IS NULL OR octet_length(p_token_hash) <> 32 THEN
+    RETURN;
+  END IF;
+
+  SELECT * INTO s FROM auth.session x WHERE x.token_hash = p_token_hash;
+  IF NOT FOUND
+     OR t >= s.expires_at
+     OR t >= s.abs_expires_at
+     OR (s.kind = 'browser' AND t >= s.last_seen_at + make_interval(secs => s.idle_s)) THEN
+    RETURN;
+  END IF;
+
+  SELECT * INTO u FROM identity.app_user x WHERE x.id = s.user_id AND x.active;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+      FROM auth.session_revocation v
+     WHERE v.subject IN (s.user_id, '*')
+       AND v.at >= s.created_at
+  ) THEN
+    RETURN;
+  END IF;
+
+  SELECT * INTO r FROM policy.role WHERE id = u.role_id;
+  SELECT * INTO d FROM policy.document ORDER BY version DESC LIMIT 1;
+
+  two := u.source = 'local' AND EXISTS (
+    SELECT 1
+      FROM identity.credential c
+      JOIN identity.credential_type ct ON ct.id = c.type
+     WHERE c.user_id = u.id
+       AND c.state = 'active'
+       AND 'second' = ANY (ct.roles)
+  );
+  IF two AND s.aal < 2 THEN
+    RETURN;
+  END IF;
+
+  IF u.source = 'local' THEN
+    SELECT c.changed_at INTO pw_at
+      FROM identity.credential c
+     WHERE c.user_id = u.id
+       AND c.type = 'password'
+       AND c.state = 'active';
+    IF u.must_change_password
+       OR (coalesce(d.password_max_age_days, 0) > 0
+           AND pw_at IS NOT NULL
+           AND t >= pw_at + make_interval(days => d.password_max_age_days)) THEN
+      res := res || 'change_password';
+    END IF;
+    IF NOT two AND auth.second_factor_required(u.id) THEN
+      res := res || 'enrol_factor';
+    END IF;
+  END IF;
+
+  SELECT * INTO z
+    FROM auth.session_seal y
+   WHERE y.session_id = s.id
+     AND y.token_hash = s.token_hash;
+  IF FOUND
+     AND s.kind = 'browser'
+     AND z.user_id = u.id
+     AND z.aal >= 2
+     AND t < z.expires_at
+     AND t < z.last_used_at + make_interval(secs => z.idle_s) THEN
+    IF z.factor_count = 1 THEN
+      IF (
+        SELECT count(*)
+          FROM auth.seal_credential sc
+          JOIN identity.credential c ON c.id = sc.credential_id
+          JOIN identity.credential_type ct ON ct.id = c.type
+         WHERE sc.session_id = s.id
+           AND c.user_id = u.id
+           AND c.state = 'active'
+           AND 'first' = ANY (ct.roles)
+           AND 'second' = ANY (ct.roles)
+           AND ct.phishing_resistant
+      ) = 1 THEN
+        is_sealed := true;
+      END IF;
+    ELSIF z.factor_count >= 2 THEN
+      IF (
+        SELECT count(*)
+          FROM auth.seal_credential sc
+          JOIN identity.credential c ON c.id = sc.credential_id
+         WHERE sc.session_id = s.id
+           AND c.user_id = u.id
+           AND c.state = 'active'
+      ) = z.factor_count THEN
+        is_sealed := true;
+      END IF;
+    END IF;
+  END IF;
+
+  PERFORM ctx._set('user', u.id, u.role_id, s.aal, s.id, NULL, false, cardinality(res) > 0);
+  RETURN QUERY SELECT
+    s.id, u.id, u.username, u.source, u.role_id, r.admin_class,
+    s.kind, s.client_type, s.auth_method, s.amr, s.aal, s.phishing_resistant,
+    s.auth_time, s.expires_at, s.abs_expires_at,
+    two, is_sealed, res, d.version;
+END $$;
+
+-- ---------------------------------------------------------------- function grants (under SET ROLE sw_ctx)
+-- ctx._mac, ctx._set, and ctx._get receive NO grants to any role.
+
+REVOKE ALL ON FUNCTION
+  ctx._mac(bytea),
+  ctx._set(text, text, text, smallint, text, text, boolean, boolean),
+  ctx._get()
+  FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION
+  ctx.public_policy()
+  TO sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w;
+
+GRANT EXECUTE ON FUNCTION
+  ctx.kind(),
+  ctx.user_id(),
+  ctx.role_id(),
+  ctx.aal(),
+  ctx.task(),
+  ctx.restricted(),
+  ctx.has(text, smallint),
+  ctx.is_admin(),
+  ctx.at_least(text, text),
+  ctx.visible_users(text)
+  TO sw_views, sw_api, sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w;
+
+GRANT EXECUTE ON FUNCTION
+  ctx.role_is_subset(text, text),
+  auth.second_factor_required(text)
+  TO sw_helper_r, sw_helper_w;
+
+GRANT EXECUTE ON FUNCTION
+  ctx.begin_user(bytea)
+  TO sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w;
+
+GRANT EXECUTE ON FUNCTION
+  ctx.begin_service_account(bytea, inet),
+  ctx.begin_setup_code(bytea),
+  ctx.begin_device(text)
+  TO sw_service_r, sw_service_w;
+
+GRANT EXECUTE ON FUNCTION
+  ctx.begin_task(text)
+  TO sw_service_r, sw_service_w, sw_helper_r, sw_helper_w;
+
+RESET ROLE;
+REVOKE CREATE ON SCHEMA ctx, auth FROM sw_ctx;
