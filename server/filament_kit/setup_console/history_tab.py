@@ -86,10 +86,10 @@ def _parse_int(raw: str | None, name: str, *, minimum: int | None = None) -> int
     return val
 
 
-def _call_events_answer(*, since: int | None, kinds: str | None, limit: int,
+def _call_events_answer(*, since: int | None, kinds: str | None, limit: int, audit=None,
                         subject: str | None, actor: str | None) -> dict:
     window = {"since": since, "limit": limit} if since is not None else {"newest": limit}
-    return alerts_api.events_answer(**window, kinds=kinds, activity=True, subject=subject, actor=actor)
+    return alerts_api.events_answer(**window, kinds=kinds, activity=True, subject=subject, actor=actor, audit=audit)
 
 
 def _spoolman(page):
@@ -110,7 +110,7 @@ def _safe_csv_cell(value) -> str:
     return text
 
 
-def _export_enterprise_activity(*, days: float = 30) -> str:
+def _export_enterprise_activity(*, days: float = 30, audit=None) -> str:
     try:
         days_val = float(days)
     except (TypeError, ValueError):
@@ -128,6 +128,7 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
             kinds=event_kinds.SECURITY_MATCH,
             since_at=since_dt,
             activity=True,
+            audit=audit,
         )
         batch = page.get("events") or []
         if not batch:
@@ -227,10 +228,10 @@ def routes(page) -> list[tuple]:
             raise Refused(403, "insufficient permission") if user is not None else Refused(403, NEED_CODE, field="code")
         if category and not kinds:
             kinds = CATEGORY_KINDS.get(category, "__none__")
-        with audit_read.reading(decision):          # the store leaves security events out without it
-            res = await anyio.to_thread.run_sync(
-                lambda: _call_events_answer(since=since, kinds=kinds, limit=limit, subject=subject, actor=actor)
-            )
+        res = await anyio.to_thread.run_sync(       # the store shows security events only with the decision
+            lambda: _call_events_answer(since=since, kinds=kinds, limit=limit, subject=subject, actor=actor,
+                                        audit=decision)
+        )
         if hide_enterprise_audit:
             audit_read.strip(res)
         return res
@@ -298,8 +299,7 @@ def routes(page) -> list[tuple]:
                     await anyio.to_thread.run_sync(audit_read.decide, user) if user is not None else
                     audit_read.decide(None, unlocked=True))
         try:
-            with audit_read.reading(decision):
-                data = await anyio.to_thread.run_sync(_call_export, page, set_name, params)
+            data = await anyio.to_thread.run_sync(_call_export, page, set_name, {**params, "audit": decision})
         except csv_io.CsvError as e:
             raise Refused(e.status, e.message, code=e.code) from None
         page.audit(request, f"{set_name} CSV downloaded")

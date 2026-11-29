@@ -201,7 +201,7 @@ class Feed:
     def __getattr__(self, name):
         return getattr(self.store, name)
 
-    def read(self, since=0, limit=100, kinds=None, wait=0, *, since_at=None):
+    def read(self, since=0, limit=100, kinds=None, wait=0, *, since_at=None, audit=None):
         self.asked.append((since, wait))
         if not self.rounds:
             raise KeyboardInterrupt

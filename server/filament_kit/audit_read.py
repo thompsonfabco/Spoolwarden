@@ -40,24 +40,29 @@ def strip(res):
 
 # ---------------------------------------------------------------- the store's read API asks for the decision
 #
-# Inside an HTTP request of the Hub (RequestScope, installed on the Hub's app) the event store's read functions
-# (EventStore.read, get, all_events and the _events_after they share) leave security events out, unless the handler
-# reads inside `reading(decision)` with a Decision that only `decide` hands out (it applies may_read). So a route added
-# later that reads the store, directly or through any helper, cannot return security events without an explicit audit
-# decision. Outside requests (the SIEM forwarder's thread, the command line, scheduled jobs) nothing is left out.
-# `system()` lets a request read everything without a caller decision: only the SIEM forwarder (it sends, never
-# answers) and the Hub page's polled alerts feed (it decides afterwards and strips) use it; a test holds that list.
+# Every read of the event store (EventStore.read, get, all_events and the _events_after they share; events.read and
+# events.get; alerts_api.events_answer and newest; csv_io's activity export) leaves security events out unless the
+# caller passes `audit=`: a Decision from `decide` (request handlers: it applies may_read), or a named token from
+# `token` for a reader with no caller to decide for. Nothing else decides it: not the request, the thread or the
+# process; a read moved to another thread or executor without `audit` hides them too.
 
-import contextlib as _contextlib
-import contextvars as _contextvars
-
-_ALL, _NONE = "all", "none"
-_MODE: _contextvars.ContextVar = _contextvars.ContextVar("audit_read_mode", default=_ALL)
 _ISSUED = object()
+
+# The internal readers that may read security events with no caller decision, each with its reason. A test pins every
+# call of `token(...)` in the package to this list.
+INTERNAL_READERS: dict[str, str] = {
+    "store-bookkeeping": "the store's own dedup of a resent hand-over and its condition replay (events.py); never "
+                         "returned to anyone",
+    "siem-forwarder": "the SIEM pump sends every event to the configured SIEM; it answers no caller",
+    "alerts-feed": "the Hub page's polled events feed reads first and strips afterwards for a caller without the "
+                   "right (it checks the setup code only when a security event is in the answer)",
+    "hub-report": "the Hub report (built by root, no caller) counts the security events it leaves out",
+    "cli": "the command line reads the store as root or as the kit user, who can read the files anyway",
+}
 
 
 class Decision:
-    """An audit decision for one request: made only by `decide`."""
+    """An audit decision for one caller: made only by `decide`."""
 
     __slots__ = ("allowed", "_mark")
 
@@ -65,48 +70,31 @@ class Decision:
         self.allowed, self._mark = bool(allowed), mark
 
 
+class Token:
+    """A named internal reader of INTERNAL_READERS: made only by `token`."""
+
+    __slots__ = ("name", "_mark")
+
+    def __init__(self, name: str, mark):
+        self.name, self._mark = name, mark
+
+
 def decide(user: dict | None, *, unlocked: bool = False, module_on: bool = True) -> Decision:
-    """The decision `reading` takes: with the Enterprise module off everything is shown (as before); else may_read."""
+    """The decision a request handler passes as `audit=`: with the Enterprise module off everything is shown (as
+    before); else may_read."""
     return Decision((not module_on) or may_read(user, unlocked=unlocked), _ISSUED)
 
 
-@_contextlib.contextmanager
-def reading(decision: Decision):
-    """Store reads inside see security events when `decision` (from `decide`) allows them."""
-    ok = isinstance(decision, Decision) and decision._mark is _ISSUED and decision.allowed
-    tok = _MODE.set(_ALL if ok else _NONE)
-    try:
-        yield ok
-    finally:
-        _MODE.reset(tok)
+def token(name: str) -> Token:
+    if name not in INTERNAL_READERS:
+        raise ValueError(f"{name!r} is not a listed internal reader of security events")
+    return Token(name, _ISSUED)
 
 
-@_contextlib.contextmanager
-def system():
-    """For the reads listed in the module notes only (they never answer a caller with what they read)."""
-    tok = _MODE.set(_ALL)
-    try:
-        yield
-    finally:
-        _MODE.reset(tok)
-
-
-def store_shows(kind) -> bool:
-    """The store's read functions: may this read return an event of `kind`?"""
-    return _MODE.get() == _ALL or not hidden(kind)
-
-
-class RequestScope:
-    """ASGI middleware of the Hub's app: every HTTP request starts with security events left out of store reads."""
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http":
-            return await self.app(scope, receive, send)
-        tok = _MODE.set(_NONE)
-        try:
-            return await self.app(scope, receive, send)
-        finally:
-            _MODE.reset(tok)
+def shows_security(audit) -> bool:
+    """Does `audit` (what a store read was given) let it return security events?"""
+    if isinstance(audit, Decision):
+        return audit._mark is _ISSUED and audit.allowed
+    if isinstance(audit, Token):
+        return audit._mark is _ISSUED and audit.name in INTERNAL_READERS
+    return False

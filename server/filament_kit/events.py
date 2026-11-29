@@ -540,7 +540,7 @@ class EventStore:
                 raise EventError(f"event {i + 1} of {len(items)}: {e}") from None
         held: dict[tuple, int] = {}
         if evs:
-            for old in self._events_after(0, (), min(e["at"] for e in evs), everything=True):
+            for old in self._events_after(0, (), min(e["at"] for e in evs), audit=_bookkeeping()):
                 held.setdefault(_same(old), old["id"])
         ids = []
         for ev in evs:
@@ -709,7 +709,7 @@ class EventStore:
         except ValueError:
             first = 0
         conds = self._load_conditions()
-        for ev in self._events_after(first - 1, (), everything=True):
+        for ev in self._events_after(first - 1, (), audit=_bookkeeping()):
             self._apply(conds, ev)
         self._save_conditions(conds)
         marker.unlink(missing_ok=True)
@@ -727,10 +727,11 @@ class EventStore:
                 return 0
 
     def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None, *,
-                      everything: bool = False) -> list[dict]:
-        """The events after `since`; inside a Hub request without an audit decision security kinds are left out
-        (audit_read.store_shows, F-076). `everything`: the store's own bookkeeping (dedup, condition replay)."""
+                      audit=None) -> list[dict]:
+        """The events after `since`. Security kinds only with `audit`: an allowing audit_read.decide Decision or a named
+        audit_read.token; without one they are left out, whoever calls and from wherever (F-076)."""
         from . import audit_read
+        shows = audit_read.shows_security(audit)
         out: list[dict] = []
         for path in self._months():                      # every month: by id, not by name (the clock can step back)
             if since_at and _month_end(path) <= datetime.strptime(since_at, "%Y-%m-%dT%H:%M:%SZ").replace(
@@ -739,7 +740,7 @@ class EventStore:
             out += [e for e in _read_file(path)
                     if e["id"] > since and (not since_at or e["at"] >= since_at)
                     and (not kinds or e["kind"].startswith(kinds))
-                    and (everything or audit_read.store_shows(e["kind"]))]
+                    and (shows or not event_kinds.is_security(e["kind"]))]
         out.sort(key=lambda e: (e["id"], e["at"]))
         return [e for i, e in enumerate(out) if i == 0 or e["id"] != out[i - 1]["id"]]   # one id, one event: first
 
@@ -752,17 +753,18 @@ class EventStore:
             ids = [e["id"] for p in self._months() for e in _read_file(p)]
         return min(ids, default=0)
 
-    def all_events(self, since_at: datetime | str | None = None) -> list[dict]:
-        """All kept events, oldest first (optionally at or after `since_at`)."""
-        return self._events_after(0, (), _iso(since_at))
+    def all_events(self, since_at: datetime | str | None = None, *, audit=None) -> list[dict]:
+        """All kept events, oldest first (optionally at or after `since_at`); security kinds only with `audit`."""
+        return self._events_after(0, (), _iso(since_at), audit=audit)
 
-    def get(self, event_id: int) -> dict | None:
-        """One event by id (enriched with `undo` and `undone`), or None when not found."""
+    def get(self, event_id: int, *, audit=None) -> dict | None:
+        """One event by id (enriched with `undo` and `undone`), or None when not found (a security event without
+        `audit` is not found)."""
         try:
             eid = int(event_id)
         except (TypeError, ValueError):
             return None
-        all_evs = self._events_after(0, ())
+        all_evs = self._events_after(0, (), audit=audit)
         ev = next((e for e in all_evs if e["id"] == eid), None)
         if ev is None:
             return None
@@ -790,8 +792,8 @@ class EventStore:
     def read(self, since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *,
              since_at: datetime | str | None = None, activity: bool = False,
              subject: str | None = None, actor: str | None = None,
-             include_undo: bool = False, newest: int | None = None) -> dict:
-        """Events newer than `since` (an id) and, when `since_at` (a time, UTC: a datetime or an ISO text) is given,
+             include_undo: bool = False, newest: int | None = None, audit=None) -> dict:
+        """Security events only with `audit` (audit_read: a Decision or a named token; F-076). Events newer than `since` (an id) and, when `since_at` (a time, UTC: a datetime or an ISO text) is given,
         at or after it; oldest first, at most `limit` (1 to 1000), whose kind starts with one of `kinds` (a list or a
         comma-separated string of prefixes; none = all). `activity` limits to Activity kinds; `subject` (`<type>:<id>`)
         and `actor` (`<type>` or `<type>:<id>`) filter by subject/actor. `wait` (0 to 55 s) blocks until such an event
@@ -813,7 +815,7 @@ class EventStore:
             top = self.last_id()
             if seen is None or top > seen:
                 seen = top
-                found = self._events_after(since, prefixes, at_text)
+                found = self._events_after(since, prefixes, at_text, audit=audit)
                 if activity or subject or actor:
                     found = [e for e in found if self._matches(e, activity, subject, actor)]
                 cut = newest is None and len(found) > limit
@@ -821,7 +823,7 @@ class EventStore:
                 if evs:
                     if activity or include_undo:
                         from . import undo
-                        all_evs = self._events_after(0, ())
+                        all_evs = self._events_after(0, (), audit=audit)
                         evs = undo.enrich(evs, all_evs=all_evs)
                     # cut by `limit`: continue after the last one given; else everything up to the store's highest id
                     # is covered (what is in between does not match), so `next` is that
@@ -903,13 +905,18 @@ def write_many(items: list[dict]) -> list[int]:
 
 def read(since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *, since_at=None,
          activity: bool = False, subject: str | None = None, actor: str | None = None,
-         include_undo: bool = False, newest: int | None = None) -> dict:
+         include_undo: bool = False, newest: int | None = None, audit=None) -> dict:
     return store().read(since, limit, kinds, wait, since_at=since_at, activity=activity, subject=subject,
-                        actor=actor, include_undo=include_undo, newest=newest)
+                        actor=actor, include_undo=include_undo, newest=newest, audit=audit)
 
 
-def get(event_id: int) -> dict | None:
-    return store().get(event_id)
+def get(event_id: int, *, audit=None) -> dict | None:
+    return store().get(event_id, audit=audit)
+
+
+def _bookkeeping():
+    from . import audit_read
+    return audit_read.token("store-bookkeeping")
 
 
 def oldest() -> int:

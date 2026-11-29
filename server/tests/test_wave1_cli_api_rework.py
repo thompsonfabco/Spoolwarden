@@ -318,11 +318,11 @@ def test_backup_password_from_the_command_line_is_recorded_as_cli(monkeypatch):
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "correct horse battery")
     with event_sink.acting("cli"):
         assert history_cli.run_backup_password() == 0
-    ev = events.read(kinds="settings.changed")["events"][-1]
+    ev = events.read(kinds="settings.changed", audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]
     assert ev["actor"]["type"] == "cli" and ev["data"]["names"] == "backup_password"
     from filament_kit import setup_helper
     setup_helper._backup_password_remove({})                # a request over the helper socket: the Hub page
-    assert events.read(kinds="settings.changed")["events"][-1]["actor"]["type"] == "page"
+    assert events.read(kinds="settings.changed", audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False))["events"][-1]["actor"]["type"] == "page"
 
 
 # ---------- plain undo finds the newest change that can be undone ----------

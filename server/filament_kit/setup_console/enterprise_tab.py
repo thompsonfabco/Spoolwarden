@@ -1249,10 +1249,9 @@ def routes(page) -> list[tuple]:
         category = (q.get("category") or "").strip() or None
         kinds = category[:-2] if category and category.endswith(".*") else category
         window = {"since": since, "limit": limit} if since is not None else {"newest": limit}
-        with audit_read.reading(decision):
-            return await anyio.to_thread.run_sync(
-                lambda: alerts_api.events_answer(**window, kinds=kinds, activity=True, actor=actor)
-            )
+        return await anyio.to_thread.run_sync(
+            lambda: alerts_api.events_answer(**window, kinds=kinds, activity=True, actor=actor, audit=decision)
+        )
 
     # ---------- SIEM ----------
     async def siem_get(request, body):

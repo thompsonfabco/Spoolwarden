@@ -60,9 +60,9 @@ def routes(page) -> list[tuple]:
             return alerts_api.events_answer(since=since, since_at=since_at, wait=min(number(q, "wait", float) or 0, 5),
                                             kinds=q.get("kinds") or None, limit=number(q, "limit") or events.LIMIT_DEFAULT,
                                             alert=q.get("alert", "").lower() in ("1", "true", "yes"),
-                                            callers=[f"client:{client}"] if client else [])
-        with audit_read.system():               # this polled feed decides after the read and strips (audit_read notes)
-            res = await anyio.to_thread.run_sync(run)
+                                            callers=[f"client:{client}"] if client else [],
+                                            audit=audit_read.token("alerts-feed"))   # decided after, then stripped
+        res = await anyio.to_thread.run_sync(run)
         if anonymous_check and isinstance(res, dict) and any(
             audit_read.hidden((ev or {}).get("kind")) for ev in [*(res.get("events") or ()), *(res.get("conditions") or ())]
         ):

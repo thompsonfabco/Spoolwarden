@@ -25,7 +25,6 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
-from starlette.middleware import Middleware
 from starlette.routing import Route
 
 from . import (API_VERSION, __version__, address_texts, alerts_api, analytics, config, csv_io, demo, event_sink, events,
@@ -2844,12 +2843,12 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         subject = (q.get("subject") or "").strip() or None
         actor = (q.get("actor") or "").strip() or None
         decision = audit_read.decide(getattr(request.state, "user", None), module_on="enterprise" in on)
-        with audit_read.reading(decision):          # the store leaves security events out without it (F-076)
-            out = await run_in_threadpool(functools.partial(
-                alerts_api.events_answer, since=since, since_at=since_at, wait=_number(q, "wait", float) or 0,
-                kinds=q.get("kinds") or None, limit=_number(q, "limit") or events.LIMIT_DEFAULT,
-                alert=q.get("alert", "").lower() in ("1", "true", "yes"), callers=callers,
-                activity=activity, subject=subject, actor=actor, **({"newest": newest} if newest is not None else {})))
+        out = await run_in_threadpool(functools.partial(       # the store shows security events only with it
+            alerts_api.events_answer, since=since, since_at=since_at, wait=_number(q, "wait", float) or 0,
+            kinds=q.get("kinds") or None, limit=_number(q, "limit") or events.LIMIT_DEFAULT,
+            alert=q.get("alert", "").lower() in ("1", "true", "yes"), callers=callers,
+            activity=activity, subject=subject, actor=actor, audit=decision,
+            **({"newest": newest} if newest is not None else {})))
         if not decision.allowed:
             audit_read.strip(out)
         return JSONResponse(out)
@@ -2983,9 +2982,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             if not await run_in_threadpool(_can_read_audit, request):
                 kw["exclude_prefixes"] = _AUDIT_EVENT_PREFIXES
         try:
-            with audit_read.reading(audit_read.decide(getattr(request.state, "user", None),
-                                                      module_on="enterprise" in on)):
-                data = await run_in_threadpool(functools.partial(csv_io.export_csv, set_name, **kw))
+            kw["audit"] = audit_read.decide(getattr(request.state, "user", None), module_on="enterprise" in on)
+            data = await run_in_threadpool(functools.partial(csv_io.export_csv, set_name, **kw))
         except csv_io.CsvError as e:
             return _err(e.status, e.code, str(e))
         return Response(
@@ -3126,5 +3124,4 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                                **(setup or {})),
         ],
         exception_handlers={HTTPException: http_error},
-        middleware=[Middleware(audit_read.RequestScope)],   # store reads in a request need an audit decision
     )

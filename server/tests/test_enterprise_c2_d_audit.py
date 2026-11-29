@@ -38,6 +38,15 @@ VIEWER_PW = "Kx4-orchid-harbor-52"
 ADMIN_PW = "Tq7-zebra-lantern-91"
 
 
+def _export_audit() -> dict:
+    """The audit decision the export's route passes (F-076: the store shows security events only with one)."""
+    from filament_kit import audit_read
+    return {"audit": audit_read.decide(None, module_on=False)} if hasattr(audit_read, "shows_security") else {}
+
+
+_EXPORT_AUDIT = _export_audit()
+
+
 @pytest.fixture(autouse=True)
 def enterprise_env(tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
@@ -73,7 +82,12 @@ def _forwarding_on():
 
 
 def _kinds_stored(kind=None):
-    return [e for e in events.store()._events_after(0, ()) if kind is None or e["kind"] == kind]
+    from filament_kit import audit_read
+    try:                                    # the store shows security events only with an audit decision (F-076)
+        evs = events.store()._events_after(0, (), audit=audit_read.decide(None, module_on=False))
+    except TypeError:                       # a tree before that
+        evs = events.store()._events_after(0, ())
+    return [e for e in evs if kind is None or e["kind"] == kind]
 
 
 # ---------------------------------------------------------------- F-065 (P6): every delivery field is announced
@@ -724,7 +738,7 @@ def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_ch
     monkeypatch.setattr(events.event_kinds, "is_security", old)
     event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
     event_sink.emit("device.paired", {"type": "device", "id": "d2"}, {"kind": "phone"})
-    rows = list(csv.DictReader(io.StringIO(history_tab._export_enterprise_activity(days=30))))
+    rows = list(csv.DictReader(io.StringIO(history_tab._export_enterprise_activity(days=30, **_EXPORT_AUDIT))))
     first = next(r for r in rows if r["id"] == "1")
     assert first["prev_hash"] == getattr(siem, "OUTSIDE_CHAIN", "outside-chain") and not first["entry_hash"]
     assert siem.verify_chain(rows)
@@ -750,7 +764,7 @@ def test_f095_r3_an_always_chained_kind_never_leaves_the_chain():
     import io
     from filament_kit.setup_console import history_tab
     event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
-    one = events.store().get(1)
+    one = _kinds_stored("auth.login")[0]
     anchor = {"head_id": 1, "head_hash": one["entry_hash"]}
     event_sink.record_chain_start(events.store())
     event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
@@ -759,7 +773,7 @@ def test_f095_r3_an_always_chained_kind_never_leaves_the_chain():
     m = next(x for x in re.finditer(r"<event\b[^>]*>", text) if 'id="1"' in x.group(0))
     head = re.sub(r'\s(prev-hash|hash)="[^"]*"', "", m.group(0)).replace('subject-id="boss"', 'subject-id="nobody"')
     month.write_bytes(text.replace(m.group(0), head).encode("utf-8"))
-    rows = list(csv.DictReader(io.StringIO(history_tab._export_enterprise_activity(days=30))))
+    rows = list(csv.DictReader(io.StringIO(history_tab._export_enterprise_activity(days=30, **_EXPORT_AUDIT))))
     first = next(r for r in rows if r["id"] == "1")
     assert first["prev_hash"] != siem.OUTSIDE_CHAIN
     assert not siem.verify_chain(rows, [anchor])
@@ -789,48 +803,109 @@ async def _zz_deep(request):
 async def _zz_decided(request):
     from starlette.responses import JSONResponse
     from filament_kit import audit_read
-    with audit_read.reading(audit_read.decide({"role": "administrator"})):
-        return JSONResponse(events.read(newest=50))
+    return JSONResponse(events.read(newest=50, audit=audit_read.decide({"role": "administrator"})))
+
+
+def _zz_plain_read():
+    return events.read(newest=50)
+
+
+async def _zz_thread(request):
+    import threading
+    from starlette.responses import JSONResponse
+    out = {}
+    t = threading.Thread(target=lambda: out.update(_zz_plain_read()))
+    t.start()
+    t.join(10)
+    return JSONResponse(out)
+
+
+async def _zz_executor(request):
+    import asyncio
+    from starlette.responses import JSONResponse
+    return JSONResponse(await asyncio.get_running_loop().run_in_executor(None, _zz_plain_read))
+
+
+async def _zz_pool(request):
+    from concurrent.futures import ThreadPoolExecutor
+    from starlette.responses import JSONResponse
+    with ThreadPoolExecutor(1) as pool:
+        return JSONResponse(pool.submit(_zz_plain_read).result(10))
+
+
+async def _zz_all_after(request):
+    from starlette.responses import JSONResponse
+    return JSONResponse({"events": events.store()._events_after(0, (), audit=object())})
 
 
 def test_f076_r3_a_new_route_cannot_read_security_events_without_a_decision(spoolman_url):
-    """d-R02 test_r2_route_walk_misses_*: a route that reads the store directly, and one that reads through a
-    module-level helper, added to the Hub's app: neither returns security events; one that makes an audit decision
-    that allows them does."""
+    """d-R02 rounds 2 and 3: routes added to the Hub's app that read the store directly, through a module-level helper,
+    in a thread, through run_in_executor, a ThreadPoolExecutor, or the store's inner read with a made-up object:
+    none returns security events. One that passes an allowing decision does."""
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     app = create_app(sm=sm)
-    app.router.routes[:0] = [Route("/zz/direct", _zz_direct), Route("/zz/deep", _zz_deep),
-                             Route("/zz/decided", _zz_decided)]
+    zz = {"/zz/direct": _zz_direct, "/zz/deep": _zz_deep, "/zz/thread": _zz_thread, "/zz/executor": _zz_executor,
+          "/zz/pool": _zz_pool, "/zz/after": _zz_all_after}
+    app.router.routes[:0] = [Route(p, h) for p, h in zz.items()] + [Route("/zz/decided", _zz_decided)]
     _audit_events()
     c = TestClient(app)
-    for url in ("/zz/direct", "/zz/deep"):
+    for url in zz:
         r = c.get(url)
         assert r.status_code == 200 and "spool.moved" in r.text, (url, r.text[:300])
         assert not _security_names_in(r.text), (url, _security_names_in(r.text))
     r = c.get("/zz/decided")
     assert r.status_code == 200 and "auth.login_failed" in r.text and "siem.gap" in r.text
-    assert any(e["kind"] == "auth.login_failed" for e in events.read(newest=50)["events"])   # outside a request: all
+    # the same holds outside any request: no decision, no security events
+    assert not any(event_kinds.is_security(e["kind"]) for e in events.read(newest=50)["events"])
 
 
-def test_f076_r3_only_the_listed_reads_skip_the_decision():
-    """audit_read.system() (a read with no caller decision) is used only by the SIEM forwarder and the polled alerts
-    feed, which strips afterwards; a forged Decision is refused."""
+def test_f076_r4_the_inner_read_has_no_everything_switch():
+    """d-R02 round 3: `_events_after(..., everything=True)` read every event; there is no such switch now."""
+    _audit_events()
+    with pytest.raises(TypeError):
+        events.store()._events_after(0, (), everything=True)
+
+
+def test_f076_r4_every_named_reader_is_listed_and_still_reads():
+    """Every `audit_read.token(...)` in the package is a listed internal reader (with its reason), at the place the
+    list names; forged decisions and tokens are refused; the legitimate readers still get security events."""
     import filament_kit
-    from filament_kit import audit_read
+    from filament_kit import audit_read, report
     root = Path(filament_kit.__file__).parent
     uses = set()
     for path in root.rglob("*.py"):
-        if path.name == "audit_read.py":
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         fns = [f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))]
         for c in ast.walk(tree):
-            if isinstance(c, ast.Call) and getattr(c.func, "attr", None) == "system" and                     getattr(c.func.value, "id", None) == "audit_read":
+            if not isinstance(c, ast.Call):
+                continue
+            name = getattr(c.func, "attr", None) or getattr(c.func, "id", None)
+            if name in ("token", "Token", "Decision") and path.name != "audit_read.py" and (
+                    getattr(getattr(c.func, "value", None), "id", None) == "audit_read" or name != "token"):
                 inner = max((f for f in fns if f.lineno <= c.lineno <= f.end_lineno), key=lambda f: f.lineno,
                             default=None)
-                uses.add(f"{path.name}:{inner.name if inner else '<module>'}")
-    assert uses == {"siem.py:_pump", "alerts_tab.py:events_get"}, uses
-    forged = audit_read.Decision(True, object())
-    with audit_read.reading(forged) as ok:
-        assert ok is False
+                arg = c.args[0].value if c.args and isinstance(c.args[0], ast.Constant) else None
+                uses.add((path.name, inner.name if inner else "<module>", name, arg))
+    assert uses == {("events.py", "_bookkeeping", "token", "store-bookkeeping"),
+                    ("siem.py", "_pump", "token", "siem-forwarder"),
+                    ("alerts_tab.py", "run", "token", "alerts-feed"),
+                    ("report.py", "_events_section", "token", "hub-report"),
+                    ("alerts_cli.py", "_cli_audit", "token", "cli"),
+                    ("history_cli.py", "cmd_export", "token", "cli")}, uses
+    assert {u[3] for u in uses} == set(audit_read.INTERNAL_READERS), "a listed reader nobody uses, or one not listed"
+    assert not audit_read.shows_security(audit_read.Decision(True, object()))
+    assert not audit_read.shows_security(audit_read.Token("cli", object()))
+    with pytest.raises(ValueError):
+        audit_read.token("my-new-route")
+    _audit_events()
+    # the legitimate readers: the SIEM pump, the report count, the CLI, and a request with the right
+    _forwarding_on()
+    sent = []
+    import unittest.mock as mock
+    with mock.patch.object(siem, "_deliver_event", lambda ev, cfg: sent.append(ev["kind"])):
+        siem._pump()
+    assert {"auth.login_failed", "siem.gap", "device.paired"} <= set(sent)
+    assert any("security events left out" in ln for ln in report._events_section())
+    from filament_kit import alerts_api
+    assert "auth.login_failed" in [e["kind"] for e in alerts_api.newest(50, audit=audit_read.token("cli"))]

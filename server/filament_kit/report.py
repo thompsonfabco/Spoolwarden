@@ -277,7 +277,7 @@ def _events_section() -> list[str]:
     right. Only their number is shown."""
     try:
         from . import audit_read, events
-        res = events.read(newest=EVENT_LIMIT)            # the newest ones, oldest of them first
+        res = events.read(newest=EVENT_LIMIT, audit=audit_read.token("hub-report"))   # newest, oldest first
         items = res.get("events") or []
     except Exception:  # noqa: BLE001
         return ["(unavailable)"]

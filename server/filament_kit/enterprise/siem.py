@@ -496,7 +496,7 @@ def _pump(upto: int | None = None) -> bool:
     (any number of them in a row). A cursor that cannot be saved is kept in memory (`_load_cursor`), so the lost
     position is reported once and nothing is sent again in a loop; the Checks row fails until it can be saved."""
     global _retry_at, _since_hint
-    with _PUMP_LOCK, audit_read.system():          # it sends every event, also when a Hub request flushes it
+    with _PUMP_LOCK:
         cfg = _forwarding_cfg()
         if cfg is None:
             return False
@@ -523,7 +523,7 @@ def _pump(upto: int | None = None) -> bool:
             skipped = None
 
         while True:
-            batch = store.read(since=st["last"], limit=_BATCH)["events"]
+            batch = store.read(since=st["last"], limit=_BATCH, audit=audit_read.token("siem-forwarder"))["events"]
             if not batch:
                 break
             for ev in batch:

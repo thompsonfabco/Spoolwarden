@@ -671,8 +671,9 @@ def parse_time(text: str) -> str:
 def events_answer(*, since: int | None = None, since_at: str | None = None, wait: float = 0, kinds=None,
                   limit: int = events.LIMIT_DEFAULT, alert: bool = False, callers=(),
                   activity: bool = False, subject: str | None = None, actor: str | None = None,
-                  newest: int | None = None) -> dict:
-    """`GET api/events`: {events, next, oldest, gap, test, conditions}. `since` (an id) or `since_at` (a time, UTC);
+                  newest: int | None = None, audit=None) -> dict:
+    """`GET api/events`: {events, next, oldest, gap, test, conditions}; security events only with `audit` (an
+    audit_read Decision or token, F-076). `since` (an id) or `since_at` (a time, UTC);
     `wait` up to 55 s waits for news; `alert` keeps only the events an alert type that is on covers (the cursor still
     moves over the others); `callers` are the keys this caller is known by (`device:<id>`, `client:<browser id>`),
     for the test alert it may be waiting for. `newest=N` answers the newest N matching events (oldest of them first)
@@ -685,7 +686,7 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
     while True:
         res = store.read(cur, limit, kinds, max(0.0, deadline - time.monotonic()),
                          since_at=since_at, activity=activity, subject=subject, actor=actor,
-                         newest=events.LIMIT_MAX if newest and alert else newest)
+                         newest=events.LIMIT_MAX if newest and alert else newest, audit=audit)
         found = res["events"]
         shown = [e for e in found if alerts.is_alert(e, settings)] if alert else found
         if newest:
@@ -699,10 +700,11 @@ def events_answer(*, since: int | None = None, since_at: str | None = None, wait
             "test": take_test(callers), "conditions": [event_view(c, settings) for c in store.conditions()]}
 
 
-def newest(n: int = 50, kinds=None) -> list[dict]:
-    """The last `n` events (oldest first) with their views."""
+def newest(n: int = 50, kinds=None, *, audit=None) -> list[dict]:
+    """The last `n` events (oldest first) with their views; security events only with `audit`."""
     settings = alerts.load()
-    return [event_view(e, settings) for e in events.store().read(kinds=kinds, newest=max(int(n), 1))["events"]]
+    return [event_view(e, settings)
+            for e in events.store().read(kinds=kinds, newest=max(int(n), 1), audit=audit)["events"]]
 
 
 # ---------------------------------------------------------------- the test alert
