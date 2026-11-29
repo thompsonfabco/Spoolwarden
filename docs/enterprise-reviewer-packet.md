@@ -131,7 +131,7 @@ Every `GRANT EXECUTE` on a definer-owned function executes under `SET ROLE <owni
 |---|---|---|---|
 | `sw_owner` | `ops.new_id(text)` | `sw_owner`, `sw_mint`, `sw_api`, `sw_helper_w` | FIPS-safe 64-bit random hex from `uuid_send(gen_random_uuid())` |
 | `sw_owner` | `audit.values_ok(text[], text[])` | `sw_owner`, `sw_api`, `sw_helper_w` | CHECK helper on `audit.event` |
-| `sw_owner` | `ops.partition_ensure()` | `sw_owner` | Creates monthly partitions 3 months ahead with owner+backup ACLs only |
+| `sw_owner` | `render.ensure_partitions()` | `sw_owner` | Creates monthly partitions 3 months ahead with owner+backup ACLs only |
 | `sw_ctx` | `ctx._mac`, `ctx._set`, `ctx._get` | **None (internal only)** | Never granted to any runtime, view or API role |
 | `sw_ctx` | `ctx.public_policy()` | `sw_service_r`, `sw_service_w`, `sw_web_r`, `sw_helper_r`, `sw_helper_w` | Pre-sign-in toggles, `admins_local_only`, `active_admin_exists` |
 | `sw_ctx` | `ctx.kind`, `user_id`, `role_id`, `aal`, `task`, `restricted`, `has`, `is_admin`, `at_least`, `visible_users` | `sw_views`, `sw_api`, `sw_service_r`, `sw_service_w`, `sw_web_r`, `sw_helper_r`, `sw_helper_w` | `ctx.at_least('manager', ...)` excludes `'device'` contexts |

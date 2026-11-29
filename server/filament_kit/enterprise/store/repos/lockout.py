@@ -6,10 +6,20 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from ..types import AttemptReserveResult
-from . import _require_utc
+from . import _is_helper_writer, _require_utc
 
 if TYPE_CHECKING:
     from ..tx import Tx
+
+
+def attempt_count(tx: Tx, key: str, window_s: int) -> int:
+    """Count recorded sign-in attempts within window_s via api.attempt_count. Handle: W."""
+    tx.cur.execute(
+        "SELECT api.attempt_count(%s, %s)",
+        (key, int(window_s)),
+    )
+    row = tx.cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
 
 
 def attempt_reserve(
@@ -49,7 +59,15 @@ def marker_live(tx: Tx, key: str) -> datetime | None:
 
 
 def marker_delete_prefix(tx: Tx, prefix: str) -> int:
-    """Delete markers starting with prefix via api.marker_delete_prefix. Handle: W."""
+    """Delete markers starting with prefix directly as helper_w or via api.marker_delete_prefix. Handle: W / HW."""
+    if _is_helper_writer(tx):
+        if not prefix:
+            raise ValueError("prefix must not be empty")
+        tx.cur.execute(
+            "DELETE FROM auth.network_marker WHERE starts_with(key, %s)",
+            (prefix,),
+        )
+        return int(tx.cur.rowcount)
     tx.cur.execute("SELECT api.marker_delete_prefix(%s)", (prefix,))
     row = tx.cur.fetchone()
     return int(row[0]) if row else 0

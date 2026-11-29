@@ -289,64 +289,7 @@ GRANT EXECUTE ON FUNCTION api.siem_target_update(
 RESET ROLE;
 REVOKE CREATE ON SCHEMA api, audit FROM sw_api;
 
--- Owner-owned grants, chain_head seed guard, and monthly partition manager.
+-- Owner-owned grants and chain_head seed guard.
 GRANT EXECUTE ON FUNCTION audit.values_ok(text[], text[]) TO sw_api, sw_owner;
 
 INSERT INTO audit.chain_head (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING;
-
-CREATE FUNCTION ops.partition_ensure() RETURNS void
-LANGUAGE plpgsql
-SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  rec record;
-  m integer;
-  base_month timestamp;
-  p_start timestamptz;
-  p_end timestamptz;
-  part_name text;
-  backup_role name;
-BEGIN
-  SELECT pr.role INTO backup_role
-    FROM ops.process_role pr
-   WHERE pr.process = 'backup';
-
-  IF backup_role IS NULL AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'sw_backup') THEN
-    backup_role := 'sw_backup';
-  END IF;
-
-  base_month := date_trunc('month', now() AT TIME ZONE 'UTC');
-
-  FOR rec IN
-    SELECT n.nspname AS schema_name, c.relname AS table_name
-      FROM pg_catalog.pg_partitioned_table pt
-      JOIN pg_catalog.pg_class c ON c.oid = pt.partrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-     WHERE pt.partstrat = 'r'
-       AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-     ORDER BY n.nspname, c.relname
-  LOOP
-    FOR m IN 0..2 LOOP
-      p_start := (base_month + make_interval(months => m)) AT TIME ZONE 'UTC';
-      p_end := (base_month + make_interval(months => m + 1)) AT TIME ZONE 'UTC';
-      part_name := rec.table_name || '_y' || to_char(p_start AT TIME ZONE 'UTC', 'YYYY')
-                   || 'm' || to_char(p_start AT TIME ZONE 'UTC', 'MM');
-
-      IF to_regclass(format('%I.%I', rec.schema_name, part_name)) IS NULL THEN
-        EXECUTE format(
-          'CREATE TABLE %I.%I PARTITION OF %I.%I FOR VALUES FROM (%L) TO (%L)',
-          rec.schema_name, part_name, rec.schema_name, rec.table_name, p_start, p_end
-        );
-      END IF;
-
-      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', rec.schema_name, part_name);
-      IF backup_role IS NOT NULL THEN
-        EXECUTE format('GRANT SELECT ON TABLE %I.%I TO %I', rec.schema_name, part_name, backup_role);
-      END IF;
-    END LOOP;
-  END LOOP;
-END $$;
-
-REVOKE ALL ON FUNCTION ops.partition_ensure() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION ops.partition_ensure() TO sw_owner;
-
-SELECT ops.partition_ensure();

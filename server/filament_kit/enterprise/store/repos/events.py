@@ -139,9 +139,20 @@ def write_db_high_note(
 
 
 def _has_direct_select(tx: Tx, qualified: str) -> bool:
+    if "." not in qualified:
+        return False
+    schema, table = qualified.split(".", 1)
     tx.cur.execute(
-        "SELECT pg_catalog.has_table_privilege(current_user, %s, 'SELECT')",
-        (qualified,),
+        "SELECT EXISTS ("
+        "  SELECT 1"
+        "    FROM pg_catalog.pg_class c"
+        "    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+        "   WHERE n.nspname = %s"
+        "     AND c.relname = %s"
+        "     AND pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE')"
+        "     AND pg_catalog.has_table_privilege(current_user, c.oid, 'SELECT')"
+        ")",
+        (schema, table),
     )
     row = tx.cur.fetchone()
     return bool(row and row[0])
@@ -158,20 +169,12 @@ def _is_auditor_context(tx: Tx) -> bool:
 
 def _resolve_relation(tx: Tx, base_schema: str, table: str, *, prefer_auditor: bool | None = None) -> tuple[str, str]:
     """Return `(schema, table)` readable by the current DB role (direct table for helper/owner, view for service_r)."""
-    qualified = f"{base_schema}.{table}"
-    if _has_direct_select(tx, qualified):
+    if _has_direct_select(tx, f"{base_schema}.{table}"):
         return base_schema, table
     auditor = _is_auditor_context(tx) if prefer_auditor is None else prefer_auditor
     candidates = ("v_auditor", "v_admin", "v_self") if auditor else ("v_self", "v_auditor")
     for schema in candidates:
-        rel = f"{schema}.{table}"
-        tx.cur.execute(
-            "SELECT to_regclass(%s) IS NOT NULL "
-            "AND pg_catalog.has_table_privilege(current_user, %s, 'SELECT')",
-            (rel, rel),
-        )
-        row = tx.cur.fetchone()
-        if row and row[0]:
+        if _has_direct_select(tx, f"{schema}.{table}"):
             return schema, table
     return base_schema, table
 

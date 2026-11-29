@@ -32,7 +32,7 @@ class RestorePendingError(StoreUnavailable):
         self.restore_id = restore_id
 
 
-class SchemaIncompatibleError(StoreError):
+class SchemaIncompatibleError(StoreUnavailable):
     """Database schema version is older or newer than this release supports."""
 
     def __init__(
@@ -43,17 +43,17 @@ class SchemaIncompatibleError(StoreError):
         required: int | None = None,
         compatible_from: int | None = None,
     ) -> None:
-        super().__init__(message)
+        super().__init__(message, reason="schema_incompatible")
         self.actual = actual
         self.required = required
         self.compatible_from = compatible_from
 
 
-class RoleCheckError(StoreError):
+class RoleCheckError(StoreUnavailable):
     """Start-up self-check or remote configuration security check failed."""
 
     def __init__(self, message: str, *, check: str = "") -> None:
-        super().__init__(message)
+        super().__init__(message, reason=check or "role_check")
         self.check = check
 
 

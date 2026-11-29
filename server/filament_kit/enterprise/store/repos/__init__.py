@@ -1,7 +1,6 @@
 """PostgreSQL repositories for Enterprise storage."""
 from __future__ import annotations
 
-import importlib
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
@@ -61,12 +60,35 @@ def _as_ip_str(val: Any) -> str | None:
 
 
 def _can_select(tx: Tx, qualified_name: str) -> bool:
-    """Return True if the relation exists and current_user has SELECT on it."""
+    """Return True if the relation exists and current_user has schema USAGE and table SELECT."""
+    if "." not in qualified_name:
+        return False
+    schema, table = qualified_name.split(".", 1)
     tx.cur.execute(
-        "SELECT CASE WHEN pg_catalog.to_regclass(%s) IS NOT NULL "
-        "THEN pg_catalog.has_table_privilege(current_user, pg_catalog.to_regclass(%s), 'SELECT') "
-        "ELSE false END",
-        (qualified_name, qualified_name),
+        "SELECT EXISTS ("
+        "  SELECT 1"
+        "    FROM pg_catalog.pg_class c"
+        "    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+        "   WHERE n.nspname = %s"
+        "     AND c.relname = %s"
+        "     AND pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE')"
+        "     AND pg_catalog.has_table_privilege(current_user, c.oid, 'SELECT')"
+        ")",
+        (schema, table),
+    )
+    row = tx.cur.fetchone()
+    return bool(row and row[0])
+
+
+def _is_helper_writer(tx: Tx) -> bool:
+    """Return True when the transaction runs as helper_w (or owner) rather than service_w."""
+    if getattr(tx, "_spool_source", None) == "root":
+        return True
+    tx.cur.execute(
+        "SELECT EXISTS ("
+        "  SELECT 1 FROM ops.process_role pr "
+        "   WHERE pr.process = 'helper_w' AND pr.role = current_user"
+        ") OR current_user IN ('sw_helper_w', 'sw_owner')"
     )
     row = tx.cur.fetchone()
     return bool(row and row[0])
@@ -185,8 +207,14 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
-    if name in ("events", "siem"):
-        mod = importlib.import_module(f".{name}", __name__)
-        globals()[name] = mod
-        return mod
+    if name == "events":
+        from . import events
+
+        globals()["events"] = events
+        return events
+    if name == "siem":
+        from . import siem
+
+        globals()["siem"] = siem
+        return siem
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

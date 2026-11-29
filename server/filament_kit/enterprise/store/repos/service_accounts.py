@@ -27,6 +27,22 @@ def disable(tx: Tx, sa_id: str, reason: str) -> None:
     tx.cur.execute("SELECT api.sa_disable(%s, %s)", (sa_id, reason))
 
 
+def disable_as_helper(tx: Tx, sa_id: str, reason: str) -> None:
+    """Disable a service account directly as helper_w. Handle: HW."""
+    if not sa_id or reason is None or len(reason) > 200:
+        raise ValueError("invalid service account disable arguments")
+    tx.cur.execute(
+        "INSERT INTO identity.service_account_disable (service_account_id, reason, at) "
+        "VALUES (%s, %s, statement_timestamp()) "
+        "ON CONFLICT (service_account_id) DO NOTHING",
+        (sa_id, reason),
+    )
+    tx.cur.execute(
+        "UPDATE identity.service_account SET active = false WHERE id = %s",
+        (sa_id,),
+    )
+
+
 def list_accounts(tx: Tx, *, include_inactive: bool = True) -> list[ServiceAccountRecord]:
     """List service accounts visible to the current context. Consistency: R(lagging) / HR."""
     sql = _pg_sql()

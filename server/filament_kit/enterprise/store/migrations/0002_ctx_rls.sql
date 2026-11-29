@@ -119,6 +119,12 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT ((ctx._get())[5])::smallint
 $$;
 
+CREATE FUNCTION ctx.session_id() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT nullif((ctx._get())[6], '')
+$$;
+
 CREATE FUNCTION ctx.task() RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
@@ -468,6 +474,10 @@ BEGIN
   SELECT * INTO r FROM policy.role WHERE id = u.role_id;
   SELECT * INTO d FROM policy.document ORDER BY version DESC LIMIT 1;
 
+  IF d.admins_local_only AND r.admin_class AND u.source <> 'local' THEN
+    RETURN;
+  END IF;
+
   two := u.source = 'local' AND EXISTS (
     SELECT 1
       FROM identity.credential c
@@ -494,6 +504,13 @@ BEGIN
     END IF;
     IF NOT two AND auth.second_factor_required(u.id) THEN
       res := res || 'enrol_factor';
+    END IF;
+    IF NOT s.phishing_resistant
+       AND (
+         'require_phishing_resistant_all_local' = ANY (d.toggles_on)
+         OR (r.admin_class AND 'require_phishing_resistant_admins' = ANY (d.toggles_on))
+       ) THEN
+      res := res || 'enrol_phr';
     END IF;
   END IF;
 
@@ -562,6 +579,7 @@ GRANT EXECUTE ON FUNCTION
   ctx.user_id(),
   ctx.role_id(),
   ctx.aal(),
+  ctx.session_id(),
   ctx.task(),
   ctx.restricted(),
   ctx.has(text, smallint),
@@ -571,9 +589,12 @@ GRANT EXECUTE ON FUNCTION
   TO sw_views, sw_api, sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w;
 
 GRANT EXECUTE ON FUNCTION
-  ctx.role_is_subset(text, text),
+  ctx.role_is_subset(text, text)
+  TO sw_ctx, sw_helper_r, sw_helper_w;
+
+GRANT EXECUTE ON FUNCTION
   auth.second_factor_required(text)
-  TO sw_helper_r, sw_helper_w;
+  TO sw_ctx, sw_api, sw_helper_r, sw_helper_w;
 
 GRANT EXECUTE ON FUNCTION
   ctx.begin_user(bytea)

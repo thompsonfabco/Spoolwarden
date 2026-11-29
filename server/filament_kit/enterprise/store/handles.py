@@ -127,16 +127,18 @@ class ReadHandle:
     def service_account(
         self,
         token_hash: bytes,
-        ip: str,
+        ip: str | None,
         *,
         consistency: Consistency = "fresh",
     ) -> Iterator[tuple[Tx, ServiceAccountAuthRow | None]]:
         """Open a read transaction bound to a service account via ctx.begin_service_account."""
         raw_hash = _require_bytes(token_hash, "token_hash")
+        norm_ip = str(ip).strip() if ip else ""
+        ip_param: str | None = norm_ip or None
         with self._open_read_tx(consistency=consistency) as (_conn, cur):
             cur.execute(
                 "SELECT service_account_id, role_id FROM ctx.begin_service_account(%s, %s::inet)",
-                (raw_hash, str(ip)),
+                (raw_hash, ip_param),
             )
             row = cur.fetchone()
             auth_row = (
@@ -274,14 +276,16 @@ class WriteHandle:
     def service_account(
         self,
         token_hash: bytes,
-        ip: str,
+        ip: str | None,
     ) -> Iterator[tuple[Tx, ServiceAccountAuthRow]]:
         """Open a write transaction bound to a service account; refuse with PermissionDenied if rejected."""
         raw_hash = _require_bytes(token_hash, "token_hash")
+        norm_ip = str(ip).strip() if ip else ""
+        ip_param: str | None = norm_ip or None
         with self._open_write_tx(context_kind="service_account") as (cur, tx):
             cur.execute(
                 "SELECT service_account_id, role_id FROM ctx.begin_service_account(%s, %s::inet)",
-                (raw_hash, str(ip)),
+                (raw_hash, ip_param),
             )
             row = cur.fetchone()
             if row is None:

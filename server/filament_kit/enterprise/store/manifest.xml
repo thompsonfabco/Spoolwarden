@@ -55,7 +55,8 @@
 
   <table schema="ops" name="note" template="ops" backup="data">
     <write role="service_w" access="api" functions="note_set"/>
-    <read role="service_r" access="views" levels="admin" consistency="lagging"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_r" access="views" levels="self admin" consistency="lagging"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_api" ops="select insert update"/>
   </table>
@@ -175,6 +176,8 @@
     <read role="service_r" access="views" levels="self manager admin" consistency="fresh"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_ctx" ops="select"/>
+    <definer role="sw_api" ops="select(id,user_id,type,state)" tasks="signin"/>
+    <task name="signin" ops="select"/>
   </table>
 
   <table schema="identity" name="credential_password" template="secret" backup="data">
@@ -209,14 +212,10 @@
   <table schema="identity" name="service_account" template="owned" owner-column="owner_id" manager-scope="enterprise.users" backup="data">
     <column name="token_hash" class="secret_hash"/>
     <write role="helper_w" access="direct" ops="select insert update delete"/>
-    <write role="service_w" access="api" functions="sa_use_note"/>
     <read role="service_r" access="views" levels="manager admin" consistency="lagging"/>
     <read role="service_w" access="function" functions="ctx.begin_service_account" consistency="fresh"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_ctx" ops="select"/>
-    <definer role="sw_api" ops="select update(last_used_at)" tasks="signin maintenance"/>
-    <task name="signin"      ops="select update"/>
-    <task name="maintenance" ops="select"/>
   </table>
 
   <table schema="identity" name="service_account_cidr" template="owned" owner-column="service_account_id"
@@ -319,8 +318,8 @@
     <write role="helper_w" access="direct" ops="select insert delete"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_ctx" ops="select"/>
-    <definer role="sw_api" ops="delete" tasks="maintenance"/>
-    <task name="maintenance" ops="delete"/>
+    <definer role="sw_api" ops="select delete" tasks="maintenance"/>
+    <task name="maintenance" ops="select delete"/>
   </table>
 
   <table schema="auth" name="session_revocation" template="config" backup="data">
@@ -484,7 +483,6 @@
     <!-- Owned by sw_owner -->
     <function schema="ops"   name="new_id"           args="text"              owner="sw_owner" execute="sw_owner sw_mint sw_api sw_helper_w"/>
     <function schema="audit" name="values_ok"        args="text[], text[]"    owner="sw_owner" execute="sw_owner sw_api sw_helper_w"/>
-    <function schema="ops"   name="partition_ensure" args=""                  owner="sw_owner" execute="sw_owner"/>
 
     <!-- Owned by sw_ctx (ctx._mac, ctx._set, ctx._get NEVER granted) -->
     <function schema="ctx"  name="public_policy"         args=""                                                        owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
@@ -495,6 +493,7 @@
     <function schema="ctx"  name="user_id"               args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="role_id"               args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="aal"                   args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
+    <function schema="ctx"  name="session_id"            args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="task"                  args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="restricted"            args=""                                                        owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="has"                   args="text, smallint"                                          owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
@@ -502,7 +501,7 @@
     <function schema="ctx"  name="at_least"              args="text, text"                                              owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="visible_users"         args="text"                                                    owner="sw_ctx" execute="sw_views sw_api sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="role_is_subset"        args="text, text"                                              owner="sw_ctx" execute="sw_ctx sw_helper_r sw_helper_w"/>
-    <function schema="auth" name="second_factor_required" args="text"                                                   owner="sw_ctx" execute="sw_ctx sw_helper_r sw_helper_w"/>
+    <function schema="auth" name="second_factor_required" args="text"                                                   owner="sw_ctx" execute="sw_ctx sw_api sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="begin_user"            args="bytea"                                                   owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="begin_service_account" args="bytea, inet"                                             owner="sw_ctx" execute="sw_service_r sw_service_w"/>
     <function schema="ctx"  name="begin_setup_code"      args="bytea"                                                   owner="sw_ctx" execute="sw_service_r sw_service_w"/>
@@ -531,6 +530,7 @@
     <function schema="api"    name="pending_fail"           args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="pending_take"           args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="attempt_reserve"        args="text, integer, integer"                                                                                        owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="attempt_count"          args="text, integer"                                                                                                 owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="attempt_refund"         args="uuid, boolean"                                                                                                 owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="marker_set"             args="text, timestamptz"                                                                                             owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="marker_live"            args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
@@ -541,6 +541,7 @@
     <function schema="api"    name="oidc_flow_put"          args="bytea, text, text, text, text, text, bytea, integer"                                                           owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="oidc_flow_take"         args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="oidc_jti_claim"         args="bytea, timestamptz"                                                                                            owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="signin_account_lookup"  args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="user_upsert_federated"  args="text, text, text, text, text, text, text[]"                                                                    owner="sw_api" execute="sw_service_w" context="task:signin|task:ldap_sync"/>
     <function schema="api"    name="user_touch_login"       args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="sa_disable"             args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="admin|task:maintenance"/>

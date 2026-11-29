@@ -5,14 +5,23 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from ..types import AcmeAccountRow
-from . import _pg_sql, _resolve_read_rel
+from . import _is_helper_writer, _pg_sql, _resolve_read_rel
 
 if TYPE_CHECKING:
     from ..tx import Tx
 
 
 def note_set(tx: Tx, name: str, value: str) -> None:
-    """Upsert an operational note via api.note_set. Handle: W."""
+    """Upsert an operational note directly as helper_w or via api.note_set. Handle: W / HW."""
+    if _is_helper_writer(tx):
+        tx.cur.execute(
+            "INSERT INTO ops.note (name, at, value) "
+            "VALUES (%s, statement_timestamp(), %s) "
+            "ON CONFLICT (name) DO UPDATE "
+            "SET at = EXCLUDED.at, value = EXCLUDED.value",
+            (name, "" if value is None else str(value)),
+        )
+        return
     tx.cur.execute("SELECT api.note_set(%s, %s)", (name, value))
 
 

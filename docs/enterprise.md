@@ -292,7 +292,7 @@ audit tamper evidence still relies on `siem.anchor` heads held by your SIEM).
 ### Logs and scheduled maintenance
 
 - **PostgreSQL server log (local):** `/var/log/postgresql/postgresql-<major>-spoolwarden.log`.
-- **Maintenance timer:** `filament-kit-db-maint.timer` runs `sudo spoolwarden enterprise db maintain` as root every 15 minutes. Each pass drains the root audit spool, calls `ops.partition_ensure()` (keeping 3 months ahead), applies monthly partition retention, batch-deletes expired flow rows and setup-code grants (<= 1,000 per batch), checks disk usage and dead-tuple bloat, runs weekly `ANALYZE` and runs the monthly restore drill.
+- **Maintenance timer:** `filament-kit-db-maint.timer` runs `sudo spoolwarden enterprise db maintain` as root every 15 minutes. Each pass drains the root audit spool, calls `render.ensure_partitions()` (keeping 3 months ahead), applies monthly partition retention, batch-deletes expired flow rows and setup-code grants (<= 1,000 per batch), checks disk usage and dead-tuple bloat, runs weekly `ANALYZE` and runs the monthly restore drill.
 
 ---
 

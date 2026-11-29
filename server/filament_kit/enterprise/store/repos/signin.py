@@ -176,3 +176,34 @@ def proof_take(tx: Tx, ref_hash: bytes) -> SigninProofRow | None:
         created_at=row[5],
         expires_at=row[6],
     )
+
+
+def lookup_account(
+    tx: Tx,
+    *,
+    user_id: str | None = None,
+    username: str | None = None,
+) -> dict[str, Any] | None:
+    """Look up an account and active credential types via api.signin_account_lookup. Handle: W."""
+    tx.cur.execute(
+        "SELECT * FROM api.signin_account_lookup(%s, %s)",
+        (user_id, username),
+    )
+    row = tx.cur.fetchone()
+    if row is None:
+        return None
+    return {
+        "id": str(row[0]),
+        "username": str(row[1]),
+        "display_name": str(row[2] or ""),
+        "email": str(row[3] or ""),
+        "source": str(row[4]),
+        "issuer": row[5],
+        "subject": row[6],
+        "role_id": str(row[7]),
+        "admin_class": bool(row[8]),
+        "active": bool(row[9]),
+        "must_change_password": bool(row[10]),
+        "credential_types": frozenset(str(c) for c in (row[11] or ())),
+        "second_factor_required": bool(row[12]),
+    }

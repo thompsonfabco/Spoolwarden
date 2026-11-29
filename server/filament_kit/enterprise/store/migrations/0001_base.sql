@@ -144,7 +144,7 @@ INSERT INTO ops.task_grant (process, task) VALUES
 CREATE TABLE ops.note (
   name text PRIMARY KEY CHECK (name ~ '^[a-z_]{1,40}$'),
   at timestamptz NOT NULL,
-  value text NOT NULL DEFAULT '' CHECK (length(value) <= 200)
+  value text NOT NULL DEFAULT '' CHECK (length(value) <= 65536)
 );
 
 CREATE TABLE ops.acme_account (
@@ -860,7 +860,30 @@ CREATE TRIGGER admins_local_only_role_guard
   WHEN (NEW.admin_class AND NOT OLD.admin_class)
   EXECUTE FUNCTION policy.trg_admins_local_only_role();
 
--- 8. credential_local_only: credentials strictly for source = 'local' (D-01 / R10)
+CREATE FUNCTION policy.trg_admins_local_only_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.admins_local_only
+     AND EXISTS (
+       SELECT 1
+         FROM identity.app_user u
+         JOIN policy.role r ON r.id = u.role_id
+        WHERE u.active
+          AND u.source <> 'local'
+          AND r.admin_class
+     ) THEN
+    RAISE EXCEPTION 'administrators must be local accounts' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE TRIGGER admins_local_only_policy_guard
+  AFTER INSERT ON policy.document
+  FOR EACH ROW
+  WHEN (NEW.admins_local_only)
+  EXECUTE FUNCTION policy.trg_admins_local_only_policy();
+
+-- 8. credential_local_only: Non-local accounts never hold local credentials.
 CREATE FUNCTION identity.trg_credential_local_only() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN

@@ -325,17 +325,41 @@ def step_up_local(
     )
     existing_seal = tx.cur.fetchone()
     if existing_seal is not None:
-        for cid in uniq_added:
+        tx.cur.execute(
+            "DELETE FROM auth.seal_credential sc "
+            "WHERE sc.session_id = %s "
+            "  AND NOT EXISTS ("
+            "    SELECT 1 FROM identity.credential c "
+            "     WHERE c.id = sc.credential_id "
+            "       AND c.user_id = %s "
+            "       AND c.state = 'active'"
+            "  )",
+            (session_id, user_id),
+        )
+        if uniq_added:
             tx.cur.execute(
                 "INSERT INTO auth.seal_credential (session_id, credential_id) "
-                "VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                (session_id, cid),
+                "SELECT %s, c.id "
+                "  FROM identity.credential c "
+                " WHERE c.id = ANY(%s) "
+                "   AND c.user_id = %s "
+                "   AND c.state = 'active' "
+                "ON CONFLICT DO NOTHING",
+                (session_id, list(uniq_added), user_id),
             )
         tx.cur.execute(
-            "SELECT count(*)::smallint FROM auth.seal_credential WHERE session_id = %s",
-            (session_id,),
+            "SELECT count(*)::smallint "
+            "  FROM auth.seal_credential sc "
+            "  JOIN identity.credential c ON c.id = sc.credential_id "
+            " WHERE sc.session_id = %s "
+            "   AND c.user_id = %s "
+            "   AND c.state = 'active'",
+            (session_id, user_id),
         )
         fc = int(tx.cur.fetchone()[0])
+        if fc < 1 or fc < int(existing_seal[0]):
+            tx.cur.execute("DELETE FROM auth.session_seal WHERE session_id = %s", (session_id,))
+            return False
         tx.cur.execute(
             "UPDATE auth.session_seal "
             "SET aal = %s, amr = %s, factor_count = %s, last_used_at = statement_timestamp() "
@@ -348,6 +372,29 @@ def step_up_local(
         return False
 
     tx.cur.execute(
+        "SELECT c.id, ct.roles, ct.phishing_resistant "
+        "  FROM identity.credential c "
+        "  JOIN identity.credential_type ct ON ct.id = c.type "
+        " WHERE c.id = ANY(%s) "
+        "   AND c.user_id = %s "
+        "   AND c.state = 'active'",
+        (list(uniq_added), user_id),
+    )
+    active_rows = tx.cur.fetchall()
+    active_ids = tuple(str(r[0]) for r in active_rows)
+    if not active_ids:
+        return False
+
+    single_phr = (
+        len(active_ids) == 1
+        and "first" in (active_rows[0][1] or ())
+        and "second" in (active_rows[0][1] or ())
+        and bool(active_rows[0][2])
+    )
+    if len(active_ids) < 2 and not single_phr:
+        return False
+
+    tx.cur.execute(
         "INSERT INTO auth.session_seal "
         "(session_id, token_hash, user_id, factor_count, aal, amr, idle_s, expires_at) "
         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
@@ -355,14 +402,14 @@ def step_up_local(
             session_id,
             token_hash,
             user_id,
-            len(uniq_added),
+            len(active_ids),
             merged_aal,
             list(merged_amr),
             idle_s,
             abs_expires_at,
         ),
     )
-    for cid in uniq_added:
+    for cid in active_ids:
         tx.cur.execute(
             "INSERT INTO auth.seal_credential (session_id, credential_id) VALUES (%s, %s)",
             (session_id, cid),

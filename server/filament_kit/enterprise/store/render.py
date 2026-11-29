@@ -109,6 +109,7 @@ _SELF_CHECK_TABLES: frozenset[tuple[str, str]] = frozenset({
 })
 
 _API_CONFIG_READ_TABLES: frozenset[tuple[str, str]] = frozenset({
+    ("ops", "process_role"),
     ("policy", "document"),
     ("policy", "source_setting"),
     ("policy", "group_rule"),
@@ -133,15 +134,15 @@ _BUILTIN_FUNCTION_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("audit", "values_ok"): frozenset({"owner", "api", "helper_w"}),
     ("audit", "_f"): frozenset({"owner", "api"}),
     ("audit", "payload_v2"): frozenset({"owner", "api"}),
-    ("ops", "partition_ensure"): frozenset({"owner"}),
     ("policy", "role_for_groups"): frozenset({"api"}),
-    ("auth", "second_factor_required"): frozenset({"helper_r", "helper_w"}),
+    ("auth", "second_factor_required"): frozenset({"ctx", "api", "helper_r", "helper_w"}),
     ("auth", "session_mint"): frozenset({"helper_w", "api"}),
     ("ctx", "public_policy"): frozenset({"service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "kind"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "user_id"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "role_id"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "aal"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
+    ("ctx", "session_id"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "task"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "restricted"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "has"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
@@ -169,6 +170,7 @@ _BUILTIN_FUNCTION_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("api", "pending_fail"): frozenset({"service_w"}),
     ("api", "pending_take"): frozenset({"service_w"}),
     ("api", "attempt_reserve"): frozenset({"service_w"}),
+    ("api", "attempt_count"): frozenset({"service_w"}),
     ("api", "attempt_refund"): frozenset({"service_w"}),
     ("api", "marker_set"): frozenset({"service_w"}),
     ("api", "marker_live"): frozenset({"service_w"}),
@@ -179,6 +181,7 @@ _BUILTIN_FUNCTION_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("api", "oidc_flow_put"): frozenset({"service_w"}),
     ("api", "oidc_flow_take"): frozenset({"service_w"}),
     ("api", "oidc_jti_claim"): frozenset({"service_w"}),
+    ("api", "signin_account_lookup"): frozenset({"service_w"}),
     ("api", "user_upsert_federated"): frozenset({"service_w"}),
     ("api", "user_touch_login"): frozenset({"service_w"}),
     ("api", "sa_disable"): frozenset({"service_w"}),
@@ -225,6 +228,23 @@ class _ReadEntry:
     access: str  # "views" | "direct" | "function" | "api"
     levels: tuple[str, ...] = ()
     functions: tuple[str, ...] = ()
+    view_alias: str | None = None
+
+
+@dataclass(frozen=True)
+class _DefinerEntry:
+    role: str
+    ops: tuple[_OpSpec, ...] = ()
+    tasks: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _PolicyEntry:
+    name: str
+    command: str | None = None
+    roles: tuple[str, ...] = ()
+    using: str | None = None
+    with_check: str | None = None
 
 
 @dataclass(frozen=True)
@@ -257,6 +277,8 @@ class _TableEntry:
     writes: tuple[_WriteEntry, ...] = ()
     reads: tuple[_ReadEntry, ...] = ()
     tasks: tuple[_TaskEntry, ...] = ()
+    definers: tuple[_DefinerEntry, ...] = ()
+    policies: tuple[_PolicyEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -322,7 +344,12 @@ def _load_manifest(manifest_path: Path | None = None) -> _Manifest:
             template = (child.get("template") or "ops").strip()
             owner_col = child.get("owner-column") or child.get("owner_column")
             mgr_scope = child.get("manager-scope") or child.get("manager_scope")
-            view_name = child.get("view-name") or child.get("view_name")
+            view_name = (
+                child.get("view-name")
+                or child.get("view_name")
+                or child.get("view-alias")
+                or child.get("view_alias")
+            )
             vacuum = child.get("vacuum")
             ff_raw = child.get("fillfactor")
             fillfactor = int(ff_raw) if ff_raw else None
@@ -335,6 +362,8 @@ def _load_manifest(manifest_path: Path | None = None) -> _Manifest:
             writes: list[_WriteEntry] = []
             reads: list[_ReadEntry] = []
             tasks: list[_TaskEntry] = []
+            definers: list[_DefinerEntry] = []
+            policies: list[_PolicyEntry] = []
 
             for sub in child:
                 if sub.tag == "column":
@@ -354,13 +383,44 @@ def _load_manifest(manifest_path: Path | None = None) -> _Manifest:
                     access = (sub.get("access") or "direct").strip()
                     levels = _split_tokens(sub.get("levels"))
                     funcs = _split_tokens(sub.get("functions"))
+                    valias = (sub.get("view-alias") or sub.get("view_alias") or "").strip() or None
                     for r in roles:
-                        reads.append(_ReadEntry(role=r, access=access, levels=levels, functions=funcs))
+                        reads.append(
+                            _ReadEntry(
+                                role=r,
+                                access=access,
+                                levels=levels,
+                                functions=funcs,
+                                view_alias=valias,
+                            )
+                        )
                 elif sub.tag == "task":
                     tname = (sub.get("name") or "").strip()
                     tops = _split_tokens(sub.get("ops"))
                     if tname:
                         tasks.append(_TaskEntry(name=tname, ops=tops))
+                elif sub.tag == "definer":
+                    d_roles = _split_tokens(sub.get("role") or sub.get("roles"))
+                    d_ops = _parse_ops(sub.get("ops"))
+                    d_tasks = _split_tokens(sub.get("tasks"))
+                    for r in d_roles:
+                        definers.append(_DefinerEntry(role=r, ops=d_ops, tasks=d_tasks))
+                elif sub.tag == "policy":
+                    pname = (sub.get("name") or "").strip()
+                    pcmd = (sub.get("command") or "").strip().lower() or None
+                    proles = _split_tokens(sub.get("roles") or sub.get("role"))
+                    pusing = sub.get("using")
+                    pcheck = sub.get("with-check") or sub.get("with_check")
+                    if pname and proles:
+                        policies.append(
+                            _PolicyEntry(
+                                name=pname,
+                                command=pcmd,
+                                roles=proles,
+                                using=pusing,
+                                with_check=pcheck,
+                            )
+                        )
 
             if schema and name:
                 tables[(schema, name)] = _TableEntry(
@@ -379,7 +439,22 @@ def _load_manifest(manifest_path: Path | None = None) -> _Manifest:
                     writes=tuple(writes),
                     reads=tuple(reads),
                     tasks=tuple(tasks),
+                    definers=tuple(definers),
+                    policies=tuple(policies),
                 )
+        elif child.tag == "functions":
+            for sub in child:
+                if sub.tag != "function":
+                    continue
+                raw_name = (sub.get("name") or "").strip()
+                raw_schema = (sub.get("schema") or "").strip()
+                if "." in raw_name and not raw_schema:
+                    raw_schema, raw_name = raw_name.split(".", 1)
+                grantees = _split_tokens(
+                    sub.get("execute") or sub.get("grantees") or sub.get("roles")
+                )
+                if raw_schema and raw_name:
+                    functions.append(_FunctionEntry(schema=raw_schema, name=raw_name, grantees=grantees))
         elif child.tag == "function":
             raw_name = (child.get("name") or "").strip()
             raw_schema = (child.get("schema") or "").strip()
@@ -544,7 +619,7 @@ def _create_policy(
 ) -> None:
     if not to_roles:
         return
-    if additive and policy_name in existing:
+    if policy_name in existing:
         return
     parts: list[Any] = [
         sql.SQL("CREATE POLICY {} ON {}.{}").format(
@@ -599,52 +674,40 @@ def _owned_read_expr(sql: Any, tbl: _TableEntry, cols: list[str]) -> Any:
 
 
 def _task_in_expr(sql: Any, tasks: tuple[str, ...]) -> Any:
+    if len(tasks) == 1:
+        return sql.SQL("(SELECT ctx.task()) = {}").format(sql.Literal(tasks[0]))
     return sql.SQL("(SELECT ctx.task()) IN ({})").format(
         sql.SQL(", ").join(sql.Literal(t) for t in tasks)
     )
 
 
-def _default_api_spec(tbl: _TableEntry) -> tuple[set[str], tuple[str, ...]]:
-    """Return (api_cmds, task_names) for sw_api access to a table."""
+def _api_spec_from_manifest(tbl: _TableEntry) -> tuple[list[_OpSpec], tuple[str, ...]]:
+    """Return (api_ops, task_names) for sw_api access, derived from manifest <definer> or <write access='api'>."""
     key = (tbl.schema, tbl.name)
     manifest_tasks = tuple(dict.fromkeys(t.name for t in tbl.tasks))
+    api_definers = [d for d in tbl.definers if _normalize_role_key(d.role) == "api"]
+    if api_definers:
+        ops: list[_OpSpec] = []
+        tasks_list: list[str] = []
+        for d in api_definers:
+            ops.extend(d.ops)
+            for t in d.tasks:
+                if t not in tasks_list:
+                    tasks_list.append(t)
+        # api.sa_use_note queries identity.service_account_use before inserting
+        if key == ("identity", "service_account_use"):
+            cmds = {op.cmd.upper() for op in ops}
+            if "INSERT" in cmds and "SELECT" not in cmds:
+                ops.insert(0, _OpSpec("select"))
+        return (ops, tuple(tasks_list) or manifest_tasks)
 
-    if key == ("audit", "event"):
-        return ({"INSERT"}, ())
-    if key == ("audit", "chain_head"):
-        return ({"SELECT", "UPDATE"}, ())
-    if key == ("audit", "spool_seen"):
-        return ({"SELECT", "INSERT"}, ())
-    if key == ("audit", "condition"):
-        return ({"SELECT", "INSERT", "UPDATE", "DELETE"}, ())
-    if key == ("audit", "siem_target"):
-        return ({"SELECT", "INSERT", "UPDATE"}, manifest_tasks or ("siem", "maintenance"))
-    if key in _API_CONFIG_READ_TABLES:
-        return ({"SELECT"}, ())
-    if key == ("policy", "config_secret"):
-        return ({"SELECT"}, ("directory",))
-    if key == ("auth", "session"):
-        return ({"SELECT", "UPDATE", "DELETE"}, manifest_tasks or ("signin", "maintenance"))
-    if key == ("identity", "app_user"):
-        return ({"SELECT", "INSERT", "UPDATE"}, manifest_tasks or ("signin", "ldap_sync", "maintenance"))
-    if key == ("identity", "service_account_disable"):
-        return ({"SELECT", "INSERT"}, manifest_tasks or ("maintenance",))
-    if key == ("identity", "service_account_use"):
-        return ({"SELECT", "INSERT"}, manifest_tasks or ("signin",))
-    if key == ("auth", "session_revocation"):
-        return ({"SELECT", "INSERT", "UPDATE"}, manifest_tasks or ("maintenance",))
-    if key == ("ops", "note"):
-        return ({"SELECT", "INSERT", "UPDATE"}, ())
-    if key == ("ops", "acme_account"):
-        return ({"SELECT", "INSERT", "UPDATE"}, manifest_tasks or ("acme",))
-    if tbl.template == "capability":
-        return ({"SELECT", "INSERT", "UPDATE", "DELETE"}, manifest_tasks or ("signin", "maintenance"))
-
-    # Extensible feature tables declaring <write role="service_w" access="api" .../>
-    has_api_write = any(w.access == "api" for w in tbl.writes)
-    if has_api_write:
-        return ({"SELECT", "INSERT", "UPDATE", "DELETE"}, manifest_tasks)
-    return (set(), manifest_tasks)
+    # Extensible feature tables declaring <write role="service_w" access="api" .../> without <definer>
+    if any(w.access == "api" for w in tbl.writes):
+        return (
+            [_OpSpec("select"), _OpSpec("insert"), _OpSpec("update"), _OpSpec("delete")],
+            manifest_tasks,
+        )
+    return ([], manifest_tasks)
 
 
 def _grant_table_cmd(
@@ -656,9 +719,15 @@ def _grant_table_cmd(
     op: _OpSpec,
 ) -> None:
     cmd_upper = op.cmd.upper()
-    if cmd_upper == "UPDATE" and op.columns:
+    if cmd_upper in ("SELECT", "INSERT", "UPDATE") and op.columns:
+        cmd_sql_col = {
+            "SELECT": sql.SQL("SELECT"),
+            "INSERT": sql.SQL("INSERT"),
+            "UPDATE": sql.SQL("UPDATE"),
+        }[cmd_upper]
         cur.execute(
-            sql.SQL("GRANT UPDATE ({}) ON TABLE {}.{} TO {}").format(
+            sql.SQL("GRANT {} ({}) ON TABLE {}.{} TO {}").format(
+                cmd_sql_col,
                 sql.SQL(", ").join(sql.Identifier(c) for c in op.columns),
                 sql.Identifier(schema),
                 sql.Identifier(table),
@@ -753,6 +822,37 @@ def _render_table_grants_and_rls(
         existing=existing_pols, additive=additive,
     )
 
+    # 1b. Explicit <policy> elements declared on this table in manifest.xml
+    for pol in tbl.policies:
+        pol_roles: list[str] = []
+        for tok in pol.roles:
+            for rname in _expand_role_token(tok, roles):
+                if rname not in pol_roles:
+                    pol_roles.append(rname)
+        u_expr = (
+            true_expr
+            if (pol.using is not None and pol.using.strip().lower() == "true")
+            else (sql.SQL(pol.using) if pol.using is not None else None)
+        )
+        c_expr = (
+            true_expr
+            if (pol.with_check is not None and pol.with_check.strip().lower() == "true")
+            else (sql.SQL(pol.with_check) if pol.with_check is not None else None)
+        )
+        _create_policy(
+            cur,
+            sql,
+            schema,
+            table,
+            pol.name,
+            pol.command.upper() if pol.command else None,
+            pol_roles,
+            u_expr,
+            c_expr,
+            existing=existing_pols,
+            additive=additive,
+        )
+
     # 2. Backup SELECT grant & policy (never for backup="none" tables like ctx.key or restore_state.restore_pending)
     if _effective_backup(manifest, tbl) != "none":
         cur.execute(
@@ -784,8 +884,21 @@ def _render_table_grants_and_rls(
             existing=existing_pols, additive=additive,
         )
 
-    # 4. sw_ctx SELECT grants & policies
-    if key in _CTX_READ_TABLES:
+    # 4. sw_ctx grants & policies (from manifest <definer role="sw_ctx"> or fallback)
+    ctx_definers = [d for d in tbl.definers if _normalize_role_key(d.role) == "ctx"]
+    if ctx_definers:
+        for d in ctx_definers:
+            for op in d.ops:
+                _grant_table_cmd(cur, sql, schema, table, ctx_role, op)
+                cmd_u = op.cmd.upper()
+                schema_usage.setdefault(schema, set()).add(ctx_role)
+                if cmd_u == "SELECT":
+                    _create_policy(
+                        cur, sql, schema, table, f"{table}_ctx_select",
+                        "SELECT", [ctx_role], true_expr, None,
+                        existing=existing_pols, additive=additive,
+                    )
+    elif key in _CTX_READ_TABLES:
         cur.execute(
             sql.SQL("GRANT SELECT ON TABLE {}.{} TO {}").format(
                 sql.Identifier(schema), sql.Identifier(table), sql.Identifier(ctx_role)
@@ -798,8 +911,33 @@ def _render_table_grants_and_rls(
             existing=existing_pols, additive=additive,
         )
 
-    # 5. sw_mint grants & policies (rev 5 §4.2)
-    if key == ("auth", "session"):
+    # 5. sw_mint grants & policies (from manifest <definer role="sw_mint"> or fallback)
+    mint_definers = [d for d in tbl.definers if _normalize_role_key(d.role) == "mint"]
+    if mint_definers:
+        for d in mint_definers:
+            for op in d.ops:
+                _grant_table_cmd(cur, sql, schema, table, mint_role, op)
+                cmd_u = op.cmd.upper()
+                schema_usage.setdefault(schema, set()).add(mint_role)
+                if cmd_u == "INSERT":
+                    _create_policy(
+                        cur, sql, schema, table, f"{table}_mint_insert",
+                        "INSERT", [mint_role], None, true_expr,
+                        existing=existing_pols, additive=additive,
+                    )
+                elif cmd_u == "UPDATE":
+                    _create_policy(
+                        cur, sql, schema, table, f"{table}_mint_update",
+                        "UPDATE", [mint_role], true_expr, true_expr,
+                        existing=existing_pols, additive=additive,
+                    )
+                else:
+                    _create_policy(
+                        cur, sql, schema, table, f"{table}_mint_{cmd_u.lower()}",
+                        cmd_u, [mint_role], true_expr, None,
+                        existing=existing_pols, additive=additive,
+                    )
+    elif key == ("auth", "session"):
         cur.execute(
             sql.SQL("GRANT SELECT, INSERT, DELETE ON TABLE {}.{} TO {}").format(
                 sql.Identifier(schema), sql.Identifier(table), sql.Identifier(mint_role)
@@ -935,7 +1073,13 @@ def _render_table_grants_and_rls(
         elif key in (("audit", "chain_head"), ("audit", "siem_target"), ("audit", "prune_log")):
             views_expr = sql.SQL("(SELECT ctx.at_least('auditor', NULL))")
         elif key == ("audit", "condition"):
-            views_expr = sql.SQL("(SELECT ctx.kind()) IS NOT NULL")
+            views_expr = sql.SQL(
+                "((NOT EXISTS (SELECT 1 FROM audit.kind k WHERE k.name = event_kind AND k.security)) "
+                "AND (SELECT ctx.kind()) IS NOT NULL) "
+                "OR (SELECT ctx.at_least('auditor', NULL))"
+            )
+        elif key == ("ops", "note"):
+            views_expr = sql.SQL("(SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'status'")
         elif key == ("ops", "acme_account"):
             views_expr = sql.SQL("(SELECT ctx.is_admin())")
         elif tbl.template == "owned":
@@ -952,10 +1096,11 @@ def _render_table_grants_and_rls(
         )
 
     # 9. sw_api grants & separate single-command policies
-    api_cmds, api_tasks = _default_api_spec(tbl)
-    if api_cmds:
-        for cmd in sorted(api_cmds):
-            _grant_table_cmd(cur, sql, schema, table, api_role, _OpSpec(cmd.lower()))
+    api_ops, api_tasks = _api_spec_from_manifest(tbl)
+    api_cmds = {op.cmd.upper() for op in api_ops}
+    if api_ops:
+        for op in api_ops:
+            _grant_table_cmd(cur, sql, schema, table, api_role, op)
         schema_usage.setdefault(schema, set()).add(api_role)
 
         if key == ("audit", "event"):
@@ -997,10 +1142,17 @@ def _render_table_grants_and_rls(
                 "SELECT", [api_role], dir_expr, None,
                 existing=existing_pols, additive=additive,
             )
+        elif key == ("identity", "credential"):
+            cred_expr = _task_in_expr(sql, api_tasks or ("signin",))
+            _create_policy(
+                cur, sql, schema, table, f"{table}_api_select",
+                "SELECT", [api_role], cred_expr, None,
+                existing=existing_pols, additive=additive,
+            )
         elif key == ("auth", "session"):
             owned_expr = _owned_read_expr(sql, tbl, cols)
             sel_del_expr = owned_expr + sql.SQL(" OR ") + _task_in_expr(sql, api_tasks)
-            own_upd_expr = sql.SQL("user_id = (SELECT ctx.user_id())")
+            own_upd_expr = sql.SQL("id = (SELECT ctx.session_id()) AND user_id = (SELECT ctx.user_id())")
             _create_policy(
                 cur, sql, schema, table, f"{table}_api_select",
                 "SELECT", [api_role], sel_del_expr, None,
@@ -1213,6 +1365,14 @@ def _view_where_clause(sql: Any, tbl: _TableEntry, cols: list[str], level: str) 
                 "(NOT security AND (SELECT ctx.kind()) IS NOT NULL) "
                 "OR actor_user_id = (SELECT ctx.user_id())"
             )
+        if key == ("audit", "condition"):
+            return sql.SQL(
+                "((NOT EXISTS (SELECT 1 FROM audit.kind k WHERE k.name = event_kind AND k.security)) "
+                "AND (SELECT ctx.kind()) IS NOT NULL) "
+                "OR (SELECT ctx.at_least('auditor', NULL))"
+            )
+        if key == ("ops", "note"):
+            return sql.SQL("(SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'status'")
         if tbl.template == "owned":
             owner_col = tbl.owner_column
             if owner_col is None:
@@ -1283,30 +1443,37 @@ def _render_views(
         if key not in base_tables:
             continue
         level_readers: dict[str, list[str]] = {}
+        level_aliases: dict[str, str] = {}
         for rd in tbl.reads:
             if rd.access != "views":
                 continue
             for lvl in rd.levels:
                 if lvl not in _VIEW_SCHEMAS:
                     continue
+                if rd.view_alias and lvl not in level_aliases:
+                    level_aliases[lvl] = rd.view_alias
                 for rname in _expand_role_token(rd.role, roles):
                     lst = level_readers.setdefault(lvl, [])
                     if rname not in lst:
                         lst.append(rname)
 
-        base_vname = tbl.view_name or tbl.name
         for lvl, readers in level_readers.items():
             v_schema = _VIEW_SCHEMAS[lvl]
             if v_schema not in existing_schemas:
                 continue
-            latest_only = key == ("policy", "document") and lvl == "self" and base_vname == "policy"
-            if (v_schema, base_vname) not in seen_views:
-                view_specs.append((v_schema, base_vname, tbl, lvl, readers, latest_only))
-                seen_views.add((v_schema, base_vname))
-            # Ensure v_self.policy alias exists for policy.document even when view_name defaults to "document"
-            if key == ("policy", "document") and lvl == "self" and (v_schema, "policy") not in seen_views:
-                view_specs.append((v_schema, "policy", tbl, lvl, readers, True))
-                seen_views.add((v_schema, "policy"))
+            if key == ("policy", "document"):
+                if lvl == "self":
+                    v_name = level_aliases.get(lvl) or "policy"
+                    latest_only = True
+                else:
+                    v_name = tbl.name
+                    latest_only = False
+            else:
+                v_name = level_aliases.get(lvl) or tbl.view_name or tbl.name
+                latest_only = False
+            if (v_schema, v_name) not in seen_views:
+                view_specs.append((v_schema, v_name, tbl, lvl, readers, latest_only))
+                seen_views.add((v_schema, v_name))
 
     for v_schema in active_v_schemas:
         schema_usage.setdefault(v_schema, set()).add(views_role)
@@ -1339,6 +1506,8 @@ def _render_views(
 
     cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(views_role)))
     try:
+        if not additive and "v_self" in existing_schemas and ("v_self", "document") not in seen_views:
+            cur.execute(sql.SQL("DROP VIEW IF EXISTS v_self.document"))
         for v_schema, v_name, tbl, lvl, readers, latest_only in view_specs:
             cols = table_cols[(tbl.schema, tbl.name)]
             vis_cols = _visible_columns_for_level(tbl, cols, lvl)
@@ -1468,21 +1637,20 @@ def _render_function_grants(
     additive: bool,
 ) -> None:
     """Apply all function EXECUTE grants under SET ROLE <owning_definer> before RESET ROLE."""
-    desired: dict[tuple[str, str], set[str]] = {
-        k: set(v) for k, v in _BUILTIN_FUNCTION_GRANTS.items()
-    }
-
-    # Merge any manifest-declared function grants (for extensibility & explicit <function> tags)
-    for fn in manifest.functions:
-        key = (fn.schema, fn.name)
-        if key in _INTERNAL_CTX_FUNCS:
-            continue
-        tgt = desired.setdefault(key, set())
-        for tok in fn.grantees:
-            norm = _normalize_role_key(tok)
-            if fn.schema == "api" and norm in _READ_ONLY_KEYS:
+    if manifest.functions:
+        desired: dict[tuple[str, str], set[str]] = {}
+        for fn in manifest.functions:
+            key = (fn.schema, fn.name)
+            if key in _INTERNAL_CTX_FUNCS:
                 continue
-            tgt.add(norm)
+            tgt = desired.setdefault(key, set())
+            for tok in fn.grantees:
+                norm = _normalize_role_key(tok)
+                if fn.schema == "api" and norm in _READ_ONLY_KEYS:
+                    continue
+                tgt.add(norm)
+    else:
+        desired = {k: set(v) for k, v in _BUILTIN_FUNCTION_GRANTS.items()}
 
     for tbl in manifest.tables.values():
         for wr in tbl.writes:
@@ -1782,6 +1950,26 @@ def _render_partitions(
                 )
 
 
+def ensure_partitions(conn: Any) -> None:
+    """Create monthly partitions (current + 3 months ahead) and enforce strict partition ACLs."""
+    from psycopg import sql
+
+    manifest = _load_manifest()
+    with conn.cursor() as cur:
+        roles = _resolve_roles(cur)
+        existing_roles = _existing_pg_roles(cur)
+        base_tables = _existing_base_tables(cur)
+        _render_partitions(
+            cur,
+            sql,
+            manifest,
+            base_tables,
+            roles,
+            existing_roles,
+            additive=False,
+        )
+
+
 def apply_manifest(conn: Any, *, additive: bool = False) -> None:
     """Render schema USAGE, table grants, forced RLS, policies, views, functions, vacuum, and partitions.
 
@@ -1837,11 +2025,8 @@ def apply_manifest(conn: Any, *, additive: bool = False) -> None:
         # Autovacuum tuning on churn tables
         _render_autovacuum(cur, sql, manifest, base_tables)
 
-        # Monthly partitions and strict partition ACLs
-        _render_partitions(
-            cur, sql, manifest, base_tables, roles, existing_roles,
-            additive=additive,
-        )
+    # Monthly partitions and strict partition ACLs
+    ensure_partitions(conn)
 
 
 def check_rls_gate(conn: Any) -> None:
@@ -1928,9 +2113,11 @@ def check_rls_gate(conn: Any) -> None:
             if "security_barrier=true" not in opts:
                 violations.append(f"view {nsp}.{rel} lacks security_barrier=true")
 
-        # 4. Internal ctx._mac / ctx._set / ctx._get must never be granted externally
+        # 4. Internal ctx._mac / ctx._set / ctx._get must never be granted externally or to PUBLIC
         cur.execute(
             "SELECT n.nspname::text, p.proname::text, "
+            "       (p.proacl IS NULL) AS acl_is_null, "
+            "       pg_catalog.has_function_privilege('PUBLIC', p.oid, 'EXECUTE') AS public_exec, "
             "       COALESCE( "
             "         (SELECT array_agg(DISTINCT COALESCE(gr.rolname::text, 'PUBLIC')) "
             "            FROM pg_catalog.aclexplode(p.proacl) ax "
@@ -1942,7 +2129,11 @@ def check_rls_gate(conn: Any) -> None:
             " WHERE n.nspname = 'ctx' AND p.proname = ANY(%s)",
             (["_mac", "_set", "_get"],),
         )
-        for nsp, fname, grantees in cur.fetchall():
+        for nsp, fname, acl_is_null, public_exec, grantees in cur.fetchall():
+            if acl_is_null or public_exec:
+                violations.append(
+                    f"internal function {nsp}.{fname} allows PUBLIC EXECUTE"
+                )
             bad = [g for g in (grantees or []) if g != ctx_role]
             if bad:
                 violations.append(f"internal function {nsp}.{fname} granted to {sorted(bad)}")

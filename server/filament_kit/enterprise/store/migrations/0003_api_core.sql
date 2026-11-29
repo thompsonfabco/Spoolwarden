@@ -448,10 +448,12 @@ BEGIN
            ELSE s.expires_at
          END
    WHERE s.id = p_session_id
+     AND s.id = (SELECT ctx.session_id())
      AND s.user_id = v_uid
      AND s.last_seen_at <= v_now - interval '60 seconds'
      AND v_now < s.expires_at
-     AND v_now < s.abs_expires_at;
+     AND v_now < s.abs_expires_at
+     AND (s.kind <> 'browser' OR v_now < s.last_seen_at + make_interval(secs => s.idle_s));
 
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows > 0;
@@ -925,7 +927,7 @@ BEGIN
          FROM auth.attempt x
         WHERE x.key = p_key
         ORDER BY x.at DESC, x.reservation DESC
-       OFFSET 64
+       OFFSET greatest(64, p_max)
      );
 
   SELECT count(*)::integer INTO v_n
@@ -940,6 +942,33 @@ BEGIN
 
   INSERT INTO auth.attempt (key, at) VALUES (p_key, v_now) RETURNING attempt.reservation INTO v_res;
   RETURN QUERY SELECT v_res, v_n + 1;
+END
+$$;
+
+CREATE FUNCTION api.attempt_count(p_key text, p_window_s integer)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_n integer;
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_key IS NULL OR length(p_key) NOT BETWEEN 1 AND 300
+     OR p_window_s IS NULL OR p_window_s NOT BETWEEN 1 AND 86400 THEN
+    RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT count(*)::integer INTO v_n
+    FROM auth.attempt a
+   WHERE a.key = p_key
+     AND a.at >= statement_timestamp() - make_interval(secs => p_window_s);
+
+  RETURN coalesce(v_n, 0);
 END
 $$;
 
@@ -1298,6 +1327,73 @@ END
 $$;
 
 -- -------------------------------------------------------------------------
+CREATE FUNCTION api.signin_account_lookup(
+  p_user_id text DEFAULT NULL,
+  p_username text DEFAULT NULL
+)
+RETURNS TABLE (
+  id text,
+  username text,
+  display_name text,
+  email text,
+  source text,
+  issuer text,
+  subject text,
+  role_id text,
+  admin_class boolean,
+  active boolean,
+  must_change_password boolean,
+  credential_types text[],
+  second_factor_required boolean
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
+    RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_user_id IS NULL AND p_username IS NULL THEN
+    RETURN;
+  END IF;
+
+  IF p_user_id IS NOT NULL THEN
+    RETURN QUERY
+      SELECT u.id, u.username, u.display_name, u.email, u.source,
+             u.issuer, u.subject, u.role_id, r.admin_class, u.active,
+             u.must_change_password,
+             coalesce((
+               SELECT array_agg(DISTINCT c.type ORDER BY c.type)
+                 FROM identity.credential c
+                WHERE c.user_id = u.id
+                  AND c.state = 'active'
+             ), ARRAY[]::text[]),
+             auth.second_factor_required(u.id)
+        FROM identity.app_user u
+        JOIN policy.role r ON r.id = u.role_id
+       WHERE u.id = p_user_id;
+  ELSE
+    RETURN QUERY
+      SELECT u.id, u.username, u.display_name, u.email, u.source,
+             u.issuer, u.subject, u.role_id, r.admin_class, u.active,
+             u.must_change_password,
+             coalesce((
+               SELECT array_agg(DISTINCT c.type ORDER BY c.type)
+                 FROM identity.credential c
+                WHERE c.user_id = u.id
+                  AND c.state = 'active'
+             ), ARRAY[]::text[]),
+             auth.second_factor_required(u.id)
+        FROM identity.app_user u
+        JOIN policy.role r ON r.id = u.role_id
+       WHERE lower(u.username) = lower(p_username);
+  END IF;
+END
+$$;
+
+-- -------------------------------------------------------------------------
 -- Federated user upsert & login touch
 -- -------------------------------------------------------------------------
 
@@ -1599,7 +1695,7 @@ BEGIN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
-  IF p_name IS NULL OR p_name !~ '^[a-z_]{1,40}$' OR length(coalesce(p_value, '')) > 200 THEN
+  IF p_name IS NULL OR p_name !~ '^[a-z_]{1,40}$' OR length(coalesce(p_value, '')) > 65536 THEN
     RAISE EXCEPTION 'bad note arguments' USING ERRCODE = '22023';
   END IF;
 
@@ -1660,6 +1756,16 @@ BEGIN
     DELETE FROM auth.pkce_code pc
      WHERE pc.code_hash IN (
        SELECT x.code_hash FROM auth.pkce_code x WHERE x.expires_at <= v_now LIMIT v_rem
+     );
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_total := v_total + v_n;
+    v_rem := v_rem - v_n;
+  END IF;
+
+  IF v_rem > 0 THEN
+    DELETE FROM auth.code_grant cg
+     WHERE cg.ref_hash IN (
+       SELECT x.ref_hash FROM auth.code_grant x WHERE x.expires_at <= v_now LIMIT v_rem
      );
     GET DIAGNOSTICS v_n = ROW_COUNT;
     v_total := v_total + v_n;
@@ -1751,6 +1857,7 @@ GRANT EXECUTE ON FUNCTION
   api.pending_fail(bytea),
   api.pending_take(bytea),
   api.attempt_reserve(text, integer, integer),
+  api.attempt_count(text, integer),
   api.attempt_refund(uuid, boolean),
   api.marker_set(text, timestamptz),
   api.marker_live(text),
@@ -1761,6 +1868,7 @@ GRANT EXECUTE ON FUNCTION
   api.oidc_flow_put(bytea, text, text, text, text, text, bytea, integer),
   api.oidc_flow_take(bytea),
   api.oidc_jti_claim(bytea, timestamptz),
+  api.signin_account_lookup(text, text),
   api.user_upsert_federated(text, text, text, text, text, text, text[]),
   api.user_touch_login(text),
   api.sa_disable(text, text),
@@ -1770,6 +1878,12 @@ GRANT EXECUTE ON FUNCTION
   api.acme_account_put(text, text, text, bigint),
   api.note_set(text, text)
 TO sw_service_w;
+
+REVOKE ALL ON FUNCTION api.signin_account_lookup(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.signin_account_lookup(text, text) TO sw_service_w;
+
+REVOKE ALL ON FUNCTION api.attempt_count(text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.attempt_count(text, integer) TO sw_service_w;
 
 GRANT EXECUTE ON FUNCTION api.cleanup_expired_flows(integer) TO sw_service_w, sw_helper_w;
 

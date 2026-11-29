@@ -222,6 +222,40 @@ def run_self_check(
             owns_objects = False
             member_of_configured: str | None = None
 
+            # Transitive role memberships for all roles (runtime + owner).
+            cur.execute(
+                "SELECT r.rolname::text "
+                "FROM pg_catalog.pg_roles r "
+                "WHERE r.rolname <> current_user "
+                "  AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')"
+            )
+            members = [str(r[0]) for r in cur.fetchall()]
+            allowed_pg_roles = (
+                {"pg_use_reserved_connections"}
+                if role_key in ("helper_w", "owner")
+                else set()
+            )
+            if role_key == "owner":
+                forbidden_configured = {
+                    cfg.roles[k] for k in conninfo.LOGIN_ROLE_KEYS if k in cfg.roles and k != "owner"
+                }
+            else:
+                forbidden_configured = {
+                    rname for rname in cfg.roles.values() if rname != cur_user
+                }
+            for mem in members:
+                if mem in forbidden_configured:
+                    member_of_configured = mem
+                    raise RoleCheckError(
+                        f"role {cur_user} is a member of configured role {mem}",
+                        check="role_membership",
+                    )
+                if mem.startswith("pg_") and mem not in allowed_pg_roles:
+                    raise RoleCheckError(
+                        f"role {cur_user} is a member of disallowed predefined role {mem}",
+                        check="role_membership",
+                    )
+
             if role_key != "owner":
                 # 3. Runtime roles must own nothing (pg_class.relowner, pg_proc.proowner).
                 cur.execute(
@@ -243,27 +277,7 @@ def run_self_check(
                         check="owns_nothing",
                     )
 
-                # 4. Runtime role must not be a member of another configured role (§7.5).
-                cur.execute(
-                    "SELECT r_grp.rolname::text "
-                    "FROM pg_catalog.pg_auth_members m "
-                    "JOIN pg_catalog.pg_roles r_mem ON r_mem.oid = m.member "
-                    "JOIN pg_catalog.pg_roles r_grp ON r_grp.oid = m.roleid "
-                    "WHERE r_mem.rolname = current_user "
-                    "  AND r_grp.rolname = ANY(%s) "
-                    "  AND r_grp.rolname <> current_user "
-                    "LIMIT 1",
-                    (list(cfg.roles.values()),),
-                )
-                mem_row = cur.fetchone()
-                if mem_row is not None:
-                    member_of_configured = str(mem_row[0])
-                    raise RoleCheckError(
-                        f"runtime role {cur_user} is a member of configured role {member_of_configured}",
-                        check="role_membership",
-                    )
-
-                # 5. ops.process_role match.
+                # 4. ops.process_role match.
                 try:
                     cur.execute(
                         "SELECT role::text FROM ops.process_role WHERE process = %s",
@@ -285,7 +299,7 @@ def run_self_check(
                         check="process_role",
                     )
 
-            # 6. Remote-mode post-connect validation via remote.validate_remote_config (§7.5).
+            # 5. Remote-mode post-connect validation via remote.validate_remote_config (§7.5).
             if cfg.mode == "remote":
                 role_attrs = {
                     "role_key": role_key,
@@ -299,6 +313,7 @@ def run_self_check(
                     "rolreplication": bool(rolreplication),
                     "rolbypassrls": bool(rolbypassrls),
                     "owns_objects": owns_objects,
+                    "member_of": members,
                     "member_of_configured": member_of_configured,
                 }
                 conninfo._validate_remote_delegate(
@@ -405,6 +420,7 @@ class _PooledConnector:
             max_idle=self._spec.max_idle,
             max_lifetime=self._spec.max_lifetime,
             check=psycopg_pool.ConnectionPool.check_connection,
+            configure=lambda conn: run_self_check(conn, self._cfg, self._role_key),
             open=False,
         )
         try:
