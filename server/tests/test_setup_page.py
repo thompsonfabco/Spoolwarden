@@ -1205,7 +1205,7 @@ def test_r2b_allowed_uids_are_root_and_the_kit_never_the_web_user(monkeypatch):
 
 
 def test_r2b_locked_message_names_the_recovery_command():
-    assert "sudo filament-kit setup-code --new" in setup_helper.LOCKED
+    assert "sudo spoolwarden setup-code --new" in setup_helper.LOCKED
 
 
 def test_r2b_global_backoff_decays_after_quiet_hours(tmp_path, monkeypatch):
@@ -1424,3 +1424,11 @@ def test_setup_pair_home_assistant_issues_viewer_pairing(app):
     assert body["ok"] is True and body["kind"] == "home-assistant" and body["qr_svg"] is None
     tok = pairing.redeem_code(body["code"])
     assert pairing.role_of(pairing.authorize(tok)[0]) == "viewer"
+
+
+def test_job_name_of_reads_the_old_and_the_new_header():
+    for name, argv in setup_helper.JOBS.items():
+        assert setup_helper.job_name_of(setup_helper.header(name) + "\n") == name
+        assert setup_helper.job_name_of("==> filament-kit " + " ".join(argv)) == name   # a log from before the rename
+    assert setup_helper.header("update").startswith("==> spoolwarden ")
+    assert setup_helper.job_name_of("==> something else") is None

@@ -1,7 +1,7 @@
 // The reader's settings, written into the device over USB at setup time (not compiled in), and the line protocol
 // that carries them. Pure logic, host-tested (pio test -e native).
 //
-// The kit (`filament-kit reader setup`, or the setup page in a browser) talks to the reader over its USB serial
+// The kit (`spoolwarden reader setup`, or the setup page in a browser) talks to the reader over its USB serial
 // port, one line each way at 115200 baud:
 //   kit:    FK?                  reader: FK-READER <build> configured=<0|1> wifi=<ok|fail|-> server=<ok|fail|unauth|->
 //   kit:    FK-SET <json>        reader: FK-OK (then it restarts with the new settings) or FK-ERR <reason>

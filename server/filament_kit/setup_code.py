@@ -209,7 +209,7 @@ class Lockout:
     @staticmethod
     def _render(st: dict) -> bytes:
         lines = ['<?xml version="1.0" encoding="utf-8"?>',
-                 "<!-- filament-kit setup page: recent wrong setup codes (root only). A new setup code clears "
+                 "<!-- Spoolwarden setup page: recent wrong setup codes (root only). A new setup code clears "
                  "them. -->",
                  f'<setup-lockout version="1" until="{float(st["until"])!r}" level="{int(st["level"])}" '
                  f'since="{float(st["since"])!r}">']

@@ -3,7 +3,7 @@
     python -I tools/build_library_asset.py --from <filament-library checkout> --out dist/library-2026-11-02.tar.gz
 
 The tarball holds index.json, schema/entry.schema.json and library/<vendor>/<product>.json at its root, which is
-what `filament-kit library update` reads. The checkout gets the same checks `sync_library_snapshot.py` applies
+what `spoolwarden library update` reads. The checkout gets the same checks `sync_library_snapshot.py` applies
 (every entry validates, sits at its own path and matches its index sha256; the index lists exactly the files
 present). The archive is reproducible: sorted names, zero timestamps and owners. Nothing is uploaded.
 """

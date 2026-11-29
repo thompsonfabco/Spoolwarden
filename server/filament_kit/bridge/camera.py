@@ -629,7 +629,7 @@ class HttpMjpegSource:
         delay = BACKOFF[0]
         while not self._stop.is_set():
             try:
-                req = urllib.request.Request(self.url, headers={"User-Agent": "filament-kit"})
+                req = urllib.request.Request(self.url, headers={"User-Agent": "spoolwarden"})
                 with urllib.request.urlopen(req, timeout=10) as r:
                     with self._lock:
                         self._resp = r

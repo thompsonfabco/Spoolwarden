@@ -371,7 +371,7 @@ class MainActivity : ComponentActivity() {
                 val topBarActions = remember { TopBarActions() }
                 LookedAppFrame(appearance, start, app.settings.lookChoice, app.settings.hubLook) { look ->
                     CompositionLocalProvider(LocalToast provides toast, LocalTopBarActions provides topBarActions) {
-                        FilamentKitApp(app, start.paired, appearance, look, toast, topBarActions, samlCallbackUri)
+                        SpoolwardenApp(app, start.paired, appearance, look, toast, topBarActions, samlCallbackUri)
                     }
                 }
             }
@@ -402,7 +402,7 @@ class MainActivity : ComponentActivity() {
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun FilamentKitApp(
+internal fun SpoolwardenApp(
     app: AppViewModel,
     paired: Boolean,
     appearance: Appearance,

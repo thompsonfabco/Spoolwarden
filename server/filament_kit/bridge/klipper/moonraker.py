@@ -79,7 +79,7 @@ class Moonraker:
         return f"Moonraker({self.host}:{self.port})"
 
     def _headers(self) -> dict:
-        h = {"Accept": "application/json", "User-Agent": "filament-kit"}
+        h = {"Accept": "application/json", "User-Agent": "spoolwarden"}
         if self._key:
             h["X-Api-Key"] = self._key
         return h

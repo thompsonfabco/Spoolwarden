@@ -66,7 +66,7 @@ data class AuthSessionResult(
 )
 
 /**
- * The filament-kit server's JSON API.
+ * The Spoolwarden server's JSON API.
  *
  * [client] is ONE pinned client (from [pinnedClient]) built once per paired fingerprint by the caller and reused for
  * every request; never build a client per call. [baseUrl] (e.g. `https://kit.local:8443`) and [token] are read on

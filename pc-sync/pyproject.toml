@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "filament-kit-sync"
 dynamic = ["version"]  # fksync.__version__, the one place the number is typed
-description = "filament-kit PC sync: uploads Bambu Studio filament presets to a filament-kit server and installs generated presets"
+description = "Spoolwarden PC sync: uploads Bambu Studio filament presets to a Spoolwarden server and installs generated presets"
 requires-python = ">=3.12"
 license = {text = "GPL-3.0-or-later"}
 dependencies = []

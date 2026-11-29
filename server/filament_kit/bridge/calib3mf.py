@@ -195,7 +195,7 @@ def gcode(labels: list[str], project: "Project | None" = None) -> str:
     lines = ["; HEADER_BLOCK_START"]
     if project is not None:
         lines.append(f"; BambuStudio {project.slicer.client_version}")
-    lines += ["; filament-kit slot calibration: no heating, no homing, no motion",
+    lines += ["; Spoolwarden slot calibration: no heating, no homing, no motion",
               "; total layer number: 0",
               "; total filament length [mm] : 0.00",
               "; total filament weight [g] : 0.00",
@@ -1266,4 +1266,4 @@ def _check_slots(manager, serial: str, slotmap: SlotMap, trays0: dict, res: Cali
         if _loaded(t0) and not _same(t0, now.get(key)):
             log.info("%s: slot %s changed during the calibration (not by us); left as is", registry.log_label(serial), label)
             res.problems.append(f"{label}: its setting changed on the printer during the calibration (not by "
-                                f"filament-kit); left as is")
+                                f"Spoolwarden); left as is")

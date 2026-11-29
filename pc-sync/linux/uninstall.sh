@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Removes the filament-kit PC sync of this user: the timer, the program and its symlink.
+# Removes the Spoolwarden PC sync of this user: the timer, the program and its symlink.
 # The pairing token, config, log and backups in ~/.local/share/filament-kit-sync stay, so a reinstall is still
-# paired; --purge deletes them too (then also run 'sudo filament-kit unpair <id>' on the server).
+# paired; --purge deletes them too (then also run 'sudo spoolwarden unpair <id>' on the server).
 # The slicers' own folders and the presets installed there are never touched.
 set -euo pipefail
 
@@ -44,7 +44,7 @@ if [ -L "$link" ]; then
     esac
 fi
 rm -rf "$opt" "$opt.old" "$opt".new.*                          # .new.*: a copy an install left behind
-echo "Removed the filament-kit PC sync (timer, $opt, $link)."
+echo "Removed the Spoolwarden PC sync (timer, $opt, $link)."
 
 if [ "$PURGE" -eq 1 ]; then
     rm -rf "$data"

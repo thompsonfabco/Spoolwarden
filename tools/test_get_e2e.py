@@ -258,7 +258,7 @@ def main() -> int:
                   f"rc={r.returncode} rec={rec!r} err={r.stderr[-800:]}")
             check("no terminal: install.sh gets no tty", "tty=no" in rec, rec)
             check("install.sh runs as root", rec.strip().endswith("\n0") or rec.strip().split("\n")[-1] == "0", rec)
-            check("verified version said", "verified filament-kit 7.7.2" in r.stderr, r.stderr[-400:])
+            check("verified version said", "verified Spoolwarden 7.7.2" in r.stderr, r.stderr[-400:])
             check("token never sent to a non-GitHub host", all("Authorization" not in h for _, h in srv.seen))
             check("token never printed", secret not in r.stdout + r.stderr)
             check("temp folder removed", leftover_tmp() == before_tmp, str(leftover_tmp()))
@@ -307,7 +307,7 @@ def main() -> int:
             # 3. --version
             record.unlink(missing_ok=True)
             r = run_get(get_sh, ["--api", srv.api, "--repo", "o/r", "--version", "7.7.1"], tty=False)
-            check("--version installs that release", r.returncode == 0 and "verified filament-kit 7.7.1" in r.stderr,
+            check("--version installs that release", r.returncode == 0 and "verified Spoolwarden 7.7.1" in r.stderr,
                   r.stderr[-400:])
         finally:
             srv.close()

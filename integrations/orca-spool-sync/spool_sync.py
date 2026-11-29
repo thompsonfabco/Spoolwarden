@@ -4,11 +4,11 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "Spool Sync"
-# description = "Selects the filament presets for the spools loaded on a Klipper printer, one per filament slot. Use the Spool Sync tab (or its Dock button, which pins a Sync button beside the 3D view) and press Sync. It asks the active printer preset's Moonraker host for the active Spoolman spool, picks the compatible filament preset whose notes list that Spoolman filament id, else the one with the same vendor and type for each slot (filament name words break ties, your own presets beat system ones). The spool colour is shown beside the button; Orca's plugin API cannot set slot colours yet. If several presets tie, pick one by hand and Sync again: it keeps your pick and remembers it for that Spoolman filament. Multi-tool printers: the slots come from Moonraker's lane_data (published by filament-kit's Klipper bridge, or AFC); a single-tool printer syncs slot 1 from the active spool. On load it asks for network access to the active printer preset's print host plus any hosts listed in hosts.txt in the plugin's storage folder, and for a background thread. Needs Moonraker's [spoolman] section and Orca with the preset plugin API (nightly after 2026-10-23)."
-# author = "filament-kit"
+# description = "Selects the filament presets for the spools loaded on a Klipper printer, one per filament slot. Use the Spool Sync tab (or its Dock button, which pins a Sync button beside the 3D view) and press Sync. It asks the active printer preset's Moonraker host for the active Spoolman spool, picks the compatible filament preset whose notes list that Spoolman filament id, else the one with the same vendor and type for each slot (filament name words break ties, your own presets beat system ones). The spool colour is shown beside the button; Orca's plugin API cannot set slot colours yet. If several presets tie, pick one by hand and Sync again: it keeps your pick and remembers it for that Spoolman filament. Multi-tool printers: the slots come from Moonraker's lane_data (published by Spoolwarden's Klipper bridge, or AFC); a single-tool printer syncs slot 1 from the active spool. On load it asks for network access to the active printer preset's print host plus any hosts listed in hosts.txt in the plugin's storage folder, and for a background thread. Needs Moonraker's [spoolman] section and Orca with the preset plugin API (nightly after 2026-10-23)."
+# author = "Spoolwarden"
 # version = "2.0.0"
 # ///
-"""Select each filament slot's preset from the spools loaded on the printer (filament-kit integration).
+"""Select each filament slot's preset from the spools loaded on the printer (Spoolwarden integration).
 
   printer preset print_host --> Moonraker lane_data (laneN: lane, spool_id, preset ...)   multi-tool printers
                             --> else Moonraker /server/spoolman/spool_id                 slot 1
@@ -202,7 +202,7 @@ def score(preset, spool):
 def choose(presets, spool, current, remembered, slot=SLOT, published=None):
     """Return (preset name, how it was chosen); raise with the candidates on a tie."""
     if published and published in {p["name"] for p in presets}:
-        return published, "preset filament-kit published"
+        return published, "preset Spoolwarden published"
     listed = [p for p in presets if spool["filament_id"] in p["spoolman_ids"]]
     if len(listed) == 1:
         return listed[0]["name"], "Spoolman filament id in preset notes"
@@ -424,7 +424,7 @@ SCRIPT = """
 PAGE = STYLE + """
 <h3>Spool Sync</h3>
 <p class="muted">Selects each filament slot's preset for the spools loaded on the active printer
-(lane_data from filament-kit or AFC; else slot 1 from the active spool). The chip shows the colour of the printer's
+(lane_data from Spoolwarden or AFC; else slot 1 from the active spool). The chip shows the colour of the printer's
 active spool (on a multi-tool printer, the active tool's); set slot colours by hand if they matter.</p>
 <div class="row"><span id="chip" class="chip"></span><span id="loaded" class="muted">Checking printer...</span>
   <button type="button" id="refresh">Refresh</button></div>

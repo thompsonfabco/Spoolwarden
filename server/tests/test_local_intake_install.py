@@ -133,7 +133,7 @@ def test_an_empty_fetched_at_install_means_nothing_else_is_downloaded(key, serve
     ({"tamper_sig": True}, "signature"),
     ({"manifest_over": {"api_version": "2.0"}}, "update the kit first"),
     ({"manifest_over": {"api_version": "0.9"}}, "newer reader release"),
-    ({"manifest_over": {"kit_min": "9.0.0"}}, "needs filament-kit 9.0.0"),
+    ({"manifest_over": {"kit_min": "9.0.0"}}, "needs Spoolwarden 9.0.0"),
     ({"manifest_over": {"tiers": {"cpu": {"assets": ["../x"]}}}}, "bad entry"),
 ])
 def test_a_bad_release_is_refused(key, server, kw, match):
@@ -710,4 +710,4 @@ def test_non_release_kit_version_is_not_blamed_on_kit_min(monkeypatch):
                       "tiers": {"cpu": {"assets": ["a.whl"]}}}).encode()
     with pytest.raises(lii.InstallError) as exc:
         lii._manifest(raw, "0.2.2")
-    assert "kit_min" not in str(exc.value) and "installed filament-kit version" in str(exc.value)
+    assert "kit_min" not in str(exc.value) and "installed Spoolwarden version" in str(exc.value)

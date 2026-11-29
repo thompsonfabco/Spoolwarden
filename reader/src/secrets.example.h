@@ -5,11 +5,11 @@
 static const char* WIFI_SSID = "your-ssid";
 static const char* WIFI_PASS = "your-wifi-password";
 
-// The filament-kit server's reader API, no trailing slash. The reader calls
+// The Spoolwarden server's reader API, no trailing slash. The reader calls
 // <READER_BASE>/printers, /printers/<id>/slots, /scan, /healthz and /fw/*.
 static const char* READER_BASE = "https://filament.example.net/filament/reader";
 
-// From `filament-kit reader token` on the server (printed once; stored hashed).
+// From `spoolwarden reader token` on the server (printed once; stored hashed).
 // Sent as the X-Auth-Token header.
 static const char* READER_TOKEN = "paste-the-reader-token-here";
 

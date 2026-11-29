@@ -51,7 +51,7 @@ def _no_command(out):
 
 def _check_command(out, sha, repo=release.REPO):
     url = f"https://github.com/{repo}/releases/download/v1.0.0/{PACK}"
-    assert " ".join(out.split()).startswith("Installs the spool macros and filament-kit's Moonraker settings on a Klipper "
+    assert " ".join(out.split()).startswith("Installs the spool macros and Spoolwarden's Moonraker settings on a Klipper "
                                             "printer. Run these on the printer:")
     assert f"\ncurl -fsSLo {PACK} {url}\n" in out
     line = next(ln for ln in out.splitlines() if "sha256sum" in ln)       # each command on its own line, not indented
@@ -180,7 +180,7 @@ def test_cli_output_is_06_9_2(env, srv, key, capsys):
     url = f"https://github.com/{release.REPO}/releases/download/v1.0.0/{PACK}"
     assert (rc, err) == (0, "")
     assert out == (
-        "Installs the spool macros and filament-kit's Moonraker settings on a Klipper\n"
+        "Installs the spool macros and Spoolwarden's Moonraker settings on a Klipper\n"
         "printer. Run these on the printer:\n"
         "\n"
         f"curl -fsSLo {PACK} {url}\n"
@@ -192,7 +192,7 @@ def test_cli_error_output_is_unchanged(env, key, capsys):
     rc, out, err = _run(env, NoNet(), capsys)
     assert (rc, out) == (1, "")
     assert " ".join(err.split()) == (
-        "Error: cannot give a verified printer-pack command for filament-kit 1.0.0: cannot reach api.github.com: "
+        "Error: cannot give a verified printer-pack command for Spoolwarden 1.0.0: cannot reach api.github.com: "
         "offline Fix: the pack's hash comes only from the signed release of this exact version (a development build "
         "has none), so there is nothing to run.")
     assert err.startswith("Error: ") and all(len(x) <= 79 for x in err.splitlines())

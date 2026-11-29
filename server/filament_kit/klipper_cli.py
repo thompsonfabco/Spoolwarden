@@ -142,7 +142,7 @@ def pack_info(version: str, cfg: dict | None = None, *, fetcher: release.Fetcher
         f'echo "{want}  {PACK}" | sha256sum -c - && tar xzf {PACK} && sh fk-printer-pack/fk-printer-pack.sh install{options}']}
 
 
-ADD_ON_INTRO = ("Installs the spool macros and filament-kit's Moonraker settings on a Klipper printer. Run these on the "
+ADD_ON_INTRO = ("Installs the spool macros and Spoolwarden's Moonraker settings on a Klipper printer. Run these on the "
                 "printer:")        # the Hub page's sentence (strings.js cli_klipper_add_on_intro)
 
 
@@ -154,7 +154,7 @@ def pack(cfg: dict | None = None, *, fetcher: release.Fetcher | None = None) -> 
     try:
         info = pack_info(version, cfg, fetcher=fetcher)
     except ReleaseError as e:
-        output.error(f"cannot give a verified printer-pack command for filament-kit {version}: {e}",
+        output.error(f"cannot give a verified printer-pack command for Spoolwarden {version}: {e}",
                      "the pack's hash comes only from the signed release of this exact version (a "
                      "development build has none), so there is nothing to run.")
         return output.FAILED

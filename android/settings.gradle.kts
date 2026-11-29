@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "filament-kit"
+rootProject.name = "Spoolwarden"
 include(":app")

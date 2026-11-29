@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""For a maintainer: read a printer report (filament-kit's bridge/printer_report.py) and print a proposed
+"""For a maintainer: read a printer report (Spoolwarden's bridge/printer_report.py) and print a proposed
 bambu_hardware.xml entry, with what the report proves and what it doesn't. It proposes; a person checks and commits it.
 
     python tools/hardware_from_report.py printer-report-XX-20261108-120000.xml

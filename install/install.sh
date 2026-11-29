@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# filament-kit installer for Ubuntu 24.04 or newer.
+# Spoolwarden installer for Ubuntu 24.04 or newer.
 # Run as root: sudo ./install.sh [--mode MODE | --modules a,b,c [--set KEY=VALUE]...] [--server NAME-OR-IP]
 #                                [--restore BACKUP.zip|.enc] [--password-file FILE]
 # MODE: server (default), station, all-in-one. A first install at a terminal asks first whether to finish in the
@@ -214,7 +214,7 @@ install -d -m 2750 -o root -g filament-kit "$ETC"
 # root's backups (a restore's pinned upload too): the setup page's helper may write here, so it must exist before it runs
 install -d -m 700 -o root -g root /var/backups/filament-kit
 
-# ---------- 3. filament-kit ----------
+# ---------- 3. Spoolwarden ----------
 # The marker is removed before and written after the venv work, so a failed
 # install leaves no marker and the next run rebuilds the venv from scratch.
 # It carries the system Python version, so a distro Python upgrade rebuilds the venv.

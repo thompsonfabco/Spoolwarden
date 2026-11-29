@@ -50,7 +50,7 @@ def parse_link(text: str) -> Link:
     """`fkit://pair?h=<host>&p=<port>&t=<token>&fp=<sha256>&ip=<ip>...` (as `spoolwarden pair --station` prints)."""
     u = urllib.parse.urlsplit((text or "").strip())
     if u.scheme.lower() not in ("fkit", "spoolwarden") or u.netloc.lower() != "pair":
-        raise ValueError("not a filament-kit pairing link")
+        raise ValueError("not a Spoolwarden pairing link")
     q = urllib.parse.parse_qs(u.query)
 
     def one(k: str) -> str:
