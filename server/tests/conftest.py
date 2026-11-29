@@ -23,6 +23,7 @@ if _TESTENV_PLUGIN_DIR not in sys.path:
 from fk_pg import (  # noqa: E402, F401
     pg_cluster,
     pg_db,
+    pg_ident_db,
     pg_ro_db,
     pg_role_conn,
     pg_store,

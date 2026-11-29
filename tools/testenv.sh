@@ -27,6 +27,11 @@
 # Linux or WSL, from a tree on a Linux file system: on /mnt/c every test's file work goes through the Windows bridge. It reuses a
 # venv in ~/.cache/filament-kit while server/pyproject.toml, pc-sync/pyproject.toml and the Python version stay the same, and the
 # program under test is always this tree's (PYTHONPATH), never the copy in that venv, so clones can share one.
+#
+# Enterprise PostgreSQL tests require PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) in /usr/lib/postgresql/16..18/bin,
+# PATH, or FK_PG_BIN. On Ubuntu/Debian, write create_main_cluster = false to
+# /etc/postgresql-common/createcluster.d/50-spoolwarden.conf before installing:
+#   postgresql-common postgresql-16 postgresql-client-16 libpq5
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -200,7 +205,28 @@ parallel() {
     fi
 }
 
+has_pg_bin() {
+    local d ver
+    if [ -n "${FK_PG_BIN:-}" ]; then
+        [ -x "$FK_PG_BIN/initdb" ] && [ -x "$FK_PG_BIN/pg_ctl" ] && [ -x "$FK_PG_BIN/psql" ]
+        return $?
+    fi
+    for d in /usr/lib/postgresql/1[6-8]/bin; do
+        if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ]; then
+            return 0
+        fi
+    done
+    if command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1 && command -v psql >/dev/null 2>&1; then
+        ver=$(initdb --version 2>/dev/null || true)
+        [[ "$ver" =~ [[:space:]](16|17|18)([.[:space:]]|$|beta|rc|devel) ]] && return 0
+    fi
+    return 1
+}
+
 if wanted server; then
+    if ! has_pg_bin; then
+        echo "note: PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/16..18/bin, PATH, or FK_PG_BIN; Enterprise PostgreSQL tests will fail on Linux (install postgresql-common postgresql-16 postgresql-client-16 libpq5 with create_main_cluster = false)." >&2
+    fi
     if [ "$SHARD" != audit ]; then
         parallel server "$ROOT/server" -p fk_pg -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
     fi

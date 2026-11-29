@@ -60,6 +60,14 @@ if ($git) {
     $bin = Join-Path (Split-Path -Parent (Split-Path -Parent $git.Source)) "bin"
     if (Test-Path (Join-Path $bin "bash.exe")) { $env:PATH = "$bin;$env:PATH" }
 }
+if ($env:FK_PG_BIN) {
+    $pgBin = $env:FK_PG_BIN.Trim()
+    if ($pgBin) {
+        $pgLib = Join-Path (Split-Path -Parent $pgBin) "lib"
+        if (Test-Path -PathType Container $pgLib) { $env:PATH = "$pgLib;$env:PATH" }
+        $env:PATH = "$pgBin;$env:PATH"
+    }
+}
 $env:PYTHONPATH = (Join-Path $root "server") + ";" + (Join-Path $root "pc-sync") + ";" + (Join-Path $root "tools\testenv_plugin")
 $env:PYTHONDONTWRITEBYTECODE = "1"
 $py = Join-Path $venv "Scripts\python.exe"

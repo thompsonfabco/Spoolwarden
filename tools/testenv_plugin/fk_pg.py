@@ -37,6 +37,7 @@ import pytest
 WINDOWS_SKIP_REASON = "Windows: the Enterprise store needs PostgreSQL on Linux"
 SUPPORTED_MAJORS = (16, 17, 18)
 MIN_MAJOR = 16
+MAX_MAJOR = 18
 TEMPLATE_DB = "sw_template"
 
 LOGIN_ROLES: tuple[str, ...] = (
@@ -134,6 +135,10 @@ def find_pg_bin(
         major = probe_pg_major(bin_dir)
         if major < MIN_MAJOR:
             raise RuntimeError(f"FK_PG_BIN={override!r} is PostgreSQL {major}; version {MIN_MAJOR}+ is required")
+        if major > MAX_MAJOR:
+            raise RuntimeError(
+                f"FK_PG_BIN={override!r} is PostgreSQL {major}; supported versions are {MIN_MAJOR}-{MAX_MAJOR}"
+            )
         return bin_dir, major
 
     if plat.startswith("win"):
@@ -146,26 +151,28 @@ def find_pg_bin(
                 continue
             ver = int(entry.name)
             bin_dir = entry / "bin"
-            if ver >= MIN_MAJOR and bin_dir.is_dir() and _has_pg_tools(bin_dir):
+            if MIN_MAJOR <= ver <= MAX_MAJOR and bin_dir.is_dir() and _has_pg_tools(bin_dir):
                 candidates.append((ver, bin_dir))
     if candidates:
         candidates.sort(key=lambda item: item[0], reverse=True)
-        for ver, bin_dir in candidates:
-            if ver in SUPPORTED_MAJORS:
-                return bin_dir, probe_pg_major(bin_dir)
-        _, bin_dir = candidates[0]
-        return bin_dir, probe_pg_major(bin_dir)
+        for _ver, bin_dir in candidates:
+            major = probe_pg_major(bin_dir)
+            if MIN_MAJOR <= major <= MAX_MAJOR:
+                return bin_dir, major
 
     which_initdb = shutil.which("initdb")
     if which_initdb:
         bin_dir = Path(which_initdb).resolve().parent
         if _has_pg_tools(bin_dir):
             major = probe_pg_major(bin_dir)
-            if major >= MIN_MAJOR:
+            if MIN_MAJOR <= major <= MAX_MAJOR:
                 return bin_dir, major
 
     raise RuntimeError(
-        "PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/*/bin or FK_PG_BIN"
+        "PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/*/bin or FK_PG_BIN. "
+        "On Ubuntu/Debian, write 'create_main_cluster = false' to "
+        "/etc/postgresql-common/createcluster.d/50-spoolwarden.conf and install: "
+        "postgresql-common postgresql-16 postgresql-client-16 libpq5"
     )
 
 

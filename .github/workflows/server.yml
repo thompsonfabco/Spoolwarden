@@ -17,7 +17,7 @@ env:
 
 # The one recipe, tools/testenv.sh, the same as a builder's run, a review and the merge gate: [test,web,enterprise], every suite, -rs. Without
 # [web] the web module's tests skip themselves, and that is the module facing the internet. Run whole on a 4-core runner the server
-# suite took more than 25 minutes, so it is split over parallel jobs: the not-browser_audit tests in 4 shards (--shard I/4, a fixed
+# suite took more than 25 minutes, so it is split over parallel jobs: the not-browser_audit tests in 6 shards (--shard I/6, a fixed
 # split of the test files), the browser_audit tests in one job of their own, and the other suites in a third. The job `test` at the
 # end is what a required check names: it passes only when all of them did. server/tests/test_testenv_shards.py proves that the
 # shards, the audit job and the rest together run every test file and that this file runs every one of them.
@@ -42,14 +42,23 @@ jobs:
 
       - name: Ensure PostgreSQL 16 binaries
         run: |
-          if ! ls /usr/lib/postgresql/1[6-8]/bin/initdb >/dev/null 2>&1; then
+          pg_ready=0
+          if command -v pg_createcluster >/dev/null 2>&1; then
+            for d in /usr/lib/postgresql/1[6-8]/bin; do
+              if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ] && [ -x "$d/pg_dump" ] && [ -x "$d/pg_restore" ]; then
+                pg_ready=1
+                break
+              fi
+            done
+          fi
+          if [ "$pg_ready" -eq 0 ]; then
             sudo install -d -m 0755 /etc/postgresql-common/createcluster.d
             printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.d/50-spoolwarden.conf >/dev/null
-            sudo apt-get update -qq
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16
+            sudo apt-get -o DPkg::Lock::Timeout=300 update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16 libpq5
           fi
 
-      - name: Server tests, shard ${{ matrix.shard }} of 4
+      - name: Server tests, shard ${{ matrix.shard }} of 6
         run: bash tools/testenv.sh --shard ${{ matrix.shard }}/6
 
   server-audit:
@@ -67,11 +76,20 @@ jobs:
 
       - name: Ensure PostgreSQL 16 binaries
         run: |
-          if ! ls /usr/lib/postgresql/1[6-8]/bin/initdb >/dev/null 2>&1; then
+          pg_ready=0
+          if command -v pg_createcluster >/dev/null 2>&1; then
+            for d in /usr/lib/postgresql/1[6-8]/bin; do
+              if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ] && [ -x "$d/pg_dump" ] && [ -x "$d/pg_restore" ]; then
+                pg_ready=1
+                break
+              fi
+            done
+          fi
+          if [ "$pg_ready" -eq 0 ]; then
             sudo install -d -m 0755 /etc/postgresql-common/createcluster.d
             printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.d/50-spoolwarden.conf >/dev/null
-            sudo apt-get update -qq
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16
+            sudo apt-get -o DPkg::Lock::Timeout=300 update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16 libpq5
           fi
 
       - name: Server tests, the browser audits
@@ -92,11 +110,20 @@ jobs:
 
       - name: Ensure PostgreSQL 16 binaries
         run: |
-          if ! ls /usr/lib/postgresql/1[6-8]/bin/initdb >/dev/null 2>&1; then
+          pg_ready=0
+          if command -v pg_createcluster >/dev/null 2>&1; then
+            for d in /usr/lib/postgresql/1[6-8]/bin; do
+              if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ] && [ -x "$d/psql" ] && [ -x "$d/pg_dump" ] && [ -x "$d/pg_restore" ]; then
+                pg_ready=1
+                break
+              fi
+            done
+          fi
+          if [ "$pg_ready" -eq 0 ]; then
             sudo install -d -m 0755 /etc/postgresql-common/createcluster.d
             printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.d/50-spoolwarden.conf >/dev/null
-            sudo apt-get update -qq
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16
+            sudo apt-get -o DPkg::Lock::Timeout=300 update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends postgresql-common postgresql-16 postgresql-client-16 libpq5
           fi
 
       - name: pc-sync, printer-pack, the design tokens, get.sh, the root tests and shellcheck
