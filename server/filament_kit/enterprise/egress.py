@@ -167,24 +167,56 @@ def literal_address(host: str):
     return ip
 
 
-def name_for_proxy(host: str, disallowed) -> str:
-    """The one check before a host is handed to the egress proxy (OIDC, ACME, SIEM webhook and syslog): one trailing
-    dot dropped; localhost and *.localhost refused; any address spelling (literal_address) refused when
-    `disallowed(ip)` says so, the same rule the client applies without a proxy, and sent on in its plain form; anything
-    else must be a well-formed name. Returns what goes into CONNECT; raises ValueError with the reason."""
-    h = (host or "").strip().lower()
-    if h.endswith("."):
-        h = h[:-1]
-    if not h or h == "localhost" or h.endswith(".localhost"):
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def embedded_ipv4(ip) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 address carries: IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), NAT64
+    (64:ff9b::/96), 6to4 (2002::/16) or Teredo (2001::/32, its client and server). None for any other address."""
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.teredo is not None:
+        server, client = ip.teredo
+        return client if (client.is_private or client.is_loopback or client.is_link_local) else server
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    if ip in _NAT64 or (int(ip) >> 32 == 0 and int(ip) > 1):      # ::a.b.c.d, not :: or ::1
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
+def embedded_refused(ip) -> bool:
+    """An IPv6 address whose embedded IPv4 address is private, loopback, link-local or unspecified: every client's
+    disallowed-address rule refuses it, with and without a proxy."""
+    v4 = embedded_ipv4(ip)
+    return v4 is not None and (v4.is_private or v4.is_loopback or v4.is_link_local or v4.is_unspecified)
+
+
+def check_host(host: str, disallowed, *, strict_name: bool = True) -> str:
+    """The one host check of the enterprise clients, before a name lookup (direct) or before the host is handed to
+    the egress proxy: every trailing dot dropped and an empty label refused; localhost and *.localhost refused; any
+    address spelling (literal_address) refused when `disallowed(ip)` says so and sent on in its plain form; with
+    `strict_name` (proxy mode) anything else must be a well-formed name. Raises ValueError with the reason."""
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or "" in h.split("."):
+        raise ValueError(f"{host!r} is not a host name or address")
+    if h == "localhost" or h.endswith(".localhost"):
         raise ValueError(f"{host!r} is this machine")
     ip = literal_address(h)
     if ip is not None:
         if disallowed(ip):
             raise ValueError(f"{host!r} is the address {ip}, which is not allowed")
         return str(ip)
-    if not valid_host(h):
+    if strict_name and not valid_host(h):
         raise ValueError(f"{host!r} is not a host name or address")
     return h
+
+
+def name_for_proxy(host: str, disallowed) -> str:
+    """check_host in proxy mode: returns what goes into CONNECT."""
+    return check_host(host, disallowed, strict_name=True)
 
 
 def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None) -> list[tuple[str, str]]:

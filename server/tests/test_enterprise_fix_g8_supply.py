@@ -941,3 +941,58 @@ def test_the_shared_check_reads_every_address_spelling():
     for bad in ("localhost", "a.localhost", "999.1", "bad_name.example"):
         with pytest.raises(ValueError):
             egress.name_for_proxy(bad, allow_all)
+
+
+def _teredo(server: str, client: str) -> str:
+    import ipaddress as ipa
+    value = (0x20010000 << 96) | (int(ipa.IPv4Address(server)) << 64) | (~int(ipa.IPv4Address(client)) & 0xFFFFFFFF)
+    return str(ipa.IPv6Address(value))
+
+
+EMBEDDED = ["::127.0.0.1", "64:ff9b::7f00:1", "64:ff9b::a00:1", "2002:7f00:1::", "2002:c0a8:101::",
+            _teredo("65.54.227.120", "10.0.0.1"), "::ffff:169.254.169.254"]
+
+
+def _all_clients_refuse(host: str) -> None:
+    url_host = f"[{host}]" if ":" in host else host
+    with pytest.raises(oidc_auth.OidcError):
+        oidc_auth._resolve_and_pin_ip(f"https://{url_host}/t")
+    with pytest.raises(acme_client.AcmeError):
+        acme_client._resolve_and_pin_ip(f"https://{url_host}/directory")
+    with pytest.raises(siem.SiemError):
+        siem._validate_webhook_url(f"https://{url_host}/in")
+    with pytest.raises(siem.SiemError):
+        siem._validate_syslog_host(host, 6514)
+
+
+@pytest.mark.parametrize("proxied", [True, False])
+@pytest.mark.parametrize("host", ["localhost..", "127.0.0.1..", "LOCALHOST...", "a..example.com"])
+def test_trailing_and_empty_dots_are_refused_by_the_clients_own_error(host, proxied, monkeypatch):
+    """Before: one trailing dot was dropped, so `localhost..` reached the proxy as `localhost.` (its own loopback);
+    without a proxy the name lookup raised UnicodeError instead of the client's error."""
+    if proxied:
+        _with_proxy()
+        _no_local_dns(monkeypatch)
+    _all_clients_refuse(host)       # direct: the real resolver, which raised UnicodeError on an empty label
+
+
+@pytest.mark.parametrize("proxied", [True, False])
+@pytest.mark.parametrize("host", EMBEDDED)
+def test_ipv6_carrying_a_private_or_loopback_ipv4_is_refused(host, proxied, monkeypatch):
+    """IPv4-compatible, NAT64, 6to4, Teredo and mapped forms whose embedded IPv4 is loopback, private or link-local;
+    before, the compatible, NAT64, 6to4 and Teredo forms were accepted by all four clients in both modes."""
+    if proxied:
+        _with_proxy()
+    _no_local_dns(monkeypatch)
+    _all_clients_refuse(host)
+
+
+def test_the_embedded_ipv4_of_each_form():
+    egress = _egress()
+    import ipaddress as ipa
+    for v6, v4 in (("::127.0.0.1", "127.0.0.1"), ("64:ff9b::7f00:1", "127.0.0.1"), ("2002:c0a8:101::", "192.168.1.1"),
+                   (_teredo("65.54.227.120", "10.0.0.1"), "10.0.0.1"), ("::ffff:10.1.2.3", "10.1.2.3")):
+        assert str(egress.embedded_ipv4(ipa.ip_address(v6))) == v4, v6
+    for plain in ("::1", "::", "2001:db8::1", "8.8.8.8"):
+        assert egress.embedded_ipv4(ipa.ip_address(plain)) is None, plain
+    assert not egress.embedded_refused(ipa.ip_address("64:ff9b::808:808"))     # a public IPv4 behind NAT64

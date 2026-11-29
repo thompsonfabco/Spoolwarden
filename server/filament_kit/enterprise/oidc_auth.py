@@ -78,6 +78,8 @@ def _is_disallowed_ip(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     allow_private_ip: bool = False,
 ) -> bool:
+    if egress.embedded_refused(ip):     # ::a.b.c.d, NAT64, 6to4, Teredo carrying a private or loopback address
+        return True
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return (
@@ -116,6 +118,10 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
             return egress.name_for_proxy(host, lambda a: _is_disallowed_ip(a, allow_private_ip=allow_private_ip))
         except ValueError as exc:
             raise OidcError(f"OIDC URL cannot target this host: {exc}") from None
+    try:
+        egress.check_host(host, lambda a: _is_disallowed_ip(a, allow_private_ip=allow_private_ip), strict_name=False)
+    except ValueError as exc:
+        raise OidcError(f"OIDC URL cannot target this host: {exc}") from None
     try:
         infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:

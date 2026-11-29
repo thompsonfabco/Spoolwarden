@@ -109,6 +109,8 @@ def _ssl_context() -> ssl.SSLContext:
 
 
 def _is_disallowed_syslog_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if egress.embedded_refused(ip):     # ::a.b.c.d, NAT64, 6to4, Teredo carrying a private or loopback address
+        return True
     return (
         ip.is_loopback
         or ip.is_link_local
@@ -136,6 +138,10 @@ def _validate_syslog_host(host: str, port: int) -> str | None:
             return egress.name_for_proxy(low, _is_disallowed_syslog_ip)
         except ValueError as exc:
             raise SiemError(f"Disallowed SIEM syslog host: {exc}") from None
+    try:
+        egress.check_host(low, _is_disallowed_syslog_ip, strict_name=False)
+    except ValueError as exc:
+        raise SiemError(f"Disallowed SIEM syslog host: {exc}") from None
     try:
         infos = socket.getaddrinfo(low, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
@@ -190,6 +196,8 @@ def _is_disallowed_webhook_ip(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     allow_private_ip: bool = False,
 ) -> bool:
+    if egress.embedded_refused(ip):     # ::a.b.c.d, NAT64, 6to4, Teredo carrying a private or loopback address
+        return True
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return (
@@ -228,6 +236,11 @@ def _validate_webhook_url(url: str, *, allow_private_ip: bool = False) -> str | 
         except ValueError as exc:
             raise SiemError(f"Disallowed SIEM webhook host: {exc}") from None
     if urllib.request.urlopen is _ORIG_URLOPEN:
+        try:
+            egress.check_host(host, lambda a: _is_disallowed_webhook_ip(a, allow_private_ip=allow_private_ip),
+                              strict_name=False)
+        except ValueError as exc:
+            raise SiemError(f"Disallowed SIEM webhook host: {exc}") from None
         try:
             infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:

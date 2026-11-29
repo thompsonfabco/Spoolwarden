@@ -123,6 +123,8 @@ def _is_disallowed_acme_ip(
     addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
     allow_private_ip: bool = False,
 ) -> bool:
+    if egress.embedded_refused(addr):   # ::a.b.c.d, NAT64, 6to4, Teredo carrying a private or loopback address
+        return True
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
     return (
@@ -159,6 +161,11 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
                     host, lambda a: _is_disallowed_acme_ip(a, allow_private_ip=allow_private_ip))
             except ValueError as exc:
                 raise AcmeError(f"ACME URL cannot target this host: {exc}") from None
+    try:
+        egress.check_host(host, lambda a: _is_disallowed_acme_ip(a, allow_private_ip=allow_private_ip),
+                          strict_name=False)
+    except ValueError as exc:
+        raise AcmeError(f"ACME URL cannot target this host: {exc}") from None
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
