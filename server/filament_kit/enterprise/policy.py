@@ -160,6 +160,8 @@ DEFAULTS: dict = {
     "network": {
         "trusted_proxies": [],
         "admin_allowlist": [],
+        # host:port of an HTTP CONNECT proxy for the kit's outbound enterprise traffic ("" = none; egress.py)
+        "egress_proxy": "",
     },
 }
 
@@ -650,6 +652,13 @@ def _normalize_policy(data: dict | None) -> dict:
                         raise PolicyError(f"Wildcard CIDR {entry!r} is not allowed in network.trusted_proxies")
                     norm_entries.append(str(net))
                 out["network"][key] = norm_entries
+        if "egress_proxy" in raw_net:
+            from .egress import parse_proxy
+            try:
+                proxy = parse_proxy(raw_net["egress_proxy"])
+            except ValueError as exc:
+                raise PolicyError(f"Invalid network.egress_proxy: {exc}") from exc
+            out["network"]["egress_proxy"] = "" if proxy is None else str(raw_net["egress_proxy"]).strip()
 
     return out
 
@@ -788,6 +797,9 @@ def _parse_xml(raw: bytes) -> dict:
                 data["network"][key] = [
                     e.text.strip() for e in sub_el.findall("entry") if e.text and e.text.strip()
                 ]
+        proxy_el = net_el.find("egress_proxy")
+        if proxy_el is not None:
+            data["network"]["egress_proxy"] = (proxy_el.text or "").strip()
 
     return _normalize_policy(data)
 
@@ -933,6 +945,8 @@ def _render_xml(pol: dict) -> bytes:
         for val in nw.get(key, []):
             lines.append(f"      <entry>{escape(_strip_ctrl(val))}</entry>")
         lines.append(f"    </{key}>")
+    if nw.get("egress_proxy"):
+        lines.append(f"    <egress_proxy>{escape(_strip_ctrl(nw['egress_proxy']))}</egress_proxy>")
     lines.append("  </network>")
 
     lines.append("</enterprise-policy>")

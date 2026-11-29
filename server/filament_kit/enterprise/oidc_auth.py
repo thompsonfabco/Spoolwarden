@@ -22,6 +22,7 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from .. import config, demo
+from . import egress
 from .policy import _locked_file, _read_nofollow, _write_atomic
 
 STATE_TTL_S = 600
@@ -82,6 +83,8 @@ def _is_disallowed_ip(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     allow_private_ip: bool = False,
 ) -> bool:
+    if egress.embedded_refused(ip):     # ::a.b.c.d, NAT64, 6to4, Teredo carrying a private or loopback address
+        return True
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return (
@@ -115,6 +118,15 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
         if _is_disallowed_ip(ip, allow_private_ip=allow_private_ip):
             raise OidcError("OIDC URL cannot target loopback, link-local, private, or metadata address")
         return str(ip)
+    if egress.via_proxy():      # the proxy resolves the name; every address spelling is still checked here
+        try:
+            return egress.name_for_proxy(host, lambda a: _is_disallowed_ip(a, allow_private_ip=allow_private_ip))
+        except ValueError as exc:
+            raise OidcError(f"OIDC URL cannot target this host: {exc}") from None
+    try:
+        egress.check_host(host, lambda a: _is_disallowed_ip(a, allow_private_ip=allow_private_ip), strict_name=False)
+    except ValueError as exc:
+        raise OidcError(f"OIDC URL cannot target this host: {exc}") from None
     try:
         infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
@@ -154,7 +166,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._pinned_ip = pinned_ip
 
     def connect(self):
-        sock = socket.create_connection(
+        sock = egress.create_connection(        # through network.egress_proxy when one is set
             (self._pinned_ip, self.port),
             self.timeout,
             self.source_address,

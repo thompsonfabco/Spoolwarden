@@ -6275,7 +6275,39 @@ def cmd_enterprise(args) -> int:
         output.result(f"Revoked {count} active session(s).")
         return 0
 
+    if sub == "egress":
+        return _enterprise_egress(args, policy)
+
     return output.USAGE
+
+
+def _enterprise_egress(args, policy) -> int:
+    """`enterprise egress [--proxy HOST:PORT | --no-proxy]`: set the egress proxy (network.egress_proxy), then rewrite
+    the kit service's egress drop-in from the policy and the endpoints' current addresses (apply.refresh_enterprise_egress),
+    restarting the service when it changed."""
+    from . import event_sink
+    proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
+    if proxy is not None:
+        pol = policy.load_policy()
+        pol.setdefault("network", {})["egress_proxy"] = proxy
+        try:
+            saved = policy.save_policy(pol)
+        except policy.PolicyError as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "network"},
+                        {"setting": "egress_proxy", "state": "set" if saved["network"]["egress_proxy"] else "cleared"},
+                        actor={"type": "cli"})
+    try:
+        changed = apply.refresh_enterprise_egress()
+    except apply.ApplyError as e:
+        _err_line(str(e))
+        return 1
+    current = policy.load_policy()["network"].get("egress_proxy") or ""
+    output.emit({"egress_proxy": current, "changed": changed})
+    output.result(f"Enterprise egress {'rewritten' if changed else 'unchanged'}"
+                  + (f", through the proxy {current}." if current else "."))
+    return 0
 
 
 def cmd_setup_code(new: bool, revoke_trusted: bool = False, yes: bool = False) -> int:
@@ -7763,6 +7795,12 @@ def _build_parser():
     _add_yes(ent_ca_al)
     ent_ras = entsub.add_parser("revoke-all-sessions", help="revoke all active enterprise sessions (root)")
     _add_yes(ent_ras)
+    ent_eg = entsub.add_parser("egress", help="rewrite the kit service's outbound allow-list from the enterprise "
+                                              "endpoints, or set its egress proxy (root)")
+    ent_eg_p = ent_eg.add_mutually_exclusive_group()
+    ent_eg_p.add_argument("--proxy", metavar="HOST:PORT", help="send OIDC, ACME and SIEM traffic through this "
+                                                              "HTTP CONNECT proxy; only its address is allowed")
+    ent_eg_p.add_argument("--no-proxy", action="store_true", help="connect to the endpoints directly again")
     return ap, sub
 
 

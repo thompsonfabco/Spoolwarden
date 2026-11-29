@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 from .. import demo, event_sink, events
-from . import policy, users
+from . import egress, policy, users
 
 log = logging.getLogger("filament_kit.enterprise.siem")
 
@@ -153,6 +153,8 @@ def _ssl_context() -> ssl.SSLContext:
 
 
 def _is_disallowed_syslog_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if egress.embedded_refused(ip):     # ::a.b.c.d, NAT64, 6to4, Teredo carrying a private or loopback address
+        return True
     return (
         ip.is_loopback
         or ip.is_link_local
@@ -175,6 +177,15 @@ def _validate_syslog_host(host: str, port: int) -> str | None:
         if _is_disallowed_syslog_ip(ip):
             raise SiemError(f"Disallowed SIEM syslog IP address: {host!r}")
         return str(ip)
+    if egress.via_proxy():      # the proxy resolves the name; every address spelling is still checked here
+        try:
+            return egress.name_for_proxy(low, _is_disallowed_syslog_ip)
+        except ValueError as exc:
+            raise SiemError(f"Disallowed SIEM syslog host: {exc}") from None
+    try:
+        egress.check_host(low, _is_disallowed_syslog_ip, strict_name=False)
+    except ValueError as exc:
+        raise SiemError(f"Disallowed SIEM syslog host: {exc}") from None
     try:
         infos = socket.getaddrinfo(low, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
@@ -210,7 +221,7 @@ def _send_syslog(event: dict, cfg: dict) -> None:
     line = f"{len(msg)} ".encode("ascii") + msg if use_tls else msg + b"\n"
 
     target_host = pinned_ip if (pinned_ip and socket.create_connection is _ORIG_CREATE_CONNECTION) else host
-    sock = socket.create_connection((target_host, port), timeout=_TIMEOUT_S)
+    sock = egress.create_connection((target_host, port), _TIMEOUT_S)   # the egress proxy, when set
     try:
         sock.settimeout(_TIMEOUT_S)
         if use_tls:
@@ -231,6 +242,8 @@ def _is_disallowed_webhook_ip(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     allow_private_ip: bool = False,
 ) -> bool:
+    if egress.embedded_refused(ip):     # ::a.b.c.d, NAT64, 6to4, Teredo carrying a private or loopback address
+        return True
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return (
@@ -262,7 +275,18 @@ def _validate_webhook_url(url: str, *, allow_private_ip: bool = False) -> str | 
         if _is_disallowed_webhook_ip(ip, allow_private_ip=allow_private_ip):
             raise SiemError(f"Disallowed SIEM webhook IP address: {url!r}")
         return str(ip)
+    if egress.via_proxy():      # the proxy resolves the name; every address spelling is still checked here
+        try:
+            return egress.name_for_proxy(
+                host, lambda a: _is_disallowed_webhook_ip(a, allow_private_ip=allow_private_ip))
+        except ValueError as exc:
+            raise SiemError(f"Disallowed SIEM webhook host: {exc}") from None
     if urllib.request.urlopen is _ORIG_URLOPEN:
+        try:
+            egress.check_host(host, lambda a: _is_disallowed_webhook_ip(a, allow_private_ip=allow_private_ip),
+                              strict_name=False)
+        except ValueError as exc:
+            raise SiemError(f"Disallowed SIEM webhook host: {exc}") from None
         try:
             infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:
@@ -290,7 +314,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._pinned_ip = pinned_ip
 
     def connect(self):
-        sock = socket.create_connection(
+        sock = egress.create_connection(        # through network.egress_proxy when one is set
             (self._pinned_ip, self.port),
             self.timeout,
             self.source_address,

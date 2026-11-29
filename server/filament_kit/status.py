@@ -429,6 +429,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       "sudo systemctl start spoolman" if "spoolman" in on
                       else "check that the remote Spoolman is running and spoolman_url is right",
                       group="Spoolman", key="spoolman.reachable")
+    if "enterprise" in on and "spoolman" in on:
+        yield from _spoolman_open_rows(cfg)
 
     if "ai_intake" in on:
         yield from _key_rows(client_factory, live_key)
@@ -469,6 +471,16 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from profile_rows()
     elif "library" in on:
         yield from _library_safe()
+
+
+def _spoolman_open_rows(cfg: dict) -> Iterator[Row]:
+    """With the Enterprise module on: a row while this machine's Spoolman listens beyond localhost, as its unit stands
+    (apply.spoolman_open: the drop-in apply wrote, not the setting), since its port has no sign-in, role or audit. The
+    same row reaches `spoolwarden status`, the Overview, the apps' checks and the health history (they all use rows())."""
+    from . import apply
+    if apply.spoolman_open():
+        yield Row(FAIL, address_texts.say("check_spoolman_open"), address_texts.say("check_spoolman_open_fix"),
+                  group="Spoolman", key="spoolman.open")
 
 
 def storage_rows(hub_running: bool = False) -> Iterator[Row]:

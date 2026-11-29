@@ -1599,6 +1599,29 @@ def _enterprise_get(req: dict) -> dict:
     }
 
 
+def _egress_inputs(pol: dict) -> tuple:
+    """What the kit service's egress drop-in is made from (apply.enterprise_egress_text): the toggles, the endpoint
+    hosts and the egress proxy. No name lookups: this helper has no network."""
+    from . import apply
+    from .enterprise import egress
+    toggles = pol.get("toggles") or {}
+    return (tuple(bool(toggles.get(k)) for k in apply._ENTERPRISE_EGRESS_TOGGLES), tuple(egress.endpoints(pol)),
+            str((pol.get("network") or {}).get("egress_proxy") or ""))
+
+
+def _apply_for_egress(before: dict, after: dict) -> None:
+    """A saved change to what the egress drop-in is made from starts the apply job, which rewrites the drop-in and
+    restarts the kit service (this helper cannot write unit files). An apply already running is logged, not refused:
+    the policy is saved, and the next apply writes the drop-in."""
+    if _egress_inputs(before) == _egress_inputs(after):
+        return
+    try:
+        with _job_lock():
+            _start_apply()
+    except Refused as e:
+        log.warning("setup: enterprise egress changed; the apply did not start (%s)", e.message)
+
+
 def _enterprise_policy_set(req: dict) -> dict:
     from .enterprise import policy, siem, users
     try:                                # the one merge the page also uses to see what the change turns off
@@ -1621,6 +1644,7 @@ def _enterprise_policy_set(req: dict) -> dict:
         raise Refused(400, str(e)) from e
     if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
+    _apply_for_egress(cur, saved)
     _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="saved",
                            changes=siem.policy_changes(cur, saved) or None)
     return {"policy": saved}

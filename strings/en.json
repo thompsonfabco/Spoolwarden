@@ -3701,6 +3701,8 @@
   "check_reader_not_https_fix": "Update the Label Reader on that machine, then change its address to https:// in Settings > Label Reader.",
   "check_reader_cert_changed": "The Label Reader at {address} presents a different certificate than the one the Hub trusts.",
   "check_reader_cert_fix": "Press Test in Settings > Label Reader to trust the new certificate.",
+  "check_spoolman_open": "Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.",
+  "check_spoolman_open_fix": "To keep it to this machine, set spoolman.host to 127.0.0.1 in /etc/filament-kit/config.json, then: sudo {command} modules apply (printers and other machines then can't reach Spoolman directly).",
   "devices_kind_phone": "Phone",
   "devices_kind_pc": "Slicer Sync PC",
   "devices_kind_station": "Weigh Station",
