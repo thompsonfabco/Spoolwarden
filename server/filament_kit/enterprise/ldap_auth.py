@@ -1,18 +1,167 @@
 """LDAP / Active Directory authentication and connection testing (lazy `ldap3` import)."""
 from __future__ import annotations
 
-import ipaddress
+import datetime as dt
+import json
 import logging
+import secrets
 import ssl
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from .. import demo
 
 log = logging.getLogger(__name__)
 
+LDAP_SYNC_SNAPSHOT_NOTE = "ldap_sync_stopped_snapshot"
+LDAP_SYNC_SNAPSHOT_TTL_S = 3600
+
 
 class LdapError(Exception):
     """Raised when LDAP configuration, connection, or authentication fails."""
+
+
+@dataclass(frozen=True)
+class StoppedSyncSnapshot:
+    """Authoritative snapshot of gone-entry user IDs captured when the LDAP sync share guard stops a pass (F-070)."""
+
+    snapshot_id: str
+    server: str
+    checked_count: int
+    gone_user_ids: tuple[str, ...]
+    created_at: dt.datetime
+    expires_at: dt.datetime
+
+
+def get_ldap_secrets() -> tuple[str, str]:
+    """Read and decrypt `(ldap_bind_pw, ca_bundle)` via `store.write.task('directory')`."""
+    from . import secrets_store
+    from .store import get as get_store
+    from .store.repos import secrets as secrets_repo
+
+    st = get_store("service")
+    if st.write is None:
+        return "", ""
+    with st.write.task("directory") as tx:
+        bind_enc = secrets_repo.get_config_secret(tx, "ldap_bind_pw")
+        ca_enc = secrets_repo.get_config_secret(tx, "ca_bundle")
+    bind_pw = secrets_store.decrypt_secret("ldap_bind_pw", bind_enc) if bind_enc else ""
+    ca_pem = secrets_store.decrypt_secret("ca_bundle", ca_enc) if ca_enc else ""
+    return bind_pw, ca_pem
+
+
+def save_stopped_sync_snapshot(
+    server: str,
+    checked_count: int,
+    gone_user_ids: list[str] | tuple[str, ...],
+    *,
+    ttl_s: int = LDAP_SYNC_SNAPSHOT_TTL_S,
+) -> StoppedSyncSnapshot:
+    """Persist the exact stopped-pass gone-user snapshot in `ops.note` so confirm removes only those accounts."""
+    from .store import get as get_store
+    from .store.repos import ops as ops_repo
+
+    now = dt.datetime.now(dt.timezone.utc)
+    expires = now + dt.timedelta(seconds=max(60, int(ttl_s)))
+    unique_ids = tuple(dict.fromkeys(str(uid).strip() for uid in gone_user_ids if str(uid).strip()))
+    snap = StoppedSyncSnapshot(
+        snapshot_id=f"lsnap_{secrets.token_hex(12)}",
+        server=str(server or "").strip(),
+        checked_count=max(0, int(checked_count)),
+        gone_user_ids=unique_ids,
+        created_at=now,
+        expires_at=expires,
+    )
+    payload = json.dumps(
+        {
+            "snapshot_id": snap.snapshot_id,
+            "server": snap.server,
+            "checked_count": snap.checked_count,
+            "gone_user_ids": list(snap.gone_user_ids),
+            "created_at": snap.created_at.isoformat(),
+            "expires_at": snap.expires_at.isoformat(),
+        },
+        separators=(",", ":"),
+    )
+    st = get_store("service")
+    if st.write is None:
+        raise LdapError("Enterprise store write handle is unavailable for LDAP sync snapshot")
+    with st.write.task("ldap_sync") as tx:
+        ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+    return snap
+
+
+def load_stopped_sync_snapshot(*, server: str = "") -> StoppedSyncSnapshot | None:
+    """Load the pending stopped-pass snapshot from `ops.note`, returning None if absent, expired, or mismatched."""
+    from .store import get as get_store
+    from .store.repos import ops as ops_repo
+
+    st = get_store("service")
+    with st.read.task("status") as tx:
+        note = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
+    if note is None or not note[1]:
+        return None
+    try:
+        raw = json.loads(note[1])
+        if not isinstance(raw, dict):
+            return None
+        created = dt.datetime.fromisoformat(str(raw["created_at"]))
+        expires = dt.datetime.fromisoformat(str(raw["expires_at"]))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=dt.timezone.utc)
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=dt.timezone.utc)
+        snap = StoppedSyncSnapshot(
+            snapshot_id=str(raw["snapshot_id"]),
+            server=str(raw.get("server") or ""),
+            checked_count=int(raw.get("checked_count") or 0),
+            gone_user_ids=tuple(str(x) for x in (raw.get("gone_user_ids") or []) if str(x).strip()),
+            created_at=created,
+            expires_at=expires,
+        )
+    except (ValueError, KeyError, TypeError):
+        return None
+    now = dt.datetime.now(dt.timezone.utc)
+    if expires <= now:
+        return None
+    if server and snap.server and snap.server != server.strip():
+        return None
+    return snap
+
+
+def clear_stopped_sync_snapshot() -> None:
+    """Clear the stored stopped-pass snapshot after confirmation or a clean sync pass."""
+    from .store import get as get_store
+    from .store.repos import ops as ops_repo
+
+    st = get_store("service")
+    if st.write is None:
+        return
+    with st.write.task("ldap_sync") as tx:
+        ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, "")
+
+
+def confirm_targets(
+    snapshot: StoppedSyncSnapshot,
+    current_gone_ids: list[str] | tuple[str, ...] | set[str] | None = None,
+    *,
+    expected_snapshot_id: str = "",
+    now: dt.datetime | None = None,
+) -> tuple[str, ...]:
+    """Return the bounded user IDs eligible for removal when confirming a stopped LDAP sync pass (F-070).
+
+    Confirm carries the stopped pass's snapshot and NEVER removes accounts outside `snapshot.gone_user_ids`,
+    even if a subsequent directory outage hides additional accounts.
+    """
+    check_now = now if now is not None else dt.datetime.now(dt.timezone.utc)
+    if snapshot.expires_at <= check_now:
+        raise LdapError("Stopped LDAP sync snapshot has expired; run a fresh sync pass before confirming")
+    if expected_snapshot_id and snapshot.snapshot_id != expected_snapshot_id:
+        raise LdapError("LDAP sync snapshot ID mismatch; review the latest stopped pass before confirming")
+    if current_gone_ids is None:
+        return snapshot.gone_user_ids
+    live_gone = {str(uid) for uid in current_gone_ids}
+    return tuple(uid for uid in snapshot.gone_user_ids if uid in live_gone)
 
 
 def _escape_filter_chars(value: str) -> str:
@@ -62,8 +211,8 @@ def _check_host(host: str) -> None:
 
 def server_identity(cfg: dict) -> str:
     """The directory an LDAP account belongs to, `ldap:<host>` of the configured URL ("" when none is set): an
-    account is keyed on this plus its DN (`users.federated_external_id`), so another directory reusing a DN never
-    lands on it."""
+    account is keyed on `(source, issuer, subject)` with this issuer and its DN, so another directory reusing a DN
+    never lands on it."""
     host = (urlparse((cfg.get("url") or "").strip()).hostname or "").strip().lower().rstrip(".")
     return f"ldap:{host}" if host else ""
 
@@ -200,28 +349,6 @@ def _entry_attr(entry, name: str) -> list[str]:
     return [str(v) for v in val if v is not None]
 
 
-def _map_role(groups: list[str], cfg: dict) -> str:
-    group_rules = cfg.get("group_rules") or []
-    lower_groups = {g.lower() for g in groups}
-    group_set = set(groups)
-    for rule in group_rules:
-        if not isinstance(rule, dict):
-            continue
-        r_grp = str(rule.get("group") or "").strip()
-        r_role = str(rule.get("role") or "").strip()
-        if r_grp and r_role and (r_grp in group_set or r_grp.lower() in lower_groups):
-            return r_role
-
-    group_map = cfg.get("group_map") or {}
-    lower_map = {str(k).lower(): str(v) for k, v in group_map.items()}
-    for grp in groups:
-        if grp in group_map:
-            return str(group_map[grp])
-        if grp.lower() in lower_map:
-            return lower_map[grp.lower()]
-    return str(cfg.get("default_role") or "viewer")
-
-
 def _resolve_groups(conn, entry, user_dn: str, base_dn: str, cfg: dict) -> list[str]:
     group_attr = (cfg.get("group_attr") or "memberOf").strip()
     groups = _entry_attr(entry, group_attr)
@@ -327,15 +454,14 @@ def authenticate_ldap(
 
     display_vals = _entry_attr(entry, "displayName") or _entry_attr(entry, "cn")
     mail_vals = _entry_attr(entry, "mail")
-    from .users import federated_external_id
 
     return {
-        "external_id": federated_external_id(server_identity(cfg), user_dn),
+        "issuer": server_identity(cfg),
+        "subject": user_dn,
         "dn": user_dn,
         "username": clean_user,
         "display_name": display_vals[0] if display_vals else clean_user,
         "email": mail_vals[0] if mail_vals else "",
-        "role": _map_role(groups, cfg),
         "groups": groups,
     }
 
@@ -472,9 +598,10 @@ def sync_user_status(
 
     return {
         "active": active,
-        "role": _map_role(groups, cfg),
         "display_name": display_vals[0] if display_vals else clean_user,
         "email": mail_vals[0] if mail_vals else "",
+        "groups": groups,
+        "dn": found_dn,
     }
 
 

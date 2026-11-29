@@ -1,7 +1,8 @@
-"""OpenID Connect (OIDC) Authorization Code + PKCE discovery, auth URL, and ID token verification."""
+"""OpenID Connect (OIDC) Authorization Code + PKCE discovery, auth URL, PyJWT verification, and back-channel logout."""
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import hmac
 import http.client
@@ -15,27 +16,50 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
-from pathlib import Path
-from xml.sax.saxutils import quoteattr
+from typing import Any
 
-import defusedxml.ElementTree as DET
-from defusedxml import DefusedXmlException
-
-from .. import config, demo
 from . import egress, pending_cap
-from .policy import _locked_file, _read_nofollow, _write_atomic
 
 STATE_TTL_S = 600
 CLOCK_SKEW_S = 120
 MAX_STATE_ENTRIES = 1000
 MAX_PENDING_PER_CLIENT = pending_cap.MAX_PENDING_PER_CLIENT
 SUPPORTED_ALGS = frozenset({"RS256", "ES256", "PS256"})
-# OpenID Connect Back-Channel Logout 1.0: the event a logout token must carry, how old its `iat` may be, and how many
-# seen token ids (jti) the replay store holds; a store full of live ids refuses further tokens, never drops a live one.
+MIN_RSA_KEY_BITS = 2048
+
+# OpenID Connect Back-Channel Logout 1.0: required event URI and maximum iat age.
 BACKCHANNEL_LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
 LOGOUT_TOKEN_MAX_AGE_S = 600
 MAX_LOGOUT_JTI = 1000
+_LOGOUT_ALLOWED_TYP = frozenset({"logout+jwt", "application/logout+jwt", "jwt"})
+
+# RFC 8176 registered Authentication Method Reference Values.
+RFC8176_AMR_VALUES: frozenset[str] = frozenset(
+    {
+        "face",
+        "fpt",
+        "geo",
+        "hwk",
+        "iris",
+        "kba",
+        "mca",
+        "mfa",
+        "otp",
+        "pin",
+        "pop",
+        "pwd",
+        "rba",
+        "retina",
+        "sc",
+        "sms",
+        "swk",
+        "tel",
+        "user",
+        "vbm",
+        "wia",
+    }
+)
+
 _BLOCKED_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("169.254.0.0/16"),
@@ -47,32 +71,61 @@ _CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
 
 
 class OidcError(Exception):
-    """Raised when OIDC discovery, token exchange, or ID token validation fails."""
+    """Raised when OIDC discovery, token exchange, or JWT validation fails."""
 
 
 class PendingLimit(OidcError):
     """Every pending sign-in slot is held by other clients' live flows: refuse, never evict theirs."""
 
 
-def _states_path() -> Path:
-    return demo.where(config.paths().state / "enterprise" / "oidc_states.xml", "enterprise/oidc_states.xml")
+def filter_rfc8176_amr(raw_amr: Any, *, max_items: int = 7) -> tuple[str, ...]:
+    """Filter an IdP `amr` claim down to unique RFC 8176 values, preserving order and capping at `max_items`."""
+    if isinstance(raw_amr, str):
+        items = [raw_amr]
+    elif isinstance(raw_amr, (list, tuple)):
+        items = list(raw_amr)
+    else:
+        return ()
+    out: list[str] = []
+    seen: set[str] = set()
+    for val in items:
+        if not isinstance(val, str):
+            continue
+        norm = val.strip().lower()
+        if norm in RFC8176_AMR_VALUES and norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+            if len(out) >= max_items:
+                break
+    return tuple(out)
 
 
-def _b64url_decode(data: str) -> bytes:
-    if not isinstance(data, str) or not data:
-        raise OidcError("Invalid base64url segment")
-    pad = "=" * ((4 - len(data) % 4) % 4)
+def get_oidc_secrets() -> tuple[str, str]:
+    """Read and decrypt `(oidc_client_secret, ca_bundle)` via `store.write.task('directory')`."""
+    from . import secrets_store
+    from .store import get as get_store
+    from .store.repos import secrets as secrets_repo
+
+    st = get_store("service")
+    if st.write is None:
+        return "", ""
+    with st.write.task("directory") as tx:
+        sec_enc = secrets_repo.get_config_secret(tx, "oidc_client_secret")
+        ca_enc = secrets_repo.get_config_secret(tx, "ca_bundle")
+    client_secret = secrets_store.decrypt_secret("oidc_client_secret", sec_enc) if sec_enc else ""
+    ca_pem = secrets_store.decrypt_secret("ca_bundle", ca_enc) if ca_enc else ""
+    return client_secret, ca_pem
+
+
+def _import_pyjwt():
+    """Lazy import of PyJWT so base installs without Enterprise never import optional OIDC dependencies."""
     try:
-        return base64.urlsafe_b64decode(data + pad)
-    except Exception as exc:
-        raise OidcError(f"Invalid base64url encoding: {exc}") from exc
+        import jwt
+        from jwt import PyJWK
 
-
-def _b64url_int(data: str) -> int:
-    raw = _b64url_decode(data)
-    if not raw:
-        raise OidcError("Empty JWK integer field")
-    return int.from_bytes(raw, "big")
+        return jwt, PyJWK
+    except ImportError as exc:
+        raise OidcError("PyJWT package is not installed") from exc
 
 
 def _ssl_context(ca_pem: str = "") -> ssl.SSLContext:
@@ -332,101 +385,80 @@ def _fetch_json(
     return parsed
 
 
-def _logout_jti_path() -> Path:
-    return demo.where(config.paths().state / "enterprise" / "oidc_logout_jti.xml", "enterprise/oidc_logout_jti.xml")
-
-
-def _parse_states_xml(raw: bytes) -> dict[str, dict]:
-    if not raw.strip():
-        return {}
-    try:
-        root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError) as exc:
-        raise OidcError(f"Malformed OIDC state XML: {exc}") from exc
-    states: dict[str, dict] = {}
-    for el in root.findall("flow"):
-        st = el.attrib.get("state", "")
-        if not st:
-            continue
-        states[st] = {
-            "nonce": el.attrib.get("nonce", ""),
-            "code_verifier": el.attrib.get("code_verifier", ""),
-            "redirect_uri": el.attrib.get("redirect_uri", ""),
-            "expires_at": float(el.attrib.get("expires_at", "0")),
-            "client": el.attrib.get("client", ""),
-        }
-    return states
-
-
-def _render_states_xml(states: dict[str, dict]) -> bytes:
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<oidc-states version="1">']
-    for st, info in sorted(states.items()):
-        lines.append(
-            "  <flow "
-            f"state={quoteattr(st)} "
-            f"nonce={quoteattr(str(info.get('nonce', '')))} "
-            f"code_verifier={quoteattr(str(info.get('code_verifier', '')))} "
-            f"redirect_uri={quoteattr(str(info.get('redirect_uri', '')))} "
-            f"expires_at={quoteattr(repr(float(info.get('expires_at', 0.0))))}"
-            + (f" client={quoteattr(str(info['client']))}" if info.get("client") else "")
-            + "/>"
-        )
-    lines.append("</oidc-states>")
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-def _cap_states(states: dict[str, dict], limit: int = MAX_STATE_ENTRIES) -> dict[str, dict]:
-    if len(states) <= limit:
-        return states
-    kept = sorted(states.items(), key=lambda item: float(item[1].get("expires_at", 0.0)), reverse=True)[:limit]
-    return dict(kept)
-
-
 pending_victim = pending_cap.pending_victim
 
 
-def _admit_flow(states: dict[str, dict], client: str) -> None:
-    """Make room for one more of `client`'s flows (expired ones are already gone), by the caps of
-    `pending_cap.drops_for`: the address first, its IPv6 /64 second, the whole store last."""
-    aged = [(float(v.get("expires_at", 0.0)), k, str(v.get("client") or "")) for k, v in states.items()]
+def _state_hash(state: str) -> bytes:
+    return hashlib.sha256(state.encode("utf-8")).digest()
+
+
+def _store_flow(
+    state: str,
+    nonce: str,
+    code_verifier: str,
+    redirect_uri: str,
+    now: float | None = None,
+    client: str = "",
+    *,
+    pending_ref: bytes | None = None,
+    ttl_s: int = STATE_TTL_S,
+) -> None:
+    _ = now
+    from .store import get as get_store
+    from .store.errors import ConstraintViolation
+    from .store.repos import federation as federation_repo
+
+    st = get_store("service")
+    if st.write is None:
+        raise OidcError("OIDC flow store is not writable")
+    network = pending_cap.network_of(client)
     try:
-        drops = pending_cap.drops_for(aged, client, MAX_STATE_ENTRIES)
-    except pending_cap.Full:
-        raise PendingLimit("too many OIDC sign-ins are in progress; try again in a few minutes") from None
-    for key in drops:
-        states.pop(key, None)
+        with st.write.task("signin") as tx:
+            federation_repo.oidc_flow_put(
+                tx,
+                state_hash=_state_hash(state),
+                nonce=nonce,
+                code_verifier=code_verifier,
+                redirect_uri=redirect_uri,
+                client=client or "",
+                network=network,
+                pending_ref=pending_ref,
+                ttl_s=int(ttl_s),
+            )
+    except ConstraintViolation as exc:
+        raise PendingLimit("too many OIDC sign-ins are in progress; try again in a few minutes") from exc
 
 
-def _store_flow(state: str, nonce: str, code_verifier: str, redirect_uri: str, now: float, client: str = "") -> None:
-    path = _states_path()
-    with _locked_file(path):
-        states = _parse_states_xml(_read_nofollow(path))
-        states = {k: v for k, v in states.items() if now < v["expires_at"]}
-        if client:
-            _admit_flow(states, client)
-        states[state] = {
-            "nonce": nonce,
-            "code_verifier": code_verifier,
-            "redirect_uri": redirect_uri,
-            "expires_at": now + STATE_TTL_S,
-            "client": client,
-        }
-        states = _cap_states(states)
-        _write_atomic(path, _render_states_xml(states), 0o600)
-
-
-def _pop_flow(state: str, now: float) -> dict | None:
+def _pop_flow(state: str, now: float | None = None) -> dict | None:
     if not state:
         return None
-    path = _states_path()
-    with _locked_file(path):
-        states = _parse_states_xml(_read_nofollow(path))
-        flow = states.pop(state, None)
-        states = _cap_states({k: v for k, v in states.items() if now < v["expires_at"]})
-        _write_atomic(path, _render_states_xml(states), 0o600)
-    if flow is None or now >= flow["expires_at"]:
+    from .store import get as get_store
+    from .store.repos import federation as federation_repo
+
+    st = get_store("service")
+    if st.write is None:
         return None
-    return flow
+    with st.write.task("signin") as tx:
+        row = federation_repo.oidc_flow_take(tx, _state_hash(state))
+    if row is None:
+        return None
+    check_now = (
+        dt.datetime.fromtimestamp(now, tz=dt.timezone.utc)
+        if now is not None
+        else dt.datetime.now(dt.timezone.utc)
+    )
+    if row.expires_at <= check_now:
+        return None
+    return {
+        "nonce": row.nonce,
+        "code_verifier": row.code_verifier,
+        "redirect_uri": row.redirect_uri,
+        "client": row.client,
+        "network": row.network,
+        "pending_ref": row.pending_ref,
+        "created_at": row.created_at,
+        "expires_at": row.expires_at,
+    }
 
 
 def discover(issuer_url: str, ca_pem: str = "", *, opener=None, allow_private_ip: bool = False) -> dict:
@@ -453,9 +485,9 @@ def build_auth_url(
     discovery: dict | None = None,
     ca_pem: str = "",
     client: str = "",
+    pending_ref: bytes | None = None,
 ) -> tuple[str, dict]:
-    """Generate OIDC Authorization Code + PKCE URL and persist single-use state, held for `client` (the caller's
-    address; raises PendingLimit when every slot is another client's)."""
+    """Generate OIDC Authorization Code + PKCE URL and persist single-use flow in PostgreSQL."""
     client_id = str(cfg.get("client_id") or "").strip()
     if not client_id:
         raise OidcError("OIDC client_id is not configured")
@@ -487,7 +519,7 @@ def build_auth_url(
     digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
-    _store_flow(state, nonce, code_verifier, redirect, time.time(), client)
+    _store_flow(state, nonce, code_verifier, redirect, client=client, pending_ref=pending_ref)
 
     scopes = str(cfg.get("scopes") or "openid profile email groups").strip() or "openid"
     params = {
@@ -508,6 +540,7 @@ def build_auth_url(
 
 
 def _select_jwk(jwks: dict, header: dict) -> dict:
+    """Select a matching JWK, enforcing key type, `kid`, `use`, `key_ops`, and JWK `alg` cross-check."""
     keys = jwks.get("keys")
     if not isinstance(keys, list) or not keys:
         raise OidcError("JWKS contains no keys")
@@ -519,96 +552,152 @@ def _select_jwk(jwks: dict, header: dict) -> dict:
             continue
         if kid is not None and k.get("kid") != kid:
             continue
-        if k.get("kty") and k.get("kty") != expected_kty:
+        if k.get("kty") != expected_kty:
             continue
         if k.get("use") and k.get("use") != "sig":
             continue
+        key_ops = k.get("key_ops")
+        if isinstance(key_ops, list) and "verify" not in key_ops:
+            continue
+        jwk_alg = k.get("alg")
+        if jwk_alg is not None and jwk_alg != alg:
+            continue
         return k
-    raise OidcError("No matching JWK found for ID token")
+    raise OidcError("No matching JWK found for token")
 
 
-def _verify_jwt_signature(id_token: str, jwks: dict) -> tuple[dict, dict]:
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
-
-    parts = (id_token or "").split(".")
-    if len(parts) != 3:
-        raise OidcError("Malformed ID token JWT")
-    header_b64, payload_b64, sig_b64 = parts
+def _load_verified_jwk_key(PyJWK, jwk_dict: dict, alg: str):
+    """Construct a `cryptography` public key via PyJWT and enforce minimum key strength / curve rules."""
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
     try:
-        header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
-        claims = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
-    except OidcError:
-        raise
+        pub_key = PyJWK.from_dict(jwk_dict).key
     except Exception as exc:
-        raise OidcError(f"Malformed ID token JSON: {exc}") from exc
+        raise OidcError(f"Invalid JWK material: {exc}") from exc
 
-    if not isinstance(header, dict) or not isinstance(claims, dict):
-        raise OidcError("ID token header and payload must be JSON objects")
+    if alg in ("RS256", "PS256"):
+        if not isinstance(pub_key, rsa.RSAPublicKey):
+            raise OidcError(f"Expected RSA public key for {alg}")
+        if pub_key.key_size < MIN_RSA_KEY_BITS:
+            raise OidcError(
+                f"RSA JWK key size ({pub_key.key_size} bits) is below minimum {MIN_RSA_KEY_BITS} bits"
+            )
+    elif alg == "ES256":
+        if not isinstance(pub_key, ec.EllipticCurvePublicKey):
+            raise OidcError("Expected EC public key for ES256")
+        if not isinstance(pub_key.curve, ec.SECP256R1):
+            raise OidcError(f"Unsupported EC curve for ES256: {pub_key.curve.name!r}")
+    return pub_key
 
+
+def _check_header(jwt_mod, token: str, *, allowed_typ: frozenset[str] | None = None) -> dict:
+    """Validate unverified JWT header (`crit` refusal, optional `typ`, strict `SUPPORTED_ALGS` allow-list)."""
+    if not isinstance(token, str) or len(token.split(".")) != 3:
+        raise OidcError("Malformed JWT token")
+    try:
+        header = jwt_mod.get_unverified_header(token)
+    except Exception as exc:
+        raise OidcError(f"Malformed JWT header: {exc}") from exc
+    if not isinstance(header, dict):
+        raise OidcError("JWT header must be a JSON object")
+    if "crit" in header:
+        raise OidcError("Unsupported critical JWT header extension (crit)")
+    if allowed_typ is not None:
+        typ = str(header.get("typ") or "").strip().lower()
+        if typ and typ not in allowed_typ:
+            raise OidcError(f"Unexpected JWT type: {typ!r}")
     alg = header.get("alg")
     if alg not in SUPPORTED_ALGS:
-        raise OidcError(f"Unsupported ID token signing algorithm: {alg!r}")
+        raise OidcError(f"Unsupported JWT signing algorithm: {alg!r}")
+    return header
 
-    jwk = _select_jwk(jwks, header)
-    sig = _b64url_decode(sig_b64)
-    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+
+def _verify_jwt(
+    token: str,
+    jwks: dict,
+    *,
+    audience: str,
+    expected_issuer: str,
+    require_claims: list[str],
+    verify_exp: bool = True,
+    allowed_typ: frozenset[str] | None = None,
+    now: float | None = None,
+) -> tuple[dict, dict]:
+    """Verify JWT signature and standard registered claims via PyJWT (`RS256`, `PS256`, `ES256`)."""
+    jwt_mod, PyJWK = _import_pyjwt()
+    header = _check_header(jwt_mod, token, allowed_typ=allowed_typ)
+    alg = str(header["alg"])
+    jwk_dict = _select_jwk(jwks, header)
+    pub_key = _load_verified_jwk_key(PyJWK, jwk_dict, alg)
 
     try:
-        if alg in ("RS256", "PS256"):
-            n = _b64url_int(jwk.get("n", ""))
-            e = _b64url_int(jwk.get("e", ""))
-            pub = rsa.RSAPublicNumbers(e, n).public_key()
-            pad = (
-                padding.PKCS1v15()
-                if alg == "RS256"
-                else padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH)
-            )
-            pub.verify(sig, signing_input, pad, hashes.SHA256())
-        elif alg == "ES256":
-            if jwk.get("crv") not in (None, "P-256"):
-                raise OidcError(f"Unsupported EC curve for ES256: {jwk.get('crv')!r}")
-            x = _b64url_int(jwk.get("x", ""))
-            y = _b64url_int(jwk.get("y", ""))
-            pub = ec.EllipticCurvePublicNumbers(x, y, ec.SECP256R1()).public_key()
-            if len(sig) != 64:
-                raise OidcError("Invalid ES256 signature length")
-            r = int.from_bytes(sig[:32], "big")
-            s = int.from_bytes(sig[32:], "big")
-            der_sig = utils.encode_dss_signature(r, s)
-            pub.verify(der_sig, signing_input, ec.ECDSA(hashes.SHA256()))
-    except OidcError:
-        raise
-    except InvalidSignature as exc:
-        raise OidcError("ID token signature verification failed") from exc
+        unverified = jwt_mod.decode(
+            token,
+            options={"verify_signature": False, "verify_exp": False, "verify_nbf": False, "verify_aud": False},
+        )
     except Exception as exc:
-        raise OidcError(f"ID token signature verification error: {exc}") from exc
+        raise OidcError(f"Malformed JWT payload: {exc}") from exc
+    if not isinstance(unverified, dict):
+        raise OidcError("JWT payload must be a JSON object")
+
+    raw_iss = str(unverified.get("iss") or "").strip()
+    norm_iss = raw_iss.rstrip("/")
+    if expected_issuer and norm_iss != expected_issuer:
+        raise OidcError(f"OIDC issuer mismatch: {norm_iss!r} != {expected_issuer!r}")
+    decode_issuer = raw_iss if expected_issuer else None
+
+    use_native_time = now is None or abs(now - time.time()) <= 1.0
+    options: dict[str, Any] = {
+        "verify_signature": True,
+        "verify_exp": bool(verify_exp and use_native_time),
+        "verify_nbf": bool(use_native_time),
+        "verify_iat": True,
+        "verify_aud": True,
+        "verify_iss": bool(decode_issuer),
+        "require": list(require_claims),
+    }
+    decode_kwargs: dict[str, Any] = {
+        "algorithms": [alg],
+        "audience": audience,
+        "leeway": CLOCK_SKEW_S,
+        "options": options,
+    }
+    if decode_issuer:
+        decode_kwargs["issuer"] = decode_issuer
+
+    try:
+        claims = jwt_mod.decode(token, pub_key, **decode_kwargs)
+    except jwt_mod.ExpiredSignatureError as exc:
+        raise OidcError("JWT token is expired") from exc
+    except jwt_mod.ImmatureSignatureError as exc:
+        raise OidcError("JWT token is not yet valid (nbf)") from exc
+    except jwt_mod.InvalidAudienceError as exc:
+        raise OidcError("OIDC audience mismatch") from exc
+    except jwt_mod.InvalidIssuerError as exc:
+        raise OidcError("OIDC issuer mismatch") from exc
+    except jwt_mod.InvalidSignatureError as exc:
+        raise OidcError("JWT token signature verification failed") from exc
+    except jwt_mod.InvalidIssuedAtError as exc:
+        raise OidcError("JWT token has invalid iat claim") from exc
+    except jwt_mod.MissingRequiredClaimError as exc:
+        raise OidcError(f"JWT token missing required claim: {exc}") from exc
+    except jwt_mod.InvalidTokenError as exc:
+        raise OidcError(f"Invalid JWT token: {exc}") from exc
+
+    check_now = time.time() if now is None else float(now)
+    for num_claim in ("exp", "iat", "nbf"):
+        val = claims.get(num_claim)
+        if val is not None and (not isinstance(val, (int, float)) or isinstance(val, bool)):
+            raise OidcError(f"JWT token {num_claim} claim must be numeric")
+    if "iat" in claims and float(claims["iat"]) > check_now + CLOCK_SKEW_S:
+        raise OidcError("JWT token iat is in the future")
+    if not use_native_time:
+        if verify_exp and "exp" in claims and check_now - CLOCK_SKEW_S >= float(claims["exp"]):
+            raise OidcError("JWT token is expired")
+        if "nbf" in claims and check_now + CLOCK_SKEW_S < float(claims["nbf"]):
+            raise OidcError("JWT token is not yet valid (nbf)")
 
     return header, claims
-
-
-def _map_role(groups: list[str], cfg: dict) -> str:
-    group_rules = cfg.get("group_rules") or []
-    lower_groups = {g.lower() for g in groups}
-    group_set = set(groups)
-    for rule in group_rules:
-        if not isinstance(rule, dict):
-            continue
-        r_grp = str(rule.get("group") or "").strip()
-        r_role = str(rule.get("role") or "").strip()
-        if r_grp and r_role and (r_grp in group_set or r_grp.lower() in lower_groups):
-            return r_role
-
-    group_map = cfg.get("group_map") or {}
-    lower_map = {str(k).lower(): str(v) for k, v in group_map.items()}
-    for grp in groups:
-        if grp in group_map:
-            return str(group_map[grp])
-        if grp.lower() in lower_map:
-            return lower_map[grp.lower()]
-    return str(cfg.get("default_role") or "viewer")
 
 
 def exchange_and_verify(
@@ -622,7 +711,7 @@ def exchange_and_verify(
     opener=None,
     jwks_override: dict | None = None,
 ) -> dict:
-    """Exchange authorization code for tokens, verify ID token, and map OIDC claims."""
+    """Exchange authorization code for tokens, verify ID token via PyJWT, and return normalized claims."""
     if not code or not state:
         raise OidcError("Missing OIDC authorization code or state")
 
@@ -685,38 +774,28 @@ def exchange_and_verify(
         if jwks_override is not None
         else _fetch_json(jwks_uri, ca_pem=ca_pem, opener=opener, allow_private_ip=allow_private_ip)
     )
-    _, claims = _verify_jwt_signature(id_token, jwks)
+    _, claims = _verify_jwt(
+        id_token,
+        jwks,
+        audience=client_id,
+        expected_issuer=expected_issuer,
+        require_claims=["exp", "iat", "iss", "sub", "aud"],
+        verify_exp=True,
+    )
 
-    # Validate standard OIDC ID token claims
     iss = str(claims.get("iss") or "").strip().rstrip("/")
     if not iss or (expected_issuer and iss != expected_issuer):
         raise OidcError(f"OIDC issuer mismatch: {iss!r} != {expected_issuer!r}")
 
+    # OIDC Core 3.1.3.7 rule 4: multi-audience ID tokens require azp == client_id.
     aud = claims.get("aud")
-    if isinstance(aud, str):
-        aud_ok = aud == client_id
-    elif isinstance(aud, list):
-        aud_ok = client_id in aud and (len(aud) == 1 or claims.get("azp") == client_id)
-    else:
-        aud_ok = False
-    if not aud_ok:
-        raise OidcError("OIDC audience mismatch")
-
-    exp = claims.get("exp")
-    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
-        raise OidcError("ID token missing numeric exp claim")
-    if now - CLOCK_SKEW_S >= float(exp):
-        raise OidcError("ID token is expired")
-
-    iat = claims.get("iat")
-    if not isinstance(iat, (int, float)) or isinstance(iat, bool):
-        raise OidcError("ID token missing numeric iat claim")
-    if float(iat) > now + CLOCK_SKEW_S:
-        raise OidcError("ID token iat is in the future")
+    if isinstance(aud, list) and len(aud) > 1 and claims.get("azp") != client_id:
+        raise OidcError("OIDC audience mismatch (missing or mismatched azp)")
 
     tok_nonce = str(claims.get("nonce") or "")
     if not hmac.compare_digest(tok_nonce, flow["nonce"]):
         raise OidcError("ID token nonce mismatch")
+
     sid = claims.get("sid")
     sid = sid.strip() if isinstance(sid, str) else ""
 
@@ -737,81 +816,74 @@ def exchange_and_verify(
     verified_email = email if claims.get("email_verified") is True else ""
     username = str(claims.get("preferred_username") or verified_email or sub).strip()
     display_name = str(claims.get("name") or "").strip()
-    role = _map_role(groups, cfg)
 
-    from .users import federated_external_id
+    idp_amr = filter_rfc8176_amr(claims.get("amr"))
+    idp_acr = str(claims.get("acr") or "").strip()[:256]
+    raw_auth_time = claims.get("auth_time")
+    if isinstance(raw_auth_time, (int, float)) and not isinstance(raw_auth_time, bool):
+        auth_time: dt.datetime | None = dt.datetime.fromtimestamp(float(raw_auth_time), tz=dt.timezone.utc)
+    else:
+        auth_time = dt.datetime.fromtimestamp(float(claims["iat"]), tz=dt.timezone.utc)
 
     return {
-        "external_id": federated_external_id(iss, sub),
+        "issuer": iss,
+        "subject": sub,
         "username": username,
         "display_name": display_name,
         "email": email,
-        "role": role,
         "groups": groups,
         "sid": sid[:256],
+        "idp_amr": idp_amr,
+        "idp_acr": idp_acr,
+        "auth_time": auth_time,
     }
 
 
-def _parse_jti_xml(raw: bytes) -> dict[str, float]:
-    if not raw.strip():
-        return {}
-    try:
-        root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError) as exc:
-        raise OidcError(f"Malformed OIDC logout replay XML: {exc}") from exc
-    seen: dict[str, float] = {}
-    for el in root.findall("jti"):
-        key = el.attrib.get("key", "")
-        if key:
-            try:
-                seen[key] = float(el.attrib.get("until", "0"))
-            except ValueError:
-                raise OidcError("Malformed OIDC logout replay XML: bad expiry") from None
-    return seen
+def _logout_jti_hash(iss: str, jti: str) -> bytes:
+    return hashlib.sha256(f"{iss}|{jti}".encode("utf-8")).digest()
 
 
-def _render_jti_xml(seen: dict[str, float]) -> bytes:
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<oidc-logout-jti version="1">']
-    for key, until in sorted(seen.items()):
-        lines.append(f"  <jti key={quoteattr(key)} until={quoteattr(repr(float(until)))}/>")
-    lines.append("</oidc-logout-jti>")
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-def _logout_jti_key(iss: str, jti: str) -> str:
-    return hashlib.sha256(f"{iss}|{jti}".encode("utf-8")).hexdigest()
-
-
-def _live_logout_jti(now: float) -> dict[str, float]:
-    path = _logout_jti_path()
-    with _locked_file(path, readonly=True):
-        return {k: v for k, v in _parse_jti_xml(_read_nofollow(path)).items() if now < v}
+def _until_datetime(raw_until: Any) -> dt.datetime:
+    if isinstance(raw_until, dt.datetime):
+        if raw_until.tzinfo is None:
+            return raw_until.replace(tzinfo=dt.timezone.utc)
+        return raw_until.astimezone(dt.timezone.utc)
+    return dt.datetime.fromtimestamp(float(raw_until), tz=dt.timezone.utc)
 
 
 def remember_logout_jti(claims: dict, now: float | None = None) -> None:
-    """Record a verified logout token's id once its sessions are revoked (a failed revoke leaves it unrecorded, so the
-    provider's retry is not a replay). A second use or a store full of live ids raises OidcError; so does an
-    unreadable store."""
-    now = time.time() if now is None else now
-    key = _logout_jti_key(claims["iss"], claims["jti"])
-    path = _logout_jti_path()
-    with _locked_file(path):
-        seen = {k: v for k, v in _parse_jti_xml(_read_nofollow(path)).items() if now < v}
-        if key in seen:
-            raise OidcError("logout token replayed")
-        if len(seen) >= MAX_LOGOUT_JTI:
-            raise OidcError("too many recent logout tokens; replay store is full")
-        seen[key] = float(claims["until"])
-        _write_atomic(path, _render_jti_xml(seen), 0o600)
+    """Record a verified logout token's JTI in PostgreSQL (`api.oidc_jti_claim`).
+
+    Raises `OidcError` if the JTI was already seen (replay).
+    """
+    _ = now
+    from .store import get as get_store
+    from .store.repos import federation as federation_repo
+
+    jti_hash = _logout_jti_hash(claims["iss"], claims["jti"])
+    until_dt = _until_datetime(claims["until"])
+    st = get_store("service")
+    if st.write is None:
+        raise OidcError("OIDC logout replay store is not writable")
+    with st.write.task("signin") as tx:
+        claimed = federation_repo.oidc_jti_claim(tx, jti_hash, until_dt)
+    if not claimed:
+        raise OidcError("logout token replayed")
 
 
-# The provider's discovery document and keys, kept so an anonymous POST costs no outbound call: keys are fetched again
-# after JWKS_CACHE_S, or at most once per JWKS_REFETCH_MIN_S when a token names a key id the cache lacks.
+# The provider's discovery document and keys, kept in memory so an anonymous POST costs no outbound call:
+# keys are fetched again after JWKS_CACHE_S, or at most once per JWKS_REFETCH_MIN_S on an unknown kid.
 DISCOVERY_CACHE_S = 3600
 JWKS_CACHE_S = 300
 JWKS_REFETCH_MIN_S = 60
 _LOGOUT_KEY_LOCK = threading.Lock()
 _LOGOUT_KEY_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def clear_logout_key_cache() -> None:
+    """Clear the in-memory OIDC discovery/JWKS cache (for tests or config changes)."""
+    with _LOGOUT_KEY_LOCK:
+        _LOGOUT_KEY_CACHE.clear()
 
 
 def _cached_fetch(kind: str, url: str, max_age: float, fetch, now: float, *, refresh: bool = False) -> dict:
@@ -827,7 +899,7 @@ def _cached_fetch(kind: str, url: str, max_age: float, fetch, now: float, *, ref
 
 def _check_logout_claims(claims: dict, client_id: str, expected_issuer: str, now: float) -> dict:
     iss = str(claims.get("iss") or "").strip().rstrip("/")
-    if expected_issuer and iss != expected_issuer:
+    if not iss or (expected_issuer and iss != expected_issuer):
         raise OidcError(f"OIDC logout issuer mismatch: {iss!r} != {expected_issuer!r}")
     aud = claims.get("aud")
     if not ((isinstance(aud, str) and aud == client_id) or (isinstance(aud, list) and client_id in aud)):
@@ -845,6 +917,12 @@ def _check_logout_claims(claims: dict, client_id: str, expected_issuer: str, now
             raise OidcError("logout token exp is not a number")
         if now - CLOCK_SKEW_S >= float(exp):
             raise OidcError("logout token is expired")
+    nbf = claims.get("nbf")
+    if nbf is not None:
+        if not isinstance(nbf, (int, float)) or isinstance(nbf, bool):
+            raise OidcError("logout token nbf is not a number")
+        if now + CLOCK_SKEW_S < float(nbf):
+            raise OidcError("logout token is not yet valid (nbf)")
     events = claims.get("events")
     if not isinstance(events, dict) or not isinstance(events.get(BACKCHANNEL_LOGOUT_EVENT), dict):
         raise OidcError("logout token carries no back-channel logout event")
@@ -859,8 +937,14 @@ def _check_logout_claims(claims: dict, client_id: str, expected_issuer: str, now
     jti = claims.get("jti")
     if not isinstance(jti, str) or not jti.strip():
         raise OidcError("logout token missing jti claim")
-    return {"iss": iss, "sub": sub, "sid": sid[:256], "jti": jti.strip(),
-            "until": float(iat) + LOGOUT_TOKEN_MAX_AGE_S + 2 * CLOCK_SKEW_S}
+    until_ts = float(iat) + LOGOUT_TOKEN_MAX_AGE_S + 2 * CLOCK_SKEW_S
+    return {
+        "iss": iss,
+        "sub": sub,
+        "sid": sid[:256],
+        "jti": jti.strip(),
+        "until": dt.datetime.fromtimestamp(until_ts, tz=dt.timezone.utc),
+    }
 
 
 def verify_logout_token(
@@ -872,13 +956,11 @@ def verify_logout_token(
     jwks_override: dict | None = None,
     now: float | None = None,
 ) -> dict:
-    """Validate an OpenID Connect Back-Channel Logout 1.0 logout token; return `{"iss", "sub", "sid", "jti", "until"}`.
+    """Validate an OpenID Connect Back-Channel Logout 1.0 logout token using PyJWT.
 
-    Everything that needs no network is checked first, on the token as sent: its shape, `typ`, the algorithm (in
-    SUPPORTED_ALGS), `iss` (the configured issuer), `aud` (our client_id), `iat` (at most LOGOUT_TOKEN_MAX_AGE_S old,
-    not in the future), `exp` (when present), `events` (the back-channel logout event), `sid` or `sub`, no `nonce`,
-    a `jti` not seen before and room in the replay store. Only then are the provider's keys looked up (cached) and
-    the signature checked. The jti is recorded by `remember_logout_jti` after the revoke. Any failure raises OidcError.
+    Everything that needs no network is checked first (shape, `typ`, `alg`, `crit`, `iss`, `aud`, `iat`, `exp`,
+    `nbf`, `events`, `sid`/`sub`, no `nonce`, `jti`) so bad tokens trigger zero outbound calls. Only then are the
+    provider's keys fetched (cached via `egress.py`) and verified with PyJWT.
     """
     if not isinstance(logout_token, str) or not logout_token.strip():
         raise OidcError("logout_token is required")
@@ -886,39 +968,35 @@ def verify_logout_token(
     client_id = str(cfg.get("client_id") or "").strip()
     if not client_id:
         raise OidcError("OIDC client_id is not configured")
-    now = time.time() if now is None else now
-    parts = token.split(".")
-    if len(parts) != 3:
-        raise OidcError("Malformed logout token")
+    check_now = time.time() if now is None else float(now)
+
+    jwt_mod, _ = _import_pyjwt()
+    _check_header(jwt_mod, token, allowed_typ=_LOGOUT_ALLOWED_TYP)
     try:
-        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
-        unverified = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
-    except OidcError:
-        raise
+        unverified = jwt_mod.decode(
+            token,
+            options={"verify_signature": False, "verify_exp": False, "verify_nbf": False, "verify_aud": False},
+        )
     except Exception as exc:
         raise OidcError(f"Malformed logout token: {exc}") from exc
-    if not isinstance(header, dict) or not isinstance(unverified, dict):
+    if not isinstance(unverified, dict):
         raise OidcError("Malformed logout token")
-    typ = str(header.get("typ") or "").strip().lower()
-    if typ and typ not in ("logout+jwt", "application/logout+jwt", "jwt"):
-        raise OidcError(f"Unexpected logout token type: {typ!r}")
-    if header.get("alg") not in SUPPORTED_ALGS:
-        raise OidcError(f"Unsupported logout token signing algorithm: {header.get('alg')!r}")
+
     configured_issuer = str(cfg.get("issuer_url") or "").strip().rstrip("/")
-    first = _check_logout_claims(unverified, client_id, configured_issuer, now)
-    live = _live_logout_jti(now)
-    if _logout_jti_key(first["iss"], first["jti"]) in live:
-        raise OidcError("logout token replayed")
-    if len(live) >= MAX_LOGOUT_JTI:
-        raise OidcError("too many recent logout tokens; replay store is full")
+    _check_logout_claims(unverified, client_id, configured_issuer, check_now)
 
     allow_private_ip = bool(cfg.get("allow_private_ip", False))
     expected_issuer = configured_issuer
     jwks_uri = str(cfg.get("jwks_uri") or "").strip()
     if jwks_override is None and not jwks_uri:
         issuer_url = str(cfg.get("issuer_url") or "")
-        disc = _cached_fetch("disc", issuer_url, DISCOVERY_CACHE_S, lambda: discover(
-            issuer_url, ca_pem=ca_pem, opener=opener, allow_private_ip=allow_private_ip), now)
+        disc = _cached_fetch(
+            "disc",
+            issuer_url,
+            DISCOVERY_CACHE_S,
+            lambda: discover(issuer_url, ca_pem=ca_pem, opener=opener, allow_private_ip=allow_private_ip),
+            check_now,
+        )
         jwks_uri = str(disc["jwks_uri"])
         if not expected_issuer and disc.get("issuer"):
             expected_issuer = str(disc["issuer"]).strip().rstrip("/")
@@ -928,13 +1006,87 @@ def verify_logout_token(
     def _keys(refresh: bool = False) -> dict:
         if jwks_override is not None:
             return jwks_override
-        return _cached_fetch("jwks", jwks_uri, JWKS_CACHE_S, lambda: _fetch_json(
-            jwks_uri, ca_pem=ca_pem, opener=opener, allow_private_ip=allow_private_ip), now, refresh=refresh)
+        return _cached_fetch(
+            "jwks",
+            jwks_uri,
+            JWKS_CACHE_S,
+            lambda: _fetch_json(jwks_uri, ca_pem=ca_pem, opener=opener, allow_private_ip=allow_private_ip),
+            check_now,
+            refresh=refresh,
+        )
+
+    def _decode_with(jwks_doc: dict) -> dict:
+        _, verified = _verify_jwt(
+            token,
+            jwks_doc,
+            audience=client_id,
+            expected_issuer=expected_issuer,
+            require_claims=["iat", "iss", "aud", "jti", "events"],
+            verify_exp="exp" in unverified,
+            allowed_typ=_LOGOUT_ALLOWED_TYP,
+            now=now,
+        )
+        return verified
 
     try:
-        _, claims = _verify_jwt_signature(token, _keys())
+        claims = _decode_with(_keys())
     except OidcError as exc:
         if "No matching JWK" not in str(exc) or jwks_override is not None:
             raise
-        _, claims = _verify_jwt_signature(token, _keys(refresh=True))      # the provider may have rolled its key
-    return _check_logout_claims(claims, client_id, expected_issuer, now)
+        claims = _decode_with(_keys(refresh=True))      # the provider may have rolled its key
+    return _check_logout_claims(claims, client_id, expected_issuer, check_now)
+
+
+def process_backchannel_logout(
+    logout_token: str,
+    cfg: dict,
+    ca_pem: str = "",
+    *,
+    opener=None,
+    jwks_override: dict | None = None,
+    now: float | None = None,
+) -> dict:
+    """Verify an OIDC back-channel logout token, atomically claim its JTI, and revoke matching sessions."""
+    from .store import get as get_store
+    from .store.repos import federation as federation_repo
+    from .store.repos import sessions as sessions_repo
+    from .store.repos import users as users_repo
+
+    claims = verify_logout_token(
+        logout_token,
+        cfg,
+        ca_pem=ca_pem,
+        opener=opener,
+        jwks_override=jwks_override,
+        now=now,
+    )
+    st = get_store("service")
+    if st.write is None:
+        raise OidcError("OIDC logout store is not writable")
+
+    jti_hash = _logout_jti_hash(claims["iss"], claims["jti"])
+    until_dt = _until_datetime(claims["until"])
+    revoked = 0
+
+    with st.write.task("signin") as tx:
+        claimed = federation_repo.oidc_jti_claim(tx, jti_hash, until_dt)
+        if not claimed:
+            raise OidcError("logout token replayed")
+        if claims["sid"]:
+            revoked += sessions_repo.revoke_by_sid(tx, "oidc", claims["sid"])
+        elif claims["sub"]:
+            revoked += sessions_repo.revoke_by_sid(tx, "oidc", claims["sub"])
+
+    if claims["sub"] and not claims["sid"] and revoked == 0:
+        from .store.errors import PermissionDenied
+
+        try:
+            with st.read.task("status") as rtx:
+                user = users_repo.get_by_federated(rtx, "oidc", claims["iss"], claims["sub"])
+        except PermissionDenied:
+            user = None
+        if user is not None:
+            with st.write.task("maintenance") as mtx:
+                revoked += sessions_repo.revoke_user(mtx, user.id)
+
+    return {**claims, "revoked": revoked}
