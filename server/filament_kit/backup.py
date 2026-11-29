@@ -584,12 +584,22 @@ def _walk(w: _Writer) -> None:
 SPOOLMAN_USER = "spoolman"
 
 
-def _open_fds() -> set[str] | None:
-    """The descriptor numbers this process has open (Linux), None where /proc does not say."""
+def _fds_on(st: os.stat_result) -> set[str] | None:
+    """This process's descriptors (Linux) open on the file `st` saw, None where /proc does not say. By the file, not
+    the number: a number freed (the listing's own) may be the next one SQLite gets."""
     try:
-        return set(os.listdir("/proc/self/fd"))
+        names = os.listdir("/proc/self/fd")
     except OSError:
         return None
+    out = set()
+    for n in names:
+        try:
+            got = os.fstat(int(n))
+        except (OSError, ValueError):
+            continue
+        if (got.st_dev, got.st_ino) == (st.st_dev, st.st_ino):
+            out.add(n)
+    return out
 
 
 def _spoolman_pin(db: Path) -> os.stat_result | None:
@@ -623,20 +633,12 @@ def _spoolman_pin(db: Path) -> os.stat_result | None:
 def _sqlite_pinned(db: Path, pinned: os.stat_result | None) -> sqlite3.Connection:
     """A read-only connection to `db`, checked to have opened the very file `pinned` (SQLite opens by name, so a name
     swapped after the look is caught here: the file it holds open must be the one that was looked at)."""
-    before = _open_fds() if pinned is not None else None
+    before = _fds_on(pinned) if pinned is not None else None
     src = sqlite3.connect(f"file:{db}?mode=ro", uri=True)       # an online copy: Spoolman may be writing
     try:
         src.execute("SELECT count(*) FROM sqlite_master").fetchone()       # SQLite opens the file now
-        if before is not None:
-            now = _open_fds() or set()
-            same = False
-            for n in now - before:
-                try:
-                    got = os.fstat(int(n))
-                except (OSError, ValueError):
-                    continue
-                same = same or (got.st_dev, got.st_ino) == (pinned.st_dev, pinned.st_ino)
-            if not same:
+        if before is not None and pinned is not None:
+            if not (_fds_on(pinned) or set()) - before:
                 raise BackupError("the Spoolman database changed while it was being opened; no backup was written")
     except BaseException:
         src.close()

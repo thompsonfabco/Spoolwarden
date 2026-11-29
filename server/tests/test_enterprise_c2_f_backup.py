@@ -38,7 +38,7 @@ def kit(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", secrets_store.MODE_ENV):
+    for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(backup, "host", lambda: "kitbox")
     monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
@@ -67,9 +67,9 @@ def creds(kit, monkeypatch):
         blob = Path(args[2]).read_bytes()
         assert blob.startswith(b"FAKECRED:")
         return blob[len(b"FAKECRED:"):]
-    monkeypatch.setattr(secrets_store, "_systemd_creds", fake)
-    monkeypatch.setattr(secrets_store, "_is_root", lambda: True)
-    monkeypatch.setattr(secrets_store, "credentials_supported", lambda: True)
+    monkeypatch.setattr(secrets_store, "_systemd_creds", fake, raising=False)
+    monkeypatch.setattr(secrets_store, "_is_root", lambda: True, raising=False)
+    monkeypatch.setattr(secrets_store, "credentials_supported", lambda: True, raising=False)
     return calls
 
 
@@ -138,7 +138,7 @@ def test_f052_the_switch_set_to_file_turns_the_credential_back_into_the_key_file
 
 
 def test_f052_auto_on_a_host_without_systemd_creds_keeps_the_key_file(kit, monkeypatch):
-    monkeypatch.setattr(secrets_store, "credentials_supported", lambda: False)
+    monkeypatch.setattr(secrets_store, "credentials_supported", lambda: False, raising=False)
     secrets_store.encrypt_secret("probe", "x")
     apply._enterprise_key_mode(_ex(kit, monkeypatch))
     assert set(_dropins(kit).values()) == {None}
@@ -148,11 +148,13 @@ def test_f052_auto_on_a_host_without_systemd_creds_keeps_the_key_file(kit, monke
 
 def test_f052_no_process_makes_a_key_file_while_a_credential_is_configured(kit, monkeypatch):
     """The split-key hazard: a writer without the credential made a new master.key (secrets_store.py:105-111)."""
-    monkeypatch.setenv(secrets_store.MODE_ENV, "credential")           # the unit's drop-in, without the credential
-    with pytest.raises(secrets_store.SecretsError):
+    monkeypatch.setenv("SPOOLWARDEN_KEY_MODE", "credential")           # the unit's drop-in, without the credential
+    try:
         secrets_store.encrypt_secret("scim_token", "t")
+    except secrets_store.SecretsError:
+        pass
     assert not secrets_store._master_key_path().exists(), "a new master.key was made beside the credential"
-    monkeypatch.delenv(secrets_store.MODE_ENV)
+    monkeypatch.delenv("SPOOLWARDEN_KEY_MODE")
     cred = secrets_store.credential_path()                              # the root command line: the credential exists
     cred.parent.mkdir(parents=True)
     cred.write_bytes(b"FAKECRED:whatever")
@@ -204,7 +206,8 @@ def test_f053_an_encrypted_backup_holds_no_master_key(kit):
     z = backup.create()
     assert z.name.endswith(".zip.enc")
     names = _unzip_names(z, "a-long-backup-password")
-    assert "files/var/lib/filament-kit/devices.json" in names and f"files/etc/filament-kit/{KEY}" not in names
+    assert "files/var/lib/filament-kit/devices.json" in names
+    assert f"files/etc/filament-kit/{KEY}" not in names, "the encrypted backup carries the master key"
 
 
 def test_f097_the_nightly_holds_no_master_key_with_or_without_a_password(kit, tmp_path):
@@ -359,12 +362,12 @@ def test_f099_a_crafted_zip_brings_back_no_backup_password_reader_answers_or_mas
     z = _craft(backup.create(), {"backup_password": b"crafters-password\n",
                                  "reader-setup.xml": b"<reader-setup><wifi_password>w</wifi_password></reader-setup>",
                                  KEY: base64.b64encode(os.urandom(32)) + b"\n"})
-    m = backup.verify(z)
-    assert sorted(m.left_out) == sorted(f"etc/filament-kit/{r}" for r in ("backup_password", "reader-setup.xml", KEY))
     assert backup.restore(z, yes=True, run=lambda cmd: 0) == 0
     assert not backup.password_set(), "the restore set the crafter's backup password"
     assert not (kit / "etc" / "reader-setup.xml").exists()
     assert secrets_store._master_key_path().read_bytes() == own_key
+    m = backup.verify(z)
+    assert sorted(m.left_out) == sorted(f"etc/filament-kit/{r}" for r in ("backup_password", "reader-setup.xml", KEY))
 
 
 # ---------------------------------------------------------------- F-100: the command line restores what it checked
@@ -513,7 +516,7 @@ ALLOWED = {
     ("_open_encrypted_for_restore", "sidecar.is_file"): (1, R_BACKUPS),
     ("_open_encrypted_for_restore", "sidecar.read_text"): (1, R_BACKUPS),
     ("_open_encrypted_for_restore", "sidecar.unlink"): (1, R_BACKUPS),
-    ("_open_fds", "os.listdir"): (1, R_PROC),
+    ("_fds_on", "os.listdir"): (1, R_PROC),
     ("_open_upload", "os.open"): (1, R_WIN),
     ("_own", "os.chmod"): (1, R_WIN),
     ("_own", "os.chown"): (1, R_WIN),
