@@ -428,7 +428,6 @@ _SCHEMAS: dict[str, dict] = {
                            "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
                            "filter": _n_raw(1024)},
     "enterprise_approver_check": dict(_USER_REF),
-    "enterprise_oidc_logout_target": {"logout_token": _n_raw(8192), "jwks": _n_obj},
     "enterprise_sso_status": {},
     "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
                                 "changes": _n_list(_n_obj, 500), "grant_ref": _n_raw(256)},
@@ -5005,34 +5004,6 @@ def _enterprise_approver_check(req: dict) -> dict:
     return {"approver": ok}
 
 
-def _enterprise_oidc_logout_target(req: dict) -> dict:
-    """For the kit server's OIDC back-channel logout: the helper verifies the raw logout token itself (signature, iss,
-    aud, iat/exp, events, sid/sub, no nonce) for the configured provider and answers only the account id of its
-    subject. The helper has no network (PrivateNetwork), so the provider's keys come with the request (`jwks`, the
-    document the kit server fetched); see the report: the claims and freshness bind the lookup to a real token."""
-    from .enterprise import oidc_auth
-    token = req.get("logout_token")
-    jwks = req.get("jwks")
-    if not isinstance(token, str) or not token.strip() or not isinstance(jwks, dict):
-        raise Refused(400, "logout_token and jwks are required")
-    with _store().read.helper() as tx:
-        pol = _pg_load_policy(tx)
-    if not (pol.get("toggles") or {}).get("oidc_sso"):
-        raise Refused(403, "OIDC sign-in is off")
-    cfg = pol.get("oidc") or {}
-    try:
-        claims = oidc_auth.verify_logout_token(token, cfg, jwks_override=jwks)
-    except oidc_auth.OidcError as e:
-        raise Refused(400, str(e)) from e
-    subject = str(claims.get("sub") or "")
-    issuer = str(cfg.get("issuer_url") or "").strip().rstrip("/")
-    if not subject or not issuer:
-        return {"user_id": None}
-    with _store().read.helper() as tx:
-        rec = _repos().users.get_by_federated(tx, "oidc", issuer, subject)
-    return {"user_id": rec.id if rec is not None else None}
-
-
 _LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id")
 
 
@@ -5115,7 +5086,6 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_service_account_op": _enterprise_service_account_op,
        "enterprise_scim_op": _enterprise_scim_op,
        "enterprise_approver_check": _enterprise_approver_check,
-       "enterprise_oidc_logout_target": _enterprise_oidc_logout_target,
        "enterprise_sso_status": _enterprise_sso_status,
        "enterprise_ldap_sync_op": _enterprise_ldap_sync_op,
        "enterprise_sessions_revoke_all": _enterprise_sessions_revoke_all,
@@ -5138,7 +5108,6 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_change_password",      # authenticated user self-service password change without setup code
                "enterprise_scim_op",              # SCIM bearer-token authenticated user provisioning
                "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
-               "enterprise_oidc_logout_target",   # the account id of a logout token the helper verified itself
                "enterprise_sso_status",           # one boolean: is a SCIM token set (asked on every SSO page load)
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
 

@@ -1048,13 +1048,15 @@ def process_backchannel_logout(
     jwks_override: dict | None = None,
     now: float | None = None,
 ) -> dict:
-    """Verify an OIDC back-channel logout token, atomically claim its JTI, and revoke matching sessions."""
-    from . import sessions
-    from .auth import helper_client
+    """Verify an OIDC back-channel logout token, atomically claim its JTI, and revoke matching sessions.
+
+    The token is verified here with the kit's own pinned key fetch (`verify_logout_token`); the JTI claim and the
+    revocation then run in one `signin` transaction. A token naming a `sid` ends that session; one naming only a
+    `sub` ends every session of the OIDC account with that subject at the configured issuer
+    (`api.session_revoke_by_subject`)."""
     from .store import get as get_store
     from .store.repos import federation as federation_repo
     from .store.repos import sessions as sessions_repo
-    from .store.repos import users as users_repo
 
     claims = verify_logout_token(
         logout_token,
@@ -1068,33 +1070,6 @@ def process_backchannel_logout(
     if st.write is None:
         raise OidcError("OIDC logout store is not writable")
 
-    target_user_id = ""
-    if claims["sub"] and not claims["sid"]:
-        if helper_client.root_process():
-            with get_store("helper").read.helper() as rtx:
-                user = users_repo.get_by_federated(rtx, "oidc", claims["iss"], claims["sub"])
-            if user is not None:
-                target_user_id = user.id
-        else:
-            jwks_doc = jwks_override
-            if jwks_doc is None:
-                jwks_uri = str(cfg.get("jwks_uri") or "").strip()
-                if jwks_uri:
-                    with _LOGOUT_KEY_LOCK:
-                        hit = _LOGOUT_KEY_CACHE.get(("jwks", jwks_uri))
-                        if hit is not None:
-                            jwks_doc = hit[1]
-            if isinstance(jwks_doc, dict):
-                try:
-                    found = helper_client.call(
-                        "enterprise_oidc_logout_target",
-                        {"logout_token": logout_token, "jwks": jwks_doc},
-                    )
-                    target_user_id = str(found.get("user_id") or "")
-                except helper_client.HelperRefused as exc:
-                    if exc.status >= 500:
-                        raise OidcError(exc.error) from exc
-
     jti_hash = _logout_jti_hash(claims["iss"], claims["jti"])
     until_dt = _until_datetime(claims["until"])
     revoked = 0
@@ -1105,10 +1080,7 @@ def process_backchannel_logout(
             raise OidcError("logout token replayed")
         if claims["sid"]:
             revoked += sessions_repo.revoke_by_sid(tx, "oidc", claims["sid"])
-        elif not target_user_id and claims["sub"]:
-            revoked += sessions_repo.revoke_by_sid(tx, "oidc", claims["sub"])
-
-    if target_user_id and not claims["sid"]:
-        revoked += sessions.revoke_user_sessions(target_user_id)
+        elif claims["sub"]:
+            revoked += sessions_repo.revoke_by_subject(tx, claims["iss"], claims["sub"])
 
     return {**claims, "revoked": revoked}
