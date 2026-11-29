@@ -1097,7 +1097,7 @@ def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = d
         return None, []
     proxy = egress.proxy_from_policy(pol)
     notes: list[str] = []
-    targets = egress.endpoints(pol, discover=None if proxy else discover, notes=notes)
+    targets = egress.endpoints(pol, discover=None if proxy else discover, notes=notes, failed=failed)
     if proxy:
         targets = [("network.egress_proxy", proxy[0]), *[t for t in targets if t[0] == "ldap.url"]]
     addrs: list[str] = []
