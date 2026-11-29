@@ -8,6 +8,8 @@ registers them at runtime through `enterprise.auth.registry`, and proves they wo
 - Kit API generic factor routes (`/api/auth/factors`, `/api/auth/factor/begin`, `/api/auth/factor/verify`)
 - Hub Setup Console generic factor routes (`/auth/factors`, `/auth/factor/begin`, `/auth/factor/verify`)
 Plus a static core-file-list guard confirming zero mentions of dummy provider IDs and zero core changes.
+Both dummies are helper-verified (`verifier="helper"`): the kit forwards the proof through `enterprise_factor_verify`
+and the root helper runs the provider's own `verify`, the only way a factor counts for a local account.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ from filament_kit import api, config, pairing, setup_helper, setup_page
 from filament_kit.enterprise import policy, sessions, users
 from filament_kit.enterprise.auth import helper_client, policy_eval, registry, signin
 from filament_kit.enterprise.auth.pending import PendingSignIn
+from filament_kit.enterprise.auth.providers import in_helper_context
 from filament_kit.enterprise.auth.types import (
     AccountRef,
     AuthenticatorProvider,
@@ -51,20 +54,56 @@ CORE_FILES = (
     "enterprise/auth/restrictions.py",
     "enterprise/auth/signin.py",
     "enterprise/auth/types.py",
+    "setup_helper.py",
 )
 
 DUMMY_FIRST_SECRET = "dummy-first-assertion-ok"
 DUMMY_SECOND_SECRET = "dummy-second-assertion-ok"
 
 
+def _verify_through_helper(
+    prov: Any,
+    pending: PendingSignIn,
+    account: AccountRef | None,
+    proof: dict[str, Any],
+    client: ClientContext,
+) -> FactorResult:
+    """The kit side of a helper-verified dummy, as providers/totp.py does it: only the provider's own proof fields go
+    to `enterprise_factor_verify`; the helper runs the provider's `verify` as root and answers the account."""
+    fields: dict[str, Any] = {
+        "pending_ref": pending.ref,
+        "provider": prov.id,
+        "proof": {k: proof[k] for k in prov.ui.fields if k in proof},
+        "client_ip": client.client_ip,
+    }
+    username = str(proof.get("username") or "").strip()
+    if username:
+        fields["username"] = username
+    if account is not None and account.id:
+        fields["user_id"] = account.id
+    reply = helper_client.call("enterprise_factor_verify", fields, client=client.client_ip)
+    if not reply.get("verified"):
+        raise helper_client.HelperRefused(401, "invalid credentials", code="invalid_credentials")
+    return FactorResult(
+        provider_id=prov.id,
+        kind=prov.kind,
+        amr=tuple(reply.get("amr") or ()),
+        phishing_resistant=bool(reply.get("phishing_resistant", False)),
+        credential_id=reply.get("credential_id") or None,
+        verified_by="helper",
+        auth_time=datetime.now(timezone.utc),
+        account_id=reply.get("user_id") or (account.id if account is not None else None),
+    )
+
+
 class DummyFirstFactorProvider:
-    """Test-only first-factor possession provider (phishing-resistant, kit-side verifier)."""
+    """Test-only first-factor possession provider (phishing-resistant, helper-verified)."""
 
     id = "dummy_first"
     kind = Kind.POSSESSION
     roles = frozenset({"first"})
     phishing_resistant = True
-    verifier = "kit"
+    verifier = "helper"
     credential_type = None
     events = EventSpec(
         login_kind="auth.login",
@@ -106,11 +145,10 @@ class DummyFirstFactorProvider:
         pol: dict[str, Any],
         client: ClientContext,
     ) -> FactorResult:
-        if proof.get("assertion") != DUMMY_FIRST_SECRET:
-            raise ValueError("bad_dummy_first")
-        uname = str(proof.get("username") or (account.username if account else "")).strip()
-        rec = users.get_by_username(uname)
-        if rec is None or not rec.get("active", True):
+        if not in_helper_context():
+            return _verify_through_helper(self, pending, account, proof, client)
+        # as root: the helper resolved the account the kit named
+        if account is None or not account.active or proof.get("assertion") != DUMMY_FIRST_SECRET:
             raise ValueError("bad_dummy_first")
         return FactorResult(
             provider_id=self.id,
@@ -118,9 +156,9 @@ class DummyFirstFactorProvider:
             amr=("hwk",),
             phishing_resistant=True,
             credential_id=None,
-            verified_by="kit",
+            verified_by="helper",
             auth_time=datetime.now(timezone.utc),
-            account_id=rec["id"],
+            account_id=account.id,
         )
 
     def enrol_begin(self, account: AccountRef, ctx: dict[str, Any], pol: dict[str, Any]) -> EnrolChallenge:
@@ -151,13 +189,13 @@ class DummyFirstFactorProvider:
 
 
 class DummySecondFactorProvider:
-    """Test-only second-factor inherence provider (phishing-resistant)."""
+    """Test-only second-factor inherence provider (phishing-resistant, helper-verified)."""
 
     id = "dummy_second"
     kind = Kind.INHERENCE
     roles = frozenset({"second"})
     phishing_resistant = True
-    verifier = "kit"
+    verifier = "helper"
     credential_type = None
     events = EventSpec(
         login_kind="auth.login",
@@ -201,7 +239,9 @@ class DummySecondFactorProvider:
         pol: dict[str, Any],
         client: ClientContext,
     ) -> FactorResult:
-        if proof.get("biometric_token") != DUMMY_SECOND_SECRET:
+        if not in_helper_context():
+            return _verify_through_helper(self, pending, account, proof, client)
+        if account is None or proof.get("biometric_token") != DUMMY_SECOND_SECRET:
             raise ValueError("bad_dummy_second")
         return FactorResult(
             provider_id=self.id,
@@ -209,9 +249,9 @@ class DummySecondFactorProvider:
             amr=("bio",),
             phishing_resistant=True,
             credential_id=None,
-            verified_by="kit",
+            verified_by="helper",
             auth_time=datetime.now(timezone.utc),
-            account_id=account.id if account else pending.user_id,
+            account_id=account.id,
         )
 
     def enrol_begin(self, account: AccountRef, ctx: dict[str, Any], pol: dict[str, Any]) -> EnrolChallenge:
@@ -324,7 +364,7 @@ def test_dummy_providers_register_and_pass_policy_eval(dummy_providers):
         kind=p1.kind,
         amr=("hwk",),
         phishing_resistant=True,
-        verified_by="kit",
+        verified_by="helper",
         auth_time=datetime.now(timezone.utc),
         account_id=acct.id,
     )
@@ -344,7 +384,7 @@ def test_dummy_providers_register_and_pass_policy_eval(dummy_providers):
         kind=p2.kind,
         amr=("bio",),
         phishing_resistant=True,
-        verified_by="kit",
+        verified_by="helper",
         auth_time=datetime.now(timezone.utc),
         account_id=acct.id,
     )

@@ -251,11 +251,14 @@ CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "ac
 # credential kind of KINDS or named here as no credential. A new one fails test_p7_every_minted_secret_is_classified.
 NOT_CREDENTIALS = {
     "backup.py:_put_spoolman_db": "a temporary file name",
+    "backup_io.py:write_atomic": "a temporary file name",
     "bridge/calib3mf.py:run_name": "a print job name",
     "bridge/connection.py:start": "a printer job id",
     "bridge/klipper/manual.py:start": "a printer job id",
     "bridge/manual.py:start": "a printer job id",
     "demo/__init__.py:start": "a temporary file name",
+    "enterprise/ldap_auth.py:save_stopped_sync_snapshot": "an LDAP stopped-pass snapshot row id (confirm only checks "
+                                                          "it names the reviewed pass; it grants nothing)",
     "enterprise/mfa.py:_hash_recovery_code": "a salt",
     "enterprise/mfa.py:generate_totp_secret": "the second factor's seed (its state is the account's MFA state)",
     "enterprise/oidc_auth.py:build_auth_url": "state, nonce and verifier of one OIDC round trip (10 min, single use, "
@@ -279,6 +282,8 @@ NOT_CREDENTIALS = {
     "enterprise/users.py:create_user": "an account id",
     "enterprise/users.py:upsert_external_user": "an account id",
     "enterprise/users.py:new_device_marker": "a counter hint (P9), never accepted as a sign-in",
+    "enterprise/users.py:sign_device_marker": "the public nonce of a signed device marker: a counter hint (P9), never "
+                                              "accepted as a sign-in; the HMAC over it is what is checked",
     "enterprise/mfa.py:issue_enrol_code": "enrol_code",
     "enterprise/mfa.py:generate_recovery_codes": "recovery_code",
     "event_sink.py:new_batch": "a batch id",
@@ -297,6 +302,7 @@ NOT_CREDENTIALS = {
     "setup_code.py:_write": "a temporary file name",
     "setup_console/enterprise_tab.py:_oidc_refused": "an error reference",
     "setup_console/enterprise_tab.py:_refuse": "an error reference",
+    "setup_console/enterprise_tab.py:oidc_backchannel_logout": "an error reference",
     "setup_console/enterprise_tab.py:_pkce_consent_reply": "the consent record: 5 minutes, bound to the browser; it "
                                                           "becomes a pkce_code, re-checked there",
     "setup_console/enterprise_tab.py:scim_token": "scim_token",
