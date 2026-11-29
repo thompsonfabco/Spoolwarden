@@ -7239,6 +7239,9 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   'Let the setup code stand in for a login once an admin exists (break-glass), or stop it (root)', '(none)'),
  ('`enterprise egress [--proxy HOST:PORT \\| --no-proxy]`',
   'Rewrite the kit service outbound allow-list from the enterprise endpoints, or set or clear its egress proxy (root)',
+  '(none)'),
+ ('`enterprise ldap-claim <old-host> [-y]`',
+  'The LDAP server was renamed: re-key the accounts of its old host to the directory configured now (root)',
   '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),

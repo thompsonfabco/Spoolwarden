@@ -735,7 +735,7 @@ def test_p3_the_class_test_catches_planted_strays():
                     owner[node] = fn.name
         trees.append((rel, tree, owner))
     kinds = sorted(line.rsplit(" ", 1)[1] for line in _p3_strays(trees))
-    assert kinds == ["concatenation", "concatenation", "f-string", "format", "join"], kinds
+    assert kinds == ["concatenation", "f-string", "format", "join"], kinds        # one finding per planted id
 
 
 # ---------------------------------------------------------------------------
