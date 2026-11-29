@@ -202,23 +202,30 @@ def _run_pg_cmd(
     run_as: str | None = None,
     timeout: int = 60,
     check: bool = True,
+    capture: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["LC_ALL"] = "C"
     for var in ("PGHOST", "PGPORT", "PGUSER", "PGDATABASE", "PGPASSWORD", "PGPASSFILE", "PGOPTIONS", "PGSERVICE"):
         env.pop(var, None)
     kwargs: dict[str, Any] = {
-        "capture_output": True,
-        "text": True,
+        "stdin": subprocess.DEVNULL,
+        "close_fds": True,
         "timeout": timeout,
         "env": env,
         "check": False,
     }
+    if capture:
+        kwargs["capture_output"] = True
+        kwargs["text"] = True
+    else:
+        kwargs["stdout"] = subprocess.DEVNULL
+        kwargs["stderr"] = subprocess.DEVNULL
     if run_as and not sys.platform.startswith("win"):
         kwargs["user"] = run_as
     proc = subprocess.run(cmd, **kwargs)
     if check and proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
+        detail = ((proc.stderr or "") or (proc.stdout or "")).strip()
         raise RuntimeError(f"command {' '.join(cmd)} failed ({proc.returncode}): {detail}")
     return proc
 
@@ -265,7 +272,7 @@ class PgCluster:
             f"-p {self.port} "
             "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c timezone=UTC"
         )
-        _run_pg_cmd(
+        proc = _run_pg_cmd(
             [
                 str(_exe(self.bin_dir, "pg_ctl")),
                 "-D",
@@ -281,8 +288,14 @@ class PgCluster:
             ],
             run_as=self.run_as,
             timeout=timeout + 15,
-            check=True,
+            check=False,
+            capture=False,
         )
+        if proc.returncode != 0:
+            tail = ""
+            if self.log_path.is_file():
+                tail = self.log_path.read_text(encoding="utf-8", errors="replace")[-4000:].strip()
+            raise RuntimeError(f"pg_ctl start failed ({proc.returncode}): {tail}")
 
     def stop(self, mode: str = "immediate", timeout: int = 15) -> None:
         if self.data_dir is None or not self.data_dir.is_dir():
