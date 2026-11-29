@@ -15,6 +15,7 @@ The page's CSP allows only its own script and style; the script never puts serve
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -163,7 +164,7 @@ def _colours(shared: dict) -> dict:
 
 class IntakeApp:
     def __init__(self, tools: Tools, *, public_url: str | None, lan_cidrs, claude=None, kit_api=None, host_ok=None,
-                 push: bool = True, host_refusal=None):
+                 push: bool = True, host_refusal=None, store_process: str | None = None):
         """`public_url`: the web unit's address (its Origin is the only one a POST may carry); None in the kit server,
         where the page is opened by the server's own names and a POST carries that same page's Origin. `host_ok`
         (the kit server): the setup page's Host rule, checked with the address on every route. `push`: the Printers
@@ -172,6 +173,7 @@ class IntakeApp:
         # the intake history lives in the kit server's state: only the page the kit server serves itself (no public
         # URL: home network, this process) records and shows it; the web module's page is another process and user
         self.history = public_url is None
+        self._store_process = store_process or ("web" if public_url else "service")
         self.nets = lan.parse_lan(lan_cidrs)
         u = urlparse(public_url) if public_url else None
         self.origin = f"{u.scheme}://{u.netloc}" if u else None
@@ -249,7 +251,7 @@ class IntakeApp:
             ("/intake/labels.js", self.asset, ["GET"]),
             ("/intake/labels", self.labels_page, ["GET"]),            # the print page
             ("/intake/labels/page.css", self.labels_paper, ["GET"]),  # its paper, per size
-            ("/intake/sw.js", self.api(self.service_worker), ["GET"]),   # scope is the app; Printers tab or not
+            ("/intake/sw.js", self.service_worker, ["GET"]),   # scope is the app; static script, no session cookie needed
             ("/intake/signin.js", self.asset, ["GET"]),   # the sign-in page's Show button (auth.py, web unit)
             ("/intake/shared/{name}", self.shared_asset, ["GET"]),
             ("/intake/icon.png", self.icon_route, ["GET"]),
@@ -551,33 +553,115 @@ class IntakeApp:
         data = self._cached_kit("hub", "/api/hub", 10)      # the Hub's own object carries `demo`; the web token may read it
         return isinstance(data, dict) and data.get("demo") is True
 
-    def _enterprise_login_required(self) -> bool:
-        cfg = self.tools.cfg()
-        if "enterprise" not in modules.enabled(cfg):
+    @staticmethod
+    def _is_store_unavailable(exc: BaseException) -> bool:
+        try:
+            from ..enterprise.store.errors import StoreUnavailable
+            return isinstance(exc, StoreUnavailable)
+        except Exception:  # noqa: BLE001
             return False
-        from .. import enterprise
-        return bool(enterprise.policy.get_toggles().get("multiuser_login"))
+
+    def _db_unavailable_page(self) -> HTMLResponse:
+        return HTMLResponse(pages.db_unavailable(self.shared, self.base), 503, headers=HEADERS)
 
     @staticmethod
-    def _session_user(request: Request) -> dict | None:
+    def _db_unavailable_json() -> JSONResponse:
+        from ..station.page import catalogue_text
+
+        msg = catalogue_text(
+            "ent_db_unavailable_banner",
+            "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+        )
+        return JSONResponse(
+            {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": msg},
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @staticmethod
+    def _rel_path(request: Request) -> str | None:
+        root_path = (request.scope.get("root_path") or "").rstrip("/")
+        raw_path = request.scope["path"]
+        if root_path and not (raw_path == root_path or raw_path.startswith(root_path + "/")):
+            return None
+        return raw_path[len(root_path):] if root_path else raw_path
+
+    def _public_policy(self):
+        """Read `ctx.public_policy()` via this unit's read handle (`sw_web_r` or `sw_service_r`).
+        Returns None when the Enterprise module is off or break-glass override is active; propagates
+        `StoreUnavailable` / `RestorePendingError` so callers answer HTTP 503 `ent_db_unavailable`."""
+        cfg = self.tools.cfg()
+        if "enterprise" not in modules.enabled(cfg):
+            return None
+        from ..enterprise.store import break_glass
+        if break_glass.is_active():
+            return None
+        from ..enterprise import store
+        return store.get(self._store_process).read.public_policy()
+
+    def _enterprise_login_required(self) -> bool:
+        pub = self._public_policy()
+        return pub is not None and "multiuser_login" in pub.toggles_on
+
+    @staticmethod
+    def _builtin_permissions(role_id: str) -> dict[str, int] | None:
+        from ..enterprise import rbac
+        role = rbac.BUILTIN_ROLES.get(role_id)
+        if role is None:
+            return None
+        sec_levels = role.get("sections", {})
+        fn_overrides = role.get("functions", {})
+        return {
+            fn: int(fn_overrides.get(fn, sec_levels.get(sec, rbac.NA)))
+            for sec, fns in rbac.SECTIONS.items()
+            for fn in fns
+        }
+
+    def _session_user(self, request: Request) -> dict | None:
         from ..enterprise.sessions import SESSION_COOKIE
         tok = request.cookies.get(SESSION_COOKIE)
         if not tok:
             return None
+        from ..enterprise import store
+        from ..enterprise.store.errors import StoreUnavailable
+        token_hash = hashlib.sha256(tok.encode("utf-8")).digest()
         try:
-            from ..enterprise import sessions
-            sess = sessions.validate_session(tok, touch=False)
-            # refused when the users store could not be read: the cached role and `active` are not proof (F-060)
-            if sess is None or sess.get("user_unverified"):
-                return None
-            return {
-                "id": sess["user_id"],
-                "username": sess["username"],
-                "role": sess["role"],
-                "must_change_password": bool(sess.get("must_change_password")),
-                "mfa_enroll_required": bool(sess.get("mfa_enroll_required")),
-                "active": True,
-            }
+            with store.get(self._store_process).read.user(token_hash) as (_tx, row):
+                if row is None:
+                    return None
+                restrictions = tuple(row.restrictions)
+                perms = self._builtin_permissions(row.role_id) or {}
+                principal = None
+                try:
+                    from ..enterprise.auth.types import Principal
+                    principal = Principal.from_session(row, perms)
+                except Exception:  # noqa: BLE001
+                    principal = None
+                return {
+                    "id": row.user_id,
+                    "session_id": row.session_id,
+                    "username": row.username,
+                    "source": row.source,
+                    "role": row.role_id,
+                    "role_admin_class": bool(row.role_admin_class),
+                    "kind": row.kind,
+                    "client_type": row.client_type,
+                    "auth_method": row.auth_method,
+                    "amr": list(row.amr),
+                    "aal": int(row.aal),
+                    "phishing_resistant": bool(row.phishing_resistant),
+                    "restrictions": list(restrictions),
+                    "must_change_password": "change_password" in restrictions,
+                    "mfa_enroll_required": "enrol_factor" in restrictions,
+                    "mfa_enrolled": bool(row.has_second_factor),
+                    "mfa_satisfied": int(row.aal) >= 2,
+                    "sealed": bool(row.sealed),
+                    "policy_version": int(row.policy_version),
+                    "active": True,
+                    "principal": principal,
+                }
+        except StoreUnavailable:
+            raise
         except Exception:  # noqa: BLE001 - invalid/expired session cookie -> None
             return None
 
@@ -589,16 +673,26 @@ class IntakeApp:
             pass
 
     @staticmethod
-    def _rbac_denied(user: dict, method: str, path: str) -> bool:
-        from ..enterprise import policy, rbac
-        toggles = policy.get_toggles()
-        if not (toggles.get("multiuser_login") or toggles.get("rbac")):
-            return False
+    def _rbac_denied(user: dict, method: str, path: str, *,
+                     toggles_on: frozenset[str] | set[str] | None = None) -> bool:
+        from ..enterprise import rbac
+        if toggles_on is not None:
+            if not ("multiuser_login" in toggles_on or "rbac" in toggles_on):
+                return False
+        else:
+            from ..enterprise import policy
+            toggles = policy.get_toggles()
+            if not (toggles.get("multiuser_login") or toggles.get("rbac")):
+                return False
         perm = rbac.route_permission(method, path)
         if perm is None:
             return True
         fn_key, need = perm
-        return not rbac.allows(user.get("role", ""), fn_key, need)
+        role_id = str(user.get("role") or "")
+        builtin_perms = IntakeApp._builtin_permissions(role_id)
+        if builtin_perms is not None:
+            return builtin_perms.get(fn_key, rbac.NA) < need
+        return not rbac.allows(role_id, fn_key, need)
 
     @staticmethod
     def _login_redirect(request: Request) -> RedirectResponse:
@@ -609,8 +703,19 @@ class IntakeApp:
         if not self._lan(request):
             return None, self._refusal(request)
         user = None
-        if self._enterprise_login_required():
-            user = await anyio.to_thread.run_sync(self._session_user, request)
+        try:
+            pub = await anyio.to_thread.run_sync(self._public_policy)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_store_unavailable(exc):
+                return None, self._db_unavailable_page()
+            raise
+        if pub is not None and "multiuser_login" in pub.toggles_on:
+            try:
+                user = await anyio.to_thread.run_sync(self._session_user, request)
+            except Exception as exc:  # noqa: BLE001
+                if self._is_store_unavailable(exc):
+                    return None, self._db_unavailable_page()
+                raise
             if user is None:
                 if self.origin is not None:
                     client = request.client.host if request.client else ""
@@ -625,14 +730,31 @@ class IntakeApp:
                         headers=HEADERS,
                     )
                 return None, self._login_redirect(request)
-            from .. import enterprise
-            if await anyio.to_thread.run_sync(enterprise.rbac.is_admin_role, user.get("role", "")) and await anyio.to_thread.run_sync(self._admin_allowlist_denied, request):
-                return None, self._refusal(request, reason="admin IP not allowed")
-            if user.get("must_change_password"):
-                return None, self._refusal(request, reason="password change required")
-            if user.get("mfa_enroll_required"):
-                return None, self._refusal(request, reason="MFA enrollment required")
+            if user.get("role_admin_class"):
+                try:
+                    ip_denied = await anyio.to_thread.run_sync(self._admin_allowlist_denied, request)
+                except Exception as exc:  # noqa: BLE001
+                    if self._is_store_unavailable(exc):
+                        return None, self._db_unavailable_page()
+                    raise
+                if ip_denied:
+                    return None, self._refusal(request, reason="admin IP not allowed")
+            rel_path = self._rel_path(request) or request.scope["path"]
+            user_restrictions = tuple(user.get("restrictions") or ())
+            if user_restrictions:
+                from ..enterprise.auth import restrictions as auth_restrictions
+                if not auth_restrictions.allowed_during_restriction(
+                    "web_intake", request.method, rel_path, user_restrictions
+                ):
+                    code = auth_restrictions.denial_code(user_restrictions)
+                    if code == "must_change_password":
+                        return None, self._refusal(request, reason="password change required")
+                    if code == "mfa_enroll_required":
+                        return None, self._refusal(request, reason="MFA enrollment required")
+                    return None, self._refusal(request, reason=code)
             request.state.user = user
+            if user.get("principal") is not None:
+                request.state.principal = user["principal"]
         return user, None
 
     async def page(self, request: Request):
@@ -787,34 +909,63 @@ class IntakeApp:
             if request.method in ("POST", "PATCH") and not self._origin_ok(request):
                 return JSONResponse({"error": "bad origin"}, 403)
             user = None
-            if self._enterprise_login_required():
-                user = await anyio.to_thread.run_sync(self._session_user, request)
+            try:
+                pub = await anyio.to_thread.run_sync(self._public_policy)
+            except Exception as exc:  # noqa: BLE001
+                if self._is_store_unavailable(exc):
+                    return self._db_unavailable_json()
+                raise
+            if pub is not None and "multiuser_login" in pub.toggles_on:
+                try:
+                    user = await anyio.to_thread.run_sync(self._session_user, request)
+                except Exception as exc:  # noqa: BLE001
+                    if self._is_store_unavailable(exc):
+                        return self._db_unavailable_json()
+                    raise
                 if user is None:
                     return JSONResponse({"error": "session_expired", "code": "session_expired",
                                          "message": "sign in required"}, 401)
-                from .. import enterprise
-                if await anyio.to_thread.run_sync(enterprise.rbac.is_admin_role, user.get("role", "")) and await anyio.to_thread.run_sync(self._admin_allowlist_denied, request):
-                    return JSONResponse({"error": "admin_ip_denied"}, 403)
+                if user.get("role_admin_class"):
+                    try:
+                        ip_denied = await anyio.to_thread.run_sync(self._admin_allowlist_denied, request)
+                    except Exception as exc:  # noqa: BLE001
+                        if self._is_store_unavailable(exc):
+                            return self._db_unavailable_json()
+                        raise
+                    if ip_denied:
+                        return JSONResponse({"error": "admin_ip_denied"}, 403)
                 # the path the router matched (the scope's), never the URL's text; one outside the root path is refused
-                root_path = (request.scope.get("root_path") or "").rstrip("/")
-                raw_path = request.scope["path"]
-                if root_path and not (raw_path == root_path or raw_path.startswith(root_path + "/")):
+                rel_path = self._rel_path(request)
+                if rel_path is None:
                     return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
-                rel_path = raw_path[len(root_path):] if root_path else raw_path
-                if user.get("must_change_password"):
-                    return JSONResponse({"error": "password_change_required"}, 403)
-                if user.get("mfa_enroll_required") and rel_path not in (
-                    "/auth/mfa/enroll",
-                    "/auth/mfa/confirm",
-                    "/auth/me",
-                    "/auth/logout",
-                ):
-                    return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
-                if rel_path.startswith("/intake/api/") and await anyio.to_thread.run_sync(self._rbac_denied, user, request.method, rel_path):
-                    actor = {"type": "user", "id": user["id"], "name": user["username"]}
-                    await anyio.to_thread.run_sync(self._emit_auth_denied, rel_path, request.method, actor)
-                    return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
+                user_restrictions = tuple(user.get("restrictions") or ())
+                if user_restrictions:
+                    from ..enterprise.auth import restrictions as auth_restrictions
+                    if not auth_restrictions.allowed_during_restriction(
+                        "web_intake", request.method, rel_path, user_restrictions
+                    ):
+                        code = auth_restrictions.denial_code(user_restrictions)
+                        if code == "must_change_password":
+                            return JSONResponse({"error": "password_change_required"}, 403)
+                        if code == "mfa_enroll_required":
+                            return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
+                        return JSONResponse({"error": code}, 403)
+                if rel_path.startswith("/intake/api/"):
+                    try:
+                        denied = await anyio.to_thread.run_sync(
+                            lambda: self._rbac_denied(user, request.method, rel_path, toggles_on=pub.toggles_on)
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        if self._is_store_unavailable(exc):
+                            return self._db_unavailable_json()
+                        raise
+                    if denied:
+                        actor = {"type": "user", "id": user["id"], "name": user["username"]}
+                        await anyio.to_thread.run_sync(self._emit_auth_denied, rel_path, request.method, actor)
+                        return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
                 request.state.user = user
+                if user.get("principal") is not None:
+                    request.state.principal = user["principal"]
             try:
                 if user is not None:
                     with event_sink.acting({"type": "user", "id": user["id"], "name": user["username"]}):
@@ -829,6 +980,8 @@ class IntakeApp:
             except ReadError as e:
                 return JSONResponse({"error": e.message, "read_id": e.read_id}, 502)
             except Exception as e:  # noqa: BLE001 - a refusal is shown on the phone; a crash is logged only
+                if pub is not None and self._is_store_unavailable(e):
+                    return self._db_unavailable_json()
                 from .. import http_body
                 if isinstance(e, http_body.BodyTooLarge):
                     return JSONResponse({"error": "too_large", "message": http_body.too_large_text()}, 413)

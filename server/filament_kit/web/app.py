@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import urllib.error
@@ -106,13 +107,29 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     return auth.lan_only(with_root_path(app, urlparse(public).path.rstrip("/")), lan)
 
 
+def _is_store_unavailable(exc: BaseException) -> bool:
+    try:
+        from ..enterprise.store.errors import StoreUnavailable
+        return isinstance(exc, StoreUnavailable)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def enterprise_login_required() -> bool:
-    """The Enterprise module's multi-user login is on: approving a connector then needs an administrator."""
+    """The Enterprise module's multi-user login is on: approving a connector then needs an administrator.
+
+    Uses `sw_web_r` (`ctx.public_policy()`, zero write role, zero `api.*` calls). Lets `StoreUnavailable` /
+    `RestorePendingError` propagate so `/login` returns HTTP 503 `ent_db_unavailable` and OAuth fails closed.
+    """
     from .. import modules
     if "enterprise" not in modules.enabled(config.load()):
         return False
-    from ..enterprise import policy
-    return bool(policy.get_toggles().get("multiuser_login"))
+    from ..enterprise.store import break_glass
+    if break_glass.is_active():
+        return False
+    from ..enterprise import store
+    row = store.get("web").read.public_policy()
+    return "multiuser_login" in row.toggles_on
 
 
 def hub_admin_check(kit_factory, username: str, password: str, code: str, client: str = "") -> str | None:
@@ -124,7 +141,7 @@ def hub_admin_check(kit_factory, username: str, password: str, code: str, client
 def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0) -> bool:
     """Whether the account `user_id` that approved a connector grant at `approved_at` is still an active enterprise
     administrator whose sessions the Hub has not revoked since, asked of the Hub with this unit's own token
-    (POST /api/auth/approver). False on any failure (fail closed)."""
+    (POST /api/auth/approver, so `sw_web_r` never calls `api.*`). False on any failure (fail closed, F-069)."""
     kit = kit_factory()
     req = urllib.request.Request(kit.base + "/api/auth/approver",
                                  data=json.dumps({"user_id": user_id, "approved_at": approved_at}).encode(),
@@ -137,13 +154,37 @@ def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0) -> bool
     return isinstance(r, dict) and r.get("approver") is True
 
 
+def _approval_error_key(exc: urllib.error.HTTPError) -> str:
+    try:
+        refused = json.loads(exc.read() or b"{}").get("error")
+    except (ValueError, AttributeError):
+        refused = None
+    if exc.code == 503 or refused == "ent_db_unavailable":
+        return "ent_db_unavailable_banner"
+    if refused == "admins_local_only":
+        return "ent_auth_admins_local_only_denied"
+    if refused == "admin_ip_denied":
+        return "signin_admin_ip_denied"
+    return "signin_admin_wrong"
+
+
+def _approval_session_status(token: str) -> tuple[bool, bool, str] | None:
+    """Read `(is_admin, restricted, user_id)` for an approval session via `sw_web_r` (`ctx.begin_user`)."""
+    from ..enterprise import store
+    token_hash = hashlib.sha256(token.encode("utf-8")).digest()
+    with store.get("web").read.user(token_hash) as (_tx, row):
+        if row is None:
+            return None
+        return bool(row.role_admin_class), bool(row.restrictions), row.user_id
+
+
 def hub_admin_approval(kit_factory, username: str, password: str, code: str, client: str = "") -> str | dict:
-    """An administrator's sign-in, checked by the Hub itself (its lockout, allow-list and second factor): POST
-    /api/auth/login (then /api/auth/mfa/verify with `code`), the role read back from /api/auth/me, the session ended.
-    The browser's address `client` goes with it as one more proxy hop (X-Forwarded-For, vouched for by this unit's own
-    token in X-Spoolwarden-Web-Unit), so the Hub's admin allow-list is checked against the browser, not the loopback.
-    `{"id": <account id>}` when the account is an administrator's (rbac.is_admin_role), else the catalogue key of the
-    refusal."""
+    """An administrator's sign-in, checked by the Hub itself (its lockout, allow-list and second factor, R5 relay):
+    POST /api/auth/login (then /api/auth/mfa/verify with `code`), verified via `GET /api/auth/me` and `sw_web_r`
+    `ctx.begin_user`, and the short-lived approval session ended. The browser's address `client` goes with it as one
+    more proxy hop (X-Forwarded-For, vouched for by this unit's own token in X-Spoolwarden-Web-Unit), so the Hub's
+    admin allow-list is checked against the browser, not the loopback. `{"id": <account id>}` when the account is an
+    administrator's, else the catalogue key of the refusal."""
     if not username or not password:
         return "signin_admin_wrong"
     kit = kit_factory()
@@ -162,26 +203,34 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
                 return "signin_admin_code_needed"
             r = call("POST", "/api/auth/mfa/verify", {"mfa_token": r.get("mfa_token", ""), "code": code})
     except urllib.error.HTTPError as e:
-        try:
-            refused = json.loads(e.read() or b"{}").get("error")
-        except (ValueError, AttributeError):
-            refused = None
-        return "signin_admin_ip_denied" if refused == "admin_ip_denied" else "signin_admin_wrong"
+        return _approval_error_key(e)
     except (urllib.error.URLError, OSError, ValueError):
         return "signin_admin_unreachable"
     token = r.get("token") if isinstance(r, dict) else None
     if not isinstance(token, str) or not token:
         return "signin_admin_wrong"
     try:
-        if r.get("mfa_enroll_required") or r.get("must_change_password"):
+        if r.get("restrictions") or r.get("mfa_enroll_required") or r.get("must_change_password"):
             return "signin_admin_wrong"
         me = call("GET", "/api/auth/me", token=token)
-        from ..enterprise import rbac
-        role = me.get("role") if isinstance(me, dict) else None
         uid = ((me.get("user") or {}).get("id") if isinstance(me, dict) else None) or ""
-        if not (isinstance(role, str) and rbac.is_admin_role(role)):
+        try:
+            status = _approval_session_status(token)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return "ent_db_unavailable_banner"
+            raise
+        if status is None:
+            return "signin_admin_wrong"
+        is_admin, restricted, row_uid = status
+        if restricted:
+            return "signin_admin_wrong"
+        if not is_admin:
             return "signin_admin_not_admin"
+        uid = uid or row_uid
         return {"id": uid} if isinstance(uid, str) and uid else "signin_admin_wrong"
+    except urllib.error.HTTPError as e:
+        return _approval_error_key(e)
     except (urllib.error.URLError, OSError, ValueError):
         return "signin_admin_unreachable"
     finally:
