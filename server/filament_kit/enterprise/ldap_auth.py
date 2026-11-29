@@ -60,39 +60,6 @@ def _check_host(host: str) -> None:
         raise LdapError(f"LDAP server {host!r} is a {why} address, which enterprise egress may not reach")
 
 
-_FILTERED: dict = {}
-
-
-def _server_class(ldap3):
-    """ldap3's Server with its resolved addresses passed through the egress filter at connect time: ldap3 resolves
-    the name itself and opens its own sockets, so a DNS answer of 127.0.0.1, fe80::1, 169.254.169.254 or fd00:ec2::254
-    is dropped there and never connected to (an empty list fails the connection). A stand-in without ldap3's
-    `address_info` (a test's fake module) is used as it is."""
-    base = ldap3.Server
-    prop = getattr(base, "address_info", None)
-    if not isinstance(base, type) or not isinstance(prop, property):
-        return base
-    if base not in _FILTERED:
-        from . import egress
-
-        def allowed(info) -> bool:
-            try:
-                ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
-            except (ValueError, IndexError, TypeError):
-                return False
-            return egress.refused_address(ip) is None
-
-        def address_info(self):
-            infos = prop.fget(self)
-            kept = [a for a in infos if allowed(a)]
-            if len(kept) != len(infos):
-                infos[:] = kept           # ldap3 keeps its own list: filter it in place
-            return infos
-
-        _FILTERED[base] = type("FilteredServer", (base,), {"address_info": property(address_info)})
-    return _FILTERED[base]
-
-
 def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
     url = (cfg.get("url") or "").strip()
     if not url:
@@ -112,7 +79,8 @@ def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
         ca_certs_data=ca_pem.strip() or None,
         valid_names=[host] if host else None,
     )
-    return _server_class(ldap3)(url, use_ssl=use_ssl, tls=tls, get_info=ldap3.NONE), use_ssl
+    from . import egress
+    return egress.ldap_server(ldap3, url, use_ssl=use_ssl, tls=tls, get_info=ldap3.NONE), use_ssl
 
 
 def _open_connection(
@@ -134,7 +102,8 @@ def _open_connection(
     if bind_dn:
         kwargs["user"] = bind_dn
         kwargs["password"] = bind_pw
-    conn = ldap3.Connection(server, **kwargs)
+    from . import egress
+    conn = egress.ldap_connection(ldap3, server, **kwargs)
     conn.open()
     if starttls and not use_ssl:
         if not conn.start_tls():

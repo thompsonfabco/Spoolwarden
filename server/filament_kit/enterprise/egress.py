@@ -195,14 +195,92 @@ def proxy_address(host: str) -> str:
                       + (f": {', '.join(refused)[:200]}" if refused else ""))
 
 
+def getaddrinfo(host, port, *args, **kwargs) -> list:
+    """socket.getaddrinfo with every answer the filter refuses dropped: the one name lookup of the Enterprise
+    clients (P10, E15). Only refused answers: socket.gaierror (the clients' own "could not be resolved" path)."""
+    infos = socket.getaddrinfo(host, port, *args, **kwargs)
+    kept, refused = [], []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        except (ValueError, IndexError, TypeError):
+            continue
+        why = refused_address(ip)
+        (refused if why else kept).append(info if not why else f"{ip} ({why})")
+    if infos and not kept:
+        raise socket.gaierror(f"{host!r} resolves only to addresses enterprise egress may not reach: "
+                              f"{', '.join(refused)[:200]}")
+    return kept
+
+
+def _connect_direct(address, timeout, source_address) -> socket.socket:
+    """Direct mode: a literal is checked (_refuse_literal), a name resolved here and only the answers the filter lets
+    through are tried in order (never socket.create_connection's own unfiltered lookup)."""
+    host, port = str(address[0]), int(address[1])
+    if literal_address(host) is not None:
+        return socket.create_connection((host, port), timeout, source_address)
+    try:
+        infos = getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise EgressError(f"{host[:60]!r} could not be resolved: {exc}") from exc
+    last: OSError | None = None
+    for info in infos:
+        try:
+            return socket.create_connection((info[4][0], port), timeout, source_address)
+        except OSError as exc:
+            last = exc
+    raise last or EgressError(f"{host[:60]!r} has no address")
+
+
+def ldap_server(ldap3, *args, **kwargs):
+    """ldap3's Server, made here (E15: the LDAP client opens its sockets only through the egress wrapper): its own
+    resolved addresses pass the filter at connect time, so a DNS answer of 127.0.0.1, fe80::1, 169.254.169.254 or
+    fd00:ec2::254 is dropped and never connected to (an empty list fails the connection). A stand-in without ldap3's
+    `address_info` (a test's fake module) is used as it is."""
+    return _ldap_server_class(ldap3)(*args, **kwargs)
+
+
+def ldap_connection(ldap3, server, **kwargs):
+    """ldap3's Connection to a server made by ldap_server."""
+    return ldap3.Connection(server, **kwargs)
+
+
+_LDAP_FILTERED: dict = {}
+
+
+def _ldap_server_class(ldap3):
+    base = ldap3.Server
+    prop = getattr(base, "address_info", None)
+    if not isinstance(base, type) or not isinstance(prop, property):
+        return base
+    if base not in _LDAP_FILTERED:
+        def allowed(info) -> bool:
+            try:
+                ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+            except (ValueError, IndexError, TypeError):
+                return False
+            return refused_address(ip) is None
+
+        def address_info(self):
+            infos = prop.fget(self)
+            kept = [a for a in infos if allowed(a)]
+            if len(kept) != len(infos):
+                infos[:] = kept           # ldap3 keeps its own list: filter it in place
+            return infos
+
+        _LDAP_FILTERED[base] = type("FilteredServer", (base,), {"address_info": property(address_info)})
+    return _LDAP_FILTERED[base]
+
+
 def create_connection(address: tuple[str, int], timeout: float | None = DEFAULT_TIMEOUT_S,
                       source_address=None, *, proxy: tuple[str, int] | None | bool = True) -> socket.socket:
     """socket.create_connection for the enterprise clients: direct when no egress proxy is set, else a CONNECT tunnel
-    through it. `proxy` True reads the saved policy; a tuple or None is given by a caller (tests)."""
+    through it. `proxy` True reads the saved policy; a tuple or None is given by a caller (tests). Direct, a name is
+    resolved and filtered here (_connect_direct)."""
     via = current_proxy() if proxy is True else proxy
     _refuse_literal(str(address[0]))
     if not via:
-        return socket.create_connection(address, timeout, source_address)
+        return _connect_direct(address, timeout, source_address)
     host = str(address[0])
     if not valid_host(host):        # it goes into the CONNECT line: never a CR, LF or space
         raise EgressError(f"not a host name or address: {host[:60]!r}")
@@ -309,7 +387,8 @@ def name_for_proxy(host: str, disallowed) -> str:
     return check_host(host, disallowed, strict_name=True)
 
 
-def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None) -> list[tuple[str, str]]:
+def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None,
+              failed: list[str] | None = None) -> list[tuple[str, str]]:
     """(what, host) for every endpoint the kit service reaches for the toggles that are on: the LDAP server, the OIDC
     issuer and the endpoints its discovery document names, the ACME directory, the SIEM syslog host and webhook.
     `discover(issuer_url) -> dict` fetches the OIDC discovery document (None: only the issuer). A host that is not a
@@ -339,6 +418,8 @@ def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None) -> li
                 doc = discover(issuer) or {}
             except Exception as exc:  # noqa: BLE001 - the issuer stays allowed; the note says why the rest is not
                 doc = {}
+                if failed is not None:      # F-096: a failed discovery keeps the endpoints found before
+                    failed.append(f"oidc discovery {_host_of(issuer)}")
                 said.append(f"OIDC discovery at {_host_of(issuer)} failed ({str(exc)[:160]}): only the issuer is "
                             "allowed, so a token, JWKS or user-info endpoint on another host cannot be reached; fix "
                             "it, then: sudo spoolwarden enterprise egress")

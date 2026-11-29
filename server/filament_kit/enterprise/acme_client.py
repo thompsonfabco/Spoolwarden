@@ -203,7 +203,7 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
     except ValueError as exc:
         raise AcmeError(f"ACME URL cannot target this host: {exc}") from None
     try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        infos = egress.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise AcmeError(f"Failed to resolve ACME host {host!r}: {exc}") from exc
     if not infos:
