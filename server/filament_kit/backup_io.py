@@ -17,6 +17,7 @@ import getpass
 import hashlib
 import io
 import os
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -746,12 +747,144 @@ def plain_open_file(path: Path):
 
 
 def read_nofollow(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
-    """The enterprise store's own reader (enterprise/policy.py, safe_fs-based): b"" when the file is not there."""
-    from .enterprise import policy
-    return policy._read_nofollow(path, max_bytes=max_bytes)
+    """Read `path` without following links or hard links; b"" when missing."""
+    path = Path(path)
+    if safe_fs.supported():
+        try:
+            dfd = safe_fs.open_dir_of(path.parent)
+        except FileNotFoundError:
+            return b""
+        try:
+            fd = safe_fs.open_file(dfd, path.name, os.O_RDONLY, where=path)
+        except FileNotFoundError:
+            return b""
+        finally:
+            os.close(dfd)
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(max_bytes)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | BINARY
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return b""
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read(max_bytes)
 
 
 def write_atomic(path: Path, data: bytes, mode: int) -> None:
-    """The enterprise store's own writer (enterprise/policy.py: by descriptor, the owner and mode it gives)."""
-    from .enterprise import policy
-    policy._write_atomic(path, data, mode)
+    """Write `data` atomically to `path` by descriptor, applying perms.TABLE when present else `mode`."""
+    from . import perms
+    path = Path(path)
+    tmp = f".{path.name}.{secrets.token_hex(6)}.tmp"
+    with _folder(path, create=True) as dfd:
+        if dfd is None:
+            p = path.with_name(tmp)
+            try:
+                p.write_bytes(data)
+                os.replace(p, path)
+            except BaseException:
+                p.unlink(missing_ok=True)
+                raise
+            return
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        fd = safe_fs.open_file(dfd, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, where=path.with_name(tmp))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                key = perms.key_of(path)
+                if perms.supported() and perms.lookup(key) is not None:
+                    perms.apply(key, fh.fileno())
+                else:
+                    os.fchmod(fh.fileno(), mode)
+                write_all(fh, data)
+            safe_fs.replace(dfd, tmp, path.name, where=path)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+            raise
+
+
+def parse_statexml(data: bytes, root_tag: str) -> dict:
+    """Parse an in-memory statexml document (e.g. config.xml) with defusedxml."""
+    from .profiles import statexml
+    return statexml.loads(data, root_tag)
+
+
+def perms_lookup(root: str, rel: str) -> tuple[str, str, int] | None:
+    """Look up (owner, group, mode) in perms.TABLE for a backup manifest item, or None."""
+    from . import perms
+    prefix = {"etc/filament-kit": "etc", "var/lib/filament-kit": "state"}.get(root)
+    if prefix is None:
+        return None
+    key = f"{prefix}/{rel}" if rel else prefix
+    perm = perms.lookup(key)
+    if perm is None:
+        return None
+    return perm.owner, perm.group, perm.mode
+
+
+def list_dir_files(folder: Path, max_bytes: int = 1024 * 1024) -> dict[str, bytes]:
+    """Read all regular files directly inside `folder` (no links, no hard links), keyed by filename."""
+    out: dict[str, bytes] = {}
+    for name, _st in list_regular(folder):
+        try:
+            data = read_nofollow(folder / name, max_bytes=max_bytes)
+        except OSError:
+            continue
+        if data:
+            out[name] = data
+    return out
+
+
+def restore_dir_files(folder: Path, files: dict[str, bytes], *, dir_mode: int = 0o700,
+                      file_mode: int = 0o600) -> None:
+    """Put carried files back into `folder` atomically, setting modes through descriptors."""
+    if not files:
+        return
+    make_dirs(folder, dir_mode)
+    for name, data in files.items():
+        write_atomic(folder / name, data, file_mode)
+    chmod_folder(folder, dir_mode)
+
+
+def remove_legacy_enterprise_sessions() -> None:
+    """Unlink any legacy XML enterprise session/seal files brought back by an older archive."""
+    from . import config
+    p = config.paths()
+    for target in (
+        p.etc / "enterprise" / "session_seals.xml",
+        p.state / "enterprise" / "sessions.xml",
+    ):
+        try:
+            unlink(target)
+        except OSError:
+            pass
+
+
+def enterprise_dump(out_path: Path):
+    """Take a snapshot-consistent Enterprise PostgreSQL dump to `out_path`; returns DumpManifest."""
+    from .enterprise.store import restore as pg_restore
+    return pg_restore.dump_to_file(out_path)
+
+
+def enterprise_dump_manifest_element(manifest) -> ET.Element:
+    """Serialize a DumpManifest into an <enterprise-db> XML element for backup manifest.xml."""
+    from .enterprise.store import restore as pg_restore
+    return pg_restore.serialize_dump_manifest(manifest, tag="enterprise-db")
+
+
+def enterprise_dump_manifest_bytes(manifest) -> bytes:
+    """Serialize a DumpManifest into standalone XML bytes (sidecar / nightly tar)."""
+    el = enterprise_dump_manifest_element(manifest)
+    ET.indent(el)
+    return ET.tostring(el, encoding="utf-8", xml_declaration=True) + b"\n"
+
+
+def enterprise_restore(dump_path: Path):
+    """Run the 6-step crash-safe Enterprise PostgreSQL restore on `dump_path`."""
+    from .enterprise.store import restore as pg_restore
+    return pg_restore.run(dump_path)
