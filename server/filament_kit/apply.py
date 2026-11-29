@@ -40,11 +40,15 @@ DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"
 SPOOLMAN_DROPIN = "/etc/systemd/system/spoolman.service.d/kit.conf"
 ENTERPRISE_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"
 # I13 (F-052): every unit that reads or writes enterprise secrets loads the master key as the encrypted credential
-# (enterprise/secrets_store.py) through this drop-in, the backup unit too (DECISIONS E6); the root command line
-# decrypts it itself (systemd-creds)
-ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service",
-                        "filament-kit-backup.service")
+# (enterprise/secrets_store.py) through this drop-in; the backup unit no longer reads the master key (design §11.1),
+# and the root command line decrypts it itself (systemd-creds)
+ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service")
+_RETIRED_ENTERPRISE_KEY_UNITS = ("filament-kit-backup.service",)
 ENTERPRISE_KEY_DROPIN = "/etc/systemd/system/{unit}.d/30-enterprise-master-key.conf"
+ENTERPRISE_DB_UNITS = ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service")
+ENTERPRISE_DB_DROPIN = "/etc/systemd/system/{unit}.d/40-enterprise-db.conf"
+ENTERPRISE_DB_REMOTE_DROPIN = "/etc/systemd/system/{unit}.d/41-enterprise-db-remote.conf"
+POSTGRES_CORE_DROPIN = "/etc/systemd/system/postgresql@{major}-spoolwarden.service.d/40-spoolwarden.conf"
 _ENTERPRISE_EGRESS_TOGGLES = ("oidc_sso", "acme_enabled", "ldap_sso", "siem_forwarding")
 # station.page_from: which addresses the station's unit admits for its page, besides station.allow
 PAGE_FROM = ("home", "subnets", "allowed")
@@ -74,6 +78,8 @@ _COMPANION = {
     "filament-kit-update.timer": "filament-kit-update.service",
     # Enterprise: the egress drop-in rewritten hourly from the endpoints' current addresses (refresh_enterprise_egress)
     "filament-kit-egress.timer": "filament-kit-egress.service",
+    # Enterprise: database maintenance every 15 minutes (spool drain, partitions, retention, cleanup, drill)
+    "filament-kit-db-maint.timer": "filament-kit-db-maint.service",
     # reverse pairing: the root side that saves a pairing the station received
     "filament-kit-station-pair.path": "filament-kit-station-pair.service",
     # the setup page's root helper: one instance per request, and the page's background jobs
@@ -383,6 +389,8 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
 
     A = Action
     acts: list[Action] = []
+    if "enterprise" in on:
+        acts.append(A("enterprise_db_prep"))
     full = _uniq(p for n in MODULES if n in on for p in MODULES[n].apt)
     acts += [A("apt", pkg) for pkg in full]
     # --no-install-recommends packages; one another module installs in full is left to that install
@@ -442,6 +450,9 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
     if "enterprise" in on:
         acts.append(A("enterprise_deps"))
         acts.append(A("enterprise_key_mode"))
+        acts.append(A("enterprise_db", "on"))
+    elif "enterprise" in configured:
+        acts.append(A("enterprise_db", "off"))
     acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
 
@@ -508,6 +519,8 @@ _HINTS = {
     "remote_off": ("remove the kit's files by hand: sudo /usr/local/sbin/mcp-route rm <arg>; sudo rm "
                    "/etc/nginx/conf.d/filament-kit-router.conf /etc/letsencrypt/renewal-hooks/deploy/filament-kit"),
     "ensure_fields": "check Spoolman answers, then: sudo spoolwarden ensure-fields",
+    "enterprise_db_prep": f"check /etc/postgresql-common/createcluster.d is writable, then {_AGAIN}",
+    "enterprise_db": f"check the database service with `sudo spoolwarden enterprise db status`, then {_AGAIN}",
 }
 
 
@@ -589,6 +602,7 @@ class _Exec:
         self._run = run
         self.resources = resources
         self.root = root
+        self.pg_prep: dict = {}
 
     def cmd(self, cmd: list[str]) -> None:
         if self.dry:
@@ -1294,7 +1308,8 @@ def enterprise_key_dropin_text() -> str:
 
 
 def _write_enterprise_key_dropins(ex: _Exec, on: bool) -> bool:
-    """Each ENTERPRISE_KEY_UNITS drop-in written (`on`) or removed; True when one changed."""
+    """Each ENTERPRISE_KEY_UNITS drop-in written (`on`) or removed; True when one changed. Also removes any stale
+    master-key drop-in left on retired units such as filament-kit-backup.service."""
     changed = False
     text = enterprise_key_dropin_text() if on else None
     for unit in ENTERPRISE_KEY_UNITS:
@@ -1307,7 +1322,160 @@ def _write_enterprise_key_dropins(ex: _Exec, on: bool) -> bool:
         elif text is None and old is not None and not ex.dry:
             f.unlink()
             changed = True
+    for unit in _RETIRED_ENTERPRISE_KEY_UNITS:
+        f = _under(ex.root, ENTERPRISE_KEY_DROPIN.format(unit=unit))
+        if f.exists() and not ex.dry:
+            f.unlink()
+            changed = True
     return changed
+
+
+def enterprise_db_dropin_text(unit: str, *, major: int | None = 16, local: bool = True) -> str:
+    """Render 40-enterprise-db.conf for a Hub unit (design §7.1, §7.5, §13.3)."""
+    if not local:
+        text = "[Service]\nLimitCORE=0\n"
+    elif unit in ("filament-kit.service", "filament-kit-web.service"):
+        pg_unit = f"postgresql@{int(major or 16)}-spoolwarden.service"
+        text = (
+            "[Unit]\n"
+            f"Wants={pg_unit}\n"
+            f"After={pg_unit}\n"
+            "[Service]\n"
+            "SupplementaryGroups=spoolwarden-db\n"
+            "LimitCORE=0\n"
+        )
+    elif unit == "filament-kit-setup@.service":
+        pg_unit = f"postgresql@{int(major or 16)}-spoolwarden.service"
+        text = (
+            "[Unit]\n"
+            f"After={pg_unit}\n"
+            "[Service]\n"
+            "LimitCORE=0\n"
+        )
+    else:
+        text = "[Service]\nLimitCORE=0\n"
+    _check_unit_text(text)
+    return text
+
+
+def postgres_core_dropin_text() -> str:
+    """Render 40-spoolwarden.conf disabling core dumps on the local PostgreSQL cluster (design §7.1, §13.3)."""
+    text = "[Service]\nLimitCORE=0\n"
+    _check_unit_text(text)
+    return text
+
+
+def _write_enterprise_db_dropins(
+    ex: _Exec,
+    *,
+    on: bool,
+    major: int | None = None,
+    local: bool = True,
+    remote_dropins: dict[Path, str] | None = None,
+) -> bool:
+    """Write or remove 40-enterprise-db.conf, 40-spoolwarden.conf, and 41-enterprise-db-remote.conf drop-ins."""
+    changed = False
+    if on:
+        for unit in ENTERPRISE_DB_UNITS:
+            dest = ENTERPRISE_DB_DROPIN.format(unit=unit)
+            text = enterprise_db_dropin_text(unit, major=major, local=local)
+            if _read_text(_under(ex.root, dest)) != text:
+                ex.write(dest, text.encode("utf-8"), 0o644)
+                changed = True
+        if local and major is not None:
+            pg_dest = POSTGRES_CORE_DROPIN.format(major=int(major))
+            pg_text = postgres_core_dropin_text()
+            if _read_text(_under(ex.root, pg_dest)) != pg_text:
+                ex.write(pg_dest, pg_text.encode("utf-8"), 0o644)
+                changed = True
+            for unit in ENTERPRISE_DB_UNITS:
+                rf = _under(ex.root, ENTERPRISE_DB_REMOTE_DROPIN.format(unit=unit))
+                if rf.exists() and not ex.dry:
+                    rf.unlink()
+                    changed = True
+        elif not local and remote_dropins:
+            for dest_path, content in remote_dropins.items():
+                _check_unit_text(content)
+                dest = str(dest_path)
+                if _read_text(_under(ex.root, dest)) != content:
+                    ex.write(dest, content.encode("utf-8"), 0o644)
+                    changed = True
+        return changed
+
+    for unit in ENTERPRISE_DB_UNITS:
+        for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN):
+            f = _under(ex.root, tmpl.format(unit=unit))
+            if f.exists() and not ex.dry:
+                f.unlink()
+                changed = True
+    sysd = _under(ex.root, "/etc/systemd/system")
+    if sysd.is_dir() and not ex.dry:
+        for pg_drop in sysd.glob("postgresql@*-spoolwarden.service.d/40-spoolwarden.conf"):
+            pg_drop.unlink()
+            changed = True
+    return changed
+
+
+def _enterprise_db_prep(ex: _Exec) -> None:
+    """Prepare /etc/postgresql-common/createcluster.d/50-spoolwarden.conf before apt installs PostgreSQL (§7.2#1)."""
+    from .enterprise.store import cluster
+    if ex.dry:
+        print("would prepare /etc/postgresql-common/createcluster.d/50-spoolwarden.conf")
+        return
+    try:
+        ex.pg_prep = cluster.snapshot_preexisting_pg(run=ex._run)
+        cluster.ensure_createcluster_conf(root=ex.root, run=ex._run)
+    except cluster.ClusterError as e:
+        raise ApplyError(str(e)) from e
+
+
+def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve) -> None:
+    """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
+    from .enterprise.store import cluster
+
+    on = state == "on" or state is True
+    if ex.dry:
+        print("would set up the Enterprise PostgreSQL database and drop-ins" if on
+              else "would stop the Enterprise PostgreSQL cluster, carry event IDs and remove DB/key drop-ins")
+        return
+
+    if not on:
+        cluster.carry_events_to_files()
+        info = cluster.cluster_info(root=ex.root, run=ex._run)
+        if info is not None:
+            ex.ok(["systemctl", "disable", "--now", cluster.cluster_unit(info.major)])
+        _write_enterprise_key_dropins(ex, False)
+        _write_enterprise_db_dropins(ex, on=False)
+        return
+
+    print("\n==> Enterprise database")
+    try:
+        db_cfg = cluster.read_database_config()
+        if db_cfg is not None and db_cfg.get("mode") == "remote":
+            from .enterprise.store import remote as store_remote
+            eff_cfg = dict(db_cfg)
+            if not eff_cfg.get("hostaddr") and eff_cfg.get("host"):
+                addrs = resolve(str(eff_cfg["host"]))
+                if not addrs:
+                    raise ApplyError(f"cannot resolve remote PostgreSQL host {eff_cfg['host']!r}")
+                eff_cfg["hostaddr"] = addrs[0]
+            remote_dropins = store_remote.render_remote_dropins(eff_cfg)
+            cluster.migrate_and_import_events(db_cfg=eff_cfg)
+            _write_enterprise_db_dropins(ex, on=True, local=False, remote_dropins=remote_dropins)
+            return
+
+        info, _changed = cluster.provision_local_cluster(
+            root=ex.root,
+            run=ex._run,
+            preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
+            preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters", ()),
+        )
+        cluster.migrate_and_import_events()
+        _write_enterprise_db_dropins(ex, on=True, major=info.major, local=True)
+    except ApplyError:
+        raise
+    except RuntimeError as e:
+        raise ApplyError(str(e)) from e
 
 
 def _enterprise_key_mode(ex: _Exec) -> bool:
@@ -1461,6 +1629,10 @@ def _step(ex: _Exec, a: Action) -> None:
         _enterprise_egress_dropin(ex, arg)
     elif k == "enterprise_key_mode":
         _enterprise_key_mode(ex)
+    elif k == "enterprise_db_prep":
+        _enterprise_db_prep(ex)
+    elif k == "enterprise_db":
+        _enterprise_db(ex, arg)
     elif k == "first_build":
         # Before the PC sync has uploaded the Bambu Studio presets this only prints what to do next;
         # it never stops apply.
@@ -1489,7 +1661,7 @@ def step_name(a: Action) -> str:
     """The sentence of the job step an action belongs to (the design, components 8.4): the actions of the plan, grouped by what
     the person is waiting for."""
     k, arg = a.kind, a.arg
-    if k in ("apt", "apt_lean"):
+    if k in ("apt", "apt_lean", "enterprise_db_prep"):
         return "Installing the packages the features need"
     if k == "wait_http" or (k == "enable" and arg == "spoolman.service"):
         return "Starting Spoolman"

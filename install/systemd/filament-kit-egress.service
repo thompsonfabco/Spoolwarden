@@ -9,6 +9,8 @@ Type=oneshot
 # when the addresses changed (an audit event says which); with nothing changed it writes nothing
 ExecStart=/opt/filament-kit/venv/bin/filament-kit enterprise egress --scheduled
 Nice=10
+ProtectSystem=strict
+ReadWritePaths=/etc/systemd/system /etc/filament-kit -/var/lib/filament-kit
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
@@ -21,3 +23,4 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
+LimitCORE=0
