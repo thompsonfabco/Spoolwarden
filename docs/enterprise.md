@@ -62,18 +62,18 @@ do not use the credential. While either is in use, `sudo spoolwarden enterprise 
 
 **Keep a copy of the key off the Hub** (on a different machine or in a password manager). If the key is lost, every
 second-factor seed and every LDAP, OIDC, SCIM and webhook secret, and the ACME account key, cannot be read any more:
-local accounts must enrol again and the secrets must be entered again. A rotation also makes the secrets in every older
+for each local account run `sudo spoolwarden enterprise reset-mfa <user>`, then the user enrols again, and the secrets must be entered again. A rotation also makes the secrets in every older
 plain backup unreadable, so take a new backup after rotating.
 
 ## Hardening checklist
 
 - Turn on multi-user login, and require MFA for administrators (`mfa_require_admins`). MFA is off by default and is not
   required for administrators.
-- Keep Spoolman on `127.0.0.1` if nothing else needs it, and set trusted proxies and an admin allow-list.
+- Keep Spoolman on `127.0.0.1` if nothing else needs it, and set an admin allow-list. Set trusted proxies only if a reverse proxy really is in front of the Hub: a proxy listed but not there makes anyone who can reach it able to choose the client address.
 - Prefer SAML or OIDC with MFA at the identity provider over LDAP.
-- Leave `verify_tls` on for LDAP. Use `ldaps://` or StartTLS: plain `ldap://` is refused unless `allow_insecure_ldap` is
-  set (loopback excepted). Leave `allow_private_ip` (OIDC, ACME, webhook) off unless the endpoint really is on your
-  network. Leave `allow_cbc_encryption` (SAML) off: it accepts unauthenticated AES-CBC encrypted assertions.
+- Leave `verify_tls` on for LDAP. Use `ldaps://` or StartTLS: plain `ldap://` (loopback excepted) and AES-CBC encrypted
+  SAML assertions are always refused and cannot be switched on. Leave `allow_private_ip` (OIDC, ACME, webhook) off unless
+  the endpoint really is on your network.
 - Set a backup password only if you also keep it safe: with a password, the backups contain the master key.
 - Keep the master key's copy off the Hub, and keep the SIEM's anchors (see Audit).
 - After `disable-login` or `emergency-unlock` the page is protected by the setup code alone. Turn multi-user login on
