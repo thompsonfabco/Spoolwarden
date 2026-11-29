@@ -239,7 +239,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self):
         sock = egress.create_connection(        # through network.egress_proxy when one is set
-            (self._pinned_ip, self.port),
+            (self._pinned_ip or self.host, self.port),
             self.timeout,
             self.source_address,
         )
@@ -269,10 +269,8 @@ def _build_https_opener(ctx: ssl.SSLContext | None, *, pinned_ip: str | None = N
     """Build an HTTPS-only OpenerDirector without FileHandler, FTPHandler, or redirect handlers."""
     opener = urllib.request.OpenerDirector()
     opener.add_handler(urllib.request.UnknownHandler())
-    if pinned_ip:
-        opener.add_handler(_PinnedHTTPSHandler(context=ctx, pinned_ip=pinned_ip))
-    else:
-        opener.add_handler(urllib.request.HTTPSHandler(context=ctx))
+    # always the pinned handler: without a pinned address it connects by name, filtered in egress (E15)
+    opener.add_handler(_PinnedHTTPSHandler(context=ctx, pinned_ip=pinned_ip))
     opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
     opener.add_handler(urllib.request.HTTPErrorProcessor())
     return opener
