@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import hmac
 import re
+import sys
 
 import pytest
 from cryptography import x509
@@ -468,6 +469,7 @@ def test_f059c_a_clear_account_key_from_before_is_encrypted_and_removed(monkeypa
 # ---------------------------------------------------------------- second round: demo marker, revocation, feeds
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the root helper is Linux-only (fcntl file locks)")
 def test_a1_a_demo_marker_planted_mid_request_moves_no_trust_read():
     """The marker lives in the service user's state folder; while the helper decides, every trust read stays on
     the real files. The planted seal and users copy in the demo folder are never consulted."""
@@ -587,6 +589,7 @@ def test_a2e_own_password_change_keeps_this_session_sealed_and_ends_the_others()
     assert sessions.sealed_session(tok_b) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the root helper is Linux-only (root-only file modes and uid)")
 def test_seals_lock_is_root_only():
     import os
     users.create_user("boss", "administrator", password=ADMIN_PW)

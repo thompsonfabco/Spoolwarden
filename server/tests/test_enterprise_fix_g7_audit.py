@@ -35,6 +35,7 @@ def enterprise_env(tmp_path, monkeypatch):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")        # the helper asks systemctl whether a job runs; none here, and Windows has none
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
