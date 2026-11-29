@@ -835,7 +835,9 @@ def test_f091_a_role_in_use_outside_users_is_not_deleted(use):
 
 
 # The reviewed classification of every op (P6).
-_REVIEWED_CODE_ALWAYS = {"backup_password_set", "backup_password_remove", "backup_open"}
+# enterprise_sessions_revoke_all ends every session and drops every seal, like session_seals_drop all (F-113)
+_REVIEWED_CODE_ALWAYS = {"backup_password_set", "backup_password_remove", "backup_open",
+                         "enterprise_sessions_revoke_all"}
 _REVIEWED_SESSION_ENOUGH = {
     "enterprise_get", "enterprise_policy_set", "enterprise_user_op", "enterprise_role_op", "enterprise_secret_set",
     "enterprise_saml_sp_key", "enterprise_mfa_reset", "enterprise_service_account_op", "enterprise_scim_op",
@@ -844,6 +846,9 @@ _REVIEWED_SESSION_ENOUGH = {
     "apply", "mode", "job", "setting", "general", "general_group", "spoolman_url", "port_change", "backup_keep",
     "backup_list", "journal", "report_open", "station_pairing", "reader_usb", "local_intake_token_set",
     "local_intake_token_remove", "session_seals_drop",
+    # the Hub-started LDAP pass: an administrator's sealed session (or a live admin code grant) is enough; it only
+    # reads accounts and applies root's own sync rules (leavers deactivated, roles as api.user_upsert_federated)
+    "enterprise_ldap_sync_op",
 }
 _REVIEWED_CODE_ALWAYS_JOBS = {"backup", "restore"}
 

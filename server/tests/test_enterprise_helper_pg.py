@@ -438,15 +438,18 @@ def test_enrol_code_issue_b04_subset_enforcement_and_enrolment(pg_helper_env):
     from filament_kit.enterprise.store import repos
 
     with pg_helper_env["helper"].write.helper() as tx:
+        # the delegated manager holds everything a viewer holds plus enterprise.users RW: a viewer's role is
+        # within it (the subset rule compares every function), an operator's or an administrator's is not
         repos.roles.create_role(
             tx, role_id="usermgr", name="User manager",
-            sections={}, functions={"enterprise.users": rbac.RW},
+            sections=dict(rbac.BUILTIN_ROLES["viewer"]["sections"]), functions={"enterprise.users": rbac.RW},
         )
     boss_id = _seed_local_user(pg_helper_env, "boss", ADMIN_PW, "administrator")
     _seed_totp(pg_helper_env, boss_id)
     mgr_id = _seed_local_user(pg_helper_env, "mgr", MGR_PW, "usermgr")
     _, mgr_secret, _ = _seed_totp(pg_helper_env, mgr_id)
     viewer_id = _seed_local_user(pg_helper_env, "carol", USER_PW, "viewer")
+    operator_id = _seed_local_user(pg_helper_env, "oscar", USER_PW, "operator")
     _set_policy_toggles(pg_helper_env, multiuser_login=True, rbac=True, local_accounts=True)
 
     mgr_sess = _mint_sealed_browser("mgr", MGR_PW, mgr_secret)
@@ -454,6 +457,9 @@ def test_enrol_code_issue_b04_subset_enforcement_and_enrolment(pg_helper_env):
     # B-04: delegated manager CANNOT issue enrolment code for an administrator
     r_denied = _call("enterprise_enrol_code_issue", tok=mgr_sess["token"], user_id=boss_id)
     assert r_denied["ok"] is False and r_denied["status"] == 403, r_denied
+    # ... nor for an account whose role exceeds the manager's (operator: RW sections the manager holds RO)
+    r_over = _call("enterprise_enrol_code_issue", tok=mgr_sess["token"], user_id=operator_id)
+    assert r_over["ok"] is False and r_over["status"] == 403, r_over
 
     # Delegated manager CAN issue enrolment code for viewer
     r_code = _call("enterprise_enrol_code_issue", tok=mgr_sess["token"], user_id=viewer_id)

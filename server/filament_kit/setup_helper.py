@@ -1774,7 +1774,9 @@ _BREAK_GLASS_OPS = frozenset({
 # I5 (F-002 part) and I16 (F-074): setting, replacing or removing the backup password, opening a backup and the
 # backup job need the setup code (or the root command line) even with an administrator's session. This list is the
 # one place that choice lives.
-_CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open"})
+# ops that always take the code, whatever session comes with them (revoke-all as session_seals_drop all, F-113)
+_CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open",
+                              "enterprise_sessions_revoke_all"})
 _CODE_ALWAYS_JOBS = frozenset({"backup", "restore"})
 # ops outside the permission map and the break-glass list that take the code (or, under multi-user login with the
 # fallback off, an administrator's sealed session with it), like the break-glass ops
@@ -2205,13 +2207,7 @@ def _has_admin_code_grant(grant_ref: str) -> bool:
         return False
     ref_hash = _sha256_bytes(grant_ref)
     with _store().read.helper() as tx:
-        tx.cur.execute(
-            "SELECT admin_level FROM auth.code_grant "
-            "WHERE ref_hash = %s AND expires_at > statement_timestamp()",
-            (ref_hash,),
-        )
-        row = tx.cur.fetchone()
-    return bool(row is not None and row[0] is True)
+        return _repos().ops.admin_code_grant_live(tx, ref_hash) is True
 
 
 def _code_only_limits(op, req: dict) -> None:
@@ -2373,8 +2369,7 @@ def _access(req: dict) -> None:
         fallback_allowed = _pg_setup_code_fallback_effective(toggles)
         # F-113: dropping every seal needs the code (or the root command line), whatever session comes with it
         code_always = (op in _CODE_ALWAYS_OPS or (op == "job" and req.get("name") in _CODE_ALWAYS_JOBS)
-                       or (op == "session_seals_drop" and req.get("all") is True)
-                       or op == "enterprise_sessions_revoke_all")
+                       or (op == "session_seals_drop" and req.get("all") is True))
         if isinstance(ent_tok, str) and ent_tok.strip():
             row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
             if row is not None and not row.restrictions:
@@ -4709,7 +4704,7 @@ def _enterprise_change_password(req: dict) -> dict:
         if not _pg_setup_code_fallback_effective():
             raise Refused(401, "enterprise session required")
         _check_code(req.get("code"), req.get("client"))
-        _emit_code_used("enterprise_change_password", req, "code_only")
+        _emit_code_used("enterprise_change_password", req, reason="code_only")   # a reason, not a field
     current_pw = req.get("current_password")
     if not isinstance(current_pw, str) or not current_pw:
         raise Refused(400, "current_password is required", field="current_password")
