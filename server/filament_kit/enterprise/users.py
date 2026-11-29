@@ -471,15 +471,50 @@ def _active_admin_count(users: list[dict], *, exclude_id: str | None = None) -> 
     )
 
 
-def _require_admin_login_path(remaining: list[dict]) -> None:
-    """Refuse a change that would leave no active administrator able to sign in under the current policy."""
+def _admin_login_path_lost(remaining: list[dict]) -> bool:
+    """True when, under the current policy, no active administrator in `remaining` could sign in."""
     from .policy import admin_login_path_exists
 
     toggles = load_policy()["toggles"]
-    if toggles.get("multiuser_login") and not toggles.get("setup_code_fallback") and not admin_login_path_exists(
-        toggles, remaining
-    ):
+    return bool(
+        toggles.get("multiuser_login")
+        and not toggles.get("setup_code_fallback")
+        and not admin_login_path_exists(toggles, remaining)
+    )
+
+
+def _require_admin_login_path(remaining: list[dict]) -> None:
+    """Refuse a change that would leave no active administrator able to sign in under the current policy."""
+    if _admin_login_path_lost(remaining):
         raise UserError("Cannot leave no active administrator who can sign in with an enabled method")
+
+
+def _check_admin_removal(target: dict, merged: list[dict], deprovision: bool, *, deleting: bool) -> bool:
+    """Guard the removal of an active administrator. A Hub change is refused when it would remove the last one or
+    the last one able to sign in. Deprovisioning by the directory (SCIM, LDAP sync) always goes through; the
+    return value says whether it took the last admin sign-in away, so the caller raises the alarm."""
+    remaining = [u for u in merged if u["id"] != target["id"]]
+    if not deprovision:
+        if _active_admin_count(merged, exclude_id=target["id"]) == 0:
+            raise UserError(
+                "Cannot delete the last active administrator" if deleting
+                else "Cannot demote or disable the last active administrator"
+            )
+        _require_admin_login_path(remaining)
+        return False
+    return _active_admin_count(merged, exclude_id=target["id"]) == 0 or _admin_login_path_lost(remaining)
+
+
+def _alarm_admin_login_lost(target: dict, reason: str) -> None:
+    """Directory deprovisioning removed the last administrator able to sign in: a bad security event (SIEM,
+    activity log). The way back is the root command line: `spoolwarden enterprise enable-local-accounts`."""
+    from .. import event_sink
+
+    event_sink.emit(
+        "enterprise.admin_login_lost",
+        {"type": "hub", "id": target.get("username") or target.get("id", "")},
+        {"target": target.get("username") or target.get("id", ""), "reason": reason},
+    )
 
 
 def list_users() -> list[dict]:
@@ -586,17 +621,20 @@ def update_user(
     active: bool | None = None,
     must_change_password: bool | None = None,
     disabled_by: str = "hub",
+    deprovision: bool = False,
 ) -> dict:
     """Update user metadata or role; refuses demoting or disabling the last active administrator.
 
     `disabled_by` records who turned the account off (`hub`, `scim`, `ldap_sync`), so SCIM can only turn back on
-    an account that SCIM turned off.
+    an account that SCIM turned off. `deprovision=True` (SCIM or LDAP sync removing a leaver) is never refused by
+    the keep-an-administrator guards; taking the last admin sign-in away then raises a bad security event.
     """
     etc_path = _users_path()
     ext_path = _ext_users_path()
     target: dict | None = None
     new_active = True
     role_changed = False
+    admin_lost = [False]
 
     def _apply_update(users: list[dict], path: Path, merged_for_admin: list[dict]) -> dict | None:
         nonlocal new_active, role_changed
@@ -607,10 +645,8 @@ def update_user(
         new_active = bool(active) if active is not None else found["active"]
         was_active_admin = found["active"] and found["role"] == "administrator"
         will_be_active_admin = new_active and new_role == "administrator"
-        if was_active_admin and not will_be_active_admin and _active_admin_count(merged_for_admin, exclude_id=user_id) == 0:
-            raise UserError("Cannot demote or disable the last active administrator")
         if was_active_admin and not will_be_active_admin:
-            _require_admin_login_path([u for u in merged_for_admin if u["id"] != user_id])
+            admin_lost[0] = _check_admin_removal(found, merged_for_admin, deprovision, deleting=False)
         role_changed = new_role != found["role"]
         if found["active"] and not new_active:
             found["disabled_by"] = _strip_ctrl(disabled_by) or "hub"
@@ -663,6 +699,8 @@ def update_user(
             pass
     if active is not None and not new_active:
         _disable_owned_service_accounts(user_id, target.get("username", ""))
+    if admin_lost[0]:
+        _alarm_admin_login_lost(target, disabled_by or "deprovisioned")
     return _public_user(target)
 
 
@@ -677,8 +715,9 @@ def _disable_owned_service_accounts(user_id: str, username: str = "") -> None:
         pass
 
 
-def delete_user(user_id: str) -> None:
-    """Delete a user account; refuses deleting the last active administrator."""
+def delete_user(user_id: str, *, deprovision: bool = False) -> None:
+    """Delete a user account; refuses deleting the last active administrator unless `deprovision` (SCIM)."""
+    admin_lost = False
     etc_path = _users_path()
     ext_path = _ext_users_path()
 
@@ -692,10 +731,8 @@ def delete_user(user_id: str) -> None:
             if target is None:
                 raise UserError(f"User {user_id!r} not found")
             merged = _read_users_file(etc_path) + ext_users
-            if target["active"] and target["role"] == "administrator" and _active_admin_count(merged, exclude_id=user_id) == 0:
-                raise UserError("Cannot delete the last active administrator")
             if target["active"] and target["role"] == "administrator":
-                _require_admin_login_path([u for u in merged if u["id"] != user_id])
+                admin_lost = _check_admin_removal(target, merged, deprovision, deleting=True)
             ext_users = [u for u in ext_users if u["id"] != user_id]
             _write_atomic(ext_path, _render_users_xml(ext_users), 0o640)
     else:
@@ -706,10 +743,8 @@ def delete_user(user_id: str) -> None:
                 if target is None:
                     raise UserError(f"User {user_id!r} not found")
                 merged = etc_users + _read_users_file(ext_path)
-                if target["active"] and target["role"] == "administrator" and _active_admin_count(merged, exclude_id=user_id) == 0:
-                    raise UserError("Cannot delete the last active administrator")
                 if target["active"] and target["role"] == "administrator":
-                    _require_admin_login_path([u for u in merged if u["id"] != user_id])
+                    admin_lost = _check_admin_removal(target, merged, deprovision, deleting=True)
                 etc_users = [u for u in etc_users if u["id"] != user_id]
                 _write_atomic(etc_path, _render_users_xml(etc_users), 0o640)
         except OSError as exc:
@@ -725,6 +760,8 @@ def delete_user(user_id: str) -> None:
         # enterprise_tab.py in filament-kit.service handles session revocation.
         pass
     _disable_owned_service_accounts(user_id, target.get("username", ""))
+    if admin_lost:
+        _alarm_admin_login_lost(target, "scim_deleted")
 
 
 def set_password(

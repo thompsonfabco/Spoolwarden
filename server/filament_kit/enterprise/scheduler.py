@@ -142,9 +142,14 @@ def _sync_ldap_users(pol: dict) -> int:
             synced += 1
             if status is None or not status.get("active", False):
                 try:
-                    users.update_user(user["id"], active=False, disabled_by="ldap_sync")
-                except OSError as exc:
+                    users.update_user(user["id"], active=False, disabled_by="ldap_sync", deprovision=True)
+                except Exception as exc:  # noqa: BLE001 - the sessions are revoked whatever happened
                     log.warning("Could not mark LDAP user %s inactive (%s); revoking sessions anyway", user.get("username"), exc)
+                    event_sink.emit(
+                        "enterprise.user_changed",
+                        {"type": "hub", "id": user.get("username") or user["id"]},
+                        {"target": user.get("username") or user["id"], "action": "ldap_sync_disable_failed", "role": ""},
+                    )
                 sessions.revoke_user_sessions(user["id"])
             else:
                 new_role = status.get("role")

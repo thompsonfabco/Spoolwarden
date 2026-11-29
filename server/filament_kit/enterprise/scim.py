@@ -329,7 +329,9 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
         return _to_scim_user(existing)
 
     try:
-        updated = users.update_user(user_id, disabled_by="scim", **updates)
+        updated = users.update_user(
+            user_id, disabled_by="scim", deprovision=updates.get("active") is False, **updates
+        )
     except users.UserError as exc:
         raise ScimError(str(exc)) from exc
     return _to_scim_user(updated)
@@ -343,7 +345,7 @@ def delete_user_from_scim(user_id: str) -> bool:
     if existing.get("source") == "local":
         raise ScimError("Cannot modify local accounts via SCIM")
     try:
-        users.delete_user(user_id)
+        users.delete_user(user_id, deprovision=True)
     except users.UserError as exc:
         raise ScimError(str(exc)) from exc
     return True
