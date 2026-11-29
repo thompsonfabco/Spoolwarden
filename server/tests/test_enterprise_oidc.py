@@ -1,7 +1,8 @@
-"""Tests for enterprise OIDC discovery, PKCE auth URL, JWT signature/claims, and role mapping."""
+"""Tests for enterprise OIDC discovery, PKCE auth URL, PyJWT verification, PG flow persistence, and DB role mapping."""
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import io
 import json
@@ -10,24 +11,13 @@ import urllib.error
 import urllib.parse
 from types import SimpleNamespace
 
+import jwt
 import pytest
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from filament_kit import config, pairing
-from filament_kit.enterprise import oidc_auth
+from filament_kit.enterprise import oidc_auth, policy
 from filament_kit.enterprise.oidc_auth import OidcError
-
-
-@pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
-    for name in ("etc", "state", "opt"):
-        d = tmp_path / name
-        d.mkdir(exist_ok=True)
-        monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    pairing.make_cert("fkhost", [], tmp_path / "etc")
-    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
+from filament_kit.enterprise.store.repos import users as users_repo
 
 
 def _b64u(data: bytes) -> str:
@@ -40,28 +30,28 @@ def _b64u_int(val: int, length: int | None = None) -> str:
     return _b64u(val.to_bytes(length, "big"))
 
 
-def _make_rsa_keypair(kid: str = "rsa-1"):
-    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+def _make_rsa_keypair(kid: str = "rsa-1", *, alg: str = "RS256", key_size: int = 2048):
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
     pub_nums = priv.public_key().public_numbers()
     jwk = {
         "kty": "RSA",
         "use": "sig",
         "kid": kid,
-        "alg": "RS256",
+        "alg": alg,
         "n": _b64u_int(pub_nums.n),
         "e": _b64u_int(pub_nums.e),
     }
     return priv, jwk
 
 
-def _make_ec_keypair(kid: str = "ec-1"):
+def _make_ec_keypair(kid: str = "ec-1", *, alg: str = "ES256"):
     priv = ec.generate_private_key(ec.SECP256R1())
     pub_nums = priv.public_key().public_numbers()
     jwk = {
         "kty": "EC",
         "use": "sig",
         "kid": kid,
-        "alg": "ES256",
+        "alg": alg,
         "crv": "P-256",
         "x": _b64u_int(pub_nums.x, 32),
         "y": _b64u_int(pub_nums.y, 32),
@@ -70,27 +60,17 @@ def _make_ec_keypair(kid: str = "ec-1"):
 
 
 def _sign_jwt(header: dict, claims: dict, priv_key) -> str:
-    h_b64 = _b64u(json.dumps(header, separators=(",", ":")).encode("utf-8"))
-    p_b64 = _b64u(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
-    signing_input = f"{h_b64}.{p_b64}".encode("ascii")
     alg = header["alg"]
-    if alg == "RS256":
-        sig = priv_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-    elif alg == "ES256":
-        der = priv_key.sign(signing_input, ec.ECDSA(hashes.SHA256()))
-        r, s = decode_dss_signature(der)
-        sig = r.to_bytes(32, "big") + s.to_bytes(32, "big")
-    else:
-        raise ValueError(f"Unsupported test alg {alg}")
-    return f"{h_b64}.{p_b64}.{_b64u(sig)}"
+    extra_headers = {k: v for k, v in header.items() if k != "alg"}
+    return jwt.encode(claims, priv_key, algorithm=alg, headers=extra_headers)
 
 
 class _FakeHttpResponse:
     def __init__(self, payload: dict):
         self._raw = json.dumps(payload).encode("utf-8")
 
-    def read(self) -> bytes:
-        return self._raw
+    def read(self, size: int = -1) -> bytes:
+        return self._raw if size < 0 else self._raw[:size]
 
     def __enter__(self):
         return self
@@ -118,6 +98,23 @@ def _make_opener(routes: dict[str, dict | Exception], recorded: list | None = No
         return _FakeHttpResponse(val)
 
     return SimpleNamespace(open=_open)
+
+
+def _base_cfg():
+    return {
+        "issuer_url": "https://idp.example.com",
+        "client_id": "fk-client-1",
+        "authorization_endpoint": "https://idp.example.com/auth",
+        "token_endpoint": "https://idp.example.com/token",
+        "jwks_uri": "https://idp.example.com/jwks",
+        "redirect_uri": "https://workshop-hub:8710/auth/oidc/callback",
+        "groups_claim": "groups",
+        "default_role": "viewer",
+        "group_rules": [
+            {"group": "hub-managers", "role": "manager"},
+            {"group": "hub-ops", "role": "operator"},
+        ],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -152,18 +149,18 @@ def test_discover_valid_and_missing_endpoints():
 
 
 # ---------------------------------------------------------------------------
-# 2. Auth URL + PKCE S256 + single-use state persistence
+# 2. Auth URL + PKCE S256 + single-use PG state persistence
 # ---------------------------------------------------------------------------
 
 
-def test_build_auth_url_pkce_s256_and_single_use_state():
+def test_build_auth_url_pkce_s256_and_single_use_pg_flow(pg_store):
     cfg = {
         "client_id": "fk-hub-client",
         "authorization_endpoint": "https://idp.example.com/auth?prompt=select_account",
         "scopes": "openid profile email groups",
     }
     redirect_uri = "https://workshop-hub:8710/auth/oidc/callback"
-    url, meta = oidc_auth.build_auth_url(cfg, redirect_uri)
+    url, meta = oidc_auth.build_auth_url(cfg, redirect_uri, client="198.51.100.10")
 
     parsed = urllib.parse.urlsplit(url)
     qs = urllib.parse.parse_qs(parsed.query)
@@ -175,7 +172,7 @@ def test_build_auth_url_pkce_s256_and_single_use_state():
     assert qs["state"] == [meta["state"]]
     assert qs["nonce"] == [meta["nonce"]]
 
-    # Persisted flow is single-use and its code_verifier hashes to code_challenge
+    # Persisted flow in PG is single-use and its code_verifier hashes to code_challenge.
     flow = oidc_auth._pop_flow(meta["state"], time.time())
     assert flow is not None
     assert flow["nonce"] == meta["nonce"]
@@ -183,40 +180,33 @@ def test_build_auth_url_pkce_s256_and_single_use_state():
     expected_challenge = _b64u(hashlib.sha256(flow["code_verifier"].encode("ascii")).digest())
     assert qs["code_challenge"] == [expected_challenge]
 
-    # Second pop returns None (single-use)
+    # Second pop returns None (single-use).
     assert oidc_auth._pop_flow(meta["state"], time.time()) is None
 
 
 # ---------------------------------------------------------------------------
-# 3. Token exchange, JWT verification (RS256 & ES256), claims, replay, role map
+# 3. Token exchange, PyJWT verification (RS256, ES256, PS256), DB role mapping
 # ---------------------------------------------------------------------------
 
 
-def _base_cfg():
-    return {
-        "issuer_url": "https://idp.example.com",
-        "client_id": "fk-client-1",
-        "authorization_endpoint": "https://idp.example.com/auth",
-        "token_endpoint": "https://idp.example.com/token",
-        "jwks_uri": "https://idp.example.com/jwks",
-        "redirect_uri": "https://workshop-hub:8710/auth/oidc/callback",
-        "groups_claim": "groups",
-        "default_role": "viewer",
-        "group_rules": [
-            {"group": "hub-admins", "role": "administrator"},
-            {"group": "hub-ops", "role": "operator"},
-        ],
-    }
-
-
-def test_exchange_and_verify_rs256_and_es256_and_group_rules():
-    rsa_priv, rsa_jwk = _make_rsa_keypair("rsa-1")
-    ec_priv, ec_jwk = _make_ec_keypair("ec-1")
-    jwks = {"keys": [rsa_jwk, ec_jwk]}
+def test_exchange_and_verify_rs256_es256_ps256_and_db_role_mapping(pg_store):
+    rsa_priv, rsa_jwk = _make_rsa_keypair("rsa-1", alg="RS256")
+    ps_priv, ps_jwk = _make_rsa_keypair("ps-1", alg="PS256")
+    ec_priv, ec_jwk = _make_ec_keypair("ec-1", alg="ES256")
+    jwks = {"keys": [rsa_jwk, ps_jwk, ec_jwk]}
     cfg = _base_cfg()
 
-    # RS256 login + priority-ordered group_rules (hub-admins beats hub-ops)
-    _, meta_rsa = oidc_auth.build_auth_url(cfg, cfg["redirect_uri"])
+    pol = policy.load_policy()
+    pol["toggles"]["oidc_sso"] = True
+    pol["toggles"]["sso_jit_provisioning"] = True
+    pol["oidc"].update(cfg)
+    policy.save_policy(pol)
+
+    # No kit-side _map_role exists on oidc_auth.
+    assert not hasattr(oidc_auth, "_map_role")
+
+    # RS256 login with RFC 8176 AMR, ACR, and auth_time.
+    _, meta_rsa = oidc_auth.build_auth_url(cfg, cfg["redirect_uri"], client="198.51.100.11")
     now = int(time.time())
     rsa_token = _sign_jwt(
         {"alg": "RS256", "typ": "JWT", "kid": "rsa-1"},
@@ -226,11 +216,15 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
             "aud": cfg["client_id"],
             "exp": now + 300,
             "iat": now - 5,
+            "auth_time": now - 10,
             "nonce": meta_rsa["nonce"],
+            "amr": ["pwd", "otp", "not-rfc8176"],
+            "acr": "urn:mace:incommon:iap:silver",
+            "sid": "sid-alice-1",
             "preferred_username": "alice",
-            "name": "Alice Admin",
+            "name": "Alice Manager",
             "email": "alice@example.com",
-            "groups": ["hub-ops", "hub-admins"],
+            "groups": ["hub-ops", "hub-managers"],
         },
         rsa_priv,
     )
@@ -245,13 +239,16 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
         jwks_override=jwks,
     )
     assert res == {
-        "external_id": f"{cfg['issuer_url']}|sub-alice",
+        "issuer": cfg["issuer_url"],
+        "subject": "sub-alice",
         "username": "alice",
-        "display_name": "Alice Admin",
+        "display_name": "Alice Manager",
         "email": "alice@example.com",
-        "role": "administrator",
-        "groups": ["hub-ops", "hub-admins"],
-        "sid": "",          # the ID token's provider session id, for back-channel logout (F-042); none sent here
+        "groups": ["hub-ops", "hub-managers"],
+        "sid": "sid-alice-1",
+        "idp_amr": ("pwd", "otp"),
+        "idp_acr": "urn:mace:incommon:iap:silver",
+        "auth_time": dt.datetime.fromtimestamp(now - 10, tz=dt.timezone.utc),
     }
     sent_form = urllib.parse.parse_qs(recorded[0]["data"].decode("utf-8"))
     assert sent_form["grant_type"] == ["authorization_code"]
@@ -259,7 +256,23 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
     assert sent_form["client_secret"] == ["sec-123"]
     assert "code_verifier" in sent_form
 
-    # Replay of same state is rejected
+    # DB policy.role_for_groups computes the role on upsert_federated (hub-managers beats hub-ops).
+    with pg_store["service"].write.task("signin") as tx:
+        up = users_repo.upsert_federated(
+            tx,
+            source="oidc",
+            issuer=res["issuer"],
+            subject=res["subject"],
+            username=res["username"],
+            display_name=res["display_name"],
+            email=res["email"],
+            groups=res["groups"],
+        )
+    assert up.user_id.startswith("usr_")
+    assert up.created is True
+    assert up.role_id == "manager"
+
+    # Replay of same state is rejected.
     with pytest.raises(OidcError, match="state"):
         oidc_auth.exchange_and_verify(
             "auth-code-1",
@@ -269,8 +282,8 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
             jwks_override=jwks,
         )
 
-    # ES256 login + fallback to second rule ("operator")
-    _, meta_ec = oidc_auth.build_auth_url(cfg, cfg["redirect_uri"])
+    # ES256 login -> DB maps hub-ops to operator.
+    _, meta_ec = oidc_auth.build_auth_url(cfg, cfg["redirect_uri"], client="198.51.100.12")
     ec_token = _sign_jwt(
         {"alg": "ES256", "typ": "JWT", "kid": "ec-1"},
         {
@@ -294,8 +307,44 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
         opener=opener_ec,
         jwks_override=jwks,
     )
-    assert res_ec["external_id"] == f"{cfg['issuer_url']}|sub-bob"
-    assert res_ec["role"] == "operator"
+    assert res_ec["issuer"] == cfg["issuer_url"]
+    assert res_ec["subject"] == "sub-bob"
+    with pg_store["service"].write.task("signin") as tx:
+        up_ec = users_repo.upsert_federated(
+            tx,
+            source="oidc",
+            issuer=res_ec["issuer"],
+            subject=res_ec["subject"],
+            username=res_ec["username"],
+            display_name=res_ec["display_name"],
+            email=res_ec["email"],
+            groups=res_ec["groups"],
+        )
+    assert up_ec.role_id == "operator"
+
+    # PS256 login works too.
+    _, meta_ps = oidc_auth.build_auth_url(cfg, cfg["redirect_uri"], client="198.51.100.13")
+    ps_token = _sign_jwt(
+        {"alg": "PS256", "typ": "JWT", "kid": "ps-1"},
+        {
+            "iss": cfg["issuer_url"],
+            "sub": "sub-carol",
+            "aud": cfg["client_id"],
+            "exp": now + 300,
+            "iat": now - 5,
+            "nonce": meta_ps["nonce"],
+            "preferred_username": "carol",
+        },
+        ps_priv,
+    )
+    res_ps = oidc_auth.exchange_and_verify(
+        "auth-code-3",
+        meta_ps["state"],
+        cfg,
+        opener=_make_opener({cfg["token_endpoint"]: {"id_token": ps_token}}),
+        jwks_override=jwks,
+    )
+    assert res_ps["subject"] == "sub-carol"
 
 
 @pytest.mark.parametrize(
@@ -306,15 +355,16 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
         ("wrong_iss", {"iss": "https://evil.example.com"}, False, "issuer"),
         ("wrong_nonce", {"nonce": "tampered-nonce"}, False, "nonce"),
         ("expired_exp", {"exp": 1000}, False, "expired"),
+        ("immature_nbf", {"nbf": int(time.time()) + 3600}, False, "nbf"),
     ],
 )
-def test_exchange_and_verify_rejects_invalid_tokens(case, override_claims, use_wrong_key, expected_msg):
+def test_exchange_and_verify_rejects_invalid_tokens(pg_store, case, override_claims, use_wrong_key, expected_msg):
     rsa_priv, rsa_jwk = _make_rsa_keypair("rsa-1")
     other_priv, _ = _make_rsa_keypair("rsa-1")
     jwks = {"keys": [rsa_jwk]}
     cfg = _base_cfg()
 
-    _, meta = oidc_auth.build_auth_url(cfg, cfg["redirect_uri"])
+    _, meta = oidc_auth.build_auth_url(cfg, cfg["redirect_uri"], client="198.51.100.20")
     now = int(time.time())
     claims = {
         "iss": cfg["issuer_url"],

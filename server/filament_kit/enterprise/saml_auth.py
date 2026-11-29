@@ -9,15 +9,14 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zlib
-from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .. import config, demo
-from . import pending_cap, users
-from .policy import _locked_file, _read_nofollow, _write_atomic
+from .. import demo
+from . import pending_cap
+from .oidc_auth import filter_rfc8176_amr
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +35,22 @@ CLOCK_SKEW_S = 120
 MAX_STATE_ENTRIES = 1000
 MAX_PENDING_PER_CLIENT = pending_cap.MAX_PENDING_PER_CLIENT
 
+_SAML_ACR_TO_AMR: dict[str, tuple[str, ...]] = {
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:Password": ("pwd",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport": ("pwd",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileOneFactorUnregistered": ("pwd",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileOneFactorContract": ("pwd",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:TimeSyncToken": ("otp",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:Smartcard": ("sc",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:SmartcardPKI": ("sc", "hwk"),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:SoftwarePKI": ("swk",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:Kerberos": ("wia",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorUnregistered": ("mfa",),
+    "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorContract": ("mfa",),
+    "https://refeds.org/profile/mfa": ("mfa",),
+    "http://schemas.microsoft.com/claims/multipleauthn": ("mfa",),
+}
+
 
 class SamlError(Exception):
     """Raised when SAML metadata, request, or assertion validation fails."""
@@ -45,8 +60,63 @@ class PendingLimit(SamlError):
     """Every pending sign-in slot is held by other clients' live requests: refuse, never evict theirs."""
 
 
-def _requests_path() -> Path:
-    return demo.where(config.paths().state / "enterprise" / "saml_requests.xml", "enterprise/saml_requests.xml")
+def _map_authn_context_to_amr(acr: str) -> tuple[str, ...]:
+    """Map a SAML AuthnContextClassRef URI to RFC 8176 AMR values."""
+    clean = (acr or "").strip()
+    if not clean:
+        return ()
+    mapped = _SAML_ACR_TO_AMR.get(clean)
+    if mapped:
+        return filter_rfc8176_amr(mapped)
+    low = clean.lower()
+    if "multipleauthn" in low or low.endswith("/mfa") or ":mfa" in low:
+        return ("mfa",)
+    if "password" in low:
+        return ("pwd",)
+    if "timesynctoken" in low or "totp" in low or "otp" in low:
+        return ("otp",)
+    return ()
+
+
+def _read_config_secret(name: str, *, process: str = "service") -> str:
+    """Read and decrypt a config secret via `store.write.task('directory')` (or helper read when `process='helper'`)."""
+    from . import secrets_store
+    from .store import get as get_store
+    from .store.repos import secrets as secrets_repo
+
+    st = get_store(process)
+    enc: str | None = None
+    if process == "helper":
+        with st.read.helper() as tx:
+            enc = secrets_repo.get_config_secret(tx, name)
+    elif st.write is not None:
+        with st.write.task("directory") as tx:
+            enc = secrets_repo.get_config_secret(tx, name)
+    if not enc:
+        return ""
+    return secrets_store.decrypt_secret(name, enc)
+
+
+def get_sp_keypair(*, process: str = "service") -> tuple[str, str]:
+    """Read `(sp_cert_pem, sp_key_pem)` via `store.write.task('directory')` (service) or helper read."""
+    from . import secrets_store
+    from .store import get as get_store
+    from .store.repos import secrets as secrets_repo
+
+    st = get_store(process)
+    cert_enc: str | None = None
+    key_enc: str | None = None
+    if process == "helper":
+        with st.read.helper() as tx:
+            cert_enc = secrets_repo.get_config_secret(tx, "saml_sp_cert")
+            key_enc = secrets_repo.get_config_secret(tx, "saml_sp_key")
+    elif st.write is not None:
+        with st.write.task("directory") as tx:
+            cert_enc = secrets_repo.get_config_secret(tx, "saml_sp_cert")
+            key_enc = secrets_repo.get_config_secret(tx, "saml_sp_key")
+    cert_pem = secrets_store.decrypt_secret("saml_sp_cert", cert_enc) if cert_enc else ""
+    key_pem = secrets_store.decrypt_secret("saml_sp_key", key_enc) if key_enc else ""
+    return cert_pem, key_pem
 
 
 def _strip_pem_headers(pem_text: str) -> str:
@@ -78,9 +148,8 @@ def _parse_iso_utc(raw: str) -> float:
 
 
 def ensure_sp_keypair() -> tuple[str, str]:
-    """Return `(sp_cert_pem, sp_key_pem)`, generating and persisting a 10-year SP keypair if missing."""
-    cert_pem = users.get_secret("saml_sp_cert")
-    key_pem = users.get_secret("saml_sp_key")
+    """Return `(sp_cert_pem, sp_key_pem)`, generating and persisting a 10-year SP keypair via helper PG write if missing."""
+    cert_pem, key_pem = get_sp_keypair(process="helper")
     if cert_pem and key_pem:
         return cert_pem, key_pem
 
@@ -88,6 +157,10 @@ def ensure_sp_keypair() -> tuple[str, str]:
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
+
+    from . import secrets_store
+    from .store import get as get_store
+    from .store.repos import secrets as secrets_repo
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Spoolwarden SAML SP")])
@@ -108,8 +181,15 @@ def ensure_sp_keypair() -> tuple[str, str]:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode("ascii")
-    users.set_secret("saml_sp_cert", cert_pem)
-    users.set_secret("saml_sp_key", key_pem)
+
+    cert_enc = secrets_store.encrypt_secret("saml_sp_cert", cert_pem)
+    key_enc = secrets_store.encrypt_secret("saml_sp_key", key_pem)
+    st = get_store("helper")
+    if st.write is None:
+        raise SamlError("Helper write handle is unavailable to persist SAML SP keypair")
+    with st.write.helper() as tx:
+        secrets_repo.set_config_secret(tx, "saml_sp_cert", cert_enc, "system")
+        secrets_repo.set_config_secret(tx, "saml_sp_key", key_enc, "system")
     return cert_pem, key_pem
 
 
@@ -214,107 +294,67 @@ def parse_idp_metadata(xml_text: str) -> dict:
     }
 
 
-def _parse_state_xml(raw: bytes, owners: dict[str, str] | None = None) -> tuple[dict[str, float], dict[str, float]]:
-    """The pending request ids and seen assertion ids; `owners`, when given, is filled with each request's client."""
-    if not raw.strip():
-        return {}, {}
-    try:
-        root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError) as exc:
-        raise SamlError(f"Malformed SAML request state XML: {exc}") from exc
-    reqs: dict[str, float] = {}
-    for el in root.findall("req"):
-        rid = el.attrib.get("id", "")
-        if rid:
-            reqs[rid] = float(el.attrib.get("expires_at", "0"))
-            if owners is not None and el.attrib.get("client"):
-                owners[rid] = el.attrib["client"]
-    assertions: dict[str, float] = {}
-    for el in root.findall("assertion"):
-        aid = el.attrib.get("id", "")
-        if aid:
-            assertions[aid] = float(el.attrib.get("expires_at", "0"))
-    return reqs, assertions
-
-
-def _render_state_xml(reqs: dict[str, float], assertions: dict[str, float], owners: dict[str, str] | None = None) -> bytes:
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<saml-requests version="1">']
-    for rid, exp in sorted(reqs.items()):
-        owner = (owners or {}).get(rid, "")
-        client = f" client={quoteattr(owner)}" if owner else ""
-        lines.append(f"  <req id={quoteattr(rid)} expires_at={quoteattr(repr(float(exp)))}{client}/>")
-    for aid, exp in sorted(assertions.items()):
-        lines.append(f"  <assertion id={quoteattr(aid)} expires_at={quoteattr(repr(float(exp)))}/>")
-    lines.append("</saml-requests>")
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-def _cap_entries(entries: dict[str, float], limit: int = MAX_STATE_ENTRIES) -> dict[str, float]:
-    if len(entries) <= limit:
-        return entries
-    kept = sorted(entries.items(), key=lambda item: item[1], reverse=True)[:limit]
-    return dict(kept)
-
-
 pending_victim = pending_cap.pending_victim
 
 
-def _admit_request(reqs: dict[str, float], owners: dict[str, str], client: str) -> None:
-    """Make room for one more of `client`'s requests (expired ones are already gone), by the caps of
-    `pending_cap.drops_for`: the address first, its IPv6 /64 second, the whole store last."""
-    try:
-        drops = pending_cap.drops_for([(v, k, owners.get(k, "")) for k, v in reqs.items()], client, MAX_STATE_ENTRIES)
-    except pending_cap.Full:
-        raise PendingLimit("too many SAML sign-ins are in progress; try again in a few minutes") from None
-    for key in drops:
-        reqs.pop(key, None)
-        owners.pop(key, None)
-
-
 def _record_request_id(req_id: str, now: float, client: str = "") -> None:
-    path = _requests_path()
-    with _locked_file(path):
-        owners: dict[str, str] = {}
-        reqs, assertions = _parse_state_xml(_read_nofollow(path), owners)
-        reqs = {k: v for k, v in reqs.items() if now < v}
-        assertions = {k: v for k, v in assertions.items() if now < v}
-        if client:
-            _admit_request(reqs, owners, client)
-            owners[req_id] = client
-        reqs[req_id] = now + REQUEST_TTL_S
-        reqs = _cap_entries(reqs)
-        assertions = _cap_entries(assertions)
-        _write_atomic(path, _render_state_xml(reqs, assertions, owners), 0o600)
+    _ = now
+    from .store import get as get_store
+    from .store.errors import ConstraintViolation
+    from .store.repos import federation as federation_repo
+
+    st = get_store("service")
+    if st.write is None:
+        raise SamlError("SAML request store is not writable")
+    network = pending_cap.network_of(client)
+    try:
+        with st.write.task("signin") as tx:
+            federation_repo.saml_request_put(
+                tx,
+                req_id,
+                client or "",
+                network,
+                ttl_s=REQUEST_TTL_S,
+            )
+    except ConstraintViolation as exc:
+        raise PendingLimit("too many SAML sign-ins are in progress; try again in a few minutes") from exc
 
 
 def _consume_request_id(req_id: str, now: float) -> bool:
     if not req_id:
         return False
-    path = _requests_path()
-    with _locked_file(path):
-        owners: dict[str, str] = {}
-        reqs, assertions = _parse_state_xml(_read_nofollow(path), owners)
-        exp = reqs.pop(req_id, None)
-        reqs = _cap_entries({k: v for k, v in reqs.items() if now < v})
-        assertions = _cap_entries({k: v for k, v in assertions.items() if now < v})
-        _write_atomic(path, _render_state_xml(reqs, assertions, owners), 0o600)
-        return exp is not None and now < exp
+    from .store import get as get_store
+    from .store.repos import federation as federation_repo
+
+    st = get_store("service")
+    if st.write is None:
+        return False
+    with st.write.task("signin") as tx:
+        row = federation_repo.saml_request_take(tx, req_id)
+    if row is None:
+        return False
+    now_dt = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc)
+    return row.expires_at > now_dt
 
 
 def _record_assertion_id(assertion_id: str, expires_at: float, now: float) -> None:
     if not assertion_id:
         return
-    path = _requests_path()
-    with _locked_file(path):
-        owners: dict[str, str] = {}
-        reqs, assertions = _parse_state_xml(_read_nofollow(path), owners)
-        reqs = _cap_entries({k: v for k, v in reqs.items() if now < v})
-        assertions = {k: v for k, v in assertions.items() if now < v}
-        if assertion_id in assertions:
-            raise SamlError("SAML Assertion replay detected (duplicate AssertionID)")
-        assertions[assertion_id] = max(expires_at, now + CLOCK_SKEW_S)
-        assertions = _cap_entries(assertions)
-        _write_atomic(path, _render_state_xml(reqs, assertions, owners), 0o600)
+    if len(assertion_id) > 256:
+        raise SamlError("SAML Assertion ID exceeds maximum length")
+    from .store import get as get_store
+    from .store.repos import federation as federation_repo
+
+    st = get_store("service")
+    if st.write is None:
+        raise SamlError("SAML assertion store is not writable")
+    exp_ts = max(float(expires_at), float(now) + CLOCK_SKEW_S)
+    max_exp = float(now) + 86400.0 - 60.0
+    exp_dt = dt.datetime.fromtimestamp(min(exp_ts, max_exp), tz=dt.timezone.utc)
+    with st.write.task("signin") as tx:
+        claimed = federation_repo.saml_assertion_claim(tx, assertion_id, exp_dt)
+    if not claimed:
+        raise SamlError("SAML Assertion replay detected (duplicate AssertionID)")
 
 
 def _build_redirect_url(
@@ -331,7 +371,9 @@ def _build_redirect_url(
     if relay_state:
         query = f"{query}&RelayState={urllib.parse.quote(relay_state, safe='')}"
     if sign_requests:
-        _, sp_key_pem = ensure_sp_keypair()
+        sp_key_pem = _read_config_secret("saml_sp_key")
+        if not sp_key_pem:
+            raise SamlError("SAML SP private key is not configured for request signing")
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding
 
@@ -529,7 +571,7 @@ def _hash_from_uri(uri: str | None):
 
 
 def _decrypt_encrypted_assertion(enc_assertion_el, parser, etree, *, allow_cbc: bool = False):
-    sp_key_pem = (users.get_secret("saml_sp_key") or "").strip()
+    sp_key_pem = _read_config_secret("saml_sp_key").strip()
     if not sp_key_pem:
         log.warning("SAML SP private key is not configured for EncryptedAssertion decryption")
         raise SamlError("SAML decryption failed")
@@ -644,28 +686,6 @@ def _decrypt_encrypted_assertion(enc_assertion_el, parser, etree, *, allow_cbc: 
     except Exception as exc:
         log.debug("Invalid XML in decrypted SAML assertion: %s", exc)
         raise SamlError("SAML decryption failed") from exc
-
-
-def _map_role(groups: list[str], cfg: dict) -> str:
-    group_rules = cfg.get("group_rules") or []
-    lower_groups = {g.lower() for g in groups}
-    group_set = set(groups)
-    for rule in group_rules:
-        if not isinstance(rule, dict):
-            continue
-        r_grp = str(rule.get("group") or "").strip()
-        r_role = str(rule.get("role") or "").strip()
-        if r_grp and r_role and (r_grp in group_set or r_grp.lower() in lower_groups):
-            return r_role
-
-    group_map = cfg.get("group_map") or {}
-    lower_map = {str(k).lower(): str(v) for k, v in group_map.items()}
-    for grp in groups:
-        if grp in group_map:
-            return str(group_map[grp])
-        if grp.lower() in lower_map:
-            return lower_map[grp.lower()]
-    return str(cfg.get("default_role") or "viewer")
 
 
 def _one_assertion(el) -> None:
@@ -808,6 +828,19 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
 
     authn_stmt = assertion.find(f"{{{SAML_NS}}}AuthnStatement")
     session_index = authn_stmt.attrib.get("SessionIndex", "").strip() if authn_stmt is not None else ""
+    authn_instant_raw = authn_stmt.attrib.get("AuthnInstant", "").strip() if authn_stmt is not None else ""
+    auth_time: dt.datetime | None = (
+        dt.datetime.fromtimestamp(_parse_iso_utc(authn_instant_raw), tz=dt.timezone.utc)
+        if authn_instant_raw
+        else None
+    )
+    acr_el = (
+        authn_stmt.find(f"{{{SAML_NS}}}AuthnContext/{{{SAML_NS}}}AuthnContextClassRef")
+        if authn_stmt is not None
+        else None
+    )
+    idp_acr = (acr_el.text.strip() if acr_el is not None and acr_el.text else "")[:256]
+    idp_amr = _map_authn_context_to_amr(idp_acr)
 
     attrs: dict[str, list[str]] = {}
     for attr_el in assertion.findall(f"{{{SAML_NS}}}AttributeStatement/{{{SAML_NS}}}Attribute"):
@@ -828,13 +861,16 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     username = (attrs.get("uid") or attrs.get("username") or [name_id])[0]
 
     return {
-        "external_id": users.federated_external_id(idp_entity_id, name_id),
+        "issuer": idp_entity_id,
+        "subject": name_id,
         "name_id": name_id,
         "username": username,
         "display_name": display_name,
         "email": email,
-        "role": _map_role(groups, cfg),
         "groups": groups,
         "session_index": session_index,
         "in_response_to": sc_irt,
+        "idp_acr": idp_acr,
+        "idp_amr": idp_amr,
+        "auth_time": auth_time,
     }
