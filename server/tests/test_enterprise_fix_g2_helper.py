@@ -25,7 +25,9 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from filament_kit import audit_read, cli, config, event_sink, events, pairing, setup_code, setup_helper, setup_page, trusted
-from filament_kit.enterprise import acme_client, certs, policy, scheduler, secrets_store, sessions, users
+from filament_kit.enterprise import acme_client, certs, policy, root_mfa, scheduler, secrets_store, sessions, users
+from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store import render
 
 CODE = "13572468"
 HOST = "workshop-hub"
@@ -36,7 +38,7 @@ DOMAIN = "hub.example.test"
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
@@ -46,9 +48,14 @@ def enterprise_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    helper_client.set_transport(setup_helper.handle)
     setup_code.write(CODE)
     getattr(setup_helper, "_REPLY_EVENTS", []).clear()
+    try:
+        yield
+    finally:
+        helper_client.set_transport(None)
 
 
 @pytest.fixture
@@ -71,15 +78,14 @@ def _multiuser(**extra) -> None:
 
 
 def _sealed(username: str, password: str) -> str:
-    """A console sign-in as production makes it: the helper checks the password, the kit server makes the session,
-    the helper seals it."""
-    r = setup_helper.handle({"op": "enterprise_auth_local", "username": username, "password": password,
-                             "client": "loopback"})
-    assert r.get("ok"), r
-    enterprise_seal.second_step(users.get_by_username(username)["id"])      # I15: and the factor root holds
-    tok, _ = sessions.create_session(users.get_by_username(username), kind="browser", auth_method="local")
-    setup_helper.handle({"op": "session_seal", "token": tok})
+    """A console sign-in as production makes it: root verifies both factors and mints + seals atomically."""
+    tok, _ = enterprise_seal.seal_local_browser_session(username, password)
     return tok
+
+
+def _is_sealed(token: str) -> bool:
+    s = sessions.validate_session(token, touch=False)
+    return bool(s and s.get("sealed"))
 
 
 def _page_client(client=("127.0.0.1", 1234)) -> tuple[setup_page.SetupPage, TestClient]:
@@ -103,21 +109,24 @@ def _fill(path: str) -> str:
 # ---------------------------------------------------------------- F-002 and I5
 
 
-def test_f002_helper_refuses_session_forged_in_kit_writable_state(tmp_path):
-    """Reviewer A's proof (test_poc_a_host.py), now expecting a refusal."""
+def test_f002_helper_refuses_session_forged_in_kit_writable_state(tmp_path, pg_role_conn):
+    """Reviewer A's proof under PostgreSQL: sw_service_w cannot forge a local session or seal row, and a forged
+    token is refused by the root helper."""
+    import psycopg
+
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     viewer = users.create_user("vu", "viewer", password="Kx4-orchid-harbor-52")
     _multiuser()
-    sessions.create_session(viewer, kind="browser")
-    path = sessions._sessions_path()
-    assert str(path).startswith(str(tmp_path / "state"))
-    sess, pkce, ch = sessions._parse_sessions_xml(path.read_bytes())
-    forged = dict(sess[0])
-    forged["user_id"] = admin["id"]
-    forged["role"] = "administrator"
-    forged["token_hash"] = sessions._sha256_hex("fks_forged_by_service_user")
-    forged["id"] = "ses_forged"
-    path.write_bytes(sessions._render_sessions_xml(sess + [forged], pkce, ch))
+    enterprise_seal.mint_test_session(viewer, kind="browser")
+    assert not (tmp_path / "state" / "enterprise" / "sessions.xml").exists()
+    with pg_role_conn("service_w") as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(
+                "INSERT INTO auth.session_seal (session_id, user_id, aal, factor_count) VALUES ('ses_forged', %s, 2, 2)",
+                (admin["id"],),
+            )
+            conn.commit()
+        conn.rollback()
     r = setup_helper.handle({"op": "backup_password_remove", "enterprise_session": "fks_forged_by_service_user",
                              "client": "loopback"})
     assert r.get("ok") is False, r
@@ -125,33 +134,32 @@ def test_f002_helper_refuses_session_forged_in_kit_writable_state(tmp_path):
 
 
 def test_f002_a_session_the_kit_server_made_alone_reaches_no_root_operation():
-    """Even a session the kit's own code made, for a real administrator, is not enough: only a sealed one is."""
+    """Even a session for a real administrator without a root seal (AAL-1) is not enough: only a sealed one is."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local", aal=1)
     r = setup_helper.handle({"op": "enterprise_policy_set", "enterprise_session": tok,
                              "toggles": {"activity_audit": True}, "client": "loopback"})
     assert r.get("ok") is False, r
     assert r["status"] == 401           # F-084: nor with the code, once the fallback is off
 
 
-def test_f002_an_account_the_service_user_writes_gets_no_seal():
-    """A "local" administrator planted in the kit's own users file (ext_users.xml), with a password hash the
-    attacker knows, is not an account root wrote: its password check leaves no grant, its session no seal."""
+def test_f002_an_account_the_service_user_writes_gets_no_seal(pg_role_conn):
+    """sw_service_w cannot insert a local account into identity.app_user, and an external account gets no local seal."""
+    import psycopg
+
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    now = "2026-11-29T00:00:00Z"
-    planted = {"id": "usr_planted00000000", "username": "mallory", "role": "administrator", "display_name": "",
-               "email": "", "source": "local", "external_id": "", "active": True, "must_change_password": False,
-               "password_hash": users._hash_password("Pl4nted-password-77"), "password_changed_at": now,
-               "mfa_enabled": False, "mfa_secret_enc": "", "mfa_recovery_hashes": "", "mfa_last_step": 0,
-               "created_at": now, "updated_at": now, "last_login_at": "", "fails": [], "password_history": []}
-    users._ext_users_path().parent.mkdir(parents=True, exist_ok=True)
-    users._ext_users_path().write_bytes(users._render_users_xml([planted]))
-    setup_helper.handle({"op": "enterprise_auth_local", "username": "mallory", "password": "Pl4nted-password-77",
-                         "client": "loopback"})
-    tok, _ = sessions.create_session(planted, kind="browser", auth_method="local")
-    setup_helper.handle({"op": "session_seal", "token": tok})
+    with pg_role_conn("service_w") as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(
+                "INSERT INTO identity.app_user (id, username, role_id, source) "
+                "VALUES ('usr_planted00000000', 'mallory', 'administrator', 'local')",
+            )
+            conn.commit()
+        conn.rollback()
+    ext = users.upsert_external_user("oidc", "sub-mallory", "mallory", "administrator")
+    tok, _ = enterprise_seal.mint_test_session(ext, kind="browser", auth_method="oidc", aal=1)
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
 
@@ -160,16 +168,19 @@ def test_f002_a_sealed_administrator_session_reaches_root_operations():
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    assert sessions.sealed_session_user(tok) == users.get_by_username("boss")["id"]
+    sess = sessions.validate_session(tok, touch=False)
+    assert sess is not None and sess["sealed"] is True and sess["user_id"] == users.get_by_username("boss")["id"]
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is True, r
-    # one password check seals one session, not a second one
-    tok2, _ = sessions.create_session(users.get_by_username("boss"), kind="browser", auth_method="local")
-    r2 = setup_helper.handle({"op": "session_seal", "token": tok2})
-    assert r2.get("ok") is False and r2["status"] == 403
-    # the seal file is the helper's alone
+    # standalone session_seal is retired; an unsealed session cannot promote itself
+    assert "session_seal" not in setup_helper.OPS
+    tok2, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local", aal=1)
+    r2 = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok2, "client": "loopback"})
+    assert r2.get("ok") is False and r2["status"] == 401
+    # root's MFA key stays 0600 and no legacy session_seals.xml exists
     if hasattr(__import__("os"), "geteuid"):
-        assert sessions._seals_path().stat().st_mode & 0o077 == 0
+        assert (config.paths().etc / "root-mfa" / "mfa.key").stat().st_mode & 0o077 == 0
+        assert not (config.paths().etc / "enterprise" / "session_seals.xml").exists()
 
 
 @pytest.mark.parametrize("req", [
@@ -252,7 +263,7 @@ def test_f006_setup_code_never_gets_around_a_local_second_factor(monkeypatch):
     """The owner's MFA rule, limit 2: even with the break-glass switch on, the code alone resets no second factor and sets no
     password of an account that has one."""
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
-    users.set_user_mfa(boss["id"], True, "enc:v1:placeholder", [], 0)
+    enterprise_seal.enrol_totp(boss["id"])
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     for req in ({"op": "enterprise_mfa_reset", "user_id": boss["id"]},
@@ -442,11 +453,11 @@ def test_f035_scheduled_renewal_never_sends_a_key(monkeypatch):
 
 
 def test_f059c_account_key_is_never_stored_in_clear_in_the_state_folder(monkeypatch):
-    """The kit server cannot write root's secrets.xml, so the fallback is its normal path."""
+    """When the kit server cannot write config secrets, the fallback stores the ACME account key encrypted."""
     secrets_store._load_or_create_kek(create=True)
 
     def refuse(name, value):
-        raise PermissionError(13, "Permission denied", str(users._secrets_path()))
+        raise PermissionError(13, "Permission denied", "policy.config_secret")
 
     monkeypatch.setattr(users, "set_secret", refuse)
     key = acme_client.ensure_account_key()
@@ -481,44 +492,21 @@ def test_f059c_a_clear_account_key_from_before_is_encrypted_and_removed(monkeypa
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows: the root helper is Linux-only (fcntl file locks)")
 def test_a1_a_demo_marker_planted_mid_request_moves_no_trust_read():
-    """The marker lives in the service user's state folder; while the helper decides, every trust read stays on
-    the real files. The planted seal and users copy in the demo folder are never consulted."""
-    import fcntl
-    import os
-    import threading
-    import time
+    """Demo mode is refused while Enterprise is enabled (§16.2 Q11), and even a marker planted on disk never
+    moves PostgreSQL trust reads off the real database."""
     from filament_kit import demo
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")   # kit-made, never sealed
+    tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local", aal=1)
     assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})["ok"] is False
     marker = demo.folder() / demo.MARKER
-    dseals = demo.folder() / "enterprise" / "session_seals.xml"
-    dseals.parent.mkdir(parents=True, exist_ok=True)
-    dseals.write_bytes(sessions._render_seals_xml([], [{"token_hash": sessions._sha256_hex(tok),
-                                                        "user_id": admin["id"], "expires_at": time.time() + 3600}]))
-    (demo.folder() / "enterprise" / "users.xml").write_bytes(
-        users._render_users_xml(users._read_users_file(users._users_path())))
-    dlock = dseals.with_suffix(".lock")
-    dlock.touch()
-    f1 = os.open(sessions._sessions_path().with_suffix(".lock"), os.O_RDWR | os.O_CREAT)
-    f2 = os.open(dlock, os.O_RDWR)
-    fcntl.flock(f1, fcntl.LOCK_EX)
-    fcntl.flock(f2, fcntl.LOCK_EX)
-    out = {}
-    t = threading.Thread(target=lambda: out.update(r=setup_helper.handle(
-        {"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})))
-    t.start()
-    time.sleep(0.5)
+    marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_bytes(b"<demo/>")
-    fcntl.flock(f1, fcntl.LOCK_UN)
-    time.sleep(0.5)
-    marker.unlink()
-    fcntl.flock(f2, fcntl.LOCK_UN)
-    t.join(20)
-    os.close(f1)
-    os.close(f2)
-    assert out["r"].get("ok") is False, out["r"]
+    try:
+        r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
+        assert r.get("ok") is False, r
+    finally:
+        marker.unlink(missing_ok=True)
 
 
 def test_a5_the_break_glass_switch_ignores_a_demo_marker(monkeypatch):
@@ -537,11 +525,9 @@ def test_a2_seal_ends_with_revoke_all_sessions(monkeypatch):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    path = sessions._sessions_path()
-    saved = path.read_bytes()
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     assert cli._main(["enterprise", "revoke-all-sessions", "--yes"]) == 0
-    path.write_bytes(saved)              # the service user puts its copy back
+    assert not _is_sealed(tok)
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
 
@@ -550,10 +536,9 @@ def test_a2b_seal_ends_with_a_new_password():
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    saved = sessions._sessions_path().read_bytes()
     users.set_password(boss["id"], "Brand-new-passw0rd-88")
     sessions.revoke_user_sessions(boss["id"])
-    sessions._sessions_path().write_bytes(saved)
+    assert not _is_sealed(tok)
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
 
@@ -566,12 +551,10 @@ def test_a2c_root_account_revocations_end_the_seals(req):
     _multiuser()
     tok_boss = _sealed("boss", ADMIN_PW)
     tok_chief = _sealed("chief", "Kx9-quartz-meadow-2026")
-    saved = sessions._sessions_path().read_bytes()
     r = setup_helper.handle({"op": "enterprise_user_op", "enterprise_session": tok_chief, "client": "loopback",
                              "username": "boss", **req})
     assert r.get("ok") is True, r
-    assert sessions.sealed_session(tok_boss) is None
-    sessions._sessions_path().write_bytes(saved)
+    assert not _is_sealed(tok_boss)
     assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok_boss})["ok"] is False
 
 
@@ -580,9 +563,9 @@ def test_a2d_sign_out_drops_the_seal_and_only_its_own_token_may():
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     other = setup_helper.handle({"op": "session_unseal", "token": tok, "enterprise_session": "fks_someone_else"})
-    assert other.get("ok") is False and sessions.sealed_session(tok) is not None
+    assert other.get("ok") is False and _is_sealed(tok)
     assert setup_helper.handle({"op": "session_unseal", "token": tok, "enterprise_session": tok}).get("ok") is True
-    assert sessions.sealed_session(tok) is None
+    assert not _is_sealed(tok)
 
 
 def test_a2e_own_password_change_keeps_this_session_sealed_and_ends_the_others():
@@ -596,18 +579,22 @@ def test_a2e_own_password_change_keeps_this_session_sealed_and_ends_the_others()
                              "keep_session_id": sess_a["id"]})
     assert r.get("ok") is True, r
     assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok_a})["ok"] is True
-    assert sessions.sealed_session(tok_b) is None
+    assert not _is_sealed(tok_b)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows: the root helper is Linux-only (root-only file modes and uid)")
-def test_seals_lock_is_root_only():
-    import os
+def test_seals_lock_is_root_only(pg_role_conn):
+    import psycopg
+
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     _sealed("boss", ADMIN_PW)
-    lock = sessions._seals_path().with_suffix(".lock")
-    st = lock.stat()
-    assert st.st_mode & 0o077 == 0 and st.st_uid == os.geteuid()
+    assert not (config.paths().etc / "enterprise" / "session_seals.xml").exists()
+    assert not (config.paths().etc / "enterprise" / "session_seals.lock").exists()
+    with pg_role_conn("service_w") as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT * FROM auth.session_seal")
+        conn.rollback()
 
 
 def test_a3c_no_get_route_opens_with_the_code_from_outside_the_allowlist():
@@ -715,20 +702,17 @@ def _admin_page(cookie_tok: str) -> TestClient:
 
 
 def test_n1_a_page_revoke_ends_root_access_even_when_the_record_is_written_back():
-    """The refuter's N1, through the Hub page's own revoke: the record written back keeps no root access."""
+    """The refuter's N1, through the Hub page's own revoke: revoking the session drops its PG seal too."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     users.create_user("chief", "administrator", password="Kx9-quartz-meadow-2026")
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     tok_chief = _sealed("chief", "Kx9-quartz-meadow-2026")
-    path = sessions._sessions_path()
-    saved = path.read_bytes()
     sid = sessions.validate_session(tok, touch=False)["id"]
     c = _admin_page(tok_chief)
     r = c.post(f"/setup/api/enterprise/sessions/{sid}/revoke", json={}, headers=ORIGIN)
     assert r.status_code == 200, r.text
-    assert sessions.sealed_session(tok) is None and sessions.sealed_session(tok_chief) is not None
-    path.write_bytes(saved)
+    assert not _is_sealed(tok) and _is_sealed(tok_chief)
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
 
@@ -739,53 +723,45 @@ def test_n1b_a_page_revoke_all_ends_root_access_even_when_the_records_are_writte
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     tok_chief = _sealed("chief", "Kx9-quartz-meadow-2026")
-    saved = sessions._sessions_path().read_bytes()
     # dropping every seal needs the setup code too (F-113, cycle 2)
     r = _admin_page(tok_chief).post("/setup/api/enterprise/sessions/revoke-all", json={"code": CODE}, headers=ORIGIN)
     assert r.status_code == 200, r.text
-    sessions._sessions_path().write_bytes(saved)
     for t in (tok, tok_chief):
         r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": t, "client": "loopback"})
         assert r.get("ok") is False, r
 
 
-def test_n1c_a_seal_is_bound_to_its_session_record():
-    """A record with another session id (a new record for the same token) is not the one the helper sealed."""
+def test_n1c_a_seal_is_bound_to_its_session_record(pg_role_conn):
+    """Deleting a session row cascades to auth.session_seal; a fresh session row gets no seal automatically."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    path = sessions._sessions_path()
-    sess, pkce, ch = sessions._parse_sessions_xml(path.read_bytes())
-    for s in sess:
-        s["id"] = "ses_rewritten0000"
-    path.write_bytes(sessions._render_sessions_xml(sess, pkce, ch))
+    sid = sessions.validate_session(tok, touch=False)["id"]
+    with pg_role_conn("helper_w") as conn:
+        conn.execute("DELETE FROM auth.session WHERE id = %s", (sid,))
+        conn.commit()
+        row = conn.execute("SELECT 1 FROM auth.session_seal WHERE session_id = %s", (sid,)).fetchone()
+        assert row is None
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
 
 
 def test_n1d_dropping_every_seal_takes_no_unsealed_session():
-    """Cycle 2 (F-113): an unsealed record (an SSO session, or one the service user wrote) never drops every seal;
-    that needs the code with a sealed session, or the root command line. Cycle 1 let it through without the code."""
+    """Cycle 2 (F-113): an unsealed record (an SSO session, or one without a seal) never drops every seal;
+    that needs the code with a sealed session, or the root command line."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    now = "2026-11-29T00:00:00Z"
-    ext = {"id": "usr_sso000000000000", "username": "sso-admin", "role": "administrator", "display_name": "",
-           "email": "", "source": "oidc", "external_id": "x", "active": True, "must_change_password": False,
-           "password_hash": "", "password_changed_at": now, "mfa_enabled": False, "mfa_secret_enc": "",
-           "mfa_recovery_hashes": "", "mfa_last_step": 0, "created_at": now, "updated_at": now,
-           "last_login_at": "", "fails": [], "password_history": []}
-    users._ext_users_path().parent.mkdir(parents=True, exist_ok=True)
-    users._ext_users_path().write_bytes(users._render_users_xml([ext]))
-    sso_tok, _ = sessions.create_session(ext, kind="browser", auth_method="oidc")
+    ext = users.upsert_external_user("oidc", "x", "sso-admin", "administrator")
+    sso_tok, _ = enterprise_seal.mint_test_session(ext, kind="browser", auth_method="oidc", aal=1)
     tok = _sealed("boss", ADMIN_PW)
     r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": sso_tok})
     assert r.get("ok") is False, r
     r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": sso_tok, "code": CODE})
     assert r.get("ok") is False and r["status"] == 401, r
-    assert sessions.sealed_session(tok) is not None
+    assert _is_sealed(tok)
     r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": tok, "code": CODE})
     assert r.get("ok") is True, r
-    assert sessions.sealed_session(tok) is None
+    assert not _is_sealed(tok)
     anon = setup_helper.handle({"op": "session_seals_drop", "all": True, "code": CODE})
     assert anon.get("ok") is False and anon["status"] == 401      # the code alone, fallback off
 
@@ -843,24 +819,18 @@ def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only
 # ---------------------------------------------------------------- fourth round: the helper owns each seal's lifetime
 
 
-def _restore_and_ask(tok, saved):
-    sessions._sessions_path().write_bytes(saved)          # the service user writes its copy back
-    return setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
-
-
 def test_r1_kit_api_sign_out_of_a_console_session_ends_root_access(spoolman_url):
     from filament_kit.api import create_app
     from filament_kit.spoolman import Spoolman
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    saved = sessions._sessions_path().read_bytes()
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     c = TestClient(create_app(sm=sm))
     out = c.post("/api/auth/logout", headers={"Authorization": f"Bearer {tok}"})
     assert sessions.validate_session(tok, touch=False) is None, out.text
-    r = _restore_and_ask(tok, saved)
+    r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
 
 
@@ -869,16 +839,17 @@ def test_r2_a_restore_clears_every_seal():
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    saved = sessions._sessions_path().read_bytes()
     backup._revoke_sessions()
     assert sessions.validate_session(tok, touch=False) is None
-    r = _restore_and_ask(tok, saved)
+    r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
 
 
 def test_r2b_backups_leave_the_seals_out():
     from pathlib import Path
     from filament_kit import backup
+    assert "auth.session_seal" in render.backup_spec().exclude_table_data
+    assert "auth.session" in render.backup_spec().exclude_table_data
     assert backup._excluded("etc/filament-kit", "enterprise/session_seals.xml")
     assert backup._excluded("etc/filament-kit", "enterprise/session_seals.lock")
     script = (Path(__file__).resolve().parents[2] / "install" / "backup.sh").read_text(encoding="utf-8")
@@ -892,49 +863,57 @@ def test_r3_the_per_user_session_cap_ends_the_evicted_seal():
     policy.save_policy(pol)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    saved = sessions._sessions_path().read_bytes()
-    sessions.create_session(users.get_by_username("boss"), kind="browser", auth_method="local")
+    enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local")
     assert sessions.validate_session(tok, touch=False) is None
-    r = _restore_and_ask(tok, saved)
-    assert r.get("ok") is False, r
-
-
-def test_r4_an_idle_expired_record_written_back_gets_no_root_access():
-    import time
-    users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser()
-    tok = _sealed("boss", ADMIN_PW)
-    path = sessions._sessions_path()
-    sess, pkce, ch = sessions._parse_sessions_xml(path.read_bytes())
-    live = [dict(s) for s in sess]
-    for s in sess:
-        s["idle_expires_at"] = time.time() - 1
-    path.write_bytes(sessions._render_sessions_xml(sess, pkce, ch))
-    assert sessions.validate_session(tok, touch=False) is None            # idle-expired
-    path.write_bytes(sessions._render_sessions_xml(live, pkce, ch))
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
 
 
-def test_r4b_the_helper_keeps_its_own_idle_time(monkeypatch):
-    """Even when nobody reports the idle expiry, a seal unused for the idle time of the policy is refused; each use
-    of the helper renews it."""
-    import time
+def test_r4_an_idle_expired_record_written_back_gets_no_root_access(pg_role_conn):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    sid = sessions.validate_session(tok, touch=False)["id"]
+    with pg_role_conn("helper_w") as conn:
+        conn.execute("UPDATE auth.session SET idle_expires_at = now() - interval '5 seconds' WHERE id = %s", (sid,))
+        conn.commit()
+    assert sessions.validate_session(tok, touch=False) is None            # idle-expired
+    r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
+    assert r.get("ok") is False, r
+
+
+def test_r4b_the_helper_keeps_its_own_idle_time(pg_role_conn):
+    """Even when auth.session is untouched, a seal unused past browser_idle_s is refused; each use
+    of the helper renews auth.session_seal.last_used_at."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pol = policy.load_policy()
     pol["sessions"]["browser_idle_s"] = 600
     policy.save_policy(pol)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    seal = sessions.sealed_session(tok)
-    assert seal["idle_s"] == 600
-    t0 = time.time()
-    monkeypatch.setattr(sessions.time, "time", lambda: t0 + 500)
+    sid = sessions.validate_session(tok, touch=False)["id"]
+    with pg_role_conn("helper_w") as conn:
+        conn.execute(
+            "UPDATE auth.session_seal SET last_used_at = now() - interval '500 seconds' WHERE session_id = %s",
+            (sid,),
+        )
+        conn.commit()
     assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok})["ok"] is True      # renews
-    monkeypatch.setattr(sessions.time, "time", lambda: t0 + 1000)
-    assert sessions.sealed_session(tok) is not None                                                   # 500 s idle
-    monkeypatch.setattr(sessions.time, "time", lambda: t0 + 1200)
-    assert sessions.sealed_session(tok) is None                                                       # 700 s idle
+    with pg_role_conn("helper_w") as conn:
+        conn.execute(
+            "UPDATE auth.session_seal SET last_used_at = now() - interval '500 seconds' WHERE session_id = %s",
+            (sid,),
+        )
+        conn.commit()
+    assert _is_sealed(tok)                                                                            # 500 s idle
+    with pg_role_conn("helper_w") as conn:
+        conn.execute(
+            "UPDATE auth.session_seal SET last_used_at = now() - interval '700 seconds' WHERE session_id = %s",
+            (sid,),
+        )
+        conn.commit()
+    assert not _is_sealed(tok)                                                                        # 700 s idle
+    assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok})["ok"] is False
 
 
 def test_r6_the_journal_line_survives_log_level_error():

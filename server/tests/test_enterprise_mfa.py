@@ -1,27 +1,34 @@
 """Tests for enterprise TOTP MFA, recovery codes, enrollment, two-step login, and admin reset."""
 from __future__ import annotations
 
-import hashlib
-
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, event_sink, pairing, setup_page
-from filament_kit.enterprise import mfa, policy, sessions, users
-from filament_kit.enterprise.users import AuthError
+from filament_kit import config, events, pairing, setup_helper, setup_page
+from filament_kit.enterprise import mfa, policy, root_mfa, sessions, users
+from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import credentials as cred_repos
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
-    """Isolate config/state/opt dirs, speed up scrypt, and enable the enterprise module."""
+def enterprise_env(tmp_path, monkeypatch, pg_store):
+    """Isolate config/state/opt dirs, attach PG store, speed up scrypt, and enable enterprise."""
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    sessions.clear_rate_limits()
+    helper_client.set_transport(setup_helper.handle)
+    yield tmp_path
+    helper_client.set_transport(None)
+    sessions.clear_rate_limits()
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +102,7 @@ def test_recovery_codes_generation_and_single_use():
 
 
 # ---------------------------------------------------------------------------
-# 3. Enrollment -> confirm -> verify_user_mfa -> disable_user_mfa
+# 3. Enrollment -> confirm -> verify -> disable lifecycle in PostgreSQL
 # ---------------------------------------------------------------------------
 
 
@@ -103,46 +110,47 @@ def test_mfa_enrollment_verify_and_disable_lifecycle():
     u = users.create_user("mfa_user", "operator", password="strong-password-123")
     uid = u["id"]
 
-    enr = mfa.begin_enrollment(uid, "mfa_user")
-    assert enr["uri"].startswith("otpauth://totp/")
-    assert "mfa_user" in enr["uri"]
-    assert enr["secret"] in enr["uri"]
-    assert "<svg" in enr["qr_svg"]
-    assert len(enr["recovery_codes"]) == 10
-
-    rec_hashes = [
-        hashlib.sha256(c.replace("-", "").upper().encode("utf-8")).hexdigest()
-        for c in enr["recovery_codes"]
-    ]
+    secret, rec_codes = root_mfa.begin(uid)
+    assert len(secret) == 32
+    assert len(rec_codes) == 10
+    uri = mfa.totp_uri(secret, "mfa_user")
+    assert uri.startswith("otpauth://totp/")
+    assert "mfa_user" in uri
+    assert secret in uri
+    assert "<svg" in mfa.totp_qr_svg(uri)
 
     # Wrong code fails confirmation
-    assert mfa.confirm_enrollment(uid, enr["secret"], "000000", rec_hashes) is False
-    assert users.get_user_internal(uid)["mfa_enabled"] is False
+    wrong = "000000" if mfa.totp_code(secret) != "000000" else "999999"
+    assert root_mfa.confirm(uid, wrong) is False
+    assert root_mfa.enrolled(uid) is False
 
-    # Valid code confirms enrollment
-    code = mfa.totp_code(enr["secret"])
-    assert mfa.confirm_enrollment(uid, enr["secret"], code, rec_hashes) is True
-    internal = users.get_user_internal(uid)
-    assert internal["mfa_enabled"] is True
-    assert internal["mfa_secret_enc"].startswith("enc:v1:")
+    # Valid code confirms enrollment and stores enc:v2: seed in PostgreSQL
+    code = mfa.totp_code(secret)
+    assert root_mfa.confirm(uid, code) is True
+    assert root_mfa.enrolled(uid) is True
 
-    # Same TOTP code in same step is rejected (replay protection from confirm_enrollment)
-    assert mfa.verify_user_mfa(uid, code) is False
+    st = get_store("helper")
+    assert st.write is not None
+    with st.write.helper() as tx:
+        totp_row = cred_repos.get_totp_for_update(tx, uid)
+    assert totp_row is not None
+    assert totp_row[1].startswith("enc:v2:")
+
+    # Same TOTP code in same step is rejected (replay protection from confirm)
+    assert root_mfa.verify(uid, code)[0] is False
 
     # Recovery code works once
-    rec0 = enr["recovery_codes"][0]
-    assert mfa.verify_user_mfa(uid, rec0) is True
-    assert mfa.verify_user_mfa(uid, rec0) is False
+    rec0 = rec_codes[0]
+    assert root_mfa.verify(uid, rec0)[0] is True
+    assert root_mfa.verify(uid, rec0)[0] is False
 
     # Wrong code fails
-    assert mfa.verify_user_mfa(uid, "000000") is False
+    assert root_mfa.verify(uid, "000000")[0] is False
 
-    # Disable clears MFA
-    mfa.disable_user_mfa(uid)
-    internal_after = users.get_user_internal(uid)
-    assert internal_after["mfa_enabled"] is False
-    assert internal_after["mfa_secret_enc"] == ""
-    assert mfa.verify_user_mfa(uid, rec0) is False
+    # Disable clears second factors in PostgreSQL
+    root_mfa.clear(uid)
+    assert root_mfa.enrolled(uid) is False
+    assert root_mfa.verify(uid, rec_codes[1])[0] is False
 
 
 # ---------------------------------------------------------------------------
@@ -151,43 +159,22 @@ def test_mfa_enrollment_verify_and_disable_lifecycle():
 
 
 def _make_setup_client():
-    class _FakeHelper:
-        def __call__(self, req: dict) -> dict:
-            op = req.get("op")
-            if op == "enterprise_auth_local":
-                try:
-                    u = users.authenticate_local(req["username"], req["password"])
-                except AuthError as exc:
-                    raise setup_page.Refused(401, str(exc)) from None
-                return {"ok": True, "user": u}
-            if op == "enterprise_auth_me":
-                sess = sessions.validate_session(req["token"])
-                if sess is None:
-                    return {"authenticated": False, "user": None}
-                return {"authenticated": True, "user": {"id": sess["user_id"], "username": sess["username"], "role": sess["role"]}}
-            if op == "enterprise_mfa_reset":
-                mfa.disable_user_mfa(req["user_id"])
-                return {"ok": True, "user": users.get_user(req["user_id"])}
-            return {"ok": True}
-
-    page = setup_page.SetupPage(helper=_FakeHelper(), hosts=lambda: {"workshop-hub"})
-    client = TestClient(
+    page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
+    return TestClient(
         Starlette(routes=page.routes()),
         client=("127.0.0.1", 1234),
         base_url="https://workshop-hub:8710",
     )
-    return client
 
 
 def test_two_step_mfa_login_challenge_and_admin_reset_mfa():
     admin = users.create_user("mfa_admin", "administrator", password="admin-password-123")
     uid = admin["id"]
+    enterprise_seal.enrol_totp(uid)
 
-    secret = mfa.generate_totp_secret()
-    _, rec_hashes = mfa.generate_recovery_codes()
-    past_step = int((1_700_000_000.0) // 30)
-    secret_enc = mfa.secrets_store.encrypt_secret(f"mfa:{uid}", secret)
-    users.set_user_mfa(uid, True, secret_enc, rec_hashes, last_step=past_step)
+    pol = policy.load_policy()
+    pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True, "mfa_enabled": True})
+    policy.save_policy(pol)
 
     c = _make_setup_client()
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
@@ -201,68 +188,54 @@ def test_two_step_mfa_login_challenge_and_admin_reset_mfa():
     assert body1["mfa_token"]
     assert "__Host-fk_session" not in c.cookies
 
-    # Admin reset MFA route clears MFA for user
-    pol = policy.load_policy()
-    pol["toggles"]["multiuser_login"] = True
-    policy.save_policy(pol)
-    # the administrator's own session passed its second factor (F-064: one that did not is refused)
-    admin_tok, _ = sessions.create_session(admin, kind="browser", auth_method="local", mfa_satisfied=True)
+    # Admin reset MFA route clears MFA for target user (using sealed AAL-2 admin session)
+    target = users.create_user("mfa_target", "operator", password="target-password-123")
+    enterprise_seal.enrol_totp(target["id"])
+    assert root_mfa.enrolled(target["id"]) is True
+
+    admin_tok, _ = enterprise_seal.seal_local_browser_session("mfa_admin", "admin-password-123")
     c.cookies.set("__Host-fk_session", admin_tok)
-    r_reset = c.post(f"/setup/api/enterprise/users/{uid}/reset-mfa", headers=origin_hdr, json={})
-    assert r_reset.status_code == 200
+    r_reset = c.post(f"/setup/api/enterprise/users/{target['id']}/reset-mfa", headers=origin_hdr, json={})
+    assert r_reset.status_code == 200, r_reset.text
     assert r_reset.json()["ok"] is True
-    assert users.get_user_internal(uid)["mfa_enabled"] is False
+    assert root_mfa.enrolled(target["id"]) is False
 
 
 def test_two_step_mfa_verify_route():
     admin = users.create_user("mfa_admin2", "administrator", password="admin-password-123")
     uid = admin["id"]
+    secret, codes = enterprise_seal.enrol_totp(uid)
 
-    secret = mfa.generate_totp_secret()
-    _, rec_hashes = mfa.generate_recovery_codes()
-    past_step = int((1_700_000_000.0) // 30)
-    secret_enc = mfa.secrets_store.encrypt_secret(f"mfa:{uid}", secret)
-    users.set_user_mfa(uid, True, secret_enc, rec_hashes, last_step=past_step)
+    pol = policy.load_policy()
+    pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True, "mfa_enabled": True})
+    policy.save_policy(pol)
 
     c = _make_setup_client()
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
 
     r1 = c.post("/auth/login", headers=origin_hdr, json={"username": "mfa_admin2", "password": "admin-password-123"})
+    assert r1.status_code == 200
     mfa_token1 = r1.json()["mfa_token"]
 
     # Wrong MFA code emits auth.mfa_failed and returns 401
-    class _CaptureSink(event_sink.NullSink):
-        def __init__(self):
-            self.events: list[dict] = []
-
-        def write(self, kind, subject, actor=None, data=None, **kw):
-            ev = {"kind": kind, "subject": subject, "actor": actor, "data": data or {}}
-            self.events.append(ev)
-            return ev
-
-    sink = _CaptureSink()
-    prev_sink = event_sink.sink()
-    event_sink.set_sink(sink)
-    try:
-        r_bad = c.post(
-            "/auth/mfa/verify",
-            headers=origin_hdr,
-            json={"mfa_token": mfa_token1, "code": "000000"},
-        )
-    finally:
-        event_sink.set_sink(prev_sink)
+    wrong = "000000" if mfa.totp_code(secret) != "000000" else "999999"
+    r_bad = c.post(
+        "/auth/mfa/verify",
+        headers=origin_hdr,
+        json={"mfa_token": mfa_token1, "code": wrong},
+    )
     assert r_bad.status_code == 401
-    assert any(ev["kind"] == "auth.mfa_failed" for ev in sink.events)
+    stored_kinds = {ev["kind"] for ev in events.read(limit=200)["events"]}
+    assert "auth.mfa_failed" in stored_kinds
 
-    # Re-issue challenge and verify with valid TOTP -> fk_session cookie
+    # Re-issue challenge and verify with unused recovery code -> __Host-fk_session cookie
     r2 = c.post("/auth/login", headers=origin_hdr, json={"username": "mfa_admin2", "password": "admin-password-123"})
     mfa_token2 = r2.json()["mfa_token"]
-    valid_code = mfa.totp_code(secret)
     r_ok = c.post(
         "/auth/mfa/verify",
         headers=origin_hdr,
-        json={"mfa_token": mfa_token2, "code": valid_code},
+        json={"mfa_token": mfa_token2, "code": codes.pop()},
     )
-    assert r_ok.status_code == 200
+    assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["ok"] is True
     assert "__Host-fk_session" in c.cookies

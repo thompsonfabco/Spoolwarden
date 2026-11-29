@@ -33,20 +33,37 @@ from filament_kit.enterprise import (
     sessions,
     users,
 )
+from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.errors import StoreUnavailable
+from filament_kit.enterprise.store.repos import federation as fed_repos
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
 ADMIN_PW = "Tq7-zebra-lantern-91"
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    helper_client.set_transport(setup_helper.handle)
+    try:
+        yield
+    finally:
+        helper_client.set_transport(None)
+
+
+def _set_scim_token(raw: str | None) -> None:
+    st = get_store("helper")
+    assert st.write is not None
+    digest = hashlib.sha256(raw.encode("utf-8")).digest() if raw is not None else None
+    with st.write.helper() as tx:
+        fed_repos.scim_token_set_hash(tx, digest)
 
 
 @pytest.fixture
@@ -91,7 +108,9 @@ def _multiuser_on():
 
 
 def _signed_in(client: TestClient, user: dict, **kw) -> TestClient:
-    tok, _ = sessions.create_session(users.get_user(user["id"]), kind="browser", auth_method=kw.pop("auth_method", "local"), **kw)
+    tok, _ = enterprise_seal.mint_test_session(
+        users.get_user(user["id"]), kind="browser", auth_method=kw.pop("auth_method", "local"), **kw
+    )
     client.cookies.set(sessions.SESSION_COOKIE, tok)
     return client
 
@@ -109,7 +128,7 @@ def test_scim_deactivates_admin_sso_user_and_ends_sessions():
     users.create_user("boss", "administrator", password=ADMIN_PW)
     u = users.upsert_external_user("saml", "nameid-carol", "carol", "operator")
     users.update_user(u["id"], role="administrator")          # promoted by an admin in the console
-    tok, _ = sessions.create_session(users.get_user(u["id"]), kind="client", auth_method="saml")
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="saml")
     out = scim.patch_user_from_scim(u["id"], _patch_inactive())
     assert out["active"] is False
     assert users.get_user(u["id"])["active"] is False
@@ -121,7 +140,7 @@ def test_scim_deletes_sso_user_with_deleted_custom_role_and_ends_sessions():
     rbac.create_role("temp_role", "Temp", {"spools": rbac.RO}, {})
     u = users.upsert_external_user("oidc", "https://idp.example|sub-dan", "dan", "temp_role")
     rbac.delete_role("temp_role")
-    tok, _ = sessions.create_session(users.get_user(u["id"]), kind="client", auth_method="oidc")
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="oidc")
     assert scim.delete_user_from_scim(u["id"]) is True
     assert users.get_user(u["id"]) is None
     assert sessions.validate_session(tok) is None
@@ -238,7 +257,7 @@ def test_scim_route_filter_and_invalid_filter():
     pol = policy.load_policy()
     pol["toggles"]["scim_enabled"] = True
     policy.save_policy(pol)
-    users.set_secret("scim_token", "valid-scim-token")
+    _set_scim_token("valid-scim-token")
     users.upsert_external_user("oidc", "https://idp.example|s1", "first", "viewer")
     second = users.upsert_external_user("oidc", "https://idp.example|s2", "second", "viewer")
     c = _setup_client()
@@ -318,9 +337,11 @@ def _pkce_pair() -> tuple[str, str]:
 def test_pkce_session_carries_saml_name_id_and_slo_ends_it():
     u = users.upsert_external_user("saml", "https://idp.example|nid-fay", "fay", "viewer")
     verifier, challenge = _pkce_pair()
-    code = sessions.create_pkce_code(u, "android", challenge, "http://127.0.0.1:5000/cb",
-                                     auth_method="saml", saml_name_id="nid-fay", saml_session_index="idx-1")
-    raw, sess = sessions.exchange_pkce_code(code, verifier)
+    code = enterprise_seal.create_test_pkce_code(
+        u, "android", challenge, "http://127.0.0.1:5000/cb",
+        auth_method="saml", saml_name_id="nid-fay", saml_session_index="idx-1",
+    )
+    raw, sess = enterprise_seal.exchange_test_pkce_code(code, verifier)
     assert sess["saml_name_id"] == "nid-fay"
     assert sessions.validate_session(raw, touch=False) is not None
     assert sessions.revoke_sessions_by_saml("nid-fay", "idx-1") == 1
@@ -346,7 +367,7 @@ def test_client_login_route_carries_saml_name_id_from_browser_session():
                follow_redirects=False)
     assert r.status_code == 302, r.text
     code = r.headers["location"].split("code=", 1)[1].split("&", 1)[0]
-    raw, _ = sessions.exchange_pkce_code(code, verifier)
+    raw, _ = enterprise_seal.exchange_test_pkce_code(code, verifier)
     c.cookies.clear()
     assert sessions.revoke_sessions_by_saml("nid-gus") == 2          # browser session and the client token
     assert sessions.validate_session(raw) is None
@@ -359,15 +380,15 @@ def test_sso_client_tokens_take_the_sso_lifetime():
     policy.save_policy(pol)
     assert policy.load_policy()["sessions"]["sso_client_abs_s"] == 3600
     ext = users.upsert_external_user("oidc", "https://idp.example|sub-hal", "hal", "viewer")
-    _, s_sso = sessions.create_session(ext, kind="client", auth_method="oidc")
+    _, s_sso = enterprise_seal.mint_test_session(ext, kind="client", auth_method="oidc")
     assert abs(s_sso["abs_expires_at"] - s_sso["created_at"] - 3600) < 5
     assert abs(s_sso["expires_at"] - s_sso["created_at"] - 1800) < 5
     verifier, challenge = _pkce_pair()
-    code = sessions.create_pkce_code(ext, "android", challenge, "http://127.0.0.1:5000/cb", auth_method="oidc")
-    _, s_pkce = sessions.exchange_pkce_code(code, verifier)
+    code = enterprise_seal.create_test_pkce_code(ext, "android", challenge, "http://127.0.0.1:5000/cb", auth_method="oidc")
+    _, s_pkce = enterprise_seal.exchange_test_pkce_code(code, verifier)
     assert abs(s_pkce["abs_expires_at"] - s_pkce["created_at"] - 3600) < 5
     local = users.create_user("ivy", "viewer", password=ADMIN_PW)
-    _, s_local = sessions.create_session(local, kind="client", auth_method="local")
+    _, s_local = enterprise_seal.mint_test_session(local, kind="client", auth_method="local")
     assert abs(s_local["abs_expires_at"] - s_local["created_at"] - policy.DEFAULTS["sessions"]["client_abs_s"]) < 5
     # the default equals today's client lifetime
     assert policy.DEFAULTS["sessions"]["sso_client_abs_s"] == policy.DEFAULTS["sessions"]["client_abs_s"]
@@ -467,7 +488,7 @@ def test_scheduler_treats_reused_username_as_removed(monkeypatch):
     pol["ldap"].update(_LDAP_CFG)
     policy.save_policy(pol)
     u = users.upsert_external_user("ldap", "uid=kim,ou=old,dc=example,dc=test", "kim", "viewer")
-    tok, _ = sessions.create_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
     _fake_ldap3(monkeypatch, [_Entry("uid=kim,ou=new,dc=example,dc=test", {"memberOf": []})])
     scheduler._sync_ldap_users(policy.load_policy())
     assert users.get_user(u["id"])["active"] is False
@@ -659,15 +680,17 @@ def test_oidc_issuer_change_with_same_sub_gives_a_new_account():
         _oidc_login(_oidc_cfg("https://idp-b.example.com"), priv, jwk, "sub-1", "alice")
 
 
-def _bare_federated_record(source: str, subject: str, username: str, role: str = "viewer") -> dict:
-    """A record as stored before accounts were keyed on the issuer (bare subject)."""
-    path = users._ext_users_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    rec = {"id": f"usr_{secrets.token_hex(8)}", "username": username, "role": role, "source": source,
-           "external_id": subject, "active": True}
-    existing = users._read_users_file(path) if path.exists() else []
-    path.write_bytes(users._render_users_xml(existing + [rec]))
-    return rec
+def _bare_federated_record(pg_role_conn, source: str, subject: str, username: str, role: str = "viewer") -> dict:
+    """A federated user row with a bare subject (issuer NULL), seeded directly into PostgreSQL."""
+    uid = f"usr_{secrets.token_hex(8)}"
+    with pg_role_conn("helper_w") as conn:
+        conn.execute(
+            "INSERT INTO identity.app_user (id, username, role_id, source, issuer, subject, active) "
+            "VALUES (%s, %s, %s, %s, NULL, %s, true)",
+            (uid, username, role, source, subject),
+        )
+        conn.commit()
+    return {"id": uid, "username": username, "role": role, "source": source, "external_id": subject, "active": True}
 
 
 def _set_issuer(source: str, issuer: str):
@@ -679,22 +702,20 @@ def _set_issuer(source: str, issuer: str):
     policy.save_policy(pol)
 
 
-def test_oidc_bare_record_is_claimed_by_the_configured_issuer():
+def test_oidc_bare_record_is_claimed_by_the_configured_issuer(pg_role_conn):
     priv, jwk = _rsa_jwk()
     _set_issuer("oidc", "https://idp-a.example.com")
-    legacy = _bare_federated_record("oidc", "sub-old", "olga")
+    legacy = _bare_federated_record(pg_role_conn, "oidc", "sub-old", "olga")
     got = _oidc_login(_oidc_cfg("https://idp-a.example.com"), priv, jwk, "sub-old", "olga")
     assert got["id"] == legacy["id"]
     assert users.get_user(legacy["id"])["external_id"] == "https://idp-a.example.com|sub-old"
-    log = (users._federated_ids_log_path()).read_text(encoding="utf-8")
-    assert legacy["id"] in log and "https://idp-a.example.com" in log
 
 
 @pytest.mark.parametrize("source", ["oidc", "saml"])
-def test_issuer_switch_never_hands_a_bare_admin_record_to_the_new_idp(source):
+def test_issuer_switch_never_hands_a_bare_admin_record_to_the_new_idp(pg_role_conn, source):
     old_iss, new_iss = "https://idp-a.example.com", "https://idp-b.example.com"
     _set_issuer(source, old_iss)
-    boss = _bare_federated_record(source, "sub-1", "boss", role="administrator")    # the only administrator
+    boss = _bare_federated_record(pg_role_conn, source, "sub-1", "boss", role="administrator")    # the only administrator
     # an administrator switches the IdP through the helper (the path every policy change takes)
     setup_helper._enterprise_policy_set(
         {"oidc": {"issuer_url": new_iss}} if source == "oidc" else {"saml": {"idp_entity_id": new_iss}})
@@ -738,14 +759,14 @@ def test_service_accounts_disabled_with_their_owner(emitted):
     assert service_accounts.verify_token(tok_b) is None
 
 
-def test_owner_gone_without_store_write_still_refuses_token():
+def test_owner_gone_without_store_write_still_refuses_token(pg_role_conn):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     owner = users.create_user("ray", "operator", password=ADMIN_PW)
     tok, _ = service_accounts.create_service_account("ci", "viewer", owner_id=owner["id"])
-    # the owner record leaves the store without delete_user (e.g. an older file restored); the token stops working
-    users_path = users._users_path()
-    raw = users_path.read_bytes()
-    users_path.write_bytes(re.sub(rb'\s*<user id="' + owner["id"].encode() + rb'"[^>]*/>', b"", raw))
+    # deleting the owner row directly in PG leaves the service account token invalid
+    with pg_role_conn("helper_w") as conn:
+        conn.execute("DELETE FROM identity.app_user WHERE id = %s", (owner["id"],))
+        conn.commit()
     assert users.get_user(owner["id"]) is None
     assert service_accounts.verify_token(tok) is None
 
@@ -755,12 +776,8 @@ def test_service_account_create_route_records_owner():
     (F-090; the page-only helper this test used before passed the page's owner_id straight through)."""
     _multiuser_on()
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
-    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "boss", "password": ADMIN_PW,
-                                "client": "loopback"}).get("ok")
-    enterprise_seal.second_step(boss["id"])          # I15: and the second factor root holds
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
     c = _setup_client(helper=setup_helper.handle)
-    tok, _ = sessions.create_session(users.get_user(boss["id"]), kind="browser", auth_method="local")
-    setup_helper.handle({"op": "session_seal", "token": tok})
     c.cookies.set(sessions.SESSION_COOKIE, tok)
     r = c.post("/setup/api/enterprise/service-accounts", headers=ORIGIN, json={"name": "ci", "role": "viewer"})
     assert r.status_code == 200, r.text
@@ -894,27 +911,11 @@ def test_ldap_sync_keeps_a_hub_given_admin_role(monkeypatch):
 
 
 
-def _etc_read_only(monkeypatch):
-    """The kit service's view: /etc/filament-kit is read-only (ProtectSystem=strict), the state folder is not."""
-    import errno
-    from pathlib import Path
-
-    real = service_accounts._write_atomic
-    etc_root = config.paths().etc.resolve()
-
-    def _write(dest, data, mode=0o600):
-        if etc_root in Path(dest).resolve().parents:
-            raise OSError(errno.EROFS, "Read-only file system", str(dest))
-        return real(dest, data, mode)
-
-    monkeypatch.setattr(service_accounts, "_write_atomic", _write)
-
-
-def test_scim_deprovision_disables_owned_service_accounts_with_etc_read_only(monkeypatch, emitted):
+def test_scim_deprovision_disables_owned_service_accounts_with_etc_read_only(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     owner = users.upsert_external_user("saml", "https://idp.example|nid-ops", "ops", "operator")
     tok, sa = service_accounts.create_service_account("ci", "viewer", created_by="ops", owner_id=owner["id"])
-    _etc_read_only(monkeypatch)
+    assert not (config.paths().etc / "enterprise" / "service_accounts.xml").exists()
     scim.patch_user_from_scim(owner["id"], _patch_inactive())
     assert service_accounts.verify_token(tok) is None
     assert ("enterprise.service_account_changed",
@@ -926,23 +927,31 @@ def test_scim_deprovision_disables_owned_service_accounts_with_etc_read_only(mon
     assert next(a for a in service_accounts.list_service_accounts() if a["id"] == sa["id"])["active"] is False
 
 
-def test_account_made_before_owner_links_is_disabled_by_creator_name(monkeypatch):
+def test_account_made_before_owner_links_is_disabled_by_creator_name():
     users.create_user("boss", "administrator", password=ADMIN_PW)
     owner = users.create_user("lin", "operator", password=ADMIN_PW)
     tok, _ = service_accounts.create_service_account("old-ci", "viewer", created_by="lin")     # no owner_id
-    _etc_read_only(monkeypatch)
     users.delete_user(owner["id"])
     assert service_accounts.verify_token(tok) is None
 
 
-def test_unreadable_disable_list_fails_closed():
+def test_unreadable_disable_list_fails_closed(monkeypatch):
+    from filament_kit.enterprise import store as ent_store
+
     users.create_user("boss", "administrator", password=ADMIN_PW)
     tok, _ = service_accounts.create_service_account("ci", "viewer")
     assert service_accounts.verify_token(tok) is not None
-    path = service_accounts._disabled_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"<not-xml")
-    assert service_accounts.verify_token(tok) is None
+    assert not (config.paths().state / "enterprise" / "sa_disabled.xml").exists()
+
+    def _down(*_a, **_kw):
+        raise StoreUnavailable("enterprise store unavailable")
+
+    monkeypatch.setattr(ent_store, "get", _down)
+    try:
+        res = service_accounts.verify_token(tok)
+    except StoreUnavailable:
+        res = None
+    assert res is None
 
 
 def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles():
@@ -971,28 +980,12 @@ def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles()
 # ---------------------------------------------------------------------------
 
 
-def _read_only_under(monkeypatch, module, root):
-    """Make `module._write_atomic` refuse paths under `root`, as a systemd ProtectSystem sandbox does."""
-    import errno
-    from pathlib import Path
-
-    real = module._write_atomic
-    root = Path(root).resolve()
-
-    def _write(dest, data, mode=0o600):
-        if root in Path(dest).resolve().parents:
-            raise OSError(errno.EROFS, "Read-only file system", str(dest))
-        return real(dest, data, mode)
-
-    monkeypatch.setattr(module, "_write_atomic", _write)
-
-
 def test_scim_deprovision_of_the_last_sso_admin_goes_through_and_raises_the_alarm(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     adm = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_sso_only_policy())
-    tok, _ = sessions.create_session(users.get_user(adm["id"]), kind="client", auth_method="saml")
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(adm["id"]), kind="client", auth_method="saml")
     scim.patch_user_from_scim(adm["id"], _patch_inactive())
     assert users.get_user(adm["id"])["active"] is False
     assert sessions.validate_session(tok) is None
@@ -1002,7 +995,7 @@ def test_scim_deprovision_of_the_last_sso_admin_goes_through_and_raises_the_alar
 def test_scim_delete_of_the_last_admin_goes_through():
     adm = users.upsert_external_user("oidc", "https://idp.example|s-only", "only", "viewer")
     users.update_user(adm["id"], role="administrator")
-    tok, _ = sessions.create_session(users.get_user(adm["id"]), kind="client", auth_method="oidc")
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(adm["id"]), kind="client", auth_method="oidc")
     assert scim.delete_user_from_scim(adm["id"]) is True
     assert users.get_user(adm["id"]) is None and sessions.validate_session(tok) is None
 
@@ -1016,7 +1009,7 @@ def test_ldap_sync_removal_of_the_last_ldap_admin_goes_through(monkeypatch, emit
     policy.save_policy(pol)
     u = users.upsert_external_user("ldap", "uid=lea,dc=example,dc=test", "lea", "viewer")
     users.update_user(u["id"], role="administrator")
-    tok, _ = sessions.create_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
     monkeypatch.setattr(ldap_auth, "sync_user_status", lambda name, cfg, bind_pw="", ca_pem="", **kw: None)
     scheduler._sync_ldap_users(policy.load_policy())
     assert users.get_user(u["id"])["active"] is False
@@ -1036,11 +1029,10 @@ def test_all_rw_role_cannot_create_an_admin_service_account():
         "enterprise_service_account_op", {"action": "create", "role": "viewer"}, "allrw", rbac, users) is None
 
 
-def test_helper_context_disable_is_durable_with_state_read_only(monkeypatch, emitted):
+def test_helper_context_disable_is_durable_with_state_read_only(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     owner = users.create_user("lou", "operator", password=ADMIN_PW)
     tok, sa = service_accounts.create_service_account("ci", "viewer", created_by="lou", owner_id=owner["id"])
-    _read_only_under(monkeypatch, service_accounts, config.paths().state)      # the root helper's sandbox
     users.update_user(owner["id"], active=False)
     assert service_accounts.verify_token(tok) is None
     assert ("enterprise.service_account_changed",
@@ -1049,11 +1041,10 @@ def test_helper_context_disable_is_durable_with_state_read_only(monkeypatch, emi
     assert service_accounts.verify_token(tok) is None
 
 
-def test_kit_context_disable_is_durable_with_etc_read_only(monkeypatch, emitted):
+def test_kit_context_disable_is_durable_with_etc_read_only(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     owner = users.upsert_external_user("oidc", "https://idp.example|s-kit", "kit", "operator")
     tok, sa = service_accounts.create_service_account("ci", "viewer", owner_id=owner["id"])
-    _read_only_under(monkeypatch, service_accounts, config.paths().etc)        # the kit service's sandbox
     users.update_user(owner["id"], active=False, disabled_by="scim")
     assert service_accounts.verify_token(tok) is None
     users.update_user(owner["id"], active=True)
@@ -1061,48 +1052,28 @@ def test_kit_context_disable_is_durable_with_etc_read_only(monkeypatch, emitted)
 
 
 def test_service_account_disable_with_no_writable_store_is_reported(monkeypatch, emitted):
+    from filament_kit.enterprise.store.repos import service_accounts as sa_repos
+
     users.create_user("boss", "administrator", password=ADMIN_PW)
     owner = users.create_user("nia", "operator", password=ADMIN_PW)
     _, sa = service_accounts.create_service_account("ci", "viewer", owner_id=owner["id"])
-    import errno
 
-    def _never(dest, data, mode=0o600):
-        raise OSError(errno.EROFS, "Read-only file system", str(dest))
+    def _never(*_a, **_kw):
+        raise StoreUnavailable("database unavailable")
 
-    monkeypatch.setattr(service_accounts, "_write_atomic", _never)
+    monkeypatch.setattr(sa_repos, "disable_owned_by", _never)
     assert service_accounts.disable_owned_by(owner["id"], "nia") == []
     assert ("enterprise.service_account_changed",
             {"target": sa["id"], "action": "disable_failed", "role": "viewer"}) in emitted
 
 
-def test_issuer_change_on_the_page_claims_bare_records_in_the_kit(monkeypatch):
-    """The root helper cannot write the state folder, so the kit claims bare ids before sending the change."""
+def test_issuer_change_on_the_page_claims_bare_records_in_the_kit(pg_role_conn):
+    """Changing the OIDC issuer through the console claims bare records under the previous issuer first."""
     _multiuser_on()
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     _set_issuer("oidc", "https://idp-a.example.com")
-    bare = _bare_federated_record("oidc", "sub-9", "nine")
-    in_helper = [False]
-    import errno
-    from pathlib import Path
-
-    real = users._write_atomic
-    state_root = config.paths().state.resolve()
-
-    def _write(dest, data, mode=0o600):
-        if in_helper[0] and state_root in Path(dest).resolve().parents:
-            raise OSError(errno.EROFS, "Read-only file system", str(dest))
-        return real(dest, data, mode)
-
-    monkeypatch.setattr(users, "_write_atomic", _write)
-
-    def _helper(req):
-        in_helper[0] = True
-        try:
-            return _helper_call(req)
-        finally:
-            in_helper[0] = False
-
-    c = _signed_in(_setup_client(_helper), boss)
+    bare = _bare_federated_record(pg_role_conn, "oidc", "sub-9", "nine")
+    c = _signed_in(_setup_client(_helper_call), boss)
     r = c.post("/setup/api/enterprise/oidc", headers=ORIGIN, json={"issuer_url": "https://idp-b.example.com"})
     assert r.status_code == 200, r.text
     assert policy.load_policy()["oidc"]["issuer_url"] == "https://idp-b.example.com"

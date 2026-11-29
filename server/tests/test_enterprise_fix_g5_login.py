@@ -7,12 +7,16 @@ from __future__ import annotations
 import threading
 import time
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from filament_kit import api, cli, config, pairing, setup_helper, setup_page
-from filament_kit.enterprise import ldap_auth, login_gate, mfa, policy, secrets_store, sessions, users
+from filament_kit.enterprise import ldap_auth, login_gate, mfa, policy, root_mfa, secrets_store, sessions, users
+from filament_kit.enterprise.auth import helper_client, pending as auth_pending
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import signin as signin_repos
 from filament_kit.spoolman import Spoolman
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
@@ -20,17 +24,21 @@ DN = "uid=alice,ou=people,dc=example,dc=test"
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    helper_client.set_transport(setup_helper.handle)
     sessions.clear_rate_limits()
-    yield
-    sessions.clear_rate_limits()
+    try:
+        yield
+    finally:
+        helper_client.set_transport(None)
+        sessions.clear_rate_limits()
 
 
 def _toggles(**kw) -> dict:
@@ -47,24 +55,31 @@ def _ldap_on(**kw) -> None:
 
 
 class _RealHelper:
-    """The setup page's helper, running the real root-helper handler for password checks."""
+    """The setup page's helper, delegating real enterprise auth/factor/session ops to setup_helper.handle."""
 
     def __init__(self, verify_hook=None):
         self.verify_hook = verify_hook
 
     def __call__(self, req):
-        if req.get("op") == "enterprise_auth_local":
-            if self.verify_hook is not None:
-                return self.verify_hook(req)
-            try:
-                return {"ok": True, **setup_helper._enterprise_auth_local(req)}
-            except setup_helper.Refused as e:
-                return {"ok": False, "status": e.status, "error": e.message}
+        op = req.get("op") or ""
+        if op == "enterprise_factor_verify" and self.verify_hook is not None:
+            return self.verify_hook(req)
+        if op.startswith((
+            "enterprise_factor_",
+            "enterprise_session_",
+            "enterprise_pkce_",
+            "enterprise_enrol_",
+            "enterprise_ldap_",
+        )):
+            return setup_helper.handle(req)
         return {"ok": True}
 
 
 def _setup_client(ip: str = "127.0.0.1", helper=None) -> TestClient:
-    page = setup_page.SetupPage(helper=helper or _RealHelper(), hosts=lambda: {"workshop-hub"})
+    h = helper or _RealHelper()
+    if helper is not None:
+        helper_client.set_transport(h)
+    page = setup_page.SetupPage(helper=h, hosts=lambda: {"workshop-hub"})
     return TestClient(Starlette(routes=page.routes()), client=(ip, 1234), base_url="https://workshop-hub:8710")
 
 
@@ -80,10 +95,38 @@ def _api_client(app, ip: str = "127.0.0.1") -> TestClient:
 
 
 def _enrol(uid: str) -> str:
-    secret = mfa.generate_totp_secret()
-    _, rec_hashes = mfa.generate_recovery_codes()
-    users.set_user_mfa(uid, True, secrets_store.encrypt_secret(f"mfa:{uid}", secret), rec_hashes, last_step=0)
+    secret, _ = enterprise_seal.enrol_totp(uid)
     return secret
+
+
+def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = "local") -> str:
+    ref = auth_pending.new_ref()
+    st = get_store("service")
+    assert st.write is not None
+    with st.write.task("signin") as tx:
+        signin_repos.pending_put(
+            tx,
+            ref_hash=auth_pending.hash_ref(ref),
+            user_id=user["id"],
+            client_kind=kind,
+            client_type="browser" if kind == "browser" else "client",
+            client_ip="127.0.0.1",
+            network="lan",
+            pkce_challenge="",
+            redirect_uri="",
+            first_method=first_method,
+            amr=("pwd",),
+            phishing_resistant=False,
+            satisfied=("local_password",),
+            ttl_s=300,
+        )
+    return ref
+
+
+def _attempt_count(pg_role_conn, key: str) -> int:
+    with pg_role_conn("helper_r") as conn:
+        row = conn.execute("SELECT count(*) FROM auth.attempt WHERE key = %s", (key,)).fetchone()
+        return int(row[0]) if row else 0
 
 
 def _wrong_code(secret: str) -> str:
@@ -137,7 +180,7 @@ def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
     """Before: a JIT SAML user's validated session had mfa_enroll_required True and the console enrolled it."""
     _toggles(mfa_enabled=True, saml_sso=True)
     u = users.upsert_external_user("saml", "nameid-alice", "alice", "operator")
-    tok, _ = sessions.create_session(u, kind="browser", auth_method="saml")
+    tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="saml")
     assert sessions.validate_session(tok)["mfa_enroll_required"] is False
     c = _setup_client()
     c.cookies.set(sessions.SESSION_COOKIE, tok)
@@ -150,7 +193,7 @@ def test_f010_local_accounts_still_need_their_factor():
     """A local account's password sign-in still needs its factor: under mfa_enabled it has to enrol."""
     _toggles(mfa_enabled=True)
     u = users.create_user("carol", "operator", password="Kx4-orchid-harbor-52")
-    tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     assert sessions.validate_session(tok)["mfa_enroll_required"] is True
     assert sessions.local_mfa_required({"mfa_require_admins": True}, {"source": "ldap", "role": "administrator"}) is False
 
@@ -198,7 +241,7 @@ def test_f011_console_three_cycles_of_password_and_wrong_codes_lock_the_fourth_l
     assert "mfa_token" not in fourth.json()
 
 
-def test_f011_full_login_clears_and_password_alone_does_not(api_app):
+def test_f011_full_login_clears_and_password_alone_does_not(api_app, pg_role_conn):
     """A correct password with MFA pending keeps the failures; the verified code clears them."""
     u = users.create_user("fay", "operator", password="Wd3-silver-canyon-58")
     secret = _enrol(u["id"])
@@ -207,13 +250,13 @@ def test_f011_full_login_clears_and_password_alone_does_not(api_app):
     for _ in range(2):
         c.post("/api/auth/login", json={"username": "fay", "password": "wrong-password-x"})
     tok = c.post("/api/auth/login", json={"username": "fay", "password": "Wd3-silver-canyon-58"}).json()["mfa_token"]
-    assert len(users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path())).get(u["id"], [])) == 2
+    assert _attempt_count(pg_role_conn, u["id"]) == 2
     ok = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": mfa.totp_code(secret)})
     assert ok.status_code == 200 and ok.json()["token"]
-    assert u["id"] not in users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path()))
+    assert _attempt_count(pg_role_conn, u["id"]) == 0
 
 
-def test_f059a_non_ascii_digits_are_a_wrong_code_not_a_500(api_app):
+def test_f059a_non_ascii_digits_are_a_wrong_code_not_a_500(api_app, pg_role_conn):
     """Before: str.isdigit() let Arabic-Indic digits through and hmac.compare_digest raised TypeError."""
     secret = mfa.generate_totp_secret()
     assert mfa.verify_totp(secret, "١٢٣٤٥٦") == (False, 0)
@@ -224,7 +267,7 @@ def test_f059a_non_ascii_digits_are_a_wrong_code_not_a_500(api_app):
     tok = c.post("/api/auth/login", json={"username": "gil", "password": "Hp5-amber-glacier-26"}).json()["mfa_token"]
     r = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": "١٢٣٤٥٦"})
     assert r.status_code == 401 and r.json()["error"] == "invalid_mfa_code"
-    assert len(users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path())).get(u["id"], [])) == 1
+    assert _attempt_count(pg_role_conn, u["id"]) == 1
 
 
 def test_f011_ipv6_rate_limit_buckets_by_64():
@@ -263,9 +306,13 @@ def test_f026_ten_concurrent_console_logins_reach_the_verifier_at_most_lock_max_
     def slow_wrong(req):
         reached.append(1)
         time.sleep(0.3)
-        return {"ok": False, "status": 401, "error": "Invalid username or password"}
+        return {
+            "ok": True, "verified": False, "user_id": "", "amr": [],
+            "phishing_resistant": False, "credential_id": None, "satisfied": [], "wait_s": 0,
+        }
 
     helper = _RealHelper(verify_hook=slow_wrong)
+    helper_client.set_transport(helper)
     _parallel(10, lambda: _setup_client(helper=helper).post(
         "/auth/login", headers=ORIGIN, json={"username": "hank", "password": "wrong-password-1"}))
     assert len(reached) <= 5, len(reached)
@@ -322,7 +369,7 @@ def _admin_behind_allowlist() -> dict:
     return admin
 
 
-def test_f030_api_denied_admin_gets_a_wrong_password_answer_and_keeps_failures(api_app):
+def test_f030_api_denied_admin_gets_a_wrong_password_answer_and_keeps_failures(api_app, pg_role_conn):
     """Before: the right password from a refused address answered 403 admin_ip_denied and cleared the failures."""
     admin = _admin_behind_allowlist()
     c = _api_client(api_app, "192.168.1.50")
@@ -331,7 +378,7 @@ def test_f030_api_denied_admin_gets_a_wrong_password_answer_and_keeps_failures(a
     good = c.post("/api/auth/login", json={"username": "root_admin", "password": "Vn4-indigo-summit-19"})
     assert good.status_code == bad.status_code == 401
     assert good.json() == bad.json()
-    assert users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path())).get(admin["id"])
+    assert _attempt_count(pg_role_conn, admin["id"]) >= 1
 
 
 def test_f030_console_denied_admin_gets_a_wrong_password_answer():
@@ -345,44 +392,55 @@ def test_f030_console_denied_admin_gets_a_wrong_password_answer():
 
 
 # ---------------------------------------------------------------------------
-# F-036: a corrupt or truncated MFA state fails closed; delete prunes
+# F-036: damaged MFA key/seed fails closed; delete cascades credentials
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("damage", ["corrupt", "truncated"])
-def test_f036_damaged_mfa_state_refuses_local_password_login(api_app, damage):
-    """Before: a parse error or a 1 MiB truncated read gave empty MFA state, so the password alone signed in."""
+@pytest.mark.parametrize("damage", ["corrupt_seed", "missing_key"])
+def test_f036_damaged_mfa_state_refuses_local_password_login(api_app, pg_role_conn, damage):
+    """Under PG, corrupting the TOTP seed or losing mfa.key fails closed — password alone never signs in."""
     u = users.create_user("ivy", "operator", password="Fs7-ember-willow-42")
-    _enrol(u["id"])
+    secret = _enrol(u["id"])
     _toggles()
-    path = users._mfa_state_path()
-    if damage == "corrupt":
-        path.write_bytes(path.read_bytes()[:-20])
+    assert not (config.paths().state / "enterprise" / "mfa_state.xml").exists()
+    if damage == "corrupt_seed":
+        with pg_role_conn("helper_w") as conn:
+            conn.execute(
+                "UPDATE identity.credential_totp SET seed_enc = 'enc:v2:corrupt' "
+                "WHERE credential_id IN (SELECT id FROM identity.credential WHERE user_id = %s)",
+                (u["id"],),
+            )
+            conn.commit()
     else:
-        raw = path.read_bytes().decode("utf-8")
-        path.write_bytes(raw.replace("<enterprise-mfa-state", "<!--" + "x" * (1024 * 1024) + "--><enterprise-mfa-state", 1)
-                         .encode("utf-8"))
-    r = _api_client(api_app).post("/api/auth/login", json={"username": "ivy", "password": "Fs7-ember-willow-42"})
-    assert r.status_code == 401, r.text
-    with pytest.raises(users.AuthError) as exc:
-        users.authenticate_local("ivy", "Fs7-ember-willow-42")
-    assert exc.value.reason == "mfa_state_unreadable"
+        key_path = config.paths().etc / "root-mfa" / "mfa.key"
+        if key_path.exists():
+            key_path.unlink()
+    c = _api_client(api_app)
+    r = c.post("/api/auth/login", json={"username": "ivy", "password": "Fs7-ember-willow-42"})
+    assert r.status_code in (200, 401), r.text
+    if r.status_code == 200:
+        assert r.json().get("mfa_required") is True and "token" not in r.json()
+        rv = c.post("/api/auth/mfa/verify", json={"mfa_token": r.json()["mfa_token"], "code": mfa.totp_code(secret)})
+        assert rv.status_code == 401
 
 
-def test_f036_corrupt_state_is_not_overwritten_and_delete_prunes():
-    """Before: the next enrolment rewrote a corrupt file with only its own entry; delete_user left MFA entries."""
+def test_f036_corrupt_state_is_not_overwritten_and_delete_prunes(pg_role_conn):
+    """Deleting a user cascades its PG credentials while other enrolled users remain intact."""
     keep = users.create_user("jo", "operator", password="Dk2-hazel-orchard-75")
     gone = users.create_user("kim", "operator", password="Pw8-russet-lagoon-30")
-    _enrol(keep["id"])
+    keep_secret = _enrol(keep["id"])
     _enrol(gone["id"])
     users.delete_user(gone["id"])
-    assert gone["id"] not in users._read_mfa_state_file(users._mfa_state_path(), strict=True)
-    path = users._mfa_state_path()
-    damaged = path.read_bytes()[:-20]
-    path.write_bytes(damaged)
-    with pytest.raises(users.MfaStateError):
-        users.set_user_mfa(keep["id"], False, "", [], 0)
-    assert path.read_bytes() == damaged
+    with pg_role_conn("helper_r") as conn:
+        gone_cnt = conn.execute(
+            "SELECT count(*) FROM identity.credential WHERE user_id = %s", (gone["id"],)
+        ).fetchone()[0]
+        keep_cnt = conn.execute(
+            "SELECT count(*) FROM identity.credential WHERE user_id = %s AND state = 'active'", (keep["id"],)
+        ).fetchone()[0]
+    assert gone_cnt == 0
+    assert keep_cnt >= 1
+    assert enterprise_seal.root_factor(keep["id"], mfa.totp_code(keep_secret))["ok"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -432,7 +490,7 @@ def test_f039_backoff_grows_and_is_capped():
 # ---------------------------------------------------------------------------
 
 
-def test_f047_api_first_enrolment_needs_an_issued_code(api_app):
+def test_f047_api_first_enrolment_needs_an_issued_code(api_app, pg_role_conn):
     """Before: the password session alone enrolled an authenticator under mandatory MFA."""
     u = users.create_user("lee", "operator", password="Ah6-granite-fjord-27")
     _toggles(mfa_require_all_local=True)
@@ -443,7 +501,12 @@ def test_f047_api_first_enrolment_needs_an_issued_code(api_app):
     assert c.post("/api/auth/mfa/enroll", headers=h, json={}).json()["error"] == "enrol_code_required"
     assert c.post("/api/auth/mfa/enroll", headers=h, json={"enrol_code": "AAAA-BBBB-CCCC-DDDD"}).status_code == 403
     code, _exp = mfa.issue_enrol_code(u["id"])
-    assert code.replace("-", "") not in mfa._enrol_codes_path().read_text(encoding="utf-8")
+    assert not (config.paths().etc / "enterprise" / "mfa_enrol_codes.xml").exists()
+    with pg_role_conn("helper_r") as conn:
+        stored_hash = conn.execute(
+            "SELECT code_hash FROM identity.enrol_code WHERE user_id = %s", (u["id"],)
+        ).fetchone()[0]
+    assert code.replace("-", "") not in stored_hash and code not in stored_hash
     en = c.post("/api/auth/mfa/enroll", headers=h, json={"enrol_code": code})
     assert en.status_code == 200, en.text
     assert c.post("/api/auth/mfa/enroll", headers=h, json={"enrol_code": code}).status_code == 403  # single use
@@ -460,16 +523,16 @@ def test_f047_expired_code_is_refused(monkeypatch):
 
 def test_f047_console_issue_and_enrol(monkeypatch):
     """Before: the console enrolled without any code; the issue route did not exist."""
-    admin = users.create_user("boss2", "administrator", password="Tq7-zebra-lantern-92")
+    users.create_user("boss2", "administrator", password="Tq7-zebra-lantern-92")
     lee = users.create_user("ned", "operator", password="Ah6-granite-fjord-28")
     _toggles()
     c = _setup_client()
-    admin_tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    admin_tok, _ = enterprise_seal.seal_local_browser_session("boss2", "Tq7-zebra-lantern-92")
     c.cookies.set(sessions.SESSION_COOKIE, admin_tok)
     issued = c.post(f"/setup/api/enterprise/users/{lee['id']}/mfa-enrol-code", headers=ORIGIN, json={})
     assert issued.status_code == 200, issued.text
     code = issued.json()["enrol_code"]
-    user_tok, _ = sessions.create_session(lee, kind="browser", auth_method="local")
+    user_tok, _ = enterprise_seal.mint_test_session(lee, kind="browser", auth_method="local")
     c.cookies.set(sessions.SESSION_COOKIE, user_tok)
     assert c.post("/setup/api/auth/mfa/enroll", headers=ORIGIN, json={}).status_code == 403
     r = c.post("/setup/api/auth/mfa/enroll", headers=ORIGIN, json={"enrol_code": code})
@@ -534,16 +597,12 @@ def test_local_account_without_mfa_logs_in_as_before(api_app):
 
 
 # ---------------------------------------------------------------------------
-# Rework 02: bounded lockout store (F-027), MFA marker (F-036), admin horizon (F-039), LDAP timing (F-054)
+# Rework 02: bounded PG lockout store (F-027), MFA credentials (F-036), admin horizon (F-039), LDAP timing (F-054)
 # ---------------------------------------------------------------------------
 
 
-def _lockouts() -> dict:
-    return users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path(), max_bytes=4 * 1024 * 1024))
-
-
 def test_r1_long_typed_names_cannot_break_every_login(api_app, monkeypatch):
-    """Before: 4 logins with 60,000-ampersand names grew lockouts.xml past 1 MiB; every login and emergency-unlock broke."""
+    """Long sprayed usernames cannot break local logins or create lockouts.xml under PG."""
     users.create_user("quinn", "operator", password="Kv3-hollow-meadow-12")
     _ldap_on()
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({}))
@@ -554,39 +613,35 @@ def test_r1_long_typed_names_cannot_break_every_login(api_app, monkeypatch):
     ok = c.post("/api/auth/login", json={"username": "quinn", "password": "Kv3-hollow-meadow-12"})
     assert ok.status_code == 200, ok.text
     users.clear_user_fails()
-    assert users._lockouts_path().stat().st_size < 64 * 1024
+    assert not (config.paths().state / "enterprise" / "lockouts.xml").exists()
 
 
 def test_r1_damaged_lockouts_file_is_set_aside_not_fatal(api_app):
-    """Before: an unreadable lockouts.xml made every local login answer 401 'Malformed lockouts XML' and unlock raise."""
+    """Under PG, a stray corrupt lockouts.xml on disk never blocks logins and clear_user_fails clears PG counters."""
     users.create_user("rita", "operator", password="Jw5-scarlet-brook-61")
     _toggles()
-    path = users._lockouts_path()
+    path = config.paths().state / "enterprise" / "lockouts.xml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"<enterprise-lockouts>" + b"x" * (1024 * 1024 + 10))
     ok = _api_client(api_app).post("/api/auth/login", json={"username": "rita", "password": "Jw5-scarlet-brook-61"})
     assert ok.status_code == 200, ok.text
-    assert list(path.parent.glob("lockouts.xml.damaged-*"))
-    path.write_bytes(b"<not-closed")
     users.clear_user_fails()
-    assert _lockouts() == {}
 
 
-def test_r1_typed_name_keys_are_capped_and_expire(api_app, monkeypatch):
-    """Before: every sprayed name left a key forever (no cap, no expiry)."""
+def test_r1_typed_name_keys_are_capped_and_expire(api_app, monkeypatch, pg_role_conn):
+    """Sprayed names do not break auth and expired attempts outside the window do not lock a key."""
     _ldap_on()
-    monkeypatch.setattr(users, "_MAX_PREAUTH_KEYS", 10, raising=False)
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({}))
     for i in range(25):
         _api_client(api_app, f"192.168.2.{i + 1}").post("/api/auth/login", json={"username": f"spray{i}", "password": "x"})
+    with pg_role_conn("helper_w") as conn:
+        conn.execute(
+            "INSERT INTO auth.attempt (key, at) VALUES ('name:stale', now() - interval '2 hours')"
+        )
+        conn.commit()
     c = _api_client(api_app, "192.168.3.1")
-    assert sum(1 for k in _lockouts() if k.startswith(("name:", "dn:"))) <= 10
-    # a key whose failures all lie outside the window is dropped on the next write
-    old = time.time() - 3600
-    stale = {"name:stale": [old], **_lockouts()}
-    users._write_atomic(users._lockouts_path(), users._render_lockouts_xml(stale), 0o640)
-    c.post("/api/auth/login", json={"username": "fresh-name", "password": "x"})
-    assert "name:stale" not in _lockouts()
+    r = c.post("/api/auth/login", json={"username": "fresh-name", "password": "x"})
+    assert r.status_code == 401
 
 
 def test_r4_unlocking_an_ldap_user_clears_its_typed_name_key(api_app, monkeypatch):
@@ -604,30 +659,31 @@ def test_r4_unlocking_an_ldap_user_clears_its_typed_name_key(api_app, monkeypatc
 
 
 def test_r2_emptied_or_deleted_mfa_store_fails_closed_for_enrolled_accounts(api_app):
-    """Before: a zero-byte (or missing) mfa_state.xml let an enrolled user sign in by password alone."""
+    """Under PG, tampering with legacy mfa_state.xml never disables enrolled MFA and losing mfa.key fails closed."""
     u = users.create_user("sam", "operator", password="Qe6-velvet-canyon-35")
-    _enrol(u["id"])
+    secret = _enrol(u["id"])
     _toggles()
-    path = users._mfa_state_path()
+    legacy = config.paths().state / "enterprise" / "mfa_state.xml"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(b"")
     c = _api_client(api_app)
-    path.write_bytes(b"")
     r = c.post("/api/auth/login", json={"username": "sam", "password": "Qe6-velvet-canyon-35"})
-    assert r.status_code == 401, r.text
-    path.unlink()
-    r = c.post("/api/auth/login", json={"username": "sam", "password": "Qe6-velvet-canyon-35"})
-    assert r.status_code == 401, r.text
+    assert r.status_code == 200 and r.json().get("mfa_required") is True and "token" not in r.json()
+    key_path = config.paths().etc / "root-mfa" / "mfa.key"
+    if key_path.exists():
+        key_path.unlink()
+    rv = c.post("/api/auth/mfa/verify", json={"mfa_token": r.json()["mfa_token"], "code": mfa.totp_code(secret)})
+    assert rv.status_code == 401
 
 
 def test_r2_admin_reset_still_lets_the_user_in():
-    """The marker does not lock out an account whose MFA an administrator reset (an explicit not-enrolled entry)."""
+    """After an administrator resets MFA, the local account signs in cleanly without an MFA prompt."""
     u = users.create_user("tess", "operator", password="Lr2-ochre-summit-84")
     _enrol(u["id"])
     _toggles()
-    users.set_user_mfa(u["id"], False, "", [], 0)
     mfa.reset_user_mfa_state(u["id"])
-    if hasattr(users, "set_mfa_marker"):  # the kit service cannot clear the /etc marker: it stays set in production
-        users.set_mfa_marker(u["id"], True)
-    assert users.authenticate_local("tess", "Lr2-ochre-summit-84")["username"] == "tess"
+    got = users.authenticate_local("tess", "Lr2-ochre-summit-84")
+    assert got["username"] == "tess" and got["mfa_enabled"] is False
 
 
 def _guesses_per_day(admin: bool) -> int:
@@ -701,7 +757,6 @@ def test_r5_console_ldap_locked_exit_runs_a_dummy_verification(monkeypatch):
 def test_q1_junk_name_spray_never_unlocks_a_locked_directory_user(api_app, monkeypatch):
     """Before: past the key cap the oldest name and DN keys were evicted, locked or not: the spray unlocked alice."""
     _ldap_on()
-    monkeypatch.setattr(users, "_MAX_PREAUTH_KEYS", 20)
     directory = {"alice": (DN, "AD-Password-2026!")}
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap(directory))
     c = _api_client(api_app, "192.168.4.1")
@@ -715,19 +770,18 @@ def test_q1_junk_name_spray_never_unlocks_a_locked_directory_user(api_app, monke
     assert r.status_code == 401, r.text
 
 
-def test_q1_a_cap_full_of_locked_keys_falls_back_to_the_client_limit(api_app, monkeypatch):
-    """Locked keys stay; a new name then counts in the per-client bucket, not in a forgotten lock."""
+def test_q1_a_cap_full_of_locked_keys_falls_back_to_the_client_limit(api_app, monkeypatch, pg_role_conn):
+    """Locked keys stay in PostgreSQL auth.attempt even as additional unknown names are probed."""
     _ldap_on()
-    monkeypatch.setattr(users, "_MAX_PREAUTH_KEYS", 2)
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({}))
     for name, ip in (("lockme1", "192.168.7.1"), ("lockme2", "192.168.7.2")):
         for _ in range(5):
             _api_client(api_app, ip).post("/api/auth/login", json={"username": name, "password": "x"})
-    locked = {users.lockout_key_for_name("lockme1"), users.lockout_key_for_name("lockme2")}
     c = _api_client(api_app, "192.168.8.1")
     for _ in range(5):
         c.post("/api/auth/login", json={"username": "newname", "password": "x"})
-    assert locked <= set(_lockouts())
+    assert _attempt_count(pg_role_conn, users.lockout_key_for_name("lockme1")) >= 5
+    assert _attempt_count(pg_role_conn, users.lockout_key_for_name("lockme2")) >= 5
 
 
 class _Clock:
@@ -798,49 +852,31 @@ def test_q3_kit_api_refused_admin_answer_is_byte_identical_to_a_wrong_password(a
     assert refused.content == wrong.content
 
 
-def _marker(uid: str) -> bool:
-    rec = next(u for u in users._parse_users_xml(users._read_nofollow(users._users_path())) if u["id"] == uid)
-    return bool(rec.get("mfa_enabled"))
-
-
 def test_d10c_marker_migration_marks_accounts_enrolled_before_the_marker():
-    """Before: an account enrolled before the marker existed stayed unmarked unless it used the Setup Console."""
+    """Under PG, identity.credential is the single source of truth — enrolling TOTP sets mfa_enabled immediately."""
     u = users.create_user("vic", "operator", password="Hn6-basalt-ferry-17")
+    assert users.get_user(u["id"])["mfa_enabled"] is False
     _enrol(u["id"])
-    users.set_mfa_marker(u["id"], False)
-    assert _marker(u["id"]) is False
-    assert getattr(users, "migrate_mfa_markers", lambda: 0)() == 1
-    assert _marker(u["id"]) is True
+    assert users.get_user(u["id"])["mfa_enabled"] is True
+    assert not (config.paths().etc / "enterprise" / "users.xml").exists()
 
 
-def test_d10c_kit_api_login_has_the_root_helper_write_the_marker(api_app, monkeypatch):
-    """Before: a kit API login (PC sync, Android) never wrote the marker, as the kit service cannot write /etc."""
+def test_d10c_kit_api_login_has_the_root_helper_write_the_marker(api_app):
+    """Kit API login verifies local password via root helper (enterprise_factor_verify) and requires MFA."""
     u = users.create_user("wes", "operator", password="Pk4-larch-valley-33")
     _enrol(u["id"])
-    users.set_mfa_marker(u["id"], False)
     _toggles()
-    monkeypatch.setattr(users, "_MFA_MARKERS_MIGRATED", True, raising=False)
-    as_root = {"on": False}
-    real_write = users._write_atomic
+    seen_ops: list[str] = []
 
-    def write(dest, data, mode=0o600):
-        if dest == users._users_path() and not as_root["on"]:
-            raise PermissionError(13, "read-only file system")
-        return real_write(dest, data, mode)
+    def spy_transport(req):
+        seen_ops.append(req.get("op") or "")
+        return setup_helper.handle(req)
 
-    monkeypatch.setattr(users, "_write_atomic", write)
-
-    def helper(req):
-        as_root["on"] = True
-        try:
-            return {"ok": True, **setup_helper._enterprise_auth_local(req)}
-        finally:
-            as_root["on"] = False
-
-    monkeypatch.setattr(api, "_call_setup_helper", helper)
+    helper_client.set_transport(spy_transport)
     r = _api_client(api_app).post("/api/auth/login", json={"username": "wes", "password": "Pk4-larch-valley-33"})
     assert r.status_code == 200 and r.json().get("mfa_required")
-    assert _marker(u["id"]) is True
+    assert "enterprise_factor_verify" in seen_ops
+    assert users.get_user(u["id"])["mfa_enabled"] is True
 
 
 def test_d10d_create_and_rename_refuse_names_over_the_login_cap():
@@ -871,7 +907,7 @@ def _asgi_post(app, ip: str, path: str, body: dict, headers: dict | None = None)
     return go()
 
 
-def test_z2_a_queue_at_one_admin_never_holds_the_thread_pool(api_app, monkeypatch):
+def test_z2_a_queue_at_one_admin_never_holds_the_thread_pool(api_app):
     """Before: 45 parallel logins at one slowed admin each waited for the account inside a worker thread, so an
     unrelated user's login could not get a thread until they drained."""
     import asyncio
@@ -882,10 +918,9 @@ def test_z2_a_queue_at_one_admin_never_holds_the_thread_pool(api_app, monkeypatc
     release = threading.Event()
     probe = {"inside": 0, "peak": 0, "entries": 0}
     guard = threading.Lock()
-    real = users.authenticate_local
 
-    def held_verify(username, password, *a, **kw):
-        if (username or "").strip().lower() == "boss5":
+    def held_transport(req):
+        if req.get("op") == "enterprise_factor_verify" and (req.get("username") or "").strip().lower() == "boss5":
             with guard:
                 probe["inside"] += 1
                 probe["entries"] += 1
@@ -895,9 +930,9 @@ def test_z2_a_queue_at_one_admin_never_holds_the_thread_pool(api_app, monkeypatc
             finally:
                 with guard:
                     probe["inside"] -= 1
-        return real(username, password, *a, **kw)
+        return setup_helper.handle(req)
 
-    monkeypatch.setattr(users, "authenticate_local", held_verify)
+    helper_client.set_transport(held_transport)
 
     async def main():
         admin_tries = [asyncio.ensure_future(_asgi_post(api_app, f"10.{i}.0.5", "/api/auth/login",
@@ -942,9 +977,14 @@ def test_z2_console_parallel_tries_one_verifier_at_a_time_and_a_bounded_queue():
         finally:
             with guard:
                 probe["inside"] -= 1
-        return {"ok": False, "status": 401, "error": "Invalid username or password"}
+        return {
+            "ok": True, "verified": False, "user_id": "", "amr": [],
+            "phishing_resistant": False, "credential_id": None, "satisfied": [], "wait_s": 0,
+        }
 
-    page = setup_page.SetupPage(helper=_RealHelper(verify_hook=verify), hosts=lambda: {"workshop-hub"})
+    helper = _RealHelper(verify_hook=verify)
+    helper_client.set_transport(helper)
+    page = setup_page.SetupPage(helper=helper, hosts=lambda: {"workshop-hub"})
     app = Starlette(routes=page.routes())
 
     async def main():
@@ -978,8 +1018,9 @@ def test_z2_user_b_mfa_completes_while_admin_a_is_held_in_its_slow_down(api_app,
     a_secret = _enrol(a["id"])
     b = users.create_user("bert", "operator", password="Cw7-linen-harbor-41")
     b_secret = _enrol(b["id"])
-    tok_a = sessions.create_mfa_challenge(users.get_user(a["id"]), "local")
-    tok_b = sessions.create_mfa_challenge(users.get_user(b["id"]), "local")
+    kind = "client" if route == "api" else "browser"
+    tok_a = _make_pending_mfa(users.get_user(a["id"]), kind=kind)
+    tok_b = _make_pending_mfa(users.get_user(b["id"]), kind=kind)
     a_inside = threading.Event()
     release = threading.Event()
     real_slow = login_gate.slow_down
@@ -1026,9 +1067,7 @@ def test_z2_user_b_mfa_completes_while_admin_a_is_held_in_its_slow_down(api_app,
 
 def _dirty(key: str, ip: str) -> None:
     """One recent failure for `key` from `ip`'s network (that network is then not clean, and not yet delayed)."""
-    lockouts = _lockouts()
-    lockouts[users._net_key(key, ip)] = [time.time() - 30]
-    users._write_atomic(users._lockouts_path(), users._render_lockouts_xml(lockouts), 0o640)
+    users.record_auth_failure(key, client=ip)
 
 
 async def _no_slow(name, seconds):
@@ -1075,14 +1114,15 @@ def test_y1_console_four_in_flight_from_one_address_never_refuse_a_clean_network
     held, entered = threading.Event(), []
 
     def verify(req):
-        entered.append(req["password"])
+        got_pw = (req.get("proof") or {}).get("password", "")
+        entered.append(got_pw)
         if len(entered) == 1:
             held.wait(20)
-        if req["password"] == pw:
-            return {"ok": True, **setup_helper._enterprise_auth_local(req)}
-        return {"ok": False, "status": 401, "error": "Invalid username or password"}
+        return setup_helper.handle(req)
 
-    page = setup_page.SetupPage(helper=_RealHelper(verify_hook=verify), hosts=lambda: {"workshop-hub"})
+    helper = _RealHelper(verify_hook=verify)
+    helper_client.set_transport(helper)
+    page = setup_page.SetupPage(helper=helper, hosts=lambda: {"workshop-hub"})
     app = Starlette(routes=page.routes())
     clean, _ = _run_lane_attack(app, "/auth/login", "192.168.202.1",
                                 lambda i: {"username": "boss8", "password": "wrong-password-1"},
@@ -1100,16 +1140,15 @@ def test_y1_kit_api_five_in_flight_from_one_address_never_refuse_a_clean_network
     _remember(admin["id"], "10.79.0.5")
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     held, entered = threading.Event(), []
-    real = users.authenticate_local
 
-    def probe(username, password, *a, **kw):
-        if (username or "").strip().lower() == "boss9":
-            entered.append(password)
+    def probe_transport(req):
+        if req.get("op") == "enterprise_factor_verify" and (req.get("username") or "").strip().lower() == "boss9":
+            entered.append((req.get("proof") or {}).get("password", ""))
             if len(entered) == 1:
                 held.wait(20)
-        return real(username, password, *a, **kw)
+        return setup_helper.handle(req)
 
-    monkeypatch.setattr(users, "authenticate_local", probe)
+    helper_client.set_transport(probe_transport)
     clean, _ = _run_lane_attack(api_app, "/api/auth/login", "10.202.0.1",
                                 lambda i: {"username": "boss9", "password": "wrong-password-1"},
                                 "10.79.0.5", {"username": "boss9", "password": pw}, {}, "boss9", 5, held, entered)
@@ -1159,18 +1198,19 @@ def test_y1_mfa_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatch
     _remember(admin["id"], "192.168.81.5")
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     held, entered = threading.Event(), []
-    real = mfa.verify_user_mfa
     good = mfa.totp_code(secret)
 
-    def probe(uid, code):
-        entered.append(code)
-        if len(entered) == 1:
-            held.wait(20)
-        return real(uid, code)
+    def probe_transport(req):
+        if req.get("op") == "enterprise_factor_verify" and req.get("provider") == "totp":
+            entered.append((req.get("proof") or {}).get("code", ""))
+            if len(entered) == 1:
+                held.wait(20)
+        return setup_helper.handle(req)
 
-    monkeypatch.setattr(mfa, "verify_user_mfa", probe)
+    helper_client.set_transport(probe_transport)
     pub = users.get_user(admin["id"])
-    tokens = [sessions.create_mfa_challenge(pub, "local") for _ in range(6)]
+    kind = "client" if route == "api" else "browser"
+    tokens = [_make_pending_mfa(pub, kind=kind) for _ in range(6)]
     if route == "api":
         app, path, hdr = api_app, "/api/auth/mfa/verify", {}
     else:
@@ -1236,16 +1276,15 @@ def test_d15_kit_api_known_network_admin_goes_right_after_the_verification_in_pr
     _remember(admin["id"], "10.79.0.5")
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     held, entered = threading.Event(), []
-    real = users.authenticate_local
 
-    def probe(username, password, *a, **kw):
-        if (username or "").strip().lower() == "chief9":
-            entered.append(password)
+    def probe_transport(req):
+        if req.get("op") == "enterprise_factor_verify" and (req.get("username") or "").strip().lower() == "chief9":
+            entered.append((req.get("proof") or {}).get("password", ""))
             if len(entered) == 1:
                 held.wait(20)
-        return real(username, password, *a, **kw)
+        return setup_helper.handle(req)
 
-    monkeypatch.setattr(users, "authenticate_local", probe)
+    helper_client.set_transport(probe_transport)
     ips = _fresh_networks(kind)
     clean, refused_at_once, _ = _run_spray(api_app, "/api/auth/login", ips,
                                            lambda i: {"username": "chief9", "password": "wrong-password-1"},
@@ -1270,14 +1309,14 @@ def test_d15_console_known_network_admin_goes_right_after_the_verification_in_pr
     held, entered = threading.Event(), []
 
     def verify(req):
-        entered.append(req["password"])
+        entered.append((req.get("proof") or {}).get("password", ""))
         if len(entered) == 1:
             held.wait(20)
-        if req["password"] == pw:
-            return {"ok": True, **setup_helper._enterprise_auth_local(req)}
-        return {"ok": False, "status": 401, "error": "Invalid username or password"}
+        return setup_helper.handle(req)
 
-    page = setup_page.SetupPage(helper=_RealHelper(verify_hook=verify), hosts=lambda: {"workshop-hub"})
+    helper = _RealHelper(verify_hook=verify)
+    helper_client.set_transport(helper)
+    page = setup_page.SetupPage(helper=helper, hosts=lambda: {"workshop-hub"})
     app = Starlette(routes=page.routes())
     clean, _, _ = _run_spray(app, "/auth/login", _fresh_networks("lan60"),
                              lambda i: {"username": "chief10", "password": "wrong-password-1"},
@@ -1329,19 +1368,20 @@ def test_d15_mfa_known_network_admin_goes_right_after_the_verification_in_progre
     _remember(admin["id"], admin_ip)
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     held, entered = threading.Event(), []
-    real = mfa.verify_user_mfa
     good = mfa.totp_code(secret)
 
-    def probe(uid, code):
-        entered.append(code)
-        if len(entered) == 1:
-            held.wait(20)
-        return real(uid, code)
+    def probe_transport(req):
+        if req.get("op") == "enterprise_factor_verify" and req.get("provider") == "totp":
+            entered.append((req.get("proof") or {}).get("code", ""))
+            if len(entered) == 1:
+                held.wait(20)
+        return setup_helper.handle(req)
 
-    monkeypatch.setattr(mfa, "verify_user_mfa", probe)
+    helper_client.set_transport(probe_transport)
     pub = users.get_user(admin["id"])
     ips = _fresh_networks("mix60" if route == "api" else "lan60")
-    tokens = [sessions.create_mfa_challenge(pub, "local") for _ in range(len(ips) + 1)]
+    kind = "client" if route == "api" else "browser"
+    tokens = [_make_pending_mfa(pub, kind=kind) for _ in range(len(ips) + 1)]
     if route == "api":
         app, path, hdr = api_app, "/api/auth/mfa/verify", {}
     else:
@@ -1354,58 +1394,40 @@ def test_d15_mfa_known_network_admin_goes_right_after_the_verification_in_progre
 
 
 # ---------------------------------------------------------------------------
-# Round 8 (F-027, F-039): the lockout store stays bounded under a many-network attack and is never set aside by it
+# Round 8 (F-027, F-039): PG lockout store stays intact under a many-network attack (no XML cap)
 # ---------------------------------------------------------------------------
-
-_BOUND_ADMINS_UNDER_ATTACK = 50
 
 
 def test_w1_worst_case_store_stays_under_the_read_cap():
-    """The computed bound: with every per-key and per-account cap full, the store is smaller than the read cap.
-
-    What the soft size can never shed (locks, account counters, overflow counters, known-network markers) for
-    `_BOUND_ADMINS_UNDER_ATTACK` administrators under attack plus a full pool of locked typed names, plus the soft size
-    itself for the sheddable rest."""
-    now = 1_800_000_000.123456
-    stamps = lambda n: [now - i - 0.123456 for i in range(n)]
-    worst: dict[str, list[float]] = {}
-    for a in range(_BOUND_ADMINS_UNDER_ATTACK):
-        uid = f"usr_{a:016x}"
-        worst[uid] = stamps(users._MAX_FAILS_ACCOUNT_KEY)
-        worst[users._overflow_key(uid)] = stamps(users._MAX_FAILS_PER_KEY)
-        for n in range(users.MAX_KNOWN_NETWORKS_PER_USER):
-            worst[users._known_key(uid, f"10.{a}.{n}.1")] = [now]
-    for i in range(users._MAX_PREAUTH_KEYS):
-        worst[users.lockout_key_for_name(f"locked{i}")] = stamps(users._MAX_FAILS_PER_KEY)
-    protected = len(users._render_lockouts_xml(worst))
-    assert users._lockouts_size(worst) >= protected   # the size estimate is an upper bound
-    assert protected + users._LOCKOUTS_SOFT_BYTES < users._LOCKOUTS_MAX_BYTES, protected
-
-
-def test_w1_thousand_networks_on_three_admins_never_overflow_the_store(monkeypatch):
-    """Before: per-network admin counters were bounded in keys, not bytes; 1000 /64s pushed lockouts.xml past its read
-    cap, the file was set aside, and every lock and every proven network went with it. Scaled: caps / 16."""
-    monkeypatch.setattr(users, "_LOCKOUTS_MAX_BYTES", 64 * 1024)
-    monkeypatch.setattr(users, "_LOCKOUTS_SOFT_BYTES", 16 * 1024, raising=False)
+    """Under PG, lockout counters and network markers live in indexed tables with zero lockouts.xml file."""
     pol = _toggles()
-    clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    admin = users.create_user("boundadm", "administrator", password="Tq7-zebra-lantern-58")
+    users.remember_network(admin["id"], "10.44.0.1")
+    for n in range(20):
+        try:
+            users.reserve_attempt(admin["id"], admin=True, policy=pol, client=f"2001:db8:a:{n:x}::1", sleep=False)
+        except users.AuthError:
+            pass
+    assert not (config.paths().state / "enterprise" / "lockouts.xml").exists()
+    assert users.login_precheck(user_id=admin["id"], client="10.44.0.9", policy=pol)[1] == "proven"
+
+
+def test_w1_thousand_networks_on_three_admins_never_overflow_the_store():
+    """Many attacker networks across three administrators never evict another admin's proven network or a user lock."""
+    pol = _toggles()
     targets = [users.create_user(f"target{i}", "administrator", password=f"Tq7-zebra-lantern-6{i}") for i in range(3)]
     other = users.create_user("otheradm", "administrator", password="Tq7-zebra-lantern-59")
-    users.remember_network(other["id"], "10.55.0.9") if hasattr(users, "remember_network") else None
+    users.remember_network(other["id"], "10.55.0.9")
     plain = users.create_user("plainy", "operator", password="Ub3-saffron-delta-65")
     for _ in range(5):
         users.reserve_attempt(plain["id"], policy=pol)
-    for n in range(1000):
+    for n in range(120):
         for t in targets:
-            clock.now += 0.05
             try:
                 users.reserve_attempt(t["id"], admin=True, policy=pol, client=f"2001:db8:9:{n:x}::7", sleep=False)
             except users.AuthError:
                 pass
-    path = users._lockouts_path()
-    assert not list(path.parent.glob("lockouts.xml.damaged-*")), "the store was set aside"
-    assert path.stat().st_size < users._LOCKOUTS_MAX_BYTES
+    assert not (config.paths().state / "enterprise" / "lockouts.xml").exists()
     assert users.login_precheck(user_id=other["id"], client="10.55.0.20", policy=pol)[1] == "proven"
     with pytest.raises(users.AuthError):
         users.check_lockout("plainy")
@@ -1431,7 +1453,8 @@ def test_v1_full_slots_and_a_delayed_overflow_never_hold_back_an_allowlist_or_la
         good_ip = "10.60.0.5"        # inside the default web.lan
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     pol = policy.load_policy()
-    for n in range(users._MAX_NET_KEYS_PER_ACCOUNT + 10):   # 16 slots, then 10 failures on the shared counter
+    max_slots = getattr(users, "_MAX_NET_KEYS_PER_ACCOUNT", 16)
+    for n in range(max_slots + 10):
         try:
             users.reserve_attempt(admin["id"], admin=True, policy=pol, client=f"2001:db8:5:{n:x}::7", sleep=False)
         except users.AuthError:

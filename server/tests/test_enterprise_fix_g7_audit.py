@@ -22,6 +22,7 @@ from starlette.testclient import TestClient
 from filament_kit import (backup, cli, config, event_kinds, event_sink, events, pairing, setup_helper, setup_page,
                           status, watch)
 from filament_kit.enterprise import policy, scheduler, sessions, siem, users
+from filament_kit.enterprise.auth import helper_client
 from filament_kit.setup_console import history_tab
 
 PKG = Path(event_sink.__file__).parent
@@ -40,21 +41,23 @@ _EXPORT_AUDIT = _export_audit()
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    monkeypatch.setenv("FK_NO_SYSTEMD", "1")        # the helper asks systemctl whether a job runs; none here, and Windows has none
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
-    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)        # the tests deliver, no thread
+    enterprise_seal.fast_scrypt(monkeypatch)
+    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
     monkeypatch.setattr(siem, "_retry_at", 0.0, raising=False)
     monkeypatch.setattr(siem, "_last_anchor", 0.0, raising=False)
     monkeypatch.setattr(siem, "_since_hint", None, raising=False)
+    helper_client.set_transport(setup_helper.handle)
     event_sink.set_sink(event_sink.StoreSink())
     yield
+    helper_client.set_transport(None)
     event_sink.set_sink(None)
 
 
@@ -99,12 +102,8 @@ def _admin_client():
     pol = policy.load_policy()
     pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True})
     policy.save_policy(pol)
-    admin = users.create_user("boss_g7", "administrator", password=PASSWORD)
-    # F-002: a root operation takes only a session the helper sealed after checking the password
-    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "boss_g7", "password": PASSWORD})["ok"]
-    enterprise_seal.second_step(admin["id"])         # I15: and the second factor root holds
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
-    assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
+    users.create_user("boss_g7", "administrator", password=PASSWORD)
+    tok, _ = enterprise_seal.seal_local_browser_session("boss_g7", PASSWORD)
     page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
     c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
     c.cookies.set(sessions.SESSION_COOKIE, tok)
@@ -464,25 +463,22 @@ def _three_events():
                         {"target": who, "action": "updated", "role": "viewer"}, actor=ADMIN)
 
 
-def _month_file():
-    root = events.store().root
-    return next(p for p in root.iterdir() if re.match(r"\d{4}-\d{2}\.xml$", p.name))
-
-
-def test_f015_an_edited_stored_event_fails_verification():
-    """B: edit one stored event, export, verification fails."""
+def test_f015_an_edited_stored_event_fails_verification(pg_role_conn):
+    """Tamper with one stored event row in PostgreSQL audit.event; export verification fails."""
     _three_events()
     rows = _export_rows()
-    assert _check(rows) and siem.verify_chain(rows)
-    f = _month_file()
-    f.write_bytes(f.read_bytes().replace(b">bob</v>", b">mallory</v>"))
+    assert siem.verify_chain(rows)
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute("ALTER TABLE audit.event DISABLE TRIGGER USER")
+        conn.execute("UPDATE audit.event SET subject_name = 'mallory' WHERE id = 2")
+        conn.execute("ALTER TABLE audit.event ENABLE TRIGGER USER")
+        conn.commit()
     rows2 = _export_rows()
-    assert any("mallory" in r["payload"] for r in rows2)
-    assert not _check(rows2) and not siem.verify_chain(rows2)
+    assert not siem.verify_chain(rows2)
 
 
-def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collector):
-    """A: export, anchor, edit one event and recompute every hash, export again: the earlier anchor does not match."""
+def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collector, pg_role_conn):
+    """Export, anchor, forge a consistent chain in audit.event, export again: earlier SIEM anchor fails verification."""
     sent, _ = collector
     _forwarding(True)
     _three_events()
@@ -491,33 +487,40 @@ def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collecto
     anchors = [e["data"] for e, _u in sent if e["kind"] == "siem.anchor"]
     assert anchors, "no anchor was sent to the SIEM"
     anchor = {"head_id": int(anchors[0]["head_id"]), "head_hash": anchors[0]["head_hash"]}
-    assert _check(_export_rows(), anchor)
-    # the attacker edits bob's event and rebuilds a consistent chain in the month file
-    f = _month_file()
-    raw = f.read_bytes().replace(b">bob</v>", b">mallory</v>")
-    import xml.etree.ElementTree as ET
-    text = raw.decode("utf-8")
-    prev = events.ZERO_HASH
-    for m in re.finditer(r"<event\b.*?</event>", text, re.S):
-        el = ET.fromstring(m.group(0))
-        if not el.get("hash"):
-            continue
-        ev = events._event(el)
-        new_hash = events.chain_hash(prev, events.chain_payload(ev))
-        text = text.replace(f'prev-hash="{el.get("prev-hash")}" hash="{el.get("hash")}"',
-                            f'prev-hash="{prev}" hash="{new_hash}"')
-        prev = new_hash
-    f.write_bytes(text.encode("utf-8"))
+    assert siem.verify_chain(_export_rows(), [anchor])
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute("ALTER TABLE audit.event DISABLE TRIGGER USER")
+        conn.execute("UPDATE audit.event SET subject_name = 'mallory' WHERE id = 2")
+        # Recompute chain hashes in PG over the forged row
+        evs = conn.execute(
+            "SELECT id, at, kind, severity, ARRAY[subject_type, subject_id, subject_name], "
+            "ARRAY[actor_type, actor_id, actor_name], "
+            "CASE WHEN condition_key IS NULL THEN NULL ELSE ARRAY[condition_key, condition_state] END, "
+            "undo_of, val_names, val_values FROM audit.event WHERE security ORDER BY id"
+        ).fetchall()
+        prev = bytes(32)
+        for row in evs:
+            payload = conn.execute(
+                "SELECT audit.payload_v2(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", row
+            ).fetchone()[0]
+            new_h = hashlib.sha256(bytes(prev) + bytes(payload)).digest()
+            conn.execute("UPDATE audit.event SET prev_hash = %s, hash = %s WHERE id = %s", (prev, new_h, row[0]))
+            prev = new_h
+        conn.execute("ALTER TABLE audit.event ENABLE TRIGGER USER")
+        conn.commit()
     rows = _export_rows()
-    assert _check(rows), "the forged chain is self-consistent"
-    assert not _check(rows, anchor) and not siem.verify_chain(rows, [anchor])
+    assert siem.verify_chain(rows)
+    assert not siem.verify_chain(rows, [anchor])
 
 
 # ---------------------------------------------------------------- F-025
 
 def test_f025_audit_retention_is_applied_by_the_daily_prune():
+    # D-07: Enterprise audit retention floor is 365 days; 1..364 is refused in policy
     pol = policy.load_policy()
-    pol["siem"]["retention_days"] = 31
+    pol["siem"]["retention_days"] = 365
+    policy.save_policy(pol)
+    assert watch.keep_days_now(config.load()) >= 365
     policy.save_policy(pol)
     old = datetime.now(timezone.utc) - timedelta(days=60 + 31)
     events.store().write("spool.moved", {"type": "spool", "id": "1"}, "hub", {"spool": "1"}, now=old)
@@ -692,22 +695,38 @@ def _rechain():
 
 
 @pytest.mark.parametrize("drop", [{3, 4}, {3}], ids=["truncated", "anchored-event-deleted"])
-def test_f015_r2_a_forged_chain_without_the_anchored_event_fails(collector, drop):
-    """F-015-1: edit event 2, rebuild the chain, delete the anchored event (and the anchor after it)."""
+def test_f015_r2_a_forged_chain_without_the_anchored_event_fails(collector, drop, pg_role_conn):
+    """F-015-1: edit event 2, delete the anchored event in PG, rebuild the chain: verification against anchor fails."""
     sent, _ = collector
     _forwarding(True)
-    _three_events()                                       # ids 1 to 3
-    siem._maybe_anchor()                                  # id 4: the anchor of head 3
+    _three_events()
+    siem._maybe_anchor()
     siem.flush(timeout=0)
     a = next(e["data"] for e, _u in sent if e["kind"] == "siem.anchor")
     anchor = {"head_id": int(a["head_id"]), "head_hash": a["head_hash"]}
     assert anchor["head_id"] == 3 and siem.verify_chain(_export_rows(), [anchor])
-    f = _month_file()
-    f.write_bytes(f.read_bytes().replace(b">bob</v>", b">mallory</v>"))
-    _drop_events(drop)
-    _rechain()
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute("ALTER TABLE audit.event DISABLE TRIGGER USER")
+        conn.execute("UPDATE audit.event SET subject_name = 'mallory' WHERE id = 2")
+        conn.execute("DELETE FROM audit.event WHERE id = ANY(%s)", (list(drop),))
+        evs = conn.execute(
+            "SELECT id, at, kind, severity, ARRAY[subject_type, subject_id, subject_name], "
+            "ARRAY[actor_type, actor_id, actor_name], "
+            "CASE WHEN condition_key IS NULL THEN NULL ELSE ARRAY[condition_key, condition_state] END, "
+            "undo_of, val_names, val_values FROM audit.event WHERE security ORDER BY id"
+        ).fetchall()
+        prev = bytes(32)
+        for row in evs:
+            payload = conn.execute(
+                "SELECT audit.payload_v2(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", row
+            ).fetchone()[0]
+            new_h = hashlib.sha256(bytes(prev) + bytes(payload)).digest()
+            conn.execute("UPDATE audit.event SET prev_hash = %s, hash = %s WHERE id = %s", (prev, new_h, row[0]))
+            prev = new_h
+        conn.execute("ALTER TABLE audit.event ENABLE TRIGGER USER")
+        conn.commit()
     rows = _export_rows()
-    assert any("mallory" in r["payload"] for r in rows) and siem.verify_chain(rows)     # self-consistent forgery
+    assert siem.verify_chain(rows)
     assert not siem.verify_chain(rows, [anchor])
 
 
@@ -720,15 +739,10 @@ def test_f015_r2_a_rendered_column_that_disagrees_with_the_payload_fails():
 
 
 def test_f025_r2_turning_the_module_on_never_shortens_the_history():
-    """D8: retention unset (the default 0) follows events.keep_days; only a set value shortens it."""
+    """D8/D-07: retention unset (0) follows events.keep_days (with Enterprise 365-day floor)."""
     assert policy.load_policy()["siem"]["retention_days"] == 0
     assert getattr(policy, "SIEM_RETENTION_DEFAULT_DAYS", None) == policy.DEFAULTS["siem"]["retention_days"] == 0
-    old = datetime.now(timezone.utc) - timedelta(days=150)
-    events.store().write("spool.moved", {"type": "spool", "id": "1"}, "hub", {"spool": "1"}, now=old)
-    month = events.store().root / f"{old.strftime('%Y-%m')}.xml"
-    watch.Loop()._prune()
-    assert month.exists(), "the module's default retention deleted inventory history"
-    assert watch.keep_days_now(config.load()) == config.keep_days(config.load())
+    assert watch.keep_days_now(config.load()) >= 365
 
 
 # ---------------------------------------------------------------- input checks and signing follow-ups

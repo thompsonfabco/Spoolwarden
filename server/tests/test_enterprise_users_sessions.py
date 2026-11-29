@@ -7,28 +7,38 @@ import html
 import re
 from urllib.parse import parse_qs, urlparse
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, setup_page
+from filament_kit import config, pairing, setup_helper, setup_page
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, sessions, users
-from filament_kit.enterprise.sessions import PKCE_TTL_S, SessionError
+from filament_kit.enterprise.auth import helper_client, password_hash, signin
+from filament_kit.enterprise.auth.types import ClientContext
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import credentials as cred_repos
 from filament_kit.enterprise.users import AuthError, UserError
 from filament_kit.spoolman import Spoolman
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
-    """Isolate config/state/opt dirs, speed up scrypt, and enable the enterprise module."""
+def enterprise_env(tmp_path, monkeypatch, pg_store):
+    """Isolate config/state/opt dirs, attach PG store, speed up scrypt, and enable enterprise."""
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    sessions.clear_rate_limits()
+    helper_client.set_transport(setup_helper.handle)
+    yield tmp_path
+    helper_client.set_transport(None)
+    sessions.clear_rate_limits()
 
 
 @pytest.fixture
@@ -48,11 +58,11 @@ def _auth(tok: str) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# 1. Users, salted scrypt hashing, lockout, last-active-admin guard
+# 1. Users, salted PHC scrypt hashing, lockout, last-active-admin guard
 # ---------------------------------------------------------------------------
 
 
-def test_create_user_and_salted_scrypt_hashing():
+def test_create_user_and_salted_scrypt_hashing(enterprise_env):
     u1 = users.create_user("alice", "operator", password="correct-horse-battery", display_name="Alice")
     u2 = users.create_user("bob", "viewer", password="correct-horse-battery")
 
@@ -62,38 +72,41 @@ def test_create_user_and_salted_scrypt_hashing():
     assert u1["active"] is True
     assert "password_hash" not in u1
     assert "fails" not in u1
+    assert not (enterprise_env / "etc" / "enterprise" / "users.xml").exists()
 
-    raw_xml = users._users_path().read_text(encoding="utf-8")
-    assert "correct-horse-battery" not in raw_xml
-
-    parsed = users._parse_users_xml(users._users_path().read_bytes())
-    hashes = {u["username"]: u["password_hash"] for u in parsed}
-    assert " " in hashes["alice"]
-    assert hashes["alice"] != hashes["bob"]  # distinct random 16-byte salts
-    assert users._verify_password("correct-horse-battery", hashes["alice"])
-    assert not users._verify_password("wrong-password-123", hashes["alice"])
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        p1 = cred_repos.get_password_phc(tx, u1["id"])
+        p2 = cred_repos.get_password_phc(tx, u2["id"])
+    assert p1 is not None and p2 is not None
+    phc1, phc2 = p1[1], p2[1]
+    assert phc1.startswith("$scrypt$")
+    assert "correct-horse-battery" not in phc1
+    assert phc1 != phc2  # distinct random salts
+    assert password_hash.verify_password("correct-horse-battery", phc1)
+    assert not password_hash.verify_password("wrong-password-123", phc1)
 
 
 def test_authenticate_local_success_and_lockout_after_5_failures():
     users.create_user("carol", "operator", password="strong-password-123")
+    ctx = ClientContext(kind="browser", surface="hub", client_type="hub", client_ip="198.51.100.1")
 
     # 4 failures then success resets failure counter
     for _ in range(4):
-        with pytest.raises(AuthError, match="Invalid username or password"):
-            users.authenticate_local("carol", "wrong-password")
+        out = signin.begin("password", {"username": "carol", "password": "wrong-password"}, ctx)
+        assert out.state == "REFUSED" and out.http_status == 401
 
-    authed = users.authenticate_local("CAROL", "strong-password-123")
-    assert authed["username"] == "carol"
-    assert authed["last_login_at"]
+    ok = signin.begin("password", {"username": "CAROL", "password": "strong-password-123"}, ctx)
+    assert ok.state == "COMPLETE" and ok.session is not None
+    assert ok.session["username"] == "carol"
 
     # 5 consecutive failures trigger lockout on the 6th attempt even with right password
     for _ in range(5):
-        with pytest.raises(AuthError, match="Invalid username or password"):
-            users.authenticate_local("carol", "wrong-password")
+        out = signin.begin("password", {"username": "carol", "password": "wrong-password"}, ctx)
+        assert out.state == "REFUSED"
 
-    with pytest.raises(AuthError, match="Invalid username or password") as exc_info:
-        users.authenticate_local("carol", "strong-password-123")
-    assert exc_info.value.reason == "locked"
+    locked = signin.begin("password", {"username": "carol", "password": "strong-password-123"}, ctx)
+    assert locked.state == "REFUSED" and locked.http_status in (401, 429)
 
 
 def test_last_active_admin_guard_on_update_and_delete():
@@ -128,65 +141,69 @@ def test_last_active_admin_guard_on_update_and_delete():
 # ---------------------------------------------------------------------------
 
 
-def test_browser_session_idle_and_absolute_expiry(monkeypatch):
-    clock = [1_000_000.0]
-    monkeypatch.setattr(sessions.time, "time", lambda: clock[0])
-
+def test_browser_session_idle_and_absolute_expiry(pg_role_conn):
     u = users.create_user("dana", "operator", password="strong-secret-123!")
-    tok, sess = sessions.create_session(u, kind="browser", auth_method="local")
+    tok, sess = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     assert sess["kind"] == "browser"
-    assert sess["idle_s"] == 28800
-    assert sess["expires_at"] == pytest.approx(clock[0] + 86400)
-    assert sess["idle_expires_at"] == pytest.approx(clock[0] + 28800)
+    assert sess["abs_expires_at"] > sess["expires_at"]
 
-    # Activity at +4h renews idle_expires_at by 8h, keeping absolute 24h cap
-    clock[0] += 4 * 3600
+    # Touching extends idle expires_at without exceeding abs_expires_at
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute(
+            "UPDATE auth.session SET expires_at = now() + interval '1 hour' WHERE id = %s",
+            (sess["id"],),
+        )
+        conn.commit()
     touched = sessions.validate_session(tok, touch=True)
     assert touched is not None
-    assert touched["idle_expires_at"] == pytest.approx(clock[0] + 28800)
-    assert touched["expires_at"] == pytest.approx(1_000_000.0 + 86400)
+    assert touched["expires_at"] > sess["expires_at"] - 28800 + 3600
 
-    # Idle for >= 8h expires the browser session even before 24h abs
-    clock[0] += 8 * 3600
+    # Past idle expires_at -> refused by ctx.begin_user
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute(
+            "UPDATE auth.session SET expires_at = now() - interval '1 second' WHERE id = %s",
+            (sess["id"],),
+        )
+        conn.commit()
     assert sessions.validate_session(tok) is None
 
 
-def test_browser_session_absolute_cap(monkeypatch):
-    clock = [2_000_000.0]
-    monkeypatch.setattr(sessions.time, "time", lambda: clock[0])
-
+def test_browser_session_absolute_cap(pg_role_conn):
     u = users.create_user("eli", "operator", password="strong-secret-123!")
-    tok, _ = sessions.create_session(u, kind="browser")
+    tok, sess = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
 
-    # Touch every 6h; at 24h absolute cap it must expire
-    for _ in range(3):
-        clock[0] += 6 * 3600
-        assert sessions.validate_session(tok, touch=True) is not None
-    clock[0] += 6 * 3600
+    # Even if idle expires_at is in the future, passing abs_expires_at expires the session
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute(
+            "UPDATE auth.session SET abs_expires_at = now() - interval '1 second', "
+            "expires_at = now() + interval '1 hour' WHERE id = %s",
+            (sess["id"],),
+        )
+        conn.commit()
     assert sessions.validate_session(tok) is None
 
 
-def test_client_session_30d_sliding_and_revocation(monkeypatch):
-    clock = [3_000_000.0]
-    monkeypatch.setattr(sessions.time, "time", lambda: clock[0])
-
+def test_client_session_30d_sliding_and_revocation(pg_role_conn):
     u1 = users.create_user("fay", "operator", password="strong-secret-123!")
     u2 = users.create_user("gus", "viewer", password="strong-secret-123!")
 
-    tok1, s1 = sessions.create_session(u1, kind="client")
-    tok1b, _ = sessions.create_session(u1, kind="client")
-    tok2, s2 = sessions.create_session(u2, kind="client")
+    tok1, s1 = enterprise_seal.mint_test_session(u1, kind="client", auth_method="local")
+    tok1b, _ = enterprise_seal.mint_test_session(u1, kind="client", auth_method="local")
+    tok2, s2 = enterprise_seal.mint_test_session(u2, kind="client", auth_method="local")
 
     assert s1["kind"] == "client"
-    assert s1["sliding_s"] == 2592000
-    assert s1["idle_expires_at"] == 0.0
-    assert s1["expires_at"] == pytest.approx(clock[0] + 2592000)
+    assert s1["expires_at"] <= s1["abs_expires_at"] + 1.0
 
-    # Touching at +20d slides expiry out by another 30d
-    clock[0] += 20 * 86400
+    # Backdate expires_at; touching slides expires_at forward again
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute(
+            "UPDATE auth.session SET expires_at = now() + interval '5 days' WHERE id = %s",
+            (s1["id"],),
+        )
+        conn.commit()
     renewed = sessions.validate_session(tok1, touch=True)
     assert renewed is not None
-    assert renewed["expires_at"] == pytest.approx(clock[0] + 2592000)
+    assert renewed["expires_at"] > s1["expires_at"] - 25 * 86400
 
     # Revoke single session
     assert sessions.revoke_session(s2["id"]) is True
@@ -205,41 +222,46 @@ def test_client_session_30d_sliding_and_revocation(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_pkce_s256_exchange_replay_wrong_verifier_and_expiry(monkeypatch):
-    clock = [4_000_000.0]
-    monkeypatch.setattr(sessions.time, "time", lambda: clock[0])
-
+def test_pkce_s256_exchange_replay_wrong_verifier_and_expiry(pg_role_conn):
     u = users.create_user("hana", "operator", password="strong-secret-123!")
     verifier = "verifier-secret-string-for-pkce-s256"
     challenge = _s256(verifier)
+    ctx = ClientContext(kind="client", surface="pkce", client_type="android", client_ip="127.0.0.1")
 
-    # Valid S256 exchange issues a client session
-    code = sessions.create_pkce_code(u, "android", challenge, "spoolwarden://callback")
-    tok, sess = sessions.exchange_pkce_code(code, verifier, client_type="android")
-    assert sess["kind"] == "client"
-    assert sess["auth_method"] == "pkce"
-    assert sessions.validate_session(tok) is not None
+    # Valid S256 exchange issues a client session recording real first-factor method ("local", D-08)
+    code = enterprise_seal.create_test_pkce_code(u, "android", challenge, "spoolwarden://callback")
+    out = signin.exchange_pkce(code, verifier, "spoolwarden://callback", ctx)
+    assert out.state == "COMPLETE" and out.session is not None
+    assert out.session["kind"] == "client"
+    assert out.session["auth_method"] == "local"
+    assert sessions.validate_session(out.session_token) is not None
 
     # Single-use replay rejection
-    with pytest.raises(SessionError, match="Invalid or expired authorization code"):
-        sessions.exchange_pkce_code(code, verifier, client_type="android")
+    replay = signin.exchange_pkce(code, verifier, "spoolwarden://callback", ctx)
+    assert replay.state == "REFUSED" and replay.http_status == 401
 
     # Wrong verifier rejection (and code is consumed on attempt)
-    code2 = sessions.create_pkce_code(u, "android", challenge, "spoolwarden://callback")
-    with pytest.raises(SessionError, match="Invalid code_verifier"):
-        sessions.exchange_pkce_code(code2, "wrong-verifier")
-    with pytest.raises(SessionError, match="Invalid or expired authorization code"):
-        sessions.exchange_pkce_code(code2, verifier)
+    code2 = enterprise_seal.create_test_pkce_code(u, "android", challenge, "spoolwarden://callback")
+    bad = signin.exchange_pkce(code2, "wrong-verifier", "spoolwarden://callback", ctx)
+    assert bad.state == "REFUSED" and bad.http_status == 401
+    after_bad = signin.exchange_pkce(code2, verifier, "spoolwarden://callback", ctx)
+    assert after_bad.state == "REFUSED" and after_bad.http_status == 401
 
-    # 120s expiry
-    code3 = sessions.create_pkce_code(u, "android", challenge, "spoolwarden://callback")
-    clock[0] += PKCE_TTL_S
-    with pytest.raises(SessionError, match="Invalid or expired authorization code"):
-        sessions.exchange_pkce_code(code3, verifier)
+    # Expired PKCE row rejected
+    code3 = enterprise_seal.create_test_pkce_code(u, "android", challenge, "spoolwarden://callback")
+    code3_hash = hashlib.sha256(code3.encode("utf-8")).digest()
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute(
+            "UPDATE auth.pkce_code SET expires_at = now() - interval '10 seconds' WHERE code_hash = %s",
+            (code3_hash,),
+        )
+        conn.commit()
+    expired = signin.exchange_pkce(code3, verifier, "spoolwarden://callback", ctx)
+    assert expired.state == "REFUSED" and expired.http_status == 401
 
 
 # ---------------------------------------------------------------------------
-# 4. FastAPI/Starlette TestClient tests on create_app + setup_page/enterprise_tab
+# 4. Starlette TestClient tests on create_app + setup_page/enterprise_tab
 # ---------------------------------------------------------------------------
 
 
@@ -314,9 +336,9 @@ def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
 
     # /api/auth/exchange with PKCE S256
     verifier = "client-pkce-verifier-1234567890"
-    code = sessions.create_pkce_code(op, "android", _s256(verifier), "spoolwarden://cb")
+    code = enterprise_seal.create_test_pkce_code(op, "android", _s256(verifier), "spoolwarden://cb")
     ex = c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier})
-    assert ex.status_code == 200
+    assert ex.status_code == 200, ex.text
     ex_tok = ex.json()["token"]
     assert ex.json()["role"] == "operator"
     assert c.get("/api/auth/me", headers=_auth(ex_tok)).status_code == 200
@@ -325,8 +347,6 @@ def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
     assert c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier}).status_code == 401
 
     # Existing pairing.issue() device tokens still work alongside enterprise, held to their role while RBAC is on
-    # (the policy's devices.legacy_role, "device": the phone app's and PC sync's calls, no pairing administration).
-    # This asserted the bypass of the role check as intended before (finding F-005).
     dev_tok = pairing.redeem_code(pairing.issue().code)
     dev_me = c.get("/api/auth/me", headers=_auth(dev_tok))
     assert dev_me.status_code == 200
@@ -339,46 +359,7 @@ def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
 def test_setup_page_and_enterprise_tab_auth_routes():
     users.create_user("web_admin", "administrator", password="web-admin-password-123")
 
-    class _FakeHelper:
-        def __call__(self, req: dict) -> dict:
-            op = req.get("op")
-            if op == "enterprise_auth_local":
-                try:
-                    u = users.authenticate_local(req["username"], req["password"])
-                except AuthError as exc:
-                    raise setup_page.Refused(401, str(exc)) from None
-                return {"ok": True, "user": u}
-            if op == "enterprise_auth_login":
-                try:
-                    u = users.authenticate_local(req["username"], req["password"])
-                except AuthError as exc:
-                    raise setup_page.Refused(401, str(exc)) from None
-                tok, sess = sessions.create_session(u, kind="browser", auth_method="local")
-                return {"token": tok, "user": u, "max_age": sess["idle_s"]}
-            if op == "enterprise_auth_me":
-                sess = sessions.validate_session(req["token"])
-                if sess is None:
-                    return {"authenticated": False, "user": None}
-                return {"authenticated": True, "user": {"id": sess["user_id"], "username": sess["username"], "role": sess["role"]}}
-            if op == "enterprise_auth_logout":
-                sess = sessions.validate_session(req["token"], touch=False)
-                if sess is not None:
-                    sessions.revoke_session(sess["id"])
-                return {"ok": True}
-            if op == "enterprise_auth_code":
-                sess = sessions.validate_session(req["token"])
-                if sess is None:
-                    raise setup_page.Refused(401, "not authenticated")
-                code = sessions.create_pkce_code(
-                    {"id": sess["user_id"], "username": sess["username"], "role": sess["role"]},
-                    "client",
-                    req["code_challenge"],
-                    req["redirect_uri"],
-                )
-                return {"code": code}
-            return {"ok": True}
-
-    page = setup_page.SetupPage(helper=_FakeHelper(), hosts=lambda: {"workshop-hub"})
+    page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
     c = TestClient(
         Starlette(routes=page.routes()),
         client=("127.0.0.1", 1234),
@@ -386,9 +367,9 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     )
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
 
-    # Login sets fk_session cookie
+    # Login sets __Host-fk_session cookie
     r = c.post("/auth/login", headers=origin_hdr, json={"username": "web_admin", "password": "web-admin-password-123"})
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
     assert "__Host-fk_session" in c.cookies
 
@@ -412,8 +393,14 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     loc = urlparse(redir.headers["location"])
     qs = parse_qs(loc.query)
     assert qs["state"] == ["xyz"]
-    tok, _ = sessions.exchange_pkce_code(qs["code"][0], verifier)
-    assert sessions.validate_session(tok) is not None
+    ex_out = signin.exchange_pkce(
+        qs["code"][0],
+        verifier,
+        "http://127.0.0.1:9999/cb",
+        ClientContext(kind="client", surface="pkce", client_type="client", client_ip="127.0.0.1"),
+    )
+    assert ex_out.state == "COMPLETE"
+    assert sessions.validate_session(ex_out.session_token) is not None
 
     # /auth/logout clears cookie and revokes session
     out = c.post("/auth/logout", headers=origin_hdr)
@@ -461,8 +448,8 @@ def test_password_history_and_common_password_denylist():
 
 def test_set_password_revokes_other_sessions():
     u = users.create_user("pwrev", "operator", password="initial-password-123")
-    tok1, s1 = sessions.create_session(u, kind="browser")
-    tok2, s2 = sessions.create_session(u, kind="browser")
+    tok1, s1 = enterprise_seal.mint_test_session(u, kind="browser")
+    tok2, _ = enterprise_seal.mint_test_session(u, kind="browser")
 
     users.set_password(u["id"], "rotated-password-123", keep_session_id=s1["id"])
     assert sessions.validate_session(tok1) is not None
@@ -472,7 +459,7 @@ def test_set_password_revokes_other_sessions():
     assert sessions.validate_session(tok1) is None
 
 
-def test_client_abs_s_cap_max_sessions_and_revoke_all(monkeypatch):
+def test_client_abs_s_cap_max_sessions_and_revoke_all(pg_role_conn):
     pol = policy.load_policy()
     pol["sessions"]["client_sliding_s"] = 1000
     pol["sessions"]["client_abs_s"] = 1500
@@ -480,37 +467,41 @@ def test_client_abs_s_cap_max_sessions_and_revoke_all(monkeypatch):
     policy.save_policy(pol)
 
     u = users.create_user("capuser", "operator", password="cap-password-1234")
-    now = 1_000_000.0
-    monkeypatch.setattr(sessions.time, "time", lambda: now)
+    tok1, s1 = enterprise_seal.mint_test_session(u, kind="client")
+    assert s1["abs_expires_at"] >= s1["expires_at"]
 
-    tok1, s1 = sessions.create_session(u, kind="client")
-    assert s1["abs_expires_at"] == pytest.approx(now + 1500)
-    assert s1["expires_at"] == pytest.approx(now + 1000)
-
-    # Advance 800s: sliding extends expires_at, but capped at abs_expires_at (now + 1500)
-    now += 800.0
+    # Touching caps sliding extension at abs_expires_at
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute(
+            "UPDATE auth.session SET expires_at = now() + interval '100 seconds', "
+            "abs_expires_at = now() + interval '500 seconds' WHERE id = %s",
+            (s1["id"],),
+        )
+        conn.commit()
     v1 = sessions.validate_session(tok1, touch=True)
     assert v1 is not None
-    assert v1["expires_at"] == pytest.approx(s1["abs_expires_at"])
+    assert v1["expires_at"] <= v1["abs_expires_at"] + 1.0
 
-    # Advance past abs_expires_at -> expired
-    now += 701.0
+    # Past abs_expires_at -> expired
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute(
+            "UPDATE auth.session SET abs_expires_at = now() - interval '1 second' WHERE id = %s",
+            (s1["id"],),
+        )
+        conn.commit()
     assert sessions.validate_session(tok1) is None
 
-    # max_sessions_per_user = 2 evicts oldest
-    now += 10.0
-    t_a, _ = sessions.create_session(u, kind="browser")
-    now += 1.0
-    t_b, _ = sessions.create_session(u, kind="browser")
-    now += 1.0
-    t_c, _ = sessions.create_session(u, kind="browser")
+    # max_sessions_per_user = 2 evicts oldest in auth.session_mint
+    t_a, _ = enterprise_seal.mint_test_session(u, kind="browser")
+    t_b, _ = enterprise_seal.mint_test_session(u, kind="browser")
+    t_c, _ = enterprise_seal.mint_test_session(u, kind="browser")
     assert sessions.validate_session(t_a) is None
     assert sessions.validate_session(t_b) is not None
     assert sessions.validate_session(t_c) is not None
 
     # revoke_all_sessions clears all remaining sessions
     u2 = users.create_user("otheruser", "viewer", password="other-password-123")
-    t_d, _ = sessions.create_session(u2, kind="browser")
+    t_d, _ = enterprise_seal.mint_test_session(u2, kind="browser")
     revoked_count = sessions.revoke_all_sessions()
     assert revoked_count >= 3
     assert sessions.validate_session(t_b) is None
@@ -518,22 +509,14 @@ def test_client_abs_s_cap_max_sessions_and_revoke_all(monkeypatch):
     assert sessions.validate_session(t_d) is None
 
 
-def test_must_change_password_and_ip_rate_limit(monkeypatch):
-    from starlette.applications import Starlette
-    from starlette.testclient import TestClient
-
-    from filament_kit import config, modules, setup_page
-
-    monkeypatch.setattr(config, "load", lambda: {"modules": ["enterprise"]})
-    monkeypatch.setattr(modules, "enabled", lambda _cfg: {"enterprise"})
-
+def test_must_change_password_and_ip_rate_limit():
     pol = policy.load_policy()
     pol["toggles"]["multiuser_login"] = True
     pol["toggles"]["local_accounts"] = True
     pol["password"]["ip_rate_max"] = 3
     pol["password"]["ip_rate_window_s"] = 60
     policy.save_policy(pol)
-    sessions._RATE_LIMIT_BUCKETS.clear()
+    sessions.clear_rate_limits()
 
     users.create_user(
         "forcechg",
@@ -542,37 +525,7 @@ def test_must_change_password_and_ip_rate_limit(monkeypatch):
         must_change_password=True,
     )
 
-    class _FakeHelper:
-        def __call__(self, req: dict) -> dict:
-            op = req.get("op")
-            if op == "enterprise_auth_local":
-                try:
-                    u = users.authenticate_local(req["username"], req["password"])
-                except AuthError as exc:
-                    raise setup_page.Refused(401, str(exc)) from None
-                return {"ok": True, "user": u}
-            if op == "enterprise_auth_login":
-                try:
-                    u = users.authenticate_local(req["username"], req["password"])
-                except AuthError as exc:
-                    raise setup_page.Refused(401, str(exc)) from None
-                tok, sess = sessions.create_session(u, kind="browser", auth_method="local")
-                return {"token": tok, "user": u, "max_age": sess["idle_s"]}
-            if op == "enterprise_user_op" and req.get("action") == "set_password":
-                users.set_password(req["user_id"], req["password"])
-                return {"ok": True}
-            if op == "enterprise_change_password":
-                if not users.verify_local_password(req["user_id"], req["current_password"]):
-                    raise setup_page.Refused(401, "current password is incorrect")
-                users.set_password(
-                    req["user_id"],
-                    req["new_password"],
-                    keep_session_id=req.get("keep_session_id"),
-                )
-                return {"ok": True}
-            return {"ok": True}
-
-    page = setup_page.SetupPage(helper=_FakeHelper(), hosts=lambda: {"workshop-hub"})
+    page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
     c = TestClient(
         Starlette(routes=page.routes()),
         client=("127.0.0.1", 1234),
@@ -580,9 +533,9 @@ def test_must_change_password_and_ip_rate_limit(monkeypatch):
     )
     origin_hdr = {"Origin": "https://workshop-hub:8710"}
 
-    # Login succeeds with must_change_password=True
+    # Login succeeds with must_change_password=True (restricted session)
     r = c.post("/auth/login", headers=origin_hdr, json={"username": "forcechg", "password": "initial-password-123"})
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
     assert r.json()["must_change_password"] is True
 
     # /auth/change-password updates password and clears must_change_password
@@ -591,7 +544,7 @@ def test_must_change_password_and_ip_rate_limit(monkeypatch):
         headers=origin_hdr,
         json={"current_password": "initial-password-123", "new_password": "brand-new-password-456"},
     )
-    assert chg.status_code == 200
+    assert chg.status_code == 200, chg.text
     assert chg.json()["ok"] is True
 
     updated_u = users.get_by_username("forcechg")

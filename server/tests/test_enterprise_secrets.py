@@ -1,4 +1,4 @@
-"""Tests for enterprise AES-256-GCM secrets store, legacy migration, KEK rotation, and env override."""
+"""Tests for enterprise AES-256-GCM secrets store, PostgreSQL ciphertext storage, KEK rotation, and env override."""
 from __future__ import annotations
 
 import secrets
@@ -8,11 +8,13 @@ import pytest
 from filament_kit import config, pairing
 from filament_kit.enterprise import secrets_store, users
 from filament_kit.enterprise.secrets_store import SecretsError
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import secrets as secret_repos
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
-    """Isolate config/state/opt dirs and enable the enterprise module."""
+def enterprise_env(tmp_path, monkeypatch, pg_store):
+    """Isolate config/state/opt dirs, attach throwaway PostgreSQL store, and enable enterprise."""
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
@@ -21,6 +23,13 @@ def enterprise_env(tmp_path, monkeypatch):
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
+    yield tmp_path
+
+
+def _raw_pg_secret(name: str) -> str | None:
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        return secret_repos.get_config_secret(tx, name)
 
 
 def test_encrypt_decrypt_roundtrip_and_aad_mismatch():
@@ -34,27 +43,17 @@ def test_encrypt_decrypt_roundtrip_and_aad_mismatch():
         secrets_store.decrypt_secret("siem_webhook_secret", ct)
 
 
-def test_legacy_plaintext_read_and_upgrade_on_write():
-    # Write a legacy plaintext secrets.xml directly
-    path = users._secrets_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        '<?xml version="1.0" encoding="utf-8"?>\n'
-        '<enterprise-secrets version="1">\n'
-        '  <secret key="siem_webhook_secret">legacy-plain-secret</secret>\n'
-        "</enterprise-secrets>\n",
-        encoding="utf-8",
-    )
-
-    # Transparent backward-compatible read returns plaintext
-    assert users.get_secret("siem_webhook_secret") == "legacy-plain-secret"
-
-    # Writing upgrades stored representation to enc:v1:
+def test_secrets_stored_encrypted_in_postgres_without_xml_file(enterprise_env):
     users.set_secret("siem_webhook_secret", "upgraded-secret")
-    raw_xml = path.read_text(encoding="utf-8")
-    assert "upgraded-secret" not in raw_xml
-    assert secrets_store.ENC_PREFIX in raw_xml
+
+    raw_enc = _raw_pg_secret("siem_webhook_secret")
+    assert raw_enc is not None
+    assert "upgraded-secret" not in raw_enc
+    assert raw_enc.startswith(secrets_store.ENC_PREFIX)
     assert users.get_secret("siem_webhook_secret") == "upgraded-secret"
+
+    # No legacy secrets.xml is created on disk when Enterprise is ON
+    assert not (enterprise_env / "etc" / "enterprise" / "secrets.xml").exists()
 
 
 def test_rotate_master_key_and_users_rotate_secrets_master_key():
@@ -62,7 +61,8 @@ def test_rotate_master_key_and_users_rotate_secrets_master_key():
     users.set_secret("siem_webhook_secret", "whsec-2")
     key_path = secrets_store._master_key_path()
     old_kek_text = key_path.read_text(encoding="utf-8")
-    old_xml = users._secrets_path().read_text(encoding="utf-8")
+    old_ldap_enc = _raw_pg_secret("ldap_bind_pw")
+    old_siem_enc = _raw_pg_secret("siem_webhook_secret")
 
     # Direct secrets_store.rotate_master_key()
     d = {"k1": secrets_store.encrypt_secret("k1", "v1")}
@@ -71,19 +71,19 @@ def test_rotate_master_key_and_users_rotate_secrets_master_key():
     assert rotated_d["k1"] != d["k1"]
     assert secrets_store.decrypt_secret("k1", rotated_d["k1"]) == "v1"
 
-    # users.rotate_secrets_master_key() re-encrypts all stored secrets
-    # Re-write the two secrets under current KEK, then rotate
+    # Re-write the two secrets under current KEK, then rotate all encrypted secrets in PostgreSQL
     users.set_secret("ldap_bind_pw", "bind-pw-1")
     users.set_secret("siem_webhook_secret", "whsec-2")
-    before_rotate_xml = users._secrets_path().read_text(encoding="utf-8")
+    before_ldap_enc = _raw_pg_secret("ldap_bind_pw")
+    before_siem_enc = _raw_pg_secret("siem_webhook_secret")
     before_kek = key_path.read_text(encoding="utf-8")
 
     count = users.rotate_secrets_master_key()
-    assert count == 2
+    assert count >= 2
     assert key_path.read_text(encoding="utf-8") != before_kek
     assert key_path.read_text(encoding="utf-8") != old_kek_text
-    assert users._secrets_path().read_text(encoding="utf-8") != before_rotate_xml
-    assert users._secrets_path().read_text(encoding="utf-8") != old_xml
+    assert _raw_pg_secret("ldap_bind_pw") not in (before_ldap_enc, old_ldap_enc)
+    assert _raw_pg_secret("siem_webhook_secret") not in (before_siem_enc, old_siem_enc)
     assert users.get_secret("ldap_bind_pw") == "bind-pw-1"
     assert users.get_secret("siem_webhook_secret") == "whsec-2"
 

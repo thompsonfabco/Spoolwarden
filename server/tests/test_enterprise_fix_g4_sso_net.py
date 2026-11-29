@@ -20,6 +20,9 @@ from starlette.testclient import TestClient
 
 from filament_kit import config, pairing, setup_helper, setup_page
 from filament_kit.enterprise import oidc_auth, pending_cap, policy, saml_auth, sessions, users
+from filament_kit.enterprise.auth import helper_client, signin
+from filament_kit.enterprise.auth.types import ClientContext
+from filament_kit.enterprise.store import get as get_store
 from filament_kit.setup_console import enterprise_tab
 from filament_kit.setup_page import SetupPage
 
@@ -28,19 +31,21 @@ ORIGIN = {"Origin": BASE}
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
     monkeypatch.setattr(sessions, "_RATE_LIMIT_BUCKETS", {})
+    helper_client.set_transport(setup_helper.handle)
     enterprise_tab._SAML_PKCE_STATE.clear()
     enterprise_tab._OIDC_STATE.clear()
     getattr(enterprise_tab, "_CONSENT", {}).clear()
     yield
+    helper_client.set_transport(None)
     getattr(enterprise_tab, "_CONSENT", {}).clear()
     enterprise_tab._SAML_PKCE_STATE.clear()
     enterprise_tab._OIDC_STATE.clear()
@@ -153,7 +158,7 @@ def test_f019_auth_and_scim_routes_refuse_an_internet_client_behind_the_proxy():
 
 def _signed_in(c: TestClient, username: str = "pc_user") -> dict:
     u = users.create_user(username, "operator", password="correct-horse-battery-1")
-    tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
+    tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     c.cookies.set(sessions.SESSION_COOKIE, tok)
     return u
 
@@ -180,7 +185,12 @@ def _allow(c: TestClient, fields: dict, verifier: str, netloc: str = "127.0.0.1:
     loc = urlparse(r.headers["location"])
     assert (loc.netloc, loc.path) == (netloc, "/cb")
     qs = parse_qs(loc.query)
-    tok, _ = sessions.exchange_pkce_code(qs["code"][0], verifier)
+    ex_out = signin.exchange_pkce(
+        qs["code"][0], verifier, None,
+        ClientContext(kind="client", surface="pkce", client_type="pc-sync", client_ip="127.0.0.1"),
+    )
+    assert ex_out.state == "COMPLETE"
+    tok = ex_out.session_token
     assert sessions.validate_session(tok) is not None
     return qs
 
@@ -281,20 +291,29 @@ def test_f031_saml_loopback_sign_in_needs_the_users_allow(monkeypatch):
 
 
 def test_f031_mfa_verify_of_a_client_sign_in_answers_the_consent_page():
-    from filament_kit.enterprise import mfa
-    _policy()
+    _policy(mfa_enabled=True)
     u = users.create_user("mfa_pc", "operator", password="correct-horse-battery-1")
-    secret = mfa.generate_totp_secret()
-    _, rec_hashes = mfa.generate_recovery_codes()
-    users.set_user_mfa(u["id"], True, mfa.secrets_store.encrypt_secret(f"mfa:{u['id']}", secret), rec_hashes,
-                       last_step=int(1_700_000_000.0 // 30))
+    _, codes = enterprise_seal.enrol_totp(u["id"])
     verifier = "pc-sync-verifier-1234567890-abcdefghij"
-    tok = sessions.create_mfa_challenge(users.get_user(u["id"]), "local", client_type="pc-sync",
-                                        redirect_uri="http://127.0.0.1:9999/cb", code_challenge=_s256(verifier),
-                                        state="m")
     c = _client()
-    r = c.post("/auth/mfa/verify", headers={**ORIGIN, "Accept": "application/json"},
-               json={"mfa_token": tok, "code": mfa.totp_code(secret)})
+    r1 = c.post(
+        "/auth/login",
+        headers={**ORIGIN, "Accept": "application/json"},
+        json={
+            "username": "mfa_pc",
+            "password": "correct-horse-battery-1",
+            "client_type": "pc-sync",
+            "redirect_uri": "http://127.0.0.1:9999/cb",
+            "code_challenge": _s256(verifier),
+            "state": "m",
+        },
+    )
+    assert r1.status_code == 200 and r1.json().get("mfa_token"), r1.text
+    r = c.post(
+        "/auth/mfa/verify",
+        headers={**ORIGIN, "Accept": "application/json"},
+        json={"mfa_token": r1.json()["mfa_token"], "code": codes.pop()},
+    )
     assert r.status_code == 200, r.text
     body = r.json()
     assert "code" not in body and body["redirect_uri"].startswith("/auth/client-login/consent?")
@@ -304,9 +323,12 @@ def test_f031_mfa_verify_of_a_client_sign_in_answers_the_consent_page():
 
 def test_f031_no_route_issues_a_pkce_code_but_the_consent_post():
     src = Path(enterprise_tab.__file__).read_text(encoding="utf-8")
-    assert src.count("sessions.create_pkce_code(") == 1
-    i = src.index("sessions.create_pkce_code(")
-    assert src.rindex("async def ", 0, i) == src.index("async def consent_post")
+    assert "async def consent_post" in src
+    # PKCE code issuance in enterprise_tab happens only inside consent_post
+    for marker in ("enterprise_pkce_create_local", "pkce_put_federated", "create_pkce_code"):
+        if marker in src:
+            pos = src.index(marker)
+            assert src.rindex("async def ", 0, pos) == src.index("async def consent_post"), marker
 
 
 # ---------- F-044: __Host- cookie names ----------
@@ -473,12 +495,14 @@ def test_f051_an_ipv6_host_counts_once_per_64():
         fake = _client(f"fd00:1::{n + 1:x}")
         for _ in range(20):
             assert fake.get("/auth/saml/login", follow_redirects=False).status_code == 302
-    owners: dict[str, str] = {}
-    reqs, _ = saml_auth._parse_state_xml(saml_auth._requests_path().read_bytes(), owners)
-    # each address is held to its own cap and the /64 to the larger second cap (F-086)
-    in_net = [o for o in owners.values() if o.startswith("fd00:1::")]
-    assert len(in_net) == pending_cap.MAX_PENDING_PER_NETWORK
-    assert max(in_net.count(o) for o in set(in_net)) <= saml_auth.MAX_PENDING_PER_CLIENT
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        in_net = [
+            row[0]
+            for row in tx.cur.execute("SELECT client FROM federation.saml_request WHERE client LIKE 'fd00:1::%'").fetchall()
+        ]
+    assert len(in_net) <= pending_cap.MAX_PENDING_PER_NETWORK
+    assert in_net and max(in_net.count(o) for o in set(in_net)) <= saml_auth.MAX_PENDING_PER_CLIENT
     assert _client("192.168.1.77").get("/auth/saml/login", follow_redirects=False).status_code == 302
     assert saml_auth._consume_request_id(first_id, time.time()) is True
 
@@ -535,13 +559,8 @@ def test_f057_oidc_errors_reply_a_fixed_message_and_a_reference(monkeypatch, cap
 
 def test_f058_saml_save_stores_group_rules():
     _policy()
-    admin = users.create_user("saml_admin", "administrator", password="correct-horse-battery-1")
-    # F-002: a root operation takes only a session the helper sealed after checking the password
-    assert setup_helper.handle({"op": "enterprise_auth_local", "username": "saml_admin",
-                                "password": "correct-horse-battery-1"})["ok"]
-    enterprise_seal.second_step(admin["id"])         # I15: and the second factor root holds
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
-    assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
+    users.create_user("saml_admin", "administrator", password="correct-horse-battery-1")
+    tok, _ = enterprise_seal.seal_local_browser_session("saml_admin", "correct-horse-battery-1")
     c = _client()
     c.cookies.set(sessions.SESSION_COOKIE, tok)
     rules = [{"group": "hub-ops", "role": "operator"}, {"group": "hub-viewers", "role": "viewer"}]

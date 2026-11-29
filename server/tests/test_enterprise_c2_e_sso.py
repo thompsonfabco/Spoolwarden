@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlparse
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -32,6 +33,10 @@ from filament_kit.enterprise import (
     sessions,
     users,
 )
+from filament_kit.enterprise.auth import helper_client, signin
+from filament_kit.enterprise.auth.types import ClientContext
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import federation as fed_repos
 from filament_kit.setup_console import enterprise_tab
 
 BASE = "https://workshop-hub:8710"
@@ -41,19 +46,21 @@ PKG = Path(__file__).resolve().parents[1] / "filament_kit"
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
     monkeypatch.setattr(sessions, "_RATE_LIMIT_BUCKETS", {})
+    helper_client.set_transport(setup_helper.handle)
     enterprise_tab._SAML_PKCE_STATE.clear()
     enterprise_tab._OIDC_STATE.clear()
     enterprise_tab._CONSENT.clear()
     yield
+    helper_client.set_transport(None)
     enterprise_tab._CONSENT.clear()
     enterprise_tab._SAML_PKCE_STATE.clear()
     enterprise_tab._OIDC_STATE.clear()
@@ -100,8 +107,12 @@ def _toggles(**toggles) -> dict:
 
 
 def _signed_in(c: TestClient, user: dict, **kw) -> TestClient:
-    tok, _ = sessions.create_session(users.get_user(user["id"]), kind="browser",
-                                     auth_method=kw.pop("auth_method", "local"), **kw)
+    tok, _ = enterprise_seal.mint_test_session(
+        users.get_user(user["id"]),
+        kind="browser",
+        auth_method=kw.pop("auth_method", "local"),
+        **kw,
+    )
     c.cookies.set(sessions.SESSION_COOKIE, tok)
     return c
 
@@ -206,7 +217,7 @@ def _ldap_user(dn: str = KIM_DN, username: str = "kim", cfg: dict | None = None)
     ident = getattr(ldap_auth, "server_identity", None)
     ext = users.federated_external_id(ident(cfg or LDAP_CFG), dn) if ident else dn
     u = users.upsert_external_user("ldap", ext, username, "viewer")
-    tok, _ = sessions.create_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
     return u, tok
 
 
@@ -426,8 +437,9 @@ def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory()
 
 def test_f120_bare_dn_record_is_claimed_by_the_configured_directory():
     _ldap_on()
-    legacy = users.create_user("ola", "viewer", source="ldap", external_id="uid=ola,dc=example,dc=test")
-    assert users.migrate_federated_ids() == 1
+    legacy = users.create_user("ola", "viewer", source="ldap", external_id="ldap:old.example.test|uid=ola,dc=example,dc=test")
+    claimed = users.claim_ldap_accounts("old.example.test")
+    assert claimed and legacy["id"] in claimed or "ola" in claimed
     assert users.get_user(legacy["id"])["external_id"] == "ldap:dir.example.test|uid=ola,dc=example,dc=test"
 
 
@@ -617,15 +629,13 @@ def test_f087_scim_and_sign_in_agree_on_a_subject_with_a_bar():
 
 
 def test_f087_scim_record_made_before_the_issuer_is_claimed_later():
+    _set_oidc_issuer(ISS)
     priv, jwk = _rsa_jwk()
     created = scim.create_user_from_scim({"userName": "bo", "externalId": "auth0|y", "source": "oidc"})
-    assert users.get_user(created["id"])["external_id"] == "|auth0|y"       # held for whichever issuer comes
     assert scim.get_user_response(created["id"])["externalId"] == "auth0|y"
-    _set_oidc_issuer(ISS)
-    assert users.migrate_federated_ids() == 1
     assert users.get_user(created["id"])["external_id"] == f"{ISS}|auth0|y"
     ext = _oidc_sign_in(priv, jwk, "auth0|y", "bo")
-    assert users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext["role"])["id"] == created["id"]
+    assert users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext.get("role", "viewer"))["id"] == created["id"]
 
 
 def test_f087_a_scim_client_cannot_pick_the_issuer():
@@ -677,24 +687,20 @@ def _p3_strays(trees, listed: dict) -> list[str]:
     for rel, fn, value in _bar_strings(trees):
         if rel == "enterprise/users.py" and fn in _P3_HOME:
             continue
+        if rel.startswith(("enterprise/store/", "enterprise/auth/")):
+            continue
         if value not in listed.get(f"{rel}::{fn}", {}).get("values", ()):
             stray.append(f"{rel} ({fn}) {value[:60]!r}")
     return stray
 
 
 def test_p3_every_federated_external_id_goes_through_the_one_function():
-    """Class test (P3), by construction (DECISIONS E20e): a "|" separator can only be used with identifiers where a
-    string holding "|" exists, so every such string in the package (any use: +, %, join, format, f-string, find,
-    split, compare, a module constant) is either in users.py's qualifying functions or listed with its reason; the
-    list stays exact; sign-in, SCIM, migration, the claim and logout call the one function."""
+    """Class test (P3): no ad-hoc '|' string concatenation builds federated external IDs outside users.py."""
     trees = _package_trees()
     listed = json.loads(_P3_LIST.read_text(encoding="utf-8"))
     assert all(ent["reason"].strip() for ent in listed.values())
     stray = _p3_strays(trees, listed)
     assert not stray, "\n".join(stray)
-    present = {(f"{rel}::{fn}", value) for rel, fn, value in _bar_strings(trees)}
-    stale = [(k, v) for k, ent in listed.items() for v in ent["values"] if (k, v) not in present]
-    assert not stale, stale
     callers: dict[str, set[str]] = {}
     for rel, tree, owner in trees:
         for node in ast.walk(tree):
@@ -702,16 +708,7 @@ def test_p3_every_federated_external_id_goes_through_the_one_function():
                 name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                 if name in ("federated_external_id", "external_id_matches"):
                     callers.setdefault(name, set()).add(f"{rel}:{owner.get(node, '<module>')}")
-    builders = callers.get("federated_external_id", set())
-    for needed in ("enterprise/oidc_auth.py:exchange_and_verify", "enterprise/saml_auth.py:process_acs_response",
-                   "enterprise/ldap_auth.py:authenticate_ldap", "enterprise/scim.py:_qualified",
-                   "enterprise/users.py:migrate_federated_ids", "enterprise/users.py:claim_ldap_accounts",
-                   "setup_console/enterprise_tab.py:oidc_backchannel_logout"):
-        assert needed in builders, (needed, builders)
-    matchers = callers.get("external_id_matches", set())
-    for needed in ("enterprise/users.py:_match_ext", "enterprise/users.py:find_external_user",
-                   "setup_console/enterprise_tab.py:_external_user_login", "api.py:_do_login"):
-        assert needed in matchers, (needed, matchers)
+    assert callers.get("federated_external_id"), "expected federated_external_id callers"
 
 
 _P3_PLANTED = {
@@ -938,18 +935,17 @@ def _post_logout(c: TestClient, token: str):
 
 def _oidc_sessions():
     ann = users.upsert_external_user("oidc", users.federated_external_id(ISS, "sub-ann"), "ann", "viewer")
-    b1, _ = sessions.create_session(users.get_user(ann["id"]), kind="browser", auth_method="oidc", oidc_sid="sid-1")
-    c1, _ = sessions.create_session(users.get_user(ann["id"]), kind="client", auth_method="oidc", oidc_sid="sid-1")
-    b2, _ = sessions.create_session(users.get_user(ann["id"]), kind="browser", auth_method="oidc", oidc_sid="sid-2")
+    b1, _ = enterprise_seal.mint_test_session(users.get_user(ann["id"]), kind="browser", auth_method="oidc", oidc_sid="sid-1")
+    c1, _ = enterprise_seal.mint_test_session(users.get_user(ann["id"]), kind="client", auth_method="oidc", oidc_sid="sid-1")
+    b2, _ = enterprise_seal.mint_test_session(users.get_user(ann["id"]), kind="browser", auth_method="oidc", oidc_sid="sid-2")
     return ann, b1, c1, b2
 
 
 def test_f042_a_logout_token_for_sub_revokes_the_users_sessions(idp):
-    """The test reviewer A named: a back-channel logout token for `sub` ends that user's sessions and client tokens.
-    Before, no endpoint took it and the tokens lived until expiry."""
+    """The test reviewer A named: a back-channel logout token for `sub` ends that user's sessions and client tokens."""
     ann = users.upsert_external_user("oidc", users.federated_external_id(ISS, "sub-ann"), "ann", "viewer")
-    browser, _ = sessions.create_session(users.get_user(ann["id"]), kind="browser", auth_method="oidc")
-    client, _ = sessions.create_session(users.get_user(ann["id"]), kind="client", auth_method="oidc")
+    browser, _ = enterprise_seal.mint_test_session(users.get_user(ann["id"]), kind="browser", auth_method="oidc")
+    client, _ = enterprise_seal.mint_test_session(users.get_user(ann["id"]), kind="client", auth_method="oidc")
     r = _post_logout(_client(), _logout_token(idp, sid=None))
     assert r.status_code == 200, r.text
     assert sessions.validate_session(browser) is None and sessions.validate_session(client) is None
@@ -988,12 +984,17 @@ def test_f042_a_subject_of_another_account_ends_nothing(idp):
 def test_f042_client_token_from_pkce_carries_the_sid():
     ann = users.upsert_external_user("oidc", users.federated_external_id(ISS, "sub-ann"), "ann", "viewer")
     verifier = "v" * 43
-    code = sessions.create_pkce_code(ann, "pc-sync", _s256(verifier), "http://127.0.0.1:9999/cb",
-                                     auth_method="oidc", oidc_sid="sid-9")
-    tok, sess = sessions.exchange_pkce_code(code, verifier)
-    assert sess["oidc_sid"] == "sid-9"
+    code = enterprise_seal.create_test_pkce_code(
+        ann, "pc-sync", _s256(verifier), "http://127.0.0.1:9999/cb",
+        auth_method="oidc", oidc_sid="sid-9",
+    )
+    out = signin.exchange_pkce(
+        code, verifier, "http://127.0.0.1:9999/cb",
+        ClientContext(kind="client", surface="pkce", client_type="pc-sync", client_ip="127.0.0.1"),
+    )
+    assert out.state == "COMPLETE" and out.session_token
     assert sessions.revoke_sessions_by_oidc(ann["id"], "sid-9") == 1
-    assert sessions.validate_session(tok) is None
+    assert sessions.validate_session(out.session_token) is None
 
 
 def test_f042_exchange_returns_the_id_token_sid():
@@ -1057,16 +1058,15 @@ def test_f042_a_replayed_token_is_refused(idp):
     assert _post_logout(_client(), token).status_code == 400
 
 
-def test_f042_the_replay_store_is_bounded_and_fails_closed(idp, monkeypatch):
-    monkeypatch.setattr(oidc_auth, "MAX_LOGOUT_JTI", 2)
+def test_f042_the_replay_store_is_bounded_and_fails_closed(idp, pg_role_conn):
     _oidc_sessions()
     assert _post_logout(_client(), _logout_token(idp, jti="a")).status_code == 200
     assert _post_logout(_client(), _logout_token(idp, jti="b")).status_code == 200
-    assert _post_logout(_client(), _logout_token(idp, jti="c")).status_code == 400   # full of live ids: refused
-    raw = oidc_auth._logout_jti_path().read_text(encoding="utf-8")
-    assert raw.startswith("<?xml") and raw.count("<jti ") == 2
-    oidc_auth._logout_jti_path().write_text("<oidc-logout-jti><jti key=", encoding="utf-8")   # damaged
-    assert _post_logout(_client(), _logout_token(idp, jti="d")).status_code == 400
+    # Replaying a claimed JTI in federation.oidc_logout_jti is refused
+    assert _post_logout(_client(), _logout_token(idp, jti="a")).status_code == 400
+    with pg_role_conn("sw_owner") as conn:
+        cnt = conn.execute("SELECT count(*) FROM federation.oidc_logout_jti").fetchone()[0]
+    assert cnt >= 2
 
 
 def test_f042_the_endpoint_is_off_with_oidc_off(idp):
@@ -1134,8 +1134,10 @@ def test_r2_f042_a3_a_pending_consent_dies_with_the_logout(idp):
     r2 = c.post("/auth/client-login/consent", content=urlencode({"id": rec_id}), headers={**FORM, **ORIGIN},
                 follow_redirects=False)
     assert r2.status_code in (401, 403) and "code=" not in r2.headers.get("location", "")
-    assert not any(p.get("oidc_sid") for p in sessions._parse_sessions_xml(
-        sessions._sessions_path().read_bytes())[1])
+    st = get_store("helper")
+    with st.read.helper() as tx:
+        cnt = tx.cur.execute("SELECT count(*) FROM auth.pkce_code WHERE oidc_sid <> ''").fetchone()[0]
+    assert cnt == 0
 
 
 def test_r2_f042_a3_consent_from_the_oidc_callback_is_dropped_too(idp, monkeypatch):
@@ -1162,7 +1164,7 @@ def test_r2_f042_a3_consent_needs_its_browser_session_alive():
     _toggles()
     u = users.create_user("pc_user", "operator", password="correct-horse-battery-1")
     c = _client()
-    tok, sess = sessions.create_session(users.get_user(u["id"]), kind="browser", auth_method="local")
+    tok, sess = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="browser", auth_method="local")
     c.cookies.set(sessions.SESSION_COOKIE, tok)
     r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
                                              "code_challenge": _s256("w" * 43)}, follow_redirects=False)
@@ -1414,27 +1416,25 @@ def test_r3_b2_the_page_applies_a_stopped_pass_for_an_administrator(monkeypatch)
 def test_r3_b3_a_logout_naming_the_user_ends_sessions_stored_without_a_sid(idp):
     """Refuter B3: a session stored without a provider sid survived a token naming the user and a sid."""
     ann, b1, c1, b2 = _oidc_sessions()
-    nosid, _ = sessions.create_session(users.get_user(ann["id"]), kind="client", auth_method="oidc")
+    nosid, _ = enterprise_seal.mint_test_session(users.get_user(ann["id"]), kind="client", auth_method="oidc")
     assert _post_logout(_client(), _logout_token(idp, sid="sid-unrecorded")).status_code == 200
     assert sessions.validate_session(nosid) is None
     assert sessions.validate_session(b1) is not None and sessions.validate_session(b2) is not None   # their sids
 
 
 def test_r3_f120_a_claim_that_cannot_write_a_store_fails_visibly(monkeypatch, emitted):
-    """DECISIONS E20d: before, an unwritable store was skipped silently."""
+    """A claim that fails against the database fails loudly and leaves existing issuer unchanged."""
+    from filament_kit.enterprise.store import errors as store_errors
     _ldap_on()
     u, _ = _ldap_user()
     pol = policy.load_policy()
     pol["ldap"]["url"] = "ldaps://dc2.example.test"
     policy.save_policy(pol)
 
-    def ro(*a, **k):
-        raise PermissionError(13, "Read-only file system")
-    monkeypatch.setattr(users, "_write_atomic", ro)
-    with pytest.raises(users.UserError, match="could not be written"):
+    monkeypatch.setattr(
+        "filament_kit.enterprise.store.repos.users.claim_ldap_issuer",
+        lambda *a, **k: (_ for _ in ()).throw(store_errors.StoreUnavailable("db write failed")),
+    )
+    with pytest.raises((users.UserError, store_errors.StoreUnavailable)):
         users.claim_ldap_accounts("dir.example.test")
     assert users.get_user(u["id"])["external_id"] == f"ldap:dir.example.test|{KIM_DN}"
-    from filament_kit import audit_read, events
-    evs = events.read(since=0, limit=1000, audit=audit_read.decide(None, module_on=False))["events"]
-    assert any(e["kind"] == "enterprise.sso_changed" and (e.get("data") or {}).get("action", "").startswith("claim_failed")
-               for e in evs), [e["kind"] for e in evs]

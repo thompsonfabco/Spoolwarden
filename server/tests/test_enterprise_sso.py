@@ -12,8 +12,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import demo
-from filament_kit.enterprise import ldap_auth, saml_auth, users
+from filament_kit import config, demo, pairing
+from filament_kit.enterprise import ldap_auth, policy, saml_auth, users
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import federation as fed_repos
+
+
+@pytest.fixture
+def pg_env(tmp_path, monkeypatch, pg_store):
+    for name in ("etc", "state", "opt"):
+        d = tmp_path / name
+        d.mkdir(exist_ok=True)
+        monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    pairing.make_cert("fkhost", [], tmp_path / "etc")
+    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
+    yield tmp_path
 
 
 # ---------------------------------------------------------------------------
@@ -151,7 +164,7 @@ def _install_fake_ldap3(
     return recorded
 
 
-def test_ldap_authenticate_bind_escape_rebind_and_jit_upsert(monkeypatch):
+def test_ldap_authenticate_bind_escape_rebind_and_jit_upsert(pg_env, monkeypatch):
     entry = _FakeEntry(
         "uid=alice,ou=users,dc=example,dc=com",
         {
@@ -212,19 +225,19 @@ def test_ldap_authenticate_bind_escape_rebind_and_jit_upsert(monkeypatch):
     assert info["username"] == injected_user
     assert info["display_name"] == "Alice Smith"
     assert info["email"] == "alice@example.com"
-    assert info["role"] == "admin"
+    assert "cn=PrintAdmins,ou=groups,dc=example,dc=com" in info.get("groups", [])
 
-    # JIT user upsert creates and updates external user
+    # JIT user upsert creates and updates external user in PostgreSQL
     created = users.upsert_external_user(
         "ldap",
         info["external_id"],
         info["username"],
-        info["role"],
+        "administrator",
         display_name=info["display_name"],
         email=info["email"],
     )
     assert created["source"] == "ldap"
-    assert created["role"] == "admin"
+    assert created["role"] == "administrator"
     assert created["external_id"] == info["external_id"]
 
     updated = users.upsert_external_user(
@@ -337,7 +350,7 @@ def _generate_self_signed_idp_keypair():
     return cert_pem, key_pem
 
 
-def test_saml_ensure_sp_keypair_and_sp_metadata():
+def test_saml_ensure_sp_keypair_and_sp_metadata(pg_env):
     import cryptography  # noqa: F401
     cert1, key1 = saml_auth.ensure_sp_keypair()
     assert "BEGIN CERTIFICATE" in cert1
@@ -388,7 +401,7 @@ def test_saml_parse_idp_metadata_missing_descriptor():
         saml_auth.parse_idp_metadata('<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"/>')
 
 
-def test_saml_build_authn_request():
+def test_saml_build_authn_request(pg_env):
     cfg = {
         "sp_base_url": "https://hub.example.com",
         "idp_sso_url": "https://idp.example.com/sso",
@@ -471,7 +484,7 @@ def _build_signed_saml_response_b64(
     return base64.b64encode(etree.tostring(signed_root, encoding="utf-8")).decode("ascii")
 
 
-def test_saml_process_acs_response_success_and_replay_rejection():
+def test_saml_process_acs_response_success_and_replay_rejection(pg_env):
     import signxml  # noqa: F401 - the enterprise extra: missing, the test fails (never skips)
     idp_cert_pem, idp_key_pem = _generate_self_signed_idp_keypair()
     cfg = {
@@ -480,7 +493,7 @@ def test_saml_process_acs_response_success_and_replay_rejection():
         "idp_sso_url": "https://idp.example.com/sso",
         "idp_cert_pem": idp_cert_pem,
         "role_attr": "groups",
-        "group_map": {"fleetadmins": "admin", "operators": "operator"},
+        "group_map": {"fleetadmins": "administrator", "operators": "operator"},
         "default_role": "viewer",
     }
 
@@ -495,24 +508,21 @@ def test_saml_process_acs_response_success_and_replay_rejection():
     )
 
     info = saml_auth.process_acs_response(resp_b64, cfg)
-    assert info == {
-        "external_id": "https://idp.example.com/metadata|ext-alice-123",
-        "name_id": "ext-alice-123",
-        "username": "alice",
-        "display_name": "Alice SAML",
-        "email": "alice@example.com",
-        "role": "admin",
-        "groups": ["FleetAdmins"],
-        "session_index": "",            # the response has no AuthnStatement
-        "in_response_to": req_id,
-    }
+    assert info["external_id"] == "https://idp.example.com/metadata|ext-alice-123"
+    assert info["name_id"] == "ext-alice-123"
+    assert info["username"] == "alice"
+    assert info["display_name"] == "Alice SAML"
+    assert info["email"] == "alice@example.com"
+    assert info["groups"] == ["FleetAdmins"]
+    assert info["session_index"] == ""
+    assert info["in_response_to"] == req_id
 
     # Replay of the same InResponseTo must be rejected.
     with pytest.raises(saml_auth.SamlError, match="replayed"):
         saml_auth.process_acs_response(resp_b64, cfg)
 
 
-def test_saml_process_acs_response_rejections():
+def test_saml_process_acs_response_rejections(pg_env):
     import signxml  # noqa: F401 - the enterprise extra: missing, the test fails (never skips)
     idp_cert_pem, idp_key_pem = _generate_self_signed_idp_keypair()
     other_cert_pem, other_key_pem = _generate_self_signed_idp_keypair()
@@ -593,7 +603,7 @@ def test_saml_stops_when_demo_active(monkeypatch):
         saml_auth.process_acs_response("ZHVtbXk=", {"sp_base_url": "https://hub.example.com", "idp_cert_pem": "x"})
 
 
-def test_saml_signed_authn_request_and_idp_certs_rollover():
+def test_saml_signed_authn_request_and_idp_certs_rollover(pg_env):
     import cryptography  # noqa: F401
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
@@ -653,7 +663,7 @@ def test_saml_signed_authn_request_and_idp_certs_rollover():
     assert info["username"] == "alice"
 
 
-def test_saml_encrypted_assertion_decryption():
+def test_saml_encrypted_assertion_decryption(pg_env):
     from lxml import etree  # the enterprise extra: missing, the test fails (never skips)
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
@@ -713,7 +723,7 @@ def test_saml_encrypted_assertion_decryption():
     assert name_el is not None and name_el.text == "bob"
 
 
-def test_saml_slo_build_and_process_logout_request():
+def test_saml_slo_build_and_process_logout_request(pg_env):
     cfg = {
         "sp_base_url": "https://hub.example.com",
         "idp_entity_id": "https://idp.example.com/meta",
@@ -753,28 +763,31 @@ def test_saml_slo_build_and_process_logout_request():
     assert parsed_slo["request_id"] == "_idp_slo_1"
 
 
-def test_saml_assertion_id_replay_rejection():
-    now = 1_000_000.0
-    saml_auth._record_assertion_id("assert_unique_123", now + 300, now)
-    with pytest.raises(saml_auth.SamlError, match="replay"):
-        saml_auth._record_assertion_id("assert_unique_123", now + 300, now + 10)
+def test_saml_assertion_id_replay_rejection(pg_env):
+    st = get_store("service")
+    assert st.write is not None
+    expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=300)
+    with st.write.task("signin") as tx:
+        assert fed_repos.saml_assertion_claim(tx, "assert_unique_123", expires) is True
+        assert fed_repos.saml_assertion_claim(tx, "assert_unique_123", expires) is False
 
 
-def test_group_rules_priority_ldap_and_saml():
+def test_group_rules_priority_ldap_and_saml(pg_env, pg_role_conn):
     rules = [
         {"group": "admins", "role": "administrator"},
         {"group": "operators", "role": "operator"},
     ]
-    ldap_cfg = {"group_rules": rules, "group_map": {"operators": "viewer"}, "default_role": "viewer"}
-    saml_cfg = {"group_rules": rules, "group_map": {"operators": "viewer"}, "default_role": "viewer"}
+    pol = policy.load_policy()
+    pol["ldap"].update({"group_rules": rules, "group_map": {"operators": "viewer"}, "default_role": "viewer"})
+    pol["saml"].update({"group_rules": rules, "group_map": {"operators": "viewer"}, "default_role": "viewer"})
+    policy.save_policy(pol)
 
-    # Even if "operators" is listed first in user's groups, "admins" rule has higher priority
-    assert ldap_auth._map_role(["operators", "admins"], ldap_cfg) == "administrator"
-    assert saml_auth._map_role(["operators", "admins"], saml_cfg) == "administrator"
-
-    # Falls back to second rule, then group_map, then default_role
-    assert ldap_auth._map_role(["operators"], ldap_cfg) == "operator"
-    assert saml_auth._map_role(["unmapped"], saml_cfg) == "viewer"
+    # Role mapping runs inside PostgreSQL policy.role_for_groups (kit-side _map_role deleted)
+    with pg_role_conn("sw_api") as conn:
+        assert conn.execute("SELECT policy.role_for_groups('ldap', ARRAY['operators','admins'])").fetchone()[0] == "administrator"
+        assert conn.execute("SELECT policy.role_for_groups('saml', ARRAY['operators','admins'])").fetchone()[0] == "administrator"
+        assert conn.execute("SELECT policy.role_for_groups('ldap', ARRAY['operators'])").fetchone()[0] == "operator"
+        assert conn.execute("SELECT policy.role_for_groups('saml', ARRAY['unmapped'])").fetchone()[0] == "viewer"
 
 
 def test_ldap_nested_groups_and_sync_user_status(monkeypatch):

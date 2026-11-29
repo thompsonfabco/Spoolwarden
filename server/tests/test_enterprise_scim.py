@@ -1,29 +1,41 @@
 """Tests for enterprise SCIM 2.0 Bearer auth, user/group provisioning, and route gating."""
 from __future__ import annotations
 
+import hashlib
+
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, setup_page
+from filament_kit import config, pairing, setup_helper, setup_page
 from filament_kit.enterprise import policy, scim, sessions, users
+from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.scim import ScimError
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import federation as fed_repos
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
+    helper_client.set_transport(setup_helper.handle)
+    yield tmp_path
+    helper_client.set_transport(None)
 
 
-class _FakeHelper:
-    async def __call__(self, req):
-        return {"ok": True}
+def _set_scim_token(raw: str | None) -> None:
+    st = get_store("helper")
+    assert st.write is not None
+    digest = hashlib.sha256(raw.encode("utf-8")).digest() if raw is not None else None
+    with st.write.helper() as tx:
+        fed_repos.scim_token_set_hash(tx, digest)
 
 
 # ---------------------------------------------------------------------------
@@ -36,7 +48,7 @@ def test_authenticate_scim_bearer_validation():
     assert scim.authenticate_scim("") is False
     assert scim.authenticate_scim("Bearer some-token") is False
 
-    users.set_secret("scim_token", "scim-secret-xyz")
+    _set_scim_token("scim-secret-xyz")
     assert scim.authenticate_scim("") is False
     assert scim.authenticate_scim("Basic c2NpbTp0b2tlbg==") is False
     assert scim.authenticate_scim("Bearer") is False
@@ -64,6 +76,7 @@ def test_scim_user_crud_patchop_revokes_sessions_and_groups():
         }
     )
     uid = created["id"]
+    assert uid.startswith("usr_")
     assert created["userName"] == "carol"
     assert created["externalId"] == "ext-101"
     assert created["displayName"] == "Carol Ops"
@@ -94,7 +107,7 @@ def test_scim_user_crud_patchop_revokes_sessions_and_groups():
     assert {"value": uid, "display": "carol"} in op_group["members"]
 
     # Create active user session, then deactivate via SCIM PatchOp -> session revoked immediately
-    raw_tok, _ = sessions.create_session(users.get_user(uid), kind="browser", auth_method="saml")
+    raw_tok, _ = enterprise_seal.mint_test_session(users.get_user(uid), kind="browser", auth_method="saml")
     assert sessions.validate_session(raw_tok) is not None
 
     patched = scim.patch_user_from_scim(
@@ -124,7 +137,7 @@ def test_scim_user_crud_patchop_revokes_sessions_and_groups():
 
 
 def test_scim_http_routes_gated_by_scim_enabled_toggle():
-    page = setup_page.SetupPage(helper=_FakeHelper(), hosts=lambda: {"workshop-hub"})
+    page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
     client = TestClient(
         Starlette(routes=page.routes()),
         client=("127.0.0.1", 1234),
@@ -148,7 +161,7 @@ def test_scim_http_routes_gated_by_scim_enabled_toggle():
     pol = policy.load_policy()
     pol["toggles"]["scim_enabled"] = True
     policy.save_policy(pol)
-    users.set_secret("scim_token", "valid-scim-token")
+    _set_scim_token("valid-scim-token")
 
     for method, path in (
         ("GET", "/scim/v2/Users"),

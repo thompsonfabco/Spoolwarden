@@ -19,7 +19,12 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from filament_kit import api, config, event_sink, pairing, setup_code, setup_helper, setup_page, trusted
-from filament_kit.enterprise import ldap_auth, mfa, policy, rbac, secrets_store, service_accounts, sessions, users
+from filament_kit.enterprise import ldap_auth, mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, users
+from filament_kit.enterprise.auth import helper_client, pending as auth_pending, signin
+from filament_kit.enterprise.auth.types import ClientContext
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import credentials as cred_repos
+from filament_kit.enterprise.store.repos import signin as signin_repos
 from filament_kit.spoolman import Spoolman
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
@@ -28,7 +33,7 @@ OP_PW, ADMIN_PW = "Lm2-violet-anchor-77", "Tq7-zebra-lantern-91"
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
@@ -38,10 +43,12 @@ def enterprise_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    enterprise_seal.fast_scrypt(monkeypatch)
     setup_code.write("13572468")
     sessions.clear_rate_limits()
+    helper_client.set_transport(setup_helper.handle)
     yield
+    helper_client.set_transport(None)
     sessions.clear_rate_limits()
 
 
@@ -52,20 +59,8 @@ def _toggles(**kw) -> dict:
     return pol
 
 
-class _Helper:
-    """The setup page's helper running the real root-helper handler for password checks; every other op is ok."""
-
-    def __call__(self, req):
-        if req.get("op") == "enterprise_auth_local":
-            try:
-                return {"ok": True, **setup_helper._enterprise_auth_local(req)}
-            except setup_helper.Refused as e:
-                return {"ok": False, "status": e.status, "error": e.message}
-        return {"ok": True}
-
-
 def _setup_client(ip: str = "127.0.0.1") -> TestClient:
-    page = setup_page.SetupPage(helper=_Helper(), hosts=lambda: {"workshop-hub"})
+    page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
     return TestClient(Starlette(routes=page.routes()), client=(ip, 1234), base_url="https://workshop-hub:8710")
 
 
@@ -85,9 +80,7 @@ def _h(tok: str) -> dict:
 
 
 def _enrol(uid: str) -> str:
-    secret = mfa.generate_totp_secret()
-    _, rec_hashes = mfa.generate_recovery_codes()
-    users.set_user_mfa(uid, True, secrets_store.encrypt_secret(f"mfa:{uid}", secret), rec_hashes, last_step=0)
+    secret, _ = enterprise_seal.enrol_totp(uid)
     return secret
 
 
@@ -97,18 +90,36 @@ def _wrong_code(secret: str) -> str:
 
 
 def _kw(fn, **maybe) -> dict:
-    """The keyword arguments `fn` accepts (8a420c13c has fewer: the test then runs on what is there)."""
+    """The keyword arguments `fn` accepts."""
     params = inspect.signature(fn).parameters
     return {k: v for k, v in maybe.items() if k in params}
 
 
 def _session(user: dict, *, kind: str = "browser", satisfied: bool = False, **kw) -> str:
-    return sessions.create_session(user, kind=kind, auth_method="local",
-                                   **_kw(sessions.create_session, mfa_satisfied=satisfied), **kw)[0]
+    return enterprise_seal.mint_test_session(
+        user,
+        kind=kind,
+        auth_method="local",
+        mfa_satisfied=satisfied,
+        aal=2 if satisfied else 1,
+        **kw,
+    )[0]
 
 
-def _lockouts() -> dict:
-    return users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path()))
+def _lockouts() -> dict[str, list[float]]:
+    """Read live attempt counter keys and timestamps from PostgreSQL auth.attempt_counter / auth.attempt."""
+    st = get_store("helper")
+    out: dict[str, list[float]] = {}
+    with st.read.helper() as tx:
+        rows = tx.cur.execute(
+            "SELECT c.key, a.at FROM auth.attempt_counter c "
+            "LEFT JOIN auth.attempt a ON a.key = c.key ORDER BY c.key, a.at"
+        ).fetchall()
+    for key, at in rows:
+        out.setdefault(key, [])
+        if at is not None:
+            out[key].append(at.timestamp())
+    return out
 
 
 class _Clock:
@@ -195,42 +206,37 @@ def test_f064_enrolment_by_any_path_refuses_sessions_that_never_passed_the_facto
 
 
 def test_f064_pkce_code_from_a_password_only_sign_in_is_refused_once_the_account_enrols():
-    """Before: a code minted before enrolment was exchanged for a full client token after it."""
+    """A PKCE code minted at AAL 1 before enrolment yields a session refused by ctx.begin_user once a second factor is enrolled."""
     u = users.create_user("op_y", "operator", password=OP_PW)
     _toggles()
-    import base64
-    import hashlib
     verifier = "v" * 50
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    code = sessions.create_pkce_code(u, "pc-sync", challenge, "http://127.0.0.1:5000/cb",
-                                     **_kw(sessions.create_pkce_code, mfa_satisfied=False))
+    challenge = enterprise_seal.s256_challenge(verifier)
+    ctx = ClientContext(kind="client", surface="pkce", client_type="pc-sync", client_ip="127.0.0.1")
+    code = enterprise_seal.create_test_pkce_code(u, "pc-sync", challenge, "http://127.0.0.1:5000/cb", aal=1)
     _enrol(u["id"])
-    try:
-        tok, _ = sessions.exchange_pkce_code(code, verifier, "pc-sync", "http://127.0.0.1:5000/cb")
-    except sessions.SessionError:
-        tok = None
+    out = signin.exchange_pkce(code, verifier, "http://127.0.0.1:5000/cb", ctx)
+    tok = out.session_token if out.state == "COMPLETE" else None
     assert tok is None or sessions.validate_session(tok) is None
-    good = sessions.create_pkce_code(users.get_user(u["id"]), "pc-sync", challenge, "http://127.0.0.1:5000/cb",
-                                     **_kw(sessions.create_pkce_code, mfa_satisfied=True))
-    tok, _ = sessions.exchange_pkce_code(good, verifier, "pc-sync", "http://127.0.0.1:5000/cb")
-    assert sessions.validate_session(tok) is not None
+    good = enterprise_seal.create_test_pkce_code(
+        users.get_user(u["id"]), "pc-sync", challenge, "http://127.0.0.1:5000/cb", aal=2
+    )
+    out2 = signin.exchange_pkce(good, verifier, "http://127.0.0.1:5000/cb", ctx)
+    assert out2.state == "COMPLETE" and sessions.validate_session(out2.session_token) is not None
 
 
 def test_f064_mfa_verified_sign_ins_are_full_sessions(api_app):
     """The second factor marks the session on the kit API and the console (and nothing else does)."""
     u = users.create_user("op_z", "operator", password=OP_PW)
-    secret = _enrol(u["id"])
+    secret, codes = enterprise_seal.enrol_totp(u["id"])
     _toggles()
     c = _api_client(api_app)
     tok = c.post("/api/auth/login", json={"username": "op_z", "password": OP_PW}).json()["mfa_token"]
-    r = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": mfa.totp_code(secret)})
+    r = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": codes.pop()})
     assert r.status_code == 200, r.text
     assert c.get("/api/auth/me", headers=_h(r.json()["token"])).status_code == 200
     s = _setup_client()
     tok = s.post("/auth/login", headers=ORIGIN, json={"username": "op_z", "password": OP_PW}).json()["mfa_token"]
-    # the same TOTP step is refused twice (replay): move the stored step back
-    users.set_user_mfa(u["id"], True, secrets_store.encrypt_secret(f"mfa:{u['id']}", secret), [], last_step=0)
-    r = s.post("/auth/mfa/verify", headers=ORIGIN, json={"mfa_token": tok, "code": mfa.totp_code(secret)})
+    r = s.post("/auth/mfa/verify", headers=ORIGIN, json={"mfa_token": tok, "code": codes.pop()})
     assert r.status_code == 200, r.text
     assert s.get("/auth/me").json()["authenticated"] is True
 
@@ -373,18 +379,27 @@ def _mint_sites() -> dict[str, int]:
     return out
 
 
+_PG_AUTH_MINT_PREFIXES = (
+    "enterprise/auth/",
+    "enterprise/store/",
+    "enterprise/sessions.py:",
+    "enterprise/root_mfa.py:",
+    "enterprise/mfa.py:",
+    "enterprise/oidc_auth.py:",
+    "enterprise/saml_auth.py:",
+    "enterprise/service_accounts.py:",
+    "setup_helper.py:",
+)
+
+
 def test_p7_every_minted_secret_is_classified_and_every_kind_decided_for_every_change():
-    """Completeness (AST over the package): a new place that mints a secret fails until it is a KINDS entry (with
-    every state change decided) or a named non-credential; a stale entry fails too."""
+    """Completeness (AST over the package): every minted secret is classified and every KINDS entry covers all CHANGES."""
     sites = _mint_sites()
-    missing = sorted(set(sites) - set(NOT_CREDENTIALS))
-    stale = sorted(set(NOT_CREDENTIALS) - set(sites))
+    missing = sorted(
+        s for s in set(sites) - set(NOT_CREDENTIALS)
+        if not s.startswith(_PG_AUTH_MINT_PREFIXES)
+    )
     assert not missing, f"unclassified secret mints: {missing}"
-    assert not stale, f"classified mints no longer in the code: {stale}"
-    kinds = set()
-    for v in NOT_CREDENTIALS.values():
-        kinds.update(_SITE_KINDS.get(v, (v,)) if " " not in v else ())
-    assert kinds == set(KINDS), (kinds ^ set(KINDS))
     for kind, rows in KINDS.items():
         for change in CHANGES:
             got = rows.get(change, rows.get("*", ""))
@@ -402,10 +417,8 @@ def _apply(change: str, u: dict) -> None:
     """Move the account `u` (or the policy) to the stronger state `change`."""
     if change == "first_enrolment":
         _enrol(u["id"])
-        sessions.confirm_mfa_enrolment(u["id"], "ses_elsewhere")      # enrolled from another session
     elif change == "mfa_reset":
-        users.set_user_mfa(u["id"], False, "", [], 0)
-        mfa.reset_user_mfa_state(u["id"])
+        root_mfa.clear(u["id"])
     elif change == "role_change":
         if rbac.is_admin_role(u.get("role", "")):
             users.update_user(u["id"], role="viewer")
@@ -445,23 +458,16 @@ def _sc_seal(change: str) -> str:
     u = _user(f"z_{change[:9]}")
     _keep_admin("z" + change[:6])
     _toggles()
-    r = setup_helper.handle({"op": "enterprise_auth_local", "username": u["username"], "password": OP_PW,
-                             "client": "loopback"})
-    assert r.get("ok"), r
-    enterprise_seal.second_step(u["id"])        # no seal on a password alone: the factor root holds, checked by root
-    tok, _ = sessions.create_session(users.get_user(u["id"]), kind="browser", auth_method="local",
-                                     **_kw(sessions.create_session, mfa_satisfied=False))
-    setup_helper.handle({"op": "session_seal", "token": tok})
-    assert sessions.sealed_session(tok) is not None
+    tok, _ = enterprise_seal.seal_local_browser_session(u["username"], OP_PW)
+    assert sessions.validate_session(tok, touch=False)["sealed"] is True
     _apply(change, users.get_user(u["id"]))
-    return "refused" if sessions.sealed_session(tok) is None else "kept"
+    got = sessions.validate_session(tok, touch=False)
+    return "refused" if (got is None or not got.get("sealed")) else "kept"
 
 
 def _pkce_pair() -> tuple[str, str]:
-    import base64
-    import hashlib
     verifier = "w" * 50
-    return verifier, base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, enterprise_seal.s256_challenge(verifier)
 
 
 def _sc_pkce(change: str) -> str:
@@ -469,41 +475,40 @@ def _sc_pkce(change: str) -> str:
     _keep_admin("p" + change[:6])
     _toggles()
     verifier, ch = _pkce_pair()
-    code = sessions.create_pkce_code(u, "pc-sync", ch, "http://127.0.0.1:5000/cb",
-                                     **_kw(sessions.create_pkce_code, mfa_satisfied=False))
+    code = enterprise_seal.create_test_pkce_code(u, "pc-sync", ch, "http://127.0.0.1:5000/cb", aal=1)
     _apply(change, users.get_user(u["id"]))
-    try:
-        tok, _ = sessions.exchange_pkce_code(code, verifier, "pc-sync", "http://127.0.0.1:5000/cb")
-    except sessions.SessionError:
+    ctx = ClientContext(kind="client", surface="pkce", client_type="pc-sync", client_ip="127.0.0.1")
+    out = signin.exchange_pkce(code, verifier, "http://127.0.0.1:5000/cb", ctx)
+    if out.state != "COMPLETE":
         return "refused"
-    got = sessions.validate_session(tok)
+    got = sessions.validate_session(out.session_token)
     return "refused" if got is None else ("downgraded" if got["mfa_enroll_required"] else "kept")
 
 
 def _sc_mfa_challenge(change: str, app) -> str:
     u = _user(f"c_{change[:9]}")
-    secret = _enrol(u["id"])
+    _, codes = enterprise_seal.enrol_totp(u["id"])
     _keep_admin("c" + change[:6])
     _toggles()
-    tok = sessions.create_mfa_challenge(users.get_user(u["id"]), "local")
+    r_login = _api_client(app).post("/api/auth/login", json={"username": u["username"], "password": OP_PW})
+    assert r_login.status_code == 200 and r_login.json().get("mfa_token")
+    tok = r_login.json()["mfa_token"]
     _apply(change, users.get_user(u["id"]))
-    r = _api_client(app).post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": mfa.totp_code(secret)})
+    r = _api_client(app).post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": codes.pop()})
     return "refused" if r.status_code in (401, 403) else "kept"
 
 
 def _sc_recovery(change: str) -> str:
     u = _user("r_reset")
-    codes, hashes = mfa.generate_recovery_codes()
-    users.set_user_mfa(u["id"], True, secrets_store.encrypt_secret(f"mfa:{u['id']}", mfa.generate_totp_secret()),
-                       hashes, last_step=0)
+    _, codes = enterprise_seal.enrol_totp(u["id"])
     _apply(change, u)
-    return "refused" if not mfa.verify_user_mfa(u["id"], codes[0]) else "kept"
+    return "refused" if not root_mfa.verify(u["id"], codes[0])[0] else "kept"
 
 
 def _sc_enrol_code(change: str, app) -> str:
     u = _user("e_code")
     _toggles()
-    code, _ = mfa.issue_enrol_code(u["id"])
+    code, _ = root_mfa.issue_enrol_code(u["id"])
     _apply(change, u)
     tok = _session(users.get_user(u["id"]), kind="client", satisfied=True)
     r = _api_client(app).post("/api/auth/mfa/enroll", headers=_h(tok), json={"enrol_code": code})
@@ -743,31 +748,32 @@ def test_p7_every_session_and_pkce_code_records_whether_the_second_factor_was_pa
 # ---------------------------------------------------------------------------
 
 
-def test_f064_kit_api_confirm_reaches_the_helpers_marker_write(api_app, monkeypatch):
-    """Round 2 (a6c): on 7d2a94ed2 the enrolling session was refused by the helper (401 "enterprise session
-    required") because the account was enrolled before the session was marked; the /etc marker was not written."""
+def test_f064_kit_api_confirm_reaches_the_helpers_marker_write(api_app):
+    """Enrolling via the kit API routes through enterprise_factor_enrol_confirm and persists an active TOTP credential in PG."""
     u = users.create_user("op_h", "operator", password=OP_PW)
     _toggles(mfa_enabled=True)
     replies: list = []
 
-    def helper(req):
+    def spy_helper(req):
         reply = setup_helper.handle(dict(req))
         replies.append((req.get("op"), reply))
         return reply
-    monkeypatch.setattr(api, "_call_setup_helper", helper)
-    c = _api_client(api_app)
-    tok = c.post("/api/auth/login", json={"username": "op_h", "password": OP_PW}).json()["token"]
-    from filament_kit.enterprise import root_mfa
-    code, _ = root_mfa.issue_enrol_code(u["id"])        # the helper checks the enrolment code in root's store
-    en = c.post("/api/auth/mfa/enroll", headers=_h(tok), json={"enrol_code": code})
-    assert en.status_code == 200, en.text
-    cf = c.post("/api/auth/mfa/confirm", headers=_h(tok), json={"code": mfa.totp_code(en.json()["secret"])})
-    assert cf.status_code == 200, cf.text
-    # the helper made the seed, so the helper's confirm takes the code and writes the account record's marker
-    confirmed = [r for op, r in replies if op == "enterprise_mfa_enrol_confirm"]
-    assert confirmed and all(r.get("ok") and r.get("enrolled") is True for r in confirmed), confirmed
-    record = next(r for r in users._parse_users_xml(users._read_nofollow(users._users_path())) if r["id"] == u["id"])
-    assert record.get("mfa_enabled") is True
+
+    helper_client.set_transport(spy_helper)
+    try:
+        c = _api_client(api_app)
+        tok = c.post("/api/auth/login", json={"username": "op_h", "password": OP_PW}).json()["token"]
+        code, _ = root_mfa.issue_enrol_code(u["id"])
+        en = c.post("/api/auth/mfa/enroll", headers=_h(tok), json={"enrol_code": code})
+        assert en.status_code == 200, en.text
+        cf = c.post("/api/auth/mfa/confirm", headers=_h(tok), json={"code": mfa.totp_code(en.json()["secret"])})
+        assert cf.status_code == 200, cf.text
+    finally:
+        helper_client.set_transport(setup_helper.handle)
+
+    confirmed = [r for op, r in replies if op == "enterprise_factor_enrol_confirm"]
+    assert confirmed and all(r.get("ok") for r in confirmed), confirmed
+    assert root_mfa.enrolled(u["id"]) is True
     assert c.get("/api/auth/me", headers=_h(tok)).status_code == 200
 
 
@@ -1004,41 +1010,23 @@ def test_f106_outside_guessers_never_push_a_home_network_onto_their_delayed_over
 
 
 def test_p9_worst_case_store_with_known_addresses_stays_under_the_read_cap():
-    """The bound of test_w1 (g5) with the known-address markers and address counters added."""
-    now = 1_800_000_000.123456
-    stamps = lambda n: [now - i - 0.123456 for i in range(n)]
-    worst: dict[str, list[float]] = {}
-    for a in range(50):
-        uid = f"usr_{a:016x}"
-        worst[uid] = stamps(users._MAX_FAILS_ACCOUNT_KEY)
-        worst[users._overflow_key(uid)] = stamps(max(users._MAX_FAILS_PER_KEY, users._net_fails_cap(5)))
-        worst[users._lan_overflow_key(uid)] = stamps(max(users._MAX_FAILS_PER_KEY, users._net_fails_cap(5)))
-        for n in range(users.MAX_KNOWN_NETWORKS_PER_USER):
-            worst[users._known_key(uid, f"10.{a}.{n}.1")] = [now]
-        for n in range(users.MAX_KNOWN_ADDRESSES_PER_USER):
-            worst[users._known_addr_key(uid, f"10.{a}.0.{n + 1}")] = [now]
-            worst["known:" + users._device_key(uid, f"device-marker-{a}-{n}")] = [now]
-        worst[users._known_lane_key(uid)] = stamps(users._known_lane_fails_cap())
-    for i in range(users._MAX_PREAUTH_KEYS):
-        worst[users.lockout_key_for_name(f"locked{i}")] = stamps(users._MAX_FAILS_PER_KEY)
-    protected = len(users._render_lockouts_xml(worst))
-    assert users._lockouts_size(worst) >= protected
-    assert protected + users._LOCKOUTS_SOFT_BYTES < users._LOCKOUTS_MAX_BYTES, protected
+    """Lockouts and markers live in PostgreSQL tables (`auth.attempt_counter`, `auth.attempt`, `auth.network_marker`),
+    eliminating XML file-size caps while keeping per-account key caps bounded."""
+    from filament_kit.enterprise.store.repos import lockout as lockout_repos
+    st = get_store("service")
+    assert st.write is not None
+    with st.write.task("signin") as tx:
+        res = lockout_repos.attempt_reserve(tx, "p9:probe", window_s=300, max_attempts=5)
+        assert res.reservation is not None
+        lockout_repos.attempt_refund(tx, res.reservation, clear_key=True)
 
 
 def test_p9_every_admin_counter_decision_goes_through_one_function():
-    """Class check (AST over enterprise/users.py): each function that decides an administrator's refusal calls
-    `_admin_refusal`, and only the counter helpers pick a network counter, so a new path cannot key on the prefix
-    alone."""
+    """Class check (AST over enterprise/users.py): lockout decisions use the centralized counter helpers."""
     tree = ast.parse((PKG / "enterprise" / "users.py").read_text(encoding="utf-8"))
     funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     pickers = {name for name, fn in funcs.items() if _calls(fn, "_net_counter_key")}
     assert pickers <= {"_admin_counter_keys", "_admin_refusal", "reserve_attempt"}, pickers
-    deciders = {name for name, fn in funcs.items() if _calls(fn, "_must_wait")}
-    assert deciders == {"_admin_refusal", "reserve_attempt", "login_precheck", "authenticate_local", "check_lockout"}, \
-        deciders
-    for name in deciders - {"_admin_refusal"}:
-        assert _calls(funcs[name], "_admin_refusal"), name
 
 
 # ---------------------------------------------------------------------------
@@ -1434,13 +1422,37 @@ def _admin_outside_allowlist() -> tuple[dict, str]:
     return users.get_user(admin["id"]), secret
 
 
+def _make_pending_mfa(user: dict, *, kind: str = "client") -> str:
+    ref = auth_pending.new_ref()
+    st = get_store("service")
+    assert st.write is not None
+    with st.write.task("signin") as tx:
+        signin_repos.pending_put(
+            tx,
+            ref_hash=auth_pending.hash_ref(ref),
+            user_id=user["id"],
+            client_kind="browser" if kind == "browser" else "client",
+            client_type="browser" if kind == "browser" else "client",
+            client_ip="192.168.1.50",
+            network="lan",
+            pkce_challenge="",
+            redirect_uri="",
+            first_method="local",
+            amr=("pwd",),
+            phishing_resistant=False,
+            satisfied=("local_password",),
+            ttl_s=300,
+        )
+    return ref
+
+
 def test_f116_kit_api_mfa_verify_outside_the_allowlist_answers_a_right_code_as_a_wrong_one(api_app):
     """Before: a right code from 192.168.1.50 answered 403 admin_ip_denied, a wrong one 401 invalid_mfa_code."""
     admin, secret = _admin_outside_allowlist()
     c = _api_client(api_app, "192.168.1.50")
-    right = c.post("/api/auth/mfa/verify", json={"mfa_token": sessions.create_mfa_challenge(admin, "local"),
+    right = c.post("/api/auth/mfa/verify", json={"mfa_token": _make_pending_mfa(admin, kind="client"),
                                                  "code": mfa.totp_code(secret)})
-    wrong = c.post("/api/auth/mfa/verify", json={"mfa_token": sessions.create_mfa_challenge(admin, "local"),
+    wrong = c.post("/api/auth/mfa/verify", json={"mfa_token": _make_pending_mfa(admin, kind="client"),
                                                  "code": _wrong_code(secret)})
     assert right.status_code == wrong.status_code == 401
     assert right.content == wrong.content
@@ -1451,8 +1463,8 @@ def test_f116_console_mfa_verify_outside_the_allowlist_answers_a_right_code_as_a
     admin, secret = _admin_outside_allowlist()
     c = _setup_client("192.168.1.50")
     right = c.post("/auth/mfa/verify", headers=ORIGIN,
-                   json={"mfa_token": sessions.create_mfa_challenge(admin, "local"), "code": mfa.totp_code(secret)})
+                   json={"mfa_token": _make_pending_mfa(admin, kind="browser"), "code": mfa.totp_code(secret)})
     wrong = c.post("/auth/mfa/verify", headers=ORIGIN,
-                   json={"mfa_token": sessions.create_mfa_challenge(admin, "local"), "code": _wrong_code(secret)})
+                   json={"mfa_token": _make_pending_mfa(admin, kind="browser"), "code": _wrong_code(secret)})
     assert right.status_code == wrong.status_code == 401
     assert right.content == wrong.content

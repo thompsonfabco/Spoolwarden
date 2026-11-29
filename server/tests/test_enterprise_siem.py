@@ -1,4 +1,4 @@
-"""Tests for enterprise SIEM hash chaining, webhook HMAC delivery, RFC 5424 syslog formatting, and event_sink integration."""
+"""Tests for enterprise SIEM in-DB hash chaining, webhook HMAC delivery, RFC 5424 syslog formatting, and event_sink integration."""
 from __future__ import annotations
 
 import hashlib
@@ -8,52 +8,43 @@ import urllib.request
 
 import pytest
 
-from filament_kit import config, event_sink, pairing
+from filament_kit import config, event_sink, events, pairing
 from filament_kit.enterprise import policy, siem, users
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
-    """Isolate config/state/opt dirs and enable the enterprise module."""
+def enterprise_env(tmp_path, monkeypatch, pg_store):
+    """Isolate config/state/opt dirs, attach throwaway PostgreSQL store, and enable enterprise."""
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
+    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
+    event_sink.set_sink(event_sink.StoreSink())
+    yield tmp_path
+    event_sink.set_sink(None)
 
 
-def _verify_chain(chained: list[dict]) -> bool:
-    expected_prev = "0" * 64
-    for item in chained:
-        if item.get("prev_hash") != expected_prev:
-            return False
-        payload = {k: v for k, v in item.items() if k not in ("prev_hash", "entry_hash")}
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-        expected_hash = hashlib.sha256((canonical + expected_prev).encode("utf-8")).hexdigest()
-        if item.get("entry_hash") != expected_hash:
-            return False
-        expected_prev = expected_hash
-    return True
+def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn):
+    ev1 = events.write("auth.login", {"type": "hub", "id": "u1"}, {"type": "user", "id": "u1", "name": "alice"}, {"method": "local"})
+    ev2 = events.write("spool.moved", {"type": "spool", "id": "1"}, {"type": "hub"}, {"slot": "1"})
+    ev3 = events.write("enterprise.policy_changed", {"type": "hub", "id": "policy"}, {"type": "cli"}, {"key": "rbac"})
+    assert [ev1["id"], ev2["id"], ev3["id"]] == [1, 2, 3]
 
+    ok, issues = siem.verify_chain()
+    assert ok is True and issues == []
 
-def test_hash_chain_events_valid_and_detects_tampering():
-    raw_events = [
-        {"id": 1, "kind": "auth.login", "ts": "2026-01-01T00:00:00Z", "data": {"user": "alice"}},
-        {"id": 2, "kind": "spool.moved", "ts": "2026-01-01T00:01:00Z", "data": {"slot": "1"}},
-        {"id": 3, "kind": "enterprise.policy_changed", "ts": "2026-01-01T00:02:00Z", "data": {"key": "rbac"}},
-    ]
-    chained = siem.hash_chain_events(raw_events)
-    assert len(chained) == 3
-    assert chained[0]["prev_hash"] == "0" * 64
-    assert chained[1]["prev_hash"] == chained[0]["entry_hash"]
-    assert chained[2]["prev_hash"] == chained[1]["entry_hash"]
-    assert _verify_chain(chained) is True
+    # Tampering with a stored security event row in PostgreSQL invalidates the hash chain
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute("ALTER TABLE audit.event DISABLE TRIGGER USER")
+        conn.execute("UPDATE audit.event SET subject_id = 'tampered' WHERE id = %s", (ev3["id"],))
+        conn.execute("ALTER TABLE audit.event ENABLE TRIGGER USER")
+        conn.commit()
 
-    # Tampering with an intermediate event invalidates the chain
-    tampered = [dict(x) for x in chained]
-    tampered[1]["data"] = {"slot": "99"}
-    assert _verify_chain(tampered) is False
+    ok_after, issues_after = siem.verify_chain()
+    assert ok_after is False and issues_after
 
 
 def test_test_siem_webhook_delivery_and_hmac_signature(monkeypatch):
@@ -134,7 +125,7 @@ def test_event_sink_activity_audit_toggle_and_siem_dispatch(monkeypatch):
     prev_sink = event_sink.sink()
     event_sink.set_sink(_FakeSink())
     try:
-        with event_sink.capture() as events:
+        with event_sink.capture() as evs:
             # Routine event suppressed when activity_audit=False
             routine = event_sink.emit("spool.moved", {"type": "spool", "id": "1"}, {"slot": "2"})
             # Security/policy events are always preserved
@@ -146,5 +137,5 @@ def test_event_sink_activity_audit_toggle_and_siem_dispatch(monkeypatch):
     assert routine is None
     assert auth_ev is not None
     assert pol_ev is not None
-    assert [e["kind"] for e in events] == ["auth.login", "enterprise.policy_changed"]
+    assert [e["kind"] for e in evs] == ["auth.login", "enterprise.policy_changed"]
     assert [e["kind"] for e in enqueued] == ["auth.login", "enterprise.policy_changed"]
