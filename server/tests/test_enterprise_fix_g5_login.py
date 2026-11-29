@@ -397,9 +397,11 @@ def test_f039_admin_is_delayed_not_locked(monkeypatch):
     for _ in range(5):
         with pytest.raises(users.AuthError):
             users.authenticate_local("adm", "wrong-password-1", client="192.0.2.10")
-    with pytest.raises(users.AuthError) as exc:  # inside the back-off delay, from the same network
-        users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="192.0.2.11")
+    with pytest.raises(users.AuthError) as exc:  # inside the back-off delay, from the same address
+        users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="192.0.2.10")
     assert exc.value.reason == "locked"
+    # another address in that network is not held up by it (F-068: the network counter has a larger limit)
+    assert users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="192.0.2.11")["username"] == "adm"
     # another network is not held up by this one's delay
     assert users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="198.51.100.20")["username"] == "adm"
     for _ in range(5):

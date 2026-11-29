@@ -122,6 +122,18 @@ ADMIN_FAIL_HORIZON_S = 24 * 3600
 # across all networks the account's failures only slow each try (this much per failure past the threshold, capped).
 ADMIN_TARPIT_STEP_S = 0.1
 ADMIN_TARPIT_CAP_S = 3.0
+# An administrator's failures are counted three ways (P9, F-067/F-068/F-106), and a try is refused while any of them
+# says wait (a delay, never a hard lock, I9):
+# - per client address: the back-off above starts after `lock_max` failures of that address;
+# - per client network (IPv4 /24, IPv6 /64, or the shared overflow counter): the same back-off, after this many times
+#   `lock_max`; an address that has itself signed in to the account (a known address) skips it, so another host in
+#   its network cannot keep it out;
+# - account-wide: at most `ADMIN_ACCOUNT_MAX_FAILS` failures per `ADMIN_ACCOUNT_WINDOW_S`, from any number of
+#   networks; tries from a network that signed in to the account, or from inside the admin allow-list, skip it. One
+#   network alone never reaches it (its own back-off keeps it below); many networks together get at most this many a
+#   window (512 a day), the same for wrong passwords and wrong second-factor codes.
+ADMIN_PREFIX_FACTOR = 2
+ADMIN_ACCOUNT_WINDOW_S = 3 * 3600
 # lockouts.xml stays bounded: typed-name and directory-entry keys are capped (oldest evicted first), every key keeps
 # at most this many failures, and a file past the size cap (or unreadable) is set aside and started afresh.
 _MAX_PREAUTH_KEYS = 400
@@ -129,10 +141,11 @@ _LOCKOUTS_MAX_BYTES = 1024 * 1024
 # Every key keeps only the failures a decision can use: an account key up to the count where the account-wide slow-down
 # reaches its cap; every other key up to where the administrator back-off reaches its cap. An account keeps its own
 # counter for at most this many networks that never signed in; failures from any further one share a single
-# per-account counter ("<account>|net:*"). Past the soft size the store sheds, oldest first, the counters of networks
+# per-account counter ("<account>|net:*"; networks inside web.lan their own, "<account>|net:lan*"). Past the soft size the store sheds, oldest first, the counters of networks
 # that never signed in, then of networks that did, then unlocked typed names: it never sheds a lock, an account counter
 # or a known-network marker, and never comes near the read cap (so it is never set aside by an attack).
 _MAX_FAILS_ACCOUNT_KEY = 64
+ADMIN_ACCOUNT_MAX_FAILS = _MAX_FAILS_ACCOUNT_KEY
 _MAX_FAILS_PER_KEY = 16
 _MAX_NET_KEYS_PER_ACCOUNT = 16
 _LOCKOUTS_SOFT_BYTES = 256 * 1024
@@ -143,6 +156,8 @@ _LOCKOUT_FAIL_BYTES = 40
 # most this many): its tries then go first in `login_gate`, ahead of every network that has never signed in.
 KNOWN_NETWORK_TTL_S = 30 * 24 * 3600
 MAX_KNOWN_NETWORKS_PER_USER = 32
+# The addresses (not networks) that signed in to an account are remembered the same way, fewer of them.
+MAX_KNOWN_ADDRESSES_PER_USER = 8
 # The longest user name: refused at every login path and when an account is created or renamed.
 MAX_USERNAME_LEN = 64
 # The MFA state file is read whole; one this size or larger is taken as truncated, so refused (fail closed).
@@ -569,6 +584,65 @@ def _net_key(key: str, client: str) -> str:
     return f"{key}|net:" + hashlib.sha256(_client_network(client).encode("utf-8")).hexdigest()[:16]
 
 
+def _client_address(client: str) -> str:
+    """A client's own address (an IPv4-mapped IPv6 address as IPv4; scope dropped)."""
+    raw = str(client or "")
+    try:
+        addr = ipaddress.ip_address(raw.split("%", 1)[0])
+    except ValueError:
+        return raw[:128]
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return str(addr)
+
+
+def _addr_key(key: str, client: str) -> str:
+    """An administrator key's counter for one client address (fixed size; a `|net:` key, so it is capped, shed and
+    cleared with the network counters)."""
+    return f"{key}|net:a:" + hashlib.sha256(_client_address(client).encode("utf-8")).hexdigest()[:16]
+
+
+def _marker_live(lockouts: dict[str, list[float]], marker: str, now: float) -> bool:
+    return any(t > now - KNOWN_NETWORK_TTL_S for t in lockouts.get(marker, []))
+
+
+def _admin_counter_keys(lockouts: dict[str, list[float]], key: str, client: str, policy: dict | None = None) -> list[str]:
+    """The counters an administrator key's failure from `client` is recorded on: the account, the address, the
+    network (or the shared overflow counter)."""
+    if not client:
+        return [key]
+    return [key, _addr_key(key, client), _net_counter_key(lockouts, key, client, policy)]
+
+
+def _admin_refusal(lockouts: dict[str, list[float]], key: str, client: str, policy: dict | None, now: float,
+                   lock_max: int, lock_window: int) -> str | None:
+    """Why a try at an administrator key from `client` is refused now ("address", "network", "account"), or None.
+
+    The one decision of every path (reserve, precheck, the read-only checks): see `ADMIN_PREFIX_FACTOR`. Without a
+    client an administrator is never refused."""
+    if not client:
+        return None
+    horizon = _horizon(lock_window, admin=True)
+
+    def live(k: str) -> list[float]:
+        return [t for t in lockouts.get(k, []) if t > now - horizon]
+
+    addr = _addr_key(key, client)
+    if _must_wait(live(addr), now, lock_max, admin=True):
+        return "address"
+    if not _marker_live(lockouts, "known:" + addr, now):
+        if _must_wait(live(_net_counter_key(lockouts, key, client, policy)), now, lock_max * ADMIN_PREFIX_FACTOR,
+                      admin=True):
+            return "network"
+    if not _marker_live(lockouts, "known:" + _net_key(key, client), now) and not _in_ranges(
+        client, _allowlist_ranges(policy)
+    ):
+        recent = [t for t in lockouts.get(key, []) if t > now - ADMIN_ACCOUNT_WINDOW_S]
+        if len(recent) >= ADMIN_ACCOUNT_MAX_FAILS:
+            return "account"
+    return None
+
+
 def _load_lockouts(path: Path, *, writable: bool = True) -> dict[str, list[float]]:
     """The lockout counters; an oversized or unreadable file is set aside (when writable) and read as empty.
 
@@ -609,35 +683,57 @@ def _overflow_key(key: str) -> str:
     return key + "|net:*"
 
 
-def _trusted_ranges(policy: dict | None = None) -> list:
-    """The admin allow-list and the configured web.lan: networks bounded by configuration."""
+def _lan_overflow_key(key: str) -> str:
+    """The overflow counter of networks inside the configured web.lan: they share one as other networks do (F-106),
+    but not the outside networks' one, so a guesser outside cannot push the home networks onto a delayed counter."""
+    return key + "|net:lan*"
+
+
+def _is_overflow_key(key: str) -> bool:
+    return key.endswith(("|net:*", "|net:lan*"))
+
+
+def _lan_ranges() -> list:
+    try:
+        return list((config.load().get("web") or {}).get("lan") or [])
+    except Exception:  # noqa: BLE001 - an unreadable config only loses the range rule
+        return []
+
+
+def _allowlist_ranges(policy: dict | None = None) -> list:
+    """The admin allow-list alone (the explicit, administrator-chosen networks)."""
     try:
         pol = policy if policy is not None else load_policy()
-        ranges = list((pol.get("network") or {}).get("admin_allowlist") or [])
+        return list((pol.get("network") or {}).get("admin_allowlist") or [])
     except Exception:  # noqa: BLE001 - an unreadable policy only loses the range rule
-        ranges = []
-    try:
-        ranges += list((config.load().get("web") or {}).get("lan") or [])
-    except Exception:  # noqa: BLE001 - an unreadable config only loses the range rule
-        pass
-    return ranges
+        return []
 
 
 def _net_counter_key(lockouts: dict[str, list[float]], key: str, client: str, policy: dict | None = None) -> str:
     """The counter an administrator key's failures from `client` go to: that network's own, or (once the account
     already counts `_MAX_NET_KEYS_PER_ACCOUNT` networks that never signed in) the shared per-account overflow counter.
-    Only unknown networks ever share it: a network with a known-network marker, or inside the admin allow-list or the
-    configured web.lan, always keeps its own counter (those are bounded by the marker cap and by configuration)."""
+    Only networks that never signed in share it: a network with a known-network marker, or inside the admin
+    allow-list, always keeps its own counter (bounded by the marker cap and by configuration). Networks inside the
+    configured web.lan share an overflow counter too (F-106: web.lan can span many /24s), their own one."""
     own = _net_key(key, client)
     if own in lockouts:
         return own
     known = "known:" + own
-    if known in lockouts or _in_ranges(client, _trusted_ranges(policy)):
+    if known in lockouts or _in_ranges(client, _allowlist_ranges(policy)):
         return own
     prefix = key + "|net:"
-    count = sum(1 for k in lockouts if k.startswith(prefix) and not k.endswith("|net:*")
-                and ("known:" + k) not in lockouts)
-    return _overflow_key(key) if count >= _MAX_NET_KEYS_PER_ACCOUNT else own
+    count = sum(1 for k in lockouts if k.startswith(prefix) and not _is_overflow_key(k)
+                and not k.startswith(prefix + "a:") and ("known:" + k) not in lockouts)
+    if count < _MAX_NET_KEYS_PER_ACCOUNT:
+        return own
+    return _lan_overflow_key(key) if _in_ranges(client, _lan_ranges()) else _overflow_key(key)
+
+
+def _net_fails_cap(lock_max: int) -> int:
+    """The failures a network (or overflow) counter keeps: enough for its back-off (after `ADMIN_PREFIX_FACTOR`
+    times `lock_max`) to reach `ADMIN_BACKOFF_CAP_S`."""
+    steps = max(0, math.ceil(math.log2(max(1.0, ADMIN_BACKOFF_CAP_S / max(1, ADMIN_BACKOFF_BASE_S)))))
+    return lock_max * ADMIN_PREFIX_FACTOR + steps + 1
 
 
 def _lockouts_size(lockouts: dict[str, list[float]]) -> int:
@@ -663,6 +759,8 @@ def _prune_lockouts(
         else:
             keep = max(lock_window, ADMIN_FAIL_HORIZON_S)
         cap = _MAX_FAILS_ACCOUNT_KEY if _is_account_key(key) else _MAX_FAILS_PER_KEY
+        if "|net:" in key and "|net:a:" not in key and not key.startswith("known:"):
+            cap = max(cap, _net_fails_cap(lock_max))   # a network counter must reach its larger limit's cap
         live = sorted(t for t in fails if t > now - keep)[-cap:]
         if live:
             out[key] = live
@@ -674,7 +772,7 @@ def _prune_lockouts(
     size = _lockouts_size(out)
     if size > _LOCKOUTS_SOFT_BYTES:
         def _net(k: str) -> bool:
-            return "|net:" in k and not k.startswith("known:") and not k.endswith("|net:*")
+            return "|net:" in k and not k.startswith("known:") and not _is_overflow_key(k)
 
         unseen = [k for k in out if _net(k) and ("known:" + k) not in out]
         seen = [k for k in out if _net(k) and ("known:" + k) in out]
@@ -737,29 +835,38 @@ def reserve_attempt(
     """Atomically refuse a locked `key` or record a provisional failure for it; returns the failure's stamp.
 
     The caller verifies the secret after this and calls `refund_attempt` on success, so parallel tries can never all
-    pass the check before the first failure is written. An administrator's delay is counted per client network
-    (`client`): a network with no recent failures is never refused because another network is guessing; the
-    account-wide count only slows each try (tarpit). Without a client an administrator is never refused.
+    pass the check before the first failure is written. An administrator's delay is counted per client address,
+    per client network and account-wide (`_admin_refusal`); the account-wide count also slows each try (tarpit).
+    Without a client an administrator is never refused.
     When the pool of outsider-made keys is full of locked keys, a new key is not stored and the try falls back to the
     in-memory per-client limit.
     """
     lock_max, lock_window = _lock_limits(policy)
     path = _lockouts_path()
     tarpit = 0.0
+    ceiling_reached = False
     with _locked_file(path):
         now = time.time()
         lockouts = _load_lockouts(path)
         if not lockouts.get(key) and legacy_fails:
             lockouts[key] = list(legacy_fails)
         horizon = _horizon(lock_window, admin=admin)
-        decide = (_net_counter_key(lockouts, key, client, policy) if client else "") if admin else key
-        if decide:
+        if admin:
+            if _admin_refusal(lockouts, key, client, policy, now, lock_max, lock_window) is not None:
+                raise AuthError("Invalid username or password", reason="locked")
+            counters = _admin_counter_keys(lockouts, key, client, policy)
+            decide = counters[-1] if client else ""
+            account_recent = len([t for t in lockouts.get(key, []) if t > now - ADMIN_ACCOUNT_WINDOW_S])
+            ceiling_reached = account_recent + 1 == ADMIN_ACCOUNT_MAX_FAILS
+        else:
+            decide = key
+            counters = [key]
             fails = [t for t in lockouts.get(decide, []) if t > now - horizon]
             if _must_wait(fails, now, lock_max, admin=admin):
                 raise AuthError("Invalid username or password", reason="locked")
         if admin:
             tarpit = _tarpit_s(len([t for t in lockouts.get(key, []) if t > now - horizon]), lock_max)
-        added = [k for k in dict.fromkeys((key, decide)) if k]
+        added = [k for k in dict.fromkeys(counters) if k]
         taken = {t for k in added for t in lockouts.get(k, [])}
         while now in taken:   # two tries in one clock tick are two failures, and each refund finds its own stamp
             now = math.nextafter(now, math.inf)
@@ -773,6 +880,19 @@ def reserve_attempt(
             if sessions.check_ip_rate_limit(client or key, "lockout_overflow:" + decide, lock_max, lock_window) > 0:
                 raise AuthError("Invalid username or password", reason="locked")
         _write_atomic(path, _render_lockouts_xml(pruned), 0o640)
+    if ceiling_reached:
+        # the account-wide ceiling is reached: networks that never signed in now wait (an audit event, for alerting)
+        try:
+            from .. import event_sink
+
+            event_sink.emit(
+                "auth.login_failed",
+                {"type": "hub", "id": key},
+                {"username": key, "method": "local", "ip": client, "reason": "account_ceiling"},
+                actor={"type": "hub", "id": "", "name": ""},
+            )
+        except Exception:  # noqa: BLE001 - the ceiling holds whatever the sink does
+            pass
     if tarpit > 0 and sleep:
         time.sleep(tarpit)
     return now
@@ -805,8 +925,14 @@ def _known_key(user_id: str, client: str) -> str:
     return f"known:{user_id}|net:" + hashlib.sha256(_client_network(client).encode("utf-8")).hexdigest()[:16]
 
 
+def _known_addr_key(user_id: str, client: str) -> str:
+    """The marker that `client`'s own address had a successful login for `user_id`."""
+    return "known:" + _addr_key(user_id, client)
+
+
 def remember_network(user_id: str, client: str) -> None:
-    """A login of `user_id` from `client` has fully succeeded: its network is known for the account from now on."""
+    """A login of `user_id` from `client` has fully succeeded: its network and its address are known for the account
+    from now on."""
     if not user_id or not client:
         return
     path = _lockouts_path()
@@ -816,8 +942,11 @@ def remember_network(user_id: str, client: str) -> None:
             now = time.time()
             lockouts = _load_lockouts(path)
             lockouts[_known_key(user_id, client)] = [now]
-            mine = sorted((k for k in lockouts if k.startswith(prefix)), key=lambda k: lockouts[k][-1])
-            for k in mine[:-MAX_KNOWN_NETWORKS_PER_USER]:
+            lockouts[_known_addr_key(user_id, client)] = [now]
+            nets = sorted((k for k in lockouts if k.startswith(prefix) and not k.startswith(prefix + "a:")),
+                          key=lambda k: lockouts[k][-1])
+            addrs = sorted((k for k in lockouts if k.startswith(prefix + "a:")), key=lambda k: lockouts[k][-1])
+            for k in nets[:-MAX_KNOWN_NETWORKS_PER_USER] + addrs[:-MAX_KNOWN_ADDRESSES_PER_USER]:
                 del lockouts[k]
             lock_max, lock_window = _lock_limits()
             _write_atomic(path, _render_lockouts_xml(_prune_lockouts(lockouts, now, lock_window, lock_max)), 0o640)
@@ -845,8 +974,8 @@ def login_precheck(*, name: str = "", user_id: str = "", client: str = "",
                    policy: dict | None = None) -> tuple[bool, str]:
     """`(refuse, lane)` for a try at the account(s) named `name` (or `user_id`) from `client`, read-only.
 
-    `refuse`: the try would be refused anyway (an ordinary account or typed name locked, or this network's own
-    administrator delay running), so it is answered before it queues. `lane` (see `login_gate`): "proven" when the
+    `refuse`: the try would be refused anyway (an ordinary account or typed name locked, or an administrator delay
+    of `_admin_refusal` running), so it is answered before it queues. `lane` (see `login_gate`): "proven" when the
     network had a successful login for the account within `KNOWN_NETWORK_TTL_S`, "known" when it is inside the admin
     allow-list or the configured web.lan, else "unknown".
     """
@@ -874,10 +1003,10 @@ def login_precheck(*, name: str = "", user_id: str = "", client: str = "",
     refuse = False
     for key, admin in keys:
         if admin:
-            raw = lockouts.get(_net_counter_key(lockouts, key, client, pol), []) if client else []
-        else:
-            raw = lockouts.get(key, [])
-        fails = [t for t in raw if t > now - _horizon(lock_window, admin=admin)]
+            if _admin_refusal(lockouts, key, client, pol, now, lock_max, lock_window) is not None:
+                refuse = True
+            continue
+        fails = [t for t in lockouts.get(key, []) if t > now - _horizon(lock_window, admin=admin)]
         if _must_wait(fails, now, lock_max, admin=admin):
             refuse = True
     lane = "unknown"
@@ -922,17 +1051,22 @@ def tarpit_seconds(*, name: str = "", user_id: str = "", policy: dict | None = N
 def refund_attempt(key: str, stamp: float | None, *, clear: bool = False, client: str = "") -> None:
     """Take back the provisional failure `stamp` of `key` (the secret was right); `clear` drops every failure of it.
 
-    With `client`, the same is done to that client network's counter of the key (an administrator's); the other
-    networks' counters are left as they are."""
+    With `client`, the same is done to that client address's and network's counters of the key (an administrator's);
+    the other networks' counters are left as they are. For an administrator `clear` drops only the address's own
+    counter: the account-wide and network counters hold other clients' failures too, so they give back this try
+    only (a success never resets the budget of the networks guessing at the account)."""
+    admin = bool(client) and _key_is_admin(key)
     path = _lockouts_path()
     with _locked_file(path):
         lockouts = _load_lockouts(path)
         changed = False
-        for k in dict.fromkeys((key, _net_key(key, client) if client else "", _overflow_key(key) if client else "")):
+        for k in dict.fromkeys((key, _net_key(key, client) if client else "", _overflow_key(key) if client else "",
+                                _lan_overflow_key(key) if client else "", _addr_key(key, client) if client else "")):
             fails = lockouts.get(k) if k else None
             if not fails:
                 continue
-            if clear and not k.endswith("|net:*"):   # the shared overflow counter only gives back this try
+            shared = _is_overflow_key(k) or (admin and "|net:a:" not in k)
+            if clear and not shared:   # a shared counter only gives back this try
                 del lockouts[k]
                 changed = True
             elif stamp in fails:
@@ -944,12 +1078,29 @@ def refund_attempt(key: str, stamp: float | None, *, clear: bool = False, client
             _write_atomic(path, _render_lockouts_xml(lockouts), 0o640)
 
 
-def clear_attempts(key: str, client: str = "") -> None:
-    """Drop every recorded failure of `key` (a full login, every factor included, has completed)."""
+def clear_attempts(key: str, client: str = "", stamp: float | None = None) -> None:
+    """Drop every recorded failure of `key` (a full login, every factor included, has completed); `stamp`, this
+    try's own reservation, is given back from the shared counters too."""
     try:
-        refund_attempt(key, None, clear=True, client=client)
+        refund_attempt(key, stamp, clear=True, client=client)
     except OSError:
         pass
+
+
+def _key_is_admin(key: str) -> bool:
+    """Whether a lockout key counts for an administrator account (its id, or a directory account's name or entry)."""
+    try:
+        merged = _load_merged_users()
+    except Exception:  # noqa: BLE001 - unknown: treated as an administrator's (shared counters are never wiped)
+        return True
+    for u in merged:
+        if not _is_admin_role(u.get("role", "")):
+            continue
+        if key == u["id"] or key == lockout_key_for_name(u.get("username") or ""):
+            return True
+        if u.get("source") == "ldap" and u.get("external_id") and key == lockout_key_for_dn(u["external_id"]):
+            return True
+    return False
 
 
 def authenticate_ldap_locked(
@@ -1050,8 +1201,8 @@ def directory_lookup_only(username: str, policy: dict | None = None) -> None:
 
 def clear_reservations(reservations: list[tuple[str, float]], client: str = "") -> None:
     """A login has fully succeeded: drop every failure recorded under the keys it reserved."""
-    for key, _stamp in reservations:
-        clear_attempts(key, client)
+    for key, stamp in reservations:
+        clear_attempts(key, client, stamp)
 
 
 def _active_admin_count(users: list[dict], *, exclude_id: str | None = None) -> int:
@@ -1513,12 +1664,14 @@ def authenticate_local(
                         lockouts = _load_lockouts(lockouts_path, writable=False)
                 except OSError:
                     lockouts = {}
-                raw_fails = lockouts.get(user_id, []) or legacy_fails
                 if is_admin:
-                    raw_fails = lockouts.get(_net_counter_key(lockouts, user_id, client), []) if client else []
-                fails = [t for t in raw_fails if t > now - _horizon(lock_window, admin=is_admin)]
-                if _must_wait(fails, now, lock_max, admin=is_admin):
-                    fail_reason = "locked"
+                    if _admin_refusal(lockouts, user_id, client, pol, now, lock_max, lock_window) is not None:
+                        fail_reason = "locked"
+                else:
+                    raw_fails = lockouts.get(user_id, []) or legacy_fails
+                    fails = [t for t in raw_fails if t > now - _horizon(lock_window, admin=is_admin)]
+                    if _must_wait(fails, now, lock_max, admin=is_admin):
+                        fail_reason = "locked"
 
         if fail_reason is not None:
             dummy_verify(pw_str)
@@ -1630,11 +1783,13 @@ def check_lockout(username: str, client: str = "") -> None:
         try:
             with _locked_file(lockouts_path, readonly=True):
                 lockouts = _load_lockouts(lockouts_path, writable=False)
-                raw_fails = lockouts.get(user_id, []) or legacy_fails
-                if is_admin:
-                    raw_fails = lockouts.get(_net_counter_key(lockouts, user_id, client), []) if client else []
         except OSError:
-            raw_fails = [] if is_admin else legacy_fails
+            lockouts = {}
+        if is_admin:
+            if _admin_refusal(lockouts, user_id, client, None, now, lock_max, lock_window) is not None:
+                raise AuthError("Invalid username or password", reason="locked")
+            return
+        raw_fails = lockouts.get(user_id, []) or legacy_fails
         fails = [t for t in raw_fails if t > now - _horizon(lock_window, admin=is_admin)]
         if _must_wait(fails, now, lock_max, admin=is_admin):
             raise AuthError("Invalid username or password", reason="locked")
@@ -1664,11 +1819,25 @@ def record_auth_failure(username: str, client: str = "") -> None:
                     raw_fails = legacy_fails
                 lockouts[user_id] = list(raw_fails) + [now]
                 if client and _is_admin_role(target.get("role", "")):
-                    nk = _net_counter_key(lockouts, user_id, client)
-                    lockouts[nk] = list(lockouts.get(nk, [])) + [now]
+                    for nk in _admin_counter_keys(lockouts, user_id, client)[1:]:
+                        lockouts[nk] = list(lockouts.get(nk, [])) + [now]
                 _write_atomic(lockouts_path, _render_lockouts_xml(_prune_lockouts(lockouts, now, lock_window)), 0o640)
         except OSError:
             pass
+
+
+def reserve_session_secret(user_id: str, client: str = "", policy: dict | None = None) -> float:
+    """Reserve one try of a secret checked with a session already held (password change, re-enrolment or MFA
+    disable codes) exactly as a login does (F-105): refused while the account (or, for an administrator, this
+    client's address, network or the account-wide ceiling) must wait, else counted at once; the caller verifies and
+    gives the try back with `refund_attempt(user_id, stamp, clear=True, client=client)` when the secret was right."""
+    target = next((u for u in _load_merged_users() if u["id"] == user_id), None)
+    if target is None:
+        raise AuthError("Invalid username or password", reason="not_found")
+    return reserve_attempt(
+        user_id, admin=_is_admin_role(target.get("role", "")), policy=policy,
+        legacy_fails=list(target.get("fails", [])), client=client,
+    )
 
 
 def clear_auth_failures(username: str) -> None:
