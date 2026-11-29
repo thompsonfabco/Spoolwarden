@@ -37,7 +37,7 @@ class _InjectedCrash(RuntimeError):
 
 def _conninfo(pg_cluster, pg_db: str, role: str = "sw_owner") -> str:
     return restore.make_conninfo(
-        host=str(pg_cluster.socket_dir),
+        host=pg_cluster.connect_host,       # TCP loopback where the cluster has no Unix socket (Windows)
         port=pg_cluster.port,
         dbname=pg_db,
         user=role,

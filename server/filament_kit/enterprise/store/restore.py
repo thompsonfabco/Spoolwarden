@@ -363,7 +363,7 @@ def _build_conninfo_for_role(role_key: str) -> tuple[str, dict[str, str], str]:
         raise StoreUnavailable("no Enterprise database configuration or local cluster found")
     role_name = _default_role_name(role_key)
     params = {
-        "host": str(info.socket_dir),
+        "host": cluster.local_host(info.socket_dir),
         "port": str(info.port),
         "dbname": "spoolwarden",
         "user": role_name,

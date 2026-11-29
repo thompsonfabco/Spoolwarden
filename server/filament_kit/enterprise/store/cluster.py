@@ -143,7 +143,17 @@ def _require_local_pg_prereqs() -> None:
         )
 
 
-def _default_run(cmd: list[str], *, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
+def _default_run(cmd: list[str], *, check: bool = True, capture: bool = False,
+                 input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    if input_text is not None:
+        return subprocess.run(
+            cmd,
+            check=check,
+            input=input_text,
+            capture_output=capture,
+            text=True,
+            env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"),
+        )
     return subprocess.run(
         cmd,
         check=check,
@@ -160,10 +170,13 @@ def _call_run(
     *,
     check: bool = True,
     capture: bool = False,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str] | Any:
     if run is None:
-        return _default_run(cmd, check=check, capture=capture)
+        return _default_run(cmd, check=check, capture=capture, input_text=input_text)
     try:
+        if input_text is not None:
+            return run(cmd, check=check, capture_output=capture, text=True, input=input_text)
         return run(cmd, check=check, capture_output=capture, text=True)
     except TypeError:
         res = run(cmd)
@@ -621,9 +634,13 @@ def run_bootstrap(
     bootstrap_sql: Path = BOOTSTRAP_SQL,
     run: Callable[..., Any] | None = None,
 ) -> None:
-    """Execute idempotent bootstrap.sql as postgres superuser against the local spoolwarden cluster (§7.2#6, §7.4)."""
+    """Execute idempotent bootstrap.sql as postgres superuser against the local spoolwarden cluster (§7.2#6, §7.4).
+
+    The SQL is read here (root) and fed to psql on stdin: postgres never has to read a file below the caller's
+    folders (an install from a home folder that postgres cannot enter)."""
     if not bootstrap_sql.is_file():
         raise ClusterError(f"bootstrap.sql is missing at {bootstrap_sql}")
+    sql_text = bootstrap_sql.read_text(encoding="utf-8")
     _call_run(
         run,
         [
@@ -642,10 +659,21 @@ def run_bootstrap(
             "-d",
             "postgres",
             "-f",
-            str(bootstrap_sql),
+            "-",
         ],
         check=True,
+        input_text=sql_text,
     )
+
+
+def local_host(socket_dir: Path | str, host: str = "") -> str:
+    """The libpq host for the local cluster, by store.conninfo's rule: the socket folder, or TCP loopback (127.0.0.1)
+    where the socket folder is not an absolute POSIX path (Windows)."""
+    from types import SimpleNamespace
+
+    from . import conninfo
+
+    return conninfo._local_host(SimpleNamespace(host=host or "", socket_dir=Path(socket_dir).as_posix()))
 
 
 # ---------------------------------------------------------------- CONTRACT.md §4.4 public functions
@@ -892,7 +920,7 @@ def _owner_connect_kwargs(db_cfg: dict[str, Any] | None = None) -> dict[str, Any
     mode = cfg.get("mode", "local")
     if mode == "local":
         return {
-            "host": cfg.get("socket_dir", SOCKET_DIR.as_posix()),
+            "host": local_host(cfg.get("socket_dir", SOCKET_DIR.as_posix()), str(cfg.get("host") or "")),
             "port": int(cfg.get("port") or 5433),
             "dbname": dbname,
             "user": owner_role,
