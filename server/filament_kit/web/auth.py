@@ -377,11 +377,27 @@ def _page(paras: list[str] | str, status: int = 200, *, path: str = "/login", he
         status_code=status, headers=PAGE_HEADERS)
 
 
-def _form(rid: str, error: str | None = None) -> str:
-    """The passphrase form: the field with its Show button (signin.js wires it) and the Allow button."""
+def _admin_fields() -> str:
+    """An administrator's sign-in (multi-user login on): username, password and the authenticator code."""
+    e = html.escape
+
+    def field(fid: str, name: str, key: str, attrs: str) -> str:
+        return (f"<div class=field><label class=field__label for={fid}>{e(_say(key))}</label>"
+                f"<div class=field__box><input class=field__control id={fid} name={name} {attrs}></div></div>")
+    return (field("admin-user", "admin_username", "signin_admin_username",
+                  "required autocomplete=username autocapitalize=off spellcheck=false")
+            + field("admin-pass", "admin_password", "signin_admin_password", "type=password required autocomplete=off")
+            + field("admin-code", "admin_code", "signin_admin_code",
+                    "inputmode=numeric autocomplete=one-time-code autocapitalize=off spellcheck=false"))
+
+
+def _form(rid: str, error: str | None = None, admin: bool = False) -> str:
+    """The passphrase form: the field with its Show button (signin.js wires it) and the Allow button; with `admin`,
+    an administrator's sign-in before it."""
     label, e = _say("signin_passphrase"), html.escape
     err = f"<p class=field__error id=pass-error role=alert>{e(error)}</p>" if error else ""
     return (f"<form method=post class=standalone__form><input type=hidden name=req value='{e(rid)}'>"
+            + (_admin_fields() if admin else "") +
             f"<div class='field field--secret'><label class=field__label for=pass>{e(label)}</label>"
             "<div class=field__box><input class=field__control id=pass type=password name=passphrase required autofocus "
             f"autocomplete=current-password autocapitalize=off spellcheck=false{' aria-describedby=pass-error aria-invalid=true' if error else ''}>"
@@ -428,10 +444,23 @@ def lan_only(app: Any, lan_cidrs: Iterable[str]) -> Any:
 
 
 def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, lan_cidrs: Iterable[str] = (),
-                 lockout: Lockout) -> list[Route]:
+                 lockout: Lockout, admin_required=None, admin_check=None) -> list[Route]:
     """The /login page that turns a pending /authorize request into a code. It checks the LAN itself too (with no
-    lan_cidrs only loopback counts as home). `lockout` is the web module's one Lockout, which counts every wrong passphrase."""
+    lan_cidrs only loopback counts as home). `lockout` is the web module's one Lockout, which counts every wrong passphrase
+    (and every refused administrator sign-in). `admin_required()` True (the Enterprise module's multi-user login is on):
+    the approval also needs an administrator's sign-in, `admin_check(username, password, code, client)` -> None when
+    the Hub accepted it as an administrator's from the browser's address `client` (the admin allow-list applies to it),
+    else the catalogue key of the refusal; with no `admin_check` it is refused."""
     nets, origin = parse_lan(lan_cidrs), _origin(public_url)
+
+    def need_admin() -> bool:
+        if admin_required is None:
+            return False
+        try:
+            return bool(admin_required())
+        except Exception:  # noqa: BLE001 - the policy cannot be read: ask for the administrator (fail closed)
+            log.warning("login: the enterprise policy cannot be read; an administrator's sign-in is asked")
+            return True
 
     async def login(request: Request) -> Response:
         if not is_lan(request.client.host if request.client else "", nets):
@@ -447,8 +476,10 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             log.debug("login refused: pending_expired")
             return _page(_say("signin_expired"), 400)
         ask = {"heading": _say("signin_heading", name=pend["client_name"])}
+        admin = await anyio.to_thread.run_sync(need_admin)
+        intro = [_say("signin_text")] + ([_say("signin_admin_text")] if admin else [])
         if request.method == "GET":
-            return _page(_say("signin_text"), **ask, form=_form(rid))
+            return _page(intro, **ask, form=_form(rid, admin=admin))
         attempt = lockout.attempt()             # counted before the check (A-M1)
         if attempt is None:
             log.debug("login refused: lockout")
@@ -460,7 +491,20 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             return _page(_say("signin_not_set"), 503)
         if not ok:
             log.debug("login refused: wrong_passphrase")
-            return _page(_say("signin_text"), 401, **ask, form=_form(rid, _say("signin_wrong")))
+            return _page(intro, 401, **ask, form=_form(rid, _say("signin_wrong"), admin=admin))
+        if admin:
+            refused = "signin_admin_wrong"
+            if admin_check is not None:
+                try:
+                    refused = await anyio.to_thread.run_sync(
+                        admin_check, str(form.get("admin_username", "")).strip(), str(form.get("admin_password", "")),
+                        str(form.get("admin_code", "")).strip(), request.client.host if request.client else "")
+                except Exception:  # noqa: BLE001 - no answer is no approval
+                    log.exception("login: the administrator sign-in could not be checked")
+                    refused = "signin_admin_unreachable"
+            if refused is not None:
+                log.debug("login refused: administrator sign-in (%s)", refused)
+                return _page(intro, 401, **ask, form=_form(rid, _say(refused), admin=True))
         lockout.release(attempt)
         store.pending.pop(rid, None)
         p, now = pend["params"], time.time()

@@ -7,6 +7,7 @@ tracebacks are logged here and never sent.
 from __future__ import annotations
 
 import functools
+import ipaddress
 import json
 import logging
 import math
@@ -239,6 +240,13 @@ WEB_ROUTES = (
     ("POST", "/api/spools/{id}/return"),    # the web app's Return (the spool-change rule: no printer switch)
 )
 _WEB_MATCH = {(m, re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", re.sub(r"\{\w+:path\}", ".+", r)))) for m, r in WEB_ROUTES}
+# The connector's spool writes, which go through the Hub (held to the web unit's role) only with the Enterprise module
+# on (web/mcp_tools.py `via_hub`); with it off the connector writes Spoolman as before and these stay refused.
+ENTERPRISE_WEB_ROUTES = (
+    ("POST", "/api/intake/add"),            # add_spools
+    ("POST", "/api/spools/{id:int}/link"),  # open_spool
+)
+_ENTERPRISE_WEB_MATCH = {(m, re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", r))) for m, r in ENTERPRISE_WEB_ROUTES}
 HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH", "/api/alerts"))
 WEB_ONLY_PREFIX = "/api/profiles/web/"  # the web unit's preset writes: no phone or PC calls them
 WEB_ONLY_PATHS = ("/api/events/web", "/api/readers/web/seen")   # the web unit's hand-over of its spool events and seen readers
@@ -327,6 +335,11 @@ def _actor_name(actor: dict, device: str) -> str:
 
 def _web_may(method: str, path: str) -> bool:
     return any(m == method and rx.fullmatch(path) for m, rx in _WEB_MATCH)
+
+
+def _enterprise_web_may(method: str, path: str) -> bool:
+    return (any(m == method and rx.fullmatch(path) for m, rx in _ENTERPRISE_WEB_MATCH)
+            and "enterprise" in modules.enabled(config.load()))
 
 
 def _home_web_may(method: str, path: str) -> bool:
@@ -424,22 +437,48 @@ def _verify_service_account_token(token: str, client_ip: str) -> dict | None:
     return sa_mod.verify_token(token, client_ip=client_ip)
 
 
+_LEGACY_KINDS = ("legacy", "ha")    # pairings with no Enterprise role of their own: allowed or blocked together
+
+
+def _device_kind(device: str | None, scope: str | None) -> str:
+    """What a paired device is, for its role (policy section `devices`): "station", "web" (a web unit), "intake" (the
+    kit's own phone web app, INTAKE_DEVICE), "cli" (the command line's own pairing, CLI_DEVICE), "ha" (Home
+    Assistant), else "legacy" (a phone or PC paired as a device)."""
+    if scope == "station":
+        return "station"
+    if scope in (pairing.VIEWER_ROLE, pairing.HA_CONTROL_ROLE):
+        return "ha"
+    name = next((d.get("name") for d in pairing.devices() if d.get("id") == device), None) if device else None
+    if scope == "web":
+        return "intake" if name == INTAKE_DEVICE else "web"
+    if name == CLI_DEVICE:
+        return "cli"
+    if name == INTAKE_DEVICE:
+        return "intake"
+    return "legacy"
+
+
 def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None = None) -> bool:
-    """True when Enterprise multi-user mode forbids legacy paired device tokens."""
-    if scope in ("station", "web"):
-        return False
+    """True when Enterprise multi-user login refuses this device's token: a pairing with no role of its own (a phone
+    or PC, Home Assistant) while `allow_legacy_device_tokens` is off, which is its default (policy.DEFAULTS)."""
     if "enterprise" not in modules.enabled(config.load()):
         return False
     from . import enterprise
     toggles = enterprise.policy.load_policy().get("toggles") or {}
-    if not (bool(toggles.get("multiuser_login")) and not bool(toggles.get("allow_legacy_device_tokens", True))):
+    if not (bool(toggles.get("multiuser_login")) and not bool(toggles.get("allow_legacy_device_tokens"))):
         return False
-    if device is not None and (
-        device in (INTAKE_DEVICE, CLI_DEVICE)
-        or any(d["id"] == device and d["name"] in (INTAKE_DEVICE, CLI_DEVICE) for d in pairing.devices())
-    ):
-        return False
-    return True
+    return _device_kind(device, scope) in _LEGACY_KINDS
+
+
+def _device_caller(device: str, scope: str | None) -> dict | None:
+    """A paired device as `_rbac_denied` sees it: {type: device, id, kind, role}, its role the policy's for its kind
+    (section `devices`). None with the Enterprise module off: then a device has its scope lists only, as before."""
+    if "enterprise" not in modules.enabled(config.load()):
+        return None
+    from . import enterprise
+    kind = _device_kind(device, scope)
+    roles = enterprise.policy.load_policy().get("devices") or {}
+    return {"type": "device", "id": device, "kind": kind, "role": str(roles.get(f"{kind}_role") or "")}
 
 
 def _emit_auth_denied(path: str, method: str, required: str, actor: dict) -> None:
@@ -454,6 +493,32 @@ def _emit_auth_denied(path: str, method: str, required: str, actor: dict) -> Non
         pass
 
 
+WEB_UNIT_HOP = "x-spoolwarden-web-unit"   # the web unit's own token, on its administrator sign-in for a connector
+
+
+def _web_unit_hop_address(request: Request) -> str | None:
+    """The approving browser's address, when the web unit signs an administrator in to approve a connector
+    (web.app.hub_admin_check): a call from the loopback that carries the web unit's own pairing token in
+    X-Spoolwarden-Web-Unit is one more trusted proxy hop for setup_page's one X-Forwarded-For walk
+    (`_effective_client_ip`). "" (no address: refused) when the walk finds none; None for every other request."""
+    tok = request.headers.get(WEB_UNIT_HOP, "").strip()
+    if not tok:
+        return None
+    from .setup_page import SetupPage
+    try:
+        peer = ipaddress.ip_address(SetupPage._ip(request))
+    except ValueError:
+        return None
+    if getattr(peer, "ipv4_mapped", None):
+        peer = peer.ipv4_mapped
+    if not peer.is_loopback:
+        return None
+    got = pairing.authorize(tok)
+    if got is None or got[1] != "web" or _device_kind(got[0], got[1]) != "web":
+        return None
+    return SetupPage._effective_client_ip(request, peer_trusted=True)
+
+
 def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     if "enterprise" not in modules.enabled(config.load()):
         return None
@@ -461,7 +526,19 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     from .setup_page import SetupPage
     pol = enterprise.policy.load_policy()
     allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
-    if allowlist and not SetupPage._admin_ip_allowed(request, allowlist):
+    if not allowlist:
+        return None
+    hop = _web_unit_hop_address(request)
+    if hop is not None:
+        try:
+            addr = ipaddress.ip_address(hop)
+            allowed = any(addr in ipaddress.ip_network(str(c).strip(), strict=False) for c in allowlist)
+        except ValueError:
+            allowed = False
+        if not allowed:
+            return _err(403, "admin_ip_denied", "admin IP not allowed")
+        return None
+    if not SetupPage._admin_ip_allowed(request, allowlist):
         return _err(403, "admin_ip_denied", "admin IP not allowed")
     return None
 
@@ -493,13 +570,16 @@ def _can_read_audit(request: Request) -> bool:
 
 
 def _rbac_denied(user: dict, method: str, path: str) -> str | None:
-    """When `multiuser_login` or `rbac` is on (or for `fka_` service accounts), return the required permission name if `user` lacks it, else None."""
+    """The kit API's one role decision, reached by every caller with a token (`_authed`): returns the permission name
+    `user` lacks, else None. Enterprise user sessions and `fka_` service accounts are always checked, whatever the
+    toggles; a paired device (`_device_caller`, type "device") while `multiuser_login` or `rbac` is on."""
     if path.startswith("/api/auth/"):
         return None
     from . import enterprise
-    toggles = enterprise.policy.get_toggles()
-    if user.get("type") != "service" and not (toggles.get("multiuser_login") or toggles.get("rbac")):
-        return None
+    if user.get("type") == "device":
+        toggles = enterprise.policy.get_toggles()
+        if not (toggles.get("multiuser_login") or toggles.get("rbac")):
+            return None
     req = enterprise.rbac.route_permission(method, path)
     if req is None:
         return "unmapped"
@@ -524,10 +604,11 @@ def _authed(fn):
             device, scope = got
             if await run_in_threadpool(_legacy_device_tokens_disabled, device, scope):
                 return _err(403, "legacy_tokens_disabled", "Enterprise multi-user mode requires user authentication")
-            if scope == "station" and not request.url.path.startswith(STATION_PREFIX):
+            if scope == "station" and not path.startswith(STATION_PREFIX):
                 return _err(403, "forbidden", "the intake station's token is for the station's routes only")
             if (scope == "web" and not _web_may(request.method, path)
-                    and not (_home_web_may(request.method, path) and await run_in_threadpool(_is_intake_device, device))):
+                    and not (_home_web_may(request.method, path) and await run_in_threadpool(_is_intake_device, device))
+                    and not await run_in_threadpool(_enterprise_web_may, request.method, path)):
                 return _err(403, "forbidden", "the web unit's token is for the web unit's routes only")
             if scope == pairing.VIEWER_ROLE and not _viewer_may(request.method, path):
                 return _err(403, "forbidden", "a viewer token may only read Hub status, printers, spools and health")
@@ -538,6 +619,19 @@ def _authed(fn):
                 return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
             if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS):
                 return _err(403, "forbidden", "this route is for the web unit only")
+            caller = await run_in_threadpool(_device_caller, device, scope)
+            if caller is not None:
+                from . import enterprise
+                if (caller["kind"] in _LEGACY_KINDS and caller["role"] not in enterprise.rbac.DEVICE_ROLES
+                        and await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"])):
+                    denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
+                    if denied_ip is not None:
+                        return denied_ip
+                denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)
+                if denied is not None:
+                    await run_in_threadpool(_emit_auth_denied, path, request.method, denied,
+                                            {"type": "device", "id": device})
+                    return _err(403, "forbidden", f"permission denied: {denied} required")
             request.state.device = device
             # what this request changes is written as an event done by this device; only a change writes one
             # the name is looked up when an event is written, not for every request (pairing.devices() reads a file)
@@ -2421,7 +2515,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if not isinstance(tag, str) or not tag.strip():
             raise BadRequest("tag is required")
         kw = dict(gross=_opt(body, "gross", float), location=_opt(body, "location", str),
-                  force=_opt(body, "force", bool, False), dry=_opt(body, "dry_run", bool, True))
+                  force=_opt(body, "force", bool, False), dry=_opt(body, "dry_run", bool, True),
+                  humidity=_opt(body, "humidity", float), remaining=_opt(body, "remaining", float))
         spool = await run_in_threadpool(
             lambda: inventory.open_spool(sm, request.path_params["id"], tag, rules(), **kw))
         out = {"spool": spool}

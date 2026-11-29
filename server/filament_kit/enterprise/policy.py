@@ -6,6 +6,7 @@ import copy
 import errno
 import ipaddress
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -69,7 +70,9 @@ DEFAULTS: dict = {
         "saml_sso": False,
         "activity_audit": True,
         "cert_management": True,
-        "allow_legacy_device_tokens": True,
+        # Under multi-user login, tokens of devices paired before it are refused unless an administrator allows them
+        # (then they get the role devices.legacy_role). The one place this default lives.
+        "allow_legacy_device_tokens": False,
         "mfa_enabled": False,
         "mfa_require_admins": False,
         "mfa_require_all_local": False,
@@ -163,7 +166,20 @@ DEFAULTS: dict = {
         # host:port of an HTTP CONNECT proxy for the kit's outbound enterprise traffic ("" = none; egress.py)
         "egress_proxy": "",
     },
+    # The role each kind of paired device is checked with while multi-user login or RBAC is on (api._rbac_denied).
+    # Defaults: the least each device needs for its own job (rbac.DEVICE_ROLES); legacy = paired phones and PCs
+    # (with multi-user login on, only those an administrator lets in), "device" (what the phone app and PC sync call).
+    "devices": {
+        "legacy_role": "device",
+        "web_role": "device-web",
+        "intake_role": "device-intake",
+        "station_role": "device-station",
+        "cli_role": "device-cli",
+        "ha_role": "device-ha",
+    },
 }
+
+DEVICE_ROLE_KEYS = tuple(DEFAULTS["devices"])
 
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[Path, threading.RLock] = {}
@@ -529,6 +545,9 @@ def _normalize_str_list(raw_list: object) -> list[str]:
     return [str(v).strip() for v in raw_list if v is not None and str(v).strip()]
 
 
+_DEVICE_ROLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")   # a role id, as rbac's
+
+
 def _normalize_policy(data: dict | None) -> dict:
     out = copy.deepcopy(DEFAULTS)
     if not isinstance(data, dict):
@@ -659,6 +678,15 @@ def _normalize_policy(data: dict | None) -> dict:
             except ValueError as exc:
                 raise PolicyError(f"Invalid network.egress_proxy: {exc}") from exc
             out["network"]["egress_proxy"] = "" if proxy is None else str(raw_net["egress_proxy"]).strip()
+
+    raw_dev = data.get("devices")
+    if isinstance(raw_dev, dict):
+        for key in DEVICE_ROLE_KEYS:
+            if key in raw_dev and raw_dev[key] is not None:
+                val = str(raw_dev[key]).strip().lower()
+                if not _DEVICE_ROLE_RE.match(val):
+                    raise PolicyError(f"Invalid role id in devices.{key}: {raw_dev[key]!r}")
+                out["devices"][key] = val
 
     return out
 
@@ -800,6 +828,10 @@ def _parse_xml(raw: bytes) -> dict:
         proxy_el = net_el.find("egress_proxy")
         if proxy_el is not None:
             data["network"]["egress_proxy"] = (proxy_el.text or "").strip()
+
+    dev_el = root.find("devices")
+    if dev_el is not None:
+        data["devices"] = {key: dev_el.attrib[key] for key in DEVICE_ROLE_KEYS if key in dev_el.attrib}
 
     return _normalize_policy(data)
 
@@ -948,6 +980,10 @@ def _render_xml(pol: dict) -> bytes:
     if nw.get("egress_proxy"):
         lines.append(f"    <egress_proxy>{escape(_strip_ctrl(nw['egress_proxy']))}</egress_proxy>")
     lines.append("  </network>")
+
+    dv = pol.get("devices") or DEFAULTS["devices"]
+    lines.append("  <devices " + " ".join(
+        f"{key}={quoteattr(_strip_ctrl(dv.get(key, DEFAULTS['devices'][key])))}" for key in DEVICE_ROLE_KEYS) + "/>")
 
     lines.append("</enterprise-policy>")
     return ("\n".join(lines) + "\n").encode("utf-8")

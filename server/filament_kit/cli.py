@@ -6111,6 +6111,52 @@ def _enterprise_audit(kind: str, data: dict) -> None:
                            actor=actor)
 
 
+_DEVICE_ROLE_KINDS = (("legacy", "legacy_role"), ("web", "web_role"), ("intake", "intake_role"),
+                      ("station", "station_role"), ("cli", "cli_role"), ("ha", "ha_role"))
+
+
+def _enterprise_devices(args) -> int:
+    """`enterprise devices [--legacy allow|block] [--role KIND=ROLE ...]`: how paired devices are let in while
+    multi-user sign-in or RBAC is on (policy toggle allow_legacy_device_tokens and section `devices`). Without
+    options it shows them; a change needs root."""
+    from .enterprise import policy, rbac
+    legacy, changes = getattr(args, "legacy", None), list(getattr(args, "role", None) or [])
+    pol = policy.load_policy()
+    if legacy is None and not changes:
+        allowed = bool(pol["toggles"].get("allow_legacy_device_tokens"))
+        roles = pol.get("devices") or {}
+        output.emit({"allow_legacy_device_tokens": allowed, "devices": roles})
+        output.out(f"Devices paired before multi-user sign-in: {'allowed' if allowed else 'blocked'}")
+        for kind, key in _DEVICE_ROLE_KINDS:
+            output.out(f"  {kind}: role {roles.get(key, '')}")
+        return 0
+    if not _is_root():
+        return output.need_sudo(_sudo_command("sudo spoolwarden enterprise devices"))
+    keys = dict(_DEVICE_ROLE_KINDS)
+    for item in changes:
+        kind, sep, role = item.partition("=")
+        kind, role = kind.strip(), role.strip()
+        if not sep or kind not in keys or not role:
+            _err_line(f"--role takes KIND=ROLE, KIND one of {', '.join(keys)}; nothing was changed")
+            return output.USAGE
+        if rbac.get_role(role) is None:
+            _err_line(f"There is no role {role!r}; nothing was changed")
+            return 1
+        pol.setdefault("devices", {})[keys[kind]] = role
+    if legacy is not None:
+        pol["toggles"]["allow_legacy_device_tokens"] = legacy == "allow"
+    try:
+        saved = policy.save_policy(pol)
+    except policy.PolicyError as e:
+        _err_line(f"{e}; nothing was changed")
+        return 1
+    _enterprise_audit("enterprise.policy_changed", {"setting": "devices", "state": "updated"})
+    output.emit({"allow_legacy_device_tokens": saved["toggles"]["allow_legacy_device_tokens"],
+                 "devices": saved["devices"]})
+    output.result("Device sign-in settings saved.")
+    return 0
+
+
 def cmd_enterprise(args) -> int:
     """Root decisions read and write the real places only: a demo marker the service user plants must not move them
     to the demo's folder."""
@@ -6119,10 +6165,12 @@ def cmd_enterprise(args) -> int:
 
 
 def _cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
+    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
+    if sub == "devices":
+        return _enterprise_devices(args)
     if sub == "status":
         on = "enterprise" in modules.enabled(config.load())
         pol = policy.load_policy()
@@ -6228,8 +6276,7 @@ def _cmd_enterprise(args) -> int:
         pol = policy.load_policy()
         pol["toggles"]["local_accounts"] = True
         policy.save_policy(pol)
-        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
-                        {"setting": "local_accounts", "state": "on"})
+        _enterprise_audit("enterprise.policy_changed", {"setting": "local_accounts", "state": "on"})
         output.emit({"local_accounts": True})
         output.result("Local account sign-in is on again.")
         return 0
@@ -6311,7 +6358,6 @@ def _enterprise_egress(args, policy) -> int:
     """`enterprise egress [--proxy HOST:PORT | --no-proxy]`: set the egress proxy (network.egress_proxy), then rewrite
     the kit service's egress drop-in from the policy and the endpoints' current addresses (apply.refresh_enterprise_egress),
     restarting the service when it changed."""
-    from . import event_sink
     proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
     if proxy is not None:
         pol = policy.load_policy()
@@ -6321,14 +6367,15 @@ def _enterprise_egress(args, policy) -> int:
         except policy.PolicyError as e:
             _err_line(f"{e}; nothing was changed")
             return 1
-        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "network"},
-                        {"setting": "egress_proxy", "state": "set" if saved["network"]["egress_proxy"] else "cleared"},
-                        actor={"type": "cli"})
+        _enterprise_audit("enterprise.policy_changed",
+                          {"setting": "egress_proxy", "state": "set" if saved["network"]["egress_proxy"] else "cleared"})
     try:
         changed = apply.refresh_enterprise_egress()
     except apply.ApplyError as e:
         _err_line(str(e))
         return 1
+    if proxy is None:                   # the drop-in was rewritten from the policy alone: that is a change too
+        _enterprise_audit("enterprise.policy_changed", {"setting": "egress", "state": "rewritten" if changed else "unchanged"})
     current = policy.load_policy()["network"].get("egress_proxy") or ""
     output.emit({"egress_proxy": current, "changed": changed})
     output.result(f"Enterprise egress {'rewritten' if changed else 'unchanged'}"
@@ -7142,6 +7189,8 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   'Rotate the enterprise secrets master key (root)', '(none)'),
  ('`enterprise clear-allowlist [-y]`',
   'Clear the enterprise admin IP allowlist (root)', '(none)'),
+ ('`enterprise devices [--legacy allow\\|block] [--role KIND=ROLE]`',
+  'Show or set how paired devices sign in under multi-user login (root to change)', '(none)'),
  ('`enterprise revoke-all-sessions [-y]`',
   'Revoke all active enterprise sessions (root)', '(none)'),
  ('`enterprise setup-code-fallback on|off [-y]`',
@@ -7821,6 +7870,12 @@ def _build_parser():
     _add_yes(ent_rk)
     ent_ca_al = entsub.add_parser("clear-allowlist", help="clear the enterprise admin IP allowlist (root)")
     _add_yes(ent_ca_al)
+    ent_dev = entsub.add_parser("devices", help="show or set how paired devices sign in under multi-user login "
+                                                "(root to change)")
+    ent_dev.add_argument("--legacy", choices=("allow", "block"),
+                         help="devices paired before multi-user sign-in: allow (with their role) or block")
+    ent_dev.add_argument("--role", action="append", metavar="KIND=ROLE",
+                         help="the role a kind of device gets: legacy, web, intake, station, cli or ha (repeatable)")
     ent_ras = entsub.add_parser("revoke-all-sessions", help="revoke all active enterprise sessions (root)")
     _add_yes(ent_ras)
     ent_scf = entsub.add_parser("setup-code-fallback",

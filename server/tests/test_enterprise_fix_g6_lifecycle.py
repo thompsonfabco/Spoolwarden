@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import html
 import json
 import re
 import secrets
@@ -92,7 +93,7 @@ def _multiuser_on():
 
 def _signed_in(client: TestClient, user: dict, **kw) -> TestClient:
     tok, _ = sessions.create_session(users.get_user(user["id"]), kind="browser", auth_method=kw.pop("auth_method", "local"), **kw)
-    client.cookies.set(sessions.SESSION_COOKIE, tok)      # the __Host- name the page reads (F-044)
+    client.cookies.set(sessions.SESSION_COOKIE, tok)
     return client
 
 
@@ -335,6 +336,15 @@ def test_client_login_route_carries_saml_name_id_from_browser_session():
     verifier, challenge = _pkce_pair()
     r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:5000/cb", "code_challenge": challenge,
                                              "client_type": "android"}, follow_redirects=False)
+    assert r.status_code == 302, r.text
+    loc = r.headers["location"]
+    assert "code=" not in loc and loc.startswith("/auth/client-login/consent?"), loc
+    page = c.get(loc, follow_redirects=False)
+    assert page.status_code == 200, page.text
+    fields = {html.unescape(m.group(1)): html.unescape(m.group(2))
+              for m in re.finditer(r"<input type='hidden' name='([^']*)' value='([^']*)'>", page.text)}
+    r = c.post("/auth/client-login/consent", data=fields, headers={"Origin": "https://workshop-hub:8710"},
+               follow_redirects=False)
     assert r.status_code == 302, r.text
     code = r.headers["location"].split("code=", 1)[1].split("&", 1)[0]
     raw, _ = sessions.exchange_pkce_code(code, verifier)

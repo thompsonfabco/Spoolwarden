@@ -806,6 +806,12 @@ def test_round8_events_and_activity_csv_strip_audit_for_non_audit_callers(spoolm
 
     op = users.create_user("op_events", "operator", password="correct-horse-battery-1")
     op_tok, _ = sessions.create_session(op)
+    # a phone paired before multi-user login is refused by default since F-005; allowed here with a role that reads
+    # events and exports, to show what it reads is stripped of audit kinds like a user's
+    pol = policy.load_policy()
+    pol["toggles"]["allow_legacy_device_tokens"] = True
+    pol["devices"]["legacy_role"] = "operator"
+    policy.save_policy(pol)
     legacy_tok = pairing.issue("phone").token
 
     ac = _make_api_client(spoolman_url)

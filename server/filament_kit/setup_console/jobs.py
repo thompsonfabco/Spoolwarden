@@ -158,7 +158,9 @@ def routes(page) -> list[tuple]:
 
     async def read_whole(request, body):
         start = _from(body.get("from", 0))
-        return await anyio.to_thread.run_sync(lambda: view(start, whole=True))
+        # an Enterprise user (multi-user login) gets the log redacted like GET job: the role check is not the code
+        whole = getattr(request.state, "enterprise_user", None) is None
+        return await anyio.to_thread.run_sync(lambda: view(start, whole=whole))
 
     async def start(request, body):
         name = body.get("name")

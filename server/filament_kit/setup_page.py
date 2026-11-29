@@ -383,7 +383,9 @@ class SetupPage:
         return request.client.host if request.client else ""
 
     @classmethod
-    def _effective_client_ip(cls, request: Request) -> str:
+    def _effective_client_ip(cls, request: Request, *, peer_trusted: bool = False) -> str:
+        """`peer_trusted`: the caller vouched for the connection's peer as one more proxy hop (api.py: the web unit's
+        own token on the loopback), so the walk below runs for it even when it is not in network.trusted_proxies."""
         ip = cls._ip(request)
         try:
             addr = ipaddress.ip_address(ip)
@@ -401,7 +403,7 @@ class SetupPage:
                     continue
         except Exception:
             trusted_nets = []
-        if trusted_nets and any(addr in net for net in trusted_nets):
+        if peer_trusted or (trusted_nets and any(addr in net for net in trusted_nets)):
             # every X-Forwarded-For line in order: a proxy that adds its own line puts it last, after the client's
             xff = ",".join(request.headers.getlist("x-forwarded-for"))
             for part in reversed(xff.split(",")):

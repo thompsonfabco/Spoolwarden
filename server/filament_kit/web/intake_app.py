@@ -210,9 +210,9 @@ class IntakeApp:
         """The kit server: every route (the page, its assets and its API) answers the home network only, by the
         server's own names (setup_page.host_ok), as the web unit's outer wrapper does there."""
         async def route(request: Request):
-            if self._public_asset(request.url.path):
+            if self._public_asset(request.scope["path"]):
                 return await fn(request)
-            page = request.method == "GET" and request.url.path.rstrip("/") == "/intake"
+            page = request.method == "GET" and request.scope["path"].rstrip("/") == "/intake"
             if not self._lan(request):
                 if page:
                     return self._refusal(request)
@@ -566,7 +566,8 @@ class IntakeApp:
         try:
             from ..enterprise import sessions
             sess = sessions.validate_session(tok, touch=False)
-            if sess is None:
+            # refused when the users store could not be read: the cached role and `active` are not proof (F-060)
+            if sess is None or sess.get("user_unverified"):
                 return None
             return {
                 "id": sess["user_id"],
@@ -793,9 +794,12 @@ class IntakeApp:
                 from .. import enterprise
                 if await anyio.to_thread.run_sync(enterprise.rbac.is_admin_role, user.get("role", "")) and await anyio.to_thread.run_sync(self._admin_allowlist_denied, request):
                     return JSONResponse({"error": "admin_ip_denied"}, 403)
+                # the path the router matched (the scope's), never the URL's text; one outside the root path is refused
                 root_path = (request.scope.get("root_path") or "").rstrip("/")
-                raw_path = request.url.path
-                rel_path = raw_path[len(root_path):] if root_path and raw_path.startswith(root_path) else raw_path
+                raw_path = request.scope["path"]
+                if root_path and not (raw_path == root_path or raw_path.startswith(root_path + "/")):
+                    return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
+                rel_path = raw_path[len(root_path):] if root_path else raw_path
                 if user.get("must_change_password"):
                     return JSONResponse({"error": "password_change_required"}, 403)
                 if user.get("mfa_enroll_required") and rel_path not in (

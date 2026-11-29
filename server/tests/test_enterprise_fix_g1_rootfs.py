@@ -557,7 +557,7 @@ def test_x02_root_pairing_writers_still_hand_new_files_and_folders_to_the_state_
     assert stat.S_IMODE(os.stat(st / "printers" / "S1" / "r.xml").st_mode) == 0o644
 
 
-# ---------------------------------------------------------------- rework 02 (lead ruling): X-g1-04, X-g1-05
+# ---------------------------------------------------------------- follow-ups on the restore and master-key paths
 
 
 def test_x04_root_report_cleanup_never_removes_files_through_a_folder_swapped_after_the_write(kit, victim, monkeypatch):
