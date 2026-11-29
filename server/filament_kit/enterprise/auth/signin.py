@@ -172,6 +172,15 @@ def _admin_delay_seconds(recent: int, lock_max: int) -> int:
     return min(ADMIN_BACKOFF_CAP_S, int(ADMIN_BACKOFF_BASE_S * (2 ** exponent)))
 
 
+@dataclass(frozen=True)
+class _Reservation:
+    """One sign-in attempt's reservations: the lockout tiers' (`users.reserve_attempt`) and, for an administrator,
+    the engine's own per-account-and-network failure count that drives the growing delay."""
+
+    tiers: Any
+    admin: UUID | None = None
+
+
 def _reserve_attempt(
     tx: Any,
     *,
@@ -204,12 +213,19 @@ def _reserve_attempt(
     is_admin = bool(account is not None and account.admin_class)
     net = client.network or _client_network(client.client_ip)
     delay_key = f"adm_delay:{account.id}:{net}" if (is_admin and account is not None) else ""
+    admin_res: UUID | None = None
+    admin_delay_s = 0
     if is_admin and account is not None:
         now = datetime.now(timezone.utc)
         until = lockout_repo.marker_live(tx, delay_key)
         if until is not None and until > now:
             wait_s = max(1, int(math.ceil((until - now).total_seconds())))
             return False, None, wait_s, delay_key
+        # administrators are never hard-locked: each attempt past lock_max in the window grows the delay the next
+        # failure arms (the `adm_delay:` marker); a success refunds and clears the count
+        counted = lockout_repo.attempt_reserve(tx, f"adm_fail:{account.id}:{net}", lock_window_s, 1_000_000)
+        admin_res = counted.reservation
+        admin_delay_s = _admin_delay_seconds(int(counted.recent or 0), lock_max)
 
     key = (
         account.id
@@ -232,10 +248,13 @@ def _reserve_attempt(
                 tx=tx,
             )
     except users.AuthError as exc:
-        return False, None, getattr(exc, "wait_s", 60), ""
+        wait_s = int(getattr(exc, "wait_s", 60) or 60)
+        _record_admin_delay(tx, delay_key, admin_delay_s)       # a refused attempt is a failed one
+        return False, None, max(wait_s, admin_delay_s), ""
     if reservation == ():
-        return False, None, 60, ""
-    return True, reservation, 0, delay_key
+        _record_admin_delay(tx, delay_key, admin_delay_s)
+        return False, None, max(60, admin_delay_s), ""
+    return True, _Reservation(tiers=reservation, admin=admin_res), admin_delay_s, delay_key
 
 
 def _record_admin_delay(tx: Any, delay_key: str, delay_s: int) -> None:
@@ -251,6 +270,13 @@ def _refund_attempt(tx: Any, reservation: Any, *, clear_key: bool = False) -> No
         return
     from .. import users
 
+    if isinstance(reservation, _Reservation):
+        users.refund_attempt("", reservation.tiers, clear=clear_key, tx=tx)
+        if reservation.admin is not None:
+            from ..store.repos import lockout as lockout_repo
+
+            lockout_repo.attempt_refund(tx, reservation.admin, clear_key=clear_key)
+        return
     users.refund_attempt("", reservation, clear=clear_key, tx=tx)
 
 
@@ -615,6 +641,7 @@ def begin(
         username = str(proof_or_init.get("username") or "").strip()
         account: AccountRef | None = None
         reservation: Any = None
+        reserved_for = ""
         admin_delay_s = 0
         delay_key = ""
 
@@ -686,6 +713,7 @@ def begin(
                 return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
 
             if account is not None or username:
+                reserved_for = account.id if account is not None else ""
                 allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                     tx,
                     account=account,
@@ -847,7 +875,13 @@ def begin(
                 return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
             account, sf_flag = resolved
 
+            if reservation is not None and reserved_for != account.id:
+                # the attempt was counted on a name, not on this account: it succeeded, so give that back and count
+                # it on the account the factor resolved to (its lock, its tiers, its delay)
+                _refund_attempt(tx, reservation, clear_key=False)
+                reservation = None
             if reservation is None:
+                reserved_for = account.id
                 allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                     tx,
                     account=account,
@@ -984,6 +1018,51 @@ def begin(
         return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
 
 
+def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcome:
+    """Start a sign-in that names no provider (a username and a knowledge secret, e.g. /api/auth/login).
+
+    The engine looks up the account and picks, from the registry, a first-factor knowledge provider that applies:
+    helper-verified for a local account; kit-verified for a directory account, or for a name it does not know.
+    When nothing applies to the account, the choice an unknown name would get is used, so the answer never tells a
+    known name apart. The chosen provider then runs through `begin` like any other."""
+    registry.ensure_builtins_loaded()
+    proof_map = proof if isinstance(proof, dict) else {}
+    username = str(proof_map.get("username") or "").strip()
+    store_unavail = _store_unavailable_exc()
+    try:
+        pol = _load_policy()
+        account: AccountRef | None = None
+        if username:
+            with _store().write.task("signin") as tx:
+                found = _lookup_account(tx, username=username)
+            account = found[0] if found is not None else None
+    except store_unavail:
+        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+
+    candidates = [p for p in registry.all_providers() if p.kind == Kind.KNOWLEDGE and "first" in p.roles]
+
+    def _pick(acct: AccountRef | None) -> AuthenticatorProvider | None:
+        if acct is None:
+            order: tuple[str, ...] = ("kit", "helper")
+        elif acct.source == "local":
+            order = ("helper",)
+        else:
+            order = ("kit",)
+        for verifier in order:
+            for prov in candidates:
+                if prov.verifier == verifier and prov.applicable(acct, pol, client):
+                    return prov
+        return None
+
+    chosen = (_pick(account) if account is not None else None) or _pick(None)
+    if chosen is None:
+        # nothing applies at all: the helper-verified one refuses it the way it refuses any name
+        chosen = next((prov for prov in candidates if prov.verifier == "helper"), None)
+    if chosen is None:
+        return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
+    return begin(chosen.id, proof_map, client)
+
+
 def continue_step(
     pending_ref: str,
     provider_id: str,
@@ -1014,6 +1093,7 @@ def continue_step(
         st = _store()
         account: AccountRef | None = None
         reservation: Any = None
+        reserved_for = ""
         admin_delay_s = 0
         delay_key = ""
 
@@ -1032,6 +1112,7 @@ def continue_step(
                 if "first" not in provider.roles:
                     return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
+            proof_username = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
             if pend.user_id:
                 found = _lookup_account(tx, user_id=pend.user_id)
                 if found is None:
@@ -1041,6 +1122,35 @@ def continue_step(
                 if not account.active:
                     pending_mod.take(tx, pend.ref)
                     return SignInOutcome(state="REFUSED", error_code="account_disabled", http_status=401)
+            elif proof_username and provider.kind != Kind.FEDERATED:
+                # a pending sign-in begun without a proof names no account: resolve it from the proof exactly as
+                # `begin` does, so its lockout key, administrator tiers, delay and allow-list all apply before verify
+                found = _lookup_account(tx, username=proof_username)
+                if found is not None:
+                    cand_acct = found[0]
+                    if provider.verifier == "helper" and cand_acct.source != "local":
+                        cand_acct = None
+                    elif provider.verifier == "kit" and cand_acct.source == "local":
+                        cand_acct = None
+                    account = cand_acct
+                if account is not None and not account.active:
+                    password_hash.dummy_verify()
+                    pending_mod.take(tx, pend.ref)
+                    _emit_tx_event(
+                        tx,
+                        provider.events.fail_kind,
+                        {"type": "hub", "id": account.username},
+                        {"type": "hub", "id": "", "name": ""},
+                        {
+                            "username": account.username,
+                            "provider": provider.id,
+                            "ip": client.client_ip,
+                            "surface": client.surface,
+                            "reason": "account_disabled",
+                        },
+                    )
+                    return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
+            if account is not None:
                 if _admins_local_only_enabled(pol) and account.source != "local" and account.admin_class:
                     pending_mod.take(tx, pend.ref)
                     return SignInOutcome(state="REFUSED", error_code="admins_local_only", http_status=403)
@@ -1083,8 +1193,8 @@ def continue_step(
                     http_status=200,
                 )
 
-            proof_username = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
             if account is not None or proof_username:
+                reserved_for = account.id if account is not None else ""
                 allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                     tx,
                     account=account,
@@ -1216,7 +1326,13 @@ def continue_step(
                 return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
             account, sf_flag = resolved
 
+            if reservation is not None and reserved_for != account.id:
+                # the attempt was counted on a name, not on this account: it succeeded, so give that back and count
+                # it on the account the factor resolved to (its lock, its tiers, its delay)
+                _refund_attempt(tx, reservation, clear_key=False)
+                reservation = None
             if reservation is None:
+                reserved_for = account.id
                 allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                     tx,
                     account=account,
@@ -1953,6 +2069,9 @@ def step_up_begin(
             code="provider_unknown",
             http_status=400,
         ) from None
+    # assurance on a session rises only through the root helper: a factor verified in the kit cannot step up
+    if provider.verifier != "helper":
+        raise FactorError("provider not applicable", code="factor_not_applicable", http_status=400)
 
     if int(principal.assurance.aal) >= 2 and provider.kind == Kind.KNOWLEDGE:
         raise FactorError(
@@ -2010,6 +2129,9 @@ def step_up_verify(
         provider = registry.get(provider_id)
     except KeyError:
         return SignInOutcome(state="REFUSED", error_code="provider_unknown", http_status=400)
+    # assurance on a session rises only through the root helper: a factor verified in the kit cannot step up
+    if provider.verifier != "helper":
+        return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
     if int(principal.assurance.aal) >= 2 and provider.kind == Kind.KNOWLEDGE:
         return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
@@ -2097,81 +2219,40 @@ def step_up_verify(
                     },
                 )
 
-        if provider.verifier == "helper":
-            clean_proof = {k: v for k, v in proof_map.items() if k not in ("enterprise_session", "pending_ref")}
-            try:
-                reply = helper_client.call(
-                    "enterprise_factor_step_up",
-                    {
-                        "provider": provider.id,
-                        "proof": clean_proof,
-                        "client_ip": client.client_ip,
-                    },
-                    client=client.client_ip,
-                    enterprise_session=str(proof_map.get("enterprise_session") or ""),
-                )
-            except HelperRefused as exc:
-                _record_step_up_failure(exc.code or "step_up_failed")
-                return helper_client.map_refusal_to_outcome(exc)
-            except store_unavail:
-                raise
-            except Exception:  # noqa: BLE001
-                _record_step_up_failure("step_up_failed")
-                return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
+        # the helper gets only the fields the provider declares (its UI fields), never any other client key
+        declared = frozenset(getattr(provider.ui, "fields", ()) or ()) - {"enterprise_session", "pending_ref"}
+        clean_proof = {k: v for k, v in proof_map.items() if k in declared}
+        try:
+            reply = helper_client.call(
+                "enterprise_factor_step_up",
+                {
+                    "provider": provider.id,
+                    "proof": clean_proof,
+                    "client_ip": client.client_ip,
+                },
+                client=client.client_ip,
+                enterprise_session=str(proof_map.get("enterprise_session") or ""),
+            )
+        except HelperRefused as exc:
+            _record_step_up_failure(exc.code or "step_up_failed")
+            return helper_client.map_refusal_to_outcome(exc)
+        except store_unavail:
+            raise
+        except Exception:  # noqa: BLE001
+            _record_step_up_failure("step_up_failed")
+            return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
 
-            new_amr = tuple(str(x) for x in (reply.get("amr") or principal.assurance.amr))
-            raw_aal = max(int(principal.assurance.aal), int(reply.get("aal") or 2))
-            new_aal: Literal[1, 2, 3] = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
-            new_phr = bool(principal.assurance.phishing_resistant or reply.get("phishing_resistant"))
-            raw_at = reply.get("auth_time")
-            new_auth_time = (
-                datetime.fromtimestamp(float(raw_at), tz=timezone.utc)
-                if isinstance(raw_at, (int, float))
-                else datetime.now(timezone.utc)
-            )
-            new_sealed = bool(reply.get("sealed", principal.sealed))
-        else:
-            now = datetime.now(timezone.utc)
-            transient_ref, transient_hash = pending_mod.new_ref()
-            transient = PendingSignIn(
-                ref=transient_ref,
-                ref_hash=transient_hash,
-                user_id=account.id,
-                client_kind=client.kind,
-                client_type=client.client_type,
-                client_ip=client.client_ip,
-                network=client.network,
-                pkce_challenge="",
-                redirect_uri="",
-                first_method=principal.auth_method or "local",
-                amr=principal.assurance.amr,
-                phishing_resistant=principal.assurance.phishing_resistant,
-                satisfied=(),
-                fails=0,
-                created_at=now,
-                expires_at=now + timedelta(seconds=pending_mod.DEFAULT_PENDING_TTL_S),
-            )
-            try:
-                result = provider.verify(transient, account, proof_map, pol, client)
-            except (FactorError, ValueError) as exc:
-                _record_step_up_failure(str(getattr(exc, "reason", None) or "step_up_failed"))
-                return SignInOutcome(
-                    state="REFUSED",
-                    error_code=str(getattr(exc, "code", None) or "invalid_credentials"),
-                    http_status=int(getattr(exc, "http_status", 401)),
-                )
-            except store_unavail:
-                raise
-            except Exception:  # noqa: BLE001
-                _record_step_up_failure("step_up_failed")
-                return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
-            new_amr = tuple(dict.fromkeys([*principal.assurance.amr, *result.amr]))
-            raised_aal = 2 if ("second" in provider.roles or result.phishing_resistant) else 1
-            raw_aal = max(int(principal.assurance.aal), raised_aal)
-            new_aal = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
-            new_phr = bool(principal.assurance.phishing_resistant or result.phishing_resistant)
-            new_auth_time = result.auth_time or datetime.now(timezone.utc)
-            new_sealed = principal.sealed
+        new_amr = tuple(str(x) for x in (reply.get("amr") or principal.assurance.amr))
+        raw_aal = max(int(principal.assurance.aal), int(reply.get("aal") or 2))
+        new_aal: Literal[1, 2, 3] = 3 if raw_aal >= 3 else (2 if raw_aal == 2 else 1)
+        new_phr = bool(principal.assurance.phishing_resistant or reply.get("phishing_resistant"))
+        raw_at = reply.get("auth_time")
+        new_auth_time = (
+            datetime.fromtimestamp(float(raw_at), tz=timezone.utc)
+            if isinstance(raw_at, (int, float))
+            else datetime.now(timezone.utc)
+        )
+        new_sealed = bool(reply.get("sealed", principal.sealed))
 
         with st.write.task("signin") as tx:
             if raw_pref:

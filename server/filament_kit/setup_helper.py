@@ -428,7 +428,6 @@ _SCHEMAS: dict[str, dict] = {
                            "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
                            "filter": _n_raw(1024)},
     "enterprise_approver_check": dict(_USER_REF),
-    "enterprise_oidc_logout_target": {"logout_token": _n_raw(8192), "jwks": _n_obj},
     "enterprise_sso_status": {},
     "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
                                 "changes": _n_list(_n_obj, 500), "grant_ref": _n_raw(256)},
@@ -1775,7 +1774,9 @@ _BREAK_GLASS_OPS = frozenset({
 # I5 (F-002 part) and I16 (F-074): setting, replacing or removing the backup password, opening a backup and the
 # backup job need the setup code (or the root command line) even with an administrator's session. This list is the
 # one place that choice lives.
-_CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open"})
+# ops that always take the code, whatever session comes with them (revoke-all as session_seals_drop all, F-113)
+_CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open",
+                              "enterprise_sessions_revoke_all"})
 _CODE_ALWAYS_JOBS = frozenset({"backup", "restore"})
 # ops outside the permission map and the break-glass list that take the code (or, under multi-user login with the
 # fallback off, an administrator's sealed session with it), like the break-glass ops
@@ -2206,13 +2207,7 @@ def _has_admin_code_grant(grant_ref: str) -> bool:
         return False
     ref_hash = _sha256_bytes(grant_ref)
     with _store().read.helper() as tx:
-        tx.cur.execute(
-            "SELECT admin_level FROM auth.code_grant "
-            "WHERE ref_hash = %s AND expires_at > statement_timestamp()",
-            (ref_hash,),
-        )
-        row = tx.cur.fetchone()
-    return bool(row is not None and row[0] is True)
+        return _repos().sessions.code_grant_admin_level(tx, ref_hash) is True
 
 
 def _code_only_limits(op, req: dict) -> None:
@@ -2374,8 +2369,7 @@ def _access(req: dict) -> None:
         fallback_allowed = _pg_setup_code_fallback_effective(toggles)
         # F-113: dropping every seal needs the code (or the root command line), whatever session comes with it
         code_always = (op in _CODE_ALWAYS_OPS or (op == "job" and req.get("name") in _CODE_ALWAYS_JOBS)
-                       or (op == "session_seals_drop" and req.get("all") is True)
-                       or op == "enterprise_sessions_revoke_all")
+                       or (op == "session_seals_drop" and req.get("all") is True))
         if isinstance(ent_tok, str) and ent_tok.strip():
             row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
             if row is not None and not row.restrictions:
@@ -2535,7 +2529,9 @@ def _dt_ts(val) -> float | None:
 
 
 def _user_rec_dict(rec, *, mfa_enrolled: bool = False) -> dict:
-    ext = f"{rec.issuer}|{rec.subject}" if rec.issuer and rec.subject else (rec.subject or "")
+    from .enterprise import users as ent_users
+    # the qualified id is built only by enterprise/users.py (one qualification of federated subjects)
+    ext = ent_users.federated_external_id(rec.issuer, rec.subject) if rec.issuer and rec.subject else (rec.subject or "")
     return {
         "id": rec.id,
         "username": rec.username,
@@ -2826,6 +2822,12 @@ def _enterprise_policy_set(req: dict) -> dict:
         raise Refused(400, str(e), field=e.section) from None
     if not updates:
         raise Refused(400, "at least one policy section is required", field="policy")
+    # a phishing-resistant requirement is refused while no registered provider can meet it (the registry decides)
+    pol_req = req.get("policy") if isinstance(req.get("policy"), dict) else {}
+    for asked in (req, pol_req, {"toggles": updates.get("toggles") or {}}):
+        phr_problem = policy.phishing_resistant_toggle_problem(asked)
+        if phr_problem:
+            raise Refused(400, phr_problem, field="toggles")
     demo.stop()
     with _store().read.helper() as rtx:
         cur = _pg_load_policy(rtx)
@@ -2955,11 +2957,15 @@ def _configured_issuer_for(pol: dict, source: str) -> str:
 
 
 def _split_external_id(source: str, external_id: str, pol: dict) -> tuple[str, str]:
+    """(issuer, subject) of an administrator-entered external id. A qualified id is split by enterprise/users.py
+    (`federated_subject`, the one place that reads `issuer|subject`); a bare one takes the configured issuer."""
+    from .enterprise import users as ent_users
     raw = (external_id or "").strip()
-    if "|" in raw:
-        iss, subj = raw.split("|", 1)
-        if iss.strip() and subj.strip():
-            return iss.strip(), subj.strip()
+    subj = ent_users.federated_subject({"source": source, "external_id": raw})
+    if raw and subj and subj != raw:
+        iss = raw[: len(raw) - len(subj) - 1].strip()
+        if iss and subj.strip():
+            return iss, subj.strip()
     issuer = _configured_issuer_for(pol, source)
     if source in ("saml", "oidc") and raw and not issuer:
         raise Refused(400, f"no {source} issuer is configured for external_id", field="external_id")
@@ -3465,8 +3471,6 @@ _PKCE_CODE_TTL_S = 120
 _SIGNIN_PROOF_TTL_S = 300
 _PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
-_LOCAL_PROVIDERS = frozenset({"password", "totp", "recovery"})
-_PROVIDER_KINDS = {"password": "knowledge", "totp": "possession", "recovery": "possession"}
 _AMR_KINDS = {"pwd": "knowledge", "otp": "possession", "recovery": "possession", "hwk": "possession", "swk": "possession"}
 
 
@@ -3668,8 +3672,32 @@ def _refund_helper_attempt(tx, attempt_id: int | None) -> None:
         _repos().credentials.helper_attempt_refund(tx, attempt_id)
 
 
+def _helper_provider(provider_id: str):
+    """The registered provider `provider_id` when the root helper verifies it (`verifier == "helper"`); any other id
+    is refused. The registry is the only list: a new helper-verified provider needs no change here."""
+    from .enterprise.auth import registry
+    registry.ensure_builtins_loaded()
+    try:
+        prov = registry.get(provider_id)
+    except KeyError:
+        prov = None
+    if prov is None or getattr(prov, "verifier", "") != "helper":
+        raise Refused(400, f"unknown provider {provider_id!r}", code="provider_unknown", field="provider")
+    return prov
+
+
+def _provider_kind(provider_id: str) -> str:
+    """The factor kind of a helper-verified provider, from the registry; "" for any other id."""
+    try:
+        prov = _helper_provider(provider_id)
+    except Refused:
+        return ""
+    kind = getattr(prov, "kind", "")
+    return str(getattr(kind, "value", kind) or "")
+
+
 def _compute_aal_from_satisfied(satisfied: tuple[str, ...]) -> int:
-    kinds = {_PROVIDER_KINDS[p] for p in satisfied if p in _PROVIDER_KINDS}
+    kinds = {k for k in (_provider_kind(p) for p in satisfied) if k}
     return 2 if len(kinds) >= 2 else 1
 
 
@@ -3705,11 +3733,11 @@ def _merge_signin_proof(tx, ref_hash: bytes, user_id: str, provider: str, factor
             raise Refused(403, "pending sign-in does not match account", code="forbidden")
         satisfied = tuple(dict.fromkeys((*existing.satisfied, provider)))
         amr = tuple(dict.fromkeys((*existing.amr, *factor_amr)))
-        cred_ids = tuple(dict.fromkeys((*existing.credential_ids, cred_id)))
+        cred_ids = tuple(dict.fromkeys(c for c in (*existing.credential_ids, cred_id) if c))
     else:
         satisfied = (provider,)
         amr = tuple(factor_amr)
-        cred_ids = (cred_id,)
+        cred_ids = (cred_id,) if cred_id else ()
     _repos().signin.proof_upsert(
         tx,
         ref_hash=ref_hash,
@@ -3722,6 +3750,64 @@ def _merge_signin_proof(tx, ref_hash: bytes, user_id: str, provider: str, factor
     return satisfied
 
 
+def _helper_account_ref(tx, user):
+    """The provider-facing view of `user` (enterprise.auth.types.AccountRef), read in the helper's transaction."""
+    from .enterprise.auth.types import AccountRef
+    creds = _repos().credentials.list_meta(tx, user.id, state="active") if user.source == "local" else []
+    return AccountRef(
+        id=user.id,
+        username=user.username,
+        display_name=user.display_name,
+        email=user.email,
+        source=user.source,
+        issuer=user.issuer,
+        subject=user.subject,
+        role_id=user.role_id,
+        active=bool(user.active),
+        must_change_password=bool(user.must_change_password),
+        admin_class=bool(user.admin_class),
+        credential_types=frozenset(c.type for c in creds),
+    )
+
+
+def _helper_client_ctx(req: dict):
+    """The request origin as a provider sees it. The helper knows only the address; it never seals on this."""
+    from .enterprise.auth.types import ClientContext
+    return ClientContext(kind="client", surface="hub", client_type="", client_ip=str(_inet_or_none(
+        req.get("client_ip") or req.get("client")) or ""))
+
+
+def _helper_pending(pending_ref: str, user_id: str | None, client):
+    """A pending sign-in view for a provider's begin/verify; the helper's own state is `signin_proof`."""
+    from .enterprise.auth.pending import PendingSignIn
+    now = _utc_now()
+    return PendingSignIn(
+        ref=pending_ref, ref_hash=_sha256_bytes(pending_ref), user_id=user_id, client_kind=client.kind,
+        client_type=client.client_type, client_ip=client.client_ip, network="", pkce_challenge="", redirect_uri="",
+        first_method=None, amr=(), phishing_resistant=False, satisfied=(), fails=0, created_at=now,
+        expires_at=now + timedelta(seconds=_SIGNIN_PROOF_TTL_S),
+    )
+
+
+def _registered_factor_verify(prov, account, pending_ref: str, proof: dict, pol: dict, client):
+    """Run a registered helper-verified provider's own `verify` as root (it holds no native code here). Any failure
+    is a refusal; a result for another account, or not verified in the helper, is refused."""
+    try:
+        result = prov.verify(_helper_pending(pending_ref, account.id, client), account, proof, pol, client)
+    except Refused:
+        raise
+    except Exception as e:  # noqa: BLE001 - a provider's failure is a refused proof, never a 500
+        status = int(getattr(e, "http_status", 0) or getattr(e, "status", 0) or 401)
+        code = str(getattr(e, "code", "") or "invalid_credentials")
+        if status >= 500:
+            raise Refused(status, "the factor could not be checked", code=code) from None
+        raise Refused(status if 400 <= status < 500 else 401, "invalid credentials", code=code, verified=False,
+                      wait_s=0) from None
+    if getattr(result, "verified_by", "") != "helper" or (result.account_id and result.account_id != account.id):
+        raise Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
+    return result
+
+
 # ---------- PostgreSQL Auth, PKCE, Step-Up, Factor & LDAP Operations (CONTRACT.md §6.2) ----------
 
 def _enterprise_factor_begin(req: dict) -> dict:
@@ -3731,8 +3817,7 @@ def _enterprise_factor_begin(req: dict) -> dict:
     if not isinstance(pending_ref, str) or not pending_ref.strip():
         raise Refused(400, "pending_ref is required", field="pending_ref")
     provider = (req.get("provider") or "").strip().lower()
-    if provider not in _LOCAL_PROVIDERS:
-        raise Refused(400, f"unknown provider {provider!r}", code="provider_unknown", field="provider")
+    prov = _helper_provider(provider)
     toggles = _pg_get_toggles()
     if provider == "password" and not toggles.get("local_accounts", True):
         raise Refused(403, "Local account authentication is disabled", code="forbidden")
@@ -3740,8 +3825,21 @@ def _enterprise_factor_begin(req: dict) -> dict:
         challenge = {"provider_id": "password", "input_kind": "password", "data": {}}
     elif provider == "totp":
         challenge = {"provider_id": "totp", "input_kind": "code", "data": {"digits": 6, "period": 30}}
-    else:
+    elif provider == "recovery":
         challenge = {"provider_id": "recovery", "input_kind": "code", "data": {}}
+    else:
+        # any other helper-verified provider: its own begin, as root
+        client = _helper_client_ctx(req)
+        with _store().read.helper() as rtx:
+            user = _pg_resolve_target_user_optional(req, tx=rtx)
+            account = _helper_account_ref(rtx, user) if user is not None and user.active else None
+            pol = _pg_load_policy(rtx)
+        if not prov.applicable(account, pol, client):
+            raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable",
+                          field="provider")
+        ch = prov.begin(_helper_pending(pending_ref.strip(), account.id if account else None, client), account, pol,
+                        client)
+        challenge = {"provider_id": prov.id, "input_kind": ch.input_kind, "data": dict(ch.data or {})}
     return {"challenge": challenge}
 
 
@@ -3755,14 +3853,42 @@ def _enterprise_factor_verify(req: dict) -> dict:
         raise Refused(400, "pending_ref is required", field="pending_ref")
     ref_hash = _sha256_bytes(pending_ref.strip())
     provider = (req.get("provider") or "").strip().lower()
-    if provider not in _LOCAL_PROVIDERS:
-        raise Refused(400, f"unknown provider {provider!r}", code="provider_unknown", field="provider")
+    prov = _helper_provider(provider)
     proof = req.get("proof")
     if not isinstance(proof, dict):
         raise Refused(400, "proof must be an object", field="proof")
     toggles = _pg_get_toggles()
     if not toggles.get("local_accounts", True):
         raise Refused(403, "Local account authentication is disabled", code="forbidden")
+
+    if provider not in ("password", "totp", "recovery"):
+        # any other helper-verified provider: its own verify, as root, on the account it names
+        client = _helper_client_ctx(req)
+        with _store().read.helper() as rtx:
+            user = _pg_resolve_target_user_optional(req, tx=rtx)
+            account = _helper_account_ref(rtx, user) if user is not None else None
+            pol = _pg_load_policy(rtx)
+        if user is None or not user.active or user.source != "local":
+            raise Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
+        if not prov.applicable(account, pol, client):
+            raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable",
+                          field="provider")
+        attempt_id = _reserve_helper_attempt(user.id)
+        result = _registered_factor_verify(prov, account, pending_ref.strip(), proof, pol, client)
+        factor_amr = tuple(str(a) for a in (result.amr or ()))
+        cred_id = str(result.credential_id or "")
+        with _helper_write_tx() as tx:
+            _refund_helper_attempt(tx, attempt_id)
+            satisfied = _merge_signin_proof(tx, ref_hash, user.id, prov.id, factor_amr, cred_id)
+        return {
+            "verified": True,
+            "user_id": user.id,
+            "amr": list(factor_amr),
+            "phishing_resistant": bool(prov.phishing_resistant and result.phishing_resistant),
+            "credential_id": cred_id,
+            "satisfied": list(satisfied),
+            "wait_s": 0,
+        }
 
     if provider == "password":
         pw = proof.get("password")
@@ -4043,6 +4169,62 @@ def _enterprise_pkce_exchange(req: dict) -> dict:
     }
 
 
+def _registered_factor_step_up(prov, row, req: dict, proof: dict) -> dict:
+    """Step-up with a registered helper-verified provider that has no native code here: its own verify, as root.
+    Assurance only rises: aal 2 needs two factor kinds (the session's and the provider's, from the registry)."""
+    client = _helper_client_ctx(req)
+    with _store().read.helper() as rtx:
+        user = _pg_get_user(row.user_id, tx=rtx)
+        if user is None or not user.active or user.source != "local":
+            raise Refused(401, "enterprise session required")
+        account = _helper_account_ref(rtx, user)
+        pol = _pg_load_policy(rtx)
+    if not prov.applicable(account, pol, client):
+        raise Refused(400, f"provider {prov.id!r} is not applicable", code="factor_not_applicable", field="provider")
+    attempt_id = _reserve_helper_attempt(row.user_id)
+    result = _registered_factor_verify(prov, account, "step-up:" + row.session_id, proof, pol, client)
+    factor_amr = tuple(str(a) for a in (result.amr or ()))
+    factor_cred_id = str(result.credential_id or "")
+    kind = _provider_kind(prov.id)
+    kinds = {_AMR_KINDS[a] for a in row.amr if a in _AMR_KINDS} | ({kind} if kind else set())
+    new_amr = tuple(dict.fromkeys((*row.amr, *factor_amr)))
+    new_aal = max(int(row.aal), 2 if len(kinds) >= 2 else 1)
+    new_phr = bool(row.phishing_resistant or (prov.phishing_resistant and result.phishing_resistant))
+    auth_time = max(row.auth_time, _utc_now())
+    with _helper_write_tx() as tx:
+        _refund_helper_attempt(tx, attempt_id)
+        added: list[str] = []
+        if row.kind == "browser" and not row.sealed and new_aal >= SEAL_MIN_AAL:
+            pw_row = _repos().credentials.get_password_phc(tx, row.user_id)
+            if pw_row is not None:
+                added.append(pw_row[0])
+        if factor_cred_id:
+            added.append(factor_cred_id)
+        is_sealed = _repos().sessions.step_up_local(
+            tx,
+            session_id=row.session_id,
+            new_aal=new_aal,
+            new_amr=new_amr,
+            new_phishing_resistant=new_phr,
+            auth_time=auth_time,
+            added_credential_ids=tuple(dict.fromkeys(added)),
+        )
+        tx.event(
+            "auth.step_up",
+            {"type": "hub", "id": row.user_id, "name": row.username},
+            {"type": "user", "id": row.user_id, "name": row.username},
+            {"method": prov.id, "aal": str(new_aal), "ip": client.client_ip},
+        )
+    return {
+        "session_id": row.session_id,
+        "aal": new_aal,
+        "amr": list(new_amr),
+        "phishing_resistant": new_phr,
+        "auth_time": float(auth_time.timestamp()),
+        "sealed": bool(is_sealed),
+    }
+
+
 def _enterprise_factor_step_up(req: dict) -> dict:
     """Verify an additional/fresh local factor for a live session, raising assurance upward only and sealing ONLY
     browser sessions when `aal >= SEAL_MIN_AAL` (§8.4, §8.5)."""
@@ -4053,12 +4235,11 @@ def _enterprise_factor_step_up(req: dict) -> dict:
     if row.source != "local":
         raise Refused(400, "MFA for this account is handled by its identity provider", code="factor_not_applicable")
     provider = (req.get("provider") or "").strip().lower()
-    if provider not in _LOCAL_PROVIDERS:
-        raise Refused(400, f"unknown provider {provider!r}", code="provider_unknown", field="provider")
+    prov = _helper_provider(provider)
     proof = req.get("proof")
     if not isinstance(proof, dict):
         raise Refused(400, "proof must be an object", field="proof")
-    if provider == "password" and int(row.aal) >= 2:
+    if _provider_kind(provider) == "knowledge" and int(row.aal) >= 2:
         raise Refused(
             403,
             "knowledge-only step-up cannot refresh an AAL2 session",
@@ -4066,6 +4247,8 @@ def _enterprise_factor_step_up(req: dict) -> dict:
             field="provider",
         )
     client_ip = _inet_or_none(req.get("client_ip") or req.get("client"))
+    if provider not in ("password", "totp", "recovery"):
+        return _registered_factor_step_up(prov, row, req, proof)
 
     attempt_id = _reserve_helper_attempt(row.user_id)
     factor_amr: tuple[str, ...] = ()
@@ -4240,8 +4423,7 @@ def _enterprise_factor_enrol_begin(req: dict) -> dict:
     if uid != row.user_id:
         raise Refused(403, "valid enterprise session required for factor enrolment")
     provider = (req.get("provider") or "").strip().lower()
-    if provider not in _LOCAL_PROVIDERS:
-        raise Refused(400, f"unknown provider {provider!r}", code="provider_unknown", field="provider")
+    _helper_provider(provider)
     if provider != "totp":
         raise Refused(400, f"provider {provider!r} does not support enrolment", code="factor_not_applicable", field="provider")
     name = str(req.get("name") or "").strip()[:64]
@@ -4296,8 +4478,7 @@ def _enterprise_factor_enrol_confirm(req: dict) -> dict:
     if uid != row.user_id:
         raise Refused(403, "valid enterprise session required for factor enrolment")
     provider = (req.get("provider") or "").strip().lower()
-    if provider not in _LOCAL_PROVIDERS:
-        raise Refused(400, f"unknown provider {provider!r}", code="provider_unknown", field="provider")
+    _helper_provider(provider)
     if provider != "totp":
         raise Refused(400, f"provider {provider!r} does not support enrolment", code="factor_not_applicable", field="provider")
     proof = req.get("proof")
@@ -4529,7 +4710,7 @@ def _enterprise_change_password(req: dict) -> dict:
         if not _pg_setup_code_fallback_effective():
             raise Refused(401, "enterprise session required")
         _check_code(req.get("code"), req.get("client"))
-        _emit_code_used("enterprise_change_password", req, "code_only")
+        _emit_code_used("enterprise_change_password", req, reason="code_only")   # a reason, not a field
     current_pw = req.get("current_password")
     if not isinstance(current_pw, str) or not current_pw:
         raise Refused(400, "current_password is required", field="current_password")
@@ -5005,34 +5186,6 @@ def _enterprise_approver_check(req: dict) -> dict:
     return {"approver": ok}
 
 
-def _enterprise_oidc_logout_target(req: dict) -> dict:
-    """For the kit server's OIDC back-channel logout: the helper verifies the raw logout token itself (signature, iss,
-    aud, iat/exp, events, sid/sub, no nonce) for the configured provider and answers only the account id of its
-    subject. The helper has no network (PrivateNetwork), so the provider's keys come with the request (`jwks`, the
-    document the kit server fetched); see the report: the claims and freshness bind the lookup to a real token."""
-    from .enterprise import oidc_auth
-    token = req.get("logout_token")
-    jwks = req.get("jwks")
-    if not isinstance(token, str) or not token.strip() or not isinstance(jwks, dict):
-        raise Refused(400, "logout_token and jwks are required")
-    with _store().read.helper() as tx:
-        pol = _pg_load_policy(tx)
-    if not (pol.get("toggles") or {}).get("oidc_sso"):
-        raise Refused(403, "OIDC sign-in is off")
-    cfg = pol.get("oidc") or {}
-    try:
-        claims = oidc_auth.verify_logout_token(token, cfg, jwks_override=jwks)
-    except oidc_auth.OidcError as e:
-        raise Refused(400, str(e)) from e
-    subject = str(claims.get("sub") or "")
-    issuer = str(cfg.get("issuer_url") or "").strip().rstrip("/")
-    if not subject or not issuer:
-        return {"user_id": None}
-    with _store().read.helper() as tx:
-        rec = _repos().users.get_by_federated(tx, "oidc", issuer, subject)
-    return {"user_id": rec.id if rec is not None else None}
-
-
 _LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id")
 
 
@@ -5115,7 +5268,6 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_service_account_op": _enterprise_service_account_op,
        "enterprise_scim_op": _enterprise_scim_op,
        "enterprise_approver_check": _enterprise_approver_check,
-       "enterprise_oidc_logout_target": _enterprise_oidc_logout_target,
        "enterprise_sso_status": _enterprise_sso_status,
        "enterprise_ldap_sync_op": _enterprise_ldap_sync_op,
        "enterprise_sessions_revoke_all": _enterprise_sessions_revoke_all,
@@ -5138,7 +5290,6 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_change_password",      # authenticated user self-service password change without setup code
                "enterprise_scim_op",              # SCIM bearer-token authenticated user provisioning
                "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
-               "enterprise_oidc_logout_target",   # the account id of a logout token the helper verified itself
                "enterprise_sso_status",           # one boolean: is a SCIM token set (asked on every SSO page load)
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
 

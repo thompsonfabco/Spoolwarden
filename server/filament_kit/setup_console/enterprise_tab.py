@@ -3335,7 +3335,7 @@ def _auth_endpoints(page) -> list[tuple]:
         proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k != "user_id"
         }
-        proof = {**proof, "enterprise_session": token}
+        proof = {**_sanitize_proof(proof), "enterprise_session": token}
 
         def _run():
             from ..enterprise.auth import signin
@@ -3390,7 +3390,7 @@ def _auth_endpoints(page) -> list[tuple]:
         proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k != "provider"
         }
-        proof = {**proof, "enterprise_session": token}
+        proof = {**_sanitize_proof(proof), "enterprise_session": token}
 
         def _run():
             from ..enterprise.auth import registry, signin

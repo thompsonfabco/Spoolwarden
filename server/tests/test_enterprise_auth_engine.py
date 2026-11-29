@@ -890,11 +890,34 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
         kind=Kind.POSSESSION,
         roles=frozenset({"second"}),
         credential_type="dummy_second_cred",
-        verifier="kit",
+        verifier="helper",
         expected_secret="654321",
         amr=("otp",),
     )
     isolated_registry.register(p2)
+    # step-up raises assurance only through the root helper (ruling 2): a kit-verified factor is refused
+    p_kit = _DummyProvider(
+        "dummy_kit_second",
+        kind=Kind.POSSESSION,
+        roles=frozenset({"second"}),
+        credential_type="dummy_second_cred",
+        verifier="kit",
+        expected_secret="654321",
+        amr=("otp",),
+    )
+    isolated_registry.register(p_kit)
+    step_up_reqs: list[dict[str, Any]] = []
+
+    def _helper(req: dict[str, Any]) -> dict[str, Any]:
+        step_up_reqs.append(req)
+        if req["op"] != "enterprise_factor_step_up":
+            return {"ok": False, "status": 400, "error": "unexpected op"}
+        if (req.get("proof") or {}).get("secret") != "654321":
+            return {"ok": False, "status": 401, "error": "invalid", "code": "invalid_credentials"}
+        return {"ok": True, "session_id": "ses_carol000000001", "aal": 2, "amr": ["pwd", "otp"],
+                "phishing_resistant": False, "auth_time": datetime.now(timezone.utc).timestamp(), "sealed": True}
+
+    helper_client.set_transport(_helper)
 
     now = datetime.now(timezone.utc)
     principal = Principal(
@@ -945,9 +968,116 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
     assert req["required_aal"] == 2
     assert req["options"][0]["provider_id"] == "dummy_second"
 
-    # Step-up verify raises AAL to 2 and refreshes auth_time
-    su = signin.step_up_verify(principal, "dummy_second", {"secret": "654321"}, _client())
+    # A kit-verified factor cannot step up: refused before any helper call or attempt reservation
+    kit_su = signin.step_up_verify(principal, "dummy_kit_second", {"secret": "654321"}, _client())
+    assert (kit_su.state, kit_su.error_code, kit_su.http_status) == ("REFUSED", "factor_not_applicable", 400)
+    assert kit_su.principal is None
+    with pytest.raises(FactorError) as exc_kit_begin:
+        signin.step_up_begin(principal, "dummy_kit_second", _client())
+    assert exc_kit_begin.value.code == "factor_not_applicable"
+    assert step_up_reqs == []
+
+    # Step-up verify through the helper raises AAL to 2 and refreshes auth_time
+    su = signin.step_up_verify(
+        principal, "dummy_second", {"secret": "654321", "jwks_override": {"keys": []}, "_in_helper": True}, _client()
+    )
     assert su.state == "COMPLETE"
     assert su.principal is not None
     assert su.principal.assurance.aal == 2
+    assert [r["op"] for r in step_up_reqs] == ["enterprise_factor_step_up"]
+    # REF-A-01: the helper receives only the fields the provider declares
+    assert step_up_reqs[0]["proof"] == {"secret": "654321"}
     assert signin.step_up_requirement("enterprise.users", 2, su.principal, {"admin_min_aal": 2, "admin_step_up_max_age_s": 900}) is None
+
+
+def test_begin_identify_picks_the_knowledge_provider_from_the_account(isolated_registry, monkeypatch: pytest.MonkeyPatch):
+    """Ruling 4: /api/auth/login names no provider; the engine picks one from the registry by the account: a
+    helper-verified knowledge provider for a local account, a kit-verified one for a directory account or an unknown
+    name, and the unknown-name choice when nothing applies to the account (no known name told apart)."""
+    h = _InMemoryHarness()
+    h.add_user(
+        _FakeUserRec(
+            id="usr_0000000000000011", username="loc", display_name="Loc", email="loc@example.test",
+            source="local", issuer=None, subject=None, role_id="operator", admin_class=False, active=True,
+        ),
+    )
+    h.add_user(
+        _FakeUserRec(
+            id="usr_0000000000000012", username="dir", display_name="Dir", email="dir@example.test",
+            source="ldap", issuer="ldap:dir.example.test", subject="uid=dir", role_id="operator",
+            admin_class=False, active=True,
+        ),
+        cred_types=(),
+    )
+    h.install(monkeypatch)
+
+    class _DirProvider(_DummyProvider):
+        directory_on = True
+
+        def applicable(self, account, policy, client):
+            return self.directory_on and (account is None or account.source != "local")
+
+    local_kn = _DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}), credential_type="dummy_first_cred")
+    dir_kn = _DirProvider("dummy_dir", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}), credential_type=None, verifier="kit")
+    second = _DummyProvider("dummy_second", kind=Kind.POSSESSION, roles=frozenset({"second"}), credential_type="dummy_second_cred")
+    for prov in (local_kn, dir_kn, second):
+        isolated_registry.register(prov)
+
+    picked: list[str] = []
+    monkeypatch.setattr(signin, "begin", lambda pid, proof, client, **kw: picked.append(pid) or signin.SignInOutcome(state="REFUSED"))
+
+    for name in ("loc", "dir", "nobody"):
+        signin.begin_identify({"username": name, "password": "x"}, _client("client", "api"))
+    assert picked == ["dummy_first", "dummy_dir", "dummy_dir"]
+
+    # the directory is off: a directory account and an unknown name both go to the helper-verified provider
+    picked.clear()
+    _DirProvider.directory_on = False
+    for name in ("dir", "nobody", "loc"):
+        signin.begin_identify({"username": name, "password": "x"}, _client("client", "api"))
+    assert picked == ["dummy_first", "dummy_first", "dummy_first"]
+
+
+def test_continue_step_resolves_a_proof_named_account_before_reserving_and_verifying(isolated_registry, monkeypatch: pytest.MonkeyPatch):
+    """REF-A-03: a sign-in begun without a proof (no account yet) and continued with a username must count on the
+    account's own lockout key and run the administrator allow-list before the factor is verified."""
+    h = _InMemoryHarness()
+    h.policy["network"] = {"admin_allowlist": ["10.0.0.0/8"]}
+    h.add_user(
+        _FakeUserRec(
+            id="usr_0000000000000021", username="plain", display_name="Plain", email="plain@example.test",
+            source="local", issuer=None, subject=None, role_id="operator", admin_class=False, active=True,
+        ),
+    )
+    h.add_user(
+        _FakeUserRec(
+            id="usr_0000000000000022", username="boss", display_name="Boss", email="boss@example.test",
+            source="local", issuer=None, subject=None, role_id="administrator", admin_class=True, active=True,
+        ),
+    )
+    h.install(monkeypatch)
+    p1 = _DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}), credential_type="dummy_first_cred", expected_secret="good")
+    isolated_registry.register(p1)
+    verified: list[str] = []
+    real_verify = p1.verify
+
+    def _counting_verify(pending, account, proof, policy, client):
+        verified.append(str(proof.get("username")))
+        return real_verify(pending, account, proof, policy, client)
+
+    p1.verify = _counting_verify  # type: ignore[method-assign]
+
+    # an ordinary account: the attempt counts on acct:<id>, never only on the name
+    ch = signin.begin("dummy_first", {"init_only": True}, _client())
+    assert ch.state == "CHALLENGE"
+    bad = signin.continue_step(ch.pending_ref, "dummy_first", {"username": "plain", "secret": "bad"}, _client())
+    assert bad.state == "REFUSED"
+    assert h.attempts.get("acct:usr_0000000000000021"), h.attempts
+
+    # an administrator outside the allow-list: refused before the factor is verified, and the pending is gone
+    ch2 = signin.begin("dummy_first", {"init_only": True}, _client(ip="192.0.2.50"))
+    out = signin.continue_step(ch2.pending_ref, "dummy_first", {"username": "boss", "secret": "good"}, _client(ip="192.0.2.50"))
+    assert (out.state, out.error_code, out.http_status) == ("REFUSED", "invalid_credentials", 401)
+    assert "boss" not in verified
+    again = signin.continue_step(ch2.pending_ref, "dummy_first", {"username": "boss", "secret": "good"}, _client(ip="192.0.2.50"))
+    assert again.error_code == "invalid_pending_ref"

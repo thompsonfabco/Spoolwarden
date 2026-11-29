@@ -2022,28 +2022,14 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             raise BadRequest("username is too long", "username")
 
         def _run():
-            from .enterprise import store as ent_store
+            # a compatibility form of the generic factor routes: the engine picks the provider unless one is named
             from .enterprise.auth import signin
             ctx = _client_ctx(request, client_type=client, surface="api")
             proof = {"username": username.strip(), "password": password}
             if raw_provider:
                 pid = "password" if raw_provider == "local" else raw_provider
                 return signin.begin(pid, proof, ctx)
-            pub = ent_store.get("service").read.public_policy()
-            toggles = set(pub.toggles_on)
-            if "local_accounts" in toggles:
-                outcome = signin.begin("password", proof, ctx)
-                if (
-                    outcome.state == "REFUSED"
-                    and outcome.http_status == 401
-                    and outcome.error_code in ("invalid_credentials", "not_found", "non_local", "factor_not_applicable")
-                    and "ldap_sso" in toggles
-                ):
-                    return signin.begin("ldap", proof, ctx)
-                return outcome
-            if "ldap_sso" in toggles:
-                return signin.begin("ldap", proof, ctx)
-            return signin.begin("password", proof, ctx)
+            return signin.begin_identify(proof, ctx)
 
         try:
             outcome = await run_in_threadpool(_run)
@@ -2427,7 +2413,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k != "user_id"
         }
-        proof = {**proof, "enterprise_session": getattr(request.state, "token", "") or ""}
+        proof = {**_sanitize_proof(proof), "enterprise_session": getattr(request.state, "token", "") or ""}
 
         def _run():
             from .enterprise.auth import signin
@@ -2490,7 +2476,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k != "provider"
         }
-        proof = {**proof, "enterprise_session": getattr(request.state, "token", "") or ""}
+        proof = {**_sanitize_proof(proof), "enterprise_session": getattr(request.state, "token", "") or ""}
 
         def _run():
             from .enterprise.auth import registry, signin

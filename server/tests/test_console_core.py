@@ -1050,7 +1050,7 @@ def test_helper_ops_are_the_closed_list():
                                      "enterprise_ldap_claim", "enterprise_saml_sp_key",
                                      "enterprise_change_password", "enterprise_mfa_reset",
                                      "enterprise_service_account_op", "enterprise_scim_op",
-                                     "enterprise_approver_check", "enterprise_oidc_logout_target",
+                                     "enterprise_approver_check",
                                      "enterprise_sso_status", "enterprise_ldap_sync_op",
                                      "enterprise_sessions_revoke_all",
                                      "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle",
