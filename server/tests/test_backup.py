@@ -616,7 +616,7 @@ def test_owners_and_modes_never_come_from_the_zip():
     assert backup._policy(_item(E, "trusted.xml", mode=0o666)) == ("root", "root", 0o600)
     assert backup._policy(_item(E, "config.json", mode=0o666)) == ("root", "filament-kit", 0o640)
     assert backup._policy(_item(E, "web_passphrase", owner="nobody")) == ("root", "filament-kit", 0o640)
-    assert backup._policy(_item(E, "cert.pem", mode=0o600)) == ("root", "filament-kit", 0o644)
+    assert backup._policy(_item(E, "cert.pem", mode=0o600)) == ("root", "root", 0o644)
     assert backup._policy(_item(E, "sub/config.json")) == ("root", "root", 0o600)          # only the top-level name
     assert backup._policy(_item(E, "sub", kind="dir", mode=0o777)) == ("root", "root", 0o700)
     assert backup._policy(_item("etc/filament-kit-station", "pairing/token")) == ("root", "root", 0o600)

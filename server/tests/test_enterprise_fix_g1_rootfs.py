@@ -18,7 +18,7 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, config, safe_fs, setup_helper
+from filament_kit import backup, backup_crypt, config, safe_fs, setup_helper
 from filament_kit.enterprise import policy, secrets_store, sessions, users
 from filament_kit.enterprise.auth import helper_client, pending as auth_pending
 from filament_kit.enterprise.store import get as get_store
@@ -28,13 +28,19 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, ow
 
 ROOT = Path(__file__).resolve().parents[2]
 KIT_UID = 4242
+# With the Enterprise module on, a backup needs a backup password and carries the database dump (revision 5 §11.1,
+# §11.3; owner decision 16.2 #10): every backup here is encrypted with this one.
+PASSWORD = "a-long-backup-password"
 
 
 @pytest.fixture
 def kit(tmp_path, monkeypatch, pg_store):
+    db_xml = (Path(os.environ["FK_ETC"]) / "enterprise" / "database.xml").read_bytes()    # pg_db's: the dump uses it
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+    (tmp_path / "etc" / "enterprise").mkdir()
+    (tmp_path / "etc" / "enterprise" / "database.xml").write_bytes(db_xml)
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
@@ -44,6 +50,7 @@ def kit(tmp_path, monkeypatch, pg_store):
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
     config.save(cfg)
+    backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')
     os.chmod(tmp_path / "state" / "devices.json", 0o644)
     (tmp_path / "spoolman").mkdir()
@@ -123,6 +130,13 @@ def _hits(calls, v) -> list:
 
 def _admin() -> dict:
     return users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
+
+
+def _plain(z: Path) -> Path:
+    """The zip inside the encrypted backup `z`, written beside the backups folder (not into it)."""
+    out = z.parent.parent / (z.name + ".plain")
+    backup_crypt.decrypt_file(z, out, PASSWORD)
+    return out
 
 
 # ---------------------------------------------------------------- F-001: the enterprise store, written by root
@@ -400,15 +414,17 @@ def test_f040_a_restore_revokes_every_session_and_pending_mfa_challenge(kit):
     assert sessions.list_sessions() == []
 
 
-def test_f041_a_plain_backup_keeps_this_hubs_master_key(kit):
-    assert not backup.password_set()
+def test_f041_a_backup_keeps_this_hubs_master_key(kit):
+    # no plain backup while Enterprise is on (revision 5 §11.3): the encrypted one leaves the key out all the same (I14)
+    assert backup.password_set()
     users.set_secret("ldap_bind_pw", "Directory-Bind-2026")
     key_path = secrets_store._master_key_path()
     key = key_path.read_bytes()
     z = backup.create()
+    assert z.name.endswith(".zip.enc")
     import zipfile
-    with zipfile.ZipFile(z) as zf:
-        assert "files/etc/filament-kit/enterprise/master.key" not in zf.namelist()   # a plain zip leaves it out
+    with zipfile.ZipFile(_plain(z)) as zf:
+        assert "files/etc/filament-kit/enterprise/master.key" not in zf.namelist()   # no backup holds the key
     assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0
     assert key_path.read_bytes() == key, "the restore lost the master key"
     assert stat.S_IMODE(os.stat(key_path).st_mode) == 0o640
@@ -543,7 +559,7 @@ def test_x01_the_backup_walk_never_reads_through_a_folder_swapped_during_the_wal
         return real(name, rel)
     monkeypatch.setattr(backup, "_excluded", hook)
     z = backup.create()
-    with zipfile.ZipFile(z) as zf:
+    with zipfile.ZipFile(_plain(z)) as zf:
         names = zf.namelist()
     assert not [n for n in names if n.endswith("/b/shadow")], "root copied a file of root's through the swapped folder"
     assert "files/var/lib/filament-kit/a/a.json" in names
@@ -553,7 +569,7 @@ def test_x01_the_backup_walk_never_reads_a_hard_linked_file(kit, victim):
     import zipfile
     os.link(victim.file, kit / "state" / "shadow.json")
     z = backup.create()
-    with zipfile.ZipFile(z) as zf:
+    with zipfile.ZipFile(_plain(z)) as zf:
         assert "files/var/lib/filament-kit/shadow.json" not in zf.namelist(), "root copied a hard link to root's file"
         assert "files/var/lib/filament-kit/devices.json" in zf.namelist()
 
@@ -692,7 +708,7 @@ def test_x01_the_backup_walk_takes_1500_nested_folders(kit):
     finally:
         os.close(fd)
     z = backup.create()                 # no RecursionError; below the restore's path limit the folders are kept
-    with zipfile.ZipFile(z) as zf:
+    with zipfile.ZipFile(_plain(z)) as zf:
         names = zf.namelist()
     prefix = "files/var/lib/filament-kit/"
     assert all(len(n) - len(prefix) <= backup.MAX_REL for n in names if n.startswith(prefix))
@@ -737,7 +753,7 @@ def test_x01_a_path_the_restore_would_refuse_is_left_out_of_the_backup_and_logge
     _nest(kit / "state", names, "leaf.json")
     with caplog.at_level(logging.WARNING):
         z = backup.create()
-    with zipfile.ZipFile(z) as zf:
+    with zipfile.ZipFile(_plain(z)) as zf:
         longest = max(len(n) - len("files/var/lib/filament-kit/") for n in zf.namelist()
                       if n.startswith("files/var/lib/filament-kit/"))
     assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0, "a Hub-made backup could not be restored"

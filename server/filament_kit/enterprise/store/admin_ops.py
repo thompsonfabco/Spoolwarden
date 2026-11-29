@@ -188,7 +188,7 @@ def _owner_connect_kwargs(database_xml: Path | None = None) -> dict[str, Any]:
         if info is None:
             raise StoreUnavailable("Enterprise database is not configured (missing database.xml)")
         return {
-            "host": str(info.socket_dir),
+            "host": cluster.local_host(info.socket_dir),
             "port": int(info.port),
             "dbname": "spoolwarden",
             "user": "sw_owner",
@@ -201,11 +201,13 @@ def _owner_connect_kwargs(database_xml: Path | None = None) -> dict[str, Any]:
     owner_role = str(roles.get("owner") or "sw_owner").strip() or "sw_owner"
     mode = cfg["mode"]
     if mode == "local":
+        from . import cluster
+
         socket_dir = str(srv.get("socket_dir") or "/run/spoolwarden-db")
         port = int(srv.get("port") or 5433)
         dbname = str(srv.get("dbname") or "spoolwarden")
         return {
-            "host": socket_dir,
+            "host": cluster.local_host(socket_dir, str(srv.get("host") or "")),
             "port": port,
             "dbname": dbname,
             "user": owner_role,
