@@ -19,7 +19,7 @@ import io
 import anyio
 from starlette.responses import Response, StreamingResponse
 
-from .. import alerts_api, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
+from .. import alerts_api, audit_read, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
 from ..enterprise.sessions import SESSION_COOKIE
 from ..spoolman import SpoolmanError
 from .texts import say
@@ -43,7 +43,6 @@ CATEGORY_KINDS = {
     "printers": "printer.,usage.",
     "system": "hub.,backup.,device.,settings.",
 }
-_ENTERPRISE_ACTIVITY_PREFIXES = ("auth.", "enterprise.", "cert.")
 _ENTERPRISE_ACTIVITY_CATEGORIES = frozenset({"auth", "enterprise", "cert"})
 MAX_IMPORT_BYTES = 5 * 1024 * 1024
 
@@ -126,7 +125,7 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
         page = events.read(
             since=since_id,
             limit=1000,
-            kinds=event_kinds.SECURITY_PREFIXES,
+            kinds=event_kinds.SECURITY_MATCH,
             since_at=since_dt,
             activity=True,
         )
@@ -174,7 +173,7 @@ def _call_export(page, set_name: str, params: dict) -> str | bytes:
         buf = io.StringIO(newline="")
         writer = csv.writer(buf)
         for idx, row in enumerate(reader):
-            if idx == 0 or len(row) < 3 or not row[2].startswith(_ENTERPRISE_ACTIVITY_PREFIXES):
+            if idx == 0 or len(row) < 3 or not audit_read.hidden(row[2]):
                 writer.writerow(row)
         return buf.getvalue()
     return data
@@ -208,45 +207,27 @@ def routes(page) -> list[tuple]:
         category = (q.get("category") or "").strip().lower()
         hide_enterprise_audit = False
         user = getattr(request.state, "enterprise_user", None)
-        if user is not None:
-            from .. import enterprise
-            from ..enterprise import policy, rbac
+        from .. import enterprise
 
-            if enterprise.is_enabled():
-                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
-                role = str(user.get("role") or "")
-                if toggles.get("rbac"):
-                    if not await anyio.to_thread.run_sync(rbac.allows, role, "enterprise.audit", rbac.RO):
-                        if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
-                            raise Refused(403, "insufficient permission")
-                        hide_enterprise_audit = True
-                elif toggles.get("multiuser_login"):
-                    if (role or "").strip().lower() != "administrator":
-                        if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
-                            raise Refused(403, "insufficient permission")
-                        hide_enterprise_audit = True
-        else:
-            from .. import enterprise
-            from ..enterprise import policy
-
-            # F-016: with multi-user login off, a caller who has not unlocked the page sees no sign-in, Enterprise or
-            # certificate events (user names, addresses, user agents)
-            if enterprise.is_enabled():
-                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
-                if not toggles.get("multiuser_login") and not await page._is_unlocked(request):
+        # F-016, F-076: security events (user names, addresses, policy) only for the audit right, whatever the toggles:
+        # a signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code
+        if enterprise.is_enabled():
+            if user is not None:
+                if not await anyio.to_thread.run_sync(audit_read.may_read, user):
                     if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
-                        raise Refused(403, NEED_CODE, field="code")
+                        raise Refused(403, "insufficient permission")
                     hide_enterprise_audit = True
+            elif not await page._is_unlocked(request):
+                if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
+                    raise Refused(403, NEED_CODE, field="code")
+                hide_enterprise_audit = True
         if category and not kinds:
             kinds = CATEGORY_KINDS.get(category, "__none__")
         res = await anyio.to_thread.run_sync(
             lambda: _call_events_answer(since=since, kinds=kinds, limit=limit, subject=subject, actor=actor)
         )
-        if hide_enterprise_audit and isinstance(res, dict) and isinstance(res.get("events"), list):
-            res["events"] = [
-                ev for ev in res["events"]
-                if not str(ev.get("kind") or "").startswith(_ENTERPRISE_ACTIVITY_PREFIXES)
-            ]
+        if hide_enterprise_audit:
+            audit_read.strip(res)
         return res
 
     async def undo_route(request, body):
@@ -296,6 +277,10 @@ def routes(page) -> list[tuple]:
         set_name = request.path_params.get("set", "")
         if set_name not in EXPORT_SETS:
             raise Refused(404, say("hub_unknown_export", name=set_name))
+        user = getattr(request.state, "enterprise_user", None)
+        if set_name == "enterprise_activity" and user is not None and not await anyio.to_thread.run_sync(
+                audit_read.may_read, user):
+            raise Refused(403, "insufficient permission")          # F-076: the audit right, whatever the toggles
         q = request.query_params
         params: dict = {}
         if "days" in q and q["days"] != "":

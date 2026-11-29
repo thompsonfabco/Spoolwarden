@@ -35,6 +35,7 @@ from starlette.routing import Route
 
 from .. import (__version__, config, demo, event_sink, hubport, intake, inventory, lan, modules, pairing, shared_files,
                 storage, storage_api, tagsources)
+from .. import audit_read
 from ..intake import CapReached, ReadError
 from ..spoolman import SpoolmanError
 from ..station_client import StationClient
@@ -1092,37 +1093,19 @@ class IntakeApp:
             return self._kit_refusal(e)
 
     async def _filter_audit_events(self, request: Request, res):
-        """Strip auth/enterprise/cert events when enterprise RBAC is active and the caller lacks enterprise.audit: RO."""
+        """With the Enterprise module on, strip the security events unless the signed-in user's role holds
+        enterprise.audit read (audit_read.may_read), whatever the toggles: without multi-user login nobody is signed
+        in here, so nobody on the phone reads them (F-076)."""
         if not isinstance(res, dict):
             return res
 
         def _can_read_audit() -> bool:
-            if not self._enterprise_login_required():
+            if "enterprise" not in modules.enabled(self.tools.cfg()):
                 return True
-            from .. import enterprise
-            toggles = enterprise.policy.get_toggles()
-            if not (toggles.get("multiuser_login") or toggles.get("rbac")):
-                return True
-            user = getattr(request.state, "user", None)
-            if user is None:
-                return False
-            role = user.get("role", "")
-            if toggles.get("rbac"):
-                return bool(enterprise.rbac.allows(role, "enterprise.audit", enterprise.rbac.RO))
-            return (role or "").strip().lower() == "administrator"
+            return audit_read.may_read(getattr(request.state, "user", None))
 
         if not await anyio.to_thread.run_sync(_can_read_audit):
-            audit_prefixes = ("auth.", "enterprise.", "cert.")
-            if isinstance(res.get("events"), list):
-                res["events"] = [
-                    e for e in res["events"]
-                    if not str((e or {}).get("kind", "")).startswith(audit_prefixes)
-                ]
-            if isinstance(res.get("conditions"), list):
-                res["conditions"] = [
-                    e for e in res["conditions"]
-                    if not str((e or {}).get("kind", "")).startswith(audit_prefixes)
-                ]
+            audit_read.strip(res)
         return res
 
     async def events_twin(self, request: Request):

@@ -30,6 +30,7 @@ from starlette.routing import Route
 from . import (API_VERSION, __version__, address_texts, alerts_api, analytics, config, csv_io, demo, event_sink, events,
                health, hostaddr, hub_view, intake, intake_history, inventory, labels, modules, pairing, profiles_api,
                reader_corrections, reader_tokens, setup_page, station_flow, station_requests, storage, storage_api, tags, undo)
+from . import audit_read, event_kinds
 from .intake import CapReached, PhotoError, ReadCap, ReadError, RefundRefused
 from .bridge import auto_slot, camera, family, hardware, loading, mapping, pending, registry, usage
 from .bridge.klipper import discovery
@@ -563,19 +564,13 @@ def _call_setup_helper(req: dict) -> dict | None:
     return reply
 
 
-_AUDIT_EVENT_PREFIXES = ("auth.", "enterprise.", "cert.")
+_AUDIT_EVENT_PREFIXES = event_kinds.SECURITY_MATCH     # the security kinds (event_kinds.is_security), as prefixes
 
 
 def _can_read_audit(request: Request) -> bool:
-    """Return True if the caller may read auth/enterprise/cert audit events."""
-    from . import enterprise
-    toggles = enterprise.policy.get_toggles()
-    if not (toggles.get("multiuser_login") or toggles.get("rbac")):
-        return True
-    caller = getattr(request.state, "user", None)
-    if caller is None:
-        return False
-    return bool(enterprise.rbac.allows(caller.get("role", ""), "enterprise.audit", enterprise.rbac.RO))
+    """True if the caller may read security events (audit_read.may_read): a user or service account whose role holds
+    `enterprise.audit` read, whatever the toggles; a paired device's token never (F-076)."""
+    return audit_read.may_read(getattr(request.state, "user", None))
 
 
 def _rbac_denied(user: dict, method: str, path: str) -> str | None:
@@ -2853,22 +2848,15 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             alert=q.get("alert", "").lower() in ("1", "true", "yes"), callers=callers,
             activity=activity, subject=subject, actor=actor, **({"newest": newest} if newest is not None else {})))
         if "enterprise" in on and not await run_in_threadpool(_can_read_audit, request):
-            if isinstance(out.get("events"), list):
-                out["events"] = [
-                    e for e in out["events"]
-                    if not str((e or {}).get("kind", "")).startswith(_AUDIT_EVENT_PREFIXES)
-                ]
-            if isinstance(out.get("conditions"), list):
-                out["conditions"] = [
-                    e for e in out["conditions"]
-                    if not str((e or {}).get("kind", "")).startswith(_AUDIT_EVENT_PREFIXES)
-                ]
+            audit_read.strip(out)
         return JSONResponse(out)
 
     @_authed
     async def events_web(request: Request):
-        """The web unit's own spool events, handed over: only `spool.*` kinds; the Hub gives the id, keeps the
-        `at` and sets the actor (`device` for the phone web app, `connector` for the connector's tools)."""
+        """The web unit's own spool events, handed over: `spool.*` kinds, and the security events the unit raises itself
+        (event_kinds.WEB_HANDOVER_SECURITY_KINDS: its role denials, F-093); the Hub gives the id, keeps the `at` and
+        sets the actor (`device` for the phone web app, `connector` for the connector's tools; a security event's
+        actor is always the unit's own pairing, the user it names is kept as the value `user`)."""
         body = await _json(request)
         items = body.get("events")
         if not isinstance(items, list) or len(items) > 500:
@@ -2877,11 +2865,20 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         fallback = "device" if await run_in_threadpool(_is_intake_device, device) else "connector"
         batch = []
         for it in items:
-            if not isinstance(it, dict) or not str(it.get("kind", "")).startswith("spool."):
-                raise BadRequest("the web unit may hand over spool.* events only", "events")
+            kind_of = str(it.get("kind", "")) if isinstance(it, dict) else ""
+            if not (kind_of.startswith("spool.") or kind_of in event_kinds.WEB_HANDOVER_SECURITY_KINDS):
+                raise BadRequest("the web unit may hand over spool.* events and its own denials only", "events")
             at = it.get("at")
             when = datetime.fromisoformat(alerts_api.parse_time(at).replace("Z", "+00:00")) if at else None
             actor = it.get("actor") if isinstance(it.get("actor"), dict) else {}
+            if kind_of in event_kinds.WEB_HANDOVER_SECURITY_KINDS:
+                data = {k: v for k, v in (it.get("data") or {}).items() if k != "user"} \
+                    if isinstance(it.get("data"), dict) else {}
+                if actor.get("name") or actor.get("id"):
+                    data["user"] = str(actor.get("name") or actor.get("id"))[:64]
+                batch.append((kind_of, it.get("subject") or {"type": "hub"},
+                              {"type": "device", "id": str(device), "name": "web unit"}, data, when))
+                continue
             kind = actor.get("type") if actor.get("type") in ("device", "connector") else fallback
             batch.append((it["kind"], it.get("subject") or {"type": "spool"},
                           {"type": kind, "id": str(actor.get("id") or device), "name": str(actor.get("name") or "")},
