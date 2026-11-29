@@ -67,6 +67,20 @@ def refused_address(ip) -> str | None:
     return None
 
 
+def host_refused(host: str) -> str | None:
+    """What a configured host is when the filter refuses it as written ("this machine", "a link-local address", ...),
+    or None for a name (its answers are filtered at connect time) or an allowed address."""
+    low = (host or "").strip().lower().rstrip(".")
+    if low == "localhost" or low.endswith(".localhost"):
+        return "this machine"
+    try:
+        ip = literal_address(low)
+    except ValueError:
+        return "not a host name or address"
+    why = refused_address(ip) if ip is not None else None
+    return f"a {why} address" if why else None
+
+
 def parse_proxy(value: object) -> tuple[str, int] | None:
     """`host:port` (or `[v6]:port`) -> (host, port); "" or None -> None. Raises ValueError for anything else."""
     text = str(value or "").strip()
