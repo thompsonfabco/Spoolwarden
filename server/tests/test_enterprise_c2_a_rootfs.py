@@ -365,21 +365,53 @@ def test_f077_root_gives_up_on_a_lock_held_by_another_process(kit, monkeypatch):
     held = os.open(target.with_suffix(".lock"), os.O_RDWR)
     fcntl.flock(held, fcntl.LOCK_EX)                     # a service-user process that kept a handed-over lock
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(policy, "ROOT_LOCK_WAIT_S", 0.3, raising=False)
+    _short_root_wait(monkeypatch)
     out: list = []
 
     def take():
         try:
             with policy._locked_file(target):
                 out.append("locked")
-        except OSError as e:
+        except Exception as e:  # noqa: BLE001 - the test looks at what it is
             out.append(e)
     t = threading.Thread(target=take, daemon=True)
     t.start()
     t.join(5)
     os.close(held)                                        # lets a stuck thread finish
     t.join(5)
-    assert out and isinstance(out[0], TimeoutError)
+    assert out and out[0] != "locked" and not isinstance(out[0], OSError)     # fails the operation (E9)
+    assert type(out[0]).__name__ == "LockWaitExpired"
+
+
+def _short_root_wait(monkeypatch) -> None:
+    monkeypatch.setattr(safe_fs, "ROOT_LOCK_WAIT_S", 0.3, raising=False)
+    monkeypatch.setattr(policy, "ROOT_LOCK_WAIT_S", 0.3, raising=False)      # where 823b53a90 kept it
+
+
+def test_f077_set_password_fails_when_root_gives_up_on_the_sessions_lock(kit, monkeypatch):
+    """Refuter a-R01 #5: the give-up was an OSError that set_password swallowed, reporting success."""
+    from filament_kit.enterprise import sessions
+    admin = users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
+    sessions.create_session(admin, kind="browser", auth_method="local")
+    lock = kit / "state" / "enterprise" / "sessions.lock"
+    held = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)                     # the service user holds its own sessions lock
+    _fake_root(monkeypatch)
+    _short_root_wait(monkeypatch)
+    out: list = []
+
+    def run():
+        try:
+            users.set_password(admin["id"], "Another-long-pass-77")
+            out.append("returned")
+        except Exception as e:  # noqa: BLE001
+            out.append(e)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(10)
+    os.close(held)
+    t.join(10)
+    assert out and out[0] != "returned", "set_password reported success though the sessions were not revoked"
 
 
 def test_f102_the_config_save_lock_is_root_owned_in_the_settings_folder(kit):
@@ -500,6 +532,155 @@ def test_p2_the_table_keys_root_and_state_paths_and_keeps_root_files_root_only(k
             assert perm.owner == "root", key                    # never the service user's in /etc
 
 
+# ---------------------------------------------------------------- round 2 (refuter a-R01)
+
+AS_ROOT = os.geteuid() == 0 if hasattr(os, "geteuid") else False
+NOBODY = 65534
+
+
+@pytest.mark.skipif(not AS_ROOT, reason="owners: run as root (sudo -n), as tools/testenv.sh --root does")
+def test_f062_root_written_alerts_files_keep_the_state_folders_owner(kit):
+    """Refuter a-R01 #1: alerts.xml and the alert-test marker, written as root through EventStore._atomic, were left
+    root:root (the owner was taken from the folder above the state folder)."""
+    from filament_kit import alerts, alerts_api
+    state = kit / "state"
+    os.chown(state, NOBODY, NOBODY)
+    alerts.save({})
+    alerts_api.send_test_to_all()
+    for f in (alerts._path(), alerts_api._all_marker()):
+        st = os.lstat(f)
+        assert (st.st_uid, st.st_gid) == (NOBODY, NOBODY), f.name
+
+
+@pytest.mark.skipif(not AS_ROOT, reason="owners: run as root (sudo -n), as tools/testenv.sh --root does")
+def test_f062_a_folder_of_another_owner_renamed_in_as_events_is_refused(kit):
+    """Refuter a-R01 LOW: a root-owned folder renamed in at state/events was handed to the state owner."""
+    state = kit / "state"
+    os.chown(state, NOBODY, NOBODY)
+    other = state / "roots"
+    other.mkdir(mode=0o700)
+    os.rename(other, state / "events")
+    assert isinstance(_write_one(state), events.EventError)
+    assert os.lstat(state / "events").st_uid == 0
+
+
+def test_p1_statexml_never_hard_links_through_a_moving_file_swapped_for_a_link(tmp_path, monkeypatch):
+    """Refuter a-R01 #2: _move's os.link followed a link swapped in at `.moving`: the XML name became a second name of
+    the victim (a hard link root makes gets around fs.protected_hardlinks)."""
+    from filament_kit.profiles import statexml
+    victim = tmp_path / "victim"
+    victim.write_text("root:secret\n")
+    os.chmod(victim, 0o600)
+    d = tmp_path / "st"
+    d.mkdir()
+    (d / "devices.json").write_text('[{"id": "d1"}]\n')
+    real_put = statexml._put
+
+    def put(path, data, mode, state_owned):
+        real_put(path, data, mode, state_owned)
+        if Path(path).name.endswith(".moving"):
+            os.unlink(path)
+            os.symlink(victim, path)
+    monkeypatch.setattr(statexml, "_put", put)
+    statexml.read_list(d / "devices.json", tag="devices", state_owned=False)
+    monkeypatch.undo()
+    xp = d / "devices.xml"
+    assert os.stat(victim).st_nlink == 1
+    assert not xp.is_symlink()
+    assert not xp.exists() or not os.path.samefile(xp, victim)
+
+
+def test_p1_the_lockouts_reset_never_renames_through_a_swapped_state_folder(kit, monkeypatch):
+    """Refuter a-R01 #3: `emergency-unlock` as root reads a damaged lockouts.xml and renames it by path; the service
+    user swaps state/enterprise for a link after the read, and root renamed the victim folder's file."""
+    ent = kit / "state" / "enterprise"
+    ent.mkdir(parents=True)
+    (ent / "lockouts.xml").write_text("not xml")
+    victim_dir = kit / "victim_dir"
+    victim_dir.mkdir()
+    (victim_dir / "lockouts.xml").write_text("root's\n")
+
+    def swap_then_damaged(raw):
+        os.rename(ent, ent.with_name("enterprise.moved"))
+        ent.symlink_to(victim_dir, target_is_directory=True)
+        raise users.UserError("damaged")
+    _fake_root(monkeypatch)
+    monkeypatch.setattr(users, "_parse_lockouts_xml", swap_then_damaged)
+    users._load_lockouts(ent / "lockouts.xml")
+    monkeypatch.undo()
+    assert sorted(os.listdir(victim_dir)) == ["lockouts.xml"]
+
+
+def _etc_and_state_names() -> dict[str, list[str]]:
+    """Every settings-folder and Enterprise-state name the code builds (`<...>.etc / "name"`, `.etc / CONST`,
+    `.etc / module.CONST`, `.state / "enterprise" / ...`, `.state / "events"`): key -> where it is built."""
+    consts: dict[str, dict[str, str]] = {}
+    trees = {}
+    for mod in _all_modules():
+        tree = ast.parse((PKG / mod).read_text(encoding="utf-8"))
+        trees[mod] = tree
+        consts[Path(mod).stem] = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign)
+                                  for t in n.targets if isinstance(t, ast.Name)
+                                  and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)}
+
+    def flat(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return flat(node.left) + [node.right]
+        return [node]
+
+    def text(node, mod):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            return consts[Path(mod).stem].get(node.id)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return consts.get(node.value.id, {}).get(node.attr)
+        return None
+
+    out: dict[str, list[str]] = collections.defaultdict(list)
+    for mod, tree in trees.items():
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div)):
+                continue
+            parts = flat(n)
+            for i, x in enumerate(parts):
+                where = x.attr if isinstance(x, ast.Attribute) else x.id if isinstance(x, ast.Name) else None
+                if where in ("etc", "state", "etc_dir", "enterprise_dir"):
+                    if where in ("etc_dir",):
+                        where = "etc"
+                    names = []
+                    for y in parts[i + 1:]:
+                        t = text(y, mod)
+                        if t is None:
+                            break
+                        names.append(t)
+                    if not names:
+                        continue
+                    if where == "enterprise_dir":                     # a local name for <etc>/enterprise
+                        where, names = "etc", ["enterprise", *names]
+                    key = where + "/" + "/".join(names)
+                    if where == "state" and names[0] not in ("enterprise", "events"):
+                        continue        # the rest of the state folder is the service user's, written by it
+                    out[key].append(f"{mod}:{n.lineno}")
+    return out
+
+
+# Names the code builds in those folders that the table needs no entry for, with the reason
+NOT_WRITTEN = {
+    "etc/filament-kit-station": "the weigh station's own folder beside the settings folder (root:station 0750)",
+}
+
+
+def test_p2_every_settings_and_enterprise_state_name_in_the_code_is_in_the_table():
+    """Refuter a-R01 #6: the table test named its writers, so backup_password and reader-setup.json were missing.
+    This one finds every name the code builds in the settings folder and the Enterprise state."""
+    perms = _perms()
+    names = _etc_and_state_names()
+    assert "etc/backup_password" in names and "etc/enterprise/users.xml" in names     # the walk finds them
+    missing = {k: v for k, v in names.items() if perms.lookup(k) is None and k not in NOT_WRITTEN}
+    assert missing == {}, "\n".join(f"{k}: {', '.join(v)}" for k, v in sorted(missing.items()))
+
+
 # ---------------------------------------------------------------- F-107: the root units' confinement
 
 
@@ -533,18 +714,16 @@ def test_f107_the_setup_job_unit_protects_what_an_installer_may_leave_alone():
 # ---------------------------------------------------------------- P1 class: every path-based file operation in root code
 
 
-# The modules root runs (the root command line, the root helper, modules apply, the event store and the alerts files
-# it writes as root, the Enterprise file helpers): every path-based file operation in them is listed here with the
-# reason it is safe. A new one fails the test until it goes through safe_fs/a folder descriptor or is added with its
-# reason. Calls with dir_fd= (relative to a descriptor) are not path-based and are not listed.
-ROOT_MODULES = ("cli.py", "setup_helper.py", "events.py", "event_sink.py", "enterprise/policy.py",
-                "enterprise/secrets_store.py", "pairing.py", "apply.py", "nofollow.py", "bridge/printer_report.py",
-                "config.py", "safe_fs.py", "locks.py", "perms.py", "enterprise/certs.py", "enterprise/sessions.py",
-                "enterprise/users.py", "setup_code.py", "alerts.py", "alerts_api.py")
+# Every module of the package (root's command line, helper, apply and jobs import nearly all of it): every path-based
+# file operation is listed, the core modules root runs site by site (ALLOW) and the others with one reason per module
+# (MODULE_REASON, OTHER_SITES). A new one, or a changed count, fails the test until it goes through safe_fs/a folder
+# descriptor or is listed with its reason. Calls with dir_fd= (relative to a descriptor) and calls on safe_fs/nofollow
+# are not path-based. Path.open, io.open, names imported from os/shutil/io, `import os as x`, and programs run with a
+# literal argument list (subprocess.run(["chown", ...]), ex.cmd(["chmod", ...])) are classified too.
 OS_OPS = {"chmod", "chown", "lchown", "open", "rename", "replace", "unlink", "remove", "mkdir", "makedirs", "walk",
           "fwalk", "rmdir", "link", "symlink", "truncate", "renames", "removedirs"}
 PATH_OPS = {"write_text", "write_bytes", "mkdir", "chmod", "unlink", "touch", "rmdir", "lchmod", "symlink_to",
-            "hardlink_to"}
+            "hardlink_to"}                     # and Path.open, Path.rename/replace(target): see _classify
 TMP_OPS = {"mkstemp", "mkdtemp", "NamedTemporaryFile", "TemporaryFile", "TemporaryDirectory"}
 
 ETC = "in the settings folder (/etc/filament-kit): root's, 2750, its group may not write: no service user plants a name"
@@ -633,8 +812,6 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("enterprise/secrets_store.py", "commit_new_kek", "os.replace"): (1, ETC),
     ("enterprise/sessions.py", "_SealsLock.__enter__", ".mkdir"): (1, ETC),
     ("enterprise/sessions.py", "_SealsLock.__enter__", "os.open"): (1, ETC + " (and the owner is checked)"),
-    ("enterprise/users.py", "_load_lockouts", ".replace"): (1, "KNOWN OPEN X-a-01 (group c owns it): a damaged "
-                                                             "lockouts.xml is renamed by path in state/enterprise"),
     ("events.py", "EventStore._atomic", ".unlink"): (1, DIR_FD),
     ("events.py", "EventStore._ensure_root", ".chmod"): (1, DIR_FD),
     ("events.py", "EventStore._heal", ".unlink"): (1, DIR_FD),
@@ -685,62 +862,552 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("setup_helper.py", "run_job", "os.chmod"): (1, ROOTONLY),
     ("setup_helper.py", "run_job", "os.open"): (1, ROOTONLY),
     ("setup_helper.py", "run_job", "shutil.chown"): (1, ROOTONLY),
+    ('apply.py', '_Exec.write', 'cmd:chown'): (1, "root's own system paths (the unit files and drop-ins it wrote)"),
+    ('apply.py', '_station_pairing_owner', 'cmd:chown'): (3, '/etc/filament-kit-station is root:station 0750: the station user cannot plant a name there'),
+    ('apply.py', '_station_voice', 'cmd:chmod'): (1, "root's /opt resources folder"),
+    ('demo/__init__.py', 'leave', 'shutil.rmtree'): (1, "shutil.rmtree avoids link attacks (fd based) and state/demo sits in the state folder, whose parent is root's"),
+    ('demo/__init__.py', 'recorded', '.mkdir'): (1, NONROOT),
+    ('demo/__init__.py', 'start', '.mkdir'): (1, TRUSTED),
+    ('demo/__init__.py', 'start', 'tempfile.mkstemp'): (1, "latent: start() cannot run (MOUNTABLE False); the marker's rename and unlink go through safe_fs"),
+    ('events.py', 'EventStore._append', '.open'): (2, DIR_FD),
+    ('events.py', 'EventStore._atomic', '.open'): (1, DIR_FD),
+    ('events.py', '_Dir.read', '.open'): (1, DIR_FD),
+    ('events.py', '_FileLock._open', '.open'): (1, DIR_FD),
+    ('profiles/statexml.py', '_open_read', 'os.open'): (1, NONROOT),
+    ('profiles/statexml.py', 'write_plain', '.mkdir'): (1, "a build's temp folder, not the state folder"),
+    ('safe_fs.py', 'link', 'os.link'): (2, NONROOT),
+    ('safe_fs.py', 'link', 'os.unlink'): (1, NONROOT + " (a link swapped in at the source: its new name removed)"),
+    ('safe_fs.py', 'rename', 'os.replace'): (1, NONROOT),
+    ('safe_fs.py', 'unlink', '.unlink'): (1, NONROOT),
+    ('web_access.py', '_copy', 'shutil.copyfileobj'): (1, 'copies between two descriptors'),
+    ('web_access.py', 'migrate', '.mkdir'): (1, TRUSTED),
+    ('web_access.py', 'pair', '.mkdir'): (1, TRUSTED),
+    ('web_access.py', 'shared_files', '.mkdir'): (1, TRUSTED),
 }
 
 
-def _classify(c: ast.Call) -> str | None:
+# Every other module: the sites as they are now (a new or changed one fails), with one reason per module
+# (MODULE_REASON) for what that module's file operations act on.
+K = "the kit server's own process and user (never root): its own state folder"
+W = "the web unit's own process and user (never root): its own folder"
+ST = "the weigh station's own process and user (never root): its own folders"
+NET = '`.open` here is a network opener (urllib, ldap3, http), not a file'
+CLI_OWN = 'a file the operator names on the command line, or a read only'
+ROOT_SYS = "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there"
+GROUP_F = 'group f owns it (E2: backup.py, backup.sh, the restore and its upload); their F-097..F-104 work'
+BYROLE = "listed by its role, not traced call by call (X-a-05): its writes are the kit server's (User=filament-kit) and a root command reaches them only for files directly in the state folder or the settings folder"
+TOOL = 'release and build tooling, run by a developer or CI on their own checkout'
+READ = 'a read only (O_NOFOLLOW where it matters), nothing is changed'
+
+MODULE_REASON: dict[str, str] = {
+    'backup.py': GROUP_F,
+    'backup_crypt.py': GROUP_F,
+    'bridge/camera.py': K,
+    'bridge/klipper/detect.py': K,
+    'bridge/klipper/manual.py': K,
+    'bridge/klipper/moonraker.py': NET,
+    'bridge/klipper/usage.py': K,
+    'bridge/manual.py': K,
+    'bridge/mapping.py': K,
+    'bridge/registry.py': K,
+    'bridge/snapshot.py': K,
+    'bridge/usage.py': K,
+    'bridge/xmlfile.py': "the shared XML writer of the kit's own files (kit process); root's state writes go through pairing._write_atomic",
+    'demo/inventory.py': "the kit server's own process and user (never root): its own state folder (the demo folder; the demo cannot be switched on: MOUNTABLE False)",
+    'demo/printers.py': "the kit server's own process and user (never root): its own state folder (the demo folder; MOUNTABLE False)",
+    'enterprise/acme_client.py': NET,
+    'enterprise/ldap_auth.py': NET,
+    'enterprise/oidc_auth.py': NET,
+    'enterprise/siem.py': NET,
+    'firstrun.py': READ,
+    'history_cli.py': CLI_OWN,
+    'hubport.py': 'a read only (O_NOFOLLOW where it matters), nothing is changed (/proc/net)',
+    'intake.py': K,
+    'intake_history.py': K,
+    'languages.py': READ,
+    'library.py': BYROLE,
+    'local_intake_install.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (the local reader's /opt folder and its unit)",
+    'local_reader.py': "the local reader's token in the settings folder (root's) and its HTTP",
+    'menu_ui.py': 'the terminal (/dev/tty), no state file',
+    'orders_import.py': CLI_OWN,
+    'output.py': 'no file: `install` is a word in a printed command, terminal size',
+    'profiles/builds.py': BYROLE,
+    'profiles/generate.py': BYROLE,
+    'profiles/lines.py': BYROLE,
+    'profiles/updates.py': BYROLE,
+    'reader_config.py': BYROLE,
+    'reader_flash.py': "the pending flash in the settings folder (root's): O_EXCL | O_NOFOLLOW",
+    'reader_setup.py': 'the reader build for the sudo user: a mkdtemp copy handed to them (follow_symlinks=False), and an output file they named',
+    'reader_tokens.py': "a read only (O_NOFOLLOW where it matters), nothing is changed (and the kit's own token store)",
+    'release.py': TOOL,
+    'report.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (/var/lib/filament-kit-report, root 0700)",
+    'setup_console/backup_tab.py': 'group f owns it (E2: backup.py, backup.sh, the restore and its upload); their F-097..F-104 work (kit process)',
+    'setup_console/enterprise_tab.py': NET,
+    'share_queue.py': K,
+    'spools_cli.py': CLI_OWN,
+    'station/beep.py': ST,
+    'station/ota.py': ST,
+    'station/pair_apply.py': ST,
+    'station/pair_request.py': ST,
+    'station/panel.py': ST,
+    'station/panel_setup.py': ST,
+    'station/scale.py': ST,
+    'station/server_api.py': ST,
+    'station/settings.py': ST,
+    'station/state.py': ST,
+    'station/voice.py': ST,
+    'station_client.py': NET,
+    'storage.py': "storage.xml sits directly in the state folder (its parent is root's: no folder on the way can be swapped); new files O_EXCL | O_NOFOLLOW, renames by name, owner by fchown",
+    'tagsources.py': K,
+    'trusted.py': "a lock in the settings folder (root's)",
+    'updates.py': "root's own paths only (/opt, /etc/systemd, a mkdtemp folder of root's, the root-only report and backups folders): no service user can plant a name there (the update job: /opt, the release cache)",
+    'voice_state.py': K,
+    'web/event_outbox.py': W,
+    'web/push.py': W,
+    'web/slots.py': W,
+}
+
+OTHER_SITES: dict[tuple[str, str, str], int] = {
+    ('backup.py', '_Writer.stream', '.open'): 1,
+    ('backup.py', '_extract', '.mkdir'): 2,
+    ('backup.py', '_extract', '.open'): 1,
+    ('backup.py', '_extract', 'os.open'): 1,
+    ('backup.py', '_extract', 'shutil.copyfileobj'): 1,
+    ('backup.py', '_open_encrypted_for_restore', '.unlink'): 1,
+    ('backup.py', '_open_upload', 'os.open'): 2,
+    ('backup.py', '_own', 'os.chmod'): 1,
+    ('backup.py', '_own', 'os.chown'): 1,
+    ('backup.py', '_put_password_file', '.mkdir'): 1,
+    ('backup.py', '_put_password_file', '.unlink'): 1,
+    ('backup.py', '_put_password_file', '.write_bytes'): 1,
+    ('backup.py', '_put_password_file', 'os.chown'): 1,
+    ('backup.py', '_put_password_file', 'os.open'): 1,
+    ('backup.py', '_put_password_file', 'os.replace'): 1,
+    ('backup.py', '_put_spoolman_db', '.open'): 1,
+    ('backup.py', '_put_spoolman_db', 'shutil.copyfileobj'): 1,
+    ('backup.py', '_revoke_sessions', '.unlink'): 1,
+    ('backup.py', '_sha256', 'open'): 1,
+    ('backup.py', '_spoolman_copy', 'open'): 1,
+    ('backup.py', '_spoolman_copy', 'sqlite3.connect'): 2,
+    ('backup.py', '_spoolman_own', 'os.chmod'): 1,
+    ('backup.py', '_spoolman_own', 'os.chown'): 1,
+    ('backup.py', '_walk', 'os.open'): 1,
+    ('backup.py', '_walk', 'os.walk'): 1,
+    ('backup.py', '_write_pending_password', '.unlink'): 1,
+    ('backup.py', '_write_pending_password', 'os.open'): 1,
+    ('backup.py', '_write_pending_password', 'os.replace'): 1,
+    ('backup.py', 'confirm_pending', 'os.open'): 1,
+    ('backup.py', 'create', '.mkdir'): 1,
+    ('backup.py', 'create', '.unlink'): 1,
+    ('backup.py', 'create', 'os.chmod'): 1,
+    ('backup.py', 'create', 'os.open'): 1,
+    ('backup.py', 'create', 'os.replace'): 1,
+    ('backup.py', 'create', 'tempfile.TemporaryDirectory'): 1,
+    ('backup.py', 'forget_pending', '.unlink'): 1,
+    ('backup.py', 'open_for_download', 'open'): 2,
+    ('backup.py', 'open_for_download', 'os.open'): 1,
+    ('backup.py', 'open_for_download', 'tempfile.TemporaryDirectory'): 1,
+    ('backup.py', 'open_for_download', 'tempfile.TemporaryFile'): 1,
+    ('backup.py', 'pin_upload', '.mkdir'): 1,
+    ('backup.py', 'pin_upload', '.unlink'): 6,
+    ('backup.py', 'pin_upload', 'os.open'): 1,
+    ('backup.py', 'pin_upload', 'os.replace'): 1,
+    ('backup.py', 'pin_upload', 'tempfile.TemporaryDirectory'): 1,
+    ('backup.py', 'remove_password', '.unlink'): 1,
+    ('backup.py', 'restore', '.mkdir'): 2,
+    ('backup.py', 'restore', '.open'): 1,
+    ('backup.py', 'restore', '.unlink'): 2,
+    ('backup.py', 'restore', 'open'): 1,
+    ('backup.py', 'restore', 'os.replace'): 6,
+    ('backup.py', 'restore', 'shutil.copyfileobj'): 1,
+    ('backup.py', 'restore', 'shutil.rmtree'): 4,
+    ('backup.py', 'restore', 'tempfile.TemporaryDirectory'): 1,
+    ('backup.py', 'take_pending_password', '.unlink'): 1,
+    ('backup.py', 'take_upload', '.unlink'): 1,
+    ('backup.py', 'take_upload', 'os.replace'): 2,
+    ('backup.py', 'unlock_pending', 'tempfile.TemporaryDirectory'): 1,
+    ('backup.py', 'verify', '.open'): 1,
+    ('backup_crypt.py', 'decrypt_file', '.mkdir'): 1,
+    ('backup_crypt.py', 'decrypt_file', '.unlink'): 1,
+    ('backup_crypt.py', 'decrypt_file', 'open'): 1,
+    ('backup_crypt.py', 'decrypt_file', 'os.chmod'): 1,
+    ('backup_crypt.py', 'decrypt_file', 'os.replace'): 1,
+    ('backup_crypt.py', 'decrypt_file', 'tempfile.mkstemp'): 1,
+    ('backup_crypt.py', 'encrypt_file', '.mkdir'): 1,
+    ('backup_crypt.py', 'encrypt_file', '.unlink'): 1,
+    ('backup_crypt.py', 'encrypt_file', 'open'): 1,
+    ('backup_crypt.py', 'encrypt_file', 'os.chmod'): 1,
+    ('backup_crypt.py', 'encrypt_file', 'os.replace'): 1,
+    ('backup_crypt.py', 'encrypt_file', 'tempfile.mkstemp'): 1,
+    ('backup_crypt.py', 'is_encrypted', 'open'): 1,
+    ('bridge/camera.py', 'HlsSource.start', '.mkdir'): 1,
+    ('bridge/camera.py', 'HlsSource.start', 'shutil.rmtree'): 1,
+    ('bridge/camera.py', 'HlsSource.stop', 'shutil.rmtree'): 1,
+    ('bridge/klipper/detect.py', 'save', '.mkdir'): 1,
+    ('bridge/klipper/detect.py', 'save', '.replace'): 1,
+    ('bridge/klipper/detect.py', 'save', '.write_bytes'): 1,
+    ('bridge/klipper/manual.py', 'save_map', '.mkdir'): 1,
+    ('bridge/klipper/manual.py', 'save_map', '.replace'): 1,
+    ('bridge/klipper/manual.py', 'save_map', '.write_bytes'): 1,
+    ('bridge/klipper/moonraker.py', 'Moonraker._call', '.open'): 1,
+    ('bridge/klipper/usage.py', '_write', '.mkdir'): 1,
+    ('bridge/klipper/usage.py', '_write', '.replace'): 1,
+    ('bridge/klipper/usage.py', '_write', '.write_bytes'): 1,
+    ('bridge/manual.py', 'ManualMaps.answer_offer', '.mkdir'): 1,
+    ('bridge/mapping.py', '_ProcessLock.held_elsewhere', 'open'): 1,
+    ('bridge/registry.py', '_locked', '.mkdir'): 1,
+    ('bridge/registry.py', '_write', '.mkdir'): 1,
+    ('bridge/snapshot.py', '_cleared_by_older_release', '.unlink'): 1,
+    ('bridge/snapshot.py', 'clear', '.unlink'): 1,
+    ('bridge/usage.py', '_appended', 'open'): 1,
+    ('bridge/usage.py', '_drain', '.unlink'): 1,
+    ('bridge/usage.py', '_drain', 'os.replace'): 1,
+    ('bridge/usage.py', '_old_form', 'os.open'): 1,
+    ('bridge/usage.py', '_pend', 'os.open'): 1,
+    ('bridge/usage.py', '_set_aside', 'os.replace'): 1,
+    ('bridge/xmlfile.py', 'read_capped', 'open'): 1,
+    ('demo/inventory.py', '_save', '.mkdir'): 1,
+    ('demo/inventory.py', '_save', 'os.chmod'): 1,
+    ('demo/inventory.py', '_save', 'os.replace'): 1,
+    ('demo/inventory.py', '_save', 'os.unlink'): 1,
+    ('demo/inventory.py', '_save', 'tempfile.mkstemp'): 1,
+    ('demo/printers.py', 'record_usage', 'os.replace'): 1,
+    ('enterprise/acme_client.py', '_http_request', '.open'): 1,
+    ('enterprise/ldap_auth.py', '_open_connection', '.open'): 1,
+    ('enterprise/oidc_auth.py', '_open_request', '.open'): 2,
+    ('enterprise/siem.py', '_send_webhook', '.open'): 1,
+    ('firstrun.py', '_read', 'os.open'): 1,
+    ('history_cli.py', 'cmd_export', 'open'): 1,
+    ('hubport.py', 'listening', 'open'): 1,
+    ('intake.py', '_forget', 'shutil.rmtree'): 1,
+    ('intake.py', '_keep', '.mkdir'): 1,
+    ('intake.py', '_sweep_failed', 'shutil.rmtree'): 1,
+    ('intake.py', '_write_new', 'os.open'): 1,
+    ('intake_history.py', '_sweep_pending', 'shutil.rmtree'): 1,
+    ('intake_history.py', 'prune', 'shutil.rmtree'): 1,
+    ('intake_history.py', 'record_save', 'shutil.move'): 1,
+    ('intake_history.py', 'record_save', 'shutil.rmtree'): 1,
+    ('languages.py', '_read_xml_nofollow', 'os.open'): 1,
+    ('library.py', '_drop_state', '.unlink'): 1,
+    ('library.py', '_locked', '.mkdir'): 1,
+    ('library.py', '_prune', 'shutil.rmtree'): 1,
+    ('library.py', 'adopt', '.write_bytes'): 2,
+    ('library.py', 'adopt', 'os.replace'): 1,
+    ('library.py', 'adopt', 'shutil.rmtree'): 1,
+    ('library.py', 'remove_local', '.rmdir'): 1,
+    ('library.py', 'remove_local', '.unlink'): 1,
+    ('library.py', 'remove_token', '.unlink'): 1,
+    ('library.py', 'update', '.write_bytes'): 2,
+    ('library.py', 'update', 'os.replace'): 1,
+    ('library.py', 'update', 'shutil.rmtree'): 1,
+    ('library.py', 'write_token', '.mkdir'): 1,
+    ('library.py', 'write_token', '.unlink'): 1,
+    ('library.py', 'write_token', '.write_bytes'): 1,
+    ('library.py', 'write_token', 'os.open'): 1,
+    ('library.py', 'write_token', 'os.replace'): 1,
+    ('library.py', 'write_token', 'shutil.chown'): 1,
+    ('local_intake_install.py', '_prune', 'shutil.rmtree'): 1,
+    ('local_intake_install.py', '_read_reader_config', 'os.open'): 1,
+    ('local_intake_install.py', '_save_listed', '.unlink'): 1,
+    ('local_intake_install.py', '_write_json', '.unlink'): 1,
+    ('local_intake_install.py', 'install', '.mkdir'): 2,
+    ('local_intake_install.py', 'install', '.write_bytes'): 2,
+    ('local_intake_install.py', 'install', '.write_text'): 1,
+    ('local_intake_install.py', 'install', 'os.replace'): 1,
+    ('local_intake_install.py', 'install', 'shutil.rmtree'): 3,
+    ('local_intake_install.py', 'remove', 'shutil.rmtree'): 1,
+    ('local_reader.py', '_request', '.open'): 1,
+    ('local_reader.py', 'remove_token', '.unlink'): 1,
+    ('local_reader.py', 'write_token', '.mkdir'): 1,
+    ('local_reader.py', 'write_token', '.unlink'): 1,
+    ('local_reader.py', 'write_token', 'os.replace'): 1,
+    ('local_reader.py', 'write_token', 'tempfile.mkstemp'): 1,
+    ('menu_ui.py', '_start_curses', 'os.open'): 1,
+    ('orders_import.py', '_save_orders_locked', '.mkdir'): 1,
+    ('orders_import.py', 'import_orders', '.mkdir'): 1,
+    ('output.py', '<module>', 'cmd:install'): 2,
+    ('output.py', 'width', 'shutil.get_terminal_size'): 1,
+    ('profiles/builds.py', '_build_once', '.unlink'): 1,
+    ('profiles/builds.py', '_build_once', 'open'): 1,
+    ('profiles/builds.py', '_build_once', 'os.replace'): 1,
+    ('profiles/builds.py', '_build_once', 'shutil.copytree'): 2,
+    ('profiles/builds.py', '_extract', '.mkdir'): 2,
+    ('profiles/builds.py', '_extract', '.open'): 1,
+    ('profiles/builds.py', '_extract', 'open'): 1,
+    ('profiles/builds.py', '_forget_old_pc', '.unlink'): 1,
+    ('profiles/builds.py', '_receive', 'open'): 1,
+    ('profiles/builds.py', '_rmtree', '.unlink'): 1,
+    ('profiles/builds.py', '_rmtree', 'shutil.rmtree'): 1,
+    ('profiles/builds.py', 'record_installed', '.unlink'): 1,
+    ('profiles/builds.py', 'store_upload', 'os.replace'): 3,
+    ('profiles/builds.py', 'store_upload', 'tempfile.mkdtemp'): 1,
+    ('profiles/generate.py', '_build_orca', '.mkdir'): 1,
+    ('profiles/generate.py', '_write', '.mkdir'): 1,
+    ('profiles/generate.py', '_write', 'open'): 2,
+    ('profiles/generate.py', 'build_all', '.mkdir'): 1,
+    ('profiles/lines.py', '_corrupt', '.replace'): 1,
+    ('profiles/updates.py', 'classify', '.mkdir'): 1,
+    ('profiles/updates.py', 'view', '.unlink'): 3,
+    ('profiles/updates.py', 'view', 'shutil.copyfile'): 1,
+    ('profiles/updates.py', 'view', 'shutil.copytree'): 1,
+    ('reader_config.py', '_read_all', 'os.open'): 1,
+    ('reader_config.py', '_write_all', '.mkdir'): 1,
+    ('reader_config.py', '_write_all', 'os.replace'): 1,
+    ('reader_config.py', '_write_all', 'os.unlink'): 1,
+    ('reader_config.py', '_write_all', 'tempfile.mkstemp'): 1,
+    ('reader_flash.py', '_open', '.open'): 1,
+    ('reader_flash.py', 'drop_pending', '.unlink'): 1,
+    ('reader_flash.py', 'write_pending', 'os.open'): 2,
+    ('reader_setup.py', '_give', 'os.chown'): 3,
+    ('reader_setup.py', '_give', 'os.walk'): 1,
+    ('reader_setup.py', 'find_pio', 'shutil.which'): 1,
+    ('reader_setup.py', 'flash', 'shutil.copytree'): 1,
+    ('reader_setup.py', 'flash', 'shutil.ignore_patterns'): 1,
+    ('reader_setup.py', 'flash', 'shutil.rmtree'): 1,
+    ('reader_setup.py', 'flash', 'tempfile.mkdtemp'): 1,
+    ('reader_setup.py', 'write_private', '.unlink'): 1,
+    ('reader_setup.py', 'write_private', 'os.open'): 1,
+    ('reader_setup.py', 'write_private', 'os.replace'): 1,
+    ('reader_tokens.py', 'SeenStore.read', 'os.open'): 1,
+    ('reader_tokens.py', 'TokenStore._read', 'os.open'): 1,
+    ('reader_tokens.py', 'offered_build', 'open'): 1,
+    ('release.py', 'Fetcher._open', '.open'): 1,
+    ('release.py', 'Fetcher.save', 'open'): 1,
+    ('release.py', 'fetch', '.mkdir'): 1,
+    ('release.py', 'fetch', '.unlink'): 1,
+    ('release.py', 'fetch', '.write_bytes'): 2,
+    ('release.py', 'file_sha256', 'open'): 1,
+    ('release.py', 'keep', '.mkdir'): 1,
+    ('release.py', 'keep', 'os.replace'): 1,
+    ('release.py', 'keep', 'shutil.copyfile'): 1,
+    ('release.py', 'keep', 'shutil.rmtree'): 2,
+    ('release.py', 'read_token', 'open'): 1,
+    ('report.py', '_storage_section', 'shutil.disk_usage'): 1,
+    ('report.py', 'collect', '.mkdir'): 2,
+    ('report.py', 'collect', '.unlink'): 1,
+    ('report.py', 'collect', 'os.open'): 1,
+    ('report.py', 'collect', 'os.replace'): 1,
+    ('report.py', 'collect', 'shutil.copyfile'): 1,
+    ('report.py', 'prune', '.unlink'): 1,
+    ('setup_console/backup_tab.py', 'routes.forget', 'shutil.rmtree'): 1,
+    ('setup_console/backup_tab.py', 'routes.upload_zip', '.mkdir'): 1,
+    ('setup_console/backup_tab.py', 'routes.upload_zip', 'os.open'): 1,
+    ('setup_console/backup_tab.py', 'routes.upload_zip', 'os.replace'): 1,
+    ('setup_console/backup_tab.py', 'routes.upload_zip', 'shutil.rmtree'): 4,
+    ('setup_console/enterprise_tab.py', 'routes.siem_test._run_unsigned', '.open'): 1,
+    ('share_queue.py', '_write', '.unlink'): 1,
+    ('spools_cli.py', 'cmd_spool_label', '.write_text'): 1,
+    ('station/beep.py', 'beep_device', 'open'): 1,
+    ('station/ota.py', '_write_request', '.mkdir'): 1,
+    ('station/ota.py', '_write_request', 'os.open'): 1,
+    ('station/ota.py', '_write_request', 'os.replace'): 1,
+    ('station/pair_apply.py', '_open_folder', 'os.open'): 1,
+    ('station/pair_apply.py', '_remove', 'os.unlink'): 1,
+    ('station/pair_apply.py', '_remove', 'shutil.rmtree'): 1,
+    ('station/pair_apply.py', 'read_drop', 'os.open'): 1,
+    ('station/pair_request.py', 'write_drop', '.mkdir'): 1,
+    ('station/pair_request.py', 'write_drop', 'os.open'): 1,
+    ('station/pair_request.py', 'write_drop', 'os.replace'): 1,
+    ('station/panel.py', 'fw_version', 'open'): 1,
+    ('station/panel.py', 'open_panel', '.open'): 1,
+    ('station/panel_setup.py', '_set_aside', 'os.replace'): 1,
+    ('station/panel_setup.py', 'forget_token', '.unlink'): 1,
+    ('station/panel_setup.py', 'store_token', '.mkdir'): 1,
+    ('station/panel_setup.py', 'store_token', 'os.replace'): 1,
+    ('station/panel_setup.py', 'store_token', 'os.unlink'): 1,
+    ('station/panel_setup.py', 'store_token', 'tempfile.mkstemp'): 1,
+    ('station/scale.py', 'find_scale', 'open'): 1,
+    ('station/scale.py', 'scale_loop', 'os.open'): 1,
+    ('station/server_api.py', 'save_pairing', '.mkdir'): 1,
+    ('station/server_api.py', 'save_pairing', 'os.chmod'): 2,
+    ('station/server_api.py', 'save_pairing', 'os.chown'): 5,
+    ('station/server_api.py', 'save_pairing', 'os.open'): 1,
+    ('station/settings.py', 'Store._read', 'os.open'): 1,
+    ('station/settings.py', 'Store._remove', 'os.unlink'): 1,
+    ('station/settings.py', 'Store._write', '.mkdir'): 1,
+    ('station/settings.py', 'Store._write', 'os.replace'): 1,
+    ('station/settings.py', 'Store._write', 'os.unlink'): 1,
+    ('station/settings.py', 'Store._write', 'tempfile.mkstemp'): 1,
+    ('station/state.py', 'ensure_cert', '.mkdir'): 1,
+    ('station/state.py', 'usb_vendor', 'open'): 1,
+    ('station/voice.py', '_sha256', 'open'): 1,
+    ('station/voice.py', 'fetch', '.mkdir'): 1,
+    ('station/voice.py', 'fetch', '.unlink'): 2,
+    ('station/voice.py', 'fetch', 'open'): 1,
+    ('station/voice.py', 'fetch', 'os.chmod'): 1,
+    ('station/voice.py', 'fetch', 'os.replace'): 1,
+    ('station_client.py', 'pin_set', '.mkdir'): 1,
+    ('storage.py', '_write', '.mkdir'): 1,
+    ('storage.py', '_write', 'os.open'): 1,
+    ('storage.py', '_write', 'os.replace'): 3,
+    ('storage.py', '_write', 'os.unlink'): 1,
+    ('storage.py', 'load', 'os.open'): 1,
+    ('tagsources.py', '_get', '.open'): 1,
+    ('trusted.py', '_locked', 'open'): 1,
+    ('updates.py', '_atomic_write', '.unlink'): 1,
+    ('updates.py', '_atomic_write', 'os.open'): 1,
+    ('updates.py', '_atomic_write', 'os.replace'): 1,
+    ('updates.py', '_download', 'shutil.rmtree'): 2,
+    ('updates.py', '_fsync_dir', 'os.open'): 1,
+    ('updates.py', '_install', '.mkdir'): 1,
+    ('updates.py', '_install', 'shutil.rmtree'): 2,
+    ('updates.py', '_prune', 'shutil.rmtree'): 1,
+    ('updates.py', '_remove_units_left_behind', '.unlink'): 1,
+    ('updates.py', '_retire_feed_file', 'os.replace'): 1,
+    ('updates.py', 'hardware_feed', '.mkdir'): 1,
+    ('updates.py', 'printers_idle', 'open'): 1,
+    ('voice_state.py', '_read', 'os.open'): 1,
+    ('voice_state.py', '_set_aside', 'os.replace'): 1,
+    ('web/event_outbox.py', 'Outbox._load', 'os.replace'): 1,
+    ('web/event_outbox.py', 'Outbox._write', '.mkdir'): 1,
+    ('web/event_outbox.py', 'Outbox._write', 'os.unlink'): 1,
+    ('web/push.py', 'Store._save', '.mkdir'): 1,
+    ('web/push.py', 'Store._save', 'os.replace'): 1,
+    ('web/push.py', 'Store._save', 'os.unlink'): 1,
+    ('web/push.py', 'vapid', '.mkdir'): 1,
+    ('web/push.py', 'vapid', 'os.open'): 1,
+    ('web/push.py', 'vapid', 'os.replace'): 1,
+    ('web/slots.py', 'KitApi._refuse', '.unlink'): 1,
+    ('web/slots.py', 'pair_token', '.mkdir'): 1,
+}
+
+
+SAFE_BASES = {"safe_fs", "nofollow", "tarfile", "zipfile", "webbrowser", "Image", "urllib", "socket", "ssl", "gzip",
+              "lzma", "bz2", "codecs", "wave", "subprocess", "json", "re", "time", "sys", "importlib", "resources"}
+FILE_CMDS = {"chown", "chmod", "chgrp", "rm", "mv", "cp", "ln", "install", "mkdir", "setfacl", "tar", "touch",
+             "truncate", "rsync", "unzip", "dd", "tee", "sed", "rmdir", "mktemp"}
+
+
+def _aliases(tree: ast.AST) -> dict[str, str]:
+    """Names a module binds to os/shutil/io/tempfile/sqlite3 functions or modules: `from os import chmod as c` maps c
+    to os.chmod, `import os as o` maps o to os."""
+    out: dict[str, str] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and n.module in ("os", "shutil", "io", "tempfile", "sqlite3", "builtins"):
+            for a in n.names:
+                out[a.asname or a.name] = f"{n.module}.{a.name}"
+        elif isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name in ("os", "shutil", "io", "tempfile", "sqlite3") and a.asname:
+                    out[a.asname] = a.name
+    return out
+
+
+def _op(mod: str, attr: str) -> str | None:
+    if mod == "os":
+        return f"os.{attr}" if attr in OS_OPS else None
+    if mod == "shutil":
+        return f"shutil.{attr}"
+    if mod in ("io", "builtins"):
+        return f"{mod}.open" if attr == "open" else None
+    if mod == "tempfile":
+        return f"tempfile.{attr}" if attr in TMP_OPS else None
+    if mod == "sqlite3":
+        return "sqlite3.connect" if attr == "connect" else None
+    return None
+
+
+def _command(c: ast.Call) -> str | None:
+    """A file-changing program run with a literal argument list: subprocess.run(["chown", ...]), ex.cmd(["chmod", ...])."""
+    for arg in c.args:
+        if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts and isinstance(arg.elts[0], ast.Constant) \
+                and isinstance(arg.elts[0].value, str) and arg.elts[0].value.rsplit("/", 1)[-1] in FILE_CMDS:
+            return "cmd:" + arg.elts[0].value.rsplit("/", 1)[-1]
+    return None
+
+
+def _classify(c: ast.Call, aliases: dict[str, str] | None = None) -> str | None:
+    aliases = aliases or {}
+    cmd = _command(c)
+    if cmd:
+        return cmd
     f = c.func
     if isinstance(f, ast.Name):
-        return "open" if f.id == "open" else None
+        if f.id == "open":
+            return "open"
+        full = aliases.get(f.id)
+        if full and "." in full:
+            return _op(*full.split(".", 1))
+        return None
     if not isinstance(f, ast.Attribute):
         return None
     base = f.value.id if isinstance(f.value, ast.Name) else None
     a = f.attr
-    if base == "os" and a in OS_OPS:
-        if {k.arg for k in c.keywords} & {"dir_fd", "src_dir_fd", "dst_dir_fd"}:
+    base = aliases.get(base, base) if base else base
+    if base in ("os", "shutil", "io", "builtins", "tempfile", "sqlite3"):
+        if base == "os" and a in OS_OPS and {k.arg for k in c.keywords} & {"dir_fd", "src_dir_fd", "dst_dir_fd"}:
             return None                                       # relative to a descriptor
-        return f"os.{a}"
-    if base == "shutil":
-        return f"shutil.{a}"
-    if base == "sqlite3" and a == "connect":
-        return "sqlite3.connect"
-    if base == "tempfile" and a in TMP_OPS:
-        return f"tempfile.{a}"
-    if base in ("os", "shutil", "sqlite3", "tempfile", "subprocess", "json", "re", "time"):
+        return _op(base, a)
+    if base in SAFE_BASES:
         return None
-    if a in PATH_OPS:
+    if a in PATH_OPS or a == "open":
         return f".{a}"
     if a in ("rename", "replace") and len(c.args) == 1 and not c.keywords:    # Path.rename/replace(target)
         return f".{a}"
     return None
 
 
-def _sites() -> collections.Counter:
+def _sites_in(src: str, mod: str = "<snippet>") -> collections.Counter:
     found: collections.Counter = collections.Counter()
-    for mod in ROOT_MODULES:
-        def visit(node, qual):
-            for ch in ast.iter_child_nodes(node):
-                q = qual
-                if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    q = f"{qual}.{ch.name}" if qual else ch.name
-                if isinstance(ch, ast.Call):
-                    op = _classify(ch)
-                    if op:
-                        found[(mod, q or "<module>", op)] += 1
-                visit(ch, q)
-        visit(ast.parse((PKG / mod).read_text(encoding="utf-8")), "")
+    tree = ast.parse(src)
+    aliases = _aliases(tree)
+
+    def visit(node, qual):
+        for ch in ast.iter_child_nodes(node):
+            q = qual
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                q = f"{qual}.{ch.name}" if qual else ch.name
+            if isinstance(ch, ast.Call):
+                op = _classify(ch, aliases)
+                if op:
+                    found[(mod, q or "<module>", op)] += 1
+            visit(ch, q)
+    visit(tree, "")
     return found
 
 
-def test_p1_every_path_based_file_operation_in_root_code_is_listed_with_its_reason():
-    found = _sites()
-    new = {k: n for k, n in found.items() if ALLOW.get(k, (0, ""))[0] != n}
-    gone = {k: v[0] for k, v in ALLOW.items() if k not in found}
-    assert new == {}, ("path-based file operations in root code that are not listed (go through safe_fs or a folder "
-                       "descriptor, or list them with the reason they are safe):\n"
+def _all_modules() -> list[str]:
+    """Every module of the package (root's command line imports nearly all of them), the vendored copies aside."""
+    return sorted(p.relative_to(PKG).as_posix() for p in PKG.rglob("*.py") if "_vendor" not in p.parts)
+
+
+def _sites() -> collections.Counter:
+    found: collections.Counter = collections.Counter()
+    for mod in _all_modules():
+        found += _sites_in((PKG / mod).read_text(encoding="utf-8"), mod)
+    return found
+
+
+def _listed() -> dict[tuple[str, str, str], tuple[int, str]]:
+    out = dict(ALLOW)
+    for (mod, qual, op), n in OTHER_SITES.items():
+        out[(mod, qual, op)] = (n, MODULE_REASON[mod])
+    return out
+
+
+def test_p1_every_path_based_file_operation_in_the_package_is_listed_with_its_reason():
+    found, listed = _sites(), _listed()
+    new = {k: n for k, n in found.items() if listed.get(k, (0, ""))[0] != n}
+    gone = {k: v[0] for k, v in listed.items() if k not in found}
+    assert new == {}, ("path-based file operations that are not listed (go through safe_fs or a folder descriptor, "
+                       "or list them with the reason they are safe):\n"
                        + "\n".join(f"  {m}:{q} {op} x{n}" for (m, q, op), n in sorted(new.items())))
-    assert gone == {}, f"listed but no longer there (take them off ALLOW): {sorted(gone)}"
-    assert all(reason.strip() for _n, reason in ALLOW.values())
+    assert gone == {}, f"listed but no longer there (take them off the lists): {sorted(gone)}"
+    assert all(reason.strip() for _n, reason in listed.values())
+    assert set(MODULE_REASON) == {m for m, _q, _o in OTHER_SITES}
+
+
+@pytest.mark.parametrize("snippet", [
+    "def f(p):\n    p.open('w')\n",
+    "import io\ndef f(p):\n    io.open(p, 'w')\n",
+    "from os import chmod\ndef f(p):\n    chmod(p, 0o777)\n",
+    "import subprocess\ndef f(p):\n    subprocess.run(['chown', 'root', str(p)])\n",
+    "import os as o\ndef f(p):\n    o.chown(p, 0, 0)\n",
+    "from shutil import copyfile as cp\ndef f(a, b):\n    cp(a, b)\n",
+    "def f(ex, p):\n    ex.cmd(['/bin/chmod', '600', str(p)])\n",
+])
+def test_p1_the_classifier_sees_path_io_aliased_and_command_file_operations(snippet):
+    assert sum(_sites_in(snippet).values()) >= 1, snippet
 
 
 def test_p1_the_event_store_has_no_path_based_operation_left_on_posix():
