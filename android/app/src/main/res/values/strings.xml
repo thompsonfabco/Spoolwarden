@@ -4727,6 +4727,8 @@
     <!-- 1=address -->
     <string name="check_reader_cert_changed">The Label Reader at %1$s presents a different certificate than the one the Hub trusts.</string>
     <string name="check_reader_cert_fix">Press Test in Settings > Label Reader to trust the new certificate.</string>
+    <string name="check_spoolman_open">Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.</string>
+    <string name="check_spoolman_open_fix">To keep it to this machine, set spoolman.host to 127.0.0.1 in /etc/filament-kit/config.json, then: sudo spoolwarden modules apply (printers and other machines then can\'t reach Spoolman directly).</string>
     <string name="devices_kind_phone">Phone</string>
     <string name="devices_kind_pc">Slicer Sync PC</string>
     <string name="devices_kind_station">Weigh Station</string>
@@ -6468,6 +6470,23 @@
     <string name="event_auth_setup_code_used">The setup code was used in place of a sign-in (%1$s).</string>
     <!-- 1=state -->
     <string name="event_enterprise_setup_code_fallback">The setup code fallback was turned %1$s at the Hub.</string>
+    <!-- 1=count 2=reason -->
+    <string name="event_siem_gap">%1$d events were not sent to the SIEM (%2$s).</string>
+    <!-- 1=head_id -->
+    <string name="event_siem_anchor">Audit chain anchor sent to the SIEM (event %1$s).</string>
+    <!-- 1=kind -->
+    <string name="event_audit_rejected">A security event was refused by the event store: %1$s.</string>
+    <!-- 1=waiting -->
+    <string name="check_siem_ok">SIEM forwarding working (%1$s events waiting)</string>
+    <!-- 1=count 2=waiting -->
+    <string name="check_siem_failing">SIEM forwarding failing (%1$d attempts in a row, %2$s events waiting; they are kept and sent again)</string>
+    <string name="check_siem_fix">check the SIEM target under Enterprise, SIEM Forwarding</string>
+    <!-- 1=count -->
+    <string name="check_siem_not_delivered">SIEM forwarding: %1$d events never reached the SIEM (see the siem.gap events)</string>
+    <string name="check_siem_no_tls">SIEM syslog is sent without TLS</string>
+    <string name="check_siem_no_tls_fix">turn on Use TLS for Syslog under Enterprise, SIEM Forwarding</string>
+    <!-- 1=reason -->
+    <string name="check_siem_unknown">SIEM forwarding state could not be read (%1$s)</string>
     <string name="ent_subtab_legend">Enterprise section</string>
     <string name="ent_tab_overview">Overview &amp; Toggles</string>
     <string name="ent_tab_users">Users &amp; Roles</string>
@@ -6506,7 +6525,7 @@
     <string name="ent_toggle_saml_sso">SAML 2.0 single sign-on</string>
     <string name="ent_toggle_saml_sso_hint">Allow sign-in via an external SAML identity provider.</string>
     <string name="ent_toggle_activity_audit">User activity audit</string>
-    <string name="ent_toggle_activity_audit_hint">Record sign-ins, policy updates and certificate changes.</string>
+    <string name="ent_toggle_activity_audit_hint">Record inventory and other activity events. Sign-ins and security, user, role, policy and certificate changes are always recorded.</string>
     <string name="ent_toggle_cert_management">Certificate management</string>
     <string name="ent_toggle_cert_management_hint">Inspect, renew and upload TLS and Enterprise CA certificates.</string>
     <string name="ent_toggles_saved">Capabilities saved.</string>
@@ -6625,6 +6644,14 @@
     <string name="ent_act_csv_failed">Could not export CSV: %1$s</string>
     <string name="ent_signin_mfa_required">Multi-factor authentication code required.</string>
     <string name="ent_signin_password_change_required">You must change your password before signing in.</string>
+    <string name="ent_client_login_title">Allow this sign-in?</string>
+    <!-- 1=client 2=port 3=user -->
+    <string name="ent_client_login_ask">A program on this computer (%1$s, local port %2$s) asks to sign in as %3$s.</string>
+    <!-- 1=user -->
+    <string name="ent_client_login_ask_app">The Spoolwarden app on your phone asks to sign in as %1$s.</string>
+    <string name="ent_client_login_warn">Allow it only if you started this sign-in yourself just now.</string>
+    <string name="ent_client_login_allow">Allow</string>
+    <string name="ent_client_login_cancel">Cancel</string>
     <string name="ent_toggle_allow_legacy_device_tokens">Allow legacy device tokens</string>
     <string name="ent_toggle_allow_legacy_device_tokens_hint">Accept older paired device bearer tokens alongside user sessions.</string>
     <string name="ent_toggle_mfa_enabled">Multi-factor authentication (MFA)</string>
@@ -6749,7 +6776,7 @@
     <string name="ent_siem_format">Event format</string>
     <string name="ent_siem_format_json">JSON</string>
     <string name="ent_siem_format_cef">CEF (Common Event Format)</string>
-    <string name="ent_siem_retention_days">Local audit retention (days)</string>
+    <string name="ent_siem_retention_days">Local audit retention in days (0: as long as the event history)</string>
     <string name="ent_siem_saved">SIEM settings saved.</string>
     <string name="ent_siem_test_btn">Test SIEM</string>
     <string name="ent_siem_test_ok">Test SIEM event delivered.</string>

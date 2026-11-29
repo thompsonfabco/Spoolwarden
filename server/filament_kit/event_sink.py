@@ -19,11 +19,12 @@ import logging
 import secrets
 import threading
 
-from . import events
+from . import event_kinds, events
 
 log = logging.getLogger("filament_kit.event_sink")
 
 HUB = {"type": "hub"}
+REJECTED = "enterprise.audit_rejected"
 _actor: contextvars.ContextVar = contextvars.ContextVar("event_actor", default=None)
 _batch: contextvars.ContextVar = contextvars.ContextVar("event_batch", default=None)
 _spool_extra: contextvars.ContextVar = contextvars.ContextVar("event_spool_extra", default=None)
@@ -54,7 +55,18 @@ class StoreSink(NullSink):
     def write(self, kind, subject, actor=None, data=None, **kw):
         try:
             return self.store.write(kind, subject, actor or current_actor(), data, **kw)
-        except (events.EventError, OSError) as e:
+        except events.EventError as e:
+            if not event_kinds.is_security(kind) or kind == REJECTED:
+                log.warning("event %s not written: %s", kind, e)
+                return None
+            # a security event the store refuses is never dropped in silence: the refusal is itself recorded
+            log.error("security event %s refused by the event store: %s", kind, e)
+            try:
+                return self.store.write(REJECTED, HUB, HUB, {"rejected": str(kind)[:64], "error": str(e)[:300]})
+            except (events.EventError, OSError) as e2:
+                log.error("the refusal of security event %s could not be recorded either: %s", kind, e2)
+                return None
+        except OSError as e:
             log.warning("event %s not written: %s", kind, e)
             return None
 
@@ -124,7 +136,9 @@ def held():
 
 
 def _should_audit(kind: str) -> bool:
-    if kind == "enterprise.policy_changed" or str(kind).startswith("auth."):
+    """Security kinds (event_kinds.is_security: sign-ins, users, roles, policy, sessions, SSO, certificates, the
+    audit trail itself) are always recorded; the activity-audit switch governs only the other kinds."""
+    if event_kinds.is_security(kind):
         return True
     try:
         from . import enterprise
@@ -136,11 +150,11 @@ def _should_audit(kind: str) -> bool:
     return True
 
 
-def _write(kind, subject, actor, data, kw):
+def _write(kind, subject, actor, data, kw, to=None):
     if not _should_audit(kind):
         return None
     try:
-        ev = _sink.write(kind, subject, actor, data, **kw)
+        ev = (to or _sink).write(kind, subject, actor, data, **kw)
     except Exception:  # noqa: BLE001
         log.exception("event %s not written", kind)
         return None
@@ -229,6 +243,16 @@ def batch_scope():
 
 def current_batch() -> str:
     return _batch.get() or ""
+
+
+def emit_stored(kind: str, subject, data: dict | None = None, *, actor=None, **kw):
+    """`emit` for code that also runs where no sink is given: the root setup helper and its jobs, the backup. Without a
+    sink the event store is written directly (as the command line as root does), so the event is kept, follows the
+    audit rules and reaches the SIEM (the Hub forwards from the store)."""
+    if type(_sink) is NullSink:                       # nothing given: this process writes the store itself
+        actor = actor or current_actor()
+        return _write(kind, subject, actor, data, kw, StoreSink())
+    return emit(kind, subject, data, actor=actor, **kw)
 
 
 def emit(kind: str, subject, data: dict | None = None, *, actor=None, **kw):

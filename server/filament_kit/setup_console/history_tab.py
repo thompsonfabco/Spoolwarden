@@ -19,7 +19,8 @@ import io
 import anyio
 from starlette.responses import Response, StreamingResponse
 
-from .. import alerts_api, csv_io, event_sink, events, health, redact, trusted, undo
+from .. import alerts_api, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
+from ..enterprise.sessions import SESSION_COOKIE
 from ..spoolman import SpoolmanError
 from .texts import say
 
@@ -125,7 +126,7 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
         page = events.read(
             since=since_id,
             limit=1000,
-            kinds=("auth.", "enterprise.", "cert."),
+            kinds=event_kinds.SECURITY_PREFIXES,
             since_at=since_dt,
             activity=True,
         )
@@ -141,30 +142,23 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
     all_events.reverse()
     from .. import enterprise
     ent_on = enterprise.is_enabled()
-    if ent_on:
-        all_events = enterprise.siem.hash_chain_events(all_events)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     if ent_on:
-        writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details", "prev_hash", "entry_hash"))
+        # the hashes the store gave each event when it was written, and the fields they cover (`payload`), so the
+        # chain can be checked against an anchor the SIEM holds (siem.verify_chain); an edited event no longer matches
+        writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details", "prev_hash", "entry_hash",
+                         "payload"))
     else:
         writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details"))
+    from ..enterprise import siem
     for ev in all_events:
-        actor = ev.get("actor") or {}
-        subject = ev.get("subject") or {}
-        title, text = alerts_api.words(ev)
-        details = text or title
-        row = [
-            _safe_csv_cell(ev.get("id", "")),
-            _safe_csv_cell(ev.get("at", "")),
-            _safe_csv_cell(ev.get("kind", "")),
-            _safe_csv_cell(actor.get("name") or actor.get("id") or actor.get("type") or ""),
-            _safe_csv_cell(subject.get("name") or subject.get("id") or ""),
-            _safe_csv_cell(details),
-        ]
+        cells = siem.export_cells(ev)           # every shown column built from hashed fields: verify rebuilds them
+        row = [cells[k] for k in siem.EXPORT_COLUMNS]
         if ent_on:
             row.append(_safe_csv_cell(ev.get("prev_hash", "")))
             row.append(_safe_csv_cell(ev.get("entry_hash", "")))
+            row.append(_safe_csv_cell(events.chain_payload(ev) if ev.get("entry_hash") else ""))
         writer.writerow(row)
     return buf.getvalue()
 
@@ -350,7 +344,7 @@ def routes(page) -> list[tuple]:
     async def report_start(request, body):
         req = {"op": "job", "name": "report", "code": body.get("code", "")}
         if getattr(request.state, "enterprise_user", None) is not None:
-            req["enterprise_session"] = request.cookies.get("fk_session", "")
+            req["enterprise_session"] = request.cookies.get(SESSION_COOKIE, "")
         await page._helper(req)
         page.audit(request, "Hub report started")
         return {"ok": True, "name": "report"}
@@ -358,7 +352,7 @@ def routes(page) -> list[tuple]:
     async def _serve_report(request, code):
         req = {"op": "report_open", "code": code}
         if getattr(request.state, "enterprise_user", None) is not None:
-            req["enterprise_session"] = request.cookies.get("fk_session", "")
+            req["enterprise_session"] = request.cookies.get(SESSION_COOKIE, "")
         reply, fh = await page._helper_file(req)
         name = reply["download"]
         page.audit(request, f"Hub report {name} downloaded")

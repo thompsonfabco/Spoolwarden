@@ -647,10 +647,26 @@ class Loop:
         check_humidity(self.sink, (config.load().get("station") or {}).get("url"), devs, bambu=bambu)
 
     def _prune(self) -> None:
-        """Delete month files older than `events.keep_days` once a day (the only caller of the store's prune)."""
+        """Delete month files older than `events.keep_days` once a day (the only caller of the store's prune); with
+        the Enterprise module on, the audit retention (`siem.retention_days`) when it is shorter (keep_days_now)."""
         from . import events
         now = self._clock()
         if self._last_prune is not None and now - self._last_prune < PRUNE_EVERY:
             return
         self._last_prune = now
-        events.prune(config.keep_days(config.load()))
+        events.prune(keep_days_now(config.load()))
+
+
+def keep_days_now(cfg: dict) -> int:
+    """The days the event store keeps: `events.keep_days`, or the Enterprise audit retention (`siem.retention_days`)
+    when the module is on and that is set and shorter (the store keeps at least events.KEEP_MIN days either way)."""
+    keep = config.keep_days(cfg)
+    try:
+        from . import enterprise
+        if enterprise.is_enabled(cfg):
+            retention = int((enterprise.policy.load_policy().get("siem") or {}).get("retention_days") or 0)
+            if retention > 0:
+                keep = min(keep, retention)
+    except Exception:  # noqa: BLE001 - an unreadable policy keeps the setting events.keep_days
+        log.warning("the audit retention could not be read; events.keep_days applies", exc_info=True)
+    return keep

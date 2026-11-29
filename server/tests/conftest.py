@@ -6,6 +6,8 @@ import socket
 import pytest
 
 from fakes import spoolman_fake
+# a skip, skipif or xfail in test_enterprise_*.py fails the run (enterprise_no_skip.py)
+from enterprise_no_skip import pytest_make_collect_report, pytest_runtest_makereport  # noqa: F401
 
 
 @pytest.fixture(autouse=True)

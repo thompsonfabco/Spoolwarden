@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .. import __version__, config, demo
-from ..pairing import _write_atomic, make_state_dir
+from ..pairing import _root_safe, _write_atomic, make_state_dir
 from . import hardware, layout, status
 
 FORMAT = "1"
@@ -310,6 +310,36 @@ def save(serial: str, data: bytes, model) -> Path:
     make_state_dir(d)
     path = d / file_name(model)
     _write_atomic(path, data, 0o644, state_owned=True)
+    if _root_safe():
+        _drop_old_as_root(d)
+        return path
     for old in sorted(d.glob("printer-report-*.xml"), key=lambda p: _age_key(p.name))[:-KEEP]:
         old.unlink(missing_ok=True)
     return path
+
+
+def _drop_old_as_root(d: Path) -> None:
+    """Root's cleanup of the reports beyond KEEP: the folder opened without following a link (a folder swapped for one
+    after the write is refused) and each old report, a regular file there, removed by name through that descriptor."""
+    import fnmatch
+    import os
+    import stat
+
+    from .. import nofollow, safe_fs
+    dfd = safe_fs.open_dir_of(d)
+    try:
+        rfd = safe_fs.reopen_dir(dfd, d)
+        try:
+            names = [n for n in os.listdir(rfd) if fnmatch.fnmatchcase(n, "printer-report-*.xml")]
+        finally:
+            os.close(rfd)
+        for name in sorted(names, key=_age_key)[:-KEEP]:
+            st = nofollow.lstat_at(name, dfd)
+            if st is None or not stat.S_ISREG(st.st_mode):
+                continue            # a link or anything else: left as it is
+            try:
+                os.unlink(name, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(dfd)

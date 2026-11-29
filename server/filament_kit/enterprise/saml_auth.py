@@ -34,10 +34,15 @@ SIG_ALG_RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 REQUEST_TTL_S = 600
 CLOCK_SKEW_S = 120
 MAX_STATE_ENTRIES = 1000
+MAX_PENDING_PER_CLIENT = 20     # pending sign-ins one client address may hold; its own oldest goes first
 
 
 class SamlError(Exception):
     """Raised when SAML metadata, request, or assertion validation fails."""
+
+
+class PendingLimit(SamlError):
+    """Every pending sign-in slot is held by other clients' live requests: refuse, never evict theirs."""
 
 
 def _requests_path() -> Path:
@@ -209,7 +214,8 @@ def parse_idp_metadata(xml_text: str) -> dict:
     }
 
 
-def _parse_state_xml(raw: bytes) -> tuple[dict[str, float], dict[str, float]]:
+def _parse_state_xml(raw: bytes, owners: dict[str, str] | None = None) -> tuple[dict[str, float], dict[str, float]]:
+    """The pending request ids and seen assertion ids; `owners`, when given, is filled with each request's client."""
     if not raw.strip():
         return {}, {}
     try:
@@ -221,6 +227,8 @@ def _parse_state_xml(raw: bytes) -> tuple[dict[str, float], dict[str, float]]:
         rid = el.attrib.get("id", "")
         if rid:
             reqs[rid] = float(el.attrib.get("expires_at", "0"))
+            if owners is not None and el.attrib.get("client"):
+                owners[rid] = el.attrib["client"]
     assertions: dict[str, float] = {}
     for el in root.findall("assertion"):
         aid = el.attrib.get("id", "")
@@ -229,10 +237,12 @@ def _parse_state_xml(raw: bytes) -> tuple[dict[str, float], dict[str, float]]:
     return reqs, assertions
 
 
-def _render_state_xml(reqs: dict[str, float], assertions: dict[str, float]) -> bytes:
+def _render_state_xml(reqs: dict[str, float], assertions: dict[str, float], owners: dict[str, str] | None = None) -> bytes:
     lines = ['<?xml version="1.0" encoding="utf-8"?>', '<saml-requests version="1">']
     for rid, exp in sorted(reqs.items()):
-        lines.append(f"  <req id={quoteattr(rid)} expires_at={quoteattr(repr(float(exp)))}/>")
+        owner = (owners or {}).get(rid, "")
+        client = f" client={quoteattr(owner)}" if owner else ""
+        lines.append(f"  <req id={quoteattr(rid)} expires_at={quoteattr(repr(float(exp)))}{client}/>")
     for aid, exp in sorted(assertions.items()):
         lines.append(f"  <assertion id={quoteattr(aid)} expires_at={quoteattr(repr(float(exp)))}/>")
     lines.append("</saml-requests>")
@@ -246,16 +256,52 @@ def _cap_entries(entries: dict[str, float], limit: int = MAX_STATE_ENTRIES) -> d
     return dict(kept)
 
 
-def _record_request_id(req_id: str, now: float) -> None:
+def pending_victim(aged: list[tuple[float, str, str]], client: str) -> str | None:
+    """A full pending-sign-in store must still let a new client in: the key to evict is the oldest entry of the client
+    holding the most entries (`aged` is (age, key, owner)); None when only the caller itself holds that many (the
+    caller is then refused). A flood from many addresses so costs the flooders their own entries, never a newcomer."""
+    counts: dict[str, int] = {}
+    for _, _, owner in aged:
+        counts[owner] = counts.get(owner, 0) + 1
+    if not counts:
+        return None
+    top = max(counts.values())
+    for _, key, owner in sorted(aged):
+        if counts[owner] == top and owner != client:
+            return key
+    return None
+
+
+def _admit_request(reqs: dict[str, float], owners: dict[str, str], client: str) -> None:
+    """Make room for one more of `client`'s requests (expired ones are already gone): first its own oldest beyond
+    MAX_PENDING_PER_CLIENT; when the store is still full, the oldest of the biggest holder (pending_victim)."""
+    mine = sorted((v, k) for k, v in reqs.items() if owners.get(k) == client)
+    while len(mine) >= MAX_PENDING_PER_CLIENT:
+        _, oldest = mine.pop(0)
+        reqs.pop(oldest, None)
+        owners.pop(oldest, None)
+    while len(reqs) >= MAX_STATE_ENTRIES:
+        victim = pending_victim([(v, k, owners.get(k, "")) for k, v in reqs.items()], client)
+        if victim is None:
+            raise PendingLimit("too many SAML sign-ins are in progress; try again in a few minutes")
+        reqs.pop(victim, None)
+        owners.pop(victim, None)
+
+
+def _record_request_id(req_id: str, now: float, client: str = "") -> None:
     path = _requests_path()
     with _locked_file(path):
-        reqs, assertions = _parse_state_xml(_read_nofollow(path))
+        owners: dict[str, str] = {}
+        reqs, assertions = _parse_state_xml(_read_nofollow(path), owners)
         reqs = {k: v for k, v in reqs.items() if now < v}
         assertions = {k: v for k, v in assertions.items() if now < v}
+        if client:
+            _admit_request(reqs, owners, client)
+            owners[req_id] = client
         reqs[req_id] = now + REQUEST_TTL_S
         reqs = _cap_entries(reqs)
         assertions = _cap_entries(assertions)
-        _write_atomic(path, _render_state_xml(reqs, assertions), 0o600)
+        _write_atomic(path, _render_state_xml(reqs, assertions, owners), 0o600)
 
 
 def _consume_request_id(req_id: str, now: float) -> bool:
@@ -263,11 +309,12 @@ def _consume_request_id(req_id: str, now: float) -> bool:
         return False
     path = _requests_path()
     with _locked_file(path):
-        reqs, assertions = _parse_state_xml(_read_nofollow(path))
+        owners: dict[str, str] = {}
+        reqs, assertions = _parse_state_xml(_read_nofollow(path), owners)
         exp = reqs.pop(req_id, None)
         reqs = _cap_entries({k: v for k, v in reqs.items() if now < v})
         assertions = _cap_entries({k: v for k, v in assertions.items() if now < v})
-        _write_atomic(path, _render_state_xml(reqs, assertions), 0o600)
+        _write_atomic(path, _render_state_xml(reqs, assertions, owners), 0o600)
         return exp is not None and now < exp
 
 
@@ -276,14 +323,15 @@ def _record_assertion_id(assertion_id: str, expires_at: float, now: float) -> No
         return
     path = _requests_path()
     with _locked_file(path):
-        reqs, assertions = _parse_state_xml(_read_nofollow(path))
+        owners: dict[str, str] = {}
+        reqs, assertions = _parse_state_xml(_read_nofollow(path), owners)
         reqs = _cap_entries({k: v for k, v in reqs.items() if now < v})
         assertions = {k: v for k, v in assertions.items() if now < v}
         if assertion_id in assertions:
             raise SamlError("SAML Assertion replay detected (duplicate AssertionID)")
         assertions[assertion_id] = max(expires_at, now + CLOCK_SKEW_S)
         assertions = _cap_entries(assertions)
-        _write_atomic(path, _render_state_xml(reqs, assertions), 0o600)
+        _write_atomic(path, _render_state_xml(reqs, assertions, owners), 0o600)
 
 
 def _build_redirect_url(
@@ -313,8 +361,9 @@ def _build_redirect_url(
     return f"{target_url}{sep}{query}"
 
 
-def build_authn_request(cfg: dict, relay_state: str = "") -> tuple[str, str]:
-    """Generate a SAML AuthnRequest redirect URL and store its `req_id` with a 600s TTL."""
+def build_authn_request(cfg: dict, relay_state: str = "", *, client: str = "") -> tuple[str, str]:
+    """Generate a SAML AuthnRequest redirect URL and store its `req_id` with a 600s TTL, held for `client` (the
+    caller's address; raises PendingLimit when every slot is another client's)."""
     entity_id, acs_url, _ = _sp_urls(cfg)
     idp_sso_url = (cfg.get("idp_sso_url") or "").strip()
     if not idp_sso_url:
@@ -324,7 +373,7 @@ def build_authn_request(cfg: dict, relay_state: str = "") -> tuple[str, str]:
     now = time.time()
     req_id = f"fk_{secrets.token_hex(16)}"
     issue_instant = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    _record_request_id(req_id, now)
+    _record_request_id(req_id, now, client)
 
     xml = (
         f'<samlp:AuthnRequest xmlns:samlp={quoteattr(SAMLP_NS)} xmlns:saml={quoteattr(SAML_NS)} '
@@ -483,6 +532,8 @@ def _hash_from_uri(uri: str | None):
     from cryptography.hazmat.primitives import hashes
 
     low = (uri or "").strip().lower()
+    if "#mgf1sha" in low:       # an xenc11:MGF algorithm (http://www.w3.org/2009/xmlenc11#mgf1sha256): its hash
+        low = low.replace("#mgf1sha", "#sha", 1)
     if not low or low.endswith("#sha1"):
         return hashes.SHA1()
     if low.endswith("#sha256"):
@@ -634,6 +685,15 @@ def _map_role(groups: list[str], cfg: dict) -> str:
     return str(cfg.get("default_role") or "viewer")
 
 
+def _one_assertion(el) -> None:
+    """A Response carries at most one Assertion or EncryptedAssertion, anywhere in it (nested in Extensions, Advice or
+    another Response included): a second one is how signature wrapping hides an unsigned subject, so it is refused."""
+    tags = (f"{{{SAML_NS}}}Assertion", f"{{{SAML_NS}}}EncryptedAssertion")
+    found = sum(1 for e in el.iter() if e.tag in tags)
+    if found > 1:
+        raise SamlError(f"SAML Response must carry exactly one Assertion (found {found})")
+
+
 def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     """Verify a base64-encoded SAMLResponse (XMLDSig, InResponseTo, Audience, Recipient, time window)."""
     demo.stop()
@@ -654,6 +714,7 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         root = etree.fromstring(raw_xml, parser=parser)
     except Exception as exc:
         raise SamlError(f"Invalid SAMLResponse payload: {exc}") from exc
+    _one_assertion(root)
 
     # If the Response itself is unsigned and contains an EncryptedAssertion, decrypt first so
     # XMLVerifier can verify the inner Assertion's signature.
@@ -663,6 +724,7 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
             pre_enc, parser, etree, allow_cbc=bool(cfg.get("allow_cbc_encryption", False))
         )
         root.replace(pre_enc, decrypted_el)
+        _one_assertion(root)
 
     verified = _verify_xml_signature(root, certs, XMLVerifier)
     signed_el = verified.signed_xml
@@ -684,6 +746,7 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
                     enc_assertion, parser, etree, allow_cbc=bool(cfg.get("allow_cbc_encryption", False))
                 )
                 signed_el.replace(enc_assertion, assertion)
+                _one_assertion(signed_el)
     else:
         raise SamlError("Signed SAML element must be Assertion or Response")
 
@@ -691,12 +754,13 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         raise SamlError("SAML Assertion missing")
 
     idp_entity_id = (cfg.get("idp_entity_id") or "").strip()
-    if idp_entity_id:
-        issuer_el = assertion.find(f"{{{SAML_NS}}}Issuer")
-        if issuer_el is None and is_response_signed:
-            issuer_el = signed_el.find(f"{{{SAML_NS}}}Issuer")
-        if issuer_el is None or (issuer_el.text or "").strip() != idp_entity_id:
-            raise SamlError("SAML Issuer mismatch")
+    if not idp_entity_id:
+        raise SamlError("SAML idp_entity_id is not configured")
+    issuer_el = assertion.find(f"{{{SAML_NS}}}Issuer")
+    if issuer_el is None and is_response_signed:
+        issuer_el = signed_el.find(f"{{{SAML_NS}}}Issuer")
+    if issuer_el is None or (issuer_el.text or "").strip() != idp_entity_id:
+        raise SamlError("SAML Issuer mismatch")
 
     subject = assertion.find(f"{{{SAML_NS}}}Subject")
     if subject is None:
@@ -781,7 +845,8 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     username = (attrs.get("uid") or attrs.get("username") or [name_id])[0]
 
     return {
-        "external_id": name_id,
+        "external_id": users.federated_external_id(idp_entity_id, name_id),
+        "name_id": name_id,
         "username": username,
         "display_name": display_name,
         "email": email,

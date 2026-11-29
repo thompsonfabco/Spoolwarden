@@ -402,7 +402,8 @@ class SetupPage:
         except Exception:
             trusted_nets = []
         if trusted_nets and any(addr in net for net in trusted_nets):
-            xff = request.headers.get("x-forwarded-for", "")
+            # every X-Forwarded-For line in order: a proxy that adds its own line puts it last, after the client's
+            xff = ",".join(request.headers.getlist("x-forwarded-for"))
             for part in reversed(xff.split(",")):
                 cand_str = part.strip()
                 if not cand_str:
@@ -451,8 +452,17 @@ class SetupPage:
         return False
 
     def _lan(self, request: Request) -> bool:
-        nets = lan.parse_lan((config.load().get("web") or {}).get("lan") or ())
-        return lan.is_lan(self._ip(request), nets)
+        cfg = config.load()
+        nets = lan.parse_lan((cfg.get("web") or {}).get("lan") or ())
+        # behind a trusted proxy (an Enterprise setting) the peer is the proxy: decide on the client it forwarded for
+        if "enterprise" not in modules.enabled(cfg):
+            return lan.is_lan(self._ip(request), nets)
+        try:
+            policy.load_policy()
+        except Exception:  # noqa: BLE001 - an unreadable policy cannot say who the proxies are: not home
+            log.warning("setup: the Enterprise policy cannot be read; refusing as not on the home network")
+            return False
+        return lan.is_lan(self._effective_client_ip(request), nets)
 
     def _host_ok(self, request: Request) -> bool:
         return host_ok(request, self.hosts)
@@ -643,7 +653,7 @@ class SetupPage:
 
                 user = None
                 if multiuser:
-                    sid = request.cookies.get("fk_session")
+                    sid = request.cookies.get(sessions.SESSION_COOKIE)
                     if sid:
                         user = await anyio.to_thread.run_sync(self._verify_session, sid)
                     request.state.enterprise_user = user
@@ -681,7 +691,7 @@ class SetupPage:
                     body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request)
 
                 if multiuser and user is not None:
-                    _ENTERPRISE_SESSION.set(request.cookies.get("fk_session", "") or "")
+                    _ENTERPRISE_SESSION.set(request.cookies.get(sessions.SESSION_COOKIE, "") or "")
                     if user.get("must_change_password") and path not in (
                         "/setup/api/auth/change-password",
                         "/setup/api/auth/mfa/enroll",
@@ -1280,6 +1290,14 @@ class SetupPage:
     # ---------- modules, addresses, the apply (root helper) ----------
     async def module(self, request: Request, body: dict):
         name, on = body.get("name"), body.get("on")
+        if on is False and name in modules.MODULES:      # the helper cannot reach the SIEM: the Hub tells it first
+            def notice():
+                from .enterprise import siem
+                cfg = config.load()
+                if name in modules.enabled(cfg):
+                    after = {**cfg, "modules": {n: True for n in modules.toggle(modules.enabled(cfg), name)[0]}}
+                    siem.notice_module_change(cfg, after)
+            await anyio.to_thread.run_sync(notice)
         r = await self._helper({"op": "module", "code": body.get("code", ""), "name": name, "on": on,
                                 "settings": body.get("settings")})
         if r.get("changed"):

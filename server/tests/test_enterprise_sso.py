@@ -66,10 +66,11 @@ def _install_fake_ldap3(
     entry_list = list(entries) if entries is not None else []
 
     class FakeTls:
-        def __init__(self, validate=None, ca_certs_data=None):
+        def __init__(self, validate=None, ca_certs_data=None, valid_names=None):
             self.validate = validate
             self.ca_certs_data = ca_certs_data
-            recorded["tls"].append({"validate": validate, "ca_certs_data": ca_certs_data})
+            self.valid_names = valid_names
+            recorded["tls"].append({"validate": validate, "ca_certs_data": ca_certs_data, "valid_names": valid_names})
 
     class FakeServer:
         def __init__(self, url, use_ssl=False, tls=None, get_info=None):
@@ -305,7 +306,7 @@ def test_ldap_stops_when_demo_active(monkeypatch):
 
 
 def _generate_self_signed_idp_keypair():
-    cryptography = pytest.importorskip("cryptography")
+    import cryptography
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -335,7 +336,7 @@ def _generate_self_signed_idp_keypair():
 
 
 def test_saml_ensure_sp_keypair_and_sp_metadata():
-    pytest.importorskip("cryptography")
+    import cryptography  # noqa: F401
     cert1, key1 = saml_auth.ensure_sp_keypair()
     assert "BEGIN CERTIFICATE" in cert1
     assert "BEGIN PRIVATE KEY" in key1
@@ -416,8 +417,8 @@ def _build_signed_saml_response_b64(
     groups: list[str] | None = None,
     tamper_after_sign: bool = False,
 ) -> str:
-    etree = pytest.importorskip("lxml.etree")
-    signxml = pytest.importorskip("signxml")
+    from lxml import etree  # the enterprise extra: missing, the test fails (never skips)
+    import signxml
 
     now = dt.datetime.now(dt.timezone.utc)
     issue_instant = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -469,10 +470,11 @@ def _build_signed_saml_response_b64(
 
 
 def test_saml_process_acs_response_success_and_replay_rejection():
-    pytest.importorskip("signxml")
+    import signxml  # noqa: F401 - the enterprise extra: missing, the test fails (never skips)
     idp_cert_pem, idp_key_pem = _generate_self_signed_idp_keypair()
     cfg = {
         "sp_base_url": "https://hub.example.com",
+        "idp_entity_id": "https://idp.example.com/metadata",
         "idp_sso_url": "https://idp.example.com/sso",
         "idp_cert_pem": idp_cert_pem,
         "role_attr": "groups",
@@ -492,12 +494,15 @@ def test_saml_process_acs_response_success_and_replay_rejection():
 
     info = saml_auth.process_acs_response(resp_b64, cfg)
     assert info == {
-        "external_id": "ext-alice-123",
+        "external_id": "https://idp.example.com/metadata|ext-alice-123",
+        "name_id": "ext-alice-123",
         "username": "alice",
         "display_name": "Alice SAML",
         "email": "alice@example.com",
         "role": "admin",
         "groups": ["FleetAdmins"],
+        "session_index": "",            # the response has no AuthnStatement
+        "in_response_to": req_id,
     }
 
     # Replay of the same InResponseTo must be rejected.
@@ -506,11 +511,12 @@ def test_saml_process_acs_response_success_and_replay_rejection():
 
 
 def test_saml_process_acs_response_rejections():
-    pytest.importorskip("signxml")
+    import signxml  # noqa: F401 - the enterprise extra: missing, the test fails (never skips)
     idp_cert_pem, idp_key_pem = _generate_self_signed_idp_keypair()
     other_cert_pem, other_key_pem = _generate_self_signed_idp_keypair()
     cfg = {
         "sp_base_url": "https://hub.example.com",
+        "idp_entity_id": "https://idp.example.com/metadata",
         "idp_sso_url": "https://idp.example.com/sso",
         "idp_cert_pem": idp_cert_pem,
     }
@@ -586,7 +592,7 @@ def test_saml_stops_when_demo_active(monkeypatch):
 
 
 def test_saml_signed_authn_request_and_idp_certs_rollover():
-    pytest.importorskip("cryptography")
+    import cryptography  # noqa: F401
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -632,6 +638,7 @@ def test_saml_signed_authn_request_and_idp_certs_rollover():
     cert2, key2 = _generate_self_signed_idp_keypair()
     rollover_cfg = {
         "sp_base_url": "https://hub.example.com",
+        "idp_entity_id": "https://idp.example.com/metadata",
         "idp_sso_url": "https://idp.example.com/sso",
         "idp_certs_pem": [cert1, cert2],
     }
@@ -648,7 +655,7 @@ def test_saml_signed_authn_request_and_idp_certs_rollover():
 
 
 def test_saml_encrypted_assertion_decryption():
-    etree = pytest.importorskip("lxml.etree")
+    from lxml import etree  # the enterprise extra: missing, the test fails (never skips)
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -720,16 +727,27 @@ def test_saml_slo_build_and_process_logout_request():
     assert "<saml:NameID>alice@example.com</saml:NameID>" in xml_str
     assert "<samlp:SessionIndex>idx_42</samlp:SessionIndex>" in xml_str
 
-    pytest.importorskip("signxml")
+    import signxml  # the enterprise extra: missing, the test fails (never skips)
+    from lxml import etree
+    # the IdP's LogoutRequest must be signed by its certificate, name this SP's logout URL and be fresh
+    idp_cert_pem, idp_key_pem = _generate_self_signed_idp_keypair()
+    cfg["idp_cert_pem"] = idp_cert_pem
+    issue_instant = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     idp_logout_xml = (
         f'<samlp:LogoutRequest xmlns:samlp="{saml_auth.SAMLP_NS}" xmlns:saml="{saml_auth.SAML_NS}" '
-        'ID="_idp_slo_1" Version="2.0" IssueInstant="2026-01-01T00:00:00Z">'
+        f'ID="_idp_slo_1" Version="2.0" IssueInstant="{issue_instant}" '
+        'Destination="https://hub.example.com/auth/saml/logout">'
         "<saml:Issuer>https://idp.example.com/meta</saml:Issuer>"
         "<saml:NameID>alice@example.com</saml:NameID>"
         "<samlp:SessionIndex>idx_42</samlp:SessionIndex>"
         "</samlp:LogoutRequest>"
     ).encode("utf-8")
-    b64_req = base64.b64encode(idp_logout_xml).decode("ascii")
+    with pytest.raises(saml_auth.SamlError, match="signature missing"):
+        saml_auth.process_logout_request(base64.b64encode(idp_logout_xml).decode("ascii"), cfg)
+    signer = signxml.XMLSigner(method=signxml.methods.enveloped, signature_algorithm="rsa-sha256",
+                               digest_algorithm="sha256", c14n_algorithm="http://www.w3.org/2001/10/xml-exc-c14n#")
+    signed = signer.sign(etree.fromstring(idp_logout_xml), key=idp_key_pem, cert=idp_cert_pem)
+    b64_req = base64.b64encode(etree.tostring(signed)).decode("ascii")
     parsed_slo = saml_auth.process_logout_request(b64_req, cfg)
     assert parsed_slo["name_id"] == "alice@example.com"
     assert parsed_slo["session_index"] == "idx_42"
