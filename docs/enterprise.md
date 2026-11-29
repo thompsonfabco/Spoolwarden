@@ -30,7 +30,11 @@ What this means in practice:
 - A flaw in the Hub service does not give an attacker the policy or the local accounts.
 - A root operation started from the Hub page needs a session that the root helper itself sealed when a local account
   signed in with its password (or the setup code as a confirmation, see "Setup code"). A session record written into
-  the state folder carries no seal and gets no root access.
+  the state folder carries no seal and gets no root access. The root helper keeps each seal's idle and absolute
+  expiry in its own records, renews the idle timer only when the seal is used for a root operation, and drops the seal
+  when the Hub removes the session for any reason. A console that stays open longer than the idle time without a root
+  operation signs in again for the next one. The helper writes its security events (such as use of the setup code) to
+  the system journal as well as handing them to the Hub, whatever the log level.
 - Changing a password, disabling or deleting an account, resetting its second factor, signing out, or revoking all
   sessions ends the root access of that account's sessions.
 - Root commands refuse to act through a symbolic link or a hard link in the Enterprise folders, or on a file owned by
@@ -116,8 +120,12 @@ the identity provider where you can.
 **Lockout.** After 5 wrong passwords within 10 minutes an ordinary account is locked until the window passes
 (`lock_max` and `lock_window_s` in the policy). Administrators are not locked out. After `lock_max` failures each
 try waits 2 seconds, doubling up to 300 seconds, counted per account and per client network (an IPv4 /24 or IPv6 /64).
-A correct password from a network with no recent failures is never refused because of another network's failures. The
-account's total failures only slow a try, by at most 3 seconds. A sign-in from an address outside the admin allow-list
+Administrator sign-ins are served in lanes. Networks with a successful sign-in for that account in the last 30 days
+come first, then networks inside the admin allow-list or `web.lan`, then every other network. All unknown networks share
+one queue per account with room for 3 waiting tries; one more gets the wrong-password answer at once. Known networks are
+never refused because of another network's queue. During an attack on an administrator, an administrator on a brand-new
+network can therefore be refused: sign in from a known network, or use the root command line. The account's total
+failures slow a try by at most 3 seconds. A sign-in from an address outside the admin allow-list
 gets the same "Invalid username or password" answer as a wrong password. There is also a limit on tries per client
 address (20 in 5 minutes by default).
 
@@ -164,7 +172,8 @@ on the Hub. To change it, change it on the Hub.
 and deleted. The only list filters are `userName eq "x"` and `externalId eq "x"`. Groups are listed read-only. SCIM
 cannot re-enable an account disabled on the Hub. Deprovisioning always wins: deactivating or deleting a user, or
 removing them from LDAP, is never refused, even when it removes the last administrator who could sign in. In that case
-the Hub records the bad event `enterprise.admin_login_lost`, and the way back is `sudo spoolwarden enterprise
+the Hub records the bad event `enterprise.admin_login_lost` and raises the Hub alert "No administrator can sign in any
+more" (on by default). The way back is `sudo spoolwarden enterprise
 enable-local-accounts` and a local administrator. Service accounts stop when the user who created them is disabled or
 deleted.
 
@@ -239,10 +248,10 @@ turning the Feature on never shortens the history. When set, the shorter of the 
 - An encrypted backup (`.zip.enc`, with a backup password set) contains `master.key` together with everything else.
   The backup password is then the only barrier: whoever has the file and its password can decrypt every IdP, LDAP, SCIM
   and second-factor secret on any machine. Choose a long password and keep it away from the backup.
-- `backup_password` itself is never in a backup.
+- `backup_password` itself is never in a backup, and neither are the root helper's session seals.
 - A restore of a backup without a key keeps this Hub's own master key, so the secrets stay readable. A backup that holds a
   key brings its own.
-- A restore ends every enterprise session and every pending sign-in or second-factor step. Everyone signs in again.
+- A restore ends every enterprise session and every root seal and every pending sign-in or second-factor step. Everyone signs in again.
 - Backups skip a file or folder that is a symbolic link or a hard link in the backed-up folders, and log "skipped". A
   restore skips them the same way, with a warning. Paths longer than 1024 characters are left out.
 
@@ -289,7 +298,10 @@ the month file is pruned. There is no per-user data export yet.
 ## Known limits
 
 - A compromised Hub service that captures an administrator's password while they sign in can get a sealed session
-  without the second factor, because it can read the master key and decrypt the authenticator seeds itself.
+  without the second factor and then run the root helper's administrator operations, because it can read the master key
+  and decrypt the authenticator seeds itself while the key is readable by the service account.
+- A compromised Hub service can keep a seal's idle timer alive, by making root operations as that session, until the
+  seal's absolute end.
 - The hash chain is unkeyed (see Audit).
 - LDAP sign-in has no second factor at the Hub.
 - The egress drop-in goes stale when an endpoint's address changes, until `enterprise egress` is run.
@@ -299,6 +311,7 @@ the month file is pruned. There is no per-user data export yet.
   scheme can receive the code if you allow the sign-in.
 - Many networks together can try more passwords against an administrator than one network can. Each network is
   delayed on its own, and the account-wide slow-down is small.
+- During an attack on an administrator, a brand-new network can be refused (see Lockout).
 - The marker that says an account is enrolled protects against loss or damage of the second-factor state. It does not
   protect against a process that can write that state.
 - A Hub with many nested folders or the open-file limit reached makes a backup skip the folders it could not enter, and logs
