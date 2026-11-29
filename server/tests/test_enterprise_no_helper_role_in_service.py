@@ -293,3 +293,88 @@ def test_service_process_paths_never_reach_the_helper_role(pg_ident_db, monkeypa
             call()
 
     assert "helper" not in asked, asked
+
+
+def _seed_as_helper(pg_cluster, dbname: str, fn):
+    """Seed rows the way the helper writes them: the superuser (trust, test harness only) becomes `sw_helper_w`
+    for the session, so the database checks the helper role's own grants and context."""
+    import psycopg
+
+    from filament_kit.enterprise.store.tx import Tx
+
+    with psycopg.connect(pg_cluster.conninfo(dbname=dbname, user="postgres")) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET SESSION AUTHORIZATION sw_helper_w")
+            cur.execute("SELECT ctx.begin_task('maintenance')")
+            assert cur.fetchone()[0] is True
+            out = fn(Tx(cur, read_only=False, context_kind="task", spool_source="root"))
+        conn.commit()
+    return out
+
+
+def test_hub_sessions_route_for_an_aal1_admin_never_reaches_the_helper_role(pg_cluster, pg_ident_db,  # noqa: F811
+                                                                           monkeypatch):
+    """A Hub route driven end to end under the production pg_ident map: an administrator signed in at AAL 1 (an SSO
+    or password-only sign-in) lists sessions through the service role under its own session. The helper's roles
+    are never asked for, and the setup helper is not called."""
+    import hashlib
+    import secrets
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+
+    from starlette.testclient import TestClient
+
+    from filament_kit import api, config, setup_page
+    from filament_kit.enterprise import sessions, store, users
+    from filament_kit.enterprise.store.repos import sessions as sessions_repo
+    from filament_kit.enterprise.store.repos import users as users_repo
+    from filament_kit.enterprise.store.types import PublicPolicyRow
+
+    raw = secrets.token_urlsafe(32)
+
+    def seed(tx):
+        rec = users_repo.create_local(tx, username="alice", display_name="Alice", email="",
+                                      role_id="administrator", phc=users._hash_password("a-long-password-1"))
+        sid, sealed = sessions_repo.mint_local(
+            tx, user_id=rec.id, token_hash=hashlib.sha256(raw.encode("utf-8")).digest(), kind="browser",
+            client_type="hub", amr=("pwd",), aal=1, phishing_resistant=False,
+            auth_time=datetime.now(timezone.utc), client_ip=None, user_agent="test",
+        )
+        assert sealed is False
+        return sid
+
+    session_id = _seed_as_helper(pg_cluster, pg_ident_db, seed)
+
+    cfg = {"server_name": "Test Hub", "spoolman_url": "http://127.0.0.1:7912", "reads_per_day": 50,
+           "modules": {"server": True, "enterprise": True}, "web": {"lan": ["127.0.0.0/8", "::1/128"]}}
+    monkeypatch.setattr(config, "load", lambda: cfg)
+    monkeypatch.setattr(setup_page, "host_ok", lambda req, hosts=None: True)
+    monkeypatch.setattr(setup_page.SetupPage, "_lan", lambda self, req: True)
+    monkeypatch.setattr(setup_page.SetupPage, "_origin_ok", lambda self, req: True)
+    monkeypatch.setattr(setup_page.SetupPage, "_step_up_check", staticmethod(lambda method, path, principal: None))
+    monkeypatch.setattr(setup_page, "_public_policy", lambda: PublicPolicyRow(
+        version=1, toggles_on=frozenset({"multiuser_login", "rbac", "local_accounts"}),
+        admins_local_only=False, active_admin_exists=True))
+
+    helper_calls: list[dict] = []
+
+    def fake_helper(req):
+        helper_calls.append(dict(req))
+        return {"ok": False, "status": 500, "error": "the helper is not part of this path"}
+
+    asked: list[str] = []
+    real_get = store.get
+
+    def spy(process="service"):
+        asked.append(process)
+        return real_get(process)
+
+    monkeypatch.setattr(store, "get", spy)
+    app = api.create_app(MagicMock(), None, setup={"helper": fake_helper,
+                                                   "hosts": lambda: {"testserver", "localhost", "127.0.0.1"}})
+    with TestClient(app, base_url="https://testserver") as client:
+        r = client.get("/setup/api/enterprise/sessions", headers={"cookie": f"{sessions.SESSION_COOKIE}={raw}"})
+    assert r.status_code == 200, r.text
+    assert session_id in {s.get("id") for s in r.json().get("sessions") or []}
+    assert "helper" not in asked, asked
+    assert not [c for c in helper_calls if c.get("op") != "check"], helper_calls

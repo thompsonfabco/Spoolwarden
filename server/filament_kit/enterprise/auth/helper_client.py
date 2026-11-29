@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("filament_kit.enterprise.auth.helper_client")
 
 DEFAULT_SOCKET_PATH = "/run/filament-kit-setup/setup.sock"
-_MAX_REPLY_BYTES = 1024 * 1024
+_MAX_REPLY_BYTES = 8 * 1024 * 1024     # a SCIM Groups list carries every member; pages elsewhere stay far below
 _TRANSPORT_LOCK = threading.RLock()
 _TRANSPORT: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 

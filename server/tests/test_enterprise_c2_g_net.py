@@ -144,7 +144,8 @@ def test_the_drop_in_is_refreshed_hourly_by_a_root_timer_of_the_enterprise_modul
     assert "OnUnitActiveSec=1h" in timer and "WantedBy=timers.target" in timer
     assert "ExecStart=/opt/filament-kit/venv/bin/filament-kit enterprise egress --scheduled" in svc
     assert not re.search(r"^User=", svc, re.M)           # root: it writes the drop-in under /etc/systemd/system
-    assert modules.MODULES["enterprise"].units == ("filament-kit-egress.timer", "filament-kit-db-maint.timer")
+    assert modules.MODULES["enterprise"].units == ("filament-kit-egress.timer", "filament-kit-db-maint.timer",
+                                                   "filament-kit-ldap-sync.timer")
     assert apply._unit_files("filament-kit-egress.timer") == ["filament-kit-egress.timer",
                                                               "filament-kit-egress.service"]
     hub = {n: n in modules.MODES["server"] for n in modules.MODULES}

@@ -487,6 +487,28 @@ def _redacted_sso(pol: dict | None = None, *, scim_token_set: bool | None = None
     }
 
 
+def _logout_jwks(oidc_cfg: dict, token: str) -> dict:
+    """The provider key document `oidc_auth.verify_logout_token` just used (its cache), cut to the token's key id so
+    it fits the helper's request: the helper (no network) verifies the token against it."""
+    from ..enterprise import oidc_auth
+    jwks_uri = str(oidc_cfg.get("jwks_uri") or "").strip()
+    with oidc_auth._LOGOUT_KEY_LOCK:
+        if not jwks_uri:
+            disc = oidc_auth._LOGOUT_KEY_CACHE.get(("disc", str(oidc_cfg.get("issuer_url") or "")))
+            jwks_uri = str((disc[1] if disc else {}).get("jwks_uri") or "")
+        hit = oidc_auth._LOGOUT_KEY_CACHE.get(("jwks", jwks_uri))
+    doc = hit[1] if hit else {}
+    keys = [k for k in (doc.get("keys") or []) if isinstance(k, dict)]
+    try:
+        import jwt
+        kid = jwt.get_unverified_header(token).get("kid")
+    except Exception:  # noqa: BLE001 - the helper refuses a token it cannot read
+        kid = None
+    if kid:
+        keys = [k for k in keys if k.get("kid") == kid] or keys
+    return {"keys": keys}
+
+
 def _db_panel_summary() -> dict | None:
     try:
         from ..enterprise.store import health as db_health
@@ -657,7 +679,9 @@ def routes(page) -> list[tuple]:
         tok = request.cookies.get(SESSION_COOKIE) or ""
         target = await anyio.to_thread.run_sync(lambda: users.get_user(uid, session_token=tok))
         if target is None:
-            raise Refused(404, f"user {uid!r} not found")
+            # not visible to this session (RLS: an AAL-1 administrator sees only itself): the helper decides, with
+            # its own subset rule, when the change reaches it
+            return
         if not await anyio.to_thread.run_sync(rbac.is_subset_of, target.get("role", ""), caller.get("role", "")):
             raise Refused(403, "cannot modify a user with higher permissions than your own")
         if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(
@@ -967,13 +991,15 @@ def routes(page) -> list[tuple]:
 
     # ---------- SSO (LDAP & SAML) ----------
     async def sso_get(request, body):
+        # one boolean, asked without the code: no lockout count and no code_used event per page load
+        from ..enterprise.auth import helper_client
         try:
-            r = await page._helper({"op": "enterprise_sso_status", "code": body.get("code", "")})
+            r = await anyio.to_thread.run_sync(lambda: helper_client.call("enterprise_sso_status"))
             token_set = bool(r.get("scim_token_set"))
-        except Refused as e:
+        except helper_client.HelperRefused as e:
             if e.status >= 500:
                 raise
-            token_set = None    # the helper does not take this sign-in (e.g. unsealed): shown as unknown
+            token_set = None    # e.g. a demo: shown as unknown
         return await anyio.to_thread.run_sync(lambda: _redacted_sso(scim_token_set=token_set))
 
     async def ldap_save(request, body):
@@ -1123,8 +1149,14 @@ def routes(page) -> list[tuple]:
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         # the directory checks first, outside any transaction; then one short transaction under the request's grant
         # (checked again there: checks that outlast the 60 s grant end in a 401) for the changes they call for
-        checked = await anyio.to_thread.run_sync(lambda: scheduler.ldap_sync_check(pol))
-        res = await page.code_tx(request, lambda tx: scheduler.ldap_sync_apply(pol, checked, confirm=confirm, tx=tx))
+        # the accounts and their changes are the helper's: it takes this request's code or administrator session
+        cred = {"code": body.get("code", ""), "enterprise_session": request.cookies.get(SESSION_COOKIE) or "",
+                "client": page._client_key(request)}
+        checked = await anyio.to_thread.run_sync(lambda: scheduler.ldap_sync_check(pol, credential=cred))
+        res = await page.code_tx(
+            request,
+            lambda tx: scheduler.ldap_sync_apply(pol, checked, confirm=confirm, tx=tx, credential=cred),
+        )
         _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"},
               {"provider": "ldap", "action": f"{'sync_confirmed' if confirm else 'sync_run'}:{res['gone']}/{res['checked']}"})
         page.audit(request, "enterprise LDAP sync " + ("confirmed" if confirm else "run"))
@@ -1569,9 +1601,10 @@ def routes(page) -> list[tuple]:
             tok = request.cookies.get(SESSION_COOKIE) or ""
             all_sa = await anyio.to_thread.run_sync(lambda: service_accounts.list_service_accounts(session_token=tok))
             target_sa = next((s for s in all_sa if s.get("id") == sa_id), None)
-            if target_sa is None:
-                raise Refused(404, f"service account {sa_id!r} not found")
-            if not await anyio.to_thread.run_sync(rbac.is_subset_of, target_sa.get("role", ""), caller.get("role", "")):
+            # not visible to this session (RLS; an owner-less key): the helper's subset rule decides
+            if target_sa is not None and not await anyio.to_thread.run_sync(
+                rbac.is_subset_of, target_sa.get("role", ""), caller.get("role", "")
+            ):
                 raise Refused(403, "cannot revoke a service account with higher permissions than your own")
         await page._helper({
             "op": "enterprise_service_account_op",
@@ -2971,15 +3004,14 @@ def _auth_endpoints(page) -> list[tuple]:
         target = None
         if claims["sub"]:
             # no session here: the account is looked up by the helper, for the configured issuer only
+            # no session here: the helper verifies the raw token itself and answers only the account id
             from ..enterprise.auth import helper_client
+            jwks = _logout_jwks(oidc_cfg, tokens[0])
             found = await anyio.to_thread.run_sync(
-                lambda: helper_client.call(
-                    "enterprise_oidc_logout_target",
-                    {"issuer": str(claims["iss"] or ""), "subject": str(claims["sub"])},
-                )
+                lambda: helper_client.call("enterprise_oidc_logout_target", {"logout_token": tokens[0], "jwks": jwks})
             )
             if found.get("user_id"):
-                target = {"id": found["user_id"], "username": found.get("username") or ""}
+                target = {"id": found["user_id"], "username": ""}
         revoked = 0
         if target is not None or not claims["sub"]:
             uid = target["id"] if target else ""
@@ -3306,12 +3338,25 @@ def auth_routes(page) -> list[Route]:
             self.auth = auth
 
         def ask(self, action: str, **fields) -> dict:
+            import json
             from ..enterprise.auth import helper_client
-            return helper_client.call("enterprise_scim_op", {"auth": self.auth, "action": action, **fields})
+            from ..setup_helper import MAX_REQUEST
+            req = {"op": "enterprise_scim_op", "auth": self.auth, "action": action, **fields}
+            if len(json.dumps(req)) + 64 > MAX_REQUEST:     # helper_client encodes it the same way (ASCII escapes)
+                raise helper_client.HelperRefused(413, "request too large")
+            return helper_client.call("enterprise_scim_op", {k: v for k, v in req.items() if k != "op"})
+
+    _SCIM_MAX_COUNT = 200       # SCIM maxResults: a page that fits the helper's reply
+
+    def _scim_too_large() -> JSONResponse:
+        return JSONResponse({"schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                             "detail": "request too large", "status": "413"}, 413)
 
     async def _scim_gate(request: Request):
         from ..enterprise.auth.helper_client import HelperRefused
         from ..setup_page import BAD_HOST, HOME_ONLY, _store_error_json
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            demo.stop()     # before the helper is asked: during a demo it answers nothing but `check`
         try:
             if not page._lan(request):
                 return JSONResponse({"detail": HOME_ONLY}, 403)
@@ -3362,12 +3407,14 @@ def auth_routes(page) -> list[Route]:
             if request.method == "GET":
                 q = request.query_params
                 start = _int_field(q.get("startIndex"), "startIndex", minimum=1) or 1
-                count = _int_field(q.get("count"), "count", minimum=1) or 100
+                count = min(_int_field(q.get("count"), "count", minimum=1) or 100, _SCIM_MAX_COUNT)
                 flt = q.get("filter")
                 fields = {"start_index": start, "count": count, **({"filter": flt} if flt is not None else {})}
                 try:
                     r = await anyio.to_thread.run_sync(lambda: helper.ask("list", **fields))
                 except HelperRefused as e:
+                    if e.status == 413:
+                        return _scim_too_large()
                     if e.status != 400:
                         raise
                     return JSONResponse(
@@ -3390,6 +3437,8 @@ def auth_routes(page) -> list[Route]:
             try:
                 r = await anyio.to_thread.run_sync(lambda: helper.ask("create", payload=body))
             except HelperRefused as e:
+                if e.status == 413:
+                    return _scim_too_large()
                 if e.status != 400:
                     raise
                 return JSONResponse({"detail": e.error}, 400)
@@ -3455,6 +3504,8 @@ def auth_routes(page) -> list[Route]:
             try:
                 r = await anyio.to_thread.run_sync(lambda: helper.ask("patch", user_id=uid, payload=body))
             except HelperRefused as e:
+                if e.status == 413:
+                    return _scim_too_large()
                 if e.status != 400:
                     raise
                 return JSONResponse({"detail": e.error}, 400)

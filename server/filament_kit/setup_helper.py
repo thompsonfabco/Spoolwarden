@@ -428,10 +428,10 @@ _SCHEMAS: dict[str, dict] = {
                            "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
                            "filter": _n_raw(1024)},
     "enterprise_approver_check": dict(_USER_REF),
-    "enterprise_oidc_logout_target": {"issuer": _n_text(2048), "subject": _n_text(1024)},
+    "enterprise_oidc_logout_target": {"logout_token": _n_raw(8192), "jwks": _n_obj},
     "enterprise_sso_status": {},
-    "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "deactivate", "role"), "user_id": _n_text(128),
-                                "role": _n_role},
+    "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
+                                "changes": _n_list(_n_obj, 500)},
     "enterprise_sessions_revoke_all": {},
     "cert_info": {},
     "cert_renew_self": {"extra_dns": _n_list(_n_text(253), 100), "hosts": _n_list(_n_text(253), 100),
@@ -1845,7 +1845,7 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "local_intake_token_remove": ("devices.paired", _RW),
     "session_seals_drop": ("enterprise.users", _RW),
     "enterprise_sessions_revoke_all": ("enterprise.users", _RW),
-    "enterprise_sso_status": ("enterprise.sso", _RO),
+    "enterprise_ldap_sync_op": ("enterprise.sso", _RW),
 }
 _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "backup": ("system.backups", _RW),
@@ -1970,6 +1970,7 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
     if op in (
         "enterprise_sessions_revoke_all",
+        "enterprise_ldap_sync_op",
         "enterprise_secret_set",
         "enterprise_saml_sp_key",
         "enterprise_ldap_claim",
@@ -4863,7 +4864,7 @@ def _enterprise_scim_op(req: dict) -> dict:
             flt = req.get("filter")
             return {"result": scim.list_users_response(
                 start_index=start if isinstance(start, int) and start >= 1 else 1,
-                count=count if isinstance(count, int) and count >= 0 else 100,
+                count=min(count, 200) if isinstance(count, int) and count >= 0 else 100,     # SCIM maxResults
                 filter_expr=flt if isinstance(flt, str) else None,
             )}
         if action == "groups":
@@ -4904,56 +4905,64 @@ def _enterprise_approver_check(req: dict) -> dict:
 
 
 def _enterprise_oidc_logout_target(req: dict) -> dict:
-    """For the kit server's OIDC back-channel logout, after it verified the provider's logout token: the account
-    of `(oidc, issuer, subject)`, only for the issuer the policy configures. Account rows are the helper's to read
-    without that account's session (design 4.2); this answers the id and the user name and nothing else."""
-    issuer = _text(req, "issuer", 2048).rstrip("/")
-    subject = _text(req, "subject", 1024)
+    """For the kit server's OIDC back-channel logout: the helper verifies the raw logout token itself (signature, iss,
+    aud, iat/exp, events, sid/sub, no nonce) for the configured provider and answers only the account id of its
+    subject. The helper has no network (PrivateNetwork), so the provider's keys come with the request (`jwks`, the
+    document the kit server fetched); see the report: the claims and freshness bind the lookup to a real token."""
+    from .enterprise import oidc_auth
+    token = req.get("logout_token")
+    jwks = req.get("jwks")
+    if not isinstance(token, str) or not token.strip() or not isinstance(jwks, dict):
+        raise Refused(400, "logout_token and jwks are required")
     with _store().read.helper() as tx:
         pol = _pg_load_policy(tx)
-        configured = str((pol.get("oidc") or {}).get("issuer_url") or "").strip().rstrip("/")
-        if not configured or issuer != configured:
-            return {"user_id": None, "username": None}
-        rec = _repos().users.get_by_federated(tx, "oidc", configured, subject)
-    if rec is None:
-        return {"user_id": None, "username": None}
-    return {"user_id": rec.id, "username": rec.username}
+    if not (pol.get("toggles") or {}).get("oidc_sso"):
+        raise Refused(403, "OIDC sign-in is off")
+    cfg = pol.get("oidc") or {}
+    try:
+        claims = oidc_auth.verify_logout_token(token, cfg, jwks_override=jwks)
+    except oidc_auth.OidcError as e:
+        raise Refused(400, str(e)) from e
+    subject = str(claims.get("sub") or "")
+    issuer = str(cfg.get("issuer_url") or "").strip().rstrip("/")
+    if not subject or not issuer:
+        return {"user_id": None}
+    with _store().read.helper() as tx:
+        rec = _repos().users.get_by_federated(tx, "oidc", issuer, subject)
+    return {"user_id": rec.id if rec is not None else None}
 
 
 _LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id")
 
 
 def _enterprise_ldap_sync_op(req: dict) -> dict:
-    """The kit server's LDAP sync pass (scheduled, or the Hub's): it asks the directory itself, then has the helper
-    read and change the accounts, which are the helper role's (design 4.2). Bounded to what a directory answer
-    may do: only LDAP accounts, only while LDAP sign-in is on; `deactivate`; `role` never to or from an
-    administrator-class role (the sync's own rule, scheduler.ldap_sync_apply)."""
-    from .enterprise import rbac, users
+    """A Hub-started LDAP pass (the request's code or an administrator's session: `_access`): the kit server asked
+    the directory; the helper reads the accounts (a page at a time) and makes the changes with root's own rules
+    (`scheduler.apply_ldap_changes`: leavers deactivated, never refused; roles as `api.user_upsert_federated`
+    computes them, administrator-class mappings refused, a Hub-given administrator role kept). The scheduled pass
+    is root's own timer (filament-kit-ldap-sync.timer), not this op."""
+    from .enterprise import policy as policy_mod, scheduler, users
     if not _pg_get_toggles().get("ldap_sso"):
         raise Refused(403, "LDAP sign-in is off")
     action = _text(req, "action", 32, word=True)
     if action == "accounts":
+        offset = req.get("offset") if isinstance(req.get("offset"), int) and req["offset"] >= 0 else 0
+        limit = req.get("limit") if isinstance(req.get("limit"), int) and 1 <= req["limit"] <= 500 else 500
         accounts = [u for u in users.list_users() if u.get("source") == "ldap"]
-        return {"accounts": [{k: u.get(k) for k in _LDAP_SYNC_FIELDS} for u in accounts]}
-    demo.stop()
-    uid = _text(req, "user_id", 128, word=True)
-    target = users.get_user(uid)
-    if target is None or target.get("source") != "ldap":
-        raise Refused(404, "no such LDAP account")
-    try:
-        if action == "deactivate":
-            users.update_user(uid, active=False, disabled_by="ldap_sync", deprovision=True)
-            return {"done": True}
-        if action == "role":
-            new_role = req.get("role")
-            if not isinstance(new_role, str) or not new_role:
-                raise Refused(400, "role is required", field="role")
-            if rbac.is_admin_role(new_role) or rbac.is_admin_role(target.get("role") or ""):
-                raise Refused(403, "the LDAP sync does not give or take an administrator-class role")
-            users.update_user(uid, role=new_role)
-            return {"done": True}
-    except users.UserError as e:
-        raise Refused(400, str(e)) from e
+        page = accounts[offset:offset + limit]
+        return {"accounts": [{k: u.get(k) for k in _LDAP_SYNC_FIELDS} for u in page],
+                "more": offset + len(page) < len(accounts)}
+    if action == "apply":
+        demo.stop()
+        changes = req.get("changes") or []
+        for ch in changes:
+            groups = ch.get("groups")
+            if (not isinstance(ch.get("user_id"), str)
+                    or (ch.get("deactivate") is not True and not (isinstance(groups, list)
+                                                                 and all(isinstance(g, str) for g in groups)))):
+                raise Refused(400, "each change is {user_id, deactivate: true} or {user_id, groups: [...]}",
+                              field="changes")
+        return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes)}
     raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
 
 
@@ -5028,8 +5037,8 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_change_password",      # authenticated user self-service password change without setup code
                "enterprise_scim_op",              # SCIM bearer-token authenticated user provisioning
                "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
-               "enterprise_oidc_logout_target",   # the configured issuer's account id for a verified logout token
-               "enterprise_ldap_sync_op",         # the scheduled LDAP pass: LDAP accounts only, no admin roles
+               "enterprise_oidc_logout_target",   # the account id of a logout token the helper verified itself
+               "enterprise_sso_status",           # one boolean: is a SCIM token set (asked on every SSO page load)
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
 
 

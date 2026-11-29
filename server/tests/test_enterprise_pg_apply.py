@@ -496,11 +496,37 @@ def test_db_maint_service_and_timer_and_egress_hardening():
     assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in egress["ReadWritePaths"].split())
 
 
+def test_ldap_sync_service_and_timer_run_the_root_pass():
+    """The scheduled LDAP pass changes accounts, which are the helper role's (pg_ident: root): a root timer runs the
+    root command, and the kit service's own loop no longer does."""
+    svc = _unit("filament-kit-ldap-sync.service")["Service"]
+    assert svc["Type"] == "oneshot"
+    assert svc["ExecStart"] == "/opt/filament-kit/venv/bin/filament-kit enterprise ldap-sync --scheduled"
+    assert "User" not in svc
+    assert svc["ProtectSystem"] == "strict"
+    assert svc["NoNewPrivileges"] == "yes"
+    assert svc["PrivateTmp"] == "yes"
+    assert svc["LimitCORE"] == "0"
+    rw_paths = svc["ReadWritePaths"].split()
+    assert "/etc/filament-kit" in rw_paths
+    assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in rw_paths)
+    tmr = _unit("filament-kit-ldap-sync.timer")
+    assert tmr["Timer"]["OnUnitActiveSec"] == "1h"
+    assert tmr["Install"]["WantedBy"] == "timers.target"
+    assert "filament-kit-ldap-sync.timer" in modules.MODULES["enterprise"].units
+    assert apply._unit_files("filament-kit-ldap-sync.timer") == [
+        "filament-kit-ldap-sync.timer",
+        "filament-kit-ldap-sync.service",
+    ]
+
+
 def test_uninstall_sh_enterprise_db_rules_and_fallback_units():
     text = (INSTALL / "uninstall.sh").read_text(encoding="utf-8")
     units_line = next(ln for ln in text.splitlines() if ln.strip().startswith('UNITS="filament-kit'))
     assert "filament-kit-db-maint.timer" in units_line
     assert "filament-kit-db-maint.service" in units_line
+    assert "filament-kit-ldap-sync.timer" in units_line
+    assert "filament-kit-ldap-sync.service" in units_line
     assert "postgresql@${v}-spoolwarden.service" in text
     assert ".fk-installed" in text
     assert "pg_dropcluster --stop" in text

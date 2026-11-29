@@ -36,6 +36,7 @@ HUB_UNITS: tuple[str, ...] = (
     "filament-kit.service",
     "filament-kit-db-maint.timer",
     "filament-kit-egress.timer",
+    "filament-kit-ldap-sync.timer",
 )
 _DEFAULT_BACKUPS_DIR = Path("/var/backups/filament-kit")
 _EXPORT_PAGE_SIZE = 500
@@ -463,7 +464,8 @@ def _start_hub_units(units: list[str], run_fn: Callable[..., Any], say: Callable
     if not units:
         return
     # Start in reverse stop order so filament-kit.service starts before filament-kit-web.service.
-    order = ["filament-kit.service", "filament-kit-web.service", "filament-kit-db-maint.timer", "filament-kit-egress.timer"]
+    order = ["filament-kit.service", "filament-kit-web.service", "filament-kit-db-maint.timer", "filament-kit-egress.timer",
+             "filament-kit-ldap-sync.timer"]
     ordered = [u for u in order if u in units] + [u for u in units if u not in order]
     for unit in ordered:
         say(f"Starting {unit}...")

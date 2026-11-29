@@ -1292,6 +1292,26 @@ def claim_ldap_accounts(old_host: str, *, tx: Any = None) -> list[dict]:
         return _run(wtx)
 
 
+def federated_role_for_groups(source_cfg: dict, groups: tuple[str, ...] | list[str]) -> str:
+    """The role a directory's groups map to, as `policy.role_for_groups` computes it inside `api.user_upsert_federated`
+    (design 4.3): `group_rules` in order (exact or case-insensitive), then `group_map` in the order of the user's
+    groups (exact before case-insensitive, the later entry winning), then the default role. For root's LDAP pass,
+    which holds the helper's roles and so cannot call that function."""
+    names = [str(g) for g in (groups or ()) if str(g)]
+    exact = set(names)
+    lower = {g.lower() for g in names}
+    for rule in source_cfg.get("group_rules") or []:
+        grp = str(rule.get("group") or "")
+        if grp and (grp in exact or grp.lower() in lower) and rule.get("role"):
+            return str(rule["role"])
+    gmap = [(str(k), str(v)) for k, v in (source_cfg.get("group_map") or {}).items()]
+    for grp in names:
+        hits = [role for key, role in gmap if key == grp] or [role for key, role in gmap if key.lower() == grp.lower()]
+        if hits:
+            return hits[-1]
+    return str(source_cfg.get("default_role") or "viewer")
+
+
 def upsert_external_user(
     source: str,
     external_id: str,

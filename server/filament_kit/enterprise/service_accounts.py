@@ -13,13 +13,6 @@ from . import rbac
 log = logging.getLogger("filament_kit.enterprise.service_accounts")
 
 
-def _is_root() -> bool:
-    """Root (the setup helper, the CLI) is the only OS user `pg_ident` maps to the helper's database roles."""
-    from .auth import helper_client
-
-    return helper_client.root_process()
-
-
 def _require_root(what: str) -> None:
     from .auth import helper_client
 
@@ -181,16 +174,14 @@ def disable_owned_by(user_id: str, username: str = "", *, tx: Any = None) -> lis
             for acc in owned:
                 sa_repo.disable(tx, acc["id"], "owner_removed")
                 disabled_ids.append(acc["id"])
-        elif _is_root():
-            # root holds only the helper's roles (pg_ident): it revokes directly
+        else:
+            # only root gets here without a tx (the listing above needs the helper's role or a session); root holds
+            # only the helper's roles (pg_ident), which have no api.sa_disable: the key is revoked (inactive), so no
+            # disable reason is stored with it; the event still says why
+            _require_root("disabling the service accounts of a removed owner")
             with store.get("helper").write.helper() as wtx:
                 for acc in owned:
                     sa_repo.revoke_account(wtx, acc["id"])
-                    disabled_ids.append(acc["id"])
-        else:
-            with store.get("service").write.task("maintenance") as wtx:
-                for acc in owned:
-                    sa_repo.disable(wtx, acc["id"], "owner_removed")
                     disabled_ids.append(acc["id"])
     except Exception as exc:  # noqa: BLE001 - emit disable_failed if store write fails
         log.error("Could not record the disable of service accounts owned by %s: %s", clean_id, exc)

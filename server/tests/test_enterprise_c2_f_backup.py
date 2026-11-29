@@ -192,6 +192,8 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
         "filament-kit-db-maint.service": "PostgreSQL maintenance timer (root): no master key needed",
         "filament-kit-egress.service": "egress rewrite (root, no User=): the CA bundle its OIDC discovery reads is "
                                        "decrypted by root itself with systemd-creds, as the root command line",
+        "filament-kit-ldap-sync.service": "LDAP sync pass (root, no User=): the bind password is decrypted by root "
+                                          "itself with systemd-creds, as the root command line",
         "filament-kit-library.service": "library update: no enterprise secret",
         "filament-kit-station-pair.service": "the station's pairing: no enterprise secret",
         "filament-kit-station.service": "the station PC: no enterprise module",
