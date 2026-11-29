@@ -1,0 +1,27 @@
+[Unit]
+Description=Spoolwarden Enterprise: database maintenance (spool drain, partitions, retention, cleanup, drill)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/filament-kit/venv/bin/filament-kit enterprise db maintain
+Nice=10
+IOSchedulingClass=idle
+# Hardened like filament-kit-backup.service: writes only the settings folder (root audit spool), the root-only backups
+# folder (drill/scratch), and the kit state folder through its top-level path (never a subfolder owned by the service
+# user). Connecting to /run/spoolwarden-db is unaffected by ProtectSystem=strict.
+ProtectSystem=strict
+ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit -/var/lib/filament-kit
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+LimitCORE=0

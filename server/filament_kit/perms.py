@@ -71,12 +71,11 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/reader-setup.json", _ROOT_ONLY),
     ("etc/reader-setup.json.sha256", _ROOT_ONLY),
     ("etc/reader-ota.pub", Perm(ROOT, ROOT, 0o644)),      # an operator's OTA public key (reader_setup.py reads it)
-    ("etc/root-mfa", Perm(ROOT, ROOT, 0o700)),            # root's second-factor store (enterprise/root_mfa.PERMS)
+    ("etc/root-mfa", Perm(ROOT, ROOT, 0o700)),            # root's second-factor key (enterprise/root_mfa.py)
     ("etc/root-mfa/*", _ROOT_ONLY),
     # ---- the Enterprise settings (/etc/filament-kit/enterprise): the group may read, never write
     ("etc/enterprise", Perm(ROOT, KIT, 0o750)),
     ("etc/enterprise/*.lock", _ROOT_ONLY),                # root's locks: never the service user's (F-077)
-    ("etc/enterprise/session_seals.xml", _ROOT_ONLY),     # root only (F-114)
     ("etc/enterprise/acme_csr_key.pem", _ROOT_ONLY),
     ("etc/enterprise/csr_key.pem", _ROOT_ONLY),
     ("etc/enterprise/master.key.new", _ROOT_ONLY),        # becomes master.key's entry when it is committed
@@ -85,30 +84,21 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/enterprise/mtls_ca.pem", Perm(ROOT, KIT, 0o644)),
     ("etc/enterprise/mtls_client.pem", _HUB_READS),       # the loopback health check's client pair (__main__.py)
     ("etc/enterprise/mtls_client.key", _HUB_READS),
-    ("etc/enterprise/enterprise.xml", _HUB_READS),
-    ("etc/enterprise/roles.xml", _HUB_READS),
-    ("etc/enterprise/users.xml", _HUB_READS),
-    ("etc/enterprise/secrets.xml", _HUB_READS),
-    ("etc/enterprise/service_accounts.xml", _HUB_READS),
     ("etc/enterprise/setup_code_fallback", _HUB_READS),
+    ("etc/enterprise/database.xml", _HUB_READS),          # PG connection config (no secrets)
+    ("etc/enterprise/break-glass.xml", _HUB_READS),       # root break-glass switch
+    ("etc/enterprise/restore-pending.xml", _HUB_READS),   # restore-in-progress host marker
+    ("etc/enterprise/db", Perm(ROOT, ROOT, 0o700)),       # remote PG credentials (systemd LoadCredential)
+    ("etc/enterprise/db/*", _ROOT_ONLY),
+    ("etc/enterprise/audit-spool", Perm(ROOT, ROOT, 0o700)),
+    ("etc/enterprise/audit-spool/*", _ROOT_ONLY),
     # ---- the Enterprise state (/var/lib/filament-kit/enterprise): the service user's
     ("state/enterprise", Perm(KIT, KIT, 0o750)),
     ("state/enterprise/*.lock", _STATE_PRIVATE),
-    ("state/enterprise/sessions.xml", _STATE),
-    ("state/enterprise/lockouts.xml", _STATE),
-    ("state/enterprise/mfa_state.xml", _STATE),
-    ("state/enterprise/mfa_enrol_codes.xml", _STATE),
-    ("state/enterprise/ext_users.xml", _STATE),
-    ("state/enterprise/federated_ids.xml", _STATE),
-    ("state/enterprise/sa_disabled.xml", _STATE),
-    ("state/enterprise/sa_usage.xml", _STATE_PRIVATE),
-    ("state/enterprise/oidc_states.xml", _STATE_PRIVATE),
-    ("state/enterprise/saml_requests.xml", _STATE_PRIVATE),
-    ("state/enterprise/acme_account.key", _STATE_PRIVATE),
-    ("state/enterprise/acme_account.pem", _STATE_PRIVATE),    # the older plain form, removed once it is encrypted
-    ("state/enterprise/forwarded_loopback.xml", _STATE),
-    ("state/enterprise/oidc_logout_jti.xml", _STATE_PRIVATE),
-    ("state/enterprise/session_revocations.xml", _STATE),     # root writes it too (revoke-all-sessions)
+    ("state/enterprise/audit-spool", Perm(KIT, KIT, 0o700)),
+    ("state/enterprise/audit-spool/*", _STATE_PRIVATE),
+    ("state/enterprise/db", Perm(KIT, KIT, 0o700)),
+    ("state/enterprise/db/*", _STATE_PRIVATE),
     # ---- the event store (/var/lib/filament-kit/events): the service user's; the web unit reads it
     ("state/events", Perm(KIT, KIT, 0o750)),
     ("state/events/*", Perm(KIT, KIT, 0o644)),

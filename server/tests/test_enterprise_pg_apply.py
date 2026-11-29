@@ -1,0 +1,613 @@
+"""Proving tests for WP-14: Enterprise PostgreSQL apply plan/exec, cluster provisioning, perms.TABLE, systemd units, and uninstall."""
+from __future__ import annotations
+
+import configparser
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from filament_kit import apply, config, modules, perms
+from filament_kit.apply import Action
+from filament_kit.enterprise.store import cluster
+
+ROOT = Path(__file__).resolve().parents[2]
+INSTALL = ROOT / "install"
+UNITS = INSTALL / "systemd"
+
+
+def _cfg(**over):
+    return config._merge(config.DEFAULTS, over)
+
+
+def _of(actions, kind):
+    return [a.arg for a in actions if a.kind == kind]
+
+
+def _unit(name: str) -> configparser.ConfigParser:
+    cp = configparser.ConfigParser(strict=False, interpolation=None)
+    cp.optionxform = str
+    cp.read_string((UNITS / name).read_text(encoding="utf-8"))
+    return cp
+
+
+class FakeRunner:
+    """Injectable command runner for cluster.py and apply.execute."""
+
+    def __init__(self, *, lsclusters: list[str] | None = None, dbs: list[str] | None = None,
+                 installed_pkgs: set[str] | None = None, has_group: bool = False):
+        self.calls: list[list[str]] = []
+        self.lsclusters = list(lsclusters or [])
+        self.dbs = list(dbs or ["postgres", "template0", "template1"])
+        self.installed_pkgs = set(installed_pkgs or ())
+        self.has_group = has_group
+
+    def __call__(self, cmd: list[str], *, check: bool = True, capture_output: bool = False, text: bool = True):
+        self.calls.append(list(cmd))
+        if cmd[:2] == ["pg_lsclusters", "--no-header"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(self.lsclusters) + ("\n" if self.lsclusters else ""), stderr="")
+        if cmd[:2] == ["dpkg", "-s"]:
+            rc = 0 if cmd[2] in self.installed_pkgs else 1
+            if check and rc != 0:
+                raise subprocess.CalledProcessError(rc, cmd)
+            return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
+        if cmd[:2] == ["getent", "group"]:
+            rc = 0 if self.has_group else 2
+            if check and rc != 0:
+                raise subprocess.CalledProcessError(rc, cmd)
+            return subprocess.CompletedProcess(cmd, rc, stdout="spoolwarden-db:x:999:\n" if self.has_group else "", stderr="")
+        if cmd[0] == "groupadd":
+            self.has_group = True
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[0] == "pg_createcluster":
+            major, name = cmd[1], cmd[2]
+            self.lsclusters.append(
+                f"{major} {name} 5433 online postgres /var/lib/postgresql/{major}/{name} /var/log/postgresql/pg.log"
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[0] == "pg_dropcluster":
+            major, name = cmd[2], cmd[3]
+            self.lsclusters = [ln for ln in self.lsclusters if not ln.startswith(f"{major} {name} ")]
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        if cmd[:4] == ["runuser", "-u", "postgres", "--"] and "-c" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(self.dbs) + "\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+
+# ---------------------------------------------------------------- modules.py & apply.plan()
+
+
+def test_enterprise_module_declares_pg_packages_and_db_maint_timer():
+    mod = modules.MODULES["enterprise"]
+    assert mod.apt == ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5")
+    assert "filament-kit-egress.timer" in mod.units
+    assert "filament-kit-db-maint.timer" in mod.units
+    assert apply._unit_files("filament-kit-db-maint.timer") == [
+        "filament-kit-db-maint.timer",
+        "filament-kit-db-maint.service",
+    ]
+
+
+def test_plan_module_off_has_zero_pg_packages_or_db_actions():
+    for mode in (None, "server", "station", "all-in-one"):
+        cfg = {} if mode is None else modules.set_mode(_cfg(), mode)
+        if mode == "station":
+            cfg["station"]["allow"] = ["hub.example.lan"]
+        acts = apply.plan(cfg, resolve=lambda h: [h])
+        apts = set(_of(acts, "apt"))
+        assert not apts & set(cluster.PG_APT_PACKAGES)
+        assert not [a for a in acts if a.kind in ("enterprise_db_prep", "enterprise_db")]
+        assert "filament-kit-db-maint.timer" not in _of(acts, "install_unit")
+        assert "filament-kit-db-maint.timer" not in _of(acts, "enable")
+
+
+def test_plan_enterprise_on_orders_prep_apt_deps_db_daemon_reload_and_timers():
+    cfg = modules.set_mode(_cfg(), "server")
+    cfg["modules"]["enterprise"] = True
+    acts = apply.plan(cfg)
+    kinds = [a.kind for a in acts]
+    assert "enterprise_db_prep" in kinds
+    assert kinds.index("enterprise_db_prep") < kinds.index("apt")
+    for pkg in ("postgresql-common", "postgresql-16", "postgresql-client-16", "libpq5"):
+        assert pkg in _of(acts, "apt")
+    assert kinds.index("enterprise_deps") < kinds.index("enterprise_db")
+    assert kinds.index("enterprise_db") < kinds.index("enterprise_egress_dropin")
+    assert kinds.index("enterprise_db") < kinds.index("daemon_reload")
+    assert Action("enterprise_db", "on") in acts
+    assert "filament-kit-db-maint.timer" in _of(acts, "install_unit")
+    assert "filament-kit-db-maint.service" in _of(acts, "install_unit")
+    assert "filament-kit-db-maint.timer" in _of(acts, "enable")
+    assert acts.index(Action("enable", "filament-kit-db-maint.timer")) > kinds.index("daemon_reload")
+
+
+def test_plan_enterprise_explicitly_off_disables_timer_and_emits_db_off():
+    cfg = modules.set_mode(_cfg(), "server")
+    cfg["modules"]["enterprise"] = False
+    acts = apply.plan(cfg)
+    assert Action("enterprise_db", "off") in acts
+    assert "enterprise_db_prep" not in [a.kind for a in acts]
+    assert "postgresql-16" not in _of(acts, "apt")
+    dis = _of(acts, "disable")
+    assert "filament-kit-db-maint.timer" in dis
+    assert "filament-kit-db-maint.service" in dis
+    assert "filament-kit-egress.timer" in dis
+
+
+# ---------------------------------------------------------------- ENTERPRISE_KEY_UNITS & drop-ins
+
+
+def test_enterprise_key_units_excludes_backup_service():
+    assert "filament-kit-backup.service" not in apply.ENTERPRISE_KEY_UNITS
+    assert apply.ENTERPRISE_KEY_UNITS == (
+        "filament-kit.service",
+        "filament-kit-setup@.service",
+        "filament-kit-setup-job@.service",
+    )
+
+
+def test_local_db_dropin_text_has_wants_after_supplementary_group_and_limit_core():
+    for unit in ("filament-kit.service", "filament-kit-web.service"):
+        text = apply.enterprise_db_dropin_text(unit, major=16, local=True)
+        assert "Wants=postgresql@16-spoolwarden.service\n" in text
+        assert "After=postgresql@16-spoolwarden.service\n" in text
+        assert "SupplementaryGroups=spoolwarden-db\n" in text
+        assert "LimitCORE=0\n" in text
+        assert "Requires=" not in text
+
+    helper_text = apply.enterprise_db_dropin_text("filament-kit-setup@.service", major=16, local=True)
+    assert "After=postgresql@16-spoolwarden.service\n" in helper_text
+    assert "LimitCORE=0\n" in helper_text
+    assert "SupplementaryGroups=" not in helper_text
+    assert "Wants=" not in helper_text
+
+    assert apply.postgres_core_dropin_text() == "[Service]\nLimitCORE=0\n"
+
+
+def test_execute_enterprise_db_on_local_provisions_migrates_imports_and_writes_dropins(tmp_path, monkeypatch):
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    root = tmp_path / "root"
+    runner = FakeRunner(installed_pkgs=set(), has_group=False)
+    migrated: list[tuple] = []
+    bootstrapped: list[int] = []
+
+    monkeypatch.setattr(cluster, "run_bootstrap", lambda port, **kw: bootstrapped.append(port))
+    monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: migrated.append(kw) or (4, 12))
+
+    apply.execute([Action("enterprise_db_prep"), Action("enterprise_db", "on")],
+                  run=runner, resources=INSTALL, root=root)
+
+    # createcluster.d written before apt
+    cc = root / "etc/postgresql-common/createcluster.d/50-spoolwarden.conf"
+    assert cc.read_text(encoding="utf-8") == "create_main_cluster = false\n"
+    # tmpfiles + group + cluster created
+    assert (root / "etc/tmpfiles.d/spoolwarden-db.conf").read_text(encoding="utf-8") == cluster.TMPFILES_TEXT
+    assert ["groupadd", "--system", "spoolwarden-db"] in runner.calls
+    assert any(c[0] == "pg_createcluster" and c[2] == "spoolwarden" for c in runner.calls)
+    assert bootstrapped == [5433]
+    assert len(migrated) == 1
+    # database.xml written in FK_ETC
+    db_xml = config.paths().etc / "enterprise" / "database.xml"
+    assert db_xml.is_file()
+    xml_text = db_xml.read_text(encoding="utf-8")
+    assert 'mode="local"' in xml_text and 'port="5433"' in xml_text and 'socket_dir="/run/spoolwarden-db"' in xml_text
+    # drop-ins written
+    for unit in ("filament-kit.service", "filament-kit-web.service", "filament-kit-setup@.service"):
+        p = root / f"etc/systemd/system/{unit}.d/40-enterprise-db.conf"
+        assert p.is_file() and "LimitCORE=0" in p.read_text(encoding="utf-8")
+    pg_drop = root / "etc/systemd/system/postgresql@16-spoolwarden.service.d/40-spoolwarden.conf"
+    assert pg_drop.read_text(encoding="utf-8") == "[Service]\nLimitCORE=0\n"
+
+    # Second run is idempotent: no pg_createcluster and no cluster restart when config matches
+    before = len(runner.calls)
+    apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
+    second_calls = runner.calls[before:]
+    assert not any(c[0] == "pg_createcluster" for c in second_calls)
+    assert not any(c[:2] == ["systemctl", "restart"] for c in second_calls)
+
+
+def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeypatch):
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    root = tmp_path / "root"
+    ent = config.paths().etc / "enterprise"
+    ent.mkdir(parents=True, exist_ok=True)
+    (ent / "database.xml").write_text(
+        '<enterprise-database version="1">\n'
+        '  <server mode="remote" host="pg1.corp.example" hostaddr="10.20.0.15" port="5432" dbname="sw_hub"\n'
+        '          sslmode="verify-full" sslrootcert="/etc/filament-kit/enterprise/db/ca.pem" auth="cert"/>\n'
+        '  <roles service_r="hub_r" service_w="hub_w" web_r="hub_web" helper_r="hub_hr" helper_w="hub_hw"\n'
+        '         owner="hub_owner" backup="hub_bk" views="hub_v" ctx="hub_c" mint="hub_m" api="hub_a"/>\n'
+        '</enterprise-database>\n',
+        encoding="utf-8",
+    )
+
+    fake_dropins = {
+        Path("/etc/systemd/system/filament-kit.service.d/41-enterprise-db-remote.conf"): (
+            "[Service]\nLoadCredential=db_r.crt:/etc/filament-kit/enterprise/db/service_r.crt\n"
+        ),
+        Path("/etc/systemd/system/filament-kit-setup@.service.d/41-enterprise-db-remote.conf"): (
+            "[Service]\nPrivateNetwork=no\nIPAddressDeny=any\nIPAddressAllow=10.20.0.15/32\n"
+        ),
+    }
+    seen_cfg: list[dict] = []
+    fake_remote_mod = SimpleNamespace(render_remote_dropins=lambda cfg: seen_cfg.append(cfg) or fake_dropins)
+    monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.remote", fake_remote_mod)
+    monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (4, 0))
+
+    runner = FakeRunner()
+    apply.execute([Action("enterprise_db", "on")], run=runner, resources=INSTALL, root=root)
+
+    assert len(seen_cfg) == 1 and seen_cfg[0]["hostaddr"] == "10.20.0.15"
+    assert not any(c[0] == "pg_createcluster" for c in runner.calls)
+    kit_remote = root / "etc/systemd/system/filament-kit.service.d/41-enterprise-db-remote.conf"
+    assert "LoadCredential=db_r.crt" in kit_remote.read_text(encoding="utf-8")
+    kit_core = root / "etc/systemd/system/filament-kit.service.d/40-enterprise-db.conf"
+    assert kit_core.read_text(encoding="utf-8") == "[Service]\nLimitCORE=0\n"
+
+
+def test_execute_enterprise_db_off_carries_events_stops_cluster_and_removes_dropins(tmp_path, monkeypatch):
+    monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
+    root = tmp_path / "root"
+    # Plant key drop-ins (including retired backup unit), DB drop-ins, remote drop-ins, and PG core drop-in
+    planted = [
+        root / "etc/systemd/system/filament-kit.service.d/30-enterprise-master-key.conf",
+        root / "etc/systemd/system/filament-kit-setup@.service.d/30-enterprise-master-key.conf",
+        root / "etc/systemd/system/filament-kit-setup-job@.service.d/30-enterprise-master-key.conf",
+        root / "etc/systemd/system/filament-kit-backup.service.d/30-enterprise-master-key.conf",
+        root / "etc/systemd/system/filament-kit.service.d/40-enterprise-db.conf",
+        root / "etc/systemd/system/filament-kit-web.service.d/40-enterprise-db.conf",
+        root / "etc/systemd/system/filament-kit-setup@.service.d/40-enterprise-db.conf",
+        root / "etc/systemd/system/filament-kit.service.d/41-enterprise-db-remote.conf",
+        root / "etc/systemd/system/postgresql@16-spoolwarden.service.d/40-spoolwarden.conf",
+    ]
+    for p in planted:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("[Service]\nLimitCORE=0\n", encoding="utf-8")
+
+    order: list[str] = []
+
+    class OrderedRunner(FakeRunner):
+        def __call__(self, cmd, **kw):
+            if cmd[:3] == ["systemctl", "disable", "--now"]:
+                order.append(f"disable:{cmd[3]}")
+            return super().__call__(cmd, **kw)
+
+    runner = OrderedRunner(
+        lsclusters=["16 spoolwarden 5433 online postgres /var/lib/postgresql/16/spoolwarden /var/log/pg.log"]
+    )
+    monkeypatch.setattr(cluster, "carry_events_to_files", lambda **kw: order.append("carry") or 99)
+
+    apply.execute([Action("enterprise_db", "off")], run=runner, resources=INSTALL, root=root)
+
+    # Event ID carry MUST happen before stopping the cluster
+    assert order == ["carry", "disable:postgresql@16-spoolwarden.service"]
+    for p in planted:
+        assert not p.exists(), p
+    # Cluster itself is never dropped on disable
+    assert not any(c[0] == "pg_dropcluster" for c in runner.calls)
+
+
+# ---------------------------------------------------------------- cluster.py unit tests
+
+
+def test_cluster_conf_table_wal_level_replica_and_no_socket_group():
+    keys = [k for k, _ in cluster.CLUSTER_CONFIG_TABLE]
+    assert len(keys) == len(set(keys))
+    assert "unix_socket_group" not in keys
+    conf = cluster.render_cluster_conf()
+    assert "unix_socket_group" not in conf
+    assert "listen_addresses = ''" in conf
+    assert "unix_socket_directories = '/run/spoolwarden-db'" in conf
+    assert "unix_socket_permissions = 0770" in conf
+    assert "wal_level = replica" in conf
+    assert "archive_mode = off" in conf
+    assert "max_wal_senders = 0" in conf
+    assert "max_replication_slots = 0" in conf
+    assert "log_statement = 'none'" in conf
+    assert "log_parameter_max_length = 0" in conf
+    assert "timezone = 'UTC'" in conf
+
+
+def test_pg_hba_and_pg_ident_rules():
+    hba = cluster.render_pg_hba()
+    for role in ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
+        assert f"local   spoolwarden   {role}" in hba
+        assert "peer map=spoolwarden" in hba
+    assert "local   all           all                       reject" in hba
+    assert "host    all           all           0.0.0.0/0   reject" in hba
+    assert "host    all           all           ::/0        reject" in hba
+
+    ident = cluster.render_pg_ident()
+    assert "spoolwarden    filament-kit        sw_service_r" in ident
+    assert "spoolwarden    filament-kit        sw_service_w" in ident
+    assert "spoolwarden    filament-kit-web    sw_web_r" in ident
+    for root_role in ("sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup"):
+        assert f"spoolwarden    root                {root_role}" in ident
+
+
+def test_fallback_drops_newly_created_empty_main_cluster_only():
+    # Newly created empty main cluster -> dropped
+    runner = FakeRunner(
+        lsclusters=["16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/pg.log"],
+        dbs=["postgres", "template0", "template1"],
+    )
+    assert cluster.drop_accidental_main_cluster(16, preexisting_main_clusters=set(), run=runner) is True
+    assert ["pg_dropcluster", "--stop", "16", "main"] in runner.calls
+
+    # Pre-existing main cluster -> never dropped
+    runner2 = FakeRunner(
+        lsclusters=["16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/pg.log"],
+        dbs=["postgres", "template0", "template1"],
+    )
+    assert cluster.drop_accidental_main_cluster(16, preexisting_main_clusters={(16, "main")}, run=runner2) is False
+    assert not any(c[0] == "pg_dropcluster" for c in runner2.calls)
+
+    # Newly created main cluster holding a user DB -> never dropped
+    runner3 = FakeRunner(
+        lsclusters=["16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/pg.log"],
+        dbs=["postgres", "template0", "template1", "app_db"],
+    )
+    assert cluster.drop_accidental_main_cluster(16, preexisting_main_clusters=set(), run=runner3) is False
+    assert not any(c[0] == "pg_dropcluster" for c in runner3.calls)
+
+
+def test_coexistence_major_selection(tmp_path):
+    os_24 = tmp_path / "os-24"
+    os_24.write_text('ID=ubuntu\nVERSION_ID="24.04"\n', encoding="utf-8")
+    os_26 = tmp_path / "os-26"
+    os_26.write_text('ID=ubuntu\nVERSION_ID="26.04"\n', encoding="utf-8")
+
+    # Nothing installed -> distro default
+    assert cluster.choose_major(root=tmp_path, os_release=os_24) == 16
+    assert cluster.choose_major(root=tmp_path, os_release=os_26) == 18
+
+    # Only 17 installed -> uses highest installed supported major (17)
+    (tmp_path / "usr/lib/postgresql/17/bin").mkdir(parents=True)
+    (tmp_path / "usr/lib/postgresql/17/bin/initdb").write_text("", encoding="utf-8")
+    assert cluster.choose_major(root=tmp_path, os_release=os_24) == 17
+
+    # Distro default (16) also installed -> prefers distro default
+    (tmp_path / "usr/lib/postgresql/16/bin").mkdir(parents=True)
+    (tmp_path / "usr/lib/postgresql/16/bin/initdb").write_text("", encoding="utf-8")
+    assert cluster.choose_major(root=tmp_path, os_release=os_24) == 16
+
+
+def test_cluster_info_start_stop_ensure_running_and_drift(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    runner = FakeRunner(
+        lsclusters=[
+            "16 main 5432 online postgres /var/lib/postgresql/16/main /var/log/main.log",
+            "16 spoolwarden 5433 down postgres /var/lib/postgresql/16/spoolwarden /var/log/sw.log",
+        ]
+    )
+    cluster.write_marker(16, installed_packages=["postgresql-16"], preexisting_packages=["postgresql-common"], root=root)
+    info = cluster.cluster_info(root=root, run=runner)
+    assert info is not None
+    assert info.major == 16 and info.name == "spoolwarden" and info.port == 5433
+    assert info.running is False and info.installed_by_kit is True
+
+    cluster.ensure_running(root=root, run=runner)
+    assert ["systemctl", "start", "postgresql@16-spoolwarden.service"] in runner.calls
+
+    cluster.stop_cluster(major=16, root=root, run=runner)
+    assert ["systemctl", "stop", "postgresql@16-spoolwarden.service"] in runner.calls
+
+    # Config drift detection & rewrite + check.failed event
+    cluster._apply_managed_config(16, root=root, initial=True, emit_drift=False)
+    if os.name != "nt":
+        assert cluster.check_config_drift(major=16, root=root) == []
+    hba_path = cluster.cluster_etc_dir(16, root=root) / "pg_hba.conf"
+    hba_path.write_text("# tampered\n", encoding="utf-8")
+    assert "pg_hba.conf" in cluster.check_config_drift(major=16, root=root)
+
+    events_seen: list[list[str]] = []
+    monkeypatch.setattr(cluster, "_emit_drift_event", lambda drifted: events_seen.append(list(drifted)))
+    cluster.reapply_config(major=16, root=root, run=runner, emit_drift=True, restart_if_changed=True)
+    assert events_seen == [["pg_hba.conf"]]
+    assert hba_path.read_text(encoding="utf-8") == cluster.render_pg_hba()
+    assert ["systemctl", "restart", "postgresql@16-spoolwarden.service"] in runner.calls
+
+
+# ---------------------------------------------------------------- perms.py (Plan Review 2 change 9.4)
+
+
+def test_perms_table_kept_removed_and_added_pg_entries():
+    # Kept pre-existing entries
+    assert perms.get("etc/root-mfa") == perms.Perm("root", "root", 0o700)
+    assert perms.get("etc/root-mfa/mfa.key") == perms.Perm("root", "root", 0o600)
+    assert perms.get("etc/enterprise/key_mode") == perms.Perm("root", "root", 0o600)
+    assert perms.get("etc/enterprise/master.key") == perms.Perm("root", config.KIT_USER, 0o640)
+    assert perms.get("etc/enterprise/setup_code_fallback") == perms.Perm("root", config.KIT_USER, 0o640)
+
+    # Removed moved Enterprise XML entries
+    removed = (
+        "etc/enterprise/session_seals.xml",
+        "etc/enterprise/enterprise.xml",
+        "etc/enterprise/roles.xml",
+        "etc/enterprise/users.xml",
+        "etc/enterprise/secrets.xml",
+        "etc/enterprise/service_accounts.xml",
+        "state/enterprise/sessions.xml",
+        "state/enterprise/lockouts.xml",
+        "state/enterprise/mfa_state.xml",
+        "state/enterprise/mfa_enrol_codes.xml",
+        "state/enterprise/ext_users.xml",
+        "state/enterprise/federated_ids.xml",
+        "state/enterprise/sa_disabled.xml",
+        "state/enterprise/sa_usage.xml",
+        "state/enterprise/oidc_states.xml",
+        "state/enterprise/saml_requests.xml",
+        "state/enterprise/acme_account.key",
+        "state/enterprise/acme_account.pem",
+        "state/enterprise/forwarded_loopback.xml",
+        "state/enterprise/oidc_logout_jti.xml",
+        "state/enterprise/session_revocations.xml",
+    )
+    for key in removed:
+        assert perms.lookup(key) is None, f"{key} should have been removed from perms.TABLE"
+
+    # Added PG-era entries
+    assert perms.get("etc/enterprise/database.xml") == perms.Perm("root", config.KIT_USER, 0o640)
+    assert perms.get("etc/enterprise/break-glass.xml") == perms.Perm("root", config.KIT_USER, 0o640)
+    assert perms.get("etc/enterprise/restore-pending.xml") == perms.Perm("root", config.KIT_USER, 0o640)
+    assert perms.get("etc/enterprise/db") == perms.Perm("root", "root", 0o700)
+    assert perms.get("etc/enterprise/db/service_r.key") == perms.Perm("root", "root", 0o600)
+    assert perms.get("etc/enterprise/audit-spool") == perms.Perm("root", "root", 0o700)
+    assert perms.get("etc/enterprise/audit-spool/2026-11-29.xml") == perms.Perm("root", "root", 0o600)
+    assert perms.get("state/enterprise/audit-spool") == perms.Perm(config.KIT_USER, config.KIT_USER, 0o700)
+    assert perms.get("state/enterprise/audit-spool/2026-11-29.xml") == perms.Perm(config.KIT_USER, config.KIT_USER, 0o600)
+    assert perms.get("state/enterprise/db/spool.tmp") == perms.Perm(config.KIT_USER, config.KIT_USER, 0o600)
+
+    # Owner invariant preserved across entire TABLE
+    for key, perm in perms.TABLE:
+        if key.startswith("state/"):
+            assert perm.owner == config.KIT_USER, key
+        if key.startswith("etc"):
+            assert perm.owner == "root", key
+
+
+# ---------------------------------------------------------------- Systemd units & shell scripts
+
+
+def test_db_maint_service_and_timer_and_egress_hardening():
+    svc = _unit("filament-kit-db-maint.service")["Service"]
+    assert svc["Type"] == "oneshot"
+    assert svc["ExecStart"] == "/opt/filament-kit/venv/bin/filament-kit enterprise db maintain"
+    assert svc["ProtectSystem"] == "strict"
+    assert svc["ProtectHome"] == "yes"
+    assert svc["NoNewPrivileges"] == "yes"
+    assert svc["PrivateTmp"] == "yes"
+    assert svc["LimitCORE"] == "0"
+    rw_paths = svc["ReadWritePaths"].split()
+    assert "/etc/filament-kit" in rw_paths
+    assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in rw_paths)
+
+    tmr = _unit("filament-kit-db-maint.timer")
+    assert tmr["Timer"]["OnUnitActiveSec"] == "15min"
+    assert tmr["Install"]["WantedBy"] == "timers.target"
+
+    egress = _unit("filament-kit-egress.service")["Service"]
+    assert egress["ProtectSystem"] == "strict"
+    assert egress["NoNewPrivileges"] == "yes"
+    assert egress["LimitCORE"] == "0"
+    assert "/etc/systemd/system" in egress["ReadWritePaths"].split()
+    assert not any(p.lstrip("-").startswith("/var/lib/filament-kit/") for p in egress["ReadWritePaths"].split())
+
+
+def test_uninstall_sh_enterprise_db_rules_and_fallback_units():
+    text = (INSTALL / "uninstall.sh").read_text(encoding="utf-8")
+    units_line = next(ln for ln in text.splitlines() if ln.strip().startswith('UNITS="filament-kit'))
+    assert "filament-kit-db-maint.timer" in units_line
+    assert "filament-kit-db-maint.service" in units_line
+    assert "postgresql@${v}-spoolwarden.service" in text
+    assert ".fk-installed" in text
+    assert "pg_dropcluster --stop" in text
+    assert "filament-kit*.service.d" in text
+    assert "spoolwarden-enterprise-master-key" in text
+    assert "render_dba_drop_script" in text
+    # Existing remote block slice stays intact
+    remote_block = text[text.index("# remote:"):text.index("rm -rf /opt/filament-kit")]
+    assert "OTHER_ROUTES" in remote_block and "pg_dropcluster" not in remote_block
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: bash script execution tests run on Linux")
+def test_uninstall_enterprise_db_blocks_keep_purge_and_remote_dba(tmp_path):
+    text = (INSTALL / "uninstall.sh").read_text(encoding="utf-8")
+    check_block = text[text.index("# BEGIN enterprise-db check"):text.index("# END enterprise-db check")]
+    purge_block = text[text.index("# BEGIN enterprise-db purge"):text.index("# END enterprise-db purge")]
+
+    # Stub commands to record calls cleanly
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "cmds.log"
+    for tool in ("systemctl", "pg_dropcluster", "apt-get", "groupdel"):
+        script = bin_dir / tool
+        script.write_text(f"#!/usr/bin/env bash\necho '{tool} '\"$*\" >> '{log}'\n", encoding="utf-8")
+        os.chmod(script, 0o755)
+    getent = bin_dir / "getent"
+    getent.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    os.chmod(getent, 0o755)
+
+    # Plant two clusters: 16/spoolwarden WITH .fk-installed, 17/spoolwarden WITHOUT .fk-installed
+    pg_etc = tmp_path / "etc/postgresql"
+    (pg_etc / "16/spoolwarden").mkdir(parents=True)
+    (pg_etc / "16/spoolwarden/.fk-installed").write_text(
+        "cluster=spoolwarden\nmajor=16\ninstalled_packages=postgresql-16 postgresql-client-16\n"
+        "preexisting_packages=postgresql-common\n",
+        encoding="utf-8",
+    )
+    (pg_etc / "17/spoolwarden").mkdir(parents=True)
+    sysd = tmp_path / "etc/systemd/system"
+    (sysd / "filament-kit.service.d").mkdir(parents=True)
+    (sysd / "filament-kit.service.d/40-enterprise-db.conf").write_text("[Service]\nLimitCORE=0\n", encoding="utf-8")
+    (sysd / "filament-kit-web.service.d").mkdir(parents=True)
+    (sysd / "filament-kit-web.service.d/40-enterprise-db.conf").write_text("[Service]\nLimitCORE=0\n", encoding="utf-8")
+    (sysd / "postgresql@16-spoolwarden.service.d").mkdir(parents=True)
+    (sysd / "postgresql@16-spoolwarden.service.d/40-spoolwarden.conf").write_text("[Service]\nLimitCORE=0\n", encoding="utf-8")
+    cred = tmp_path / "etc/credstore.encrypted"
+    cred.mkdir(parents=True)
+    (cred / "spoolwarden-enterprise-master-key").write_bytes(b"enc")
+    tmpf = tmp_path / "etc/tmpfiles.d"
+    tmpf.mkdir(parents=True)
+    (tmpf / "spoolwarden-db.conf").write_text(cluster.TMPFILES_TEXT, encoding="utf-8")
+    fk_etc = tmp_path / "etc/filament-kit"
+    (fk_etc / "enterprise").mkdir(parents=True)
+    (fk_etc / "enterprise/database.xml").write_text(
+        '<enterprise-database version="1">'
+        '<server mode="remote" host="pg.example" dbname="sw_remote"/>'
+        '<roles owner="sw_r_owner" service_r="sw_r_sr"/>'
+        '</enterprise-database>\n',
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    env.update(
+        {
+            "PATH": f"{bin_dir}:{env.get('PATH', '')}",
+            "PG_ETC": str(pg_etc),
+            "PG_COMMON_DIR": str(tmp_path / "etc/postgresql-common"),
+            "FK_ETC": str(fk_etc),
+            "SYSTEMD_DIR": str(sysd),
+            "CREDSTORE_DIR": str(cred),
+            "TMPFILES_DIR": str(tmpf),
+            "RUN_DB_DIR": str(tmp_path / "run/spoolwarden-db"),
+        }
+    )
+
+    # 1. Default check block stops/disables clusters and captures remote DBA drop script; drops nothing
+    res_check = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", check_block + '\nprintf "DBA:%s\\n" "$REMOTE_DBA_DROP"\n'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "sw_remote" in res_check.stdout
+    assert "sw_r_owner" in res_check.stdout
+    cmds_default = log.read_text(encoding="utf-8")
+    assert "systemctl disable --now postgresql@16-spoolwarden.service" in cmds_default
+    assert "pg_dropcluster" not in cmds_default
+    assert (cred / "spoolwarden-enterprise-master-key").exists()
+
+    # 2. Purge block drops ONLY 16/spoolwarden (has .fk-installed), removes ONLY kit-installed pkgs, removes drop-ins & cred
+    res_purge = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", check_block + "\n" + purge_block],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Left PostgreSQL cluster 17/spoolwarden" in res_purge.stdout
+    cmds_purge = log.read_text(encoding="utf-8")
+    assert "pg_dropcluster --stop 16 spoolwarden" in cmds_purge
+    assert "pg_dropcluster --stop 17 spoolwarden" not in cmds_purge
+    assert "postgresql-16 postgresql-client-16" in cmds_purge
+    assert "postgresql-common" not in cmds_purge
+    assert "groupdel spoolwarden-db" in cmds_purge
+    assert not (sysd / "filament-kit.service.d").exists()
+    assert not (sysd / "filament-kit-web.service.d").exists()
+    assert not (sysd / "postgresql@16-spoolwarden.service.d").exists()
+    assert not (cred / "spoolwarden-enterprise-master-key").exists()
+    assert not (tmpf / "spoolwarden-db.conf").exists()

@@ -270,6 +270,13 @@ if [ -e "$OLD_APPLY_UNIT" ]; then
     rm -f "$OLD_APPLY_UNIT"
     if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
 fi
+# Enterprise PostgreSQL: filament-kit-backup.service no longer loads the enterprise master key.
+OLD_BACKUP_KEY_DROPIN=${FK_SYSTEMD_DIR:-/etc/systemd/system}/filament-kit-backup.service.d/30-enterprise-master-key.conf
+if [ -e "$OLD_BACKUP_KEY_DROPIN" ]; then
+    rm -f "$OLD_BACKUP_KEY_DROPIN"
+    rmdir "$(dirname "$OLD_BACKUP_KEY_DROPIN")" 2>/dev/null || true
+    if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
+fi
 # The button panel's firmware (the whole image, the program image alone and its VERSION): the station reflashes a panel on another version.
 # In a release tarball it is install/panel/, in a source checkout station/panel/firmware/.
 if [ -d "$RES/panel" ]; then PANEL_FW_SRC="$RES/panel"; else PANEL_FW_SRC="$HERE/../station/panel/firmware"; fi
@@ -522,6 +529,20 @@ fi
 if [ "$GUIDED" -eq 1 ]; then export FK_GUIDED=1; fi
 
 if [ "$OLD_NAME" -eq 1 ]; then renamed_note; fi
+# Enterprise recommended minimum (non-fatal advisory): 2 GB RAM and 2 GB free disk.
+case "$MODE:$CUSTOM," in
+    custom:*,enterprise,*)
+        mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+        avail_kb=$(df -Pk /var/lib 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)
+        if [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 1800000 ]; then
+            echo "note: Enterprise recommends at least 2 GB of RAM (detected ~$((mem_kb / 1024)) MB)."
+        fi
+        if [ "${avail_kb:-0}" -gt 0 ] && [ "$avail_kb" -lt 2097152 ]; then
+            echo "note: Enterprise recommends at least 2 GB of free disk under /var/lib (detected ~$((avail_kb / 1024)) MB)."
+        fi
+        ;;
+esac
 # ---------- 5. the modules ----------
-# (with the station on, `modules apply` also installs Piper, the [station-tts] extra, and its voice)
+# (with the station on, `modules apply` also installs Piper, the [station-tts] extra, and its voice;
+# with enterprise on, `modules apply` provisions PostgreSQL, migrates, imports events, and installs drop-ins)
 exec /usr/local/bin/spoolwarden modules apply

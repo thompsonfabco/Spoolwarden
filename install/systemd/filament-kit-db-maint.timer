@@ -1,0 +1,11 @@
+[Unit]
+Description=Spoolwarden Enterprise: run database maintenance every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=2min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
