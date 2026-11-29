@@ -126,6 +126,10 @@ ADMIN_TARPIT_CAP_S = 3.0
 _MAX_PREAUTH_KEYS = 1000
 _MAX_FAILS_PER_KEY = 512
 _LOCKOUTS_MAX_BYTES = 1024 * 1024
+# A client network is "known" for an account for this long after a successful login from it (and an account keeps at
+# most this many): its tries then go first in `login_gate`, ahead of every network that has never signed in.
+KNOWN_NETWORK_TTL_S = 30 * 24 * 3600
+MAX_KNOWN_NETWORKS_PER_USER = 32
 # The longest user name: refused at every login path and when an account is created or renamed.
 MAX_USERNAME_LEN = 64
 # The MFA state file is read whole; one this size or larger is taken as truncated, so refused (fail closed).
@@ -527,7 +531,7 @@ def _render_lockouts_xml(lockouts: dict[str, list[float]]) -> bytes:
 def _is_pool_key(key: str) -> bool:
     """Keys an outsider can create (typed names, directory entries, an administrator's per-network counters): these
     are the ones capped, and evicted (never while locked) when the cap is reached."""
-    return key.startswith(("name:", "dn:")) or "|net:" in key
+    return not key.startswith("known:") and (key.startswith(("name:", "dn:")) or "|net:" in key)
 
 
 def _horizon(lock_window: int, *, admin: bool) -> int:
@@ -594,7 +598,12 @@ def _prune_lockouts(
     """
     out: dict[str, list[float]] = {}
     for key, fails in lockouts.items():
-        keep = lock_window if key.startswith("name:") and "|net:" not in key else max(lock_window, ADMIN_FAIL_HORIZON_S)
+        if key.startswith("known:"):
+            keep = KNOWN_NETWORK_TTL_S
+        elif key.startswith("name:") and "|net:" not in key:
+            keep = lock_window
+        else:
+            keep = max(lock_window, ADMIN_FAIL_HORIZON_S)
         live = sorted(t for t in fails if t > now - keep)[-_MAX_FAILS_PER_KEY:]
         if live:
             out[key] = live
@@ -715,20 +724,65 @@ def client_network(client: str) -> str:
     return _client_network(client)
 
 
+def _known_key(user_id: str, client: str) -> str:
+    """The marker that `client`'s network had a successful login for `user_id` (kept in lockouts.xml, the login state)."""
+    return f"known:{user_id}|net:" + hashlib.sha256(_client_network(client).encode("utf-8")).hexdigest()[:16]
+
+
+def remember_network(user_id: str, client: str) -> None:
+    """A login of `user_id` from `client` has fully succeeded: its network is known for the account from now on."""
+    if not user_id or not client:
+        return
+    path = _lockouts_path()
+    prefix = f"known:{user_id}|net:"
+    try:
+        with _locked_file(path):
+            now = time.time()
+            lockouts = _load_lockouts(path)
+            lockouts[_known_key(user_id, client)] = [now]
+            mine = sorted((k for k in lockouts if k.startswith(prefix)), key=lambda k: lockouts[k][-1])
+            for k in mine[:-MAX_KNOWN_NETWORKS_PER_USER]:
+                del lockouts[k]
+            lock_max, lock_window = _lock_limits()
+            _write_atomic(path, _render_lockouts_xml(_prune_lockouts(lockouts, now, lock_window, lock_max)), 0o640)
+    except OSError:
+        pass
+
+
+def _in_ranges(client: str, ranges) -> bool:
+    try:
+        addr = ipaddress.ip_address(str(client or "").split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    for raw in ranges or ():
+        try:
+            if addr in ipaddress.ip_network(str(raw).strip(), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def login_precheck(*, name: str = "", user_id: str = "", client: str = "",
-                   policy: dict | None = None) -> tuple[bool, bool]:
-    """`(refuse, clean)` for a try at the account(s) named `name` (or `user_id`) from `client`, read-only.
+                   policy: dict | None = None) -> tuple[bool, str]:
+    """`(refuse, lane)` for a try at the account(s) named `name` (or `user_id`) from `client`, read-only.
 
     `refuse`: the try would be refused anyway (an ordinary account or typed name locked, or this network's own
-    administrator delay running), so it is answered before it queues. `clean`: this network has no recent failures for
-    the account, so the try takes the priority lane of `login_gate`.
+    administrator delay running), so it is answered before it queues. `lane` (see `login_gate`): "proven" when the
+    network had a successful login for the account within `KNOWN_NETWORK_TTL_S`, "known" when it is inside the admin
+    allow-list or the configured web.lan, else "unknown".
     """
-    lock_max, lock_window = _lock_limits(policy)
+    pol = policy if policy is not None else load_policy()
+    lock_max, lock_window = _lock_limits(pol)
     clean_name = _strip_ctrl(name).strip().lower()
     keys: list[tuple[str, bool]] = []
+    ids: list[str] = []
     for u in _load_merged_users():
         if (user_id and u["id"] == user_id) or (clean_name and u["username"].lower() == clean_name):
             admin = _is_admin_role(u.get("role", ""))
+            ids.append(u["id"])
             keys.append((u["id"], admin))
             if u.get("source") == "ldap":
                 keys.append((lockout_key_for_name(u["username"]), admin))
@@ -739,21 +793,29 @@ def login_precheck(*, name: str = "", user_id: str = "", client: str = "",
         with _locked_file(path, readonly=True):
             lockouts = _load_lockouts(path, writable=False)
     except OSError:
-        return False, True
+        return False, "unknown"
     now = time.time()
     refuse = False
-    clean = True
     for key, admin in keys:
         if admin:
             raw = lockouts.get(_net_key(key, client), []) if client else []
         else:
             raw = lockouts.get(key, [])
         fails = [t for t in raw if t > now - _horizon(lock_window, admin=admin)]
-        if fails:
-            clean = False
         if _must_wait(fails, now, lock_max, admin=admin):
             refuse = True
-    return refuse, clean
+    lane = "unknown"
+    if client and any(t > now - KNOWN_NETWORK_TTL_S for uid in ids for t in lockouts.get(_known_key(uid, client), [])):
+        lane = "proven"
+    elif client:
+        ranges = list((pol.get("network") or {}).get("admin_allowlist") or [])
+        try:
+            ranges += list((config.load().get("web") or {}).get("lan") or [])
+        except Exception:  # noqa: BLE001 - an unreadable config only loses the range rule
+            pass
+        if _in_ranges(client, ranges):
+            lane = "known"
+    return refuse, lane
 
 
 def tarpit_seconds(*, name: str = "", user_id: str = "", policy: dict | None = None) -> float:

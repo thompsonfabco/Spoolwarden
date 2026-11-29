@@ -1067,6 +1067,7 @@ def test_y1_console_four_in_flight_from_one_address_never_refuse_a_clean_network
     pw = "Tq7-zebra-lantern-81"
     admin = users.create_user("boss8", "administrator", password=pw)
     _dirty(admin["id"], "192.168.202.1")
+    _remember(admin["id"], "192.168.79.5")   # D15: the admin's network signed in before
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     held, entered = threading.Event(), []
 
@@ -1093,6 +1094,7 @@ def test_y1_kit_api_five_in_flight_from_one_address_never_refuse_a_clean_network
     pw = "Tq7-zebra-lantern-82"
     admin = users.create_user("boss9", "administrator", password=pw)
     _dirty(admin["id"], "10.202.0.1")
+    _remember(admin["id"], "10.79.0.5")
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     held, entered = threading.Event(), []
     real = users.authenticate_local
@@ -1119,8 +1121,9 @@ def test_y1_ldap_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatc
     pol["ldap"]["jit_provision"] = False
     policy.save_policy(pol)
     dn = "uid=lboss,ou=people,dc=example,dc=test"
-    users.create_user("lboss", "administrator", source="ldap", external_id=dn)
+    lboss = users.create_user("lboss", "administrator", source="ldap", external_id=dn)
     _dirty(users.lockout_key_for_name("lboss"), "10.203.0.1")
+    _remember(lboss["id"], "10.80.0.5")
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     held, entered = threading.Event(), []
 
@@ -1150,6 +1153,7 @@ def test_y1_mfa_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatch
     admin = users.create_user("boss10", "administrator", password="Tq7-zebra-lantern-83")
     secret = _enrol(admin["id"])
     _dirty(admin["id"], "192.168.204.1")
+    _remember(admin["id"], "192.168.81.5")
     monkeypatch.setattr(login_gate, "slow_down", _no_slow)
     held, entered = threading.Event(), []
     real = mfa.verify_user_mfa
@@ -1172,5 +1176,175 @@ def test_y1_mfa_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatch
     clean, _ = _run_lane_attack(app, path, "192.168.204.1",
                                 lambda i: {"mfa_token": tokens[i], "code": _wrong_code(secret)},
                                 "192.168.81.5", {"mfa_token": tokens[5], "code": good}, hdr, "boss10", 5, held, entered)
+    assert clean.status_code == 200, clean.text
+    assert entered[1] == good
+
+
+# ---------------------------------------------------------------------------
+# Round 7 (F-039, D15): a network with a recent successful login for the account is served right after the
+# verification in progress, whatever the number of fresh networks attacking; never-seen networks share one capped
+# queue per account. Ordering only.
+# ---------------------------------------------------------------------------
+
+
+def _remember(uid: str, ip: str) -> None:
+    fn = getattr(users, "remember_network", None)
+    if fn is not None:
+        fn(uid, ip)
+
+
+def _fresh_networks(kind: str) -> list[str]:
+    """kind: "mix60" (30 fresh /24s and 30 fresh /64s, one try each), "n10x3"/"n30x3" (3 tries from each fresh /24),
+    "lan60" (the same on networks inside web.lan, for the LAN-only Setup Console)."""
+    if kind == "mix60":
+        return [f"203.0.{i}.5" for i in range(30)] + [f"2001:db8:7:{i:x}::5" for i in range(30)]
+    if kind == "lan60":
+        return [f"192.168.{100 + i}.5" for i in range(30)] + [f"fd00:1:0:{i:x}::5" for i in range(30)]
+    n = int(kind[1:3])
+    return [f"198.51.{i}.{k + 5}" for i in range(n) for k in range(3)]
+
+
+def _run_spray(app, path, ips, attack_body, admin_ip, admin_body, hdr, account, held, entered):
+    """Every attacker try in flight (the first held in the verifier), then the admin's try from its known network."""
+    import asyncio
+
+    async def main():
+        attackers = [asyncio.ensure_future(_asgi_post(app, ip, path, attack_body(i), hdr)) for i, ip in enumerate(ips)]
+        await _until(lambda: entered)
+        queued = getattr(login_gate, "queued", None)
+        settled = lambda: queued is not None and queued(account) + sum(t.done() for t in attackers) >= len(ips) - 1
+        await _until(settled, 1000)
+        before = queued(account) if queued is not None else 0
+        admin = asyncio.ensure_future(_asgi_post(app, admin_ip, path, admin_body, hdr))
+        await _until(lambda: admin.done() or (queued is not None and queued(account) > before), 300)
+        refused_at_once = [t.result() for t in attackers if t.done()]
+        held.set()
+        return await admin, refused_at_once, await asyncio.gather(*attackers)
+
+    return asyncio.run(main())
+
+
+@pytest.mark.parametrize("kind", ["mix60", "n10x3", "n30x3"])
+def test_d15_kit_api_known_network_admin_goes_right_after_the_verification_in_progress(api_app, monkeypatch, kind):
+    """Before: every fresh network counted as clean and queued ahead of the admin (92nd behind 30 /24s)."""
+    _toggles()
+    pw = "Tq7-zebra-lantern-71"
+    admin = users.create_user("chief9", "administrator", password=pw)
+    _remember(admin["id"], "10.79.0.5")
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    held, entered = threading.Event(), []
+    real = users.authenticate_local
+
+    def probe(username, password, *a, **kw):
+        if (username or "").strip().lower() == "chief9":
+            entered.append(password)
+            if len(entered) == 1:
+                held.wait(20)
+        return real(username, password, *a, **kw)
+
+    monkeypatch.setattr(users, "authenticate_local", probe)
+    ips = _fresh_networks(kind)
+    clean, refused_at_once, _ = _run_spray(api_app, "/api/auth/login", ips,
+                                           lambda i: {"username": "chief9", "password": "wrong-password-1"},
+                                           "10.79.0.5", {"username": "chief9", "password": pw}, {}, "chief9",
+                                           held, entered)
+    assert clean.status_code == 200, clean.text
+    assert entered[1] == pw
+    # the never-seen networks share one queue for the account, capped: the rest got the wrong-password answer at once
+    assert len(refused_at_once) == len(ips) - 1 - login_gate.MAX_UNKNOWN_WAITING
+    assert all(r.status_code == 401 and "retry-after" in r.headers for r in refused_at_once)
+
+
+def test_d15_console_known_network_admin_goes_right_after_the_verification_in_progress(monkeypatch):
+    cfg = config.load()
+    cfg.setdefault("web", {})["lan"] = ["192.168.0.0/16", "10.0.0.0/8", "fd00:1::/48"]
+    config.save(cfg)
+    _toggles()
+    pw = "Tq7-zebra-lantern-72"
+    admin = users.create_user("chief10", "administrator", password=pw)
+    _remember(admin["id"], "192.168.79.5")
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    held, entered = threading.Event(), []
+
+    def verify(req):
+        entered.append(req["password"])
+        if len(entered) == 1:
+            held.wait(20)
+        if req["password"] == pw:
+            return {"ok": True, **setup_helper._enterprise_auth_local(req)}
+        return {"ok": False, "status": 401, "error": "Invalid username or password"}
+
+    page = setup_page.SetupPage(helper=_RealHelper(verify_hook=verify), hosts=lambda: {"workshop-hub"})
+    app = Starlette(routes=page.routes())
+    clean, _, _ = _run_spray(app, "/auth/login", _fresh_networks("lan60"),
+                             lambda i: {"username": "chief10", "password": "wrong-password-1"},
+                             "192.168.79.5", {"username": "chief10", "password": pw}, ORIGIN, "chief10", held, entered)
+    assert clean.status_code == 200, clean.text
+    assert entered[1] == pw
+
+
+def test_d15_ldap_known_network_admin_goes_right_after_the_verification_in_progress(api_app, monkeypatch):
+    _ldap_on()
+    pol = policy.load_policy()
+    pol["ldap"]["jit_provision"] = False
+    policy.save_policy(pol)
+    dn = "uid=lchief,ou=people,dc=example,dc=test"
+    admin = users.create_user("lchief", "administrator", source="ldap", external_id=dn)
+    _remember(admin["id"], "10.80.0.5")
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    held, entered = threading.Event(), []
+
+    def fake(uname, password, cfg, bind_pw="", ca_pem="", before_bind=None):
+        if before_bind is not None:
+            before_bind(dn)
+        entered.append(password)
+        if len(entered) == 1:
+            held.wait(20)
+        if password != "Dir-Password-2027!":
+            raise ldap_auth.LdapError("Invalid username or password")
+        return {"external_id": dn, "username": uname, "role": "operator", "display_name": "L", "email": ""}
+
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", fake)
+    clean, _, _ = _run_spray(api_app, "/api/auth/login", _fresh_networks("mix60"),
+                             lambda i: {"username": "lchief", "password": "wrong-password-1"},
+                             "10.80.0.5", {"username": "lchief", "password": "Dir-Password-2027!"}, {}, "lchief",
+                             held, entered)
+    assert clean.status_code == 200, clean.text
+    assert entered[1] == "Dir-Password-2027!"
+
+
+@pytest.mark.parametrize("route", ["api", "console"])
+def test_d15_mfa_known_network_admin_goes_right_after_the_verification_in_progress(api_app, monkeypatch, route):
+    if route == "console":
+        cfg = config.load()
+        cfg.setdefault("web", {})["lan"] = ["192.168.0.0/16", "10.0.0.0/8", "fd00:1::/48"]
+        config.save(cfg)
+    _toggles()
+    admin = users.create_user("chief11", "administrator", password="Tq7-zebra-lantern-73")
+    secret = _enrol(admin["id"])
+    admin_ip = "192.168.81.5"
+    _remember(admin["id"], admin_ip)
+    monkeypatch.setattr(login_gate, "slow_down", _no_slow)
+    held, entered = threading.Event(), []
+    real = mfa.verify_user_mfa
+    good = mfa.totp_code(secret)
+
+    def probe(uid, code):
+        entered.append(code)
+        if len(entered) == 1:
+            held.wait(20)
+        return real(uid, code)
+
+    monkeypatch.setattr(mfa, "verify_user_mfa", probe)
+    pub = users.get_user(admin["id"])
+    ips = _fresh_networks("mix60" if route == "api" else "lan60")
+    tokens = [sessions.create_mfa_challenge(pub, "local") for _ in range(len(ips) + 1)]
+    if route == "api":
+        app, path, hdr = api_app, "/api/auth/mfa/verify", {}
+    else:
+        page = setup_page.SetupPage(helper=_RealHelper(), hosts=lambda: {"workshop-hub"})
+        app, path, hdr = Starlette(routes=page.routes()), "/auth/mfa/verify", ORIGIN
+    clean, _, _ = _run_spray(app, path, ips, lambda i: {"mfa_token": tokens[i], "code": _wrong_code(secret)},
+                             admin_ip, {"mfa_token": tokens[-1], "code": good}, hdr, "chief11", held, entered)
     assert clean.status_code == 200, clean.text
     assert entered[1] == good

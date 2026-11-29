@@ -1,18 +1,22 @@
-"""One login or MFA verification at a time per account, waited for asynchronously, in lanes per client network.
+"""One login or MFA verification at a time per account, waited for asynchronously, in lanes by how well the client's
+network is known for that account.
 
 Every login path (kit API and Setup Console, local and LDAP) and both MFA verify routes pass through `account_gate`
 before any worker thread is used: a try waits here on the event loop, not in the shared thread pool, so tries aimed at
 one account can never hold the threads every other request needs. Only the verification itself runs in a thread.
 
 The cheap refusals (per-address rate limit, the network's own administrator delay, a locked account) are decided
-before the gate (`users.login_precheck`), so a try that would be refused never takes a place in the queue.
+before the gate (`users.login_precheck`), which also names the lane:
 
-The queue is capped per (account, client network): at most `MAX_WAITING_PER_NETWORK` tries of one network wait; one
-more from that network gets the same answer as a wrong secret at once. A try from a network with no recent failures
-for the account is "clean": it goes in the priority lane, served before every waiting try of a network with failures,
-so another network's queue never refuses it and it waits at most for the verification already in progress (and any
-other clean network's try ahead of it). An administrator's account-wide slow-down is slept inside the gate
-(`slow_down`), on the event loop.
+- "proven": the network had a successful login for this account within `users.KNOWN_NETWORK_TTL_S`. Served first; it
+  waits only for the verification in progress (and other proven tries), and is never refused by another network's
+  queue. No account-wide slow-down is slept for it.
+- "known": inside the admin allow-list or the configured `web.lan`. Served after proven tries, before unknown ones;
+  never refused by another network's queue.
+- "unknown": every other network. One queue per account, at most `MAX_UNKNOWN_WAITING` waiting in total; one more gets
+  the wrong-secret answer at once. These tries carry the account-wide slow-down.
+
+Proven and known tries are capped per (account, client network) at `MAX_WAITING_PER_NETWORK`.
 """
 from __future__ import annotations
 
@@ -25,40 +29,45 @@ from collections.abc import AsyncIterator
 import anyio
 
 MAX_WAITING_PER_NETWORK = 3
+MAX_UNKNOWN_WAITING = 3
+LANES = ("proven", "known", "unknown")
 
 _GUARD = threading.Lock()
 _GATES: dict[tuple[int, str], dict] = {}   # (event loop, account name) -> gate state
 
 
 class GateFull(Exception):
-    """Too many tries of this network already wait for this account: answer as for a wrong secret."""
+    """Too many tries already wait in this try's place: answer as for a wrong secret."""
 
 
 def _gate(key: tuple[int, str]) -> dict:
     gate = _GATES.get(key)
     if gate is None:
-        gate = {"busy": False, "clean": collections.deque(), "dirty": collections.deque(),
-                "waiting": collections.Counter()}
+        gate = {"busy": False, "waiting": collections.Counter(), **{lane: collections.deque() for lane in LANES}}
         _GATES[key] = gate
     return gate
 
 
 def _idle(gate: dict) -> bool:
-    return not gate["busy"] and not gate["clean"] and not gate["dirty"]
+    return not gate["busy"] and not any(gate[lane] for lane in LANES)
 
 
 @contextlib.asynccontextmanager
-async def account_gate(name: str, network: str = "", *, clean: bool = False) -> AsyncIterator[None]:
+async def account_gate(name: str, network: str = "", *, lane: str = "unknown") -> AsyncIterator[None]:
+    if lane not in LANES:
+        lane = "unknown"
     key = (id(asyncio.get_running_loop()), (name or "").strip().lower())
+    place = "*unknown*" if lane == "unknown" else network
+    cap = MAX_UNKNOWN_WAITING if lane == "unknown" else MAX_WAITING_PER_NETWORK
     turn: anyio.Event | None = None
     with _GUARD:
         gate = _gate(key)
-        if gate["busy"] or gate["clean"] or gate["dirty"]:
-            if gate["waiting"][network] >= MAX_WAITING_PER_NETWORK:
+        if not _idle(gate):
+            if gate["waiting"][place] >= cap:
                 raise GateFull(name)
             turn = anyio.Event()
-            gate["waiting"][network] += 1
-            gate["clean" if clean else "dirty"].append(turn)
+            gate["waiting"][place] += 1
+            gate[lane].append(turn)
         else:
             gate["busy"] = True
     if turn is not None:
@@ -66,18 +75,16 @@ async def account_gate(name: str, network: str = "", *, clean: bool = False) -> 
             await turn.wait()
         except BaseException:
             with _GUARD:
-                gate["waiting"][network] -= 1
-                for lane in ("clean", "dirty"):
-                    if turn in gate[lane]:
-                        gate[lane].remove(turn)
-                        break
+                gate["waiting"][place] -= 1
+                if turn in gate[lane]:
+                    gate[lane].remove(turn)
                 else:
                     _hand_on(gate)          # the turn was already handed to this try: pass it on
                 if _idle(gate) and _GATES.get(key) is gate:
                     del _GATES[key]
             raise
         with _GUARD:
-            gate["waiting"][network] -= 1
+            gate["waiting"][place] -= 1
     try:
         yield
     finally:
@@ -88,8 +95,8 @@ async def account_gate(name: str, network: str = "", *, clean: bool = False) -> 
 
 
 def _hand_on(gate: dict) -> None:
-    """The verification in progress is done: the next clean try goes first, then the next waiting one."""
-    for lane in ("clean", "dirty"):
+    """The verification in progress is done: proven tries go first, then known, then the unknown queue."""
+    for lane in LANES:
         if gate[lane]:
             gate[lane].popleft().set()
             return
@@ -101,7 +108,7 @@ def queued(name: str) -> int:
     key = (id(asyncio.get_running_loop()), (name or "").strip().lower())
     with _GUARD:
         gate = _GATES.get(key)
-        return 0 if gate is None else len(gate["clean"]) + len(gate["dirty"])
+        return 0 if gate is None else sum(len(gate[lane]) for lane in LANES)
 
 
 async def slow_down(name: str, seconds: float) -> None:

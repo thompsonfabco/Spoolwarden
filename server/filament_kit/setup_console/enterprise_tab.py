@@ -1807,7 +1807,7 @@ def _auth_endpoints(page) -> list[tuple]:
         client_key = page._client_key(request)
         # the cheap refusals before the try queues: a locked account or typed name, or this network's own
         # administrator delay, answered as a wrong password with the same work (the address's limit ran above)
-        refuse, pre_clean = await anyio.to_thread.run_sync(
+        refuse, pre_lane = await anyio.to_thread.run_sync(
             lambda: users.login_precheck(name=username, client=client_key, policy=pol)
         )
         if refuse:
@@ -1820,10 +1820,11 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(401, _LOGIN_REFUSED)
         try:
             # one try at a time per account, waited for on the event loop (no worker thread held while waiting), in
-            # the lane of its client network: a network with no recent failures is served first, never refused
-            async with login_gate.account_gate(username, users.client_network(client_key), clean=pre_clean):
-                delay = await anyio.to_thread.run_sync(lambda: users.tarpit_seconds(name=username, policy=pol))
-                await login_gate.slow_down(username, delay)
+            # its network's lane: a network that signed in before is served first and never refused
+            async with login_gate.account_gate(username, users.client_network(client_key), lane=pre_lane):
+                if pre_lane != "proven":   # a network that signed in before carries no account-wide slow-down
+                    delay = await anyio.to_thread.run_sync(lambda: users.tarpit_seconds(name=username, policy=pol))
+                    await login_gate.slow_down(username, delay)
                 if provider == "local":
                     if not (pol.get("toggles") or {}).get("local_accounts"):
                         raise Refused(403, "Local account authentication is disabled")
@@ -1949,6 +1950,7 @@ def _auth_endpoints(page) -> list[tuple]:
         )
         if ldap_reservations:
             await anyio.to_thread.run_sync(users.clear_reservations, ldap_reservations, client_key)
+        await anyio.to_thread.run_sync(users.remember_network, user["id"], client_key)
         _emit(
             "auth.login",
             {"type": "hub", "id": username},
@@ -2686,10 +2688,10 @@ def _auth_endpoints(page) -> list[tuple]:
                 return ("ok", ch)
 
         pre = await anyio.to_thread.run_sync(sessions.peek_mfa_challenge, mfa_token)
-        pre_clean = False
+        pre_lane = "unknown"
         if pre is not None:
             # the cheap refusals before the verification queues (the address's limit ran above)
-            refuse, pre_clean = await anyio.to_thread.run_sync(
+            refuse, pre_lane = await anyio.to_thread.run_sync(
                 lambda: users.login_precheck(user_id=pre["user_id"], client=client_key)
             )
             if refuse:
@@ -2702,9 +2704,9 @@ def _auth_endpoints(page) -> list[tuple]:
         try:
             # one verification at a time per account, waited for on the event loop, in its client network's lane; the
             # administrator slow-down is slept here, never under the challenge lock every user's verification needs
-            async with (login_gate.account_gate(pre["username"], users.client_network(client_key), clean=pre_clean)
+            async with (login_gate.account_gate(pre["username"], users.client_network(client_key), lane=pre_lane)
                         if pre is not None else contextlib.nullcontext()):
-                if pre is not None:
+                if pre is not None and pre_lane != "proven":
                     delay = await anyio.to_thread.run_sync(lambda: users.tarpit_seconds(user_id=pre["user_id"]))
                     await login_gate.slow_down(pre["username"], delay)
                 status, challenge = await anyio.to_thread.run_sync(_verify_and_consume)
@@ -2746,6 +2748,7 @@ def _auth_endpoints(page) -> list[tuple]:
         if denied is not None:
             return denied
         await anyio.to_thread.run_sync(users.clear_attempts, pub_user["id"], client_key)
+        await anyio.to_thread.run_sync(users.remember_network, pub_user["id"], client_key)
         max_age_days = int((pol.get("password") or {}).get("max_age_days") or 0)
         expired = await anyio.to_thread.run_sync(lambda: users.is_password_expired(pub_user, max_age_days))
         must_change = bool(pub_user.get("must_change_password")) or expired
