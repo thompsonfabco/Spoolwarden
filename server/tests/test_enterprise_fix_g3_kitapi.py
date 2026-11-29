@@ -320,7 +320,8 @@ def test_every_route_reaches_the_role_decision_for_every_caller(sm, monkeypatch)
         assert by[name] == every - web_only, name
     # the web unit: its own routes, but printer changes from the public address are off here
     assert by["web"] == {(m, t) for m, t in every
-                         if api._web_may(m, _example(t)) and not api._printer_write(m, _example(t))}
+                         if (api._web_may(m, _example(t)) or api._enterprise_web_may(m, _example(t)))
+                         and not api._printer_write(m, _example(t))}
     assert by["station"] == {(m, t) for m, t in every if t.startswith(api.STATION_PREFIX)}
     assert by["ha-viewer"] and by["ha-control"] > by["ha-viewer"]
     assert by["intake"] > by["web"]
@@ -430,7 +431,7 @@ def _asgi_get(app, path: str, root_path: str, cookie: str) -> int:
     sent: list = []
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
              "path": path, "raw_path": path.encode(), "root_path": root_path, "query_string": b"",
-             "headers": [(b"host", b"127.0.0.1"), (b"cookie", f"fk_session={cookie}".encode())],
+             "headers": [(b"host", b"127.0.0.1"), (b"cookie", f"{sessions.SESSION_COOKIE}={cookie}".encode())],
              "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 80)}
 
     async def receive():
@@ -455,7 +456,7 @@ def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(monkeypat
     from filament_kit.web.intake_app import IntakeApp
     op = users.create_user("op", "operator", password=OP_PW)
     tok = sessions.create_session(op, kind="browser")[0]
-    req = SimpleNamespace(cookies={"fk_session": tok})
+    req = SimpleNamespace(cookies={sessions.SESSION_COOKIE: tok})
     assert IntakeApp._session_user(req)["role"] == "operator"
 
     def unreadable(_uid):
@@ -628,7 +629,7 @@ POST /api/printers/1/slots/A1/load|POST /api/printers/1/slots/A1/unload|POST /ap
 GET /api/printers/1/usage|GET /api/spools|GET /api/spools/1|PATCH /api/spools/1|POST /api/spools/1/return
 GET /api/library/local|DELETE /api/library/local/1|POST /api/library/local/form|GET /api/events|GET /api/health
 GET /api/analytics|GET /api/voice|PATCH /api/voice|POST /api/voice/test"""
-STATION_CALLS = ("POST /api/station/hello|GET /api/station/tag/04AABBCC|POST /api/station/recognize"
+STATION_CALLS = ("GET /api/station/hello|GET /api/station/tag/04AABBCC|POST /api/station/recognize"
                  "|POST /api/station/save|POST /api/station/return")
 
 
@@ -637,7 +638,7 @@ def _calls(text: str) -> list[tuple[str, str]]:
 
 
 def _web_calls(intake: bool) -> list[tuple[str, str]]:
-    routes = list(api.WEB_ROUTES) + (list(api.HOME_WEB_ROUTES) if intake else [])
+    routes = list(api.WEB_ROUTES) + list(api.ENTERPRISE_WEB_ROUTES) + (list(api.HOME_WEB_ROUTES) if intake else [])
     return [(m, _example(t)) for m, t in routes]
 
 
@@ -669,7 +670,7 @@ def test_every_real_call_of_each_device_passes_its_default_role(sm, toggles):
     for name, (tok, calls, forbidden) in devices.items():
         for method, path in calls:
             r = c.request(method, path, headers=_h(tok), json={} if method != "GET" else None)
-            if _refused_by_role(r):
+            if _refused_by_role(r) or r.status_code == 405:     # 405: the list names a method the route has not
                 refused.append((name, method, path, r.status_code, r.text[:80]))
         for method, path in forbidden:
             r = c.request(method, path, headers=_h(tok), json={} if method != "GET" else None)
@@ -713,3 +714,56 @@ def test_the_connectors_spool_writes_go_through_the_hub_under_the_web_role(sm):
         asyncio.run(fake.tools["add_spools"](items=[item], dry_run=False))
     assert "recent.intake" in str(e.value)
     assert len(sm.get("spool")) == before                 # nothing was written
+
+
+# ---------- round 3: the approval's hop goes through setup_page's one X-Forwarded-For walk; module off is base ----------
+
+def test_the_web_unit_hop_uses_every_forwarded_line_and_unmaps_the_address(sm):
+    """The hop read only the first X-Forwarded-For line itself (an earlier line chose the address) and refused an
+    IPv4-mapped browser address."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    web = _device("web (MCP)", role=pairing.WEB_ROLE)
+    pol = policy.load_policy()
+    pol["network"]["admin_allowlist"] = ["10.9.0.0/16"]
+    policy.save_policy(pol)
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False, client=("127.0.0.1", 50000))
+    body = {"username": "boss", "password": ADMIN_PW, "client": "mcp-approval"}
+
+    def login(*forwarded: str):
+        return c.post("/api/auth/login", json=body,
+                      headers=[(api.WEB_UNIT_HOP, web), *(("x-forwarded-for", f) for f in forwarded)])
+    r = login("10.9.1.1", "192.168.5.5")                # the last line is the hop the web unit added
+    assert r.status_code == 403 and r.json()["error"] == "admin_ip_denied", r.text
+    assert login("192.168.5.5", "10.9.1.1").status_code == 200
+    assert login("::ffff:10.9.1.1").status_code == 200
+    assert login().status_code == 403                    # a hop that names no browser
+
+
+def test_module_off_the_web_token_and_the_connector_keep_their_base_behaviour(sm):
+    """Module off: the two connector routes stayed open to the web and intake tokens (400 instead of base's 403), and
+    the connector wrote through the Hub instead of Spoolman."""
+    pytest.importorskip("mcp")
+    from filament_kit.web import mcp_tools
+    config.save({"placement": {"box_count": 2}, "modules": {}})
+    web = _device("web (MCP)", role=pairing.WEB_ROLE)
+    intake = _device(INTAKE_DEVICE, role=pairing.WEB_ROLE)
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    for tok in (web, intake):
+        for path in ("/api/intake/add", "/api/spools/1/link"):
+            r = c.post(path, headers=_h(tok), json={})
+            assert r.status_code == 403 and "web unit" in r.json()["message"], (path, r.status_code, r.text)
+    asked: list = []
+
+    class _Recording(_ClientKit):
+        def _call(self, method, path, body=None):
+            asked.append((method, path))
+            return super()._call(method, path, body)
+    tools = mcp_tools.Tools(sm, kit_api=_Recording(c, web), kit_writes=True)
+    fake = _FakeMcp()
+    mcp_tools.register(fake, tools)
+    item = mcp_tools.SpoolItem(vendor="Acme", name="PLA Grey", material="PLA", net=1000, tare=200, density=1.24,
+                               count=1)
+    before = len(sm.get("spool"))
+    out = json.loads(asyncio.run(fake.tools["add_spools"](items=[item], dry_run=False)))
+    assert len(out["spool_ids"]) == 1 and len(sm.get("spool")) == before + 1
+    assert ("POST", "/api/intake/add") not in asked

@@ -143,12 +143,12 @@ class Tools:
         app sends the label read's own line, which is the filament's, and keeps them).
         `ai_note` (the MCP path): a dry run ends with the instruction to call again with dry_run=false, which is
         text for an AI client, so the web app's preview leaves it out.
-        `via_hub` (the connector, with `kit_writes`): the add is the Hub's `POST /api/intake/add` with this unit's
+        `via_hub` (the connector, with `kit_writes` and the Enterprise module on): the add is the Hub's `POST /api/intake/add` with this unit's
         token, so the Hub's role check for the web unit decides it, not this process writing Spoolman."""
         notes: list[str] = []
         if new_filaments_only_lines and isinstance(items, list):
             items = self._drop_lines_of_existing(items)
-        if via_hub and self.kit_writes:
+        if via_hub and self._through_hub():
             res = self.kit().post("/api/intake/add", {"items": items, "dry_run": bool(dry_run)})
             if res.get("dry") and ai_note:
                 notes.append("dry run: nothing written. Show the user, then call again with dry_run=false.")
@@ -171,6 +171,11 @@ class Tools:
         if with_saved:                  # the kit's own page records the save in the intake history
             out.update(saved=r.saved, tag=uid)
         return out
+
+    def _through_hub(self) -> bool:
+        """The connector's spool writes go through the Hub (api.ENTERPRISE_WEB_ROUTES) when this unit writes through
+        the kit API and the Enterprise module is on; otherwise it writes Spoolman itself, as before."""
+        return self.kit_writes and "enterprise" in modules.enabled(self.cfg())
 
     def _drop_lines_of_existing(self, items: list) -> list:
         have = {(((f.get("vendor") or {}).get("name") or "").lower(), (f.get("name") or "").lower())
@@ -237,7 +242,7 @@ class Tools:
         near = inventory.tag_neighbours(self.sm, uid)
         if near:
             notes.append(f"note: spool(s) {near} carry a tag one byte apart from {uid} (same batch)")
-        if via_hub and self.kit_writes:      # the connector: the Hub links it, under the web unit's role (add_spools)
+        if via_hub and self._through_hub():  # the connector: the Hub links it, under the web unit's role (add_spools)
             out = self.kit().post(f"/api/spools/{int(spool)}/link", {
                 "tag": uid, "gross": _num(gross), "location": location or None, "force": bool(force),
                 "dry_run": bool(dry_run), "humidity": _num(humidity), "remaining": _num(remaining)})["spool"]

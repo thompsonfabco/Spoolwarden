@@ -238,10 +238,15 @@ WEB_ROUTES = (
     ("GET", "/api/voice"),
     ("GET", "/api/spools/{id:int}/label.svg"),
     ("POST", "/api/spools/{id}/return"),    # the web app's Return (the spool-change rule: no printer switch)
-    ("POST", "/api/intake/add"),            # the connector's add_spools (through the Hub, held to the web unit's role)
-    ("POST", "/api/spools/{id:int}/link"),  # the connector's open_spool (likewise)
 )
 _WEB_MATCH = {(m, re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", re.sub(r"\{\w+:path\}", ".+", r)))) for m, r in WEB_ROUTES}
+# The connector's spool writes, which go through the Hub (held to the web unit's role) only with the Enterprise module
+# on (web/mcp_tools.py `via_hub`); with it off the connector writes Spoolman as before and these stay refused.
+ENTERPRISE_WEB_ROUTES = (
+    ("POST", "/api/intake/add"),            # add_spools
+    ("POST", "/api/spools/{id:int}/link"),  # open_spool
+)
+_ENTERPRISE_WEB_MATCH = {(m, re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", r))) for m, r in ENTERPRISE_WEB_ROUTES}
 HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH", "/api/alerts"))
 WEB_ONLY_PREFIX = "/api/profiles/web/"  # the web unit's preset writes: no phone or PC calls them
 WEB_ONLY_PATHS = ("/api/events/web", "/api/readers/web/seen")   # the web unit's hand-over of its spool events and seen readers
@@ -330,6 +335,11 @@ def _actor_name(actor: dict, device: str) -> str:
 
 def _web_may(method: str, path: str) -> bool:
     return any(m == method and rx.fullmatch(path) for m, rx in _WEB_MATCH)
+
+
+def _enterprise_web_may(method: str, path: str) -> bool:
+    return (any(m == method and rx.fullmatch(path) for m, rx in _ENTERPRISE_WEB_MATCH)
+            and "enterprise" in modules.enabled(config.load()))
 
 
 def _home_web_may(method: str, path: str) -> bool:
@@ -489,8 +499,8 @@ WEB_UNIT_HOP = "x-spoolwarden-web-unit"   # the web unit's own token, on its adm
 def _web_unit_hop_address(request: Request) -> str | None:
     """The approving browser's address, when the web unit signs an administrator in to approve a connector
     (web.app.hub_admin_check): a call from the loopback that carries the web unit's own pairing token in
-    X-Spoolwarden-Web-Unit is one more trusted proxy hop, and the X-Forwarded-For entry it added (the last) is the
-    caller. "" (no address: refused) when that entry is not an address; None for every other request."""
+    X-Spoolwarden-Web-Unit is one more trusted proxy hop for setup_page's one X-Forwarded-For walk
+    (`_effective_client_ip`). "" (no address: refused) when the walk finds none; None for every other request."""
     tok = request.headers.get(WEB_UNIT_HOP, "").strip()
     if not tok:
         return None
@@ -506,11 +516,7 @@ def _web_unit_hop_address(request: Request) -> str | None:
     got = pairing.authorize(tok)
     if got is None or got[1] != "web" or _device_kind(got[0], got[1]) != "web":
         return None
-    last = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
-    try:
-        return str(ipaddress.ip_address(last))
-    except ValueError:
-        return ""
+    return SetupPage._effective_client_ip(request, peer_trusted=True)
 
 
 def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
@@ -601,7 +607,8 @@ def _authed(fn):
             if scope == "station" and not path.startswith(STATION_PREFIX):
                 return _err(403, "forbidden", "the intake station's token is for the station's routes only")
             if (scope == "web" and not _web_may(request.method, path)
-                    and not (_home_web_may(request.method, path) and await run_in_threadpool(_is_intake_device, device))):
+                    and not (_home_web_may(request.method, path) and await run_in_threadpool(_is_intake_device, device))
+                    and not await run_in_threadpool(_enterprise_web_may, request.method, path)):
                 return _err(403, "forbidden", "the web unit's token is for the web unit's routes only")
             if scope == pairing.VIEWER_ROLE and not _viewer_may(request.method, path):
                 return _err(403, "forbidden", "a viewer token may only read Hub status, printers, spools and health")
