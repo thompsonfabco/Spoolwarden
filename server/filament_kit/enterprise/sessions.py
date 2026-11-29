@@ -200,6 +200,69 @@ def _mint_session(
     return raw_token, sess
 
 
+def create_federated_pkce_code(
+    user: dict[str, Any] | Any,
+    client_type: str,
+    code_challenge: str,
+    redirect_uri: str,
+    *,
+    auth_method: str = "",
+    amr: tuple[str, ...] | list[str] = (),
+    idp_acr: str = "",
+    auth_time: datetime | float | None = None,
+    saml_name_id: str = "",
+    saml_session_index: str = "",
+    oidc_sid: str = "",
+    ttl_s: int = 120,
+    tx: Any = None,
+) -> str:
+    """Create a single-use federated PKCE authorization code in PostgreSQL (`api.pkce_put_federated`)."""
+    user_id = str(user.get("id") if isinstance(user, dict) else getattr(user, "id", ""))
+    src = str(user.get("source") if isinstance(user, dict) else getattr(user, "source", ""))
+    method = str(auth_method or src or "").strip().lower()
+    if method not in ("ldap", "saml", "oidc"):
+        raise SessionError(f"Unsupported federated PKCE auth method: {method!r}")
+    if not user_id or not code_challenge or not redirect_uri:
+        raise SessionError("Invalid PKCE parameters")
+    if isinstance(auth_time, datetime):
+        auth_dt = _utc(auth_time)
+    elif isinstance(auth_time, (int, float)):
+        auth_dt = datetime.fromtimestamp(float(auth_time), tz=timezone.utc)
+    else:
+        auth_dt = datetime.now(timezone.utc)
+    raw_code = secrets.token_urlsafe(32)
+    code_hash = _sha256_bytes(raw_code)
+    norm_amr = tuple(str(a) for a in (amr or (("pwd",) if method == "ldap" else ("fed",))) if str(a))
+
+    from . import store
+    from .store.repos import sessions as sessions_repo
+
+    def _put(wtx: Any) -> None:
+        sessions_repo.pkce_put_federated(
+            wtx,
+            code_hash=code_hash,
+            user_id=user_id,
+            client_type=_strip_ctrl(client_type) or "client",
+            code_challenge=str(code_challenge).strip(),
+            redirect_uri=str(redirect_uri).strip(),
+            auth_method=method,  # type: ignore[arg-type]
+            amr=norm_amr,
+            idp_acr=_strip_ctrl(idp_acr)[:256],
+            auth_time=auth_dt,
+            saml_name_id=_strip_ctrl(saml_name_id),
+            saml_session_index=_strip_ctrl(saml_session_index),
+            oidc_sid=_strip_ctrl(oidc_sid),
+            ttl_s=max(1, int(ttl_s)),
+        )
+
+    if tx is not None:
+        _put(tx)
+    else:
+        with store.get("service").write.task("signin") as wtx:
+            _put(wtx)
+    return raw_code
+
+
 def validate_session(
     token: str,
     *,

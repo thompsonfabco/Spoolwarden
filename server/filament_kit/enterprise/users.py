@@ -1413,3 +1413,27 @@ def rotate_secrets_master_key(*, updated_by: str = "cli", tx: Any = None) -> int
     """Rotate the enterprise master KEK and re-encrypt all PostgreSQL `policy.config_secret` and `ops.acme_account`
     rows in one helper transaction."""
     return secrets_store.rotate_all_secrets(updated_by=updated_by, tx=tx)
+
+
+def list_credentials(
+    user_id: str,
+    *,
+    session_token: str = "",
+    cred_type: str | None = None,
+    state: str | None = "active",
+    tx: Any = None,
+) -> list[Any]:
+    """Return credential metadata rows for `user_id` via `repos.credentials.list_meta`."""
+    from . import store
+    from .store.repos import credentials as cred_repo
+
+    if tx is not None:
+        return list(cred_repo.list_meta(tx, user_id, cred_type=cred_type, state=state))  # type: ignore[arg-type]
+    if _is_root():
+        with store.get("helper").read.helper() as rtx:
+            return list(cred_repo.list_meta(rtx, user_id, cred_type=cred_type, state=state))  # type: ignore[arg-type]
+    if session_token:
+        token_hash = hashlib.sha256(str(session_token).encode("utf-8")).digest()
+        with store.get("service").read.user(token_hash) as (rtx, _row):
+            return list(cred_repo.list_meta(rtx, user_id, cred_type=cred_type, state=state))  # type: ignore[arg-type]
+    return []

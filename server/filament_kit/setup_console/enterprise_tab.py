@@ -2348,7 +2348,7 @@ def _auth_endpoints(page) -> list[tuple]:
         else:
             try:
                 code = await anyio.to_thread.run_sync(
-                    lambda: sessions.create_pkce_code(
+                    lambda: sessions.create_federated_pkce_code(
                         user, rec["client_type"], rec["code_challenge"], rec["redirect_uri"], **rec["pkce_kw"]
                     )
                 )
@@ -3054,7 +3054,7 @@ def _auth_endpoints(page) -> list[tuple]:
             pol = policy.load_policy()
             ctx = _hub_client_ctx(request, kind="browser", surface="hub")
             provs = registry.available(None, pol, ctx)
-            creds = users.list_credentials(principal.id) if hasattr(users, "list_credentials") else []
+            creds = users.list_credentials(principal.id, session_token=_token or "")
             return {
                 "credentials": [_serialize_credential(c) if not isinstance(c, dict) else c for c in creds],
                 "providers": [_serialize_provider(p) for p in provs],

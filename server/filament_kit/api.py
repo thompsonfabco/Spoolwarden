@@ -2285,7 +2285,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             pol = enterprise.policy.load_policy()
             ctx = _client_ctx(request, client_type="api", surface="api")
             provs = registry.available(None, pol, ctx)
-            creds = enterprise.users.list_credentials(principal.id) if hasattr(enterprise.users, "list_credentials") else []
+            tok = getattr(request.state, "token", "") or ""
+            creds = enterprise.users.list_credentials(principal.id, session_token=tok)
             return {
                 "credentials": [_serialize_credential(c) if not isinstance(c, dict) else c for c in creds],
                 "providers": [_serialize_provider(p) for p in provs],
