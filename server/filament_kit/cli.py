@@ -6106,6 +6106,8 @@ def cmd_enterprise(args) -> int:
 
     sub = args.enterprise_cmd
     if sub == "status":
+        if _is_root():
+            users.migrate_mfa_markers()   # one-time: accounts enrolled before the account record carried the marker
         on = "enterprise" in modules.enabled(config.load())
         pol = policy.load_policy()
         user_list = users.list_users()

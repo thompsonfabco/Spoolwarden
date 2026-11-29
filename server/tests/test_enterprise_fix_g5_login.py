@@ -396,12 +396,17 @@ def test_f039_admin_is_delayed_not_locked(monkeypatch):
     _toggles()
     for _ in range(5):
         with pytest.raises(users.AuthError):
-            users.authenticate_local("adm", "wrong-password-1")
-    with pytest.raises(users.AuthError) as exc:  # inside the back-off delay
-        users.authenticate_local("adm", "Yc5-tundra-beacon-88")
+            users.authenticate_local("adm", "wrong-password-1", client="192.0.2.10")
+    with pytest.raises(users.AuthError) as exc:  # inside the back-off delay, from the same network
+        users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="192.0.2.11")
     assert exc.value.reason == "locked"
+    # another network is not held up by this one's delay
+    assert users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="198.51.100.20")["username"] == "adm"
+    for _ in range(5):
+        with pytest.raises(users.AuthError):
+            users.authenticate_local("adm", "wrong-password-1", client="192.0.2.10")
     monkeypatch.setattr(users, "ADMIN_BACKOFF_BASE_S", 0)
-    assert users.authenticate_local("adm", "Yc5-tundra-beacon-88")["username"] == "adm"
+    assert users.authenticate_local("adm", "Yc5-tundra-beacon-88", client="192.0.2.10")["username"] == "adm"
     # an ordinary account stays hard-locked
     users.create_user("op", "operator", password="Ub3-saffron-delta-64")
     for _ in range(5):
@@ -682,3 +687,164 @@ def test_r5_console_ldap_locked_exit_runs_a_dummy_verification(monkeypatch):
     r = c.post("/auth/login", headers=ORIGIN, json={"username": "alice", "password": "right", "provider": "ldap"})
     assert r.status_code == 401
     assert seen
+
+
+# ---------------------------------------------------------------------------
+# Round 3: locked keys never evicted (F-027), per-network admin delay (F-039), one console answer (F-030),
+# MFA marker migration and kit-API marker (F-036), username cap on create and rename (F-027)
+# ---------------------------------------------------------------------------
+
+
+def test_q1_junk_name_spray_never_unlocks_a_locked_directory_user(api_app, monkeypatch):
+    """Before: past the key cap the oldest name and DN keys were evicted, locked or not: the spray unlocked alice."""
+    _ldap_on()
+    monkeypatch.setattr(users, "_MAX_PREAUTH_KEYS", 20)
+    directory = {"alice": (DN, "AD-Password-2026!")}
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap(directory))
+    c = _api_client(api_app, "192.168.4.1")
+    for _ in range(5):
+        c.post("/api/auth/login", json={"username": "alice", "password": "nope"})
+    for i in range(45):
+        _api_client(api_app, f"192.168.5.{i // 15 + 1}").post(
+            "/api/auth/login", json={"username": f"junk{i}", "password": "x"})
+    r = _api_client(api_app, "192.168.6.1").post(
+        "/api/auth/login", json={"username": "alice", "password": "AD-Password-2026!"})
+    assert r.status_code == 401, r.text
+
+
+def test_q1_a_cap_full_of_locked_keys_falls_back_to_the_client_limit(api_app, monkeypatch):
+    """Locked keys stay; a new name then counts in the per-client bucket, not in a forgotten lock."""
+    _ldap_on()
+    monkeypatch.setattr(users, "_MAX_PREAUTH_KEYS", 2)
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({}))
+    for name, ip in (("lockme1", "192.168.7.1"), ("lockme2", "192.168.7.2")):
+        for _ in range(5):
+            _api_client(api_app, ip).post("/api/auth/login", json={"username": name, "password": "x"})
+    locked = {users.lockout_key_for_name("lockme1"), users.lockout_key_for_name("lockme2")}
+    c = _api_client(api_app, "192.168.8.1")
+    for _ in range(5):
+        c.post("/api/auth/login", json={"username": "newname", "password": "x"})
+    assert locked <= set(_lockouts())
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1_800_000_000.0
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, _s: float) -> None:
+        return None
+
+
+def test_q2_slow_attacker_cannot_keep_the_admin_out_from_another_network(monkeypatch):
+    """Before: one account-wide delay; 299 wrong tries a day from one network kept the real admin out 144 of 144 times."""
+    import inspect
+
+    admin = users.create_user("chief2", "administrator", password="Tq7-zebra-lantern-94")
+    pol = _toggles()
+    clock = _Clock()
+    monkeypatch.setattr(users, "time", clock)
+    per_client = "client" in inspect.signature(users.reserve_attempt).parameters
+
+    def reserve(client):
+        kw = {"client": client} if per_client else {}
+        return users.reserve_attempt(admin["id"], admin=True, policy=pol, **kw)
+
+    start = clock.now
+    attacker_tries = admin_in = 0
+    for step in range(0, 86400, 10):
+        clock.now = start + step
+        try:
+            reserve("203.0.113.9")
+            attacker_tries += 1
+        except users.AuthError:
+            pass
+        if step % 600 == 0:
+            try:
+                stamp = reserve("198.51.100.7")
+            except users.AuthError:
+                continue
+            kw = {"client": "198.51.100.7"} if per_client else {}
+            users.refund_attempt(admin["id"], stamp, clear=True, **kw)
+            admin_in += 1
+    assert admin_in >= 24, admin_in
+    assert attacker_tries < 720, attacker_tries
+
+
+def test_q3_console_refused_admin_answer_is_byte_identical_to_a_wrong_password():
+    """Before: the refused admin got 'invalid username or password', a wrong password 'Invalid username or password'."""
+    _admin_behind_allowlist()
+    users.create_user("plain", "operator", password="Xg2-cedar-harbor-58")
+    c = _setup_client("192.168.1.50")
+    refused = c.post("/auth/login", headers=ORIGIN, json={"username": "root_admin", "password": "Vn4-indigo-summit-19"})
+    wrong = c.post("/auth/login", headers=ORIGIN, json={"username": "plain", "password": "wrong-password-1"})
+    missing = c.post("/auth/login", headers=ORIGIN, json={"username": "nobody-at-all", "password": "wrong-password-1"})
+    assert refused.status_code == wrong.status_code == missing.status_code == 401
+    assert refused.content == wrong.content == missing.content
+
+
+def test_q3_kit_api_refused_admin_answer_is_byte_identical_to_a_wrong_password(api_app):
+    _admin_behind_allowlist()
+    users.create_user("plain2", "operator", password="Xg2-cedar-harbor-59")
+    c = _api_client(api_app, "192.168.1.50")
+    refused = c.post("/api/auth/login", json={"username": "root_admin", "password": "Vn4-indigo-summit-19"})
+    wrong = c.post("/api/auth/login", json={"username": "plain2", "password": "wrong-password-1"})
+    assert refused.status_code == wrong.status_code == 401
+    assert refused.content == wrong.content
+
+
+def _marker(uid: str) -> bool:
+    rec = next(u for u in users._parse_users_xml(users._read_nofollow(users._users_path())) if u["id"] == uid)
+    return bool(rec.get("mfa_enabled"))
+
+
+def test_d10c_marker_migration_marks_accounts_enrolled_before_the_marker():
+    """Before: an account enrolled before the marker existed stayed unmarked unless it used the Setup Console."""
+    u = users.create_user("vic", "operator", password="Hn6-basalt-ferry-17")
+    _enrol(u["id"])
+    users.set_mfa_marker(u["id"], False)
+    assert _marker(u["id"]) is False
+    assert getattr(users, "migrate_mfa_markers", lambda: 0)() == 1
+    assert _marker(u["id"]) is True
+
+
+def test_d10c_kit_api_login_has_the_root_helper_write_the_marker(api_app, monkeypatch):
+    """Before: a kit API login (PC sync, Android) never wrote the marker, as the kit service cannot write /etc."""
+    u = users.create_user("wes", "operator", password="Pk4-larch-valley-33")
+    _enrol(u["id"])
+    users.set_mfa_marker(u["id"], False)
+    _toggles()
+    monkeypatch.setattr(users, "_MFA_MARKERS_MIGRATED", True, raising=False)
+    as_root = {"on": False}
+    real_write = users._write_atomic
+
+    def write(dest, data, mode=0o600):
+        if dest == users._users_path() and not as_root["on"]:
+            raise PermissionError(13, "read-only file system")
+        return real_write(dest, data, mode)
+
+    monkeypatch.setattr(users, "_write_atomic", write)
+
+    def helper(req):
+        as_root["on"] = True
+        try:
+            return {"ok": True, **setup_helper._enterprise_auth_local(req)}
+        finally:
+            as_root["on"] = False
+
+    monkeypatch.setattr(api, "_call_setup_helper", helper)
+    r = _api_client(api_app).post("/api/auth/login", json={"username": "wes", "password": "Pk4-larch-valley-33"})
+    assert r.status_code == 200 and r.json().get("mfa_required")
+    assert _marker(u["id"]) is True
+
+
+def test_d10d_create_and_rename_refuse_names_over_the_login_cap():
+    """Before: create_user and the SSO rename accepted names no login path would ever accept."""
+    long_name = "a" * 65
+    with pytest.raises(users.UserError):
+        users.create_user(long_name, "operator", password="Mf3-garnet-shoal-71")
+    users.upsert_external_user("saml", "nameid-x", "xavier", "operator")
+    with pytest.raises(users.UserError):
+        users.upsert_external_user("saml", "nameid-x", long_name, "operator")
