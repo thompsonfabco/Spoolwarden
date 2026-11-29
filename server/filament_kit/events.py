@@ -93,9 +93,13 @@ def _is_root() -> bool:
 
 
 def _state_owner(d) -> tuple[int, int]:
-    """The user and group of the state folder (the parent of events/, as the store's _Dir saw it through its
-    descriptor): whose the store's files must be."""
-    return d.parent.st_uid, d.parent.st_gid
+    """The user and group of the state folder (as the store's _Dir saw it through a descriptor: the folder above
+    events/, or the folder itself when it is the state folder): whose the store's files must be."""
+    return d.owner.st_uid, d.owner.st_gid
+
+
+def _is_state_root(path: Path) -> bool:
+    return Path(os.path.abspath(path)) == Path(os.path.abspath(config.paths().state))
 
 
 def _tmp_name(f: Path) -> Path:
@@ -333,14 +337,17 @@ class _Dir:
         self.path = Path(root)
         self.fd: int | None = None
         self.parent: os.stat_result | None = None
+        self.owner: os.stat_result | None = None
         if not _anchored():
             _refuse_link(self.path)
             if create:
                 self.path.mkdir(parents=True, exist_ok=True)
                 _refuse_link(self.path)
             self.parent = os.stat(self.path.parent)
+            self.owner = os.stat(self.path) if _is_state_root(self.path) else self.parent
             return
         name = self.path.name
+        made = False
         try:
             pfd = safe_fs.open_dir_of(self.path.parent, create=create)
         except safe_fs.Refused as e:
@@ -350,6 +357,7 @@ class _Dir:
             if create:
                 try:
                     os.mkdir(name, 0o700, dir_fd=pfd)     # its mode is set after, through its descriptor
+                    made = True
                 except FileExistsError:
                     pass
             seen = nofollow.lstat_at(name, pfd)
@@ -366,7 +374,15 @@ class _Dir:
             raise _store_error(name, e) from None
         finally:
             os.close(pfd)
-        if os.fstat(self.fd).st_uid not in safe_fs.split(self.path)[2]:
+        own = os.fstat(self.fd)
+        if own.st_uid not in safe_fs.split(self.path)[2]:
+            self.close()
+            raise _store_error(name, OSError(errno.EPERM, ""))
+        # the files' owner: the state folder's. That is the folder itself when it IS the state folder (alerts.xml and
+        # the alert-test marker are written directly in it), else the folder above (events/ in the state folder)
+        self.owner = own if _is_state_root(self.path) else self.parent
+        if not made and not _is_state_root(self.path) and own.st_uid != self.parent.st_uid:
+            # a folder of another owner renamed in at this name (root's own, say) is never handed to the state owner
             self.close()
             raise _store_error(name, OSError(errno.EPERM, ""))
 
@@ -501,7 +517,7 @@ class _FileLock:
         if self.give:
             self.give(self.fd)
         if fcntl:
-            fcntl.flock(self.fd, fcntl.LOCK_EX)
+            safe_fs.flock(self.fd, fcntl.LOCK_EX, self.path)     # root gives up after a bound, loudly (F-077, E9)
         else:
             while True:
                 try:
