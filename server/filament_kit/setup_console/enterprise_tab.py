@@ -130,7 +130,6 @@ def _emit(kind: str, subject: dict, data: dict | None = None, *, actor: dict | N
 
 
 _AUDIT_TOGGLES = ("siem_forwarding", "activity_audit")
-_SIEM_TARGET_KEYS = ("syslog_host", "syslog_port", "syslog_tls", "webhook_url", "format")
 
 
 async def _before_audit_change(before: dict, req: dict) -> None:
@@ -142,14 +141,16 @@ async def _before_audit_change(before: dict, req: dict) -> None:
     from ..enterprise import siem
     try:
         after = siem.effective_policy(before, req)
+        siem.check_target(after.get("siem") or {})
     except (siem.SectionError, ValueError, TypeError):
-        return                                  # the helper refuses it: nothing changes
+        return                                  # the helper refuses it (and records the attempt): nothing changes
     cur, new = before.get("toggles") or {}, after.get("toggles") or {}
     if new.get("siem_forwarding") and not cur.get("siem_forwarding"):
         await anyio.to_thread.run_sync(siem.mark_start)
     off = [k for k in _AUDIT_TOGGLES if cur.get(k) and not new.get(k)]
     old_siem, new_siem = before.get("siem") or {}, after.get("siem") or {}
-    moved = bool(cur.get("siem_forwarding")) and any(new_siem.get(k) != old_siem.get(k) for k in _SIEM_TARGET_KEYS)
+    moved = bool(cur.get("siem_forwarding")) and any(new_siem.get(k) != old_siem.get(k)
+                                                  for k in siem.DELIVERY_POLICY_FIELDS)
     if not off and not moved:
         return
     changes = siem.policy_changes(before, after)
@@ -1096,6 +1097,8 @@ def routes(page) -> list[tuple]:
         ca_pem = _str_field(body, "ca_pem", max_len=_MAX_PEM_BYTES) or _str_field(body, "ca", max_len=_MAX_PEM_BYTES)
         if not remove and not ca_pem:
             raise Refused(400, "ca_pem is required", field="ca_pem")
+        from ..enterprise import siem
+        await anyio.to_thread.run_sync(siem.notice_secret_change, "ca_bundle")    # the SIEM's TLS trust changes
         await page._helper({
             "op": "cert_ca_bundle",
             "code": body.get("code", ""),
@@ -1179,6 +1182,7 @@ def routes(page) -> list[tuple]:
             await _before_audit_change(before, req)
             saved_pol = (await page._helper(req)).get("policy") or before
         if webhook_secret is not None:
+            await anyio.to_thread.run_sync(siem.notice_secret_change, "siem_webhook_secret")
             s_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "siem_webhook_secret"}
             if webhook_secret == "":
                 s_req["delete"] = True

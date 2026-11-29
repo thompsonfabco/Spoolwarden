@@ -752,12 +752,63 @@ def _cert_fingerprints(v) -> str:
 
 
 def _safe_url(v) -> str:
-    u = urllib.parse.urlsplit(str(v or ""))
-    if not u.scheme:
-        return _short(v)
-    host = u.hostname or ""
-    port = f":{u.port}" if u.port else ""
-    return f"{u.scheme}://{host}{port}{u.path}"
+    """scheme://host:port of an address, nothing else (collectors carry tokens in the path and query); never raises."""
+    if not v:
+        return '""'
+    try:
+        u = urllib.parse.urlsplit(str(v))
+        host = u.hostname or ""
+        try:
+            port = f":{u.port}" if u.port else ""
+        except ValueError:
+            port = ":(invalid port)"
+        return f"{u.scheme}://{host}{port}" if u.scheme else "(not an address)"
+    except ValueError:
+        return "(not an address)"
+
+
+# What decides where and how events are delivered (one list): a change to any of these while forwarding is on is
+# announced to the current target before it takes effect. Policy fields of the `siem` section, and stored secrets.
+DELIVERY_POLICY_FIELDS = ("syslog_host", "syslog_port", "syslog_tls", "webhook_url", "format", "allow_private_ip")
+DELIVERY_SECRETS = ("siem_webhook_secret", "ca_bundle")
+
+
+def check_target(siem_cfg: dict) -> None:
+    """Refuse (ValueError) a SIEM target that can never be sent to, before it is saved: a webhook address that is not
+    https://host[:port], a port out of range, a host with spaces."""
+    url = str((siem_cfg or {}).get("webhook_url") or "").strip()
+    if url:
+        try:
+            u = urllib.parse.urlsplit(url)
+            port = u.port
+        except ValueError:
+            raise ValueError(f"the SIEM webhook address is not valid: {_safe_url(url)}") from None
+        if u.scheme.lower() != "https" or not u.hostname:
+            raise ValueError(f"the SIEM webhook address must be https://host[:port]/...: {_safe_url(url)}")
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError("the SIEM webhook port must be 1 to 65535")
+    host = str((siem_cfg or {}).get("syslog_host") or "").strip()
+    if host and (any(c.isspace() for c in host) or "/" in host):
+        raise ValueError("the SIEM syslog host must be a host name or an address")
+    try:
+        sport = int((siem_cfg or {}).get("syslog_port") or 6514)
+    except (TypeError, ValueError):
+        raise ValueError("the SIEM syslog port must be a number") from None
+    if not 1 <= sport <= 65535:
+        raise ValueError("the SIEM syslog port must be 1 to 65535")
+
+
+def notice_secret_change(name: str) -> dict | None:
+    """Before a stored secret of DELIVERY_SECRETS changes while forwarding is on (the webhook signing secret, the CA
+    bundle the TLS check trusts): the current target hears of it first, the value never."""
+    if name not in DELIVERY_SECRETS:
+        return None
+    try:
+        if not _forwards(audit_state()):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return notice(name, "changing", f"secret {name}: changed (value not shown)", subject_id="siem")
 
 
 def policy_changes(before: dict | None, after: dict | None, *, limit: int = 1500) -> str:
@@ -774,19 +825,29 @@ def policy_changes(before: dict | None, after: dict | None, *, limit: int = 1500
             continue
         b, a = b if isinstance(b, dict) else {}, a if isinstance(a, dict) else {}
         for field in sorted(set(b) | set(a)):
-            if b.get(field) == a.get(field):
+            try:
+                same = b.get(field) == a.get(field)
+            except Exception:  # noqa: BLE001
+                same = False
+            if same:
                 continue
             name = f"{section}.{field}"
-            if name in SECRET_FIELDS:
-                parts.append(f"{name}: (redacted) -> (redacted)")
-            elif name in CERT_FIELDS:
-                parts.append(f"{name}: {_cert_fingerprints(b.get(field))} -> {_cert_fingerprints(a.get(field))}")
-            elif name in URL_FIELDS:
-                parts.append(f"{name}: {_safe_url(b.get(field))} -> {_safe_url(a.get(field))}")
-            else:
-                parts.append(f"{section}.{field}: {_short(b.get(field))} -> {_short(a.get(field))}")
+            try:
+                parts.append(_one_change(name, b.get(field), a.get(field)))
+            except Exception:  # noqa: BLE001 - the event is never lost to how a value is shown
+                parts.append(f"{name}: (changed)")
     text = "; ".join(parts)
     return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _one_change(name: str, old, new) -> str:
+    if name in SECRET_FIELDS:
+        return f"{name}: (redacted) -> (redacted)"
+    if name in CERT_FIELDS:
+        return f"{name}: {_cert_fingerprints(old)} -> {_cert_fingerprints(new)}"
+    if name in URL_FIELDS:
+        return f"{name}: {_safe_url(old)} -> {_safe_url(new)}"
+    return f"{name}: {_short(old)} -> {_short(new)}"
 
 
 def _short(v) -> str:
@@ -834,12 +895,34 @@ def test_siem(cfg: dict | None = None) -> dict:
     return {"ok": True, "targets": targets}
 
 
+def _csv_safe(value) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r", "\n")) else text
+
+
+EXPORT_COLUMNS = ("id", "at", "kind", "actor_name", "subject_name", "details")
+CHAIN_COLUMNS = ("prev_hash", "entry_hash", "payload")
+
+
+def export_cells(ev: dict) -> dict:
+    """The shown columns of one exported event, every one built from fields the hash covers (so `verify_chain` can
+    build them again from `payload` and compare), as CSV-safe text."""
+    from .. import alerts_api
+    actor, subject = ev.get("actor") or {}, ev.get("subject") or {}
+    title, text = alerts_api.words(ev)
+    return {"id": _csv_safe(ev.get("id", "")), "at": _csv_safe(ev.get("at", "")), "kind": _csv_safe(ev.get("kind", "")),
+            "actor_name": _csv_safe(actor.get("name") or actor.get("id") or actor.get("type") or ""),
+            "subject_name": _csv_safe(subject.get("name") or subject.get("id") or ""),
+            "details": _csv_safe(text or title)}
+
+
 def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
     """Check exported (or forwarded) chained events: each row's `entry_hash` is the hash of its `prev_hash` and its
     `payload` (events.chain_payload), each row chains to the row before it (by id), and every anchor (`head_id`,
     `head_hash`, as a `siem.anchor` event sent them) matches its row. An anchor at or above the first row whose row is
     missing, or above the last row (the chain ends before it), fails: a deleted anchored event is tampering. Rendered
-    columns a row carries (`kind`, `at`) must match its payload. False on any mismatch."""
+    column a row carries must be the one `export_cells` builds from its payload (an edit to any shown column fails),
+    and a row may carry no other column. False on any mismatch."""
     rows = sorted(rows, key=lambda r: int(r["id"]))
     if not rows:
         return not anchors
@@ -853,7 +936,11 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
         body = json.loads(r["payload"])
         if body.get("id") != int(r["id"]):
             return False
-        if any(r.get(k) not in (None, "") and r.get(k) != body.get(k) for k in ("kind", "at")):
+        shown = {k: v for k, v in r.items() if k not in CHAIN_COLUMNS}
+        if set(shown) - set(EXPORT_COLUMNS):
+            return False                            # a column the hash does not cover
+        expected = export_cells(body)
+        if any(str(v) != (str(int(r["id"])) if k == "id" else expected[k]) for k, v in shown.items()):
             return False
         if prev is not None and r.get("prev_hash") != prev["entry_hash"]:
             return False

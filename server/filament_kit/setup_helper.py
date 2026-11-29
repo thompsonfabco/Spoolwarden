@@ -1594,9 +1594,12 @@ def _enterprise_policy_set(req: dict) -> dict:
     mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
     new_pol = siem.merged_policy(cur, updates)
     try:
+        siem.check_target(new_pol.get("siem") or {})
         policy.validate_policy_change(new_pol, users.list_users())
         saved = policy.save_policy(new_pol)
     except (policy.PolicyError, ValueError) as e:
+        _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="refused",
+                               changes=str(e)[:300])            # an attempted change is recorded too
         raise Refused(400, str(e)) from e
     if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()

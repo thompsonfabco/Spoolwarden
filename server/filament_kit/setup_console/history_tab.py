@@ -150,19 +150,10 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
                          "payload"))
     else:
         writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details"))
+    from ..enterprise import siem
     for ev in all_events:
-        actor = ev.get("actor") or {}
-        subject = ev.get("subject") or {}
-        title, text = alerts_api.words(ev)
-        details = text or title
-        row = [
-            _safe_csv_cell(ev.get("id", "")),
-            _safe_csv_cell(ev.get("at", "")),
-            _safe_csv_cell(ev.get("kind", "")),
-            _safe_csv_cell(actor.get("name") or actor.get("id") or actor.get("type") or ""),
-            _safe_csv_cell(subject.get("name") or subject.get("id") or ""),
-            _safe_csv_cell(details),
-        ]
+        cells = siem.export_cells(ev)           # every shown column built from hashed fields: verify rebuilds them
+        row = [cells[k] for k in siem.EXPORT_COLUMNS]
         if ent_on:
             row.append(_safe_csv_cell(ev.get("prev_hash", "")))
             row.append(_safe_csv_cell(ev.get("entry_hash", "")))
