@@ -71,6 +71,8 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "client_sliding_s": 604800,
             "client_abs_s": 2592000,
             "max_sessions_per_user": 5,
+            "sso_client_sliding_s": 3600,
+            "sso_client_abs_s": 86400,
         },
         "password": {
             "min_length": 16,
@@ -160,7 +162,7 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
     assert loaded["oidc"] == desired["oidc"]
     assert loaded["siem"] == desired["siem"]
     assert loaded["acme"] == desired["acme"]
-    assert loaded["network"] == desired["network"]
+    assert loaded["network"] == {**policy.DEFAULTS["network"], **desired["network"]}  # fields it does not set: defaults
     assert policy.get_toggles() == desired["toggles"]
 
     xml_path = etc / "enterprise" / "enterprise.xml"

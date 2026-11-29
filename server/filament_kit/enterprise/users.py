@@ -435,6 +435,7 @@ def _parse_users_xml(raw: bytes) -> list[dict]:
                 "created_at": el.attrib.get("created_at", ""),
                 "updated_at": el.attrib.get("updated_at", ""),
                 "last_login_at": el.attrib.get("last_login_at", ""),
+                "disabled_by": el.attrib.get("disabled_by", ""),
                 "fails": fails,
                 "password_history": pw_history,
             }
@@ -463,7 +464,8 @@ def _render_users_xml(users: list[dict]) -> bytes:
             f"mfa_last_step={quoteattr(str(int(u.get('mfa_last_step', 0))))} "
             f"created_at={quoteattr(_strip_ctrl(u.get('created_at', '')))} "
             f"updated_at={quoteattr(_strip_ctrl(u.get('updated_at', '')))} "
-            f"last_login_at={quoteattr(_strip_ctrl(u.get('last_login_at', '')))}"
+            f"last_login_at={quoteattr(_strip_ctrl(u.get('last_login_at', '')))} "
+            f"disabled_by={quoteattr(_strip_ctrl(u.get('disabled_by', '')))}"
         )
         fails = u.get("fails") or []
         pw_history = u.get("password_history") or []
@@ -852,6 +854,52 @@ def _active_admin_count(users: list[dict], *, exclude_id: str | None = None) -> 
     )
 
 
+def _admin_login_path_lost(remaining: list[dict]) -> bool:
+    """True when, under the current policy, no active administrator in `remaining` could sign in."""
+    from .policy import admin_login_path_exists
+
+    toggles = load_policy()["toggles"]
+    return bool(
+        toggles.get("multiuser_login")
+        and not toggles.get("setup_code_fallback")
+        and not admin_login_path_exists(toggles, remaining)
+    )
+
+
+def _require_admin_login_path(remaining: list[dict]) -> None:
+    """Refuse a change that would leave no active administrator able to sign in under the current policy."""
+    if _admin_login_path_lost(remaining):
+        raise UserError("Cannot leave no active administrator who can sign in with an enabled method")
+
+
+def _check_admin_removal(target: dict, merged: list[dict], deprovision: bool, *, deleting: bool) -> bool:
+    """Guard the removal of an active administrator. A Hub change is refused when it would remove the last one or
+    the last one able to sign in. Deprovisioning by the directory (SCIM, LDAP sync) always goes through; the
+    return value says whether it took the last admin sign-in away, so the caller raises the alarm."""
+    remaining = [u for u in merged if u["id"] != target["id"]]
+    if not deprovision:
+        if _active_admin_count(merged, exclude_id=target["id"]) == 0:
+            raise UserError(
+                "Cannot delete the last active administrator" if deleting
+                else "Cannot demote or disable the last active administrator"
+            )
+        _require_admin_login_path(remaining)
+        return False
+    return _active_admin_count(merged, exclude_id=target["id"]) == 0 or _admin_login_path_lost(remaining)
+
+
+def _alarm_admin_login_lost(target: dict, reason: str) -> None:
+    """Directory deprovisioning removed the last administrator able to sign in: a bad security event (SIEM,
+    activity log). The way back is the root command line: `spoolwarden enterprise enable-local-accounts`."""
+    from .. import event_sink
+
+    event_sink.emit(
+        "enterprise.admin_login_lost",
+        {"type": "hub", "id": target.get("username") or target.get("id", "")},
+        {"target": target.get("username") or target.get("id", ""), "reason": reason},
+    )
+
+
 def list_users() -> list[dict]:
     """Return all user accounts (without password hashes)."""
     return [_public_user(u) for u in _load_merged_users()]
@@ -957,13 +1005,21 @@ def update_user(
     email: str | None = None,
     active: bool | None = None,
     must_change_password: bool | None = None,
+    disabled_by: str = "hub",
+    deprovision: bool = False,
 ) -> dict:
-    """Update user metadata or role; refuses demoting or disabling the last active administrator."""
+    """Update user metadata or role; refuses demoting or disabling the last active administrator.
+
+    `disabled_by` records who turned the account off (`hub`, `scim`, `ldap_sync`), so SCIM can only turn back on
+    an account that SCIM turned off. `deprovision=True` (SCIM or LDAP sync removing a leaver) is never refused by
+    the keep-an-administrator guards; taking the last admin sign-in away then raises a bad security event.
+    """
     etc_path = _users_path()
     ext_path = _ext_users_path()
     target: dict | None = None
     new_active = True
     role_changed = False
+    admin_lost = [False]
 
     def _apply_update(users: list[dict], path: Path, merged_for_admin: list[dict]) -> dict | None:
         nonlocal new_active, role_changed
@@ -974,9 +1030,13 @@ def update_user(
         new_active = bool(active) if active is not None else found["active"]
         was_active_admin = found["active"] and found["role"] == "administrator"
         will_be_active_admin = new_active and new_role == "administrator"
-        if was_active_admin and not will_be_active_admin and _active_admin_count(merged_for_admin, exclude_id=user_id) == 0:
-            raise UserError("Cannot demote or disable the last active administrator")
+        if was_active_admin and not will_be_active_admin:
+            admin_lost[0] = _check_admin_removal(found, merged_for_admin, deprovision, deleting=False)
         role_changed = new_role != found["role"]
+        if found["active"] and not new_active:
+            found["disabled_by"] = _strip_ctrl(disabled_by) or "hub"
+        elif new_active:
+            found["disabled_by"] = ""
         found["role"] = new_role
         found["active"] = new_active
         if display_name is not None:
@@ -1022,11 +1082,27 @@ def update_user(
             # setup_helper runs with ProtectSystem=strict where /var/lib/filament-kit is read-only;
             # enterprise_tab.py in filament-kit.service handles session revocation.
             pass
+    if active is not None and not new_active:
+        _disable_owned_service_accounts(user_id, target.get("username", ""))
+    if admin_lost[0]:
+        _alarm_admin_login_lost(target, disabled_by or "deprovisioned")
     return _public_user(target)
 
 
-def delete_user(user_id: str) -> None:
-    """Delete a user account; refuses deleting the last active administrator."""
+def _disable_owned_service_accounts(user_id: str, username: str = "") -> None:
+    """Disable the service accounts `user_id` owns (recorded in the state folder, writable by every process).
+    Should that fail, tokens of a gone or inactive owner are still refused at verification."""
+    from . import service_accounts
+
+    try:
+        service_accounts.disable_owned_by(user_id, username)
+    except (OSError, service_accounts.ServiceAccountError):
+        pass
+
+
+def delete_user(user_id: str, *, deprovision: bool = False) -> None:
+    """Delete a user account; refuses deleting the last active administrator unless `deprovision` (SCIM)."""
+    admin_lost = False
     etc_path = _users_path()
     ext_path = _ext_users_path()
 
@@ -1040,8 +1116,8 @@ def delete_user(user_id: str) -> None:
             if target is None:
                 raise UserError(f"User {user_id!r} not found")
             merged = _read_users_file(etc_path) + ext_users
-            if target["active"] and target["role"] == "administrator" and _active_admin_count(merged, exclude_id=user_id) == 0:
-                raise UserError("Cannot delete the last active administrator")
+            if target["active"] and target["role"] == "administrator":
+                admin_lost = _check_admin_removal(target, merged, deprovision, deleting=True)
             ext_users = [u for u in ext_users if u["id"] != user_id]
             _write_atomic(ext_path, _render_users_xml(ext_users), 0o640)
     else:
@@ -1052,8 +1128,8 @@ def delete_user(user_id: str) -> None:
                 if target is None:
                     raise UserError(f"User {user_id!r} not found")
                 merged = etc_users + _read_users_file(ext_path)
-                if target["active"] and target["role"] == "administrator" and _active_admin_count(merged, exclude_id=user_id) == 0:
-                    raise UserError("Cannot delete the last active administrator")
+                if target["active"] and target["role"] == "administrator":
+                    admin_lost = _check_admin_removal(target, merged, deprovision, deleting=True)
                 etc_users = [u for u in etc_users if u["id"] != user_id]
                 _write_atomic(etc_path, _render_users_xml(etc_users), 0o640)
         except OSError as exc:
@@ -1068,6 +1144,9 @@ def delete_user(user_id: str) -> None:
         # setup_helper runs with ProtectSystem=strict where /var/lib/filament-kit is read-only;
         # enterprise_tab.py in filament-kit.service handles session revocation.
         pass
+    _disable_owned_service_accounts(user_id, target.get("username", ""))
+    if admin_lost:
+        _alarm_admin_login_lost(target, "scim_deleted")
     prune_user_mfa(user_id)
 
 
@@ -1455,6 +1534,95 @@ def clear_user_fails(user_id: str | None = None) -> int:
     return len(cleared_ids)
 
 
+def federated_external_id(issuer: str, subject: str) -> str:
+    """The stored external id of a SAML or OIDC account: `issuer|subject` (entityID|NameID, iss|sub)."""
+    return f"{(issuer or '').strip()}|{(subject or '').strip()}"
+
+
+_FEDERATED_SOURCES = ("saml", "oidc")
+
+
+def configured_issuer(source: str, pol: dict | None = None) -> str:
+    """The issuer the policy names for a federated source: SAML idp_entity_id, OIDC issuer_url ("" if none)."""
+    pol = pol if pol is not None else load_policy()
+    if source == "saml":
+        return str((pol.get("saml") or {}).get("idp_entity_id") or "").strip()
+    if source == "oidc":
+        return str((pol.get("oidc") or {}).get("issuer_url") or "").strip().rstrip("/")
+    return ""
+
+
+def _federated_ids_log_path() -> Path:
+    return demo.where(config.paths().state / "enterprise" / "federated_ids.xml", "enterprise/federated_ids.xml")
+
+
+def _has_bare_federated(u_list: list[dict], issuers: dict[str, str]) -> bool:
+    return any(
+        issuers.get(u.get("source", "")) and u.get("external_id") and "|" not in u["external_id"] for u in u_list
+    )
+
+
+def migrate_federated_ids() -> int:
+    """Rewrite SAML/OIDC records that hold a bare subject to `issuer|subject` under the issuer configured now.
+
+    Bare ids come from before accounts were keyed on the issuer, or from SCIM while no issuer was configured. Each
+    rewrite is recorded in `state/enterprise/federated_ids.xml`. It runs before every policy change
+    (validate_policy_change), on each scheduler pass and before an SSO sign-in, so a bare record is claimed by the
+    issuer configured before any switch; afterwards only the exact `issuer|subject` matches. Returns the count.
+    """
+    pol = load_policy()
+    issuers = {src: configured_issuer(src, pol) for src in _FEDERATED_SOURCES}
+    if not any(issuers.values()):
+        return 0
+    done: list[tuple[str, str, str]] = []
+    for path in (_ext_users_path(), _users_path()):
+        try:
+            if not _has_bare_federated(_read_users_file(path), issuers):
+                continue
+            with _locked_file(path):
+                u_list = _parse_users_xml(_read_nofollow(path))
+                changed = False
+                for u in u_list:
+                    iss = issuers.get(u.get("source", ""), "")
+                    if iss and u.get("external_id") and "|" not in u["external_id"]:
+                        u["external_id"] = federated_external_id(iss, u["external_id"])
+                        done.append((u["id"], u["source"], iss))
+                        changed = True
+                if changed:
+                    _write_atomic(path, _render_users_xml(u_list), 0o640)
+        except OSError:
+            # A store this process cannot write is rewritten by the other one (root helper or kit service).
+            continue
+    if done:
+        log_path = _federated_ids_log_path()
+        try:
+            with _locked_file(log_path):
+                raw = _read_nofollow(log_path)
+                lines = raw.decode("utf-8").splitlines() if raw.strip() else []
+                body = [ln for ln in lines if ln.strip().startswith("<migrated ")]
+                now = _now_iso()
+                body.extend(
+                    f"  <migrated user_id={quoteattr(uid)} source={quoteattr(src)} "
+                    f"issuer={quoteattr(_strip_ctrl(iss))} at={quoteattr(now)}/>"
+                    for uid, src, iss in done
+                )
+                out = ['<?xml version="1.0" encoding="utf-8"?>', '<federated-id-migrations version="1">', *body,
+                       "</federated-id-migrations>"]
+                _write_atomic(log_path, ("\n".join(out) + "\n").encode("utf-8"), 0o640)
+        except OSError:
+            pass
+    return len(done)
+
+
+def _jit_role_kept_if_admin(found: dict, new_role: str) -> str:
+    """The role an SSO login writes. An admin-class role given on the Hub is kept: the IdP mapping can never grant
+    one, so it never takes one away either (only the Hub demotes an administrator). This keeps every active
+    SSO administrator a real sign-in path, which is what `policy.admin_login_path_exists` counts."""
+    if found.get("role") and _is_admin_role(found["role"]):
+        return found["role"]
+    return new_role
+
+
 def upsert_external_user(
     source: str,
     external_id: str,
@@ -1463,7 +1631,11 @@ def upsert_external_user(
     display_name: str = "",
     email: str = "",
 ) -> dict:
-    """Create or update a JIT-provisioned external (LDAP/SAML/OIDC) user."""
+    """Create or update a JIT-provisioned external (LDAP/SAML/OIDC) user.
+
+    SAML and OIDC pass `external_id` as `issuer|subject` (`federated_external_id`) and match only that: records
+    stored with a bare subject are rewritten under the issuer configured at the time by `migrate_federated_ids`.
+    """
     if source not in ("ldap", "saml", "oidc"):
         raise UserError(f"Invalid external source: {source!r}")
     clean_user = _strip_ctrl(username).strip()
@@ -1477,6 +1649,8 @@ def upsert_external_user(
         raise UserError("SSO JIT cannot provision administrator accounts")
     clean_display = _strip_ctrl(display_name)
     clean_email = _strip_ctrl(email)
+    if source in _FEDERATED_SOURCES:
+        migrate_federated_ids()
 
     def _match_ext(u_list: list[dict]) -> dict | None:
         if clean_ext_id:
@@ -1517,7 +1691,7 @@ def upsert_external_user(
                 ):
                     raise UserError("Username already belongs to a different account")
                 etc_target["username"] = clean_user
-                etc_target["role"] = clean_role or etc_target["role"]
+                etc_target["role"] = _jit_role_kept_if_admin(etc_target, clean_role or etc_target["role"])
                 if clean_display:
                     etc_target["display_name"] = clean_display
                 if clean_email:
@@ -1538,8 +1712,8 @@ def upsert_external_user(
         if target is not None:
             if not target["active"]:
                 raise AuthError("Account is disabled")
-            new_role = clean_role or target["role"]
-            if _is_admin_role(new_role):
+            new_role = _jit_role_kept_if_admin(target, clean_role or target["role"])
+            if new_role != target["role"] and _is_admin_role(new_role):
                 raise UserError("SSO JIT cannot provision administrator accounts")
             if clean_user.lower() != target["username"].lower() and (
                 any(u["id"] != target["id"] and u["username"].lower() == clean_user.lower() for u in ext_users)

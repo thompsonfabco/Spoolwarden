@@ -26,7 +26,7 @@ $python = if (Get-Command py -ErrorAction SilentlyContinue) { @("py", "-3") } el
 $pyExe = $python[0]
 $pyArgs = @($python | Select-Object -Skip 1)
 $version = & $pyExe @pyArgs --version
-$text = (Get-Content -Raw (Join-Path $root "server\pyproject.toml")) + (Get-Content -Raw (Join-Path $root "pc-sync\pyproject.toml")) + $version
+$text = (Get-Content -Raw (Join-Path $root "server\pyproject.toml")) + (Get-Content -Raw (Join-Path $root "server\filament_kit\enterprise-requirements.txt")) + (Get-Content -Raw (Join-Path $root "pc-sync\pyproject.toml")) + $version
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $hash = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text)) | Select-Object -First 8 | ForEach-Object { $_.ToString("x2") })
 $venv = Join-Path $cache "venv-$hash"
@@ -41,8 +41,13 @@ if (-not (Test-Path (Join-Path $venv ".done"))) {
     Copy-Item -Recurse (Join-Path $root "server") $src
     Copy-Item -Recurse (Join-Path $root "pc-sync") $src
     & $pyExe @pyArgs -m venv $venv
-    & (Join-Path $venv "Scripts\python.exe") -m pip install -q "$src\server[test,web]" "$src\pc-sync[test]"
+    # the enterprise extra first, from the hashed file `modules apply` installs: the SAML and LDAP tests need it
+    & (Join-Path $venv "Scripts\python.exe") -m pip install -q --require-hashes --only-binary :all: -r "$src\server\filament_kit\enterprise-requirements.txt"
     $built = $LASTEXITCODE
+    if ($built -eq 0) {
+        & (Join-Path $venv "Scripts\python.exe") -m pip install -q "$src\server[test,web,enterprise]" "$src\pc-sync[test]"
+        $built = $LASTEXITCODE
+    }
     Remove-Item -Recurse -Force $src
     if ($built -ne 0) { Write-Error "could not build the test venv" }
     New-Item -ItemType File (Join-Path $venv ".done") | Out-Null

@@ -66,6 +66,23 @@ tar_excludes=(
 if [ ! -s /etc/filament-kit/backup_password ]; then
     tar_excludes+=(--exclude='etc/filament-kit/enterprise/master.key')
 fi
+# tar (no -h/--dereference) walks folder by folder with openat(O_NOFOLLOW) and stores a link as a link, so a name the
+# service users swap for a link is never read through. A hard link is a file, though: where the kernel lets a user
+# hard-link a file it does not own (fs.protected_hardlinks off), root would copy that file into the backup, so files
+# with a second name in the service users' folders are left out then.
+if [ "$(cat /proc/sys/fs/protected_hardlinks 2>/dev/null)" != 1 ]; then
+    hardlinked="$work/hardlinked.txt"
+    for p in var/lib/filament-kit var/lib/filament-kit-web; do
+        if [ -d "/$p" ]; then
+            # best effort: a file that vanishes during the scan makes find exit 1, which must not stop the backup
+            { find "/$p" -type f -links +1 -printf '%P\n' 2>/dev/null || true; } | sed "s|^|$p/|" >> "$hardlinked"
+        fi
+    done
+    if [ -s "$hardlinked" ]; then
+        echo "warning: fs.protected_hardlinks is off: $(wc -l < "$hardlinked") hard-linked file(s) left out" >&2
+        tar_excludes+=(--no-wildcards --exclude-from="$hardlinked" --wildcards)
+    fi
+fi
 tar -czf "$tmp" --acls --xattrs \
     "${tar_excludes[@]}" \
     -C "$work" . -C / "${paths[@]}"

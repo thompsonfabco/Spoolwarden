@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.x509.oid import NameOID
 
 from .. import config
-from . import certs, policy, users
+from . import certs, egress, policy, users
 
 _DEFAULT_TIMEOUT = 30
 _POLL_INTERVAL = 0.5
@@ -123,6 +123,8 @@ def _is_disallowed_acme_ip(
     addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
     allow_private_ip: bool = False,
 ) -> bool:
+    if egress.embedded_refused(addr):   # ::a.b.c.d, NAT64, 6to4, Teredo carrying a private or loopback address
+        return True
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
     return (
@@ -150,6 +152,20 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
     if not host:
         raise AcmeError(f"ACME URL is missing hostname: {url!r}")
     port = parsed.port or 443
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if egress.via_proxy():  # the proxy resolves the name; every address spelling is still checked here
+            try:
+                return egress.name_for_proxy(
+                    host, lambda a: _is_disallowed_acme_ip(a, allow_private_ip=allow_private_ip))
+            except ValueError as exc:
+                raise AcmeError(f"ACME URL cannot target this host: {exc}") from None
+    try:
+        egress.check_host(host, lambda a: _is_disallowed_acme_ip(a, allow_private_ip=allow_private_ip),
+                          strict_name=False)
+    except ValueError as exc:
+        raise AcmeError(f"ACME URL cannot target this host: {exc}") from None
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
@@ -186,7 +202,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._pinned_ip = pinned_ip
 
     def connect(self):
-        sock = socket.create_connection(
+        sock = egress.create_connection(        # through network.egress_proxy when one is set
             (self._pinned_ip, self.port),
             self.timeout,
             self.source_address,

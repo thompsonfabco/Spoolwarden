@@ -91,7 +91,7 @@ try:
 except ImportError:  # Windows dev PCs: tests only
     fcntl = None
 
-from . import config, demo, events, lan, logging_cfg, modules, setup_code, trusted
+from . import config, demo, lan, logging_cfg, modules, setup_code, trusted
 
 log = logging.getLogger(__name__)
 
@@ -382,10 +382,7 @@ def _emit_settings_changed(**data: str) -> None:
     `acting(cli)`; a request over the helper socket has no actor set, and it comes from the Hub page."""
     from . import event_sink
     actor = event_sink.current_actor_or("page")
-    try:
-        events.write("settings.changed", "hub", actor, {k: v for k, v in data.items() if v is not None})
-    except (events.EventError, OSError):
-        pass
+    event_sink.emit_stored("settings.changed", "hub", {k: v for k, v in data.items() if v is not None}, actor=actor)
 
 
 # ---------- the operations ----------
@@ -1280,23 +1277,33 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not rbac.is_subset_of(target_role, caller_role):
                 return "cannot create user with role exceeding caller permissions"
+            if rbac.is_admin_role(target_role) and caller_role != "administrator":
+                return "only an administrator may assign an administrator-class role"
         elif action in ("update", "delete", "set_password"):
             target = _resolve_target_user_optional(users, req)
             if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
                 return "cannot manage user whose role exceeds caller permissions"
+            if target is not None and caller_role != "administrator" and rbac.is_admin_role(target.get("role") or ""):
+                return "only an administrator may manage an administrator-class account"
             if action == "update" and req.get("role") is not None:
                 new_role = req.get("role")
                 if not isinstance(new_role, str) or not rbac.is_subset_of(new_role, caller_role):
                     return "cannot assign role exceeding caller permissions"
+                if rbac.is_admin_role(new_role) and caller_role != "administrator":
+                    return "only an administrator may assign an administrator-class role"
     elif op == "enterprise_mfa_reset":
         target = _resolve_target_user_optional(users, req)
         if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
             return "cannot reset MFA for user whose role exceeds caller permissions"
+        if target is not None and caller_role != "administrator" and rbac.is_admin_role(target.get("role") or ""):
+            return "only an administrator may manage an administrator-class account"
     elif op == "enterprise_service_account_op":
         if action == "create":
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not target_role.strip() or not rbac.is_subset_of(target_role.strip(), caller_role):
                 return "cannot create service account with role exceeding caller permissions"
+            if caller_role != "administrator" and rbac.is_admin_role(target_role.strip()):
+                return "only an administrator may give a service account an administrator-class role"
         elif action == "revoke":
             sa_id = req.get("sa_id")
             if isinstance(sa_id, str) and sa_id.strip():
@@ -1313,6 +1320,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
         if action == "delete" and role_id:
             if rbac.get_role(role_id) is not None and not rbac.is_subset_of(role_id, caller_role):
                 return "cannot delete role exceeding caller permissions"
+            if rbac.get_role(role_id) is not None and caller_role != "administrator" and rbac.is_admin_role(role_id):
+                return "only an administrator may delete an administrator-class role"
         elif action == "create":
             sections = req.get("sections")
             functions = req.get("functions") if req.get("functions") is not None else req.get("overrides")
@@ -1329,11 +1338,15 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
                 }
                 if not rbac.is_subset_of(cand_perms, caller_role):
                     return "cannot create role with permissions exceeding caller permissions"
+                if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
+                    return "only an administrator may create an administrator-class role"
         elif action == "update" and role_id:
             existing = rbac.get_role(role_id)
             if existing is not None:
                 if not rbac.is_subset_of(role_id, caller_role):
                     return "cannot modify role exceeding caller permissions"
+                if caller_role != "administrator" and rbac.is_admin_role(role_id):
+                    return "only an administrator may change an administrator-class role"
                 sections = req.get("sections")
                 functions = req.get("functions") if "functions" in req else req.get("overrides")
                 if (sections is None or isinstance(sections, dict)) and (functions is None or isinstance(functions, dict)):
@@ -1358,6 +1371,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
                     }
                     if not rbac.is_subset_of(cand_perms, caller_role):
                         return "cannot update role with permissions exceeding caller permissions"
+                    if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
+                        return "only an administrator may make a role administrator-class"
     return None
 
 
@@ -1562,12 +1577,11 @@ def _strip_hash(user: dict) -> dict:
 
 
 def _emit_enterprise_event(kind: str, **data: str) -> None:
+    """Through the event sink (the store when this process has no sink), so the audit rules apply and the Hub forwards
+    it to the SIEM."""
     from . import event_sink
     actor = event_sink.current_actor_or("page")
-    try:
-        events.write(kind, "hub", actor, {k: v for k, v in data.items() if v is not None})
-    except (events.EventError, OSError):
-        pass
+    event_sink.emit_stored(kind, "hub", {k: v for k, v in data.items() if v is not None}, actor=actor)
 
 
 def _enterprise_get(req: dict) -> dict:
@@ -1585,40 +1599,54 @@ def _enterprise_get(req: dict) -> dict:
     }
 
 
+def _egress_inputs(pol: dict) -> tuple:
+    """What the kit service's egress drop-in is made from (apply.enterprise_egress_text): the toggles, the endpoint
+    hosts and the egress proxy. No name lookups: this helper has no network."""
+    from . import apply
+    from .enterprise import egress
+    toggles = pol.get("toggles") or {}
+    return (tuple(bool(toggles.get(k)) for k in apply._ENTERPRISE_EGRESS_TOGGLES), tuple(egress.endpoints(pol)),
+            str((pol.get("network") or {}).get("egress_proxy") or ""))
+
+
+def _apply_for_egress(before: dict, after: dict) -> None:
+    """A saved change to what the egress drop-in is made from starts the apply job, which rewrites the drop-in and
+    restarts the kit service (this helper cannot write unit files). An apply already running is logged, not refused:
+    the policy is saved, and the next apply writes the drop-in."""
+    if _egress_inputs(before) == _egress_inputs(after):
+        return
+    try:
+        with _job_lock():
+            _start_apply()
+    except Refused as e:
+        log.warning("setup: enterprise egress changed; the apply did not start (%s)", e.message)
+
+
 def _enterprise_policy_set(req: dict) -> dict:
-    from .enterprise import policy, users
-    section_keys = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network")
-    updates: dict[str, dict] = {}
-    pol_arg = req.get("policy")
-    if pol_arg is not None:
-        if not isinstance(pol_arg, dict):
-            raise Refused(400, "policy must be an object", field="policy")
-        for key in section_keys:
-            if key in pol_arg and pol_arg[key] is not None:
-                if not isinstance(pol_arg[key], dict):
-                    raise Refused(400, f"{key} must be an object", field=key)
-                updates[key] = dict(pol_arg[key])
-    for key in section_keys:
-        if key in req and req[key] is not None:
-            if not isinstance(req[key], dict):
-                raise Refused(400, f"{key} must be an object", field=key)
-            updates[key] = {**updates.get(key, {}), **req[key]}
+    from .enterprise import policy, siem, users
+    try:                                # the one merge the page also uses to see what the change turns off
+        updates = siem.policy_updates(req)
+    except siem.SectionError as e:
+        raise Refused(400, str(e), field=e.section) from None
     if not updates:
         raise Refused(400, "at least one policy section is required", field="policy")
     demo.stop()
     cur = policy.load_policy()
     mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
-    new_pol = {key: dict(cur.get(key, {})) for key in section_keys}
-    for key, val in updates.items():
-        new_pol[key].update(val)
+    new_pol = siem.merged_policy(cur, updates)
     try:
+        siem.check_target(new_pol.get("siem") or {})
         policy.validate_policy_change(new_pol, users.list_users())
         saved = policy.save_policy(new_pol)
     except (policy.PolicyError, ValueError) as e:
+        _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="refused",
+                               changes=str(e)[:300])            # an attempted change is recorded too
         raise Refused(400, str(e)) from e
     if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
-    _emit_enterprise_event("enterprise.policy_changed")
+    _apply_for_egress(cur, saved)
+    _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="saved",
+                           changes=siem.policy_changes(cur, saved) or None)
     return {"policy": saved}
 
 
@@ -1786,12 +1814,16 @@ def _enterprise_service_account_op(req: dict) -> dict:
             created_by = req.get("created_by")
             if created_by is not None and not isinstance(created_by, str):
                 raise Refused(400, "created_by must be a string", field="created_by")
+            owner_id = req.get("owner_id")
+            if owner_id is not None and not isinstance(owner_id, str):
+                raise Refused(400, "owner_id must be a string", field="owner_id")
             raw_token, pub = service_accounts.create_service_account(
                 name,
                 role.strip(),
                 expires_in_days=expires_in_days,
                 allowed_cidrs=list(raw_cidrs) if raw_cidrs is not None else None,
                 created_by=created_by or "",
+                owner_id=owner_id or "",
             )
             return {"token": raw_token, "service_account": pub}
         sa_id = _text(req, "sa_id", 128, word=True)

@@ -13,7 +13,7 @@ env:
   FK_TESTENV_WORKERS: "10"
   FK_TESTENV_AUDIT_WORKERS: "8"
 
-# The one recipe, tools/testenv.sh, the same as a builder's run, a review and the merge gate: [test,web], every suite, -rs. Without
+# The one recipe, tools/testenv.sh, the same as a builder's run, a review and the merge gate: [test,web,enterprise], every suite, -rs. Without
 # [web] the web module's tests skip themselves, and that is the module facing the internet. Run whole on a 4-core runner the server
 # suite took more than 25 minutes, so it is split over parallel jobs: the not-browser_audit tests in 4 shards (--shard I/4, a fixed
 # split of the test files), the browser_audit tests in one job of their own, and the other suites in a third. The job `test` at the

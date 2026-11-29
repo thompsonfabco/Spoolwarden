@@ -559,7 +559,8 @@ class IntakeApp:
 
     @staticmethod
     def _session_user(request: Request) -> dict | None:
-        tok = request.cookies.get("fk_session")
+        from ..enterprise.sessions import SESSION_COOKIE
+        tok = request.cookies.get(SESSION_COOKIE)
         if not tok:
             return None
         try:

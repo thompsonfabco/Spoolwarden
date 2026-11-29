@@ -6100,8 +6100,19 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
     return first
 
 
+def _enterprise_audit(kind: str, data: dict) -> None:
+    """The audit event of a state-changing `enterprise` command (break-glass: it bypasses the Hub page): an
+    `enterprise.*` kind, actor the command line with the user who ran it (sudo's caller, else the uid). Written to the
+    event store (the command line as root writes it), so it is kept and the Hub forwards it to the SIEM."""
+    uid = str(getattr(os, "getuid", lambda: "")())
+    who = os.environ.get("SUDO_USER") or uid
+    actor = {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
+    event_sink.emit_stored(kind, {"type": "hub", "id": "enterprise"}, {k: v for k, v in data.items() if v is not None},
+                           actor=actor)
+
+
 def cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, rotate-master-key, clear-allowlist, revoke-all-sessions."""
+    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
@@ -6138,6 +6149,8 @@ def cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "created",
+                                                      "role": "administrator"})
         output.emit({"username": args.username, "role": "administrator", "user": user})
         output.result(f"Admin user {args.username!r} created.")
         output.out("Enrolling an authenticator (MFA) needs a one-time code from:")
@@ -6158,6 +6171,7 @@ def cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "password_reset"})
         output.emit({"username": args.username, "reset": True})
         output.result(f"Password updated for {args.username!r}.")
         return 0
@@ -6167,8 +6181,11 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         pol = policy.load_policy()
+        was = bool(pol["toggles"].get("multiuser_login"))
         pol["toggles"]["multiuser_login"] = False
         policy.save_policy(pol)
+        _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "disabled",
+                                                        "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
         output.emit({"multiuser_login": False})
         output.result("Enterprise login requirement disabled.")
         return 0
@@ -6179,8 +6196,11 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         pol = policy.load_policy()
+        was = bool(pol["toggles"].get("multiuser_login"))
         pol["toggles"]["multiuser_login"] = False
         policy.save_policy(pol)
+        _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "emergency_unlock",
+                                                        "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
         if hasattr(sessions, "revoke_all_sessions"):
             sessions.revoke_all_sessions()
         else:
@@ -6190,8 +6210,23 @@ def cmd_enterprise(args) -> int:
             users.clear_user_fails()
         if hasattr(sessions, "clear_rate_limits"):
             sessions.clear_rate_limits()
+        _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
         output.emit({"unlocked": True})
         output.result("Emergency unlock complete.")
+        return 0
+
+    if sub == "enable-local-accounts":
+        stop = _confirm("Turn local account sign-in back on, so a local administrator can sign in?",
+                        "turning local accounts on", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        pol = policy.load_policy()
+        pol["toggles"]["local_accounts"] = True
+        policy.save_policy(pol)
+        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                        {"setting": "local_accounts", "state": "on"})
+        output.emit({"local_accounts": True})
+        output.result("Local account sign-in is on again.")
         return 0
 
     if sub == "reset-mfa":
@@ -6205,6 +6240,7 @@ def cmd_enterprise(args) -> int:
             _err_line(f"{e}; nothing was changed")
             return 1
         sessions.revoke_user_sessions(target["id"])
+        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
         output.emit({"username": args.username, "mfa_reset": True})
         output.result(f"MFA reset for {args.username!r}.")
         return 0
@@ -6242,6 +6278,7 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         count = users.rotate_secrets_master_key()
+        _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
         output.emit({"rotated": True, "secrets_count": count})
         output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
         return 0
@@ -6251,8 +6288,11 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         pol = policy.load_policy()
-        pol.setdefault("network", {})["admin_allowlist"] = []
+        was = list(pol.setdefault("network", {}).get("admin_allowlist") or [])
+        pol["network"]["admin_allowlist"] = []
         policy.save_policy(pol)
+        _enterprise_audit("enterprise.policy_changed", {"setting": "admin_allowlist", "state": "cleared",
+                                                        "changes": f"network.admin_allowlist: {json.dumps(was)} -> []"})
         output.emit({"admin_allowlist": []})
         output.result("Enterprise admin IP allowlist cleared.")
         return 0
@@ -6262,11 +6302,44 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         count = sessions.revoke_all_sessions()
+        _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "cli"})
         output.emit({"revoked": count})
         output.result(f"Revoked {count} active session(s).")
         return 0
 
+    if sub == "egress":
+        return _enterprise_egress(args, policy)
+
     return output.USAGE
+
+
+def _enterprise_egress(args, policy) -> int:
+    """`enterprise egress [--proxy HOST:PORT | --no-proxy]`: set the egress proxy (network.egress_proxy), then rewrite
+    the kit service's egress drop-in from the policy and the endpoints' current addresses (apply.refresh_enterprise_egress),
+    restarting the service when it changed."""
+    from . import event_sink
+    proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
+    if proxy is not None:
+        pol = policy.load_policy()
+        pol.setdefault("network", {})["egress_proxy"] = proxy
+        try:
+            saved = policy.save_policy(pol)
+        except policy.PolicyError as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "network"},
+                        {"setting": "egress_proxy", "state": "set" if saved["network"]["egress_proxy"] else "cleared"},
+                        actor={"type": "cli"})
+    try:
+        changed = apply.refresh_enterprise_egress()
+    except apply.ApplyError as e:
+        _err_line(str(e))
+        return 1
+    current = policy.load_policy()["network"].get("egress_proxy") or ""
+    output.emit({"egress_proxy": current, "changed": changed})
+    output.result(f"Enterprise egress {'rewritten' if changed else 'unchanged'}"
+                  + (f", through the proxy {current}." if current else "."))
+    return 0
 
 
 def cmd_setup_code(new: bool, revoke_trusted: bool = False, yes: bool = False) -> int:
@@ -7067,6 +7140,8 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   'Disable login requirement in enterprise policy (root)', '(none)'),
  ('`enterprise emergency-unlock [-y]`',
   'Emergency recovery: disable login and revoke sessions (root)', '(none)'),
+ ('`enterprise enable-local-accounts [-y]`',
+  'Break-glass: turn local account sign-in back on (root)', '(none)'),
  ('`enterprise reset-mfa <username>`',
   'Clear MFA enrollment for a local or SSO user (root)', '(none)'),
  ('`enterprise mfa-enrol-code <username>`',
@@ -7744,6 +7819,8 @@ def _build_parser():
     _add_yes(ent_dl)
     ent_eu = entsub.add_parser("emergency-unlock", help="emergency recovery: disable login and revoke sessions (root)")
     _add_yes(ent_eu)
+    ent_ela = entsub.add_parser("enable-local-accounts", help="break-glass: turn local account sign-in back on (root)")
+    _add_yes(ent_ela)
     ent_rm = entsub.add_parser("reset-mfa", help="clear MFA enrollment for a user (root)")
     ent_rm.add_argument("username", help="username whose MFA to reset")
     ent_ec = entsub.add_parser("mfa-enrol-code", help="issue a local user's single-use MFA enrolment code (root)")
@@ -7754,6 +7831,12 @@ def _build_parser():
     _add_yes(ent_ca_al)
     ent_ras = entsub.add_parser("revoke-all-sessions", help="revoke all active enterprise sessions (root)")
     _add_yes(ent_ras)
+    ent_eg = entsub.add_parser("egress", help="rewrite the kit service's outbound allow-list from the enterprise "
+                                              "endpoints, or set its egress proxy (root)")
+    ent_eg_p = ent_eg.add_mutually_exclusive_group()
+    ent_eg_p.add_argument("--proxy", metavar="HOST:PORT", help="send OIDC, ACME and SIEM traffic through this "
+                                                              "HTTP CONNECT proxy; only its address is allowed")
+    ent_eg_p.add_argument("--no-proxy", action="store_true", help="connect to the endpoints directly again")
     return ap, sub
 
 

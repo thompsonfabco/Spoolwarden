@@ -141,13 +141,10 @@ function enterpriseSignInCard() {
         if (/^\d{6}$/.test(raw)) payload.code = raw;
         else payload.recovery_code = raw;
         const data = await postAuthJson("auth/mfa/verify", payload, { Accept: "application/json" });
-        if (data.redirect_uri) {
-          let u = null;
-          try { u = new URL(data.redirect_uri); } catch (_) { u = null; }
-          if (u && u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && !u.username && !u.password && Boolean(u.port)) {
-            location.assign(u.href);
-            return;
-          }
+        // a client sign-in (PC sync, Android): the Hub's "allow this sign-in?" page issues the code, never this reply
+        if (typeof data.redirect_uri === "string" && data.redirect_uri.startsWith("/auth/client-login/consent?")) {
+          location.assign(data.redirect_uri);
+          return;
         }
         if (data.must_change_password) {
           showPasswordChange(currentPassword, !!data.mfa_enroll_required);
@@ -1178,7 +1175,7 @@ function entActivityPanel(data, out, reload) {
       { value: "cef", label: SW.t("ent_siem_format_cef") },
     ],
   });
-  const retentionDays = SW.field({ label: SW.t("ent_siem_retention_days"), name: "retention_days", type: "number", mono: true, value: String(siem.retention_days ?? 90) });
+  const retentionDays = SW.field({ label: SW.t("ent_siem_retention_days"), name: "retention_days", type: "number", mono: true, value: String(siem.retention_days ?? 0) });
 
   const siemPayload = () => {
     const body = {
@@ -1187,7 +1184,7 @@ function entActivityPanel(data, out, reload) {
       syslog_tls: !!syslogTls._control.checked,
       webhook_url: webhookUrl._control.value.trim(),
       format: siemFormat._control.value,
-      retention_days: Number(retentionDays._control.value || 90),
+      retention_days: Number(retentionDays._control.value || 0),
     };
     if (webhookSecret._control.value) body.webhook_secret = webhookSecret._control.value;
     return body;

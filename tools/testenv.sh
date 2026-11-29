@@ -100,7 +100,7 @@ fi
 
 CACHE=$HOME/.cache/filament-kit
 mkdir -p "$CACHE"
-key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/pc-sync/pyproject.toml"; python3 --version; } | sha256sum | cut -c1-16)
+key=$( { cat "$ROOT/server/pyproject.toml" "$ROOT/server/filament_kit/enterprise-requirements.txt" "$ROOT/pc-sync/pyproject.toml"; python3 --version; } | sha256sum | cut -c1-16)
 VENV=${FK_TEST_VENV:-$CACHE/venv-$key}   # FK_TEST_VENV: the recipe's own tests, which have one already
 export PIP_CACHE_DIR=$CACHE/pip
 (
@@ -110,9 +110,12 @@ export PIP_CACHE_DIR=$CACHE/pip
         rm -rf "$VENV"
         # from a copy: pip leaves build/ in what it builds, and server/build on PYTHONPATH would hide the `build` package
         src=$(mktemp -d "$CACHE/src.XXXXXX")
+        # the enterprise extra first, from the hashed file `modules apply` installs: the SAML and LDAP tests need it
         cp -r "$ROOT/server" "$ROOT/pc-sync" "$src/" \
             && python3 -m venv "$VENV" \
-            && "$VENV/bin/python" -m pip install -q "$src/server[test,web]" "$src/pc-sync[test]" \
+            && "$VENV/bin/python" -m pip install -q --require-hashes --only-binary :all: \
+                -r "$src/server/filament_kit/enterprise-requirements.txt" \
+            && "$VENV/bin/python" -m pip install -q "$src/server[test,web,enterprise]" "$src/pc-sync[test]" \
             && touch "$VENV/.done"
         rm -rf "$src"
     fi

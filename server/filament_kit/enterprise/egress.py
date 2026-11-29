@@ -1,0 +1,265 @@
+"""Enterprise egress: the outbound proxy (policy network.egress_proxy) and the endpoints the kit service may reach.
+
+The kit's unit denies outbound traffic except to the home network ranges (install/systemd/filament-kit.service). With
+LDAP, OIDC, ACME or SIEM on, `modules apply` adds the addresses of exactly the configured endpoints
+(apply._enterprise_egress_dropin, from `endpoints()`), or, with an egress proxy set, the proxy's address only. The
+OIDC, ACME and SIEM clients connect through `create_connection`, which opens an HTTP CONNECT tunnel through that proxy.
+With a proxy the clients do not resolve names themselves (`via_proxy`): they CONNECT to the host name and the proxy
+resolves it and applies its own destination rules; a literal IP address is still checked by the client first. LDAP
+(ldap3 opens its own sockets) is the one client that cannot use the proxy: its server's address stays allowed directly.
+"""
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import urllib.parse
+
+PROXY_RESPONSE_LIMIT = 8192     # bytes of the proxy's CONNECT answer read before giving up
+DEFAULT_TIMEOUT_S = 10.0
+# a DNS name as the endpoints and the unit file may carry it: letters, digits, hyphens, dots; nothing else
+_HOSTNAME = re.compile(r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?\Z", re.I)
+
+
+def valid_host(host: str) -> bool:
+    """A literal IP address or a well-formed DNS name (no control characters, spaces or other bytes)."""
+    if "%" in (host or ""):         # an IPv6 zone id may carry any text
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(_HOSTNAME.match(host or ""))
+
+
+class EgressError(OSError):
+    """The egress proxy refused or could not open the tunnel (an OSError, so callers treat it as a failed connection)."""
+
+
+def parse_proxy(value: object) -> tuple[str, int] | None:
+    """`host:port` (or `[v6]:port`) -> (host, port); "" or None -> None. Raises ValueError for anything else."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if "://" in text or "/" in text or "@" in text or any(c.isspace() for c in text):
+        raise ValueError(f"egress proxy must be host:port, not {text!r}")
+    host, sep, port_text = text.rpartition(":")
+    if not sep or not host or not port_text.isdigit():
+        raise ValueError(f"egress proxy must be host:port, not {text!r}")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            raise ValueError(f"egress proxy {text!r}: {host!r} is not an IPv6 address") from None
+    elif ":" in host:
+        raise ValueError(f"egress proxy {text!r}: write an IPv6 address as [address]:port")
+    port = int(port_text)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"egress proxy {text!r}: the port must be 1 to 65535")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and ip.is_unspecified:
+        raise ValueError(f"egress proxy {text!r}: {host} is every address, not a proxy")
+    if not valid_host(host):
+        raise ValueError(f"egress proxy {text!r}: {host!r} is not a host name or address")
+    return host, port
+
+
+def proxy_from_policy(pol: dict) -> tuple[str, int] | None:
+    return parse_proxy((pol.get("network") or {}).get("egress_proxy"))
+
+
+def current_proxy() -> tuple[str, int] | None:
+    """The proxy of the saved policy, read at each connection (a change applies to the next one)."""
+    from . import policy
+    try:
+        return proxy_from_policy(policy.load_policy())
+    except (policy.PolicyError, ValueError) as exc:
+        # fail closed: an unreadable policy must not turn into a direct connection the firewall then drops silently
+        raise EgressError(f"the enterprise policy could not be read for the egress proxy: {exc}") from exc
+
+
+def _authority(host: str, port: int) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def tunnel(sock: socket.socket, host: str, port: int) -> socket.socket:
+    """Ask the proxy on `sock` for a CONNECT tunnel to host:port; the socket then carries the tunnel."""
+    target = _authority(host, port)
+    sock.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode("ascii"))
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(1024)
+        if not chunk:
+            raise EgressError("the egress proxy closed the connection before answering CONNECT")
+        data += chunk
+        if len(data) > PROXY_RESPONSE_LIMIT:
+            raise EgressError("the egress proxy's answer to CONNECT is too long")
+    head, _, rest = data.partition(b"\r\n\r\n")
+    if rest:
+        raise EgressError("the egress proxy sent data before the tunnel opened")
+    status = head.split(b"\r\n", 1)[0].split()
+    if len(status) < 2 or not status[0].startswith(b"HTTP/1.") or status[1] != b"200":
+        line = head.split(b"\r\n", 1)[0].decode("latin-1", "replace")[:100]
+        raise EgressError(f"the egress proxy refused CONNECT {target}: {line}")
+    return sock
+
+
+def create_connection(address: tuple[str, int], timeout: float | None = DEFAULT_TIMEOUT_S,
+                      source_address=None, *, proxy: tuple[str, int] | None | bool = True) -> socket.socket:
+    """socket.create_connection for the enterprise clients: direct when no egress proxy is set, else a CONNECT tunnel
+    through it. `proxy` True reads the saved policy; a tuple or None is given by a caller (tests)."""
+    via = current_proxy() if proxy is True else proxy
+    if not via:
+        return socket.create_connection(address, timeout, source_address)
+    host = str(address[0])
+    if not valid_host(host):        # it goes into the CONNECT line: never a CR, LF or space
+        raise EgressError(f"not a host name or address: {host[:60]!r}")
+    sock = socket.create_connection(via, timeout, source_address)
+    try:
+        return tunnel(sock, host, int(address[1]))
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").strip().lower()
+    except ValueError:
+        return ""
+
+
+def via_proxy() -> bool:
+    """True while an egress proxy is set: the clients then leave name resolution to the proxy. An unreadable policy
+    answers False here; the connection itself then fails closed in create_connection."""
+    try:
+        return current_proxy() is not None
+    except EgressError:
+        return False
+
+
+_ADDRESS_LABEL = re.compile(r"0x[0-9a-f]*|[0-9]+", re.I)
+
+
+def literal_address(host: str):
+    """`host` as the C resolver would take it if it is an address in any spelling: dotted, short dotted (127.1, 10.1),
+    one number (2130706433), hex (0x7f000001) or octal (0177.0.0.1) parts, IPv6 with brackets or a mapped IPv4.
+    Returns the address, None for a name; raises ValueError for an all-numeric host inet_aton refuses (999.1)."""
+    h = host.strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        labels = h.split(".")
+        if not all(_ADDRESS_LABEL.fullmatch(lb) for lb in labels):
+            return None
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(h))
+        except OSError:
+            raise ValueError(f"{host!r} looks like an address but is not one") from None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def embedded_ipv4(ip) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 address carries: IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), NAT64
+    (64:ff9b::/96), 6to4 (2002::/16) or Teredo (2001::/32, its client and server). None for any other address."""
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.teredo is not None:
+        server, client = ip.teredo
+        return client if (client.is_private or client.is_loopback or client.is_link_local) else server
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    if ip in _NAT64 or (int(ip) >> 32 == 0 and int(ip) > 1):      # ::a.b.c.d, not :: or ::1
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
+def embedded_refused(ip) -> bool:
+    """An IPv6 address whose embedded IPv4 address is private, loopback, link-local or unspecified: every client's
+    disallowed-address rule refuses it, with and without a proxy."""
+    v4 = embedded_ipv4(ip)
+    return v4 is not None and (v4.is_private or v4.is_loopback or v4.is_link_local or v4.is_unspecified)
+
+
+def check_host(host: str, disallowed, *, strict_name: bool = True) -> str:
+    """The one host check of the enterprise clients, before a name lookup (direct) or before the host is handed to
+    the egress proxy: every trailing dot dropped and an empty label refused; localhost and *.localhost refused; any
+    address spelling (literal_address) refused when `disallowed(ip)` says so and sent on in its plain form; with
+    `strict_name` (proxy mode) anything else must be a well-formed name. Raises ValueError with the reason."""
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or "" in h.split("."):
+        raise ValueError(f"{host!r} is not a host name or address")
+    if h == "localhost" or h.endswith(".localhost"):
+        raise ValueError(f"{host!r} is this machine")
+    ip = literal_address(h)
+    if ip is not None:
+        if disallowed(ip):
+            raise ValueError(f"{host!r} is the address {ip}, which is not allowed")
+        return str(ip)
+    if strict_name and not valid_host(h):
+        raise ValueError(f"{host!r} is not a host name or address")
+    return h
+
+
+def name_for_proxy(host: str, disallowed) -> str:
+    """check_host in proxy mode: returns what goes into CONNECT."""
+    return check_host(host, disallowed, strict_name=True)
+
+
+def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None) -> list[tuple[str, str]]:
+    """(what, host) for every endpoint the kit service reaches for the toggles that are on: the LDAP server, the OIDC
+    issuer and the endpoints its discovery document names, the ACME directory, the SIEM syslog host and webhook.
+    `discover(issuer_url) -> dict` fetches the OIDC discovery document (None: only the issuer). A host that is not a
+    well-formed name or address (a discovery document is remote text) is left out, with a line in `notes`, as is a
+    discovery that failed."""
+    toggles = pol.get("toggles") or {}
+    out: list[tuple[str, str]] = []
+    said = notes if notes is not None else []
+
+    def add(what: str, host: str) -> None:
+        host = (host or "").strip().lower()
+        if not host:
+            return
+        if not valid_host(host):
+            said.append(f"{what}: {host[:60]!r} is not a host name or address; it was left out")
+            return
+        if (what, host) not in out:
+            out.append((what, host))
+
+    if toggles.get("ldap_sso"):
+        add("ldap.url", _host_of((pol.get("ldap") or {}).get("url", "")))
+    if toggles.get("oidc_sso"):
+        issuer = str((pol.get("oidc") or {}).get("issuer_url") or "").strip()
+        add("oidc.issuer_url", _host_of(issuer))
+        if issuer and discover is not None:
+            try:
+                doc = discover(issuer) or {}
+            except Exception as exc:  # noqa: BLE001 - the issuer stays allowed; the note says why the rest is not
+                doc = {}
+                said.append(f"OIDC discovery at {_host_of(issuer)} failed ({str(exc)[:160]}): only the issuer is "
+                            "allowed, so a token, JWKS or user-info endpoint on another host cannot be reached; fix "
+                            "it, then: sudo spoolwarden enterprise egress")
+            for key in ("authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint",
+                        "end_session_endpoint"):
+                if isinstance(doc.get(key), str):
+                    add(f"oidc {key}", _host_of(doc[key]))
+    if toggles.get("acme_enabled"):
+        add("acme.directory_url", _host_of((pol.get("acme") or {}).get("directory_url", "")))
+    if toggles.get("siem_forwarding"):
+        si = pol.get("siem") or {}
+        add("siem.syslog_host", str(si.get("syslog_host") or ""))
+        add("siem.webhook_url", _host_of(si.get("webhook_url", "")))
+    return out

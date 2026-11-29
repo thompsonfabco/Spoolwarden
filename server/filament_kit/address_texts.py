@@ -169,6 +169,11 @@ MESSAGES: dict[str, str | dict] = {
     "check_reader_cert_changed": "The Label Reader at {address} presents a different certificate than the one the Hub "
                                  "trusts.",
     "check_reader_cert_fix": "Press Test in Settings > Label Reader to trust the new certificate.",
+    # Spoolman's listener while the Enterprise module is on (status.py)
+    "check_spoolman_open": "Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.",
+    "check_spoolman_open_fix": "To keep it to this machine, set spoolman.host to 127.0.0.1 in "
+                               "/etc/filament-kit/config.json, then: sudo {command} modules apply (printers and other "
+                               "machines then can't reach Spoolman directly).",
 }
 
 # What the code of and holds under a catalogue key: {key: (module, constant)}. The catalogue holds these texts
