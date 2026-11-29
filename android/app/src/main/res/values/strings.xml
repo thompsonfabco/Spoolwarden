@@ -6463,6 +6463,23 @@
     <string name="event_enterprise_policy_changed">Enterprise policy %1$s was updated.</string>
     <!-- 1=action -->
     <string name="event_cert_changed">Certificate was %1$s.</string>
+    <!-- 1=count 2=reason -->
+    <string name="event_siem_gap">%1$d events were not sent to the SIEM (%2$s).</string>
+    <!-- 1=head_id -->
+    <string name="event_siem_anchor">Audit chain anchor sent to the SIEM (event %1$s).</string>
+    <!-- 1=kind -->
+    <string name="event_audit_rejected">A security event was refused by the event store: %1$s.</string>
+    <!-- 1=waiting -->
+    <string name="check_siem_ok">SIEM forwarding working (%1$s events waiting)</string>
+    <!-- 1=count 2=waiting -->
+    <string name="check_siem_failing">SIEM forwarding failing (%1$d attempts in a row, %2$s events waiting; they are kept and sent again)</string>
+    <string name="check_siem_fix">check the SIEM target under Enterprise, SIEM Forwarding</string>
+    <!-- 1=count -->
+    <string name="check_siem_not_delivered">SIEM forwarding: %1$d events never reached the SIEM (see the siem.gap events)</string>
+    <string name="check_siem_no_tls">SIEM syslog is sent without TLS</string>
+    <string name="check_siem_no_tls_fix">turn on Use TLS for Syslog under Enterprise, SIEM Forwarding</string>
+    <!-- 1=reason -->
+    <string name="check_siem_unknown">SIEM forwarding state could not be read (%1$s)</string>
     <string name="ent_subtab_legend">Enterprise section</string>
     <string name="ent_tab_overview">Overview &amp; Toggles</string>
     <string name="ent_tab_users">Users &amp; Roles</string>
@@ -6501,7 +6518,7 @@
     <string name="ent_toggle_saml_sso">SAML 2.0 single sign-on</string>
     <string name="ent_toggle_saml_sso_hint">Allow sign-in via an external SAML identity provider.</string>
     <string name="ent_toggle_activity_audit">User activity audit</string>
-    <string name="ent_toggle_activity_audit_hint">Record sign-ins, policy updates and certificate changes.</string>
+    <string name="ent_toggle_activity_audit_hint">Record inventory and other activity events. Sign-ins and security, user, role, policy and certificate changes are always recorded.</string>
     <string name="ent_toggle_cert_management">Certificate management</string>
     <string name="ent_toggle_cert_management_hint">Inspect, renew and upload TLS and Enterprise CA certificates.</string>
     <string name="ent_toggles_saved">Capabilities saved.</string>

@@ -19,7 +19,7 @@ import io
 import anyio
 from starlette.responses import Response, StreamingResponse
 
-from .. import alerts_api, csv_io, event_sink, events, health, redact, trusted, undo
+from .. import alerts_api, csv_io, event_kinds, event_sink, events, health, redact, trusted, undo
 from ..spoolman import SpoolmanError
 from .texts import say
 
@@ -125,7 +125,7 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
         page = events.read(
             since=since_id,
             limit=1000,
-            kinds=("auth.", "enterprise.", "cert."),
+            kinds=event_kinds.SECURITY_PREFIXES,
             since_at=since_dt,
             activity=True,
         )
@@ -141,12 +141,13 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
     all_events.reverse()
     from .. import enterprise
     ent_on = enterprise.is_enabled()
-    if ent_on:
-        all_events = enterprise.siem.hash_chain_events(all_events)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     if ent_on:
-        writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details", "prev_hash", "entry_hash"))
+        # the hashes the store gave each event when it was written, and the fields they cover (`payload`), so the
+        # chain can be checked against an anchor the SIEM holds (siem.verify_chain); an edited event no longer matches
+        writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details", "prev_hash", "entry_hash",
+                         "payload"))
     else:
         writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details"))
     for ev in all_events:
@@ -165,6 +166,7 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
         if ent_on:
             row.append(_safe_csv_cell(ev.get("prev_hash", "")))
             row.append(_safe_csv_cell(ev.get("entry_hash", "")))
+            row.append(_safe_csv_cell(events.chain_payload(ev) if ev.get("entry_hash") else ""))
         writer.writerow(row)
     return buf.getvalue()
 
