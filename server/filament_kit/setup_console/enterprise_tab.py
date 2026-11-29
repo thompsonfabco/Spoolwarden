@@ -465,6 +465,9 @@ def routes(page) -> list[tuple]:
         if pol_arg is not None:
             req["policy"] = pol_arg
         req.update(sections_arg)
+        # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
+        # (the kit writes the external user store; the root helper cannot).
+        await anyio.to_thread.run_sync(users.migrate_federated_ids)
         r = await page._helper(req)
         saved_pol = r.get("policy") or {}
         _emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
@@ -955,6 +958,9 @@ def routes(page) -> list[tuple]:
         if enabled is not None:
             req["toggles"] = {"saml_sso": enabled}
         if saml_patch or enabled is not None:
+            # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
+            # (the kit writes the external user store; the root helper cannot).
+            await anyio.to_thread.run_sync(users.migrate_federated_ids)
             await page._helper(req)
         _emit("enterprise.sso_changed", {"type": "hub", "id": "saml"}, {"provider": "saml", "action": "saved"})
         page.audit(request, "enterprise SAML configuration saved")
@@ -972,6 +978,9 @@ def routes(page) -> list[tuple]:
             parsed = await anyio.to_thread.run_sync(saml_auth.parse_idp_metadata, metadata_xml)
         except saml_auth.SamlError as e:
             raise Refused(400, str(e), field="metadata_xml") from e
+        # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
+        # (the kit writes the external user store; the root helper cannot).
+        await anyio.to_thread.run_sync(users.migrate_federated_ids)
         await page._helper({
             "op": "enterprise_policy_set",
             "code": body.get("code", ""),
@@ -1277,6 +1286,8 @@ def routes(page) -> list[tuple]:
         if caller is not None:
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
+            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, role):
+                raise Refused(403, "only an administrator may give a service account an administrator-class role")
         req: dict = {
             "op": "enterprise_service_account_op",
             "action": "create",
@@ -1369,6 +1380,9 @@ def routes(page) -> list[tuple]:
         if enabled is not None:
             req["toggles"] = {"oidc_sso": enabled}
         if oidc_patch or enabled is not None:
+            # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
+            # (the kit writes the external user store; the root helper cannot).
+            await anyio.to_thread.run_sync(users.migrate_federated_ids)
             await page._helper(req)
         if client_secret is not None:
             s_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "oidc_client_secret"}

@@ -79,8 +79,8 @@ def _helper_call(req: dict) -> dict:
         return {"ok": False, "status": e.status, "error": e.message}
 
 
-def _setup_client() -> TestClient:
-    page = setup_page.SetupPage(helper=_helper_call, hosts=lambda: {"workshop-hub"})
+def _setup_client(helper=None) -> TestClient:
+    page = setup_page.SetupPage(helper=helper or _helper_call, hosts=lambda: {"workshop-hub"})
     return TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
 
 
@@ -954,3 +954,147 @@ def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles()
         assert setup_helper._enterprise_subset_violation("enterprise_role_op", req, "administrator", rbac, users) is None
     ok = {"action": "update", "id": "helpers", "sections": {"spools": "RW"}}
     assert setup_helper._enterprise_subset_violation("enterprise_role_op", ok, role, rbac, users) is None
+
+
+
+# ---------------------------------------------------------------------------
+# Rework 03
+# ---------------------------------------------------------------------------
+
+
+def _read_only_under(monkeypatch, module, root):
+    """Make `module._write_atomic` refuse paths under `root`, as a systemd ProtectSystem sandbox does."""
+    import errno
+    from pathlib import Path
+
+    real = module._write_atomic
+    root = Path(root).resolve()
+
+    def _write(dest, data, mode=0o600):
+        if root in Path(dest).resolve().parents:
+            raise OSError(errno.EROFS, "Read-only file system", str(dest))
+        return real(dest, data, mode)
+
+    monkeypatch.setattr(module, "_write_atomic", _write)
+
+
+def test_scim_deprovision_of_the_last_sso_admin_goes_through_and_raises_the_alarm(emitted):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    adm = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
+    users.update_user(adm["id"], role="administrator")
+    policy.save_policy(_sso_only_policy())
+    tok, _ = sessions.create_session(users.get_user(adm["id"]), kind="client", auth_method="saml")
+    scim.patch_user_from_scim(adm["id"], _patch_inactive())
+    assert users.get_user(adm["id"])["active"] is False
+    assert sessions.validate_session(tok) is None
+    assert ("enterprise.admin_login_lost", {"target": "adm", "reason": "scim"}) in emitted
+
+
+def test_scim_delete_of_the_last_admin_goes_through():
+    adm = users.upsert_external_user("oidc", "https://idp.example|s-only", "only", "viewer")
+    users.update_user(adm["id"], role="administrator")
+    tok, _ = sessions.create_session(users.get_user(adm["id"]), kind="client", auth_method="oidc")
+    assert scim.delete_user_from_scim(adm["id"]) is True
+    assert users.get_user(adm["id"]) is None and sessions.validate_session(tok) is None
+
+
+def test_ldap_sync_removal_of_the_last_ldap_admin_goes_through(monkeypatch, emitted):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["toggles"].update({"multiuser_login": True, "local_accounts": False, "setup_code_fallback": False,
+                           "ldap_sso": True})
+    pol["ldap"].update(_LDAP_CFG)
+    policy.save_policy(pol)
+    u = users.upsert_external_user("ldap", "uid=lea,dc=example,dc=test", "lea", "viewer")
+    users.update_user(u["id"], role="administrator")
+    tok, _ = sessions.create_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
+    monkeypatch.setattr(ldap_auth, "sync_user_status", lambda name, cfg, bind_pw="", ca_pem="", **kw: None)
+    scheduler._sync_ldap_users(policy.load_policy())
+    assert users.get_user(u["id"])["active"] is False
+    assert sessions.validate_session(tok) is None
+    assert ("enterprise.admin_login_lost", {"target": "lea", "reason": "ldap_sync"}) in emitted
+
+
+def test_all_rw_role_cannot_create_an_admin_service_account():
+    _, c = _mgr_client()
+    r = c.post("/setup/api/enterprise/service-accounts", headers=ORIGIN, json={"name": "ci", "role": "administrator"})
+    assert r.status_code == 403, r.text
+    assert service_accounts.list_service_accounts() == []
+    msg = setup_helper._enterprise_subset_violation(
+        "enterprise_service_account_op", {"action": "create", "role": "administrator"}, "allrw", rbac, users)
+    assert msg and "administrator" in msg
+    assert setup_helper._enterprise_subset_violation(
+        "enterprise_service_account_op", {"action": "create", "role": "viewer"}, "allrw", rbac, users) is None
+
+
+def test_helper_context_disable_is_durable_with_state_read_only(monkeypatch, emitted):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    owner = users.create_user("lou", "operator", password=ADMIN_PW)
+    tok, sa = service_accounts.create_service_account("ci", "viewer", created_by="lou", owner_id=owner["id"])
+    _read_only_under(monkeypatch, service_accounts, config.paths().state)      # the root helper's sandbox
+    users.update_user(owner["id"], active=False)
+    assert service_accounts.verify_token(tok) is None
+    assert ("enterprise.service_account_changed",
+            {"target": sa["id"], "action": "disabled_owner_removed", "role": "viewer"}) in emitted
+    users.update_user(owner["id"], active=True)
+    assert service_accounts.verify_token(tok) is None
+
+
+def test_kit_context_disable_is_durable_with_etc_read_only(monkeypatch, emitted):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    owner = users.upsert_external_user("oidc", "https://idp.example|s-kit", "kit", "operator")
+    tok, sa = service_accounts.create_service_account("ci", "viewer", owner_id=owner["id"])
+    _read_only_under(monkeypatch, service_accounts, config.paths().etc)        # the kit service's sandbox
+    users.update_user(owner["id"], active=False, disabled_by="scim")
+    assert service_accounts.verify_token(tok) is None
+    users.update_user(owner["id"], active=True)
+    assert service_accounts.verify_token(tok) is None
+
+
+def test_service_account_disable_with_no_writable_store_is_reported(monkeypatch, emitted):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    owner = users.create_user("nia", "operator", password=ADMIN_PW)
+    _, sa = service_accounts.create_service_account("ci", "viewer", owner_id=owner["id"])
+    import errno
+
+    def _never(dest, data, mode=0o600):
+        raise OSError(errno.EROFS, "Read-only file system", str(dest))
+
+    monkeypatch.setattr(service_accounts, "_write_atomic", _never)
+    assert service_accounts.disable_owned_by(owner["id"], "nia") == []
+    assert ("enterprise.service_account_changed",
+            {"target": sa["id"], "action": "disable_failed", "role": "viewer"}) in emitted
+
+
+def test_issuer_change_on_the_page_claims_bare_records_in_the_kit(monkeypatch):
+    """The root helper cannot write the state folder, so the kit claims bare ids before sending the change."""
+    _multiuser_on()
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _set_issuer("oidc", "https://idp-a.example.com")
+    bare = _bare_federated_record("oidc", "sub-9", "nine")
+    in_helper = [False]
+    import errno
+    from pathlib import Path
+
+    real = users._write_atomic
+    state_root = config.paths().state.resolve()
+
+    def _write(dest, data, mode=0o600):
+        if in_helper[0] and state_root in Path(dest).resolve().parents:
+            raise OSError(errno.EROFS, "Read-only file system", str(dest))
+        return real(dest, data, mode)
+
+    monkeypatch.setattr(users, "_write_atomic", _write)
+
+    def _helper(req):
+        in_helper[0] = True
+        try:
+            return _helper_call(req)
+        finally:
+            in_helper[0] = False
+
+    c = _signed_in(_setup_client(_helper), boss)
+    r = c.post("/setup/api/enterprise/oidc", headers=ORIGIN, json={"issuer_url": "https://idp-b.example.com"})
+    assert r.status_code == 200, r.text
+    assert policy.load_policy()["oidc"]["issuer_url"] == "https://idp-b.example.com"
+    assert users.get_user(bare["id"])["external_id"] == "https://idp-a.example.com|sub-9"
