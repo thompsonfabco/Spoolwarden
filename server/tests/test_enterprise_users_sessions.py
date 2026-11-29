@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
+import re
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -384,7 +386,7 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     r = c.post("/auth/login", headers=origin_hdr, json={"username": "web_admin", "password": "web-admin-password-123"})
     assert r.status_code == 200
     assert r.json()["ok"] is True
-    assert "fk_session" in c.cookies
+    assert "__Host-fk_session" in c.cookies
 
     # /auth/me reflects authenticated user
     me = c.get("/auth/me")
@@ -392,13 +394,17 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     assert me.json()["authenticated"] is True
     assert me.json()["user"]["username"] == "web_admin"
 
-    # /auth/client-login redirects with PKCE code
+    # /auth/client-login asks first (F-031); the page's same-origin POST redirects with the PKCE code
     verifier = "setup-pkce-verifier-1234567890"
-    redir = c.get(
+    ask = c.get(
         "/auth/client-login",
         params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier), "state": "xyz"},
         follow_redirects=False,
     )
+    assert ask.status_code == 200
+    form = {html.unescape(k): html.unescape(v)
+            for k, v in re.findall(r"<input type='hidden' name='([^']*)' value='([^']*)'>", ask.text)}
+    redir = c.post("/auth/client-login", data=form, headers=origin_hdr, follow_redirects=False)
     assert redir.status_code == 302
     loc = urlparse(redir.headers["location"])
     qs = parse_qs(loc.query)

@@ -144,7 +144,9 @@ function enterpriseSignInCard() {
         if (data.redirect_uri) {
           let u = null;
           try { u = new URL(data.redirect_uri); } catch (_) { u = null; }
-          if (u && u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && !u.username && !u.password && Boolean(u.port)) {
+          // a loopback client (PC sync) or exactly the Android app's callback (the Hub allows it only with PKCE S256)
+          const app = data.redirect_uri.startsWith("spoolwarden://auth/callback?") || data.redirect_uri === "spoolwarden://auth/callback";
+          if (u && (app || (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && !u.username && !u.password && Boolean(u.port)))) {
             location.assign(u.href);
             return;
           }

@@ -27,6 +27,7 @@ from .policy import _locked_file, _read_nofollow, _write_atomic
 STATE_TTL_S = 600
 CLOCK_SKEW_S = 120
 MAX_STATE_ENTRIES = 1000
+MAX_PENDING_PER_CLIENT = 20     # pending sign-ins one client address may hold; its own oldest goes first
 SUPPORTED_ALGS = frozenset({"RS256", "ES256", "PS256"})
 _BLOCKED_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
@@ -40,6 +41,10 @@ _CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
 
 class OidcError(Exception):
     """Raised when OIDC discovery, token exchange, or ID token validation fails."""
+
+
+class PendingLimit(OidcError):
+    """Every pending sign-in slot is held by other clients' live flows: refuse, never evict theirs."""
 
 
 def _states_path() -> Path:
@@ -326,6 +331,7 @@ def _parse_states_xml(raw: bytes) -> dict[str, dict]:
             "code_verifier": el.attrib.get("code_verifier", ""),
             "redirect_uri": el.attrib.get("redirect_uri", ""),
             "expires_at": float(el.attrib.get("expires_at", "0")),
+            "client": el.attrib.get("client", ""),
         }
     return states
 
@@ -339,7 +345,9 @@ def _render_states_xml(states: dict[str, dict]) -> bytes:
             f"nonce={quoteattr(str(info.get('nonce', '')))} "
             f"code_verifier={quoteattr(str(info.get('code_verifier', '')))} "
             f"redirect_uri={quoteattr(str(info.get('redirect_uri', '')))} "
-            f"expires_at={quoteattr(repr(float(info.get('expires_at', 0.0))))}/>"
+            f"expires_at={quoteattr(repr(float(info.get('expires_at', 0.0))))}"
+            + (f" client={quoteattr(str(info['client']))}" if info.get("client") else "")
+            + "/>"
         )
     lines.append("</oidc-states>")
     return ("\n".join(lines) + "\n").encode("utf-8")
@@ -352,16 +360,30 @@ def _cap_states(states: dict[str, dict], limit: int = MAX_STATE_ENTRIES) -> dict
     return dict(kept)
 
 
-def _store_flow(state: str, nonce: str, code_verifier: str, redirect_uri: str, now: float) -> None:
+def _admit_flow(states: dict[str, dict], client: str) -> None:
+    """Make room for one more of `client`'s flows (expired ones are already gone): first its own oldest beyond
+    MAX_PENDING_PER_CLIENT, then refuse when the rest are other clients' live flows. A flood from a few addresses can
+    so never push out someone else's sign-in."""
+    mine = sorted((float(v.get("expires_at", 0.0)), k) for k, v in states.items() if v.get("client") == client)
+    while len(mine) >= MAX_PENDING_PER_CLIENT:
+        states.pop(mine.pop(0)[1], None)
+    if len(states) >= MAX_STATE_ENTRIES:
+        raise PendingLimit("too many OIDC sign-ins are in progress; try again in a few minutes")
+
+
+def _store_flow(state: str, nonce: str, code_verifier: str, redirect_uri: str, now: float, client: str = "") -> None:
     path = _states_path()
     with _locked_file(path):
         states = _parse_states_xml(_read_nofollow(path))
         states = {k: v for k, v in states.items() if now < v["expires_at"]}
+        if client:
+            _admit_flow(states, client)
         states[state] = {
             "nonce": nonce,
             "code_verifier": code_verifier,
             "redirect_uri": redirect_uri,
             "expires_at": now + STATE_TTL_S,
+            "client": client,
         }
         states = _cap_states(states)
         _write_atomic(path, _render_states_xml(states), 0o600)
@@ -404,8 +426,10 @@ def build_auth_url(
     *,
     discovery: dict | None = None,
     ca_pem: str = "",
+    client: str = "",
 ) -> tuple[str, dict]:
-    """Generate OIDC Authorization Code + PKCE URL and persist single-use state."""
+    """Generate OIDC Authorization Code + PKCE URL and persist single-use state, held for `client` (the caller's
+    address; raises PendingLimit when every slot is another client's)."""
     client_id = str(cfg.get("client_id") or "").strip()
     if not client_id:
         raise OidcError("OIDC client_id is not configured")
@@ -437,7 +461,7 @@ def build_auth_url(
     digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
-    _store_flow(state, nonce, code_verifier, redirect, time.time())
+    _store_flow(state, nonce, code_verifier, redirect, time.time(), client)
 
     scopes = str(cfg.get("scopes") or "openid profile email groups").strip() or "openid"
     params = {

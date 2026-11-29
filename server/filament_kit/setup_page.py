@@ -402,7 +402,8 @@ class SetupPage:
         except Exception:
             trusted_nets = []
         if trusted_nets and any(addr in net for net in trusted_nets):
-            xff = request.headers.get("x-forwarded-for", "")
+            # every X-Forwarded-For line in order: a proxy that adds its own line puts it last, after the client's
+            xff = ",".join(request.headers.getlist("x-forwarded-for"))
             for part in reversed(xff.split(",")):
                 cand_str = part.strip()
                 if not cand_str:
@@ -451,8 +452,11 @@ class SetupPage:
         return False
 
     def _lan(self, request: Request) -> bool:
-        nets = lan.parse_lan((config.load().get("web") or {}).get("lan") or ())
-        return lan.is_lan(self._ip(request), nets)
+        cfg = config.load()
+        nets = lan.parse_lan((cfg.get("web") or {}).get("lan") or ())
+        # behind a trusted proxy (an Enterprise setting) the peer is the proxy: decide on the client it forwarded for
+        ip = self._effective_client_ip(request) if "enterprise" in modules.enabled(cfg) else self._ip(request)
+        return lan.is_lan(ip, nets)
 
     def _host_ok(self, request: Request) -> bool:
         return host_ok(request, self.hosts)
@@ -642,7 +646,7 @@ class SetupPage:
 
                 user = None
                 if multiuser:
-                    sid = request.cookies.get("fk_session")
+                    sid = request.cookies.get(sessions.SESSION_COOKIE)
                     if sid:
                         user = await anyio.to_thread.run_sync(self._verify_session, sid)
                     request.state.enterprise_user = user
@@ -664,7 +668,7 @@ class SetupPage:
                     body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request)
 
                 if multiuser and user is not None:
-                    _ENTERPRISE_SESSION.set(request.cookies.get("fk_session", "") or "")
+                    _ENTERPRISE_SESSION.set(request.cookies.get(sessions.SESSION_COOKIE, "") or "")
                     if user.get("must_change_password") and path not in (
                         "/setup/api/auth/change-password",
                         "/setup/api/auth/mfa/enroll",
