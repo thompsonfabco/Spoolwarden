@@ -510,18 +510,19 @@ def clear_must_change_password(user_id: str) -> None:
             _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
 
 
-def confirm_mfa_enrolment(user_id: str, session_id: str | None) -> int:
+def confirm_mfa_enrolment(user_id: str, session_id: str | None, *, revoke_others: bool = True) -> int:
     """An enrolment of `user_id` was confirmed in session `session_id` (its new factor's code checked there): that
     session now counts as having passed the second factor, and every other session of the account, its pending PKCE
     codes and MFA challenges are revoked (F-064: a password-only token taken before enrolment never survives it).
-    Returns the count of sessions revoked."""
+    `revoke_others=False` only marks the session (called before the account is stored as enrolled, so the session
+    stays valid for the steps that follow). Returns the count of sessions revoked."""
     path = _sessions_path()
     with _locked_file(path):
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         kept: list[dict] = []
         gone: list[str] = []
         for s in sessions:
-            if s["user_id"] != user_id:
+            if s["user_id"] != user_id or not revoke_others and s["id"] != session_id:
                 kept.append(s)
             elif session_id and s["id"] == session_id:
                 s["mfa_satisfied"] = True
@@ -530,8 +531,8 @@ def confirm_mfa_enrolment(user_id: str, session_id: str | None) -> int:
                 kept.append(s)
             else:
                 gone.append(s["id"])
-        kept_pkce = [p for p in pkce_codes if p["user_id"] != user_id]
-        kept_mfa = [c for c in mfa_challenges if c["user_id"] != user_id]
+        kept_pkce = [p for p in pkce_codes if p["user_id"] != user_id] if revoke_others else pkce_codes
+        kept_mfa = [c for c in mfa_challenges if c["user_id"] != user_id] if revoke_others else mfa_challenges
         _write_atomic(path, _render_sessions_xml(kept, kept_pkce, kept_mfa), 0o640)
     _forget_seals(gone)
     return len(gone)

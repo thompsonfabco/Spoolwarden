@@ -17,8 +17,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, event_sink, pairing, setup_helper, setup_page
-from filament_kit.enterprise import mfa, policy, secrets_store, service_accounts, sessions, users
+from filament_kit import api, config, event_sink, pairing, setup_code, setup_helper, setup_page, trusted
+from filament_kit.enterprise import ldap_auth, mfa, policy, rbac, secrets_store, service_accounts, sessions, users
 from filament_kit.spoolman import Spoolman
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
@@ -32,9 +32,13 @@ def enterprise_env(tmp_path, monkeypatch):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
+    monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    setup_code.write("13572468")
     sessions.clear_rate_limits()
     yield
     sessions.clear_rate_limits()
@@ -231,85 +235,278 @@ def test_f064_mfa_verified_sign_ins_are_full_sessions(api_app):
 
 
 # ---------------------------------------------------------------------------
-# P7 class: every credential type against every state change
+# P7 class: every credential the code mints, against every state change
 # ---------------------------------------------------------------------------
 
-CREDENTIALS = ("browser_session", "client_session", "pkce_code", "mfa_challenge", "mcp_code", "mcp_access",
-               "mcp_refresh", "device_token", "service_account_key", "enrol_code")
-CHANGES = ("first_enrolment", "mfa_reset", "role_change", "multiuser_login_on", "rbac_on", "mfa_toggle_on",
-           "legacy_device_off", "account_disabled")
+CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "account_disabled",
+           "multiuser_login_on", "rbac_on", "mfa_toggle_on", "legacy_device_off", "feature_off")
+
+# Every place in the package that draws a random secret (secrets.token_*), found by the AST walk below, is either a
+# credential kind of KINDS or named here as no credential. A new one fails test_p7_every_minted_secret_is_classified.
+NOT_CREDENTIALS = {
+    "backup.py:_put_spoolman_db": "a temporary file name",
+    "bridge/calib3mf.py:run_name": "a print job name",
+    "bridge/connection.py:start": "a printer job id",
+    "bridge/klipper/manual.py:start": "a printer job id",
+    "bridge/manual.py:start": "a printer job id",
+    "enterprise/mfa.py:_hash_recovery_code": "a salt",
+    "enterprise/mfa.py:generate_totp_secret": "the second factor's seed (its state is the account's MFA state)",
+    "enterprise/oidc_auth.py:build_auth_url": "state, nonce and verifier of one OIDC round trip (10 min, single use, "
+                                              "becomes a session that is re-checked)",
+    "enterprise/policy.py:_write_atomic_fd": "a temporary file name",
+    "enterprise/policy.py:_write_atomic": "a temporary file name",
+    "enterprise/saml_auth.py:build_authn_request": "a SAML request id (single use, becomes a re-checked session)",
+    "enterprise/saml_auth.py:build_logout_request": "a SAML request id",
+    "enterprise/secrets_store.py:_encrypt_with_kek": "a nonce",
+    "enterprise/secrets_store.py:prepare_new_kek": "the master key",
+    "enterprise/secrets_store.py:_load_or_create_kek": "the master key",
+    "enterprise/service_accounts.py:create_service_account": "service_account_key",
+    "enterprise/sessions.py:create_pkce_code": "pkce_code",
+    "enterprise/sessions.py:create_session": "session",
+    "enterprise/sessions.py:create_mfa_challenge": "mfa_challenge",
+    "enterprise/users.py:_hash_password": "a salt",
+    "enterprise/users.py:create_user": "an account id",
+    "enterprise/users.py:upsert_external_user": "an account id",
+    "enterprise/users.py:new_device_marker": "a counter hint (P9), never accepted as a sign-in",
+    "enterprise/mfa.py:issue_enrol_code": "enrol_code",
+    "enterprise/mfa.py:generate_recovery_codes": "recovery_code",
+    "event_sink.py:new_batch": "a batch id",
+    "event_sink.py:begin": "a batch id",
+    "events.py:_tmp_name": "a temporary file name",
+    "intake.py:read_labels": "a temporary file name",
+    "intake.py:take": "a refund ticket of the daily label-read cap (no right)",
+    "intake_history.py:record_save": "a history id",
+    "intake_history.py:revise": "a history id",
+    "pairing.py:_new_token": "device_token",
+    "pairing.py:_write_atomic_root": "a temporary file name",
+    "profiles/lines.py:new_filament_id": "a filament id",
+    "reader_tokens.py:issue": "reader_token",
+    "setup_code.py:_hash": "a salt",
+    "setup_code.py:take": "a refund ticket of the setup-code lockout (no right)",
+    "setup_code.py:_write": "a temporary file name",
+    "setup_console/enterprise_tab.py:_oidc_refused": "an error reference",
+    "setup_console/enterprise_tab.py:_pkce_consent_reply": "the consent record: 5 minutes, bound to the browser; it "
+                                                          "becomes a pkce_code, re-checked there",
+    "setup_console/enterprise_tab.py:scim_token": "scim_token",
+    "station/page.py:make_proof": "a proof nonce of the station's own page",
+    "station/page.py:new_ticket": "the station's own LAN page (station process, no Hub or Enterprise right)",
+    "station/page.py:open_session": "the station's own LAN page (station process, no Hub or Enterprise right)",
+    "station/pair_request.py:run_once": "a pairing request id and nonce (owner approves on the Hub)",
+    "station/panel_setup.py:new_token": "the station panel's serial-link token (hardware, no Hub right)",
+    "station_requests.py:_ask": "a pairing request id and nonce (owner approves on the Hub)",
+    "storage.py:_tmp_name": "a temporary file name",
+    "trusted.py:add": "trusted_computer",
+    "web/auth.py:hash_passphrase": "a salt",
+    "web/auth.py:authorize": "a pending connector approval (10 min, LAN only; becomes an mcp_code)",
+    "web/auth.py:login": "mcp_code",
+    "web/auth.py:_issue": "mcp_access",
+    "camera_ticket.py:issue": "camera ticket: 60 s, issued to a request that already passed the page's checks, "
+                              "for one printer's camera only",
+    "camera_ticket.py:use_ticket": "camera session: 10 min idle, one printer's camera only",
+}
+
+# kind -> {change: "refused" | "downgraded" | "n/a: why it is not a stronger state for it}; "*" is the reason for
+# every change not named.
+KINDS: dict[str, dict[str, str]] = {
+    "session": {"first_enrolment": "refused", "mfa_reset": "downgraded", "role_change": "refused",
+                "password_change": "refused", "account_disabled": "refused", "mfa_toggle_on": "downgraded",
+                "*": "n/a: a user session is role-checked whatever the toggles (I1)"},
+    "seal": {"first_enrolment": "refused", "role_change": "refused", "password_change": "refused",
+             "account_disabled": "refused",
+             "*": "n/a: a seal only stands beside its session, which is re-checked on every use"},
+    "pkce_code": {"first_enrolment": "refused", "role_change": "refused", "password_change": "refused",
+                  "account_disabled": "refused", "mfa_toggle_on": "downgraded",
+                  "*": "n/a: gives a user session, re-checked like any other (I1)"},
+    "mfa_challenge": {"mfa_reset": "refused", "account_disabled": "refused",
+                      "*": "n/a: 180 s, single use; the session it gives is re-checked"},
+    "recovery_code": {"mfa_reset": "refused", "*": "n/a: part of the account's second factor"},
+    "enrol_code": {"first_enrolment": "refused",
+                   "*": "n/a: single use, 15 minutes, spent from a user session that is re-checked"},
+    "mcp_code": {"multiuser_login_on": "refused", "role_change": "refused", "account_disabled": "refused",
+                 "*": "n/a: no user behind a connector grant but its approver"},
+    "mcp_access": {"multiuser_login_on": "refused", "role_change": "refused", "account_disabled": "refused",
+                   "*": "n/a: no user behind a connector grant but its approver"},
+    "mcp_refresh": {"multiuser_login_on": "refused", "role_change": "refused", "account_disabled": "refused",
+                    "*": "n/a: no user behind a connector grant but its approver"},
+    "device_token": {"multiuser_login_on": "refused", "legacy_device_off": "refused", "rbac_on": "downgraded",
+                     "*": "n/a: no user behind a device token"},
+    "station_token": {"rbac_on": "downgraded",
+                      "*": "n/a: no user behind it; its role is read from the policy on every call (I3)"},
+    "service_account_key": {"account_disabled": "refused", "role_change": "refused",
+                            "*": "n/a: its own role, checked with its owner's on every use"},
+    "trusted_computer": {"multiuser_login_on": "refused", "feature_off": "refused",
+                         "*": "n/a: stands in for the setup code only, never for a user"},
+    "scim_token": {"feature_off": "refused", "*": "n/a: a provisioning bearer, no user behind it"},
+    "reader_token": {"*": "n/a: reaches only the web unit's reader routes (no Hub API, no user, no role); revoked "
+                          "per request (X-c-06)"},
+}
+# a mint site that makes more than one kind: a session (and the seal root sets on it), a pairing token (device or
+# station scope), the connector's token pair
+_SITE_KINDS = {"session": ("session", "seal"), "device_token": ("device_token", "station_token"),
+               "mcp_access": ("mcp_access", "mcp_refresh")}
 
 
-def _scenario_session(kind: str, change: str) -> str:
-    """'refused' or 'downgraded': a session minted before `change` is re-checked after it."""
-    u = users.create_user(f"m_{kind[:1]}_{change[:6]}", "operator", password=OP_PW)
+def _mint_sites() -> dict[str, int]:
+    """module:function -> line of every call to secrets.token_urlsafe/token_hex/token_bytes in the package."""
+    out: dict[str, int] = {}
+
+    def walk(node, rel: str, fn: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                walk(child, rel, child.name)        # the innermost function names the site
+                continue
+            if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
+                    and child.func.attr in ("token_urlsafe", "token_hex", "token_bytes")
+                    and ast.unparse(child.func.value) == "secrets"):
+                out.setdefault(f"{rel}:{fn}", child.lineno)
+            walk(child, rel, fn)
+
+    for path in sorted(PKG.rglob("*.py")):
+        walk(ast.parse(path.read_text(encoding="utf-8")), path.relative_to(PKG).as_posix(), "<module>")
+    return out
+
+
+def test_p7_every_minted_secret_is_classified_and_every_kind_decided_for_every_change():
+    """Completeness (AST over the package): a new place that mints a secret fails until it is a KINDS entry (with
+    every state change decided) or a named non-credential; a stale entry fails too."""
+    sites = _mint_sites()
+    missing = sorted(set(sites) - set(NOT_CREDENTIALS))
+    stale = sorted(set(NOT_CREDENTIALS) - set(sites))
+    assert not missing, f"unclassified secret mints: {missing}"
+    assert not stale, f"classified mints no longer in the code: {stale}"
+    kinds = set()
+    for v in NOT_CREDENTIALS.values():
+        kinds.update(_SITE_KINDS.get(v, (v,)) if " " not in v else ())
+    assert kinds == set(KINDS), (kinds ^ set(KINDS))
+    for kind, rows in KINDS.items():
+        for change in CHANGES:
+            got = rows.get(change, rows.get("*", ""))
+            assert got in ("refused", "downgraded") or got.startswith("n/a: "), (kind, change)
+
+
+_RUN = sorted((k, ch) for k, rows in KINDS.items() for ch in CHANGES if rows.get(ch) in ("refused", "downgraded"))
+
+
+def _user(name: str, role: str = "operator") -> dict:
+    return users.create_user(name, role, password=OP_PW)
+
+
+def _apply(change: str, u: dict) -> None:
+    """Move the account `u` (or the policy) to the stronger state `change`."""
+    if change == "first_enrolment":
+        _enrol(u["id"])
+        sessions.confirm_mfa_enrolment(u["id"], "ses_elsewhere")      # enrolled from another session
+    elif change == "mfa_reset":
+        users.set_user_mfa(u["id"], False, "", [], 0)
+        mfa.reset_user_mfa_state(u["id"])
+    elif change == "role_change":
+        if rbac.is_admin_role(u.get("role", "")):
+            users.update_user(u["id"], role="viewer")
+        else:
+            _toggles(mfa_require_admins=True)
+            users.update_user(u["id"], role="administrator")
+    elif change == "password_change":
+        users.set_password(u["id"], "Zz9-another-river-77")
+    elif change == "account_disabled":
+        users.update_user(u["id"], active=False)
+    elif change == "mfa_toggle_on":
+        _toggles(mfa_enabled=True)
+    else:
+        raise AssertionError(change)
+
+
+def _keep_admin(tag: str) -> None:
+    users.create_user(f"keep_{tag}", "administrator", password=ADMIN_PW)
+
+
+def _sc_session(change: str) -> str:
+    u = _user(f"s_{change[:9]}")
+    _keep_admin(change[:6])
     if change == "mfa_reset":
         _enrol(u["id"])
         _toggles(mfa_enabled=True)
-        tok = _session(users.get_user(u["id"]), kind=kind, satisfied=True)
-        users.set_user_mfa(u["id"], False, "", [], 0)
-        mfa.reset_user_mfa_state(u["id"])
-        return "downgraded" if sessions.validate_session(tok)["mfa_enroll_required"] else "kept"
-    users.create_user(f"keep_{kind[:1]}_{change[:6]}", "administrator", password=ADMIN_PW)
+        tok = _session(users.get_user(u["id"]), kind="client", satisfied=True)
+    else:
+        _toggles()
+        tok = _session(u, kind="client")
+    _apply(change, users.get_user(u["id"]))
+    got = sessions.validate_session(tok)
+    return "refused" if got is None else ("downgraded" if got["mfa_enroll_required"] else "kept")
+
+
+def _sc_seal(change: str) -> str:
+    u = _user(f"z_{change[:9]}")
+    _keep_admin("z" + change[:6])
     _toggles()
-    tok = _session(u, kind=kind)
-    if change == "account_disabled":
-        users.update_user(u["id"], active=False)
-        return "refused" if sessions.validate_session(tok) is None else "kept"
-    if change == "first_enrolment":
-        _enrol(u["id"])
-        return "refused" if sessions.validate_session(tok) is None else "kept"
-    if change == "role_change":
-        _toggles(mfa_require_admins=True)
-        users.update_user(u["id"], role="administrator")
-        got = sessions.validate_session(tok)          # a role change revokes the account's sessions
-        if got is None:
-            return "refused"
-        return "downgraded" if got["role"] == "administrator" and got["mfa_enroll_required"] else "kept"
-    if change == "mfa_toggle_on":
-        _toggles(mfa_enabled=True)
-        return "downgraded" if sessions.validate_session(tok)["mfa_enroll_required"] else "kept"
-    raise AssertionError(change)
+    r = setup_helper.handle({"op": "enterprise_auth_local", "username": u["username"], "password": OP_PW,
+                             "client": "loopback"})
+    assert r.get("ok"), r
+    tok, _ = sessions.create_session(users.get_user(u["id"]), kind="browser", auth_method="local",
+                                     **_kw(sessions.create_session, mfa_satisfied=False))
+    setup_helper.handle({"op": "session_seal", "token": tok})
+    assert sessions.sealed_session(tok) is not None
+    _apply(change, users.get_user(u["id"]))
+    return "refused" if sessions.sealed_session(tok) is None else "kept"
 
 
-def _scenario_pkce(change: str) -> str:
+def _pkce_pair() -> tuple[str, str]:
     import base64
     import hashlib
-    u = users.create_user(f"p_{change[:8]}", "operator", password=OP_PW)
-    _toggles()
     verifier = "w" * 50
-    ch = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    code = sessions.create_pkce_code(u, "pc-sync", ch, "http://127.0.0.1:5000/cb")
-    if change == "first_enrolment":
-        _enrol(u["id"])
-    elif change == "role_change":
-        _toggles(mfa_require_admins=True)
-        users.update_user(u["id"], role="administrator")
-    elif change == "mfa_toggle_on":
-        _toggles(mfa_enabled=True)
-    elif change == "account_disabled":
-        users.update_user(u["id"], active=False)
+    return verifier, base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+
+
+def _sc_pkce(change: str) -> str:
+    u = _user(f"p_{change[:9]}")
+    _keep_admin("p" + change[:6])
+    _toggles()
+    verifier, ch = _pkce_pair()
+    code = sessions.create_pkce_code(u, "pc-sync", ch, "http://127.0.0.1:5000/cb",
+                                     **_kw(sessions.create_pkce_code, mfa_satisfied=False))
+    _apply(change, users.get_user(u["id"]))
     try:
         tok, _ = sessions.exchange_pkce_code(code, verifier, "pc-sync", "http://127.0.0.1:5000/cb")
     except sessions.SessionError:
         return "refused"
     got = sessions.validate_session(tok)
-    if got is None:
-        return "refused"
-    return "downgraded" if got["mfa_enroll_required"] else "kept"
+    return "refused" if got is None else ("downgraded" if got["mfa_enroll_required"] else "kept")
 
 
-def _scenario_mfa_challenge(change: str) -> str:
-    u = users.create_user("c_reset", "operator", password=OP_PW)
+def _sc_mfa_challenge(change: str, app) -> str:
+    u = _user(f"c_{change[:9]}")
     secret = _enrol(u["id"])
+    _keep_admin("c" + change[:6])
     _toggles()
     tok = sessions.create_mfa_challenge(users.get_user(u["id"]), "local")
-    users.set_user_mfa(u["id"], False, "", [], 0)
-    mfa.reset_user_mfa_state(u["id"])
-    return "refused" if not mfa.verify_user_mfa(u["id"], mfa.totp_code(secret)) else "kept"
+    _apply(change, users.get_user(u["id"]))
+    r = _api_client(app).post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": mfa.totp_code(secret)})
+    return "refused" if r.status_code in (401, 403) else "kept"
 
 
-def _mcp_grant(tmp: Path, flag: dict, approved_by: str = ""):
+def _sc_recovery(change: str) -> str:
+    u = _user("r_reset")
+    codes, hashes = mfa.generate_recovery_codes()
+    users.set_user_mfa(u["id"], True, secrets_store.encrypt_secret(f"mfa:{u['id']}", mfa.generate_totp_secret()),
+                       hashes, last_step=0)
+    _apply(change, u)
+    return "refused" if not mfa.verify_user_mfa(u["id"], codes[0]) else "kept"
+
+
+def _sc_enrol_code(change: str, app) -> str:
+    u = _user("e_code")
+    _toggles()
+    code, _ = mfa.issue_enrol_code(u["id"])
+    _apply(change, u)
+    tok = _session(users.get_user(u["id"]), kind="client", satisfied=True)
+    r = _api_client(app).post("/api/auth/mfa/enroll", headers=_h(tok), json={"enrol_code": code})
+    return "refused" if r.status_code == 403 else "kept"
+
+
+def _web_token() -> str:
+    return pairing.redeem_code(pairing.issue("web (MCP)", role=pairing.WEB_ROLE).code)
+
+
+def _mcp_grant(tmp: Path, flag: dict, approved_by: str = "", approver_ok=None):
     from mcp.shared.auth import OAuthClientInformationFull
 
     from filament_kit.web import auth
@@ -317,8 +514,8 @@ def _mcp_grant(tmp: Path, flag: dict, approved_by: str = ""):
     cb = "https://claude.ai/api/mcp/auth_callback"
     store.d["clients"]["cid"] = OAuthClientInformationFull(client_id="cid", redirect_uris=[cb]).model_dump(mode="json")
     prov = auth.Provider(store, "https://mcp.example.test/filament",
-                         **_kw(auth.Provider, admin_required=lambda: flag["on"]))
-    code = "code-" + approved_by
+                         **_kw(auth.Provider, admin_required=lambda: flag["on"], approver_ok=approver_ok))
+    code = "code-" + (approved_by or "none")
     store.d["codes"][auth._h(code)] = {"scopes": ["filament"], "expires_at": time.time() + 300, "client_id": "cid",
                                        "code_challenge": "x", "redirect_uri": cb,
                                        "redirect_uri_provided_explicitly": True, "resource": None,
@@ -327,15 +524,36 @@ def _mcp_grant(tmp: Path, flag: dict, approved_by: str = ""):
     return prov, client, code
 
 
-def _scenario_mcp(kind: str, tmp: Path) -> str:
-    """A connector approved with the passphrase alone, then multi-user login turned on."""
+def _hub_approver(app):
+    """The web unit's real question to the Hub (web.app.hub_approver_ok's call), through the kit API."""
+    web = _web_token()
+
+    def ok(user_id: str) -> bool:
+        r = _api_client(app).post("/api/auth/approver", headers=_h(web), json={"user_id": user_id})
+        return r.status_code == 200 and r.json().get("approver") is True
+    return ok
+
+
+def _sc_mcp(kind: str, change: str, tmp: Path, app) -> str:
     from mcp.server.auth.provider import TokenError
-    flag = {"on": False}
-    prov, client, code = _mcp_grant(tmp, flag)
+    flag = {"on": change != "multiuser_login_on"}
+    _toggles(multiuser_login=flag["on"])
+    boss = users.create_user("approver", "administrator", password=ADMIN_PW)
+    _keep_admin("m")
+    approved = "" if change == "multiuser_login_on" else boss["id"]
+    prov, client, code = _mcp_grant(tmp, flag, approved, _hub_approver(app))
 
     async def run() -> str:
-        if kind == "mcp_code":
+        tokens = None
+        if kind != "mcp_code":
+            tokens = await prov.exchange_authorization_code(client, await prov.load_authorization_code(client, code))
+        if change == "multiuser_login_on":
             flag["on"] = True
+            _toggles(multiuser_login=True)
+        else:
+            _apply(change, users.get_user(boss["id"]))
+        prov._approvers.clear() if hasattr(prov, "_approvers") else None
+        if kind == "mcp_code":
             ac = await prov.load_authorization_code(client, code)
             if ac is None:
                 return "refused"
@@ -344,22 +562,23 @@ def _scenario_mcp(kind: str, tmp: Path) -> str:
             except TokenError:
                 return "refused"
             return "kept"
-        tokens = await prov.exchange_authorization_code(client, await prov.load_authorization_code(client, code))
-        flag["on"] = True
         if kind == "mcp_access":
             return "refused" if await prov.load_access_token(tokens.access_token) is None else "kept"
-        rt = await prov.load_refresh_token(client, tokens.refresh_token)
-        return "refused" if rt is None else "kept"
+        return "refused" if await prov.load_refresh_token(client, tokens.refresh_token) is None else "kept"
 
     return asyncio.run(run())
 
 
-def _scenario_device(change: str, app) -> str:
+def _sc_device(change: str, app) -> str:
     users.create_user("boss_d", "administrator", password=ADMIN_PW)
     dev = pairing.redeem_code(pairing.issue("Shop phone").code)
     c = TestClient(app, raise_server_exceptions=False)
+    pol = policy.load_policy()
+    pol["toggles"]["multiuser_login"] = False
+    policy.save_policy(pol)
+    assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 1}).status_code == 404
     if change == "multiuser_login_on":
-        _toggles(multiuser_login=True, allow_legacy_device_tokens=False)
+        _toggles(allow_legacy_device_tokens=False)
     elif change == "legacy_device_off":
         _toggles(allow_legacy_device_tokens=True)
         assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 1}).status_code == 404
@@ -375,150 +594,88 @@ def _scenario_device(change: str, app) -> str:
     return "refused" if r.status_code in (401, 403) else "kept"
 
 
-def _scenario_service_account(change: str) -> str:
-    """The owner of a service account leaves: the key minted under the owner's account is refused."""
-    owner = users.create_user("sa_owner", "administrator", password=ADMIN_PW)
-    users.create_user("sa_other", "administrator", password=ADMIN_PW)
+def _sc_station(change: str, app) -> str:
+    users.create_user("boss_s", "administrator", password=ADMIN_PW)
+    station = pairing.redeem_code(pairing.issue("station", scope="station").code)
     _toggles()
-    raw, _acc = service_accounts.create_service_account("ci-bot", "operator", owner_id=owner["id"])
+    c = TestClient(app, raise_server_exceptions=False)
+    assert c.post("/api/station/save", headers=_h(station), json={}).status_code != 403
+    pol = policy.load_policy()
+    pol["devices"]["station_role"] = "viewer"
+    policy.save_policy(pol)
+    return "downgraded" if c.post("/api/station/save", headers=_h(station), json={}).status_code == 403 else "kept"
+
+
+def _sc_service_account(change: str) -> str:
+    owner = users.create_user("sa_owner", "administrator", password=ADMIN_PW)
+    _keep_admin("sa")
+    _toggles()
+    raw, _acc = service_accounts.create_service_account("ci-bot", "administrator", owner_id=owner["id"])
     assert service_accounts.verify_token(raw) is not None
-    users.update_user(owner["id"], active=False)
+    _apply(change, users.get_user(owner["id"]))
     return "refused" if service_accounts.verify_token(raw) is None else "kept"
 
 
-def _scenario_enrol_code(app) -> str:
-    u = users.create_user("e_code", "operator", password=OP_PW)
-    _toggles()
-    code, _ = mfa.issue_enrol_code(u["id"])
-    _enrol(u["id"])
-    tok = _session(users.get_user(u["id"]), kind="client", satisfied=True)
-    r = _api_client(app).post("/api/auth/mfa/enroll", headers=_h(tok), json={"enrol_code": code})
-    return "refused" if r.status_code == 403 else "kept"
-
-
-# (credential, change) -> expected outcome, or "n/a: <why that change is not a stronger state for it>"
-MATRIX: dict[tuple[str, str], str] = {}
-for _cred in ("browser_session", "client_session"):
-    MATRIX.update({
-        (_cred, "first_enrolment"): "refused",
-        (_cred, "mfa_reset"): "downgraded",
-        (_cred, "role_change"): "refused",
-        (_cred, "mfa_toggle_on"): "downgraded",
-        (_cred, "multiuser_login_on"): "n/a: user sessions are role-checked whatever the toggles (I1)",
-        (_cred, "rbac_on"): "n/a: user sessions are role-checked whatever the toggles (I1)",
-        (_cred, "legacy_device_off"): "n/a: not a device token",
-        (_cred, "account_disabled"): "refused",
-    })
-MATRIX.update({
-    ("pkce_code", "first_enrolment"): "refused",
-    ("pkce_code", "role_change"): "refused",
-    ("pkce_code", "mfa_toggle_on"): "downgraded",
-    ("pkce_code", "mfa_reset"): "n/a: a weaker state (the session it gives is re-checked like any other)",
-    ("pkce_code", "multiuser_login_on"): "n/a: gives a user session, role-checked whatever the toggles (I1)",
-    ("pkce_code", "rbac_on"): "n/a: gives a user session, role-checked whatever the toggles (I1)",
-    ("pkce_code", "legacy_device_off"): "n/a: not a device token",
-    ("pkce_code", "account_disabled"): "refused",
-    ("mfa_challenge", "account_disabled"): "n/a: 180 s; verify refuses a disabled account (account_disabled)",
-    ("mfa_challenge", "mfa_reset"): "refused",
-    ("mfa_challenge", "first_enrolment"): "n/a: only an enrolled account gets a challenge",
-    ("mfa_challenge", "role_change"): "n/a: 180 s; the session it gives reads the role live",
-    ("mfa_challenge", "mfa_toggle_on"): "n/a: only an enrolled account gets a challenge",
-    ("mfa_challenge", "multiuser_login_on"): "n/a: gives a user session (I1)",
-    ("mfa_challenge", "rbac_on"): "n/a: gives a user session (I1)",
-    ("mfa_challenge", "legacy_device_off"): "n/a: not a device token",
-    ("device_token", "multiuser_login_on"): "refused",
-    ("device_token", "legacy_device_off"): "refused",
-    ("device_token", "rbac_on"): "downgraded",
-    ("service_account_key", "account_disabled"): "refused",
-    ("service_account_key", "role_change"): "n/a: its role is its own, read on every use",
-    ("service_account_key", "first_enrolment"): "n/a: a service account has no second factor",
-    ("service_account_key", "mfa_reset"): "n/a: a service account has no second factor",
-    ("service_account_key", "mfa_toggle_on"): "n/a: a service account has no second factor",
-    ("service_account_key", "multiuser_login_on"): "n/a: always its own role, checked on every use",
-    ("service_account_key", "rbac_on"): "n/a: always its own role, checked on every use",
-    ("service_account_key", "legacy_device_off"): "n/a: not a device token",
-    ("enrol_code", "first_enrolment"): "refused",
-    ("enrol_code", "mfa_reset"): "n/a: a reset is what a code is issued for (single use, 15 minutes)",
-    ("enrol_code", "role_change"): "n/a: bound to the account, not to a role",
-    ("enrol_code", "mfa_toggle_on"): "n/a: a stronger rule needs enrolment, which the code serves",
-    ("enrol_code", "multiuser_login_on"): "n/a: used from a user session only",
-    ("enrol_code", "rbac_on"): "n/a: used from a user session only",
-    ("enrol_code", "legacy_device_off"): "n/a: not a device token",
-    ("enrol_code", "account_disabled"): "n/a: used from a user session only, which is refused",
-})
-for _cred in ("mcp_code", "mcp_access", "mcp_refresh"):
-    MATRIX.update({
-        (_cred, "multiuser_login_on"): "refused",
-        (_cred, "first_enrolment"): "n/a: no user behind a connector grant (the approval is the administrator's)",
-        (_cred, "mfa_reset"): "n/a: no user behind a connector grant",
-        (_cred, "role_change"): "n/a: the web unit's role is decided on every call (I3)",
-        (_cred, "rbac_on"): "n/a: the web unit's role is decided on every call (I3)",
-        (_cred, "mfa_toggle_on"): "n/a: no user behind a connector grant",
-        (_cred, "legacy_device_off"): "n/a: the web unit is not a legacy device",
-        (_cred, "account_disabled"): "n/a: no user behind a connector grant",
-    })
-for _cred in ("device_token",):
-    MATRIX.update({
-        (_cred, "first_enrolment"): "n/a: no user behind a device token",
-        (_cred, "mfa_reset"): "n/a: no user behind a device token",
-        (_cred, "role_change"): "n/a: the device role is read from the policy on every call",
-        (_cred, "mfa_toggle_on"): "n/a: no user behind a device token",
-        (_cred, "account_disabled"): "n/a: no user behind a device token (unpairing ends it)",
-    })
-
-
-def test_p7_matrix_is_complete_for_every_credential_kind_in_the_code():
-    """Every credential the code mints (session store elements, OAuth store kinds, device pairings, service
-    accounts, enrolment codes) is in the matrix, and every (credential, change) pair is decided."""
-    rendered = sessions._render_sessions_xml(
-        [{"id": "s", "token_hash": "h", "user_id": "u", "username": "n", "role": "viewer", "kind": "client",
-          "auth_method": "local", "client_ip": "", "user_agent": "", "created_at": 0.0, "last_seen_at": 0.0,
-          "expires_at": 0.0, "idle_expires_at": 0.0, "idle_s": 0, "sliding_s": 0}],
-        [{"code_hash": "h", "user_id": "u", "username": "n", "role": "viewer", "client_type": "", "code_challenge": "",
-          "redirect_uri": "", "expires_at": 0.0}],
-        [{"token_hash": "h", "user_id": "u", "username": "n", "role": "viewer", "auth_method": "local",
-          "expires_at": 0.0}],
-    )
-    import xml.etree.ElementTree as ET
-    tags = {el.tag for el in ET.fromstring(rendered)}
-    store_kinds = {"session": {"browser_session", "client_session"}, "pkce": {"pkce_code"},
-                   "mfa_challenge": {"mfa_challenge"}}
-    assert tags == set(store_kinds), f"a new credential kind in sessions.xml: {tags - set(store_kinds)}"
-    from filament_kit.web import auth
-    oauth = {"codes": "mcp_code", "access": "mcp_access", "refresh": "mcp_refresh"}
-    assert set(auth._EXPIRING) - {"used"} == set(oauth), "a new OAuth credential kind"
-    found = set().union(*store_kinds.values()) | set(oauth.values()) | {"device_token", "service_account_key",
-                                                                         "enrol_code"}
-    assert found == set(CREDENTIALS)
-    missing = [(c, ch) for c in CREDENTIALS for ch in CHANGES if (c, ch) not in MATRIX]
-    assert not missing, missing
-
-
-_RUN = sorted(k for k, v in MATRIX.items() if not v.startswith("n/a"))
-
-
-@pytest.mark.parametrize("cred,change", _RUN, ids=[f"{c}-{ch}" for c, ch in _RUN])
-def test_p7_credential_minted_before_a_change_is_refused_or_downgraded_after_it(cred, change, api_app, tmp_path):
-    """Before: a password-only session and a PKCE code survived the first enrolment; connector grants survived
-    multi-user login being turned on."""
-    if cred in ("browser_session", "client_session"):
-        got = _scenario_session(cred.split("_")[0], change)
-    elif cred == "pkce_code":
-        got = _scenario_pkce(change)
-    elif cred == "mfa_challenge":
-        got = _scenario_mfa_challenge(change)
-    elif cred.startswith("mcp_"):
-        pytest.importorskip("mcp")
-        got = _scenario_mcp(cred, tmp_path)
-    elif cred == "device_token":
-        got = _scenario_device(change, api_app)
-    elif cred == "service_account_key":
-        got = _scenario_service_account(change)
-    elif cred == "enrol_code":
-        got = _scenario_enrol_code(api_app)
+def _sc_trusted(change: str) -> str:
+    users.create_user("boss_t", "administrator", password=ADMIN_PW)
+    if not trusted.enabled():
+        trusted.set_enabled(True)
+    got = trusted.add("bench pc", "10.0.0.9")
+    assert got is not None
+    if change == "multiuser_login_on":
+        _toggles()
     else:
-        raise AssertionError(cred)
-    assert got == MATRIX[(cred, change)], (cred, change, got)
+        trusted.set_enabled(False)
+    try:
+        setup_helper._access({"op": "check", "code": trusted.PREFIX + got[1], "client": "10.0.0.9"})
+    except setup_helper.Refused:
+        return "refused"
+    return "kept"
+
+
+def _sc_scim(change: str) -> str:
+    pol = _toggles(scim_enabled=True)
+    tok = "fkscim_" + "x" * 40
+    users.set_secret("scim_token", tok)
+    c = _setup_client()
+    before = c.get("/scim/v2/Users", headers={"Authorization": f"Bearer {tok}"}).status_code
+    pol["toggles"]["scim_enabled"] = False
+    policy.save_policy(pol)
+    after = c.get("/scim/v2/Users", headers={"Authorization": f"Bearer {tok}"}).status_code
+    return "refused" if after in (401, 403, 404) and before != after else f"kept ({before}->{after})"
+
+
+@pytest.mark.parametrize("kind,change", _RUN, ids=[f"{k}-{c}" for k, c in _RUN])
+def test_p7_credential_minted_before_a_change_is_refused_or_downgraded_after_it(kind, change, api_app, tmp_path):
+    """Before (8a420c13c): a password-only session, its seal and a PKCE code survived the first enrolment; connector
+    grants survived multi-user login and their approver's demotion; a service-account key survived its owner's."""
+    if kind == "session":
+        got = _sc_session(change)
+    elif kind == "seal":
+        got = _sc_seal(change)
+    elif kind == "pkce_code":
+        got = _sc_pkce(change)
+    elif kind == "mfa_challenge":
+        got = _sc_mfa_challenge(change, api_app)
+    elif kind == "recovery_code":
+        got = _sc_recovery(change)
+    elif kind == "enrol_code":
+        got = _sc_enrol_code(change, api_app)
+    elif kind.startswith("mcp_"):
+        got = _sc_mcp(kind, change, tmp_path, api_app)
+    elif kind == "device_token":
+        got = _sc_device(change, api_app)
+    elif kind == "station_token":
+        got = _sc_station(change, api_app)
+    elif kind == "service_account_key":
+        got = _sc_service_account(change)
+    elif kind == "trusted_computer":
+        got = _sc_trusted(change)
+    elif kind == "scim_token":
+        got = _sc_scim(change)
+    else:
+        raise AssertionError(kind)
+    assert got == KINDS[kind][change], (kind, change, got)
 
 
 def _calls(tree: ast.AST, name: str) -> list[ast.Call]:
@@ -547,7 +704,36 @@ def test_p7_every_session_and_pkce_code_records_whether_the_second_factor_was_pa
 
 
 # ---------------------------------------------------------------------------
-# F-069 (P7): connector grants approved before multi-user login
+# F-064 round 2: the kit API enrolment still reaches the root helper's MFA-marker write
+# ---------------------------------------------------------------------------
+
+
+def test_f064_kit_api_confirm_reaches_the_helpers_marker_write(api_app, monkeypatch):
+    """Round 2 (a6c): on 7d2a94ed2 the enrolling session was refused by the helper (401 "enterprise session
+    required") because the account was enrolled before the session was marked; the /etc marker was not written."""
+    u = users.create_user("op_h", "operator", password=OP_PW)
+    _toggles(mfa_enabled=True)
+    replies: list = []
+
+    def helper(req):
+        reply = setup_helper.handle(dict(req))
+        replies.append((req.get("op"), reply))
+        return reply
+    monkeypatch.setattr(api, "_call_setup_helper", helper)
+    c = _api_client(api_app)
+    tok = c.post("/api/auth/login", json={"username": "op_h", "password": OP_PW}).json()["token"]
+    code, _ = mfa.issue_enrol_code(u["id"])
+    en = c.post("/api/auth/mfa/enroll", headers=_h(tok), json={"enrol_code": code})
+    assert en.status_code == 200, en.text
+    cf = c.post("/api/auth/mfa/confirm", headers=_h(tok), json={"code": mfa.totp_code(en.json()["secret"])})
+    assert cf.status_code == 200, cf.text
+    mfa_set = [r for op, r in replies if op == "enterprise_mfa_set"]
+    assert mfa_set and all(r.get("ok") for r in mfa_set), mfa_set
+    assert c.get("/api/auth/me", headers=_h(tok)).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# F-069 (P7): connector grants approved before multi-user login, or by an approver no longer an administrator
 # ---------------------------------------------------------------------------
 
 
@@ -573,34 +759,53 @@ def test_f069_grant_approved_before_multi_user_login_is_refused_after_it(tmp_pat
     asyncio.run(run())
 
 
-def test_f069_grant_an_administrator_approved_survives_the_toggle_and_its_refreshes(tmp_path):
+def test_f069_a_demoted_approvers_grant_is_refused(tmp_path, api_app):
+    """Round 2 (a8): on 7d2a94ed2 any non-empty approved_by passed; approving as boss and demoting boss to viewer
+    left the access token valid."""
     pytest.importorskip("mcp")
+    _toggles()
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _keep_admin("f069")
     flag = {"on": True}
-    prov, client, code = _mcp_grant(tmp_path, flag, approved_by="boss")
+    prov, client, code = _mcp_grant(tmp_path, flag, boss["id"], _hub_approver(api_app))
 
     async def run():
         tokens = await prov.exchange_authorization_code(client, await prov.load_authorization_code(client, code))
         assert await prov.load_access_token(tokens.access_token) is not None
-        for _ in range(2):
-            flag["on"] = not flag["on"]
         rt = await prov.load_refresh_token(client, tokens.refresh_token)
-        again = await prov.exchange_refresh_token(client, rt, [])
+        again = await prov.exchange_refresh_token(client, rt, [])       # refreshes keep the approver
         assert await prov.load_access_token(again.access_token) is not None
+        users.update_user(boss["id"], role="viewer")
+        prov._approvers.clear() if hasattr(prov, "_approvers") else None
+        assert await prov.load_access_token(again.access_token) is None
+        assert await prov.load_refresh_token(client, again.refresh_token) is None
 
     asyncio.run(run())
 
 
-def test_f069_login_page_records_the_approving_administrator_and_the_app_wires_the_check(tmp_path):
+def test_f069_only_the_web_unit_may_ask_about_an_approver(api_app):
+    boss = users.create_user("boss2", "administrator", password=ADMIN_PW)
+    _toggles()
+    phone = pairing.redeem_code(pairing.issue("phone").code)
+    c = _api_client(api_app)
+    assert c.post("/api/auth/approver", headers=_h(phone), json={"user_id": boss["id"]}).status_code == 403
+    assert c.post("/api/auth/approver", json={"user_id": boss["id"]}).status_code == 401
+    assert c.post("/api/auth/approver", headers=_h(_web_token()), json={"user_id": boss["id"]}).json() == \
+        {"approver": True}
+
+
+def test_f069_login_page_records_the_approvers_account_id_and_the_app_wires_the_check(tmp_path):
     pytest.importorskip("mcp")
     from urllib.parse import parse_qs, urlparse
 
+    from filament_kit.web import app as web_app
     from filament_kit.web import auth
     public, origin, home = "https://mcp.example.test/filament", "https://mcp.example.test", ("192.168.1.20", 50000)
     passfile = tmp_path / "web_passphrase"
     passfile.write_text(auth.hash_passphrase("correct horse battery") + "\n", encoding="utf-8")
     store = auth.Store(tmp_path / "web" / "oauth.json")
     routes = auth.login_routes(store, public, passfile, lan_cidrs=["192.168.1.0/24"], lockout=auth.Lockout(),
-                               admin_required=lambda: True, admin_check=lambda u, p, c, ip: None)
+                               admin_required=lambda: True, admin_check=lambda u, p, c, ip: {"id": "usr_boss"})
     rid = "r1"
     store.pending[rid] = {"t": time.time(), "client_id": "cid", "client_name": "Connector",
                           "params": {"code_challenge": "x", "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
@@ -611,9 +816,10 @@ def test_f069_login_page_records_the_approving_administrator_and_the_app_wires_t
         follow_redirects=False)
     assert r.status_code == 302
     code = parse_qs(urlparse(r.headers["location"]).query)["code"][0]
-    assert store.d["codes"][auth._h(code)].get("approved_by") == "boss"
+    assert store.d["codes"][auth._h(code)].get("approved_by") == "usr_boss"
     src = (PKG / "web" / "app.py").read_text(encoding="utf-8")
-    assert "auth.Provider(store, public, admin_required=enterprise_login_required)" in src
+    assert "admin_required=enterprise_login_required" in src and "approver_ok=" in src
+    assert "hub_admin_approval" in src and callable(getattr(web_app, "hub_approver_ok", None))
 
 
 # ---------------------------------------------------------------------------
@@ -772,6 +978,8 @@ def test_p9_worst_case_store_with_known_addresses_stays_under_the_read_cap():
             worst[users._known_key(uid, f"10.{a}.{n}.1")] = [now]
         for n in range(users.MAX_KNOWN_ADDRESSES_PER_USER):
             worst[users._known_addr_key(uid, f"10.{a}.0.{n + 1}")] = [now]
+            worst["known:" + users._device_key(uid, f"device-marker-{a}-{n}")] = [now]
+        worst[users._known_lane_key(uid)] = stamps(users._known_lane_fails_cap())
     for i in range(users._MAX_PREAUTH_KEYS):
         worst[users.lockout_key_for_name(f"locked{i}")] = stamps(users._MAX_FAILS_PER_KEY)
     protected = len(users._render_lockouts_xml(worst))
@@ -786,7 +994,7 @@ def test_p9_every_admin_counter_decision_goes_through_one_function():
     tree = ast.parse((PKG / "enterprise" / "users.py").read_text(encoding="utf-8"))
     funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     pickers = {name for name, fn in funcs.items() if _calls(fn, "_net_counter_key")}
-    assert pickers <= {"_admin_counter_keys", "_admin_refusal"}, pickers
+    assert pickers <= {"_admin_counter_keys", "_admin_refusal", "reserve_attempt"}, pickers
     deciders = {name for name, fn in funcs.items() if _calls(fn, "_must_wait")}
     assert deciders == {"_admin_refusal", "reserve_attempt", "login_precheck", "authenticate_local", "check_lockout"}, \
         deciders
@@ -902,6 +1110,215 @@ def test_f105_a_right_secret_gives_its_try_back(api_app):
                                   json={"current_password": OP_PW, "new_password": "Zz9-another-river-12"})
     assert r.status_code == 200, r.text
     assert u["id"] not in _lockouts()
+
+
+# ---------------------------------------------------------------------------
+# Round 2 (P9): directory administrators, the known lane, a new address of a known device
+# ---------------------------------------------------------------------------
+
+DN = "uid=lalice,ou=people,dc=example,dc=test"
+LDAP_PW = "AD-Password-2026!"
+
+
+def _ldap_admin(monkeypatch) -> tuple[dict, dict]:
+    pol = _toggles(ldap_sso=True)
+    pol["ldap"].update({"url": "ldaps://dir.example.test", "base_dn": "dc=example,dc=test"})
+    policy.save_policy(pol)
+    admin = users.upsert_external_user("ldap", DN, "lalice", "operator")
+    users.update_user(admin["id"], role="administrator")          # a Hub-given administrator role
+    _keep_admin("ldap")
+
+    def fake(uname, password, cfg, bind_pw="", ca_pem="", before_bind=None):
+        if uname != "lalice":
+            raise ldap_auth.LdapError("Invalid username or password")
+        if before_bind is not None:
+            before_bind(DN)
+        if password != LDAP_PW:
+            raise ldap_auth.LdapError("Invalid username or password")
+        return {"external_id": DN, "username": "lalice", "role": "operator", "display_name": "", "email": ""}
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", fake)
+    return users.get_user(admin["id"]), policy.load_policy()
+
+
+def _ldap_try(pol: dict, client: str, password: str = "wrong-password-1") -> str:
+    """'in' (right password, reservations cleared as a full login does), 'wrong' (counted), 'locked' (refused)."""
+    try:
+        _ext, res = users.authenticate_ldap_locked("lalice", password, pol["ldap"], policy=pol, client=client,
+                                                   tarpit=False)
+    except users.AuthError as e:
+        return "locked" if e.reason == "locked" else "wrong"
+    users.clear_reservations(res, client)
+    return "in"
+
+
+def test_f067_ldap_administrator_reaches_the_account_ceiling(monkeypatch):
+    """Round 2 (a1): a directory administrator's counters were typed-name and entry keys, never the account's, so no
+    ceiling applied: 2880 of 2880 wrong tries a day from 17 networks were tried."""
+    _admin, pol = _ldap_admin(monkeypatch)
+    clock = _Clock()
+    monkeypatch.setattr(users, "time", clock)
+    start, tried = clock.now, 0
+    for step in range(0, 86400, 30):
+        clock.now = start + step
+        tried += _ldap_try(pol, f"2001:db8:{(step // 30) % 17:x}::7") == "wrong"
+    assert tried < 720, tried
+
+
+def test_f068_ldap_administrator_keeps_its_known_address(monkeypatch):
+    """Round 2 (a2): the known markers were written under the account id and looked up under the name key: the
+    directory administrator at its own known 192.0.2.10 got in 3 of 144 times with an attacker at 192.0.2.9."""
+    admin, pol = _ldap_admin(monkeypatch)
+    clock = _Clock()
+    monkeypatch.setattr(users, "time", clock)
+    users.remember_network(admin["id"], "192.0.2.10")
+    start, admin_in = clock.now, 0
+    for step in range(0, 86400, 30):
+        clock.now = start + step
+        _ldap_try(pol, "192.0.2.9")
+        if step % 600 == 0:
+            admin_in += _ldap_try(pol, "192.0.2.10", LDAP_PW) == "in"
+    assert admin_in == 144, admin_in
+
+
+def test_f067_known_lane_is_never_refused_by_outside_guessers(api_app):
+    """Round 2 (a3, ruling 2): 85 failures from 17 outside networks made the ceiling refuse a correct try from a new
+    network inside web.lan."""
+    admin = users.create_user("chief_h", "administrator", password=ADMIN_PW)
+    pol = _toggles()
+    for n in range(17):
+        for _ in range(5):
+            _reserve(admin["id"], pol, f"2001:db8:c:{n:x}::7")
+    assert users.login_precheck(user_id=admin["id"], client="2001:db8:d::7", policy=pol)[0] is True
+    r = _api_client(api_app, "10.1.2.3").post("/api/auth/login", json={"username": "chief_h", "password": ADMIN_PW})
+    assert r.status_code == 200, r.text
+
+
+def test_f067_allowlist_networks_reach_their_own_ceiling(monkeypatch):
+    """Round 2 (a4): allow-list networks kept their own counters and skipped the ceiling: a round robin over 34 /24s
+    of 172.16.0.0/16 got 2880 of 2880 tries a day."""
+    admin = users.create_user("chief_i", "administrator", password=ADMIN_PW)
+    pol = _toggles()
+    pol["network"]["admin_allowlist"] = ["172.16.0.0/16"]
+    policy.save_policy(pol)
+    pol = policy.load_policy()
+    clock = _Clock()
+    monkeypatch.setattr(users, "time", clock)
+    start, accepted = clock.now, 0
+    for step in range(0, 86400, 30):
+        clock.now = start + step
+        accepted += _reserve(admin["id"], pol, f"172.16.{(step // 30) % 34}.7") is not None
+    assert accepted < 720, accepted
+
+
+@pytest.mark.parametrize("known,now_at,attacker", [
+    ("192.0.2.10", "192.0.2.12", ["192.0.2.9"]),                                          # IPv4 DHCP
+    ("2001:db8:1:2::10", "2001:db8:1:2::11", [f"2001:db8:1:2::{i:x}" for i in range(100, 160)]),   # IPv6 temporary
+])
+def test_f068_a_known_device_on_a_new_address_in_its_network_is_not_kept_out(monkeypatch, known, now_at, attacker):
+    """Round 2 (a5, ruling 4): a new address inside a proven network fell to the network counter: 1 or 3 of 144.
+    The device marker a full sign-in gave the client keeps it apart from the other hosts of that network."""
+    admin = users.create_user("chief_j", "administrator", password=ADMIN_PW)
+    pol = _toggles()
+    clock = _Clock()
+    monkeypatch.setattr(users, "time", clock)
+    device = users.new_device_marker()
+    users.remember_network(admin["id"], known, device)
+    start, admin_in, attacker_tries = clock.now, 0, 0
+    for step in range(0, 86400, 30):
+        clock.now = start + step
+        attacker_tries += _reserve(admin["id"], pol, attacker[(step // 30) % len(attacker)]) is not None
+        if step % 600 == 0:
+            try:
+                stamp = users.reserve_attempt(admin["id"], admin=True, policy=pol, client=now_at, sleep=False,
+                                              device=device)
+            except users.AuthError:
+                continue
+            users.refund_attempt(admin["id"], stamp, clear=True, client=now_at)
+            admin_in += 1
+    assert admin_in == 144, admin_in
+    assert attacker_tries < 720, attacker_tries
+
+
+def test_f068_device_marker_is_given_at_a_full_sign_in_and_honoured_on_every_interface(api_app):
+    """The kit API returns `device_marker` once and accepts it in the device header; the Setup Console sets it as a
+    cookie. A stolen marker alone buys nothing: its own counter holds it to `lock_max`."""
+    admin = users.create_user("chief_k", "administrator", password=ADMIN_PW)
+    pol = _toggles()
+    c = _api_client(api_app, "192.0.2.10")
+    body = c.post("/api/auth/login", json={"username": "chief_k", "password": ADMIN_PW}).json()
+    marker = body.get("device_marker")
+    assert marker and users.clean_device_marker(marker) == marker
+    again = c.post("/api/auth/login", json={"username": "chief_k", "password": ADMIN_PW},
+                   headers={users.DEVICE_HEADER: marker}).json()
+    assert "device_marker" not in again
+    s = _setup_client("192.168.1.20")
+    r = s.post("/auth/login", headers=ORIGIN, json={"username": "chief_k", "password": ADMIN_PW})
+    assert r.status_code == 200 and users.DEVICE_COOKIE in r.headers.get("set-cookie", "")
+    for n in range(5):
+        _reserve_dev = users.reserve_attempt(admin["id"], admin=True, policy=pol, client=f"192.0.2.{50 + n}",
+                                             sleep=False, device=marker)
+        assert _reserve_dev
+    with pytest.raises(users.AuthError):
+        users.reserve_attempt(admin["id"], admin=True, policy=pol, client="192.0.2.60", sleep=False, device=marker)
+
+
+# ---------------------------------------------------------------------------
+# F-105 completeness: every secret check reserves first
+# ---------------------------------------------------------------------------
+
+SECRET_CHECKS = ("verify_user_mfa", "verify_local_password", "consume_enrol_code", "verify_totp", "check_passphrase")
+RESERVATIONS = ("reserve_attempt", "reserve_session_secret", "attempt")
+# secret checks with a reason not to reserve
+UNRESERVED_OK = {
+    ("api.py", "_do_confirm", "verify_totp"): "the code of the secret this caller was just given (enrolment)",
+    ("setup_console/enterprise_tab.py", "mfa_confirm_post", "verify_totp"): "the code of the secret this caller was "
+                                                                            "just given (enrolment)",
+}
+
+
+def _unreserved_checks(source: str, rel: str) -> tuple[int, list[str]]:
+    """(secret checks seen, those with no reservation earlier in their function or an enclosing one)."""
+    bad: list[str] = []
+    seen = 0
+
+    def walk(node, stack):
+        nonlocal seen
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                walk(child, stack + [child])
+                continue
+            if isinstance(child, ast.Attribute) and child.attr in SECRET_CHECKS and stack:
+                seen += 1
+                reserved = any(isinstance(n, ast.Attribute) and n.attr in RESERVATIONS and n.lineno < child.lineno
+                               for f in stack for n in ast.walk(f))
+                if not reserved and (rel, stack[-1].name, child.attr) not in UNRESERVED_OK:
+                    bad.append(f"{rel}:{child.lineno} {stack[-1].name} {child.attr}")
+            walk(child, stack)
+    walk(ast.parse(source), [])
+    return seen, bad
+
+
+def test_f105_every_secret_check_reserves_its_try_in_the_same_function_before_it():
+    """Class check (AST over the kit API, the Setup Console, the setup page and the web unit): each reference to a
+    secret check (called, or handed to a thread) has a reservation earlier in its function or an enclosing one. A new
+    route that verifies a code or a password without reserving fails here (shown on a made-up route below).
+    setup_helper.py is group b's (X-c-07)."""
+    files = ["api.py", "setup_page.py", *[f"setup_console/{p.name}" for p in (PKG / "setup_console").glob("*.py")],
+             *[f"web/{p.name}" for p in (PKG / "web").glob("*.py")]]
+    total, bad = 0, []
+    for rel in files:
+        seen, missing = _unreserved_checks((PKG / rel).read_text(encoding="utf-8"), rel)
+        total += seen
+        bad += missing
+    assert total >= 10, total
+    assert not bad, bad
+    new_route = chr(10).join([
+        "async def new_route(request):",
+        "    def _do():",
+        "        if not enterprise.mfa.verify_user_mfa(uid, code):",
+        "            enterprise.users.record_auth_failure(name, ip)",
+    ])
+    assert _unreserved_checks(new_route, "api.py")[1] == ["api.py:3 _do verify_user_mfa"]
 
 
 # ---------------------------------------------------------------------------

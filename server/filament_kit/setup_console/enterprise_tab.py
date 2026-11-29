@@ -256,6 +256,13 @@ def _set_session_cookie(resp: Response, token: str, max_age: int | None = None) 
     resp.set_cookie(SESSION_COOKIE, token, **kw)
 
 
+def _set_device_cookie(resp: Response, marker: str, had: str) -> None:
+    """The device marker of a full sign-in (users.DEVICE_COOKIE, P9): set when the browser had none (or another)."""
+    if marker and marker != had:
+        resp.set_cookie(users.DEVICE_COOKIE, marker, max_age=400 * 86400, httponly=True, secure=True,
+                        samesite="lax", path="/")
+
+
 def _clear_session_cookie(resp: Response) -> None:
     resp.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=True, samesite="lax")
 
@@ -1809,10 +1816,11 @@ def _auth_endpoints(page) -> list[tuple]:
         pol = await anyio.to_thread.run_sync(policy.load_policy)
         ldap_reservations: list = []
         client_key = page._client_key(request)
+        device = users.clean_device_marker(request.cookies.get(users.DEVICE_COOKIE))
         # the cheap refusals before the try queues: a locked account or typed name, or this network's own
         # administrator delay, answered as a wrong password with the same work (the address's limit ran above)
         refuse, pre_lane = await anyio.to_thread.run_sync(
-            lambda: users.login_precheck(name=username, client=client_key, policy=pol)
+            lambda: users.login_precheck(name=username, client=client_key, policy=pol, device=device)
         )
         if refuse:
             await anyio.to_thread.run_sync(users.dummy_verify, password)
@@ -1850,7 +1858,8 @@ def _auth_endpoints(page) -> list[tuple]:
                             is_admin = await anyio.to_thread.run_sync(rbac.is_admin_role, local_rec.get("role", ""))
                             try:
                                 stamp = await anyio.to_thread.run_sync(
-                                    lambda: users.reserve_attempt(local_rec["id"], admin=is_admin, policy=pol, client=client_key, sleep=False)
+                                    lambda: users.reserve_attempt(local_rec["id"], admin=is_admin, policy=pol, client=client_key, sleep=False,
+                                                                  device=device)
                                 )
                             except users.AuthError as e:
                                 await anyio.to_thread.run_sync(users.dummy_verify, password)
@@ -1900,7 +1909,7 @@ def _auth_endpoints(page) -> list[tuple]:
                         ext, ldap_reservations = await anyio.to_thread.run_sync(
                             lambda: users.authenticate_ldap_locked(
                                 username, password, pol["ldap"], bind_pw=bind_pw, ca_pem=ca_pem, policy=pol, client=client_key,
-                                tarpit=False,
+                                tarpit=False, device=device,
                             )
                         )
                     except users.AuthError as e:
@@ -1955,7 +1964,8 @@ def _auth_endpoints(page) -> list[tuple]:
         )
         if ldap_reservations:
             await anyio.to_thread.run_sync(users.clear_reservations, ldap_reservations, client_key)
-        await anyio.to_thread.run_sync(users.remember_network, user["id"], client_key)
+        device_out = device or users.new_device_marker()
+        await anyio.to_thread.run_sync(users.remember_network, user["id"], client_key, device_out)
         _emit(
             "auth.login",
             {"type": "hub", "id": username},
@@ -1969,6 +1979,7 @@ def _auth_endpoints(page) -> list[tuple]:
             payload["must_change_password"] = True
         resp = JSONResponse(payload, headers={"Cache-Control": "no-store"})
         _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
+        _set_device_cookie(resp, device_out, device)
         return resp
 
     async def logout_post(request: Request):
@@ -2601,6 +2612,10 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "invalid TOTP verification code", field="code")
         await anyio.to_thread.run_sync(mfa.pop_enroll_pending, sess["user_id"])
         await anyio.to_thread.run_sync(mfa.clear_enroll_failures, sess["user_id"])
+        # this session has just passed the new factor: marked before the account counts as enrolled, so the root
+        # helper's MFA marker write below still accepts it (F-064)
+        await anyio.to_thread.run_sync(lambda: sessions.confirm_mfa_enrolment(sess["user_id"], sess["id"],
+                                                                              revoke_others=False))
         secret_enc = await anyio.to_thread.run_sync(secrets_store.encrypt_secret, f"mfa:{sess['user_id']}", secret)
         try:
             await anyio.to_thread.run_sync(
@@ -2651,6 +2666,7 @@ def _auth_endpoints(page) -> list[tuple]:
         code_or_recovery = code or recovery_code
         method_used = "totp" if code else "recovery"
         client_key = page._client_key(request)
+        device = users.clean_device_marker(request.cookies.get(users.DEVICE_COOKIE))
         reserved: dict = {}
 
         def _verify_and_consume() -> tuple[str, dict | None]:
@@ -2679,6 +2695,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 try:
                     reserved["stamp"] = users.reserve_attempt(
                         ch["user_id"], admin=rbac.is_admin_role(ch.get("role", "")), client=client_key, sleep=False,
+                        device=device,
                     )
                 except users.AuthError:
                     return ("locked", ch)
@@ -2709,7 +2726,7 @@ def _auth_endpoints(page) -> list[tuple]:
         if pre is not None:
             # the cheap refusals before the verification queues (the address's limit ran above)
             refuse, pre_lane = await anyio.to_thread.run_sync(
-                lambda: users.login_precheck(user_id=pre["user_id"], client=client_key)
+                lambda: users.login_precheck(user_id=pre["user_id"], client=client_key, device=device)
             )
             if refuse:
                 _emit(
@@ -2766,7 +2783,8 @@ def _auth_endpoints(page) -> list[tuple]:
         if denied is not None:
             return denied
         await anyio.to_thread.run_sync(users.clear_attempts, pub_user["id"], client_key, reserved.get("stamp"))
-        await anyio.to_thread.run_sync(users.remember_network, pub_user["id"], client_key)
+        device_out = device or users.new_device_marker()
+        await anyio.to_thread.run_sync(users.remember_network, pub_user["id"], client_key, device_out)
         max_age_days = int((pol.get("password") or {}).get("max_age_days") or 0)
         expired = await anyio.to_thread.run_sync(lambda: users.is_password_expired(pub_user, max_age_days))
         must_change = bool(pub_user.get("must_change_password")) or expired
@@ -2785,8 +2803,10 @@ def _auth_endpoints(page) -> list[tuple]:
             json_extra = None
             if "application/json" in (request.headers.get("accept") or "").lower():
                 json_extra = {"ok": True, "user": pub_user, **({"must_change_password": True} if must_change else {})}
-            return _pkce_consent_reply(pub_user, client_type, code_challenge, redirect_uri, pkce_state, json_extra,
+            resp = _pkce_consent_reply(pub_user, client_type, code_challenge, redirect_uri, pkce_state, json_extra,
                                        mfa_satisfied=True)
+            _set_device_cookie(resp, device_out, device)
+            return resp
 
         raw_token, sess = await anyio.to_thread.run_sync(
             lambda: sessions.create_session(
@@ -2810,6 +2830,7 @@ def _auth_endpoints(page) -> list[tuple]:
             payload["must_change_password"] = True
         resp = JSONResponse(payload, headers={"Cache-Control": "no-store"})
         _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
+        _set_device_cookie(resp, device_out, device)
         return resp
 
     async def mfa_disable_post(request: Request):

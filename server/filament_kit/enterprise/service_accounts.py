@@ -366,15 +366,19 @@ def disable_owned_by(user_id: str, username: str = "") -> list[str]:
     return sorted(ids) if (state_ok or etc_ok) else []
 
 
-def _owner_usable(owner_id: str) -> bool:
-    """True when the owning user still exists and is active; unreadable user store = not usable (fail closed)."""
-    from . import users
+def _owner_usable(owner_id: str, role: str = "") -> bool:
+    """True when the owning user still exists, is active and still holds every right of the key's `role` (P7: a key
+    minted by an administrator stops when that administrator is demoted); unreadable user store = not usable (fail
+    closed)."""
+    from . import rbac, users
 
     try:
         owner = users.get_user(owner_id)
+        if owner is None or owner.get("active") is not True:
+            return False
+        return not role or rbac.is_subset_of(role, str(owner.get("role") or ""))
     except (OSError, ValueError):
         return False
-    return owner is not None and owner.get("active") is True
 
 
 def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
@@ -399,7 +403,7 @@ def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
         exp = _parse_iso_utc(matched.get("expires_at", ""))
         if exp is None or exp <= now:
             return None
-        if matched.get("owner_id") and not _owner_usable(matched["owner_id"]):
+        if matched.get("owner_id") and not _owner_usable(matched["owner_id"], str(matched.get("role") or "")):
             return None
         try:
             if matched["id"] in _read_disabled():

@@ -183,6 +183,7 @@ STATION_PREFIX = "/api/station/"  # all a `pair --station` token may call (and /
 # registry writes. A new route is refused until it is listed here. test_web_token_scope.py holds this to the app's
 # routes and to what filament_kit/web calls.
 WEB_ROUTES = (
+    ("POST", "/api/auth/approver"),     # is a connector grant's approver still an administrator (F-069)
     ("GET", "/api/printers"),
     ("POST", "/api/printers"),
     ("POST", "/api/printers/scan"),     # the web app's Add printer search
@@ -250,7 +251,7 @@ ENTERPRISE_WEB_ROUTES = (
 _ENTERPRISE_WEB_MATCH = {(m, re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", r))) for m, r in ENTERPRISE_WEB_ROUTES}
 HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH", "/api/alerts"))
 WEB_ONLY_PREFIX = "/api/profiles/web/"  # the web unit's preset writes: no phone or PC calls them
-WEB_ONLY_PATHS = ("/api/events/web", "/api/readers/web/seen")   # the web unit's hand-over of its spool events and seen readers
+WEB_ONLY_PATHS = ("/api/events/web", "/api/readers/web/seen", "/api/auth/approver")   # the web unit's hand-over of its spool events and seen readers
 
 VIEWER_ROUTES = (
     ("GET", "/api/info"),
@@ -1646,6 +1647,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if len(username) > enterprise.users.MAX_USERNAME_LEN:
             raise BadRequest("username is too long", "username")
 
+        # the device marker a full sign-in gave this client earlier (P9, F-068), if it sends it back
+        device = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
+
         def _login_prelude() -> tuple[JSONResponse | None, str, str]:
             """The cheap refusals, before the try queues for its account: the address's rate limit, then a locked
             account or this network's own administrator delay (answered as a wrong password, same work)."""
@@ -1664,7 +1668,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     status_code=429,
                     headers={"Retry-After": str(retry_after)},
                 ), client_ip, "unknown"
-            refuse, lane = enterprise.users.login_precheck(name=username.strip(), client=client_ip, policy=pol)
+            refuse, lane = enterprise.users.login_precheck(name=username.strip(), client=client_ip, policy=pol,
+                                                           device=device)
             if refuse:
                 enterprise.users.dummy_verify(password)
                 enterprise.users.directory_lookup_only(username.strip(), pol)
@@ -1706,7 +1711,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     try:
                         with enterprise.users.account_lock(uname):
                             user = enterprise.users.authenticate_local(
-                                uname, password, policy=pol, client=client_ip, tarpit=False,
+                                uname, password, policy=pol, client=client_ip, tarpit=False, device=device,
                             )
                         if user.pop("mfa_marker_current", True) is False:
                             # the MFA marker lives in /etc, which only the root helper writes: its own password check
@@ -1732,7 +1737,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     auth_method = "ldap"
                     ext, ldap_reservations = enterprise.users.authenticate_ldap_locked(
                         uname, password, ldap_cfg, bind_pw=bind_pw, ca_pem=ca_pem, policy=pol, client=client_ip,
-                        tarpit=False,
+                        tarpit=False, device=device,
                     )
                     if ldap_cfg.get("jit_provision", True):
                         user = enterprise.users.upsert_external_user(
@@ -1805,7 +1810,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             )
             if ldap_reservations:
                 enterprise.users.clear_reservations(ldap_reservations, client_ip)
-            enterprise.users.remember_network(user["id"], client_ip)
+            device_out = device or enterprise.users.new_device_marker()
+            enterprise.users.remember_network(user["id"], client_ip, device_out)
             try:
                 event_sink.emit(
                     "auth.login",
@@ -1827,6 +1833,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 out["mfa_enroll_required"] = True
             if must_change:
                 out["must_change_password"] = True
+            if device_out != device:
+                out["device_marker"] = device_out    # send it back in the device header on later sign-ins
             return out
 
         from .enterprise import login_gate
@@ -1881,6 +1889,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         from . import enterprise
         from .setup_page import SetupPage
 
+        device = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
+
         def _mfa_prelude() -> tuple[JSONResponse | None, dict | None, str, str]:
             """The cheap refusals before the verification queues: the address's rate limit, then this network's own
             administrator delay or a locked account."""
@@ -1902,7 +1912,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             pre = enterprise.sessions.peek_mfa_challenge(mfa_token.strip())
             if pre is None:
                 return None, None, client_ip, "unknown"
-            refuse, lane = enterprise.users.login_precheck(user_id=pre["user_id"], client=client_ip, policy=pol)
+            refuse, lane = enterprise.users.login_precheck(user_id=pre["user_id"], client=client_ip, policy=pol,
+                                                           device=device)
             if refuse:
                 return _err(429, "account_locked", "account is temporarily locked due to failed attempts"), pre, client_ip, "unknown"
             return None, pre, client_ip, lane
@@ -1955,6 +1966,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                             policy=pol,
                             client=client_ip,
                             sleep=False,
+                            device=device,
                         )
                     except enterprise.users.AuthError:
                         try:
@@ -2002,7 +2014,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 if denied is not None:
                     return denied
             enterprise.users.clear_attempts(pub_user["id"], client_ip, stamp)
-            enterprise.users.remember_network(pub_user["id"], client_ip)
+            device_out = device or enterprise.users.new_device_marker()
+            enterprise.users.remember_network(pub_user["id"], client_ip, device_out)
             max_age_days = int(pw_cfg.get("max_age_days") or 0)
             expired = enterprise.users.is_password_expired(pub_user, max_age_days)
             must_change = bool(pub_user.get("must_change_password")) or expired
@@ -2034,6 +2047,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             }
             if must_change:
                 out["must_change_password"] = True
+            if device_out != device:
+                out["device_marker"] = device_out
             return out
 
         from .enterprise import login_gate
@@ -2202,6 +2217,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 enterprise.mfa.record_enroll_failure(user["id"])
                 return _err(400, "invalid_mfa_code", "invalid TOTP verification code")
             secret_enc = enterprise.secrets_store.encrypt_secret(f"mfa:{user['id']}", secret)
+            # this session has just passed the new factor: marked before the account counts as enrolled, so the root
+            # helper's MFA marker write below (and every later call) still accepts it (F-064)
+            enterprise.sessions.confirm_mfa_enrolment(user["id"], user.get("session_id"), revoke_others=False)
             try:
                 enterprise.users.set_user_mfa(user["id"], True, secret_enc, recovery_hashes, step)
                 # the account record's MFA marker lives in /etc, which only the root helper writes
@@ -2410,6 +2428,29 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             except Exception:
                 pass
         return JSONResponse({"logged_out": True})
+
+    @_authed
+    async def auth_approver(request: Request):
+        """For the web unit only (WEB_ONLY_PATHS; not the kit's own phone web app): whether the account that approved
+        an MCP connector grant is still an active enterprise administrator (F-069). The web unit asks it before it
+        honours such a grant."""
+        device = getattr(request.state, "device", None)
+        if not device or await run_in_threadpool(_device_kind, device, "web") != "web":
+            return _err(403, "forbidden", "this route is for the web unit only")
+        body = await _json(request)
+        uid = body.get("user_id")
+        if "enterprise" not in on or not isinstance(uid, str) or not uid or len(uid) > 64:
+            return JSONResponse({"approver": False})
+        from . import enterprise
+
+        def _check() -> bool:
+            u = enterprise.users.get_user(uid)
+            return bool(u is not None and u.get("active") is True and enterprise.rbac.is_admin_role(u.get("role", "")))
+        try:
+            ok = await run_in_threadpool(_check)
+        except Exception:  # noqa: BLE001 - an unreadable user store approves nothing
+            ok = False
+        return JSONResponse({"approver": ok})
 
     @_authed
     async def auth_me(request: Request):
@@ -3061,6 +3102,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             Route("/api/auth/exchange", auth_exchange, methods=["POST"]),
             Route("/api/auth/logout", auth_logout, methods=["POST"]),
             Route("/api/auth/me", auth_me),
+            Route("/api/auth/approver", auth_approver, methods=["POST"]),
             Route("/api/hub", hub_get),
             Route("/api/pair", pair, methods=["POST"]),
             Route("/api/pair", unpair, methods=["DELETE"]),

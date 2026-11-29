@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 
 CALLBACKS = frozenset({"https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"})
 ACCESS_TTL, REFRESH_TTL, CODE_TTL, PENDING_TTL = 3600, 60 * 86400, 300, 600
+APPROVER_TTL = 60  # seconds the Hub's answer "this approver is still an administrator" is kept (F-069)
 SCOPE = "filament"
 # registration and /token answer Anthropic's whole range (any Claude user's web fetch or sandbox can reach them),
 # so registrations are bounded: one that never got a token is dropped after an hour, oldest first when full.
@@ -135,25 +136,48 @@ class Provider:
     """mcp OAuthAuthorizationServerProvider over a Store.
 
     `admin_required()` True (the Enterprise module's multi-user login is on): only a grant an enterprise administrator
-    approved counts (F-069, P7). Each grant records who approved it (`approved_by`, set by /login when an
-    administrator signed the approval); codes, access and refresh tokens without it are refused while multi-user
-    login is on, so a connector approved with the passphrase alone must be approved again by an administrator.
-    The mark is checked on every use, so it holds across the toggle going off and on."""
+    approved, and who is one still, counts (F-069, P7). Each grant records the account id of who approved it
+    (`approved_by`, set by /login from the Hub's answer); codes, access and refresh tokens without it, or whose
+    approver `approver_ok(user_id)` no longer confirms (demoted, disabled, deleted, or the Hub cannot say), are refused
+    while multi-user login is on, so the connector must be approved again by an administrator. Both are checked on
+    every use (the approver's answer is kept `APPROVER_TTL` seconds), so they hold across the toggle going off and on."""
 
-    def __init__(self, store: Store, public_url: str, admin_required=None):
+    def __init__(self, store: Store, public_url: str, admin_required=None, approver_ok=None):
         self.store, self.public = store, public_url.rstrip("/")
         self.admin_required = admin_required
+        self.approver_ok = approver_ok
+        self._approvers: dict[str, tuple[float, bool]] = {}
+
+    def _approver_still(self, user_id: str) -> bool:
+        if self.approver_ok is None:
+            return False
+        now = time.time()
+        hit = self._approvers.get(user_id)
+        if hit is not None and now - hit[0] < APPROVER_TTL:
+            return hit[1]
+        try:
+            ok = bool(self.approver_ok(user_id))
+        except Exception:  # noqa: BLE001 - no answer approves nothing
+            ok = False
+        if len(self._approvers) > 256:
+            self._approvers.clear()
+        self._approvers[user_id] = (now, ok)
+        return ok
 
     def _grant_ok(self, entry: dict) -> bool:
-        if self.admin_required is None or entry.get("approved_by"):
+        if self.admin_required is None:
             return True
         try:
             need = bool(self.admin_required())
         except Exception:  # noqa: BLE001 - the policy cannot be read: an administrator's approval is asked (fail closed)
             need = True
-        if need:
-            log.debug("oauth grant refused: not approved by an administrator")
-        return not need
+        if not need:
+            return True
+        approver = str(entry.get("approved_by") or "")
+        if approver and self._approver_still(approver):
+            return True
+        log.debug("oauth grant refused: not approved by a current administrator")
+        return False
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         c = self.store.d["clients"].get(client_id)
@@ -485,7 +509,8 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
     (and every refused administrator sign-in). `admin_required()` True (the Enterprise module's multi-user login is on):
     the approval also needs an administrator's sign-in, `admin_check(username, password, code, client)` -> None when
     the Hub accepted it as an administrator's from the browser's address `client` (the admin allow-list applies to it),
-    else the catalogue key of the refusal; with no `admin_check` it is refused."""
+    or `{"id": <account id>}` for the same with the approver's identity (recorded on the grant, F-069), else the
+    catalogue key of the refusal; with no `admin_check` it is refused."""
     nets, origin = parse_lan(lan_cidrs), _origin(public_url)
 
     def need_admin() -> bool:
@@ -538,10 +563,11 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                 except Exception:  # noqa: BLE001 - no answer is no approval
                     log.exception("login: the administrator sign-in could not be checked")
                     refused = "signin_admin_unreachable"
+            if isinstance(refused, dict):       # accepted, with the approver's account id (F-069)
+                approved_by, refused = str(refused.get("id") or ""), None
             if refused is not None:
                 log.debug("login refused: administrator sign-in (%s)", refused)
                 return _page(intro, 401, **ask, form=_form(rid, _say(refused), admin=True))
-            approved_by = str(form.get("admin_username", "")).strip()   # the grant records its approver (F-069)
         lockout.release(attempt)
         store.pending.pop(rid, None)
         p, now = pend["params"], time.time()
