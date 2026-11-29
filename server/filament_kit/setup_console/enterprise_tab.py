@@ -163,16 +163,20 @@ def _rate_limit_reply(page, request: Request, bucket: str, *, record: bool) -> J
     return None
 
 
-def _drop_consents(user_id: str, sid: str) -> int:
+def _drop_consents(issuer: str, subject: str, sid: str) -> int:
     """A back-channel logout also ends the client sign-ins still waiting on their consent page: those of the provider
-    session `sid` (of `user_id` when the token named one, with that user's sign-ins that carry no sid), or with no
-    sid every one of `user_id`."""
-    if not sid and not user_id:
+    session `sid` (of the OIDC account holding `subject` at `issuer` when the token named one, with that account's
+    sign-ins that carry no sid), or with no sid every one of that account."""
+    if not sid and not subject:
         return 0
+
+    def _holder(user: dict) -> bool:
+        return user.get("source") == "oidc" and users.subject_matches(user, subject, issuer)
+
     with _CONSENT_LOCK:
         gone = [k for k, rec in _CONSENT.items()
-                if (not user_id or str(rec["user"].get("id") or "") == user_id)
-                and (not sid or str((rec.get("pkce_kw") or {}).get("oidc_sid") or "") in ({sid, ""} if user_id else {sid}))]
+                if (not subject or _holder(rec["user"]))
+                and (not sid or str((rec.get("pkce_kw") or {}).get("oidc_sid") or "") in ({sid, ""} if subject else {sid}))]
         for k in gone:
             del _CONSENT[k]
     return len(gone)
@@ -490,27 +494,6 @@ def _redacted_sso(
             "token_set": scim_token_set,
         },
     }
-
-
-def _logout_jwks(oidc_cfg: dict, token: str) -> dict:
-    """The provider key document `oidc_auth.verify_logout_token` just used (its cache), cut to the token's key id so
-    it fits the helper's request: the helper (no network) verifies the token against it."""
-    from ..enterprise import oidc_auth
-    jwks_uri = str(oidc_cfg.get("jwks_uri") or "").strip()
-    with oidc_auth._LOGOUT_KEY_LOCK:
-        if not jwks_uri:
-            disc = oidc_auth._LOGOUT_KEY_CACHE.get(("disc", str(oidc_cfg.get("issuer_url") or "")))
-            jwks_uri = str((disc[1] if disc else {}).get("jwks_uri") or "")
-        hit = oidc_auth._LOGOUT_KEY_CACHE.get(("jwks", jwks_uri))
-    doc = hit[1] if hit else {}
-    keys = [k for k in (doc.get("keys") or []) if isinstance(k, dict)]
-    try:
-        import jwt
-        kid = jwt.get_unverified_header(token).get("kid")
-    except Exception:  # noqa: BLE001 - the helper refuses a token it cannot read
-        kid = None
-    # only the key the token names: no key id, or none that matches, sends none (the helper then refuses it)
-    return {"keys": [k for k in keys if kid and k.get("kid") == kid][:1]}
 
 
 def _db_panel_summary() -> dict | None:
@@ -3106,47 +3089,30 @@ def _auth_endpoints(page) -> list[tuple]:
         oidc_cfg = pol.get("oidc") or {}
         ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
         try:
+            # the kit's own pinned key fetch verifies the token; the jti claim and the revocation (by sid, or every
+            # session of the subject at the configured issuer) run in one signin transaction
             claims = await anyio.to_thread.run_sync(
-                lambda: oidc_auth.verify_logout_token(tokens[0], oidc_cfg, ca_pem=ca_pem)
+                lambda: oidc_auth.process_backchannel_logout(tokens[0], oidc_cfg, ca_pem=ca_pem)
             )
         except oidc_auth.OidcError as e:
             return _refuse(e)
-        target = None
-        if claims["sub"]:
-            # no session here: the account is looked up by the helper, for the configured issuer only
-            # no session here: the helper verifies the raw token itself and answers only the account id
-            from ..enterprise.auth import helper_client
-            jwks = _logout_jwks(oidc_cfg, tokens[0])
-            try:
-                found = await anyio.to_thread.run_sync(
-                    lambda: helper_client.call("enterprise_oidc_logout_target",
-                                               {"logout_token": tokens[0], "jwks": jwks})
-                )
-            except helper_client.HelperRefused as e:
-                if 400 <= e.status < 500 and e.status != 413:
-                    return _refuse(oidc_auth.OidcError(e.error))
-                # too large for the helper, or the helper unavailable: nothing ended; the provider retries
-                ref = secrets.token_hex(6)
-                log.warning("OIDC back-channel logout not completed (ref %s): helper %s %s", ref, e.status, e.error)
-                _emit(
-                    "auth.denied",
-                    {"type": "hub", "id": "oidc"},
-                    {"method": "oidc", "path": request.url.path, "required": "logout_helper",
-                     "ip": page._client_key(request)},
-                )
-                return JSONResponse({"error": "temporarily_unavailable", "ref": ref}, 503, headers=no_store)
-            if found.get("user_id"):
-                target = {"id": found["user_id"], "username": ""}
-        try:
-            await anyio.to_thread.run_sync(lambda: oidc_auth.remember_logout_jti(claims))
-        except oidc_auth.OidcError as e:
-            return _refuse(e)
-        revoked = 0
-        if target is not None or not claims["sub"]:
-            uid = target["id"] if target else ""
-            revoked = await anyio.to_thread.run_sync(lambda: sessions.revoke_sessions_by_oidc(uid, claims["sid"]))
-            _drop_consents(uid, claims["sid"])
-        name = str((target or {}).get("username") or claims["sub"] or claims["sid"])
+        except Exception as e:  # noqa: BLE001 - only a store outage is answered here
+            from ..setup_page import _is_store_unavailable
+            if not _is_store_unavailable(e):
+                raise
+            # nothing ended (the transaction rolled back): the provider retries
+            ref = secrets.token_hex(6)
+            log.warning("OIDC back-channel logout not completed (ref %s): %s", ref, e)
+            _emit(
+                "auth.denied",
+                {"type": "hub", "id": "oidc"},
+                {"method": "oidc", "path": request.url.path, "required": "logout_store",
+                 "ip": page._client_key(request)},
+            )
+            return JSONResponse({"error": "temporarily_unavailable", "ref": ref}, 503, headers=no_store)
+        revoked = int(claims.get("revoked") or 0)
+        _drop_consents(claims["iss"], claims["sub"], claims["sid"])
+        name = str(claims["sub"] or claims["sid"])
         _emit(
             "enterprise.session_revoked",
             {"type": "hub", "id": name[:200]},
