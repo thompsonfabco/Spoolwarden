@@ -312,7 +312,75 @@ def _units(mods: Iterable[str]) -> dict[str, str]:
     return out
 
 
+def _walk_fd(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) -> None:
+    """One folder of `_walk` through its descriptor `dfd`, as os.walk would go (its folders, its files, then into each
+    folder): a folder is entered by name below `dfd` without following a link and must still be the folder that was
+    listed, a file is read only when it is a regular file with one name opened without following a link (X-01: a
+    folder or file the service user swaps for a link during the walk is never read through)."""
+    try:
+        rfd = safe_fs.reopen_dir(dfd, rel_dir or name)
+        try:
+            entries = sorted(os.listdir(rfd))
+        finally:
+            os.close(rfd)
+    except OSError:                 # as os.walk: a folder that cannot be listed is left out
+        return
+    folders, files = [], []
+    for e in entries:
+        st = nofollow.lstat_at(e, dfd)
+        if st is None:
+            continue
+        (folders if stat.S_ISDIR(st.st_mode) else files).append((e, st))
+    keep = []
+    for d, dst in folders:
+        rel = f"{rel_dir}/{d}" if rel_dir else d
+        if _excluded(name, rel):
+            continue
+        w.folder(name, rel, dst.st_mode, *_names(dst))
+        keep.append((d, dst, rel))
+    for f, fst in files:
+        rel = f"{rel_dir}/{f}" if rel_dir else f
+        if _excluded(name, rel):
+            continue
+        if not encrypted and name == "etc/filament-kit" and rel == "enterprise/master.key":
+            continue
+        if not stat.S_ISREG(fst.st_mode):
+            continue        # sockets, links: nothing to keep
+        fd = nofollow.open_node(f, dfd, f"{name}/{rel}", dirs=False)
+        if fd is None:
+            continue        # a link, a hard link or a swap: logged, nothing read through it
+        with os.fdopen(fd, "rb") as src:
+            got = os.fstat(src.fileno())
+            if (got.st_dev, got.st_ino) != (fst.st_dev, fst.st_ino):
+                nofollow.skipped(f"{name}/{rel}", "changed while it was being read")
+                continue
+            w.file(name, rel, src, fst.st_mtime, fst.st_mode, *_names(fst))
+    for d, dst, rel in keep:
+        try:
+            sub = safe_fs.open_dir_at(dfd, d, dst, f"{name}/{rel}")
+        except OSError as e:
+            nofollow.skipped(f"{name}/{rel}", f"not walked ({e.strerror or e})")
+            continue
+        try:
+            _walk_fd(w, name, sub, rel, encrypted)
+        finally:
+            os.close(sub)
+
+
 def _walk(w: _Writer, *, encrypted: bool = True) -> None:
+    if safe_fs.supported():
+        for name, base in roots():
+            try:
+                dfd = safe_fs.open_dir(base)
+            except OSError:         # missing, a link or not a folder: nothing to keep
+                continue
+            try:
+                st = os.fstat(dfd)
+                w.folder(name, "", st.st_mode, *_names(st))
+                _walk_fd(w, name, dfd, "", encrypted)
+            finally:
+                os.close(dfd)
+        return
     for name, base in roots():
         try:
             st = os.lstat(base)
@@ -917,19 +985,44 @@ def _carry_master_key(m: Manifest, kept: bytes | None) -> None:
 def _revoke_sessions() -> None:
     """Every enterprise session, PKCE code and pending MFA challenge the backup brought back is revoked, so a token
     revoked after the backup was made does not work again (F-040). Before the services start; a store that cannot be
-    rewritten is removed."""
+    rewritten is removed. Its folder is opened once without following a link (safe_fs) and the store is looked at and
+    removed only through that descriptor: a folder swapped for a link is refused and nothing is done through it."""
     from .enterprise import sessions
     path = sessions._sessions_path()
-    if not path.exists() and not path.is_symlink():
+    if not safe_fs.supported():
+        if not path.exists() and not path.is_symlink():
+            return
+        try:
+            sessions.revoke_all_sessions()
+        except Exception as e:      # a damaged or refused store: no session in it may come back
+            log.warning("restore: the enterprise sessions could not be revoked (%s); removing them", e)
+            try:
+                path.unlink()
+            except OSError as e2:
+                log.warning("restore: the enterprise sessions file could not be removed (%s)", e2)
         return
     try:
-        sessions.revoke_all_sessions()
-    except Exception as e:      # a damaged or refused store: no session in it may come back
-        log.warning("restore: the enterprise sessions could not be revoked (%s); removing them", e)
+        dfd = safe_fs.open_dir_of(path.parent)
+    except FileNotFoundError:
+        return
+    except OSError as e:            # a link or a folder of another user: root does not act through it
+        log.error("restore: the enterprise sessions were NOT revoked: %s", e)
+        return
+    try:
+        if nofollow.lstat_at(path.name, dfd) is None:
+            return
         try:
-            path.unlink()
-        except OSError as e2:
-            log.warning("restore: the enterprise sessions file could not be removed (%s)", e2)
+            sessions.revoke_all_sessions()
+        except Exception as e:      # a damaged or refused store: no session in it may come back
+            log.warning("restore: the enterprise sessions could not be revoked (%s); removing them", e)
+            try:
+                os.unlink(path.name, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+            except OSError as e2:
+                log.error("restore: the enterprise sessions file could not be removed (%s)", e2)
+    finally:
+        os.close(dfd)
 
 
 def _prompt_password(ask: Callable[[str], str]) -> str:

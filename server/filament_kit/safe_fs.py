@@ -71,12 +71,16 @@ def below(path, root) -> bool:
     return p == r or r in p.parents
 
 
+def _roots() -> tuple[tuple[Path, str | None], ...]:
+    p = config.paths()
+    return (p.state, config.KIT_USER), (p.web, config.WEB_USER), (p.etc, None)
+
+
 def split(folder) -> tuple[Path, tuple[str, ...], frozenset[int]]:
     """(trusted root, parts below it, owners a part may have) for the folder `folder`: below the state, web or
     settings folder every part is walked; anywhere else the folder itself is the start."""
-    p = config.paths()
     f = _abs(folder)
-    for root, user in ((p.state, config.KIT_USER), (p.web, config.WEB_USER), (p.etc, None)):
+    for root, user in _roots():
         r = _abs(root)
         if f == r or r in f.parents:
             return r, f.relative_to(r).parts, owners(user)
@@ -108,10 +112,12 @@ def _open_base(base: Path) -> int:
     return fd
 
 
-def open_dir(base, *parts: str, create: bool = False, allowed: frozenset[int] | None = None) -> int:
+def open_dir(base, *parts: str, create: bool = False, allowed: frozenset[int] | None = None,
+             on_made: Callable[[int, Path], None] | None = None) -> int:
     """A descriptor of the folder `base`/`parts` (search-only where O_PATH exists): `base` opened without following
     a link in its last part, each part below it opened the same way, checked to be the folder lstat saw and owned by
-    one of `allowed` (None: anyone). With `create` the missing base and parts are made. The caller closes it."""
+    one of `allowed` (None: anyone). With `create` the missing base and parts are made; `on_made(fd, path)` is called
+    for each part this call made, with its descriptor. The caller closes it."""
     base = _abs(base)
     if create:
         base.mkdir(parents=True, exist_ok=True)
@@ -120,9 +126,11 @@ def open_dir(base, *parts: str, create: bool = False, allowed: frozenset[int] | 
     try:
         for part in parts:
             where = where / part
+            made = False
             if create:
                 try:
                     os.mkdir(part, 0o777, dir_fd=fd)
+                    made = True
                 except FileExistsError:
                     pass
             seen = nofollow.lstat_at(part, fd)
@@ -140,16 +148,34 @@ def open_dir(base, *parts: str, create: bool = False, allowed: frozenset[int] | 
             os.close(fd)
             fd = nfd
             _check_dir(fd, where, allowed, seen)
+            if made and on_made is not None:
+                on_made(fd, where)
     except BaseException:
         os.close(fd)
         raise
     return fd
 
 
-def open_dir_of(folder, *, create: bool = False) -> int:
+def open_dir_of(folder, *, create: bool = False, on_made: Callable[[int, Path], None] | None = None) -> int:
     """open_dir for `folder`, walked from its trusted root (split)."""
     base, parts, allowed = split(folder)
-    return open_dir(base, *parts, create=create, allowed=allowed)
+    return open_dir(base, *parts, create=create, allowed=allowed, on_made=on_made)
+
+
+def open_dir_at(dir_fd: int, name: str, seen: os.stat_result, where) -> int:
+    """A search descriptor of the folder `name` in `dir_fd`, never through a link, and the same folder `seen` (an
+    lstat of it taken earlier, as when a folder is listed and walked later): Refused otherwise."""
+    _step("open_dir", where)
+    try:
+        fd = os.open(name, _WALK, dir_fd=dir_fd)
+    except OSError as e:
+        raise _refuse(where, f"a link or not a folder ({e.strerror})", e.errno or errno.ELOOP) from None
+    try:
+        _check_dir(fd, where, None, seen)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def reopen_dir(dir_fd: int, where="") -> int:
@@ -223,6 +249,9 @@ def change(path, *, mode: int | None = None, uid: int = -1, gid: int = -1, base=
     path = _abs(path)
     if base is None:
         start, parts, default_allowed = split(path)
+        if not parts and not any(_abs(r) == path for r, _user in _roots()):     # a file outside the trusted roots
+            start, parts, default_allowed = split(path.parent)
+            parts = (*parts, path.name)
         allowed = default_allowed if allowed is None else allowed
     else:
         start = _abs(base)
