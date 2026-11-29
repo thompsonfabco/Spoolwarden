@@ -1101,7 +1101,10 @@ def routes(page) -> list[tuple]:
         confirm = _bool_field(body, "confirm") is True
         from ..enterprise import scheduler
         pol = await anyio.to_thread.run_sync(policy.load_policy)
-        res = await page.code_tx(request, lambda tx: scheduler.ldap_sync_pass(pol, confirm=confirm, tx=tx))
+        # the directory checks first, outside any transaction; then one short transaction under the request's grant
+        # (checked again there: checks that outlast the 60 s grant end in a 401) for the changes they call for
+        checked = await anyio.to_thread.run_sync(lambda: scheduler.ldap_sync_check(pol))
+        res = await page.code_tx(request, lambda tx: scheduler.ldap_sync_apply(pol, checked, confirm=confirm, tx=tx))
         _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"},
               {"provider": "ldap", "action": f"{'sync_confirmed' if confirm else 'sync_run'}:{res['gone']}/{res['checked']}"})
         page.audit(request, "enterprise LDAP sync " + ("confirmed" if confirm else "run"))

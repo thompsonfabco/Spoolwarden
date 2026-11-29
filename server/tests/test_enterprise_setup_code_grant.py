@@ -136,10 +136,11 @@ def env(monkeypatch):
     from filament_kit.enterprise.store.repos import ops as ops_repo
     from filament_kit.enterprise.store.repos import sessions as sessions_repo
     state.revoke_raises = None
+    state.raise_on = set()                                # empty: every recorded call raises `revoke_raises`
 
     def rec(name, result):
         def fn(tx, *args, **kwargs):
-            if state.revoke_raises is not None:
+            if state.revoke_raises is not None and (not state.raise_on or name in state.raise_on):
                 raise state.revoke_raises
             state.db.append((name, tx, args))
             return result
@@ -337,38 +338,111 @@ def test_each_request_uses_its_own_grant(env):
     assert [o[2] for o in env.store.setup_code_opens("write")] == [_hash(GRANT), _hash(GRANT_2)]
 
 
-def test_ldap_sync_route_runs_the_pass_under_the_grant(env, monkeypatch):
-    seen: list[object] = []
+def test_ldap_sync_route_checks_outside_the_transaction_then_applies_under_the_grant(env, monkeypatch):
+    seen: dict[str, object] = {}
+    checked = [({"id": UID, "username": "dora"}, None)]
 
-    def fake_pass(pol, *, confirm=False, expected_gone=None, tx=None):
-        seen.append(tx)
-        return {"checked": 0, "gone": 0, "disabled": 0, "stopped": False, "removed": 0, "gone_ids": []}
+    def fake_check(pol):
+        seen["opens_during_check"] = list(env.store.setup_code_opens())
+        return checked
 
-    monkeypatch.setattr(scheduler, "ldap_sync_pass", fake_pass)
+    def fake_apply(pol, got, *, confirm=False, expected_gone=None, tx=None):
+        seen["checked"] = got
+        seen["tx"] = tx
+        return {"checked": 1, "gone": 1, "disabled": 0, "stopped": False, "removed": 1, "gone_ids": [UID]}
+
+    monkeypatch.setattr(scheduler, "ldap_sync_check", fake_check)
+    monkeypatch.setattr(scheduler, "ldap_sync_apply", fake_apply)
     with TestClient(env.app) as client:
         r = client.post("/setup/api/enterprise/ldap/sync", json={"code": CODE})
     assert r.status_code == 200, r.text
-    assert len(seen) == 1 and seen[0] is env.store.write_txs()[0]
+    assert seen["opens_during_check"] == []               # no transaction open while the directory is asked
+    assert seen["checked"] is checked
+    assert seen["tx"] is env.store.write_txs()[0]
+    # the grant is checked (read) after the directory phase, then the one write transaction opens
+    assert [o[0] for o in env.store.setup_code_opens()] == ["read", "write"]
 
 
-def test_ldap_sync_pass_writes_in_the_given_tx(env, monkeypatch):
-    user = {"id": UID, "username": "dora", "source": "ldap", "active": True, "role": "viewer"}
-    monkeypatch.setattr(scheduler.users, "list_users", lambda **kw: [user])
-    monkeypatch.setattr(scheduler.users, "ldap_dn", lambda u, server: "uid=dora,dc=example")
+def test_ldap_sync_route_refuses_when_the_grant_lapsed_during_the_checks(env, monkeypatch):
+    applied: list[object] = []
+
+    def fake_check(pol):
+        env.store.valid = set()                           # the 60 s ran out while the directory answered
+        return []
+
+    monkeypatch.setattr(scheduler, "ldap_sync_check", fake_check)
+    monkeypatch.setattr(scheduler, "ldap_sync_apply", lambda *a, **kw: applied.append(kw.get("tx")))
+    with TestClient(env.app) as client:
+        r = client.post("/setup/api/enterprise/ldap/sync", json={"code": CODE})
+    assert r.status_code == 401
+    assert applied == []
+    assert env.store.setup_code_opens("write") == []
+    assert len(_denied(env)) == 1
+
+
+def _ldap_user(uid: str, name: str, role: str = "viewer") -> dict:
+    return {"id": uid, "username": name, "source": "ldap", "active": True, "role": role}
+
+
+POL = {"toggles": {"ldap_sso": True}, "ldap": {}}
+
+
+def test_ldap_sync_apply_writes_in_the_given_tx(env, monkeypatch):
     monkeypatch.setattr(scheduler.users, "update_user", lambda *a, **kw: None)
-    monkeypatch.setattr(scheduler.ldap_auth, "server_identity", lambda cfg: "ldap.example")
-    monkeypatch.setattr(scheduler.ldap_auth, "sync_user_status", lambda *a, **kw: None)     # entry gone
-    monkeypatch.setattr(scheduler.secrets_store, "get_config_secret", lambda name: "")
     tx = SimpleNamespace(kind="setup_code", read_only=False)
-    res = scheduler.ldap_sync_pass({"toggles": {"ldap_sso": True}, "ldap": {}}, tx=tx)
+    res = scheduler.ldap_sync_apply(POL, [(_ldap_user(UID, "dora"), None)], tx=tx)
     assert res["removed"] == 1
     names = {c[0] for c in env.db if c[1] is tx}
     assert {"note_set", "revocation_note", "marker_delete_prefix", "revoke_user"} <= names
     assert env.store.other_handles() == []
 
+
+def test_ldap_sync_apply_records_a_user_error_and_goes_on(env, monkeypatch):
+    a = _ldap_user("usr_aaaa", "anna")
+    b = _ldap_user("usr_bbbb", "bert")
+    monkeypatch.setattr(scheduler.users, "update_user", lambda *x, **kw: None)
+
+    def is_admin_role(role):
+        if role == "boom":
+            raise RuntimeError("role lookup failed")
+        return False
+
+    monkeypatch.setattr(scheduler.rbac, "is_admin_role", is_admin_role)
+    tx = SimpleNamespace(kind="setup_code", read_only=False)
+    checked = [(a, {"active": True, "role": "boom"}), (b, None)]
+    res = scheduler.ldap_sync_apply(POL, checked, tx=tx)
+    assert res["removed"] == 1
+    failed = [e for e in env.events if e[0] == "enterprise.user_changed"
+              and (e[2] or {}).get("action") == "ldap_sync_apply_failed"]
+    assert [e[1]["id"] for e in failed] == ["anna"]
+    assert [c[2] for c in env.db if c[0] == "revoke_user" and c[1] is tx] == [("usr_bbbb",)]
+
+
+def test_ldap_sync_apply_after_a_database_error_goes_on_and_raises_at_the_end(env, monkeypatch):
+    a = _ldap_user("usr_aaaa", "anna")
+    b = _ldap_user("usr_bbbb", "bert")
+    updated: list[str] = []
+    monkeypatch.setattr(scheduler.users, "update_user", lambda uid, **kw: updated.append(uid))
     env.revoke_raises = PermissionDenied("not permitted")
-    with pytest.raises(PermissionDenied):                 # a spoilt transaction ends the pass
-        scheduler.ldap_sync_pass({"toggles": {"ldap_sso": True}, "ldap": {}}, tx=tx)
+    env.raise_on = {"revocation_note"}                    # the first in-tx revocation fails; the note_set before it works
+    tx = SimpleNamespace(kind="setup_code", read_only=False)
+    with pytest.raises(PermissionDenied):
+        # one entry gone, one disabled: within the share guard, so both are applied
+        scheduler.ldap_sync_apply(POL, [(a, None), (b, {"active": False})], tx=tx)
+    assert updated == ["usr_aaaa", "usr_bbbb"]            # both users processed (update_user commits on its own)
+    failed = [e[1]["id"] for e in env.events if e[0] == "enterprise.user_changed"
+              and (e[2] or {}).get("action") == "ldap_sync_apply_failed"]
+    assert failed == ["anna", "bert"]
+    assert len([c for c in env.db if c[0] == "revocation_note"]) == 0
+
+
+def test_ldap_sync_pass_without_tx_is_check_then_apply(env, monkeypatch):
+    calls: list[tuple] = []
+    monkeypatch.setattr(scheduler, "ldap_sync_check", lambda pol: calls.append(("check",)) or [])
+    monkeypatch.setattr(scheduler, "ldap_sync_apply",
+                        lambda pol, checked, **kw: calls.append(("apply", checked, kw.get("tx"))) or {"checked": 0})
+    scheduler.ldap_sync_pass(POL, confirm=True)
+    assert calls == [("check",), ("apply", [], None)]
 
 
 def test_request_outside_the_guard_is_refused(env):

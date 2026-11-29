@@ -310,7 +310,7 @@ def test_setup_code_grant_ref_captured_and_dropped_on_explicit_code_and_trusted_
     from starlette.routing import Route
 
     app = Starlette(routes=[Route("/setup/api/enterprise/probe", page.guard(probe), methods=["GET"])])
-    valid_trust_tok = "a" * 48
+    valid_trust_tok = "a" * 43                  # trusted.TOKEN: 43 url-safe characters
 
     with TestClient(app) as client:
         # Branch 1: explicit X-Setup-Code

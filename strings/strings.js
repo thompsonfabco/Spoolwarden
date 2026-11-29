@@ -4979,6 +4979,7 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_bloat": "Enterprise database has {percent}% dead tuples",
   "ent_db_check_bloat_fix": "Run database maintenance: sudo spoolwarden enterprise db maintain",
   "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+  "ent_setup_code_grant_denied": "This change is not allowed with the setup code. Sign in with an account that may make it.",
   "ent_db_panel_title": "Database",
   "ent_db_panel_mode_local": "Local PostgreSQL",
   "ent_db_panel_mode_remote": "Remote PostgreSQL",

@@ -5410,6 +5410,7 @@
   "ent_db_check_bloat": "Die Enterprise-Datenbank enthält {percent} % veraltete Tupel",
   "ent_db_check_bloat_fix": "Datenbankwartung ausführen: sudo {command} enterprise db maintain",
   "ent_db_unavailable_banner": "Die Enterprise-Datenbank ist nicht erreichbar. Anmeldung und Änderungen sind pausiert, bis sie wieder verfügbar ist.",
+  "ent_setup_code_grant_denied": "Diese Änderung ist mit dem Einrichtungscode nicht erlaubt. Melden Sie sich mit einem Konto an, das sie vornehmen darf.",
   "ent_db_panel_title": "Datenbank",
   "ent_db_panel_mode_local": "Lokales PostgreSQL",
   "ent_db_panel_mode_remote": "Entferntes PostgreSQL",

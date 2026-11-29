@@ -116,6 +116,14 @@ def _db_unavailable_banner() -> str:
     )
 
 
+def _grant_denied_text() -> str:
+    from .station.page import catalogue_text
+    return catalogue_text(
+        "ent_setup_code_grant_denied",
+        "This change is not allowed with the setup code. Sign in with an account that may make it.",
+    )
+
+
 def _is_store_unavailable(exc: BaseException) -> bool:
     try:
         from .enterprise.store.errors import StoreUnavailable
@@ -732,6 +740,8 @@ class SetupPage:
         scope = getattr(request, "scope", None) or {}
         await anyio.to_thread.run_sync(self._emit_grant_refused, scope.get("path", ""),
                                        getattr(request, "method", ""), ip)
+        if status == 403:               # the code was good; the database refused the change under it
+            raise Refused(403, _grant_denied_text(), field="code")
         raise Refused(status, NEED_CODE, field="code")
 
     @staticmethod
