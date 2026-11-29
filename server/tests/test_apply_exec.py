@@ -373,9 +373,10 @@ def test_cli_modules_units(capsys):
               "filament-kit-update.timer", "filament-kit-update.service", "filament-kit-setup.socket",
               "filament-kit-setup@.service", "filament-kit-setup-job@.service",
               "filament-kit-station-pair.path", "filament-kit-station-pair.service",
-              "filament-kit-egress.timer", "filament-kit-egress.service"):     # Enterprise's hourly egress refresh
+              "filament-kit-egress.timer", "filament-kit-egress.service",     # Enterprise's hourly egress refresh
+              "filament-kit-db-maint.timer", "filament-kit-db-maint.service"):  # Enterprise's database upkeep
         assert u in units
-    assert len(units) == len(set(units)) == 19
+    assert len(units) == len(set(units)) == 21
 
 
 def test_cli_modules_apply_dry(tmp_path, monkeypatch, capsys):
