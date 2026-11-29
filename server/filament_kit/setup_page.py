@@ -108,7 +108,8 @@ class Refused(Exception):
 
 
 class HelperClient:
-    """One request to the root helper over its socket: one JSON line out, one back."""
+    """One request to the root helper over its socket: one JSON line out, one back. The security events the reply
+    carries (the helper may not write the event store) are stored here, for every caller (F-072)."""
 
     def __init__(self, path: str | None = None, timeout: float = 120):
         self.path = path or os.environ.get("FK_SETUP_SOCKET", "/run/filament-kit-setup/setup.sock")
@@ -134,6 +135,7 @@ class HelperClient:
                 raise ValueError("not an object")
             fh = os.fdopen(fds[0], "rb") if fds else None
             fds = fds[1:]
+            setup_helper.store_reply_events(reply)
             return reply, fh
         except (OSError, ValueError, AttributeError) as e:
             log.error("setup: the root helper did not answer (%s)", type(e).__name__)
@@ -158,6 +160,7 @@ class HelperClient:
             reply = json.loads(data or b"null")
             if not isinstance(reply, dict):
                 raise ValueError("not an object")
+            setup_helper.store_reply_events(reply)
             return reply
         except (OSError, ValueError, AttributeError) as e:
             log.error("setup: the root helper did not answer (%s)", type(e).__name__)

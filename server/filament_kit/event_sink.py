@@ -2,7 +2,8 @@
 
 `inventory.py`, the loading code, the usage code and the watcher never call the event store themselves: they call
 `emit(...)`, which hands the event to the sink in force. In the Hub the sink is the store (`StoreSink`), in the
-command line as root also the store, and in the web unit the hand-over to the Hub (EA4 gives it with `set_sink`).
+command line as root also the store, in the web unit the hand-over to the Hub (EA4 gives it with `set_sink`), in the
+root setup helper its reply to the Hub (`ReplySink`).
 Until a sink is given nothing is written (`NullSink`): code that runs in a short-lived process or a test needs no
 event store. A sink never raises into the code that reports to it: an event that cannot be written is logged and
 dropped (a spool change must not fail because its history could not be kept).
@@ -87,6 +88,24 @@ class StoreSink(NullSink):
             return self.store.conditions()
         except (events.EventError, OSError):
             return []
+
+
+class ReplySink(NullSink):
+    """A confined process that may not write the store (the root setup helper's unit, F-072): every event goes to
+    `hand(kind, subject, data, actor)`, which carries it back to the Hub (the helper's reply; the Hub stores it through
+    its own sink: setup_helper.store_reply_events) and leaves a journal line. One path for all of the process's
+    events: nothing it raises is written, or lost, beside it."""
+
+    def __init__(self, hand):
+        self.hand = hand
+
+    def write(self, kind, subject, actor=None, data=None, **kw):
+        try:
+            self.hand(kind, {"type": subject} if isinstance(subject, str) else dict(subject or {"type": "hub"}),
+                      {k: v for k, v in (data or {}).items() if v is not None}, actor or current_actor())
+        except Exception:  # noqa: BLE001
+            log.exception("event %s not handed over", kind)
+        return None
 
 
 _sink = NullSink()
