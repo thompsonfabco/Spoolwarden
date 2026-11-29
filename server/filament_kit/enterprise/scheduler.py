@@ -141,26 +141,34 @@ def _check_acme_renewal(pol: dict) -> bool:
         return False
 
 
-def _save_gone_snapshot(gone_ids: list[str]) -> None:
-    """Persist the stopped pass's `gone` user IDs in `ops.note` so `--confirm` only confirms that snapshot (F-070)."""
+def _save_gone_snapshot(gone_ids: list[str], *, tx: Any = None) -> None:
+    """Persist the stopped pass's `gone` user IDs in `ops.note` so `--confirm` only confirms that snapshot (F-070).
+    In the caller's `tx` (a pass the Hub page started with the setup code), a failure is raised, not swallowed."""
+    payload = ",".join(sorted(gone_ids))
+    if tx is not None:
+        from .store.repos import ops as ops_repo
+
+        ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+        return
     try:
         from . import store
         from .store.repos import ops as ops_repo
 
-        payload = ",".join(sorted(gone_ids))
         with store.get("service").write.task("maintenance") as wtx:
             ops_repo.note_set(wtx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
     except Exception:  # noqa: BLE001
         log.debug("Could not store LDAP sync pending snapshot note", exc_info=True)
 
 
-def _load_gone_snapshot() -> set[str] | None:
+def _load_gone_snapshot(*, tx: Any = None) -> set[str] | None:
     """Return the saved snapshot of `gone` user IDs from the last stopped pass, or None if none is pending."""
     try:
         from . import store
         from .store.repos import ops as ops_repo
 
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
+        if tx is not None:
+            row = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
+        elif hasattr(os, "geteuid") and os.geteuid() == 0:
             with store.get("helper").read.helper() as rtx:
                 row = ops_repo.note_get(rtx, LDAP_SYNC_SNAPSHOT_NOTE)
         else:
@@ -170,11 +178,13 @@ def _load_gone_snapshot() -> set[str] | None:
             return None
         return {tok.strip() for tok in str(row[1]).split(",") if tok.strip()}
     except Exception:  # noqa: BLE001
+        if tx is not None:
+            raise                       # the caller's transaction is spoilt: its pass ends
         return None
 
 
-def _clear_gone_snapshot() -> None:
-    _save_gone_snapshot([])
+def _clear_gone_snapshot(*, tx: Any = None) -> None:
+    _save_gone_snapshot([], tx=tx)
 
 
 def _sync_event(user: dict, action: str, role: str = "") -> None:
@@ -207,12 +217,15 @@ def ldap_sync_pass(
     *,
     confirm: bool = False,
     expected_gone: list[str] | set[str] | tuple[str, ...] | None = None,
+    tx: Any = None,
 ) -> dict[str, Any]:
     """One LDAP sync pass over the active directory accounts.
 
     `confirm` confirms a previously stopped pass whose share of "entry gone" accounts exceeded
     `LDAP_SYNC_MAX_DISABLE_SHARE` (F-070): if additional unexpected accounts disappeared since the stopped pass's
     snapshot (or `expected_gone`), the pass stops again rather than blindly removing newly missing accounts.
+    `tx`: the transaction of a pass the Hub page started with the setup code (its request's grant); the snapshot
+    and the session revocations run in it, and a database failure there ends the pass (the whole change rolls back).
     Returns `{"checked", "gone", "disabled", "stopped", "removed", "gone_ids"}`.
     """
     toggles = pol.get("toggles") or {}
@@ -270,7 +283,7 @@ def ldap_sync_pass(
     if over_share:
         if not confirm:
             stopped = True
-            _save_gone_snapshot(gone_ids)
+            _save_gone_snapshot(gone_ids, tx=tx)
             log.warning(
                 "LDAP sync: %d of %d entries are gone (more than %d); no account removed until confirmed",
                 len(gone),
@@ -283,21 +296,21 @@ def ldap_sync_pass(
             snapshot = (
                 {str(uid) for uid in expected_gone}
                 if expected_gone is not None
-                else _load_gone_snapshot()
+                else _load_gone_snapshot(tx=tx)
             )
             if snapshot is not None and (set(gone_ids) - snapshot):
                 stopped = True
-                _save_gone_snapshot(gone_ids)
+                _save_gone_snapshot(gone_ids, tx=tx)
                 log.warning(
                     "LDAP sync confirm refused: %d unexpected additional account(s) disappeared since snapshot",
                     len(set(gone_ids) - snapshot),
                 )
                 action = f"sync_stopped_snapshot_mismatch:{len(gone)}/{len(checked)}"
             else:
-                _clear_gone_snapshot()
+                _clear_gone_snapshot(tx=tx)
                 action = f"sync_confirmed:{len(gone)}/{len(checked)}"
     else:
-        _clear_gone_snapshot()
+        _clear_gone_snapshot(tx=tx)
 
     out["stopped"] = stopped
     if action:
@@ -327,7 +340,7 @@ def ldap_sync_pass(
                         {"type": "hub", "id": user.get("username") or user["id"]},
                         {"target": user.get("username") or user["id"], "action": "ldap_sync_disable_failed", "role": ""},
                     )
-                sessions.revoke_user_sessions(user["id"])
+                sessions.revoke_user_sessions(user["id"], tx=tx)
             else:
                 new_role = status.get("role")
                 if new_role and new_role != user.get("role") and rbac.is_admin_role(new_role):
@@ -353,8 +366,10 @@ def ldap_sync_pass(
                             new_role,
                             exc,
                         )
-                        sessions.revoke_user_sessions(user["id"])
+                        sessions.revoke_user_sessions(user["id"], tx=tx)
         except Exception as exc:  # noqa: BLE001
+            if tx is not None:
+                raise                   # the caller's transaction is spoilt: end the pass, nothing half-applied
             log.warning("Scheduled LDAP sync failed for %s: %s", user.get("username"), exc)
     return out
 

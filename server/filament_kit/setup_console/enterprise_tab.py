@@ -717,6 +717,8 @@ def routes(page) -> list[tuple]:
         active = _bool_field(body, "active")
         if active is None:
             active = _bool_field(body, "enabled")
+        if active is False or role is not None:
+            await page.code_grant(request)          # checked before the helper changes anything
         r = await page._helper({
             "op": "enterprise_user_op",
             "action": "update",
@@ -738,6 +740,7 @@ def routes(page) -> list[tuple]:
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
         password = _str_field(body, "password", required=True, max_len=256)
+        await page.code_grant(request)              # checked before the helper changes anything
         await page._helper({
             "op": "enterprise_user_op",
             "action": "set_password",
@@ -745,9 +748,13 @@ def routes(page) -> list[tuple]:
             "user_id": uid,
             "password": password,
         })
-        await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
-        if hasattr(users, "clear_user_fails"):
-            await anyio.to_thread.run_sync(users.clear_user_fails, uid)
+
+        def _revoke(tx):
+            sessions.revoke_user_sessions(uid, tx=tx)
+            if hasattr(users, "clear_user_fails"):
+                users.clear_user_fails(uid, tx=tx)
+
+        await page.code_tx(request, _revoke)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "password_changed", "role": ""})
         page.audit(request, f"enterprise user {uid} password changed")
         return {"ok": True}
@@ -756,6 +763,7 @@ def routes(page) -> list[tuple]:
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
+        await page.code_grant(request)              # checked before the helper changes anything
         await page._helper({
             "op": "enterprise_user_op",
             "action": "delete",
@@ -888,6 +896,7 @@ def routes(page) -> list[tuple]:
             target_sess = next((s for s in all_sess if s.get("id") == sid), None)
             if target_sess is not None and target_sess.get("user_id"):
                 await _check_target_user_subset(request, target_sess["user_id"])
+        await page.code_grant(request)              # checked before the helper changes anything
         # F-002: the root seal of that session goes first (while the caller's own session still stands), or a
         # rewritten record would regain root operations
         await page._helper({"op": "session_seals_drop", "session_ids": [sid], "code": body.get("code", "")})
@@ -919,6 +928,7 @@ def routes(page) -> list[tuple]:
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
+        await page.code_grant(request)              # checked before the helper changes anything
         r = await page._helper({"op": "enterprise_mfa_reset", "code": body.get("code", ""), "user_id": uid})
         await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
         pub_user = r.get("user") or await anyio.to_thread.run_sync(users.get_user, uid)
@@ -1091,7 +1101,7 @@ def routes(page) -> list[tuple]:
         confirm = _bool_field(body, "confirm") is True
         from ..enterprise import scheduler
         pol = await anyio.to_thread.run_sync(policy.load_policy)
-        res = await anyio.to_thread.run_sync(lambda: scheduler.ldap_sync_pass(pol, confirm=confirm))
+        res = await page.code_tx(request, lambda tx: scheduler.ldap_sync_pass(pol, confirm=confirm, tx=tx))
         _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"},
               {"provider": "ldap", "action": f"{'sync_confirmed' if confirm else 'sync_run'}:{res['gone']}/{res['checked']}"})
         page.audit(request, "enterprise LDAP sync " + ("confirmed" if confirm else "run"))

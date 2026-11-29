@@ -678,41 +678,61 @@ class SetupPage:
         if isinstance(grant_ref, str) and grant_ref:
             request.state.setup_code_grant_ref = grant_ref
             request.state.setup_code_admin_level = bool(reply.get("admin_level", True))
-            expires_at = reply.get("expires_at")
-            request.state.setup_code_grant_expires_at = (
-                float(expires_at) if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool) else None)
             _SETUP_CODE_GRANT.set(grant_ref)
 
     @staticmethod
     def _clear_grant(request: Request, grant_tok: contextvars.Token[str]) -> None:
         request.state.setup_code_grant_ref = None
         request.state.setup_code_admin_level = False
-        request.state.setup_code_grant_expires_at = None
+        request.state.setup_code_grant_checked = None
         _SETUP_CODE_GRANT.reset(grant_tok)
 
-    async def code_tx(self, request: Request, fn, *, write: bool = True):
-        """`fn(tx)` for an Enterprise database change (or read) the setup code authorises. A signed-in Enterprise user,
-        or Enterprise off: `fn(None)`, the path it always had. Otherwise the transaction opens with this request's own
-        60 s grant (current_setup_code_grant), so the database checks the proof itself; no grant, a lapsed one, or one
-        the database refuses: 401 (the code is asked again) and an `auth.denied` event."""
-        if not getattr(request.state, "enterprise_on", False) or getattr(request.state, "enterprise_user", None) is not None:
-            return await anyio.to_thread.run_sync(fn, None)
+    async def code_grant(self, request: Request) -> str | None:
+        """Check, before any change is made, the grant this request's code-authorised Enterprise work runs under.
+        None: a signed-in Enterprise user, or Enterprise off (the path it always had). Otherwise this request's own grant
+        (current_setup_code_grant), administrator-level as the helper issued it and accepted by the database (which
+        checks its expiry); anything else, or a request the guard did not see: 401 and an `auth.denied` event."""
+        state = getattr(request, "state", None)
+        if state is None or not hasattr(state, "enterprise_on"):
+            return await self._refuse_grant(request, "the request did not pass the guard")
+        if not state.enterprise_on or getattr(state, "enterprise_user", None) is not None:
+            return None
         grant = current_setup_code_grant()
-        expires_at = getattr(request.state, "setup_code_grant_expires_at", None)
-        reason = ""
-        if not grant or grant != getattr(request.state, "setup_code_grant_ref", None):
-            reason = "no grant for this request"
-        elif isinstance(expires_at, float) and expires_at <= time.time():
-            reason = "grant expired"
-        if not reason:
-            try:
-                return await anyio.to_thread.run_sync(lambda: run_under_setup_code_grant(grant, fn, write=write))
-            except GrantRefused:
-                reason = "grant refused by the database"
-        log.warning("setup: setup code grant refused (%s) from %s", reason, self._effective_client_ip(request))
-        await anyio.to_thread.run_sync(self._emit_grant_refused, request.scope.get("path", ""), request.method,
-                                       self._effective_client_ip(request))
-        raise Refused(401, NEED_CODE, field="code")
+        if grant and grant == getattr(state, "setup_code_grant_checked", None):
+            return grant
+        if not grant or grant != getattr(state, "setup_code_grant_ref", None):
+            return await self._refuse_grant(request, "no grant for this request")
+        if not getattr(state, "setup_code_admin_level", False):
+            return await self._refuse_grant(request, "the grant is not administrator-level")
+        try:
+            await anyio.to_thread.run_sync(lambda: run_under_setup_code_grant(grant, lambda tx: None, write=False))
+        except GrantRefused:
+            return await self._refuse_grant(request, "grant refused by the database")
+        state.setup_code_grant_checked = grant
+        return grant
+
+    async def code_tx(self, request: Request, fn, *, write: bool = True):
+        """`fn(tx)` for an Enterprise database change (or read) the setup code authorises: `fn(None)` on the path it
+        always had (code_grant None), else one transaction opened with this request's grant, so the database checks the
+        proof itself. A refusal by the database, at the open or inside `fn`: 401 / 403 and an `auth.denied` event."""
+        from .enterprise.store.errors import PermissionDenied
+        grant = await self.code_grant(request)
+        if grant is None:
+            return await anyio.to_thread.run_sync(fn, None)
+        try:
+            return await anyio.to_thread.run_sync(lambda: run_under_setup_code_grant(grant, fn, write=write))
+        except GrantRefused:
+            return await self._refuse_grant(request, "grant refused by the database")
+        except PermissionDenied:
+            return await self._refuse_grant(request, "the database refused the change under the grant", status=403)
+
+    async def _refuse_grant(self, request: Request, reason: str, *, status: int = 401):
+        ip = self._effective_client_ip(request) if getattr(request, "client", None) is not None else ""
+        log.warning("setup: setup code grant refused (%s) from %s", reason, ip)
+        scope = getattr(request, "scope", None) or {}
+        await anyio.to_thread.run_sync(self._emit_grant_refused, scope.get("path", ""),
+                                       getattr(request, "method", ""), ip)
+        raise Refused(status, NEED_CODE, field="code")
 
     @staticmethod
     def _emit_grant_refused(path: str, method: str, ip: str) -> None:
@@ -875,7 +895,7 @@ class SetupPage:
             grant_tok = _SETUP_CODE_GRANT.set("")
             request.state.setup_code_grant_ref = None
             request.state.setup_code_admin_level = False
-            request.state.setup_code_grant_expires_at = None
+            request.state.setup_code_grant_checked = None
             request.state.enterprise_on = False
             request.state.enterprise_user = None
             request.state.principal = None

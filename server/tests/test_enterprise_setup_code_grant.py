@@ -1,7 +1,8 @@
 """The 60 s setup-code grant (build check item 9): the setup page's code-authorised Enterprise database work opens
-`store.write/read.setup_code` with the request's own grant, so `ctx.begin_setup_code` checks the proof; no grant, a
-lapsed one, a reused one and one the database refuses are refused (401, an `auth.denied` event); a signed-in user and
-Enterprise off keep the path they had."""
+`store.write/read.setup_code` with the request's own grant, so `ctx.begin_setup_code` checks the proof; the grant is
+checked before the root helper changes anything; no grant, a non-administrator one, one the database refuses and one
+replayed from another request are refused (401 / 403, an `auth.denied` event); a signed-in user and Enterprise off keep
+the path they had; a request the guard did not see is refused."""
 from __future__ import annotations
 
 import hashlib
@@ -9,20 +10,24 @@ import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import anyio
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import config, event_sink, setup_page
-from filament_kit.enterprise import sessions
+from filament_kit import config, event_sink, setup_page, trusted
+from filament_kit.enterprise import scheduler, sessions
 from filament_kit.enterprise.store.errors import PermissionDenied
 from filament_kit.enterprise.store.types import PublicPolicyRow
 from filament_kit.setup_console import enterprise_tab
 
 GRANT = "gr_" + "k" * 43
+GRANT_2 = "gr_" + "m" * 43
 SID = "ses_1111222233334444"
 UID = "usr_1111222233334444"
+CODE = "12345678"
+TRUST_TOKEN = "t" * 43                                   # trusted.TOKEN: 43 url-safe characters
 
 
 def _hash(ref: str) -> bytes:
@@ -32,12 +37,12 @@ def _hash(ref: str) -> bytes:
 class _FakeStore:
     """A store whose setup_code handles accept only the grant hashes in `valid`, and which records every handle."""
 
-    def __init__(self, valid: set[bytes], *, toggles: tuple[str, ...] = ("local_accounts", "setup_code_fallback")):
+    def __init__(self, valid: set[bytes]):
         self.valid = valid
         self.opened: list[tuple[str, str, object]] = []      # (read|write, kind, argument)
         self.txs: list[object] = []
-        self.pub = PublicPolicyRow(version=1, toggles_on=frozenset(toggles), admins_local_only=False,
-                                   active_admin_exists=True)
+        self.pub = PublicPolicyRow(version=1, toggles_on=frozenset(("local_accounts", "setup_code_fallback")),
+                                   admins_local_only=False, active_admin_exists=True)
         store = self
 
         class _Read:
@@ -84,46 +89,68 @@ class _FakeStore:
         self.read = _Read()
         self.write = _Write()
 
-    def setup_code_opens(self) -> list[tuple[str, str, object]]:
-        return [o for o in self.opened if o[1] == "setup_code"]
+    def setup_code_opens(self, mode: str | None = None) -> list[tuple[str, str, object]]:
+        return [o for o in self.opened if o[1] == "setup_code" and (mode is None or o[0] == mode)]
+
+    def write_txs(self) -> list[object]:
+        return [t for t in self.txs if not t.read_only]
+
+    def other_handles(self) -> list[tuple[str, str, object]]:
+        return [o for o in self.opened if o[1] in ("task", "helper")]
 
 
 @pytest.fixture
 def env(monkeypatch):
     """A setup page with Enterprise on, multi-user login off and the setup code set; the helper's `check` hands out
-    GRANT (or what `env.check_reply` says)."""
-    state = SimpleNamespace(helper_calls=[], events=[], revoked=[], listed=[],
-                            check_reply={"ok": True, "grant_ref": GRANT, "admin_level": True})
+    the grants in `env.grants` in turn (`None`: a reply without a grant)."""
+    state = SimpleNamespace(helper_calls=[], events=[], db=[], grants=[GRANT, GRANT, GRANT], admin_level=True)
     state.store = _FakeStore({_hash(GRANT)})
 
     def fake_helper(req):
         state.helper_calls.append(dict(req))
         if req.get("op") == "check":
-            reply = dict(state.check_reply)
-            if "grant_ref" in reply and "expires_at" not in reply:
-                reply["expires_at"] = time.time() + 60
-            return reply
-        return {"ok": True, "users": [], "roles": [], "sessions": []}
+            ref = state.grants.pop(0) if state.grants else None
+            if ref is None:
+                return {"ok": True}
+            # an expiry already past on the service's clock: the database's own check is the one that counts
+            return {"ok": True, "grant_ref": ref, "admin_level": state.admin_level, "expires_at": time.time() - 3600}
+        if req.get("op") == "enterprise_mfa_reset":
+            return {"ok": True, "user": {"id": UID}}
+        return {"ok": True, "user": {"id": UID}, "users": [], "roles": [], "sessions": []}
 
-    monkeypatch.setattr(config, "load", lambda: {
-        "server_name": "Test Hub",
-        "modules": {"server": True, "enterprise": True},
-        "web": {"lan": ["127.0.0.0/8"]},
-    })
+    state.cfg = {"server_name": "Test Hub", "modules": {"server": True, "enterprise": True},
+                 "web": {"lan": ["127.0.0.0/8"]}}
+    monkeypatch.setattr(config, "load", lambda: state.cfg)
     monkeypatch.setattr("filament_kit.setup_code.is_set", lambda: True)
     monkeypatch.setattr("filament_kit.enterprise.policy.load_policy",
-                        lambda: {"toggles": {"multiuser_login": False}, "network": {}})
+                        lambda: {"toggles": {"multiuser_login": False, "ldap_sso": True}, "network": {}, "ldap": {}})
     monkeypatch.setattr("filament_kit.enterprise.policy.setup_code_fallback_break_glass", lambda: None)
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": state.store)
     from filament_kit.enterprise.auth.types import Principal
-    monkeypatch.setattr(setup_page, "_setup_code_principal", lambda admin_level: Principal.from_setup_code(bool(admin_level), {}))
+    monkeypatch.setattr(setup_page, "_setup_code_principal",
+                        lambda admin_level: Principal.from_setup_code(bool(admin_level), {}))
     monkeypatch.setattr(enterprise_tab.demo, "is_on", lambda: False)
     monkeypatch.setattr(enterprise_tab.demo, "stop", lambda: None)
 
+    from filament_kit.enterprise.store.repos import lockout as lockout_repo
+    from filament_kit.enterprise.store.repos import ops as ops_repo
     from filament_kit.enterprise.store.repos import sessions as sessions_repo
-    monkeypatch.setattr(sessions_repo, "revoke", lambda tx, sid: state.revoked.append((tx, sid)) or True)
-    monkeypatch.setattr(sessions_repo, "list_sessions",
-                        lambda tx, user_id=None: state.listed.append(tx) or [])
+    state.revoke_raises = None
+
+    def rec(name, result):
+        def fn(tx, *args, **kwargs):
+            if state.revoke_raises is not None:
+                raise state.revoke_raises
+            state.db.append((name, tx, args))
+            return result
+        return fn
+
+    monkeypatch.setattr(sessions_repo, "revoke", rec("revoke", True))
+    monkeypatch.setattr(sessions_repo, "revoke_user", rec("revoke_user", 1))
+    monkeypatch.setattr(sessions_repo, "revocation_note", rec("revocation_note", None))
+    monkeypatch.setattr(sessions_repo, "list_sessions", rec("list_sessions", []))
+    monkeypatch.setattr(lockout_repo, "marker_delete_prefix", rec("marker_delete_prefix", 0))
+    monkeypatch.setattr(ops_repo, "note_set", rec("note_set", None))
 
     real_emit = event_sink.emit
 
@@ -147,108 +174,220 @@ def _denied(env) -> list:
     return [e for e in env.events if e[0] == "auth.denied" and (e[2] or {}).get("required") == "setup_code_grant"]
 
 
-def test_code_authorised_write_runs_under_the_setup_code_handle(env):
+def _ops(env) -> list[str]:
+    return [c.get("op") for c in env.helper_calls]
+
+
+def _under_grant(env, names: tuple[str, ...]) -> None:
+    """Every recorded database call of `names` ran in a setup_code write transaction, and no other handle opened."""
+    calls = [c for c in env.db if c[0] in names]
+    assert calls, f"none of {names} ran"
+    for _name, tx, _args in calls:
+        assert tx in env.store.write_txs()
+    assert env.store.other_handles() == []
+
+
+# the routes whose code-authorised database work runs under the grant, after a root helper op
+CHANGE_ROUTES = [
+    ("sessions_revoke", f"/setup/api/enterprise/sessions/{SID}/revoke", {}, "session_seals_drop", ("revoke",)),
+    ("users_update", f"/setup/api/enterprise/users/{UID}", {"active": False}, "enterprise_user_op",
+     ("revocation_note", "marker_delete_prefix", "revoke_user")),
+    ("users_password", f"/setup/api/enterprise/users/{UID}/password", {"password": "Zx9-long-pass-word-77"},
+     "enterprise_user_op", ("revocation_note", "marker_delete_prefix", "revoke_user")),
+    ("users_delete", f"/setup/api/enterprise/users/{UID}/delete", {}, "enterprise_user_op",
+     ("revocation_note", "marker_delete_prefix", "revoke_user")),
+    ("users_reset_mfa", f"/setup/api/enterprise/users/{UID}/reset-mfa", {}, "enterprise_mfa_reset",
+     ("revocation_note", "marker_delete_prefix", "revoke_user")),
+]
+
+
+@pytest.mark.parametrize("name,path,extra,helper_op,db_calls", CHANGE_ROUTES, ids=[r[0] for r in CHANGE_ROUTES])
+def test_code_authorised_change_runs_under_the_setup_code_handle(env, name, path, extra, helper_op, db_calls):
     with TestClient(env.app) as client:
-        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": "12345678"})
+        r = client.post(path, json={"code": CODE, **extra})
     assert r.status_code == 200, r.text
-    # ctx.begin_setup_code was opened once, with sha256 of this request's grant, on the write handle
-    assert env.store.setup_code_opens() == [("write", "setup_code", _hash(GRANT))]
-    # the revoke itself ran in that transaction, not under a task or the helper's roles
-    assert len(env.revoked) == 1
-    tx, sid = env.revoked[0]
-    assert sid == SID and tx is env.store.txs[0] and tx.kind == "setup_code" and tx.read_only is False
-    assert not [o for o in env.store.opened if o[1] in ("task", "helper")]
+    assert helper_op in _ops(env)
+    # checked once on the read handle before the helper op, then the change on the write handle; both with this grant
+    assert env.store.setup_code_opens("read") == [("read", "setup_code", _hash(GRANT))]
+    assert env.store.setup_code_opens("write") == [("write", "setup_code", _hash(GRANT))]
+    _under_grant(env, db_calls)
+    assert not _denied(env)
+
+
+def test_users_password_clears_markers_in_the_same_transaction(env):
+    with TestClient(env.app) as client:
+        r = client.post(f"/setup/api/enterprise/users/{UID}/password",
+                        json={"code": CODE, "password": "Zx9-long-pass-word-77"})
+    assert r.status_code == 200, r.text
+    markers = [c for c in env.db if c[0] == "marker_delete_prefix"]
+    assert len(markers) == 2                              # revoke_user_sessions and clear_user_fails
+    assert len(env.store.write_txs()) == 1
+    assert all(tx is env.store.write_txs()[0] for _n, tx, _a in markers)
+
+
+@pytest.mark.parametrize("name,path,extra,helper_op,db_calls", CHANGE_ROUTES, ids=[r[0] for r in CHANGE_ROUTES])
+def test_refused_grant_stops_before_the_helper_changes_anything(env, name, path, extra, helper_op, db_calls):
+    env.store.valid = set()                               # lapsed in the database (or swept)
+    with TestClient(env.app) as client:
+        r = client.post(path, json={"code": CODE, **extra})
+    assert r.status_code == 401
+    assert r.json().get("field") == "code"
+    assert helper_op not in _ops(env)
+    assert env.db == []
+    assert env.store.setup_code_opens("write") == []
+    assert len(_denied(env)) == 1
+
+
+def test_non_admin_grant_stops_before_the_helper(env):
+    env.admin_level = False
+    with TestClient(env.app) as client:
+        r = client.post(f"/setup/api/enterprise/users/{UID}/delete", json={"code": CODE})
+    assert r.status_code == 401
+    assert "enterprise_user_op" not in _ops(env)
+    assert env.store.setup_code_opens() == []
+    assert len(_denied(env)) == 1
+
+
+def test_database_refusal_inside_the_change_is_403_with_an_event(env):
+    env.revoke_raises = PermissionDenied("not permitted")
+    with TestClient(env.app) as client:
+        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+    assert r.status_code == 403
+    assert r.json().get("field") == "code"
+    assert len(_denied(env)) == 1
+
+
+def test_no_grant_is_refused(env):
+    env.grants = [None]                                   # the helper accepted the code but issued no grant
+    with TestClient(env.app) as client:
+        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+    assert r.status_code == 401
+    assert "session_seals_drop" not in _ops(env)
+    assert env.db == []
+    assert env.store.setup_code_opens() == []
+    assert env.store.other_handles() == []               # no silent fallback to another handle
+    assert len(_denied(env)) == 1
+
+
+def test_service_clock_expiry_is_not_used(env):
+    # the helper's expires_at is an hour past on this clock, yet the database accepts the grant: the change runs
+    with TestClient(env.app) as client:
+        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+    assert r.status_code == 200, r.text
     assert not _denied(env)
 
 
 def test_code_authorised_read_runs_under_the_setup_code_read_handle(env):
     with TestClient(env.app) as client:
-        r = client.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": "12345678"})
+        r = client.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
     assert r.status_code == 200, r.text
-    assert env.store.setup_code_opens() == [("read", "setup_code", _hash(GRANT))]
-    assert env.listed == [env.store.txs[0]]
+    reads = env.store.setup_code_opens("read")
+    assert reads and all(o[2] == _hash(GRANT) for o in reads)
+    listed = [c for c in env.db if c[0] == "list_sessions"]
+    assert len(listed) == 1 and listed[0][1].kind == "setup_code" and listed[0][1].read_only
+    assert env.store.other_handles() == []
 
 
-def test_grant_used_once_per_request_and_dropped_after_it(env):
+def test_multi_user_fallback_branch_uses_the_grant(env):
+    env.store.pub = PublicPolicyRow(version=1, toggles_on=frozenset(("multiuser_login", "setup_code_fallback",
+                                                                     "local_accounts")),
+                                    admins_local_only=False, active_admin_exists=False)   # fallback in effect
     with TestClient(env.app) as client:
-        r1 = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": "12345678"})
-        assert setup_page.current_setup_code_grant() == ""
-        r2 = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": "12345678"})
-    assert r1.status_code == 200 and r2.status_code == 200
+        r1 = client.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
+        r2 = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+    assert r1.status_code == 200, r1.text
+    assert r2.status_code == 200, r2.text
+    assert [c for c in env.db if c[0] == "list_sessions"][0][1].kind == "setup_code"
+    _under_grant(env, ("revoke",))
+    assert not _denied(env)
+
+
+def test_trusted_computer_cookie_path_uses_the_grant(env):
+    with TestClient(env.app) as client:
+        client.cookies.set(trusted.COOKIE, TRUST_TOKEN)
+        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={})
+    assert r.status_code == 200, r.text
     checks = [c for c in env.helper_calls if c.get("op") == "check"]
-    assert len(checks) == 2                               # each request asks the helper for its own grant
-    assert len(env.store.setup_code_opens()) == 2         # and opens it for its own transaction only
+    assert checks and checks[0]["code"] == trusted.PREFIX + TRUST_TOKEN
+    assert env.store.setup_code_opens("write") == [("write", "setup_code", _hash(GRANT))]
+    _under_grant(env, ("revoke",))
+
+
+def test_grant_does_not_carry_over_to_a_second_request(env):
+    # request 1 gets GRANT; request 2's check issues none (as under break-glass) while GRANT is still live in the
+    # database: request 2 must not run on request 1's grant
+    env.grants = [GRANT, None]
+    with TestClient(env.app) as client:
+        r1 = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+        r2 = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+    assert r1.status_code == 200, r1.text
+    assert r2.status_code == 401
+    assert len([c for c in env.db if c[0] == "revoke"]) == 1
+    assert len(env.store.setup_code_opens("write")) == 1
+    assert len(_denied(env)) == 1
     assert setup_page.current_setup_code_grant() == ""
 
 
-def test_no_grant_is_refused(env):
-    env.check_reply = {"ok": True}                        # the helper accepted the code but issued no grant
+def test_each_request_uses_its_own_grant(env):
+    env.grants = [GRANT, GRANT_2]
+    env.store.valid = {_hash(GRANT), _hash(GRANT_2)}
     with TestClient(env.app) as client:
-        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": "12345678"})
-    assert r.status_code == 401
-    assert r.json().get("field") == "code"
-    assert env.revoked == []
-    assert env.store.setup_code_opens() == []
-    assert not [o for o in env.store.opened if o[1] in ("task", "helper")]   # no silent fallback to another handle
-    assert len(_denied(env)) == 1
+        assert client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE}).status_code == 200
+        assert client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE}).status_code == 200
+    assert [o[2] for o in env.store.setup_code_opens("write")] == [_hash(GRANT), _hash(GRANT_2)]
 
 
-def test_expired_grant_is_refused_before_the_database(env):
-    env.check_reply = {"ok": True, "grant_ref": GRANT, "admin_level": True, "expires_at": time.time() - 1}
+def test_ldap_sync_route_runs_the_pass_under_the_grant(env, monkeypatch):
+    seen: list[object] = []
+
+    def fake_pass(pol, *, confirm=False, expected_gone=None, tx=None):
+        seen.append(tx)
+        return {"checked": 0, "gone": 0, "disabled": 0, "stopped": False, "removed": 0, "gone_ids": []}
+
+    monkeypatch.setattr(scheduler, "ldap_sync_pass", fake_pass)
     with TestClient(env.app) as client:
-        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": "12345678"})
-    assert r.status_code == 401
-    assert env.revoked == []
-    assert env.store.setup_code_opens() == []
-    assert len(_denied(env)) == 1
+        r = client.post("/setup/api/enterprise/ldap/sync", json={"code": CODE})
+    assert r.status_code == 200, r.text
+    assert len(seen) == 1 and seen[0] is env.store.write_txs()[0]
 
 
-def test_grant_the_database_refuses_is_refused(env):
-    env.store.valid = set()                               # lapsed in the database (or swept): begin_setup_code false
-    with TestClient(env.app) as client:
-        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": "12345678"})
-    assert r.status_code == 401
-    assert env.store.setup_code_opens() == [("write", "setup_code", _hash(GRANT))]
-    assert env.revoked == []
-    assert len(_denied(env)) == 1
+def test_ldap_sync_pass_writes_in_the_given_tx(env, monkeypatch):
+    user = {"id": UID, "username": "dora", "source": "ldap", "active": True, "role": "viewer"}
+    monkeypatch.setattr(scheduler.users, "list_users", lambda **kw: [user])
+    monkeypatch.setattr(scheduler.users, "ldap_dn", lambda u, server: "uid=dora,dc=example")
+    monkeypatch.setattr(scheduler.users, "update_user", lambda *a, **kw: None)
+    monkeypatch.setattr(scheduler.ldap_auth, "server_identity", lambda cfg: "ldap.example")
+    monkeypatch.setattr(scheduler.ldap_auth, "sync_user_status", lambda *a, **kw: None)     # entry gone
+    monkeypatch.setattr(scheduler.secrets_store, "get_config_secret", lambda name: "")
+    tx = SimpleNamespace(kind="setup_code", read_only=False)
+    res = scheduler.ldap_sync_pass({"toggles": {"ldap_sso": True}, "ldap": {}}, tx=tx)
+    assert res["removed"] == 1
+    names = {c[0] for c in env.db if c[1] is tx}
+    assert {"note_set", "revocation_note", "marker_delete_prefix", "revoke_user"} <= names
+    assert env.store.other_handles() == []
+
+    env.revoke_raises = PermissionDenied("not permitted")
+    with pytest.raises(PermissionDenied):                 # a spoilt transaction ends the pass
+        scheduler.ldap_sync_pass({"toggles": {"ldap_sso": True}, "ldap": {}}, tx=tx)
 
 
-def test_grant_reused_outside_its_request_is_refused(env):
-    seen: list[str] = []
-
-    async def probe(request, body):
-        seen.append(setup_page.current_setup_code_grant())
-        return {"ok": True}
-
-    app = Starlette(routes=[Route("/setup/api/enterprise/probe", env.page.guard(probe, write=True), methods=["POST"])])
-    with TestClient(app) as client:
-        assert client.post("/setup/api/enterprise/probe", json={"code": "12345678"}).status_code == 200
-    assert seen == [GRANT]
-
-    # a later caller holding the old reference (in request state, as a replay would) has no grant bound to it
-    later = SimpleNamespace(state=SimpleNamespace(enterprise_on=True, enterprise_user=None,
-                                                  setup_code_grant_ref=GRANT, setup_code_grant_expires_at=None),
-                            scope={"path": "/setup/api/enterprise/probe"}, method="POST",
-                            headers={}, client=SimpleNamespace(host="127.0.0.1"))
+def test_request_outside_the_guard_is_refused(env):
+    req = SimpleNamespace(state=SimpleNamespace(), scope={"path": "/x"}, method="POST", client=None)
     called: list[object] = []
 
     async def run():
-        return await env.page.code_tx(later, lambda tx: called.append(tx))
+        return await env.page.code_tx(req, lambda tx: called.append(tx))
 
-    import anyio
     with pytest.raises(setup_page.Refused) as exc:
         anyio.run(run)
     assert exc.value.status == 401
     assert called == []
-    assert env.store.setup_code_opens() == []
     assert len(_denied(env)) == 1
 
 
-def test_enterprise_off_keeps_the_old_path(env, monkeypatch):
+def test_enterprise_off_keeps_the_old_path(env):
     req = SimpleNamespace(state=SimpleNamespace(enterprise_on=False), scope={"path": "/x"}, method="POST")
     seen: list[object] = []
-
-    import anyio
 
     async def run():
         return await env.page.code_tx(req, lambda tx: seen.append(tx) or "done")
@@ -263,8 +402,6 @@ def test_signed_in_user_keeps_the_old_path(env):
     req = SimpleNamespace(state=SimpleNamespace(enterprise_on=True, enterprise_user={"id": UID, "role": "administrator"}),
                           scope={"path": "/x"}, method="POST")
     seen: list[object] = []
-
-    import anyio
 
     async def run():
         return await env.page.code_tx(req, lambda tx: seen.append(tx))
@@ -283,7 +420,7 @@ def test_run_under_setup_code_grant_refuses_an_empty_reference(env):
 def test_sessions_revoke_with_tx_uses_only_that_tx(env):
     tx = SimpleNamespace(kind="setup_code")
     assert sessions.revoke_session(SID, tx=tx) is True
-    assert env.revoked == [(tx, SID)]
+    assert [c[:2] for c in env.db] == [("revoke", tx)]
     assert env.store.opened == []
 
 
