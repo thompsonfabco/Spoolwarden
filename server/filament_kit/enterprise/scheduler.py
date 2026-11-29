@@ -255,6 +255,9 @@ def _ask_sync_helper(fields: dict, credential: dict | None) -> dict:
     req = dict(fields)
     if credential.get("code"):
         req["code"] = credential["code"]
+        if credential.get("_asked"):
+            req["pass_continues"] = True    # the pass's code use is on record once (the helper still checks it)
+        credential["_asked"] = True
     return helper_client.call(
         "enterprise_ldap_sync_op",
         req,

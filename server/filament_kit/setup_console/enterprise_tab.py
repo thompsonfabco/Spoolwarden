@@ -504,9 +504,8 @@ def _logout_jwks(oidc_cfg: dict, token: str) -> dict:
         kid = jwt.get_unverified_header(token).get("kid")
     except Exception:  # noqa: BLE001 - the helper refuses a token it cannot read
         kid = None
-    if kid:
-        keys = [k for k in keys if k.get("kid") == kid] or keys
-    return {"keys": keys}
+    # only the key the token names: no key id, or none that matches, sends none (the helper then refuses it)
+    return {"keys": [k for k in keys if kid and k.get("kid") == kid][:1]}
 
 
 def _db_panel_summary() -> dict | None:
@@ -3007,9 +3006,24 @@ def _auth_endpoints(page) -> list[tuple]:
             # no session here: the helper verifies the raw token itself and answers only the account id
             from ..enterprise.auth import helper_client
             jwks = _logout_jwks(oidc_cfg, tokens[0])
-            found = await anyio.to_thread.run_sync(
-                lambda: helper_client.call("enterprise_oidc_logout_target", {"logout_token": tokens[0], "jwks": jwks})
-            )
+            try:
+                found = await anyio.to_thread.run_sync(
+                    lambda: helper_client.call("enterprise_oidc_logout_target",
+                                               {"logout_token": tokens[0], "jwks": jwks})
+                )
+            except helper_client.HelperRefused as e:
+                if 400 <= e.status < 500 and e.status != 413:
+                    return _refuse(oidc_auth.OidcError(e.error))
+                # too large for the helper, or the helper unavailable: nothing ended; the provider retries
+                ref = secrets.token_hex(6)
+                log.warning("OIDC back-channel logout not completed (ref %s): helper %s %s", ref, e.status, e.error)
+                _emit(
+                    "auth.denied",
+                    {"type": "hub", "id": "oidc"},
+                    {"method": "oidc", "path": request.url.path, "required": "logout_helper",
+                     "ip": page._client_key(request)},
+                )
+                return JSONResponse({"error": "temporarily_unavailable", "ref": ref}, 503, headers=no_store)
             if found.get("user_id"):
                 target = {"id": found["user_id"], "username": ""}
         revoked = 0
@@ -3355,8 +3369,6 @@ def auth_routes(page) -> list[Route]:
     async def _scim_gate(request: Request):
         from ..enterprise.auth.helper_client import HelperRefused
         from ..setup_page import BAD_HOST, HOME_ONLY, _store_error_json
-        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-            demo.stop()     # before the helper is asked: during a demo it answers nothing but `check`
         try:
             if not page._lan(request):
                 return JSONResponse({"detail": HOME_ONLY}, 403)
@@ -3390,6 +3402,8 @@ def auth_routes(page) -> list[Route]:
                 )
                 page.audit(request, "SCIM authentication failed")
                 return JSONResponse({"detail": "Unauthorized"}, 401, headers={"WWW-Authenticate": "Bearer"})
+            if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                demo.stop()     # only after the token checked out: an unauthenticated request never ends a demo
             return helper
         except Exception as exc:  # noqa: BLE001
             mapped = _store_error_json(exc)

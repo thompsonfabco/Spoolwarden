@@ -431,7 +431,7 @@ _SCHEMAS: dict[str, dict] = {
     "enterprise_oidc_logout_target": {"logout_token": _n_raw(8192), "jwks": _n_obj},
     "enterprise_sso_status": {},
     "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
-                                "changes": _n_list(_n_obj, 500)},
+                                "changes": _n_list(_n_obj, 500), "pass_continues": _n_flag},
     "enterprise_sessions_revoke_all": {},
     "cert_info": {},
     "cert_renew_self": {"extra_dns": _n_list(_n_text(253), 100), "hosts": _n_list(_n_text(253), 100),
@@ -2173,6 +2173,12 @@ def _emit_code_used(op, req: dict, reason: str) -> None:
     )
 
 
+def _code_use_on_record(op, req: dict) -> bool:
+    """A Hub LDAP pass asks several times (pages, batches) with one code: its use is recorded on the first request
+    only. The code is still checked on every request; the flag can only leave out a repeat of the same record."""
+    return op == "enterprise_ldap_sync_op" and req.get("pass_continues") is True
+
+
 def _code_only_limits(op, req: dict) -> None:
     """The setup code alone never gets around a local account's second factor (the owner's MFA rule, limit 2): it
     sets no authenticator, and it neither resets the second factor nor sets the password of an account that has one."""
@@ -2382,7 +2388,8 @@ def _access(req: dict) -> None:
                     if not isinstance(code, str) or not code.strip():
                         raise Refused(403, CONFIRM_CODE, field="code")
                     _check_code(code, req.get("client"))
-                    _emit_code_used(op, req, "confirm" if row.sealed else "unsealed_session")
+                    if not _code_use_on_record(op, req):
+                        _emit_code_used(op, req, "confirm" if row.sealed else "unsealed_session")
                     return
                 if not code or not fallback_allowed:
                     raise Refused(403, denied)
@@ -2405,7 +2412,7 @@ def _access(req: dict) -> None:
     if ent_on:
         if not confirmed:
             _code_only_limits(op, req)
-        if multiuser:
+        if multiuser and not _code_use_on_record(op, req):
             _emit_code_used(op, req, "confirm" if confirmed else "code_only")
 
 

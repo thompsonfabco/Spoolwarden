@@ -378,3 +378,74 @@ def test_hub_sessions_route_for_an_aal1_admin_never_reaches_the_helper_role(pg_c
     assert session_id in {s.get("id") for s in r.json().get("sessions") or []}
     assert "helper" not in asked, asked
     assert not [c for c in helper_calls if c.get("op") != "check"], helper_calls
+
+
+def test_hub_user_update_by_an_aal1_admin_reaches_the_helper(pg_cluster, pg_ident_db, monkeypatch):  # noqa: F811
+    """Defect 2: an AAL-1 administrator's session sees only its own account (RLS), so the kit's subset pre-check
+    cannot read the target; it is skipped and the helper, with its own subset rule, decides. Before, the route
+    answered 404 without asking the helper."""
+    import hashlib
+    import secrets
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+
+    from starlette.testclient import TestClient
+
+    from filament_kit import api, config, setup_page
+    from filament_kit.enterprise import sessions, store, users
+    from filament_kit.enterprise.store.repos import sessions as sessions_repo
+    from filament_kit.enterprise.store.repos import users as users_repo
+    from filament_kit.enterprise.store.types import PublicPolicyRow
+
+    raw = secrets.token_urlsafe(32)
+
+    def seed(tx):
+        alice = users_repo.create_local(tx, username="alice", display_name="Alice", email="",
+                                        role_id="administrator", phc=users._hash_password("a-long-password-1"))
+        bob = users_repo.create_local(tx, username="bob", display_name="Bob", email="",
+                                      role_id="administrator", phc=users._hash_password("a-long-password-2"))
+        sessions_repo.mint_local(
+            tx, user_id=alice.id, token_hash=hashlib.sha256(raw.encode("utf-8")).digest(), kind="browser",
+            client_type="hub", amr=("pwd",), aal=1, phishing_resistant=False,
+            auth_time=datetime.now(timezone.utc), client_ip=None, user_agent="test",
+        )
+        return bob.id
+
+    bob_id = _seed_as_helper(pg_cluster, pg_ident_db, seed)
+
+    cfg = {"server_name": "Test Hub", "spoolman_url": "http://127.0.0.1:7912", "reads_per_day": 50,
+           "modules": {"server": True, "enterprise": True}, "web": {"lan": ["127.0.0.0/8", "::1/128"]}}
+    monkeypatch.setattr(config, "load", lambda: cfg)
+    monkeypatch.setattr(setup_page, "host_ok", lambda req, hosts=None: True)
+    monkeypatch.setattr(setup_page.SetupPage, "_lan", lambda self, req: True)
+    monkeypatch.setattr(setup_page.SetupPage, "_origin_ok", lambda self, req: True)
+    monkeypatch.setattr(setup_page.SetupPage, "_step_up_check", staticmethod(lambda method, path, principal: None))
+    monkeypatch.setattr(setup_page, "_public_policy", lambda: PublicPolicyRow(
+        version=1, toggles_on=frozenset({"multiuser_login", "rbac", "local_accounts"}),
+        admins_local_only=False, active_admin_exists=True))
+
+    helper_calls: list[dict] = []
+
+    def fake_helper(req):
+        helper_calls.append(dict(req))
+        if req.get("op") == "enterprise_user_op":
+            return {"ok": True, "status": 200, "user": {"id": req.get("user_id"), "display_name": "Bob B"}}
+        return {"ok": True, "status": 200}
+
+    asked: list[str] = []
+    real_get = store.get
+
+    def spy(process="service"):
+        asked.append(process)
+        return real_get(process)
+
+    monkeypatch.setattr(store, "get", spy)
+    app = api.create_app(MagicMock(), None, setup={"helper": fake_helper,
+                                                   "hosts": lambda: {"testserver", "localhost", "127.0.0.1"}})
+    with TestClient(app, base_url="https://testserver") as client:
+        r = client.post(f"/setup/api/enterprise/users/{bob_id}", json={"display_name": "Bob B"},
+                        headers={"cookie": f"{sessions.SESSION_COOKIE}={raw}"})
+    assert r.status_code != 404, r.text
+    reached = [c for c in helper_calls if c.get("op") == "enterprise_user_op" and c.get("action") == "update"]
+    assert reached and reached[0].get("user_id") == bob_id, helper_calls
+    assert "helper" not in asked, asked
