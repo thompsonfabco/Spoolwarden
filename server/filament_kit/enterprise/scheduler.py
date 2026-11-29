@@ -11,7 +11,7 @@ import threading
 from datetime import datetime, timezone
 
 from .. import demo, event_sink
-from . import acme_client, certs, ldap_auth, policy, secrets_store, sessions, users
+from . import acme_client, certs, ldap_auth, policy, rbac, secrets_store, sessions, users
 
 log = logging.getLogger("filament_kit.enterprise.scheduler")
 
@@ -136,17 +136,39 @@ def _sync_ldap_users(pol: dict) -> int:
                 ldap_cfg,
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
+                # The DN stored at sign-in; a SCIM-provisioned record may hold a non-DN externalId instead.
+                user_dn=user.get("external_id") if "=" in (user.get("external_id") or "") else "",
             )
             synced += 1
             if status is None or not status.get("active", False):
                 try:
-                    users.update_user(user["id"], active=False)
-                except OSError as exc:
+                    users.update_user(user["id"], active=False, disabled_by="ldap_sync", deprovision=True)
+                except Exception as exc:  # noqa: BLE001 - the sessions are revoked whatever happened
                     log.warning("Could not mark LDAP user %s inactive (%s); revoking sessions anyway", user.get("username"), exc)
+                    event_sink.emit(
+                        "enterprise.user_changed",
+                        {"type": "hub", "id": user.get("username") or user["id"]},
+                        {"target": user.get("username") or user["id"], "action": "ldap_sync_disable_failed", "role": ""},
+                    )
                 sessions.revoke_user_sessions(user["id"])
             else:
                 new_role = status.get("role")
-                if new_role and new_role != user.get("role"):
+                if new_role and new_role != user.get("role") and rbac.is_admin_role(new_role):
+                    # A directory group never grants an admin-class role; the current role is kept.
+                    log.warning(
+                        "Scheduled LDAP sync refused admin-class role %s for %s; role kept",
+                        new_role,
+                        user.get("username"),
+                    )
+                    event_sink.emit(
+                        "enterprise.user_changed",
+                        {"type": "hub", "id": user.get("username") or user["id"]},
+                        {"target": user.get("username") or user["id"], "action": "ldap_sync_admin_refused", "role": new_role},
+                    )
+                elif new_role and new_role != user.get("role") and rbac.is_admin_role(user.get("role") or ""):
+                    # An admin-class role given on the Hub is only taken away on the Hub (as at SSO sign-in).
+                    log.info("Scheduled LDAP sync keeps the Hub-given role of %s", user.get("username"))
+                elif new_role and new_role != user.get("role"):
                     try:
                         users.update_user(user["id"], role=new_role)
                     except OSError as exc:
@@ -167,6 +189,10 @@ def run_once() -> dict:
     if demo.is_on():
         return {"skipped": "demo"}
     pol = policy.load_policy()
+    try:
+        users.migrate_federated_ids()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Federated account id migration failed: %s", exc)
     cert_alert = _check_cert_expiry()
     acme_renewed = _check_acme_renewal(pol)
     ldap_synced = _sync_ldap_users(pol)

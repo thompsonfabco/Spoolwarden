@@ -6101,7 +6101,7 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
 
 
 def cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, rotate-master-key, clear-allowlist, revoke-all-sessions."""
+    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
@@ -6188,6 +6188,20 @@ def cmd_enterprise(args) -> int:
             sessions.clear_rate_limits()
         output.emit({"unlocked": True})
         output.result("Emergency unlock complete.")
+        return 0
+
+    if sub == "enable-local-accounts":
+        stop = _confirm("Turn local account sign-in back on, so a local administrator can sign in?",
+                        "turning local accounts on", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        pol = policy.load_policy()
+        pol["toggles"]["local_accounts"] = True
+        policy.save_policy(pol)
+        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                        {"setting": "local_accounts", "state": "on"})
+        output.emit({"local_accounts": True})
+        output.result("Local account sign-in is on again.")
         return 0
 
     if sub == "reset-mfa":
@@ -7035,6 +7049,8 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   'Disable login requirement in enterprise policy (root)', '(none)'),
  ('`enterprise emergency-unlock [-y]`',
   'Emergency recovery: disable login and revoke sessions (root)', '(none)'),
+ ('`enterprise enable-local-accounts [-y]`',
+  'Break-glass: turn local account sign-in back on (root)', '(none)'),
  ('`enterprise reset-mfa <username>`',
   'Clear MFA enrollment for a local or SSO user (root)', '(none)'),
  ('`enterprise rotate-master-key [-y]`',
@@ -7710,6 +7726,8 @@ def _build_parser():
     _add_yes(ent_dl)
     ent_eu = entsub.add_parser("emergency-unlock", help="emergency recovery: disable login and revoke sessions (root)")
     _add_yes(ent_eu)
+    ent_ela = entsub.add_parser("enable-local-accounts", help="break-glass: turn local account sign-in back on (root)")
+    _add_yes(ent_ela)
     ent_rm = entsub.add_parser("reset-mfa", help="clear MFA enrollment for a user (root)")
     ent_rm.add_argument("username", help="username whose MFA to reset")
     ent_rk = entsub.add_parser("rotate-master-key", help="rotate the enterprise secrets master key (root)")

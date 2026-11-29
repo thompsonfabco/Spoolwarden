@@ -1280,23 +1280,33 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not rbac.is_subset_of(target_role, caller_role):
                 return "cannot create user with role exceeding caller permissions"
+            if rbac.is_admin_role(target_role) and caller_role != "administrator":
+                return "only an administrator may assign an administrator-class role"
         elif action in ("update", "delete", "set_password"):
             target = _resolve_target_user_optional(users, req)
             if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
                 return "cannot manage user whose role exceeds caller permissions"
+            if target is not None and caller_role != "administrator" and rbac.is_admin_role(target.get("role") or ""):
+                return "only an administrator may manage an administrator-class account"
             if action == "update" and req.get("role") is not None:
                 new_role = req.get("role")
                 if not isinstance(new_role, str) or not rbac.is_subset_of(new_role, caller_role):
                     return "cannot assign role exceeding caller permissions"
+                if rbac.is_admin_role(new_role) and caller_role != "administrator":
+                    return "only an administrator may assign an administrator-class role"
     elif op == "enterprise_mfa_reset":
         target = _resolve_target_user_optional(users, req)
         if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
             return "cannot reset MFA for user whose role exceeds caller permissions"
+        if target is not None and caller_role != "administrator" and rbac.is_admin_role(target.get("role") or ""):
+            return "only an administrator may manage an administrator-class account"
     elif op == "enterprise_service_account_op":
         if action == "create":
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not target_role.strip() or not rbac.is_subset_of(target_role.strip(), caller_role):
                 return "cannot create service account with role exceeding caller permissions"
+            if caller_role != "administrator" and rbac.is_admin_role(target_role.strip()):
+                return "only an administrator may give a service account an administrator-class role"
         elif action == "revoke":
             sa_id = req.get("sa_id")
             if isinstance(sa_id, str) and sa_id.strip():
@@ -1313,6 +1323,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
         if action == "delete" and role_id:
             if rbac.get_role(role_id) is not None and not rbac.is_subset_of(role_id, caller_role):
                 return "cannot delete role exceeding caller permissions"
+            if rbac.get_role(role_id) is not None and caller_role != "administrator" and rbac.is_admin_role(role_id):
+                return "only an administrator may delete an administrator-class role"
         elif action == "create":
             sections = req.get("sections")
             functions = req.get("functions") if req.get("functions") is not None else req.get("overrides")
@@ -1329,11 +1341,15 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
                 }
                 if not rbac.is_subset_of(cand_perms, caller_role):
                     return "cannot create role with permissions exceeding caller permissions"
+                if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
+                    return "only an administrator may create an administrator-class role"
         elif action == "update" and role_id:
             existing = rbac.get_role(role_id)
             if existing is not None:
                 if not rbac.is_subset_of(role_id, caller_role):
                     return "cannot modify role exceeding caller permissions"
+                if caller_role != "administrator" and rbac.is_admin_role(role_id):
+                    return "only an administrator may change an administrator-class role"
                 sections = req.get("sections")
                 functions = req.get("functions") if "functions" in req else req.get("overrides")
                 if (sections is None or isinstance(sections, dict)) and (functions is None or isinstance(functions, dict)):
@@ -1358,6 +1374,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
                     }
                     if not rbac.is_subset_of(cand_perms, caller_role):
                         return "cannot update role with permissions exceeding caller permissions"
+                    if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
+                        return "only an administrator may make a role administrator-class"
     return None
 
 
@@ -1786,12 +1804,16 @@ def _enterprise_service_account_op(req: dict) -> dict:
             created_by = req.get("created_by")
             if created_by is not None and not isinstance(created_by, str):
                 raise Refused(400, "created_by must be a string", field="created_by")
+            owner_id = req.get("owner_id")
+            if owner_id is not None and not isinstance(owner_id, str):
+                raise Refused(400, "owner_id must be a string", field="owner_id")
             raw_token, pub = service_accounts.create_service_account(
                 name,
                 role.strip(),
                 expires_in_days=expires_in_days,
                 allowed_cidrs=list(raw_cidrs) if raw_cidrs is not None else None,
                 created_by=created_by or "",
+                owner_id=owner_id or "",
             )
             return {"token": raw_token, "service_account": pub}
         sa_id = _text(req, "sa_id", 128, word=True)

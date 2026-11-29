@@ -730,8 +730,10 @@ def exchange_and_verify(
     display_name = str(claims.get("name") or "").strip()
     role = _map_role(groups, cfg)
 
+    from .users import federated_external_id
+
     return {
-        "external_id": sub,
+        "external_id": federated_external_id(iss, sub),
         "username": username,
         "display_name": display_name,
         "email": email,

@@ -65,9 +65,11 @@ def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
     if not use_ssl and not starttls and not allow_insecure and not _is_loopback_host(host):
         raise LdapError("LDAP requires LDAPS or StartTLS")
     verify_tls = bool(cfg.get("verify_tls", True))
+    # The certificate must name the configured host: ldap3 compares against `valid_names` explicitly.
     tls = ldap3.Tls(
         validate=ssl.CERT_REQUIRED if verify_tls else ssl.CERT_NONE,
         ca_certs_data=ca_pem.strip() or None,
+        valid_names=[host] if host else None,
     )
     return ldap3.Server(url, use_ssl=use_ssl, tls=tls, get_info=ldap3.NONE), use_ssl
 
@@ -89,7 +91,8 @@ def _open_connection(
         if not allow_insecure and not _is_loopback_host(host):
             raise LdapError("LDAP requires LDAPS or StartTLS")
         log.warning("LDAP connection is using cleartext ldap:// without StartTLS")
-    kwargs: dict = {"auto_bind": False}
+    # Referrals are never followed: a referral would send the bind credentials to another server.
+    kwargs: dict = {"auto_bind": False, "auto_referrals": False}
     if bind_dn:
         kwargs["user"] = bind_dn
         kwargs["password"] = bind_pw
@@ -249,13 +252,41 @@ def authenticate_ldap(
     }
 
 
+_LOCKED_ATTRS = ("userAccountControl", "nsAccountLock", "pwdAccountLockedTime")
+
+
+def _normalize_dn(dn: str) -> str:
+    return ",".join(part.strip() for part in (dn or "").strip().lower().split(","))
+
+
+def _entry_disabled(entry) -> bool:
+    """True when the directory marks the account disabled: AD `userAccountControl` bit 2, 389-DS/FreeIPA
+    `nsAccountLock`, or OpenLDAP ppolicy `pwdAccountLockedTime`."""
+    uac_vals = _entry_attr(entry, "userAccountControl")
+    if uac_vals:
+        try:
+            if int(uac_vals[0]) & 2:
+                return True
+        except ValueError:
+            pass
+    if any(v.strip().lower() == "true" for v in _entry_attr(entry, "nsAccountLock")):
+        return True
+    return any(v.strip() for v in _entry_attr(entry, "pwdAccountLockedTime"))
+
+
 def sync_user_status(
     username: str,
     cfg: dict,
     bind_pw: str = "",
     ca_pem: str = "",
+    *,
+    user_dn: str = "",
 ) -> dict | None:
-    """Check if an LDAP user still exists and is enabled, returning updated profile/role or None if removed."""
+    """Check if an LDAP user still exists and is enabled, returning updated profile/role or None if removed.
+
+    With `user_dn` (the DN stored at sign-in) the entry found must have that DN: a reused username that now
+    names a different directory entry counts as removed.
+    """
     demo.stop()
     clean_user = (username or "").strip()
     if not clean_user:
@@ -273,7 +304,7 @@ def sync_user_status(
     user_filter_tpl = cfg.get("user_filter") or "(&(objectClass=person)(uid={username}))"
     search_filter = user_filter_tpl.replace("{username}", _escape_filter_chars(clean_user))
     group_attr = (cfg.get("group_attr") or "memberOf").strip()
-    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", "userAccountControl"]))
+    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", *_LOCKED_ATTRS]))
 
     try:
         conn = _open_connection(
@@ -294,8 +325,11 @@ def sync_user_status(
                 raise LdapError("Ambiguous LDAP user match")
 
             entry = entries[0]
-            user_dn = str(entry.entry_dn or "").strip()
-            groups = _resolve_groups(conn, entry, user_dn, base_dn, cfg)
+            found_dn = str(entry.entry_dn or "").strip()
+            if user_dn and _normalize_dn(found_dn) != _normalize_dn(user_dn):
+                log.warning("LDAP sync: %r now names a different entry; treating the stored account as removed", clean_user)
+                return None
+            groups = _resolve_groups(conn, entry, found_dn, base_dn, cfg)
         finally:
             conn.unbind()
     except LdapError:
@@ -303,13 +337,7 @@ def sync_user_status(
     except LDAPException as exc:
         raise LdapError(f"LDAP user sync failed: {exc}") from exc
 
-    active = True
-    uac_vals = _entry_attr(entry, "userAccountControl")
-    if uac_vals:
-        try:
-            active = (int(uac_vals[0]) & 2) == 0
-        except ValueError:
-            pass
+    active = not _entry_disabled(entry)
 
     display_vals = _entry_attr(entry, "displayName") or _entry_attr(entry, "cn")
     mail_vals = _entry_attr(entry, "mail")

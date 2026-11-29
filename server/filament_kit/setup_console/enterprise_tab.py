@@ -377,6 +377,8 @@ async def _external_user_login(page, source: str, ext: dict, cfg: dict) -> dict:
                 email=ext.get("email", ""),
             )
         )
+    if source in ("saml", "oidc"):
+        await anyio.to_thread.run_sync(users.migrate_federated_ids)
     existing = await anyio.to_thread.run_sync(users.get_by_username, ext["username"])
     if existing is None or not existing.get("active", True) or existing.get("source") != source:
         raise Refused(401, "Account not provisioned or disabled")
@@ -509,6 +511,9 @@ def routes(page) -> list[tuple]:
         if pol_arg is not None:
             req["policy"] = pol_arg
         req.update(sections_arg)
+        # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
+        # (the kit writes the external user store; the root helper cannot).
+        await anyio.to_thread.run_sync(users.migrate_federated_ids)
         r = await page._helper(req)
         saved_pol = r.get("policy") or {}
         _emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
@@ -525,6 +530,10 @@ def routes(page) -> list[tuple]:
             raise Refused(404, f"user {uid!r} not found")
         if not await anyio.to_thread.run_sync(rbac.is_subset_of, target.get("role", ""), caller.get("role", "")):
             raise Refused(403, "cannot modify a user with higher permissions than your own")
+        if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(
+            rbac.is_admin_role, target.get("role", "")
+        ):
+            raise Refused(403, "only an administrator may manage an administrator-class account")
 
     # ---------- users ----------
     async def users_list(request, body):
@@ -543,6 +552,8 @@ def routes(page) -> list[tuple]:
             target_role = role or "viewer"
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, target_role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
+            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, target_role):
+                raise Refused(403, "only an administrator may assign an administrator-class role")
         email = _str_field(body, "email", max_len=256)
         active = _bool_field(body, "active")
         if active is None:
@@ -573,6 +584,8 @@ def routes(page) -> list[tuple]:
         if caller is not None and role is not None:
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
+            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, role):
+                raise Refused(403, "only an administrator may assign an administrator-class role")
         email = _str_field(body, "email", max_len=256)
         active = _bool_field(body, "active")
         if active is None:
@@ -712,6 +725,11 @@ def routes(page) -> list[tuple]:
             cand_perms = _effective_candidate_perms(merged_sections, merged_functions)
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, cand_perms, caller.get("role", "")):
                 raise Refused(403, "cannot grant permissions exceeding your own role")
+            if caller.get("role") != "administrator" and (
+                rbac.is_admin_permissions(cand_perms)
+                or (existing is not None and await anyio.to_thread.run_sync(rbac.is_admin_role, existing["id"]))
+            ):
+                raise Refused(403, "only an administrator may create or change an administrator-class role")
         r = await page._helper({
             "op": "enterprise_role_op",
             "action": action,
@@ -735,6 +753,10 @@ def routes(page) -> list[tuple]:
                 rbac.is_subset_of, existing["id"], caller.get("role", "")
             ):
                 raise Refused(403, "cannot delete a role with higher permissions than your own")
+            if existing is not None and caller.get("role") != "administrator" and await anyio.to_thread.run_sync(
+                rbac.is_admin_role, existing["id"]
+            ):
+                raise Refused(403, "only an administrator may delete an administrator-class role")
         await page._helper({
             "op": "enterprise_role_op",
             "action": "delete",
@@ -879,6 +901,18 @@ def routes(page) -> list[tuple]:
         def _run_test():
             pol = policy.load_policy()
             cfg = dict(pol.get("ldap") or {})
+            # The stored bind password goes only to the stored server with the stored TLS settings and bind DN;
+            # pointing the test anywhere else needs the password typed again.
+            redirected = any(
+                new is not None and new != cfg.get(key)
+                for key, new in (("url", url), ("verify_tls", verify_tls), ("starttls", starttls), ("bind_dn", bind_dn))
+            )
+            if redirected and bind_password is None:
+                raise Refused(
+                    400,
+                    "bind_password is required when testing a server URL, TLS setting or bind DN other than the saved ones",
+                    field="bind_password",
+                )
             if url is not None:
                 cfg["url"] = url
             if starttls is not None:
@@ -897,8 +931,14 @@ def routes(page) -> list[tuple]:
 
         try:
             details = await anyio.to_thread.run_sync(_run_test)
-        except ldap_auth.LdapError as e:
+        except (ldap_auth.LdapError, Refused) as e:
+            _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"}, {"provider": "ldap", "action": "test_failed"})
+            page.audit(request, "enterprise LDAP connection test failed")
+            if isinstance(e, Refused):
+                raise
             raise Refused(400, str(e)) from e
+        _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"}, {"provider": "ldap", "action": "tested"})
+        page.audit(request, "enterprise LDAP connection tested")
         return {"ok": True, "reachable": True, "details": details}
 
     async def saml_save(request, body):
@@ -932,6 +972,8 @@ def routes(page) -> list[tuple]:
         await _check_sso_roles_subset(request, default_role, group_map, body.get("group_rules"))
         if enabled is True and not idp_sso_url:
             raise Refused(400, "idp_sso_url is required when SAML is enabled", field="idp_sso_url")
+        if enabled is True and not idp_entity_id:
+            raise Refused(400, "idp_entity_id is required when SAML is enabled", field="idp_entity_id")
         for url_field, url_val in (("idp_sso_url", idp_sso_url), ("idp_slo_url", idp_slo_url)):
             if url_val:
                 try:
@@ -963,6 +1005,9 @@ def routes(page) -> list[tuple]:
         if enabled is not None:
             req["toggles"] = {"saml_sso": enabled}
         if saml_patch or enabled is not None:
+            # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
+            # (the kit writes the external user store; the root helper cannot).
+            await anyio.to_thread.run_sync(users.migrate_federated_ids)
             await page._helper(req)
         _emit("enterprise.sso_changed", {"type": "hub", "id": "saml"}, {"provider": "saml", "action": "saved"})
         page.audit(request, "enterprise SAML configuration saved")
@@ -980,6 +1025,9 @@ def routes(page) -> list[tuple]:
             parsed = await anyio.to_thread.run_sync(saml_auth.parse_idp_metadata, metadata_xml)
         except saml_auth.SamlError as e:
             raise Refused(400, str(e), field="metadata_xml") from e
+        # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
+        # (the kit writes the external user store; the root helper cannot).
+        await anyio.to_thread.run_sync(users.migrate_federated_ids)
         await page._helper({
             "op": "enterprise_policy_set",
             "code": body.get("code", ""),
@@ -1285,6 +1333,8 @@ def routes(page) -> list[tuple]:
         if caller is not None:
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
+            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, role):
+                raise Refused(403, "only an administrator may give a service account an administrator-class role")
         req: dict = {
             "op": "enterprise_service_account_op",
             "action": "create",
@@ -1292,6 +1342,7 @@ def routes(page) -> list[tuple]:
             "name": name,
             "role": role,
             "created_by": caller.get("username", "") if caller else "",
+            "owner_id": caller.get("id", "") if caller else "",
         }
         if expires_days is not None:
             req["expires_in_days"] = expires_days
@@ -1376,6 +1427,9 @@ def routes(page) -> list[tuple]:
         if enabled is not None:
             req["toggles"] = {"oidc_sso": enabled}
         if oidc_patch or enabled is not None:
+            # Claim bare SAML/OIDC account ids under the issuer configured now, before this change can switch it
+            # (the kit writes the external user store; the root helper cannot).
+            await anyio.to_thread.run_sync(users.migrate_federated_ids)
             await page._helper(req)
         if client_secret is not None:
             s_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "oidc_client_secret"}
@@ -1966,6 +2020,9 @@ def _auth_endpoints(page) -> list[tuple]:
         return _pkce_consent_reply(
             {"id": pub_user["id"], "username": pub_user["username"], "role": pub_user["role"]},
             client_type, code_challenge, redirect_uri, state,
+            auth_method=str(sess.get("auth_method") or ""),
+            saml_name_id=str(sess.get("saml_name_id") or ""),
+            saml_session_index=str(sess.get("saml_session_index") or ""),
         )
 
     async def saml_metadata(request: Request):
@@ -2177,7 +2234,12 @@ def _auth_endpoints(page) -> list[tuple]:
 
         if pkce_entry is not None and not mfa_enroll_needed:
             redirect_uri, code_challenge, state, client_type = pkce_entry
-            resp = _pkce_consent_reply(user, client_type, code_challenge, redirect_uri, state)
+            resp = _pkce_consent_reply(
+                user, client_type, code_challenge, redirect_uri, state,
+                auth_method="saml",
+                saml_name_id=str(ext.get("name_id") or ""),
+                saml_session_index=str(ext.get("session_index") or ""),
+            )
             resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="none")
             return resp
 
@@ -2189,7 +2251,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 client_ip=page._client_key(request),
                 user_agent=request.headers.get("user-agent", ""),
                 mfa_enroll_required=mfa_enroll_needed,
-                saml_name_id=str(ext.get("external_id") or ""),
+                saml_name_id=str(ext.get("name_id") or ""),
                 saml_session_index=str(ext.get("session_index") or ""),
             )
         )
@@ -2731,7 +2793,8 @@ def _auth_endpoints(page) -> list[tuple]:
         _emit("auth.login", {"type": "hub", "id": username}, {"method": "oidc", "ip": page._client_key(request), "surface": "setup"})
         page.audit(request, f"user {username} signed in via OIDC")
         if redirect_uri and code_challenge and not mfa_enroll_needed:
-            resp = _pkce_consent_reply(user, client_type, code_challenge, redirect_uri, pkce_state)
+            resp = _pkce_consent_reply(user, client_type, code_challenge, redirect_uri, pkce_state,
+                                       auth_method="oidc")
             resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
             return resp
         raw_token, sess = await anyio.to_thread.run_sync(
@@ -2836,7 +2899,21 @@ def auth_routes(page) -> list[Route]:
                 q = request.query_params
                 start = _int_field(q.get("startIndex"), "startIndex", minimum=1) or 1
                 count = _int_field(q.get("count"), "count", minimum=1) or 100
-                res = await anyio.to_thread.run_sync(lambda: scim.list_users_response(start_index=start, count=count))
+                flt = q.get("filter")
+                try:
+                    res = await anyio.to_thread.run_sync(
+                        lambda: scim.list_users_response(start_index=start, count=count, filter_expr=flt)
+                    )
+                except scim.ScimError as e:
+                    return JSONResponse(
+                        {
+                            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                            "scimType": "invalidFilter",
+                            "detail": str(e),
+                            "status": "400",
+                        },
+                        400,
+                    )
                 return JSONResponse(res, status_code=200)
             try:
                 body = await http_body.read_json_object(request, MAX_BODY, allow_empty=False)
