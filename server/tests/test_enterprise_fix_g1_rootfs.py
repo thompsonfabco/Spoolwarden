@@ -409,3 +409,149 @@ def test_f059d_the_backup_unit_is_hardened():
     assert d.get("SystemCallArchitectures") == "native"
     assert "ProtectSystem" not in d and "User" not in d
     assert d["ExecStart"] == "/opt/filament-kit/backup.sh"
+
+
+# ---------------------------------------------------------------- rework 02: F-040 fallback, X-01 walk, X-02 pairing
+
+
+def _sub(kit) -> Path:
+    d = kit / "state" / "sub"
+    d.mkdir()
+    (d / "a.json").write_text("{}\n")
+    os.chmod(d / "a.json", 0o644)
+    os.chmod(d, 0o700)
+    return d
+
+
+def _swap_for_link(d: Path, target: Path) -> None:
+    os.rename(d, d.with_name(d.name + ".moved"))
+    d.symlink_to(target, target_is_directory=True)
+
+
+def test_f003_a_folder_item_swapped_for_a_link_at_apply_time_is_not_chmodded(kit, victim):
+    d = _sub(kit)
+    z = backup.create()
+    assert backup.restore(z, yes=True, run=_apply_plants(lambda: _swap_for_link(d, victim.dir))) == 0
+    assert stat.S_IMODE(os.stat(victim.dir).st_mode) == 0o755, "root chmodded the victim folder through the link"
+
+
+def test_f003_a_file_below_a_folder_swapped_for_a_link_is_not_chmodded(kit, victim):
+    d = _sub(kit)
+    (victim.dir / "a.json").write_text("root\n")
+    os.chmod(victim.dir / "a.json", 0o600)
+    z = backup.create()
+    assert backup.restore(z, yes=True, run=_apply_plants(lambda: _swap_for_link(d, victim.dir))) == 0
+    assert stat.S_IMODE(os.stat(victim.dir / "a.json").st_mode) == 0o600, "root chmodded a file below a linked folder"
+
+
+def test_f001_root_never_reads_through_a_linked_state_dir(kit, victim, monkeypatch):
+    (victim.dir / "sessions.xml").write_text("<sessions/>\n")
+    _ent(kit).symlink_to(victim.dir, target_is_directory=True)
+    _fake_root(monkeypatch)
+    with pytest.raises(OSError):
+        sessions.list_sessions()
+
+
+def test_f040_the_revoke_fallback_never_removes_a_file_through_a_linked_state_dir(kit, victim, monkeypatch):
+    """The state folder swapped for a link after the folder swap (a service-user process still alive): the restore
+    must not delete or write anything in the link's target."""
+    sessions.create_session(_admin(), kind="browser")
+    z = backup.create()
+    (victim.dir / "sessions.xml").write_text("root's file\n")
+    real = backup._carry_event_ids
+
+    def plant(last):
+        real(last)
+        _swap_for_link(_ent(kit), victim.dir)
+    monkeypatch.setattr(backup, "_carry_event_ids", plant)
+    backup.restore(z, yes=True, run=_apply_plants(lambda: None))
+    assert (victim.dir / "sessions.xml").read_text() == "root's file\n", \
+        "root removed a file through the linked state/enterprise"
+
+
+def test_f040_a_damaged_store_is_removed_through_the_folder_descriptor(kit):
+    _ent(kit).mkdir(parents=True, exist_ok=True)
+    (_ent(kit) / "sessions.xml").write_bytes(b"<not xml")
+    z = backup.create()
+    assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0
+    raw = policy._read_nofollow(_ent(kit) / "sessions.xml")
+    assert b"<not xml" not in raw
+
+
+def test_x01_the_backup_walk_never_reads_through_a_folder_swapped_during_the_walk(kit, victim, monkeypatch):
+    import zipfile
+    st = kit / "state"
+    (st / "a").mkdir()
+    (st / "a" / "a.json").write_text("{}\n")
+    (st / "b").mkdir()
+    (st / "b" / "b.json").write_text("{}\n")
+    (victim.dir / "shadow").write_text("root:HASH\n")
+    real = backup._excluded
+
+    def hook(name, rel):
+        if rel == "a/a.json" and not (st / "b.moved").exists():
+            _swap_for_link(st / "b", victim.dir)
+        return real(name, rel)
+    monkeypatch.setattr(backup, "_excluded", hook)
+    z = backup.create()
+    with zipfile.ZipFile(z) as zf:
+        names = zf.namelist()
+    assert not [n for n in names if n.endswith("/b/shadow")], "root copied a file of root's through the swapped folder"
+    assert "files/var/lib/filament-kit/a/a.json" in names
+
+
+def test_x01_the_backup_walk_never_reads_a_hard_linked_file(kit, victim):
+    import zipfile
+    os.link(victim.file, kit / "state" / "shadow.json")
+    z = backup.create()
+    with zipfile.ZipFile(z) as zf:
+        assert "files/var/lib/filament-kit/shadow.json" not in zf.namelist(), "root copied a hard link to root's file"
+        assert "files/var/lib/filament-kit/devices.json" in zf.namelist()
+
+
+def test_x02_root_printer_report_never_writes_into_a_linked_printer_folder(kit, victim, monkeypatch):
+    from filament_kit.bridge import printer_report
+    pr = kit / "state" / "printers"
+    pr.mkdir()
+    (pr / "SERIAL123").symlink_to(victim.dir, target_is_directory=True)
+    calls = _fake_root(monkeypatch)
+    try:
+        printer_report.save("SERIAL123", b"<report/>\n", None)
+    except OSError:
+        pass
+    assert list(victim.dir.iterdir()) == [], f"root wrote into the link's target: {list(victim.dir.iterdir())}"
+    assert not _hits(calls, victim)
+
+
+def test_x02_root_pairing_writers_refuse_a_linked_folder_and_a_hard_link(kit, victim, monkeypatch):
+    from filament_kit import pairing
+    st = kit / "state"
+    (st / "linked").symlink_to(victim.dir, target_is_directory=True)
+    os.link(victim.file, st / "hard.lock")
+    calls = _fake_root(monkeypatch)
+    for attempt in (lambda: pairing._write_atomic(st / "linked" / "x.xml", b"<x/>\n", 0o644, state_owned=True),
+                    lambda: pairing.open_lock(st / "linked" / "x.lock").close(),
+                    lambda: pairing.open_lock(st / "hard.lock").close(),
+                    lambda: pairing.make_state_dir(st / "linked" / "deeper"),
+                    lambda: pairing.give_to_state_owner(st / "hard.lock")):
+        try:
+            attempt()
+        except OSError:
+            pass
+    assert list(victim.dir.iterdir()) == [], f"root wrote into the link's target: {list(victim.dir.iterdir())}"
+    assert not _hits(calls, victim), f"root changed a file of root's: {_hits(calls, victim)}"
+
+
+def test_x02_root_pairing_writers_still_hand_new_files_and_folders_to_the_state_owner(kit, monkeypatch):
+    from filament_kit import pairing
+    st = kit / "state"
+    calls = _fake_root(monkeypatch)
+    pairing.make_state_dir(st / "printers" / "S1")
+    pairing._write_atomic(st / "printers" / "S1" / "r.xml", b"<r/>\n", 0o644, state_owned=True)
+    pairing.open_lock(st / "printers" / "S1" / "r.lock").close()
+    owner = (os.stat(st).st_uid, os.stat(st).st_gid)
+    given = {c[2] for c in calls if c[0] == "fchown" and c[3:] == owner}
+    for p in (st / "printers", st / "printers" / "S1", st / "printers" / "S1" / "r.xml", st / "printers" / "S1" / "r.lock"):
+        assert _ident(p) in given, f"{p.name} was not handed to the state owner"
+    assert (st / "printers" / "S1" / "r.xml").read_bytes() == b"<r/>\n"
+    assert stat.S_IMODE(os.stat(st / "printers" / "S1" / "r.xml").st_mode) == 0o644
