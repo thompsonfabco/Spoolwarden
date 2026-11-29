@@ -555,3 +555,91 @@ def test_x02_root_pairing_writers_still_hand_new_files_and_folders_to_the_state_
         assert _ident(p) in given, f"{p.name} was not handed to the state owner"
     assert (st / "printers" / "S1" / "r.xml").read_bytes() == b"<r/>\n"
     assert stat.S_IMODE(os.stat(st / "printers" / "S1" / "r.xml").st_mode) == 0o644
+
+
+# ---------------------------------------------------------------- rework 02 (lead ruling): X-g1-04, X-g1-05
+
+
+def test_x04_root_report_cleanup_never_removes_files_through_a_folder_swapped_after_the_write(kit, victim, monkeypatch):
+    from filament_kit.bridge import printer_report
+    d = kit / "state" / "printers" / "SERIAL123"
+    d.mkdir(parents=True)
+    for i in range(printer_report.KEEP + 2):       # root's own report-named files in the link's target
+        (victim.dir / f"printer-report-unknown-2020010{i}-000000.xml").write_text("root\n")
+    real = printer_report._write_atomic
+
+    def write_then_swap(path, data, mode, state_owned=False):
+        real(path, data, mode, state_owned)
+        _swap_for_link(d, victim.dir)
+    monkeypatch.setattr(printer_report, "_write_atomic", write_then_swap)
+    _fake_root(monkeypatch)
+    try:
+        printer_report.save("SERIAL123", b"<report/>\n", None)
+    except OSError:
+        pass
+    assert len(list(victim.dir.iterdir())) == printer_report.KEEP + 2, "root removed files through the linked folder"
+
+
+def test_x04_root_report_cleanup_still_keeps_the_last_ones(kit, monkeypatch):
+    from filament_kit.bridge import printer_report
+    d = kit / "state" / "printers" / "SERIAL123"
+    d.mkdir(parents=True)
+    for i in range(printer_report.KEEP + 2):
+        (d / f"printer-report-unknown-2020010{i}-000000.xml").write_text("old\n")
+    _fake_root(monkeypatch)
+    printer_report.save("SERIAL123", b"<report/>\n", None)
+    kept = sorted(p.name for p in d.iterdir())
+    assert len(kept) == printer_report.KEEP and kept[0] == "printer-report-unknown-20200103-000000.xml"
+
+
+def _nightly_tar_commands() -> tuple[str, list[str]]:
+    """backup.sh and each of its tar commands, continuation lines joined."""
+    text = (ROOT / "install" / "backup.sh").read_text(encoding="utf-8")
+    cmds, cur = [], None
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if cur is None and ln.startswith("tar "):
+            cur = ln
+        elif cur is not None:
+            cur += " " + ln
+        if cur is not None and not cur.endswith("\\"):
+            cmds.append(cur)
+            cur = None
+    return text, cmds
+
+
+def test_x05_the_nightly_tar_never_follows_links_and_leaves_hard_links_out_when_the_kernel_allows_them():
+    text, cmds = _nightly_tar_commands()
+    assert len(cmds) == 2
+    for cmd in cmds:
+        assert cmd.startswith("tar -czf ") and "-C / " in cmd, cmd
+        words = cmd.split()
+        for flag in ("-h", "--dereference", "--hard-dereference", "-T", "--files-from", "--no-recursion", "-L"):
+            assert flag not in words and not any(w.startswith(flag + "=") for w in words), (flag, cmd)
+    assert "/proc/sys/fs/protected_hardlinks" in text and "-links +1" in text
+    assert '--no-wildcards --exclude-from="$hardlinked" --wildcards' in text
+
+
+@pytest.mark.skipif(shutil.which("tar") is None, reason="GNU tar")
+def test_x05_the_hard_link_exclusion_shape_works_with_gnu_tar(tmp_path):
+    import subprocess
+    import tarfile
+    root = tmp_path / "root"
+    st = root / "var" / "lib" / "filament-kit"
+    (st / "profiles" / "builds").mkdir(parents=True)
+    (st / "devices.json").write_text("[]\n")
+    (st / "profiles" / "builds" / "b1.tmp").write_text("half\n")
+    (tmp_path / "shadow").write_text("root:HASH\n")
+    os.link(tmp_path / "shadow", st / "we[ird]*name.json")
+    (st / "link").symlink_to(tmp_path, target_is_directory=True)
+    lst = tmp_path / "hardlinked.txt"
+    lst.write_text("var/lib/filament-kit/we[ird]*name.json\n")
+    out = tmp_path / "o.tar.gz"
+    subprocess.run(["tar", "-czf", str(out), "--exclude=var/lib/filament-kit/profiles/builds/*.tmp", "--no-wildcards",
+                    f"--exclude-from={lst}", "--wildcards", "-C", str(root), "var/lib/filament-kit"], check=True)
+    with tarfile.open(out) as tf:
+        members = {m.name: m for m in tf.getmembers()}
+    assert "var/lib/filament-kit/devices.json" in members
+    assert "var/lib/filament-kit/we[ird]*name.json" not in members
+    assert "var/lib/filament-kit/profiles/builds/b1.tmp" not in members
+    assert members["var/lib/filament-kit/link"].issym() and not any(n.endswith("/shadow") for n in members)
