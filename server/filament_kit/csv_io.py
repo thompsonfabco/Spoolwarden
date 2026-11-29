@@ -299,7 +299,7 @@ def _event_text(ev: dict) -> str:
     return text or title
 
 
-def _export_activity(*, days: float = 30) -> str:
+def _export_activity(*, days: float = 30, exclude_prefixes: tuple[str, ...] = ()) -> str:
     try:
         days_val = float(days)
     except (TypeError, ValueError):
@@ -322,6 +322,12 @@ def _export_activity(*, days: float = 30) -> str:
         since_id = last_id
 
     all_events.reverse()
+    prefixes = tuple(exclude_prefixes)
+    if prefixes:
+        all_events = [
+            ev for ev in all_events
+            if not str(ev.get("kind") or ev.get("type") or "").startswith(prefixes)
+        ]
     rows = [
         (
             ev.get("at") or "",
@@ -456,6 +462,7 @@ def export_csv(
     sm: Spoolman | None = None,
     printers_mgr: Any = None,
     st: storage.Storage | None = None,
+    exclude_prefixes: tuple[str, ...] = (),
 ) -> str:
     """Generate a UTF-8 CSV string for one of the 8 supported export sets."""
     if export_set not in EXPORT_SETS:
@@ -467,7 +474,7 @@ def export_csv(
     if export_set == "recent":
         return _export_recent()
     if export_set == "activity":
-        return _export_activity(days=days)
+        return _export_activity(days=days, exclude_prefixes=exclude_prefixes)
     if export_set == "printers":
         return _export_printers(printers_mgr=printers_mgr, sm=sm)
     if export_set == "lines":

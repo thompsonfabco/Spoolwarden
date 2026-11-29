@@ -310,7 +310,7 @@ def _units(mods: Iterable[str]) -> dict[str, str]:
     return out
 
 
-def _walk(w: _Writer) -> None:
+def _walk(w: _Writer, *, encrypted: bool = True) -> None:
     for name, base in roots():
         try:
             st = os.lstat(base)
@@ -336,6 +336,8 @@ def _walk(w: _Writer) -> None:
                 rel = f"{rel_dir}/{f}" if rel_dir else f
                 full = Path(dirpath) / f
                 if _excluded(name, rel):
+                    continue
+                if not encrypted and name == "etc/filament-kit" and rel == "enterprise/master.key":
                     continue
                 fst = os.lstat(full)
                 if not os.path.isfile(full) or os.path.islink(full):
@@ -402,7 +404,7 @@ def create(dest: Path | None = None, *, prefix: str = PREFIX, now: float | None 
                     step("Copying the Spoolman database")
                     _spoolman_copy(w, scratch_dir)
                     step("Collecting the settings and pairings")
-                    _walk(w)
+                    _walk(w, encrypted=encrypted)
                     step("Writing the zip")
                     w.finish(kit=__version__, created=time.time() if now is None else now, mods=mods,
                              units=_units(mods), source="made")
@@ -425,7 +427,7 @@ def create(dest: Path | None = None, *, prefix: str = PREFIX, now: float | None 
     return out
 
 
-def from_daily(tar_path: Path, out) -> None:
+def from_daily(tar_path: Path, out, *, encrypted: bool = False) -> None:
     """A daily `<date>.tar.gz` (install/backup.sh) as the same zip, written to the file object `out`, for a download.
     The tar names no kit version: the version that runs here made it, at most `keep_days` ago."""
     w = _Writer(out)
@@ -444,6 +446,8 @@ def from_daily(tar_path: Path, out) -> None:
                 continue
             rel = name[len(root) + 1:]
             if rel and (_excluded(root, rel) or _bad_rel(rel)):
+                continue
+            if not encrypted and root == "etc/filament-kit" and rel == "enterprise/master.key":
                 continue
             if m.isdir():
                 w.folder(root, rel, m.mode, m.uname, m.gname)
@@ -512,11 +516,11 @@ def open_for_download(name: str, password: str | None = None) -> tuple[int, str]
                 if pwd is None:
                     raise BackupError(str(wrong)) from None
                 with open(zip_plain, "wb") as zfh:
-                    from_daily(tar_plain, zfh)
+                    from_daily(tar_plain, zfh, encrypted=True)
                 with open(zip_plain, "rb") as in_fh:
                     backup_crypt.encrypt_stream(in_fh, tmp, pwd)
         else:
-            from_daily(path, tmp)
+            from_daily(path, tmp, encrypted=False)
         tmp.flush()
         fd = os.dup(tmp.fileno())
     finally:
@@ -729,12 +733,19 @@ def _policy(it: Item, folder: tuple[int, int, int] | None = None) -> tuple[str, 
     if it.kind == "root":
         return "root", "root", 0o755
     if it.kind == "dir":
+        if it.root == "etc/filament-kit" and (it.path == "enterprise" or it.path.startswith("enterprise/")):
+            return "root", "filament-kit", 0o750
         return "root", "root", 0o700
-    if it.root == "etc/filament-kit" and "/" not in it.path:
-        if it.path in SERVICE_READS:
-            return "root", "filament-kit", SERVICE_READS[it.path]
-        if it.path in WORLD_READS:
-            return "root", "root", WORLD_READS[it.path]
+    if it.root == "etc/filament-kit":
+        if it.path.startswith("enterprise/"):
+            if it.path == "enterprise/csr_key.pem":
+                return "root", "root", 0o600
+            return "root", "filament-kit", 0o640
+        if "/" not in it.path:
+            if it.path in SERVICE_READS:
+                return "root", "filament-kit", SERVICE_READS[it.path]
+            if it.path in WORLD_READS:
+                return "root", "root", WORLD_READS[it.path]
     return "root", "root", 0o600
 
 

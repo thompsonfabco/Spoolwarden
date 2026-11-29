@@ -8,7 +8,7 @@ import ssl
 from pathlib import Path
 
 from .. import config, demo, pairing
-from . import users
+from . import policy, users
 from .policy import _read_nofollow, _write_atomic
 
 _PEM_CERT_RE = re.compile(rb"-----BEGIN CERTIFICATE-----\s+.*?\s+-----END CERTIFICATE-----", re.DOTALL)
@@ -84,7 +84,7 @@ def _key_type_label(pub) -> str:
 def _backup_existing(path: Path) -> None:
     data = _read_nofollow(path, max_bytes=4 * 1024 * 1024)
     if data:
-        mode = 0o600 if path.name == "key.pem" else 0o644
+        mode = 0o640 if path.name == "key.pem" else 0o644
         _write_atomic(path.with_name(path.name + ".bak"), data, mode)
 
 
@@ -156,6 +156,9 @@ def cert_renew_self(extra_dns: tuple[str, ...] | list[str] = (), days: int = 398
         extra_dns=list(extra_dns),
         days=days,
     )
+    key_data = _read_nofollow(_key_path(), max_bytes=4 * 1024 * 1024)
+    if key_data:
+        _write_atomic(_key_path(), key_data, 0o640)
     info = cert_info()
     if days > 398:
         info["warning"] = "Lifetime exceeds 398 days; modern browsers may reject"
@@ -228,17 +231,30 @@ def _verify_leaf_strength(leaf) -> None:
 
 def _verify_chain_signatures(certs: list) -> None:
     from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, padding, rsa
 
+    now = dt.datetime.now(dt.timezone.utc)
     for idx in range(len(certs) - 1):
         child = certs[idx]
         issuer = certs[idx + 1]
         try:
             bc = issuer.extensions.get_extension_for_class(x509.BasicConstraints).value
-            if not bc.ca:
-                raise CertError(f"Chain certificate at index {idx + 1} is not a CA (BasicConstraints ca=False)")
-        except x509.ExtensionNotFound:
-            pass
+        except x509.ExtensionNotFound as exc:
+            raise CertError(f"Chain certificate at index {idx + 1} is missing BasicConstraints extension") from exc
+        if not bc.ca:
+            raise CertError(f"Chain certificate at index {idx + 1} is not a CA (BasicConstraints ca=False)")
+
+        if _not_before_utc(issuer) > now:
+            raise CertError(f"Chain certificate at index {idx + 1} is not yet valid")
+        if _not_after_utc(issuer) < now:
+            raise CertError(f"Chain certificate at index {idx + 1} is expired")
+        if child.issuer != issuer.subject:
+            raise CertError(f"Certificate chain issuer/subject mismatch at index {idx}")
+
+        sig_hash = issuer.signature_hash_algorithm
+        if isinstance(sig_hash, (hashes.SHA1, hashes.MD5)):
+            raise CertError(f"Weak signature hash algorithm on chain certificate at index {idx + 1}: {sig_hash.name}")
 
         pub = issuer.public_key()
         try:
@@ -331,24 +347,37 @@ def cert_upload(
     _backup_existing(_cert_path())
     _backup_existing(_key_path())
     _write_atomic(_cert_path(), combined_cert, 0o644)
-    _write_atomic(_key_path(), normalized_key, 0o600)
+    _write_atomic(_key_path(), normalized_key, 0o640)
     if used_csr_key:
         _csr_key_path().unlink(missing_ok=True)
     return cert_info()
 
 
+def _mtls_ca_path() -> Path:
+    return config.paths().etc / "enterprise" / "mtls_ca.pem"
+
+
 def cert_ca_bundle(pem_or_none: str | bytes | None) -> None:
-    """Validate and store or delete the enterprise CA bundle secret."""
+    """Validate and store or delete the enterprise CA bundle secret and mTLS CA file."""
+    mtls_path = _mtls_ca_path()
     if pem_or_none is None:
+        if policy.get_toggles().get("mtls_enabled"):
+            raise CertError("Disable mtls_enabled before removing the Enterprise CA bundle")
         users.delete_secret("ca_bundle")
+        mtls_path.unlink(missing_ok=True)
         return
     raw = _to_bytes(pem_or_none)
     text = raw.decode("utf-8", errors="strict").strip()
     if not text:
+        if policy.get_toggles().get("mtls_enabled"):
+            raise CertError("Disable mtls_enabled before removing the Enterprise CA bundle")
         users.delete_secret("ca_bundle")
+        mtls_path.unlink(missing_ok=True)
         return
     _load_pem_certs(raw)
-    users.set_secret("ca_bundle", text + "\n")
+    bundle = text + "\n"
+    users.set_secret("ca_bundle", bundle)
+    _write_atomic(mtls_path, bundle.encode("utf-8"), 0o644)
 
 
 def check_cert_expiry_alerts(thresholds: tuple[int, ...] = (30, 14, 7)) -> dict | None:
@@ -369,10 +398,10 @@ def check_cert_expiry_alerts(thresholds: tuple[int, ...] = (30, 14, 7)) -> dict 
 
 
 def mtls_ssl_context(ca_pem: str) -> ssl.SSLContext | None:
-    """Build an optional-client-cert SSLContext trusting `ca_pem`, or None if empty."""
+    """Build a client-cert-requiring SSLContext trusting `ca_pem`, or None if empty."""
     if not ca_pem or not ca_pem.strip():
         return None
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.verify_mode = ssl.CERT_OPTIONAL
+    ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.load_verify_locations(cadata=ca_pem)
     return ctx

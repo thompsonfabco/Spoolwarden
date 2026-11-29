@@ -70,7 +70,7 @@ run_as_user() { exec runuser -u filament-kit -- "$BIN" ${SWITCHES[@]+"${SWITCHES
 
 case "${1:-}" in
     config | cert | certificate | modules | features | remote | update | uninstall | station | weigh-station \
-        | setup-code | logs)
+        | setup-code | logs | enterprise)
         run_as_root "$@"
         ;;
 esac

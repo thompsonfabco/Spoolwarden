@@ -57,11 +57,17 @@ trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
 # Skipped: data that is downloaded again (the uploaded Bambu system presets, earlier library versions),
 # half-written builds, and the backup password itself.
 # --acls/--xattrs: the web unit's grants (filament_kit/web_access.py) come back with a restore
+tar_excludes=(
+    --exclude='etc/filament-kit/backup_password'
+    --exclude='var/lib/filament-kit/profiles/live/system'
+    --exclude='var/lib/filament-kit/library/versions'
+    --exclude='var/lib/filament-kit/profiles/builds/*.tmp'
+)
+if [ ! -s /etc/filament-kit/backup_password ]; then
+    tar_excludes+=(--exclude='etc/filament-kit/enterprise/master.key')
+fi
 tar -czf "$tmp" --acls --xattrs \
-    --exclude='etc/filament-kit/backup_password' \
-    --exclude='var/lib/filament-kit/profiles/live/system' \
-    --exclude='var/lib/filament-kit/library/versions' \
-    --exclude='var/lib/filament-kit/profiles/builds/*.tmp' \
+    "${tar_excludes[@]}" \
     -C "$work" . -C / "${paths[@]}"
 
 rc=0
@@ -72,6 +78,12 @@ if [ "$rc" -eq 0 ]; then
     mv -f "$tmp.enc" "$out"
     encrypted=true
 elif [ "$rc" -eq 2 ]; then
+    if [ -s /etc/filament-kit/backup_password ]; then
+        tar -czf "$tmp" --acls --xattrs \
+            "${tar_excludes[@]}" \
+            --exclude='etc/filament-kit/enterprise/master.key' \
+            -C "$work" . -C / "${paths[@]}"
+    fi
     out="$base"
     mv -f "$tmp" "$out"
     encrypted=false

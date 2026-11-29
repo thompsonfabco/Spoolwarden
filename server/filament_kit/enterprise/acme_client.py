@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import ipaddress
 import json
+import socket
 import ssl
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -18,7 +21,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.x509.oid import NameOID
 
-from . import certs, users
+from .. import config
+from . import certs, policy, users
 
 _DEFAULT_TIMEOUT = 30
 _POLL_INTERVAL = 0.5
@@ -26,6 +30,7 @@ _MAX_POLLS = 60
 
 _challenge_lock = threading.Lock()
 _challenges: dict[str, str] = {}
+_ORIG_URLOPEN = urllib.request.urlopen
 
 
 class AcmeError(RuntimeError):
@@ -73,9 +78,18 @@ def _jwk_thumbprint(account_key: ec.EllipticCurvePrivateKey) -> str:
     return _b64u(hashlib.sha256(canonical).digest())
 
 
+def _fallback_account_key_path():
+    return config.paths().state / "enterprise" / "acme_account.pem"
+
+
 def ensure_account_key() -> ec.EllipticCurvePrivateKey:
     """Load or generate and persist the ACME EC P-256 account key."""
     raw = users.get_secret("acme_account_key")
+    if not raw:
+        try:
+            raw = _fallback_account_key_path().read_text(encoding="utf-8")
+        except OSError:
+            raw = None
     if raw:
         key = serialization.load_pem_private_key(raw.encode("utf-8"), password=None)
         if not isinstance(key, ec.EllipticCurvePrivateKey):
@@ -88,7 +102,10 @@ def ensure_account_key() -> ec.EllipticCurvePrivateKey:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode("ascii")
-    users.set_secret("acme_account_key", pem)
+    try:
+        users.set_secret("acme_account_key", pem)
+    except OSError:
+        policy._write_atomic(_fallback_account_key_path(), pem.encode("ascii"), 0o600)
     return key
 
 
@@ -96,6 +113,127 @@ def _build_ssl_context(ca_pem: str) -> ssl.SSLContext | None:
     if ca_pem and ca_pem.strip():
         return ssl.create_default_context(cadata=ca_pem)
     return None
+
+
+_LINK_LOCAL_V4 = ipaddress.ip_network("169.254.0.0/16")
+_CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_disallowed_acme_ip(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    allow_private_ip: bool = False,
+) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return (
+        addr.is_loopback
+        or addr.is_link_local
+        or addr.is_unspecified
+        or addr.is_multicast
+        or (isinstance(addr, ipaddress.IPv4Address) and addr in _LINK_LOCAL_V4)
+        or (
+            not allow_private_ip
+            and (
+                addr.is_private
+                or not addr.is_global
+                or (isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_V4)
+            )
+        )
+    )
+
+
+def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise AcmeError(f"ACME URL must use https:// scheme: {url!r}")
+    host = parsed.hostname
+    if not host:
+        raise AcmeError(f"ACME URL is missing hostname: {url!r}")
+    port = parsed.port or 443
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise AcmeError(f"Failed to resolve ACME host {host!r}: {exc}") from exc
+    if not infos:
+        raise AcmeError(f"ACME host {host!r} resolved to no addresses")
+    pinned_ip: str | None = None
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip_str = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            addr = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise AcmeError(f"Invalid resolved IP {ip_str!r} for ACME host {host!r}") from exc
+        if _is_disallowed_acme_ip(addr, allow_private_ip=allow_private_ip):
+            raise AcmeError(f"ACME URL resolves to disallowed IP address {ip_str!r}")
+        if pinned_ip is None:
+            pinned_ip = str(addr)
+    if pinned_ip is None:
+        raise AcmeError(f"ACME host {host!r} resolved to no usable addresses")
+    return pinned_ip
+
+
+def _validate_acme_url(url: str, *, allow_private_ip: bool = False) -> str:
+    _resolve_and_pin_ip(url, allow_private_ip=allow_private_ip)
+    return url
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port=None, *, pinned_ip: str, **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        sock = socket.create_connection(
+            (self._pinned_ip, self.port),
+            self.timeout,
+            self.source_address,
+        )
+        if self._tunnel_host:
+            server_hostname = self._tunnel_host
+            self.sock = sock
+            self._tunnel()
+        else:
+            server_hostname = self.host
+        self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, *, context: ssl.SSLContext | None, pinned_ip: str):
+        super().__init__(context=context)
+        self._pinned_ip = pinned_ip
+
+    def https_open(self, req):
+        return self.do_open(
+            lambda h, **kw: _PinnedHTTPSConnection(h, pinned_ip=self._pinned_ip, **kw),
+            req,
+            context=self._context,
+        )
+
+
+def _build_https_opener(ctx: ssl.SSLContext | None, *, pinned_ip: str | None = None) -> urllib.request.OpenerDirector:
+    """Build an HTTPS-only OpenerDirector without FileHandler, FTPHandler, or redirect handlers."""
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.UnknownHandler())
+    if pinned_ip:
+        opener.add_handler(_PinnedHTTPSHandler(context=ctx, pinned_ip=pinned_ip))
+    else:
+        opener.add_handler(urllib.request.HTTPSHandler(context=ctx))
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    return opener
+
+
+def _read_bounded(resp, limit: int = 512 * 1024) -> bytes:
+    try:
+        data = resp.read(limit + 1)
+    except TypeError:
+        data = resp.read()
+    if len(data) > limit:
+        raise AcmeError(f"ACME HTTP response exceeds {limit} bytes")
+    return data
 
 
 def _http_request(
@@ -106,6 +244,7 @@ def _http_request(
     body: bytes | None = None,
     ca_pem: str = "",
     http_client: Any = None,
+    allow_private_ip: bool = False,
 ) -> tuple[int, dict[str, str], bytes]:
     req_headers = dict(headers or {})
     if http_client is not None:
@@ -120,15 +259,26 @@ def _http_request(
             resp_body = resp_body.encode("utf-8")
         return int(status), norm_headers, resp_body or b""
 
+    pinned_ip = _resolve_and_pin_ip(url, allow_private_ip=allow_private_ip)
     req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
     ctx = _build_ssl_context(ca_pem)
+    opener = _build_https_opener(ctx, pinned_ip=pinned_ip) if urllib.request.urlopen is _ORIG_URLOPEN else None
     try:
-        with urllib.request.urlopen(req, timeout=_DEFAULT_TIMEOUT, context=ctx) as resp:
+        resp_ctx = (
+            opener.open(req, timeout=_DEFAULT_TIMEOUT)
+            if opener is not None
+            else urllib.request.urlopen(req, timeout=_DEFAULT_TIMEOUT, context=ctx)
+        )
+        with resp_ctx as resp:
             norm_headers = {k.lower(): v for k, v in resp.headers.items()}
-            return resp.status, norm_headers, resp.read()
+            return resp.status, norm_headers, _read_bounded(resp, 512 * 1024)
     except urllib.error.HTTPError as exc:
         norm_headers = {k.lower(): v for k, v in exc.headers.items()}
-        return exc.code, norm_headers, exc.read()
+        try:
+            err_body = exc.read(512 * 1024)
+        except TypeError:
+            err_body = exc.read()
+        return exc.code, norm_headers, err_body[: 512 * 1024]
     except urllib.error.URLError as exc:
         raise AcmeError(f"ACME HTTP request to {url} failed: {exc.reason}") from exc
 
@@ -161,6 +311,7 @@ def _jws_post(
     kid: str | None = None,
     ca_pem: str = "",
     http_client: Any = None,
+    allow_private_ip: bool = False,
 ) -> tuple[int, dict[str, str], bytes, str]:
     """Send an RFC 8555 ES256-signed JWS POST (or POST-as-GET when payload is None)."""
     current_nonce = nonce
@@ -194,6 +345,7 @@ def _jws_post(
             body=jws_body,
             ca_pem=ca_pem,
             http_client=http_client,
+            allow_private_ip=allow_private_ip,
         )
         next_nonce = headers.get("replay-nonce", current_nonce)
         if status == 400 and attempt == 0:
@@ -205,11 +357,29 @@ def _jws_post(
     raise AcmeError(f"ACME JWS POST to {url} failed after badNonce retry")
 
 
-def _fetch_nonce(new_nonce_url: str, *, ca_pem: str = "", http_client: Any = None) -> str:
-    status, headers, _ = _http_request("HEAD", new_nonce_url, ca_pem=ca_pem, http_client=http_client)
+def _fetch_nonce(
+    new_nonce_url: str,
+    *,
+    ca_pem: str = "",
+    http_client: Any = None,
+    allow_private_ip: bool = False,
+) -> str:
+    status, headers, _ = _http_request(
+        "HEAD",
+        new_nonce_url,
+        ca_pem=ca_pem,
+        http_client=http_client,
+        allow_private_ip=allow_private_ip,
+    )
     nonce = headers.get("replay-nonce")
     if not nonce:
-        status, headers, _ = _http_request("GET", new_nonce_url, ca_pem=ca_pem, http_client=http_client)
+        status, headers, _ = _http_request(
+            "GET",
+            new_nonce_url,
+            ca_pem=ca_pem,
+            http_client=http_client,
+            allow_private_ip=allow_private_ip,
+        )
         nonce = headers.get("replay-nonce")
     if not nonce or status >= 400:
         raise AcmeError(f"Failed to obtain ACME Replay-Nonce from {new_nonce_url} (status {status})")
@@ -247,6 +417,7 @@ def _poll_order(
     target_statuses: tuple[str, ...],
     ca_pem: str = "",
     http_client: Any = None,
+    allow_private_ip: bool = False,
 ) -> tuple[dict[str, Any], str]:
     current_nonce = nonce
     for _ in range(_MAX_POLLS):
@@ -258,6 +429,7 @@ def _poll_order(
             kid=kid,
             ca_pem=ca_pem,
             http_client=http_client,
+            allow_private_ip=allow_private_ip,
         )
         if status >= 400:
             raise AcmeError(f"ACME order poll failed ({status}): {body.decode('utf-8', 'ignore')}")
@@ -278,6 +450,8 @@ def obtain_certificate(
     ca_pem: str = "",
     *,
     http_client: Any = None,
+    install: bool = True,
+    allow_private_ip: bool = False,
 ) -> dict:
     """Obtain and install a TLS certificate via ACME v2 HTTP-01."""
     clean_domains = [str(d).strip() for d in domains if str(d).strip()]
@@ -286,7 +460,13 @@ def obtain_certificate(
 
     effective_ca = ca_pem if ca_pem else (users.get_secret("ca_bundle") or "")
 
-    status, _, dir_body = _http_request("GET", directory_url, ca_pem=effective_ca, http_client=http_client)
+    status, _, dir_body = _http_request(
+        "GET",
+        directory_url,
+        ca_pem=effective_ca,
+        http_client=http_client,
+        allow_private_ip=allow_private_ip,
+    )
     if status >= 400:
         raise AcmeError(f"Failed to fetch ACME directory ({status})")
     directory = _parse_json(dir_body, "directory")
@@ -294,7 +474,12 @@ def obtain_certificate(
         if not directory.get(key):
             raise AcmeError(f"ACME directory missing {key!r}")
 
-    nonce = _fetch_nonce(directory["newNonce"], ca_pem=effective_ca, http_client=http_client)
+    nonce = _fetch_nonce(
+        directory["newNonce"],
+        ca_pem=effective_ca,
+        http_client=http_client,
+        allow_private_ip=allow_private_ip,
+    )
     account_key = ensure_account_key()
     thumbprint = _jwk_thumbprint(account_key)
 
@@ -309,6 +494,7 @@ def obtain_certificate(
         nonce,
         ca_pem=effective_ca,
         http_client=http_client,
+        allow_private_ip=allow_private_ip,
     )
     if status >= 400:
         raise AcmeError(f"ACME account registration failed ({status}): {acct_body.decode('utf-8', 'ignore')}")
@@ -332,6 +518,7 @@ def obtain_certificate(
         kid=kid,
         ca_pem=effective_ca,
         http_client=http_client,
+        allow_private_ip=allow_private_ip,
     )
     if status >= 400:
         raise AcmeError(f"ACME newOrder failed ({status}): {order_body.decode('utf-8', 'ignore')}")
@@ -351,6 +538,7 @@ def obtain_certificate(
                 kid=kid,
                 ca_pem=effective_ca,
                 http_client=http_client,
+                allow_private_ip=allow_private_ip,
             )
             if status >= 400:
                 raise AcmeError(f"ACME authorization fetch failed ({status})")
@@ -377,6 +565,7 @@ def obtain_certificate(
                 kid=kid,
                 ca_pem=effective_ca,
                 http_client=http_client,
+                allow_private_ip=allow_private_ip,
             )
             if status >= 400:
                 raise AcmeError(f"ACME challenge trigger failed ({status}): {chal_body.decode('utf-8', 'ignore')}")
@@ -390,6 +579,7 @@ def obtain_certificate(
                 target_statuses=("ready", "valid"),
                 ca_pem=effective_ca,
                 http_client=http_client,
+                allow_private_ip=allow_private_ip,
             )
     finally:
         for token in registered_tokens:
@@ -408,6 +598,7 @@ def obtain_certificate(
             kid=kid,
             ca_pem=effective_ca,
             http_client=http_client,
+            allow_private_ip=allow_private_ip,
         )
         if status >= 400:
             raise AcmeError(f"ACME order finalize failed ({status}): {fin_body.decode('utf-8', 'ignore')}")
@@ -423,6 +614,7 @@ def obtain_certificate(
                 target_statuses=("valid",),
                 ca_pem=effective_ca,
                 http_client=http_client,
+                allow_private_ip=allow_private_ip,
             )
 
     cert_url = order.get("certificate")
@@ -437,14 +629,21 @@ def obtain_certificate(
         kid=kid,
         ca_pem=effective_ca,
         http_client=http_client,
+        allow_private_ip=allow_private_ip,
     )
     if status >= 400 or not cert_pem:
         raise AcmeError(f"ACME certificate download failed ({status})")
 
+    if not install:
+        return {
+            "cert_pem": cert_pem.decode("utf-8"),
+            "key_pem": priv_pem.decode("utf-8"),
+            "domains": list(clean_domains),
+        }
     return certs.cert_upload(cert_pem, key_pem=priv_pem)
 
 
-def renew_if_needed(cfg: dict, ca_pem: str = "") -> dict | None:
+def renew_if_needed(cfg: dict, ca_pem: str = "", *, install: bool = True) -> dict | None:
     """Renew the active certificate via ACME if `days_left <= renew_days_before`."""
     threshold = int(cfg.get("renew_days_before", 30))
     info = certs.cert_info()
@@ -453,4 +652,9 @@ def renew_if_needed(cfg: dict, ca_pem: str = "") -> dict | None:
     directory_url = str(cfg.get("directory_url", "")).strip()
     domains = list(cfg.get("domains") or [])
     email = str(cfg.get("email", "")).strip()
-    return obtain_certificate(directory_url, domains, email=email, ca_pem=ca_pem)
+    kwargs: dict = {"email": email, "ca_pem": ca_pem}
+    if not install:
+        kwargs["install"] = False
+    if cfg.get("allow_private_ip"):
+        kwargs["allow_private_ip"] = True
+    return obtain_certificate(directory_url, domains, **kwargs)

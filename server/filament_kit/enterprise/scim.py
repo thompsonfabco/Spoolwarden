@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hmac
 
-from . import rbac, users
+from . import policy, rbac, users
 
 SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
 SCIM_GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
@@ -130,7 +130,39 @@ def get_user_response(user_id: str) -> dict | None:
     return _to_scim_user(user)
 
 
-def create_user_from_scim(payload: dict, source: str = "saml") -> dict:
+def _validate_scim_role(role: str) -> None:
+    if rbac.get_role(role) is None:
+        raise ScimError(f"Unknown role: {role!r}")
+    if rbac.is_admin_role(role):
+        raise ScimError("SCIM cannot assign administrator or privileged admin/system roles")
+
+
+def _resolve_scim_source(payload: dict, explicit_source: str | None) -> str:
+    allowed = set(getattr(users, "VALID_SOURCES", ("local", "ldap", "saml", "oidc", "scim"))) - {"local"}
+    if explicit_source is not None:
+        cand = str(explicit_source).strip().lower()
+        if cand in allowed:
+            return cand
+        if cand == "local":
+            raise ScimError("SCIM cannot provision local accounts")
+        raise ScimError(f"Unsupported SCIM user source: {explicit_source!r}")
+    raw_src = payload.get("source")
+    if isinstance(raw_src, str) and raw_src.strip():
+        cand = raw_src.strip().lower()
+        if cand in allowed:
+            return cand
+        if cand == "local":
+            raise ScimError("SCIM cannot provision local accounts")
+        raise ScimError(f"Unsupported SCIM user source: {raw_src!r}")
+    toggles = policy.load_policy().get("toggles", {})
+    if toggles.get("oidc_sso"):
+        return "oidc"
+    if toggles.get("ldap_sso"):
+        return "ldap"
+    return "saml"
+
+
+def create_user_from_scim(payload: dict, source: str | None = None) -> dict:
     """Provision a user from a SCIM 2.0 User payload."""
     if not isinstance(payload, dict):
         raise ScimError("SCIM payload must be a JSON object")
@@ -142,8 +174,8 @@ def create_user_from_scim(payload: dict, source: str = "saml") -> dict:
     display_name = _extract_display_name(payload) or ""
     email = _extract_email(payload.get("emails")) or ""
     role = _extract_role(payload) or "viewer"
-    if rbac.get_role(role) is None:
-        raise ScimError(f"Unknown role: {role!r}")
+    _validate_scim_role(role)
+    resolved_source = _resolve_scim_source(payload, source)
 
     try:
         created = users.create_user(
@@ -152,7 +184,7 @@ def create_user_from_scim(payload: dict, source: str = "saml") -> dict:
             password=None,
             display_name=display_name,
             email=email,
-            source=source,
+            source=resolved_source,
             external_id=external_id,
         )
     except users.UserError as exc:
@@ -174,6 +206,9 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
     existing = users.get_user(user_id)
     if existing is None:
         return None
+    if existing.get("source") == "local":
+        raise ScimError("Cannot modify local accounts via SCIM")
+    _validate_scim_role(existing.get("role", ""))
 
     updates: dict = {}
 
@@ -242,8 +277,8 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
     else:
         _apply_attrs(payload)
 
-    if "role" in updates and rbac.get_role(updates["role"]) is None:
-        raise ScimError(f"Unknown role: {updates['role']!r}")
+    if "role" in updates:
+        _validate_scim_role(updates["role"])
 
     if not updates:
         return _to_scim_user(existing)
@@ -257,8 +292,12 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
 
 def delete_user_from_scim(user_id: str) -> bool:
     """Delete a user account and revoke all active sessions; return False if not found."""
-    if users.get_user(user_id) is None:
+    existing = users.get_user(user_id)
+    if existing is None:
         return False
+    if existing.get("source") == "local":
+        raise ScimError("Cannot modify local accounts via SCIM")
+    _validate_scim_role(existing.get("role", ""))
     try:
         users.delete_user(user_id)
     except users.UserError as exc:

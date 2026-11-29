@@ -17,6 +17,9 @@ from .. import alerts_api, config, events
 from ..spoolman import Spoolman, SpoolmanError
 
 
+_ENTERPRISE_ACTIVITY_PREFIXES = ("auth.", "enterprise.", "cert.")
+
+
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
 
@@ -42,13 +45,34 @@ def routes(page) -> list[tuple]:
             except ValueError as e:
                 raise Refused(400, str(e), field="since_at") from None
         client = (q.get("client") or "").strip()[:80]
+        hide_enterprise_audit = False
+        user = getattr(request.state, "enterprise_user", None)
+        if user is not None:
+            from .. import enterprise
+            from ..enterprise import policy, rbac
+
+            if enterprise.is_enabled():
+                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+                role = str(user.get("role") or "")
+                if toggles.get("rbac"):
+                    if not await anyio.to_thread.run_sync(rbac.allows, role, "enterprise.audit", rbac.RO):
+                        hide_enterprise_audit = True
+                elif toggles.get("multiuser_login"):
+                    if (role or "").strip().lower() != "administrator":
+                        hide_enterprise_audit = True
 
         def run() -> dict:
             return alerts_api.events_answer(since=since, since_at=since_at, wait=min(number(q, "wait", float) or 0, 5),
                                             kinds=q.get("kinds") or None, limit=number(q, "limit") or events.LIMIT_DEFAULT,
                                             alert=q.get("alert", "").lower() in ("1", "true", "yes"),
                                             callers=[f"client:{client}"] if client else [])
-        return await anyio.to_thread.run_sync(run)
+        res = await anyio.to_thread.run_sync(run)
+        if hide_enterprise_audit and isinstance(res, dict) and isinstance(res.get("events"), list):
+            res["events"] = [
+                ev for ev in res["events"]
+                if not str(ev.get("kind") or "").startswith(_ENTERPRISE_ACTIVITY_PREFIXES)
+            ]
+        return res
 
     async def alerts_get(request, body):
         return await anyio.to_thread.run_sync(alerts_api.alerts_view)

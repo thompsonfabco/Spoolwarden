@@ -4,8 +4,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
+import ipaddress
 import json
 import secrets
+import socket
 import ssl
 import time
 import urllib.error
@@ -23,7 +26,16 @@ from .policy import _locked_file, _read_nofollow, _write_atomic
 
 STATE_TTL_S = 600
 CLOCK_SKEW_S = 120
+MAX_STATE_ENTRIES = 1000
 SUPPORTED_ALGS = frozenset({"RS256", "ES256", "PS256"})
+_BLOCKED_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fe80::/10"),
+)
+_CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
 
 
 class OidcError(Exception):
@@ -61,25 +73,227 @@ def _ssl_context(ca_pem: str = "") -> ssl.SSLContext:
     return ctx
 
 
-def _open_request(req: urllib.request.Request, *, ca_pem: str = "", opener=None, timeout: float = 10.0):
+def _is_disallowed_ip(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    allow_private_ip: bool = False,
+) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_loopback
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+        or any(ip in net for net in _BLOCKED_NETS)
+        or (
+            not allow_private_ip
+            and (ip.is_private or not ip.is_global or ip in _CGNAT_V4)
+        )
+    )
+
+
+def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
+    """Validate an HTTPS OIDC URL, resolve all A/AAAA records, and return a pinned safe IP."""
+    parsed = urllib.parse.urlsplit((url or "").strip())
+    if parsed.scheme.lower() != "https":
+        raise OidcError("OIDC URL must start with https://")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise OidcError("OIDC URL is missing a hostname")
+    if host == "localhost" or host.endswith(".localhost"):
+        raise OidcError("OIDC URL cannot target loopback host")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _is_disallowed_ip(ip, allow_private_ip=allow_private_ip):
+            raise OidcError("OIDC URL cannot target loopback, link-local, private, or metadata address")
+        return str(ip)
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise OidcError(f"OIDC URL hostname resolution failed: {exc}") from exc
+    pinned_ip: str | None = None
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if _is_disallowed_ip(resolved_ip, allow_private_ip=allow_private_ip):
+            raise OidcError("OIDC URL resolves to a disallowed IP address")
+        if pinned_ip is None:
+            pinned_ip = str(resolved_ip)
+    if pinned_ip is None:
+        raise OidcError("OIDC URL hostname resolution failed: no usable IP address")
+    return pinned_ip
+
+
+def _validate_remote_url(url: str, *, allow_http: bool = False, allow_private_ip: bool = False) -> None:
+    if not allow_http:
+        _resolve_and_pin_ip(url, allow_private_ip=allow_private_ip)
+        return
+    parsed = urllib.parse.urlsplit((url or "").strip())
+    scheme = parsed.scheme.lower()
+    if scheme not in ("https", "http"):
+        raise OidcError("OIDC URL must start with https:// or http://")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise OidcError("OIDC URL is missing a hostname")
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port=None, *, pinned_ip: str, **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        sock = socket.create_connection(
+            (self._pinned_ip, self.port),
+            self.timeout,
+            self.source_address,
+        )
+        if self._tunnel_host:
+            server_hostname = self._tunnel_host
+            self.sock = sock
+            self._tunnel()
+        else:
+            server_hostname = self.host
+        self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(
+        self,
+        *,
+        context: ssl.SSLContext,
+        pinned_ips: dict[str, str],
+        allow_private_ip: bool = False,
+    ):
+        super().__init__(context=context)
+        self._pinned_ips = pinned_ips
+        self._allow_private_ip = allow_private_ip
+
+    def https_open(self, req):
+        host = (urllib.parse.urlsplit(req.full_url).hostname or "").strip().lower()
+        pinned_ip = self._pinned_ips.get(host)
+        if not pinned_ip:
+            pinned_ip = _resolve_and_pin_ip(req.full_url, allow_private_ip=self._allow_private_ip)
+            self._pinned_ips[host] = pinned_ip
+        return self.do_open(
+            lambda h, **kw: _PinnedHTTPSConnection(h, pinned_ip=pinned_ip, **kw),
+            req,
+            context=self._context,
+        )
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise OidcError(f"OIDC HTTP redirect ({code}) is not allowed for token requests")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, pinned_ips: dict[str, str] | None = None, *, allow_private_ip: bool = False):
+        super().__init__()
+        self._pinned_ips = pinned_ips if pinned_ips is not None else {}
+        self._allow_private_ip = allow_private_ip
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        pinned_ip = _resolve_and_pin_ip(newurl, allow_private_ip=self._allow_private_ip)
+        new_host = (urllib.parse.urlsplit(newurl).hostname or "").strip().lower()
+        if new_host:
+            self._pinned_ips[new_host] = pinned_ip
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_default_opener(
+    ca_pem: str = "",
+    *,
+    allow_redirects: bool = True,
+    pinned_ips: dict[str, str] | None = None,
+    allow_private_ip: bool = False,
+) -> urllib.request.OpenerDirector:
+    ctx = _ssl_context(ca_pem)
+    pins = pinned_ips if pinned_ips is not None else {}
+    director = urllib.request.OpenerDirector()
+    for handler in (
+        _PinnedHTTPSHandler(context=ctx, pinned_ips=pins, allow_private_ip=allow_private_ip),
+        urllib.request.HTTPDefaultErrorHandler(),
+        _SafeRedirectHandler(pins, allow_private_ip=allow_private_ip) if allow_redirects else _NoRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        director.add_handler(handler)
+    return director
+
+
+def _open_request(
+    req: urllib.request.Request,
+    *,
+    ca_pem: str = "",
+    opener=None,
+    timeout: float = 10.0,
+    allow_redirects: bool = True,
+    allow_private_ip: bool = False,
+):
     if opener is not None:
+        _validate_remote_url(req.full_url, allow_http=True, allow_private_ip=allow_private_ip)
         if hasattr(opener, "open"):
             return opener.open(req, timeout=timeout)
         return opener(req, timeout=timeout)
-    ctx = _ssl_context(ca_pem)
-    handler = urllib.request.HTTPSHandler(context=ctx)
-    return urllib.request.build_opener(handler).open(req, timeout=timeout)
+    pinned_ip = _resolve_and_pin_ip(req.full_url, allow_private_ip=allow_private_ip)
+    host = (urllib.parse.urlsplit(req.full_url).hostname or "").strip().lower()
+    return _build_default_opener(
+        ca_pem,
+        allow_redirects=allow_redirects,
+        pinned_ips={host: pinned_ip},
+        allow_private_ip=allow_private_ip,
+    ).open(req, timeout=timeout)
 
 
-def _fetch_json(url: str, *, ca_pem: str = "", opener=None, data: bytes | None = None, headers: dict | None = None) -> dict:
+def _read_bounded(resp, limit: int = 512 * 1024) -> bytes:
+    try:
+        data = resp.read(limit + 1)
+    except TypeError:
+        data = resp.read()
+    if len(data) > limit:
+        raise OidcError(f"OIDC HTTP response exceeds {limit} bytes")
+    return data
+
+
+def _fetch_json(
+    url: str,
+    *,
+    ca_pem: str = "",
+    opener=None,
+    data: bytes | None = None,
+    headers: dict | None = None,
+    allow_redirects: bool | None = None,
+    allow_private_ip: bool = False,
+) -> dict:
+    if allow_redirects is None:
+        allow_redirects = data is None
     req = urllib.request.Request(url, data=data, headers=headers or {"Accept": "application/json"})
     try:
-        with _open_request(req, ca_pem=ca_pem, opener=opener, timeout=10.0) as resp:
-            raw = resp.read()
+        with _open_request(
+            req,
+            ca_pem=ca_pem,
+            opener=opener,
+            timeout=10.0,
+            allow_redirects=allow_redirects,
+            allow_private_ip=allow_private_ip,
+        ) as resp:
+            raw = _read_bounded(resp, 512 * 1024)
+    except OidcError:
+        raise
     except urllib.error.HTTPError as exc:
         body = ""
         try:
-            body = exc.read().decode("utf-8", errors="replace")[:300]
+            try:
+                err_raw = exc.read(1024)
+            except TypeError:
+                err_raw = exc.read()
+            body = err_raw.decode("utf-8", errors="replace")[:300]
         except Exception:
             pass
         raise OidcError(f"OIDC HTTP {exc.code} from {url}: {body or exc.reason}") from exc
@@ -131,6 +345,13 @@ def _render_states_xml(states: dict[str, dict]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _cap_states(states: dict[str, dict], limit: int = MAX_STATE_ENTRIES) -> dict[str, dict]:
+    if len(states) <= limit:
+        return states
+    kept = sorted(states.items(), key=lambda item: float(item[1].get("expires_at", 0.0)), reverse=True)[:limit]
+    return dict(kept)
+
+
 def _store_flow(state: str, nonce: str, code_verifier: str, redirect_uri: str, now: float) -> None:
     path = _states_path()
     with _locked_file(path):
@@ -142,6 +363,7 @@ def _store_flow(state: str, nonce: str, code_verifier: str, redirect_uri: str, n
             "redirect_uri": redirect_uri,
             "expires_at": now + STATE_TTL_S,
         }
+        states = _cap_states(states)
         _write_atomic(path, _render_states_xml(states), 0o600)
 
 
@@ -152,19 +374,23 @@ def _pop_flow(state: str, now: float) -> dict | None:
     with _locked_file(path):
         states = _parse_states_xml(_read_nofollow(path))
         flow = states.pop(state, None)
-        states = {k: v for k, v in states.items() if now < v["expires_at"]}
+        states = _cap_states({k: v for k, v in states.items() if now < v["expires_at"]})
         _write_atomic(path, _render_states_xml(states), 0o600)
     if flow is None or now >= flow["expires_at"]:
         return None
     return flow
 
 
-def discover(issuer_url: str, ca_pem: str = "", *, opener=None) -> dict:
+def discover(issuer_url: str, ca_pem: str = "", *, opener=None, allow_private_ip: bool = False) -> dict:
     """Fetch and validate `<issuer_url>/.well-known/openid-configuration`."""
     base = (issuer_url or "").strip().rstrip("/")
-    if not base or not (base.startswith("https://") or base.startswith("http://")):
-        raise OidcError("OIDC issuer_url must start with https:// or http://")
-    doc = _fetch_json(f"{base}/.well-known/openid-configuration", ca_pem=ca_pem, opener=opener)
+    _validate_remote_url(base, allow_http=(opener is not None), allow_private_ip=allow_private_ip)
+    doc = _fetch_json(
+        f"{base}/.well-known/openid-configuration",
+        ca_pem=ca_pem,
+        opener=opener,
+        allow_private_ip=allow_private_ip,
+    )
     for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
         val = doc.get(key)
         if not isinstance(val, str) or not val.strip():
@@ -188,14 +414,22 @@ def build_auth_url(
         raise OidcError("OIDC redirect_uri is not configured")
 
     disc = discovery
+    allow_private_ip = bool(cfg.get("allow_private_ip", False))
     if disc is None:
         if cfg.get("authorization_endpoint"):
             disc = {"authorization_endpoint": cfg["authorization_endpoint"]}
         else:
-            disc = discover(str(cfg.get("issuer_url") or ""), ca_pem=ca_pem)
+            disc = discover(
+                str(cfg.get("issuer_url") or ""),
+                ca_pem=ca_pem,
+                allow_private_ip=allow_private_ip,
+            )
     auth_endpoint = str(disc.get("authorization_endpoint") or "").strip()
     if not auth_endpoint:
         raise OidcError("OIDC authorization_endpoint is missing")
+    parsed_auth = urllib.parse.urlsplit(auth_endpoint)
+    if parsed_auth.scheme.lower() != "https" or not parsed_auth.netloc:
+        raise OidcError("OIDC authorization_endpoint must start with https://")
 
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -351,11 +585,17 @@ def exchange_and_verify(
     if flow is None:
         raise OidcError("Invalid or expired OIDC state")
 
+    allow_private_ip = bool(cfg.get("allow_private_ip", False))
     token_endpoint = str(cfg.get("token_endpoint") or "").strip()
     jwks_uri = str(cfg.get("jwks_uri") or "").strip()
     expected_issuer = str(cfg.get("issuer_url") or "").strip().rstrip("/")
     if not token_endpoint or (jwks_override is None and not jwks_uri):
-        disc = discover(str(cfg.get("issuer_url") or ""), ca_pem=ca_pem, opener=opener)
+        disc = discover(
+            str(cfg.get("issuer_url") or ""),
+            ca_pem=ca_pem,
+            opener=opener,
+            allow_private_ip=allow_private_ip,
+        )
         token_endpoint = token_endpoint or str(disc["token_endpoint"])
         jwks_uri = jwks_uri or str(disc["jwks_uri"])
         if not expected_issuer and disc.get("issuer"):
@@ -381,6 +621,7 @@ def exchange_and_verify(
             "Accept": "application/json",
             "Content-Type": "application/x-www-form-urlencoded",
         },
+        allow_private_ip=allow_private_ip,
     )
     if token_resp.get("error"):
         desc = token_resp.get("error_description") or token_resp["error"]
@@ -389,7 +630,11 @@ def exchange_and_verify(
     if not isinstance(id_token, str) or not id_token:
         raise OidcError("OIDC token response missing id_token")
 
-    jwks = jwks_override if jwks_override is not None else _fetch_json(jwks_uri, ca_pem=ca_pem, opener=opener)
+    jwks = (
+        jwks_override
+        if jwks_override is not None
+        else _fetch_json(jwks_uri, ca_pem=ca_pem, opener=opener, allow_private_ip=allow_private_ip)
+    )
     _, claims = _verify_jwt_signature(id_token, jwks)
 
     # Validate standard OIDC ID token claims
@@ -401,7 +646,7 @@ def exchange_and_verify(
     if isinstance(aud, str):
         aud_ok = aud == client_id
     elif isinstance(aud, list):
-        aud_ok = client_id in aud and (len(aud) == 1 or claims.get("azp") in (None, client_id))
+        aud_ok = client_id in aud and (len(aud) == 1 or claims.get("azp") == client_id)
     else:
         aud_ok = False
     if not aud_ok:
@@ -437,7 +682,8 @@ def exchange_and_verify(
         groups = []
 
     email = str(claims.get("email") or "").strip()
-    username = str(claims.get("preferred_username") or email or sub).strip()
+    verified_email = email if claims.get("email_verified") is True else ""
+    username = str(claims.get("preferred_username") or verified_email or sub).strip()
     display_name = str(claims.get("name") or "").strip()
     role = _map_role(groups, cfg)
 

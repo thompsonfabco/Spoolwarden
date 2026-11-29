@@ -19,6 +19,11 @@ from . import (
     users,
 )
 
+try:
+    from . import scheduler
+except ImportError:  # pragma: no cover - optional during staged remediation
+    scheduler = None  # type: ignore[assignment]
+
 __all__ = [
     "acme_client",
     "certs",
@@ -28,6 +33,7 @@ __all__ = [
     "policy",
     "rbac",
     "saml_auth",
+    "scheduler",
     "scim",
     "secrets_store",
     "service_accounts",

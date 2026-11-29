@@ -1043,6 +1043,7 @@ def test_helper_ops_are_the_closed_list():
                                      "enterprise_get", "enterprise_policy_set", "enterprise_user_op",
                                      "enterprise_role_op", "enterprise_secret_set", "enterprise_auth_local",
                                      "enterprise_change_password", "enterprise_mfa_reset",
+                                     "enterprise_mfa_set", "enterprise_scim_op", "enterprise_saml_sp_key",
                                      "enterprise_service_account_op",
                                      "cert_info", "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle",
                                      "cert_acme_renew"}

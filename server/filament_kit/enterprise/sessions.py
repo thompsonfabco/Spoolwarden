@@ -18,6 +18,7 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from .. import config, demo
+from . import rbac
 from .policy import DEFAULTS, _locked_file, _read_nofollow, _write_atomic, load_policy
 
 SESSION_COOKIE = "fk_session"
@@ -45,6 +46,10 @@ def _sha256_hex(raw: str) -> str:
 def _strip_ctrl(val: str | None) -> str:
     """Strip XML-illegal ASCII control characters (ord < 0x20)."""
     return "".join(ch for ch in str(val or "") if ord(ch) >= 0x20)
+
+
+def _parse_bool_attr(val: str | None) -> bool:
+    return str(val or "").strip().lower() in ("1", "true", "yes")
 
 
 def _public_session(s: dict) -> dict:
@@ -95,7 +100,9 @@ def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict], list[dict]]
                 "sliding_s": int(el.attrib.get("sliding_s", str(DEFAULTS["sessions"]["client_sliding_s"]))),
                 "saml_name_id": el.attrib.get("saml_name_id", ""),
                 "saml_session_index": el.attrib.get("saml_session_index", ""),
-                "must_change_password": el.attrib.get("must_change_password", "false").lower() == "true",
+                "must_change_password": _parse_bool_attr(el.attrib.get("must_change_password", "0")),
+                "mfa_enrolled": _parse_bool_attr(el.attrib.get("mfa_enrolled", "0")),
+                "mfa_enroll_required": _parse_bool_attr(el.attrib.get("mfa_enroll_required", "false")),
             }
         )
 
@@ -161,7 +168,9 @@ def _render_sessions_xml(
             f"sliding_s={quoteattr(str(int(s['sliding_s'])))} "
             f"saml_name_id={quoteattr(_strip_ctrl(s.get('saml_name_id', '')))} "
             f"saml_session_index={quoteattr(_strip_ctrl(s.get('saml_session_index', '')))} "
-            f"must_change_password={quoteattr('true' if s.get('must_change_password') else 'false')}/>"
+            f"must_change_password={quoteattr('1' if s.get('must_change_password') else '0')} "
+            f"mfa_enrolled={quoteattr('1' if s.get('mfa_enrolled') else '0')} "
+            f"mfa_enroll_required={quoteattr('true' if s.get('mfa_enroll_required') else 'false')}/>"
         )
     for p in pkce_codes:
         lines.append(
@@ -204,6 +213,8 @@ def create_session(
     saml_name_id: str = "",
     saml_session_index: str = "",
     must_change_password: bool | None = None,
+    mfa_enrolled: bool | None = None,
+    mfa_enroll_required: bool = False,
 ) -> tuple[str, dict]:
     """Create a new browser or client session and return `(raw_token, session_dict)`."""
     if kind not in ("browser", "client"):
@@ -229,6 +240,7 @@ def create_session(
 
     user_id = str(user.get("id") or user.get("user_id") or "")
     must_chg = bool(user.get("must_change_password", False)) if must_change_password is None else bool(must_change_password)
+    mfa_enr = bool(user.get("mfa_enabled", False)) if mfa_enrolled is None else bool(mfa_enrolled)
     session = {
         "id": f"ses_{secrets.token_hex(8)}",
         "token_hash": _sha256_hex(raw_token),
@@ -249,6 +261,8 @@ def create_session(
         "saml_name_id": _strip_ctrl(saml_name_id),
         "saml_session_index": _strip_ctrl(saml_session_index),
         "must_change_password": must_chg,
+        "mfa_enrolled": mfa_enr,
+        "mfa_enroll_required": bool(mfa_enroll_required),
     }
 
     path = _sessions_path()
@@ -264,7 +278,7 @@ def create_session(
                 evict_ids = {s["id"] for s in user_sessions[: len(user_sessions) - max_sessions + 1]}
                 sessions = [s for s in sessions if s["id"] not in evict_ids]
         sessions.append(session)
-        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o600)
+        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
 
     return raw_token, _public_session(session)
 
@@ -277,7 +291,7 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
     now = time.time()
     path = _sessions_path()
 
-    with _locked_file(path):
+    with _locked_file(path, readonly=not touch):
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         before_count = len(sessions)
         active: list[dict] = []
@@ -290,7 +304,7 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
             active.append(s)
 
         changed = len(active) != before_count
-        if matched is not None and touch:
+        if matched is not None and touch and (now - matched["last_seen_at"] >= 60):
             matched["last_seen_at"] = now
             if matched["kind"] == "browser":
                 matched["idle_expires_at"] = min(matched["expires_at"], now + matched["idle_s"])
@@ -301,12 +315,66 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
                 matched["expires_at"] = new_exp
             changed = True
 
-        if changed:
+        if touch and changed:
             pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
             mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
-            _write_atomic(path, _render_sessions_xml(active, pkce_codes, mfa_challenges), 0o600)
+            _write_atomic(path, _render_sessions_xml(active, pkce_codes, mfa_challenges), 0o640)
 
-        return _public_session(matched) if matched is not None else None
+    if matched is None:
+        return None
+    out = _public_session(matched)
+    u = None
+    users_mod = None
+    user_store_unreadable = False
+    try:
+        from . import users as users_mod
+
+        u = users_mod.get_user(out["user_id"])
+    except (PermissionError, OSError):
+        user_store_unreadable = True
+        u = None
+    except Exception:
+        u = None
+    if not user_store_unreadable and u is None:
+        return None
+    if u is not None:
+        if not u.get("active", True):
+            return None
+        out["role"] = u["role"]
+        out["mfa_enrolled"] = bool(u.get("mfa_enabled", False))
+        out["must_change_password"] = bool(u.get("must_change_password", False))
+    elif user_store_unreadable:
+        out["mfa_enrolled"] = bool(matched.get("mfa_enrolled", False))
+        if matched.get("must_change_password"):
+            out["must_change_password"] = True
+
+    try:
+        pol = load_policy()
+    except Exception:
+        pol = None
+    if pol is not None:
+        toggles = pol.get("toggles", {})
+        if u is not None:
+            mfa_required = bool(
+                toggles.get("mfa_enabled")
+                or (toggles.get("mfa_require_all_local") and u.get("source") == "local")
+                or (toggles.get("mfa_require_admins") and rbac.is_admin_role(u.get("role", "")))
+            )
+            out["mfa_enroll_required"] = (not bool(u.get("mfa_enabled", False))) and mfa_required
+            max_age_days = int(pol.get("password", {}).get("max_age_days", 0) or 0)
+            if u.get("source") == "local" and users_mod.is_password_expired(u, max_age_days):
+                out["must_change_password"] = True
+        elif user_store_unreadable:
+            mfa_enrolled = bool(matched.get("mfa_enrolled", False))
+            if not mfa_enrolled and (
+                toggles.get("mfa_enabled")
+                or (toggles.get("mfa_require_all_local") and matched.get("auth_method") == "local")
+                or (toggles.get("mfa_require_admins") and rbac.is_admin_role(matched.get("role", "")))
+            ):
+                out["mfa_enroll_required"] = True
+            elif mfa_enrolled:
+                out["mfa_enroll_required"] = False
+    return out
 
 
 def revoke_session(session_id: str) -> bool:
@@ -317,7 +385,7 @@ def revoke_session(session_id: str) -> bool:
         kept = [s for s in sessions if s["id"] != session_id]
         if len(kept) == len(sessions):
             return False
-        _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o600)
+        _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o640)
         return True
 
 
@@ -331,9 +399,11 @@ def revoke_user_sessions(user_id: str, *, except_session_id: str | None = None) 
             for s in sessions
             if s["user_id"] != user_id or (except_session_id is not None and s["id"] == except_session_id)
         ]
+        kept_pkce = [p for p in pkce_codes if p["user_id"] != user_id]
+        kept_mfa = [c for c in mfa_challenges if c["user_id"] != user_id]
         removed = len(sessions) - len(kept)
-        if removed:
-            _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o600)
+        if removed or len(kept_pkce) != len(pkce_codes) or len(kept_mfa) != len(mfa_challenges):
+            _write_atomic(path, _render_sessions_xml(kept, kept_pkce, kept_mfa), 0o640)
         return removed
 
 
@@ -352,7 +422,7 @@ def revoke_sessions_by_saml(name_id: str, session_index: str = "") -> int:
             else:
                 kept.append(s)
         if removed:
-            _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o600)
+            _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o640)
         return removed
 
 
@@ -367,7 +437,58 @@ def clear_must_change_password(user_id: str) -> None:
                 s["must_change_password"] = False
                 changed = True
         if changed:
-            _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o600)
+            _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
+
+
+def clear_mfa_enroll_required(user_id: str) -> None:
+    """Clear `mfa_enroll_required` on all active sessions for `user_id`."""
+    path = _sessions_path()
+    with _locked_file(path):
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        changed = False
+        for s in sessions:
+            if s["user_id"] == user_id and s.get("mfa_enroll_required"):
+                s["mfa_enroll_required"] = False
+                changed = True
+        if changed:
+            _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
+
+
+def sync_user_sessions(
+    user_id: str,
+    *,
+    role: str | None = None,
+    mfa_enrolled: bool | None = None,
+    must_change_password: bool | None = None,
+) -> int:
+    """Update cached attributes on active sessions for `user_id` and return the count updated."""
+    if role is None and mfa_enrolled is None and must_change_password is None:
+        return 0
+    now = time.time()
+    path = _sessions_path()
+    with _locked_file(path):
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        updated = 0
+        for s in sessions:
+            if s["user_id"] != user_id or _is_expired(s, now):
+                continue
+            changed = False
+            if role is not None and s.get("role") != _strip_ctrl(role):
+                s["role"] = _strip_ctrl(role)
+                changed = True
+            if mfa_enrolled is not None and bool(s.get("mfa_enrolled", False)) != bool(mfa_enrolled):
+                s["mfa_enrolled"] = bool(mfa_enrolled)
+                if bool(mfa_enrolled):
+                    s["mfa_enroll_required"] = False
+                changed = True
+            if must_change_password is not None and bool(s.get("must_change_password", False)) != bool(must_change_password):
+                s["must_change_password"] = bool(must_change_password)
+                changed = True
+            if changed:
+                updated += 1
+        if updated:
+            _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
+        return updated
 
 
 def revoke_all_sessions() -> int:
@@ -376,8 +497,8 @@ def revoke_all_sessions() -> int:
     with _locked_file(path):
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         removed = len(sessions)
-        if removed:
-            _write_atomic(path, _render_sessions_xml([], pkce_codes, mfa_challenges), 0o600)
+        if removed or pkce_codes or mfa_challenges:
+            _write_atomic(path, _render_sessions_xml([], [], []), 0o640)
         return removed
 
 
@@ -385,7 +506,7 @@ def list_sessions(user_id: str | None = None) -> list[dict]:
     """Return active (non-expired) sessions, optionally filtered by `user_id`."""
     now = time.time()
     path = _sessions_path()
-    with _locked_file(path):
+    with _locked_file(path, readonly=True):
         sessions, _, _ = _parse_sessions_xml(_read_nofollow(path))
     return [
         _public_session(s)
@@ -420,7 +541,7 @@ def create_pkce_code(user: dict, client_type: str, code_challenge: str, redirect
         pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
         mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
         pkce_codes.append(entry)
-        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o600)
+        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
 
     return raw_code
 
@@ -429,6 +550,7 @@ def exchange_pkce_code(
     code: str,
     code_verifier: str,
     client_type: str | None = None,
+    redirect_uri: str | None = None,
 ) -> tuple[str, dict]:
     """Consume a single-use PKCE code, verify S256 `code_verifier`, and issue a client session."""
     if not code or not code_verifier:
@@ -452,12 +574,14 @@ def exchange_pkce_code(
                 continue  # single-use: always consume on lookup
             remaining.append(p)
         mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
-        _write_atomic(path, _render_sessions_xml(sessions, remaining, mfa_challenges), 0o600)
+        _write_atomic(path, _render_sessions_xml(sessions, remaining, mfa_challenges), 0o640)
 
     if matched is None:
         raise SessionError("Invalid or expired authorization code")
     if client_type is not None and matched["client_type"] != client_type:
         raise SessionError("client_type mismatch")
+    if redirect_uri is not None and redirect_uri != matched["redirect_uri"]:
+        raise SessionError("redirect_uri mismatch")
 
     try:
         digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
@@ -467,12 +591,28 @@ def exchange_pkce_code(
     if not hmac.compare_digest(expected, matched["code_challenge"]):
         raise SessionError("Invalid code_verifier")
 
+    from . import users
+
+    u = users.get_user(matched["user_id"])
+    if u is None or u.get("active") is not True:
+        raise SessionError("Account is disabled or missing")
+    pol = load_policy()
+    max_age_days = int(pol.get("password", {}).get("max_age_days", 0) or 0)
+    expired = users.is_password_expired(u, max_age_days)
     user_stub = {
-        "id": matched["user_id"],
-        "username": matched["username"],
-        "role": matched["role"],
+        "id": u["id"],
+        "username": u["username"],
+        "role": u["role"],
+        "mfa_enabled": bool(u.get("mfa_enabled", False)),
     }
-    return create_session(user_stub, kind="client", auth_method="pkce")
+    return create_session(
+        user_stub,
+        kind="client",
+        auth_method="pkce",
+        policy=pol,
+        must_change_password=bool(u.get("must_change_password")) or expired,
+        mfa_enrolled=bool(u.get("mfa_enabled", False)),
+    )
 
 
 def create_mfa_challenge(
@@ -504,8 +644,33 @@ def create_mfa_challenge(
         pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
         mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
         mfa_challenges.append(entry)
-        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o600)
+        _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
     return raw_token
+
+
+def peek_mfa_challenge(token: str) -> dict | None:
+    """Validate an MFA challenge token without consuming it, returning its payload or None if invalid/expired."""
+    if not isinstance(token, str) or not token:
+        return None
+    target_hash = _sha256_hex(token)
+    now = time.time()
+    path = _sessions_path()
+
+    matched: dict | None = None
+    with _locked_file(path, readonly=True):
+        _, _, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        for c in mfa_challenges:
+            if now >= c["expires_at"]:
+                continue
+            if hmac.compare_digest(c["token_hash"], target_hash):
+                matched = c
+                break
+
+    if matched is None:
+        return None
+    out = copy.deepcopy(matched)
+    out.pop("token_hash", None)
+    return out
 
 
 def consume_mfa_challenge(token: str) -> dict | None:
@@ -529,7 +694,7 @@ def consume_mfa_challenge(token: str) -> dict | None:
             remaining.append(c)
         if matched is not None or len(remaining) != len(mfa_challenges):
             pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
-            _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, remaining), 0o600)
+            _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, remaining), 0o640)
 
     if matched is None:
         return None
@@ -559,4 +724,18 @@ def check_ip_rate_limit(ip: str, bucket: str, max_hits: int, window_s: int) -> i
             stale_keys = [k for k, v in _RATE_LIMIT_BUCKETS.items() if not v or v[-1] <= cutoff]
             for k in stale_keys:
                 del _RATE_LIMIT_BUCKETS[k]
+            if len(_RATE_LIMIT_BUCKETS) > 4096:
+                overflow = len(_RATE_LIMIT_BUCKETS) - 4096
+                oldest_keys = sorted(
+                    _RATE_LIMIT_BUCKETS.keys(),
+                    key=lambda k: _RATE_LIMIT_BUCKETS[k][-1] if _RATE_LIMIT_BUCKETS[k] else 0.0,
+                )[:overflow]
+                for k in oldest_keys:
+                    del _RATE_LIMIT_BUCKETS[k]
         return 0
+
+
+def clear_rate_limits() -> None:
+    """Clear all in-memory per-IP rate-limit buckets."""
+    with _RATE_LIMIT_LOCK:
+        _RATE_LIMIT_BUCKETS.clear()

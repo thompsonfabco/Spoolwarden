@@ -69,11 +69,11 @@ function enterpriseSignInCard() {
   const entCfg = (S && S.enterprise) || {};
   const cardBody = h("div", { class: "ent__form" });
 
-  const postAuthJson = async (path, payload) => {
+  const postAuthJson = async (path, payload, extraHeaders = {}) => {
     const r = await fetch("/setup/api/" + path, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...extraHeaders },
       body: JSON.stringify(payload),
     });
     let data = {};
@@ -82,7 +82,7 @@ function enterpriseSignInCard() {
     return data;
   };
 
-  const showPasswordChange = (currentPassword) => {
+  const showPasswordChange = (currentPassword, mfaEnrollRequired = false) => {
     box.replaceChildren();
     const curPw = SW.field({ label: SW.t("ent_pw_current"), name: "current_password", type: "secret", value: currentPassword || "" });
     const newPw = SW.field({ label: SW.t("ent_pw_new"), name: "new_password", type: "secret" });
@@ -107,6 +107,10 @@ function enterpriseSignInCard() {
         curPw._control.value = "";
         newPw._control.value = "";
         confPw._control.value = "";
+        if (mfaEnrollRequired) {
+          say(box, SW.t("ent_signin_mfa_required"), true);
+          location.hash = "#enterprise";
+        }
         await refresh();
       } catch (err) {
         say(box, err.message || SW.t("ent_signin_failed"), false);
@@ -136,9 +140,17 @@ function enterpriseSignInCard() {
         const payload = { mfa_token: mfaToken };
         if (/^\d{6}$/.test(raw)) payload.code = raw;
         else payload.recovery_code = raw;
-        const data = await postAuthJson("auth/mfa/verify", payload);
+        const data = await postAuthJson("auth/mfa/verify", payload, { Accept: "application/json" });
+        if (data.redirect_uri) {
+          let u = null;
+          try { u = new URL(data.redirect_uri); } catch (_) { u = null; }
+          if (u && u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && !u.username && !u.password && Boolean(u.port)) {
+            location.assign(u.href);
+            return;
+          }
+        }
         if (data.must_change_password) {
-          showPasswordChange(currentPassword);
+          showPasswordChange(currentPassword, !!data.mfa_enroll_required);
           return;
         }
         await refresh();
@@ -185,7 +197,13 @@ function enterpriseSignInCard() {
         return;
       }
       if (data.must_change_password) {
-        showPasswordChange(p);
+        showPasswordChange(p, !!data.mfa_enroll_required);
+        return;
+      }
+      if (data.mfa_enroll_required) {
+        say(box, SW.t("ent_signin_mfa_required"), true);
+        location.hash = "#enterprise";
+        await refresh();
         return;
       }
       await refresh();
@@ -202,6 +220,15 @@ function enterpriseSignInCard() {
     box);
 
   cardBody.replaceChildren(form);
+  const hash = location.hash || "";
+  const hashQueryIdx = hash.indexOf("?");
+  const mfaTokenFromLoc =
+    new URLSearchParams(location.search || "").get("mfa_token")
+    || (hashQueryIdx >= 0 ? new URLSearchParams(hash.slice(hashQueryIdx + 1)).get("mfa_token") : "")
+    || "";
+  if (mfaTokenFromLoc) {
+    showMfaChallenge(mfaTokenFromLoc, "");
+  }
   return h("section", { class: "card ent__signin" },
     h("h2", {}, SW.t("ent_signin_title")),
     h("p", { class: "muted" }, SW.t("ent_signin_subtitle", { hub: (S && S.server_name) || "" })),

@@ -42,11 +42,16 @@ CATEGORY_KINDS = {
     "printers": "printer.,usage.",
     "system": "hub.,backup.,device.,settings.",
 }
+_ENTERPRISE_ACTIVITY_PREFIXES = ("auth.", "enterprise.", "cert.")
+_ENTERPRISE_ACTIVITY_CATEGORIES = frozenset({"auth", "enterprise", "cert"})
 MAX_IMPORT_BYTES = 5 * 1024 * 1024
 
 
 async def page_actor(page, request) -> dict:
-    """Actor identity for Hub page actions: the trusted computer's name when available, else 'Hub page'."""
+    """Actor identity for Hub page actions: enterprise user, trusted computer, or 'Hub page'."""
+    u = getattr(request.state, "enterprise_user", None)
+    if u is not None:
+        return {"type": "user", "id": u["username"], "name": u.get("display_name") or u["username"]}
     token = request.cookies.get(trusted.COOKIE)
     if token and trusted.TOKEN.fullmatch(token):
         try:
@@ -59,7 +64,9 @@ async def page_actor(page, request) -> dict:
 
 
 async def _require_get_code(page, request) -> str | None:
-    """Enforce the setup code (via X-Setup-Code header or trusted cookie) on a GET download route."""
+    """Enforce the setup code (via X-Setup-Code header or trusted cookie) or verified enterprise session on GET."""
+    if getattr(request.state, "enterprise_user", None) is not None:
+        return None
     body = {"code": request.headers.get("x-setup-code", "")}
     token = page._trusted_token(request, body)
     await page._code_ok(request, body)
@@ -132,22 +139,33 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
         since_id = last_id
 
     all_events.reverse()
+    from .. import enterprise
+    ent_on = enterprise.is_enabled()
+    if ent_on:
+        all_events = enterprise.siem.hash_chain_events(all_events)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details"))
+    if ent_on:
+        writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details", "prev_hash", "entry_hash"))
+    else:
+        writer.writerow(("id", "at", "kind", "actor_name", "subject_name", "details"))
     for ev in all_events:
         actor = ev.get("actor") or {}
         subject = ev.get("subject") or {}
         title, text = alerts_api.words(ev)
         details = text or title
-        writer.writerow((
+        row = [
             _safe_csv_cell(ev.get("id", "")),
             _safe_csv_cell(ev.get("at", "")),
             _safe_csv_cell(ev.get("kind", "")),
             _safe_csv_cell(actor.get("name") or actor.get("id") or actor.get("type") or ""),
             _safe_csv_cell(subject.get("name") or subject.get("id") or ""),
             _safe_csv_cell(details),
-        ))
+        ]
+        if ent_on:
+            row.append(_safe_csv_cell(ev.get("prev_hash", "")))
+            row.append(_safe_csv_cell(ev.get("entry_hash", "")))
+        writer.writerow(row)
     return buf.getvalue()
 
 
@@ -156,7 +174,16 @@ def _call_export(page, set_name: str, params: dict) -> str | bytes:
         return _export_enterprise_activity(**params)
     if set_name.startswith("spoolman-") and "sm" not in params:
         params = {**params, "sm": _spoolman(page)}
-    return csv_io.export_csv(set_name, **params)
+    data = csv_io.export_csv(set_name, **params)
+    if set_name == "activity" and isinstance(data, str):
+        reader = csv.reader(io.StringIO(data))
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf)
+        for idx, row in enumerate(reader):
+            if idx == 0 or len(row) < 3 or not row[2].startswith(_ENTERPRISE_ACTIVITY_PREFIXES):
+                writer.writerow(row)
+        return buf.getvalue()
+    return data
 
 
 def _call_import(page, kind: str, raw_text: str, dry_run: bool, actor: dict) -> dict:
@@ -185,11 +212,36 @@ def routes(page) -> list[tuple]:
         actor = (q.get("actor") or "").strip() or None
         kinds = (q.get("kinds") or "").strip() or None
         category = (q.get("category") or "").strip().lower()
+        hide_enterprise_audit = False
+        user = getattr(request.state, "enterprise_user", None)
+        if user is not None:
+            from .. import enterprise
+            from ..enterprise import policy, rbac
+
+            if enterprise.is_enabled():
+                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+                role = str(user.get("role") or "")
+                if toggles.get("rbac"):
+                    if not await anyio.to_thread.run_sync(rbac.allows, role, "enterprise.audit", rbac.RO):
+                        if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
+                            raise Refused(403, "insufficient permission")
+                        hide_enterprise_audit = True
+                elif toggles.get("multiuser_login"):
+                    if (role or "").strip().lower() != "administrator":
+                        if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
+                            raise Refused(403, "insufficient permission")
+                        hide_enterprise_audit = True
         if category and not kinds:
             kinds = CATEGORY_KINDS.get(category, "__none__")
-        return await anyio.to_thread.run_sync(
+        res = await anyio.to_thread.run_sync(
             lambda: _call_events_answer(since=since, kinds=kinds, limit=limit, subject=subject, actor=actor)
         )
+        if hide_enterprise_audit and isinstance(res, dict) and isinstance(res.get("events"), list):
+            res["events"] = [
+                ev for ev in res["events"]
+                if not str(ev.get("kind") or "").startswith(_ENTERPRISE_ACTIVITY_PREFIXES)
+            ]
+        return res
 
     async def undo_route(request, body):
         raw_id = request.path_params.get("id", "")
@@ -284,12 +336,18 @@ def routes(page) -> list[tuple]:
         return await _import_csv(request, "locations")
 
     async def report_start(request, body):
-        await page._helper({"op": "job", "name": "report", "code": body["code"]})
+        req = {"op": "job", "name": "report", "code": body.get("code", "")}
+        if getattr(request.state, "enterprise_user", None) is not None:
+            req["enterprise_session"] = request.cookies.get("fk_session", "")
+        await page._helper(req)
         page.audit(request, "Hub report started")
         return {"ok": True, "name": "report"}
 
     async def _serve_report(request, code):
-        reply, fh = await page._helper_file({"op": "report_open", "code": code})
+        req = {"op": "report_open", "code": code}
+        if getattr(request.state, "enterprise_user", None) is not None:
+            req["enterprise_session"] = request.cookies.get("fk_session", "")
+        reply, fh = await page._helper_file(req)
         name = reply["download"]
         page.audit(request, f"Hub report {name} downloaded")
 
@@ -303,6 +361,8 @@ def routes(page) -> list[tuple]:
                                           "Content-Length": str(reply["size"])})
 
     async def report_download_get(request, body):
+        if getattr(request.state, "enterprise_user", None) is not None:
+            return await _serve_report(request, "")
         credentials = {"code": request.headers.get("x-setup-code", "")}
         token = page._trusted_token(request, credentials)
         if not credentials["code"].strip():
@@ -313,7 +373,7 @@ def routes(page) -> list[tuple]:
         return resp
 
     async def report_download_post(request, body):
-        return await _serve_report(request, body["code"])
+        return await _serve_report(request, body.get("code", ""))
 
     return [
         ("/activity", g(activity), "GET"),

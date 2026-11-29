@@ -121,9 +121,11 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "redirect_uri": "https://hub.example.com/auth/oidc/callback",
             "scopes": "openid profile email",
             "groups_claim": "roles",
+            "group_map": {"admins": "administrator"},
             "group_rules": [{"group": "admins", "role": "administrator"}],
             "default_role": "viewer",
             "jit_provision": True,
+            "allow_private_ip": False,
         },
         "siem": {
             "syslog_host": "siem.example.com",
@@ -132,12 +134,14 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "webhook_url": "https://siem.example.com/ingest",
             "format": "cef",
             "retention_days": 365,
+            "allow_private_ip": False,
         },
         "acme": {
             "directory_url": "https://acme-staging-v02.api.letsencrypt.org/directory",
             "email": "ops@example.com",
             "domains": ["hub.example.com"],
             "renew_days_before": 15,
+            "allow_private_ip": False,
         },
         "network": {
             "trusted_proxies": ["10.0.0.1/32"],

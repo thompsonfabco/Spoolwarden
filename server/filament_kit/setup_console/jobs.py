@@ -140,6 +140,19 @@ async def read(page, request, body):
     return await anyio.to_thread.run_sync(view, _from(request.query_params.get("from", "0")))
 
 
+_JOB_PERMISSIONS: dict[str, str] = {
+    "backup": "system.backups",
+    "restore": "system.backups",
+    "update": "system.updates",
+    "rollback": "system.updates",
+    "report": "system.logs",
+    "remote_issue": "system.logs",
+    "station_pair": "devices.stations",
+    "local_intake_install": "devices.paired",
+    "library_update": "spools.inventory",
+}
+
+
 def routes(page) -> list[tuple]:
     from ..setup_page import Refused
 
@@ -151,7 +164,19 @@ def routes(page) -> list[tuple]:
         name = body.get("name")
         if not isinstance(name, str) or name not in setup_helper.JOBS:
             raise Refused(400, "job must be one of: " + ", ".join(setup_helper.JOBS))
-        req = {"op": "job", "code": body["code"], "name": name}
+        user = getattr(request.state, "enterprise_user", None)
+        if user is not None:
+            from .. import enterprise
+            from ..enterprise import policy, rbac
+
+            if enterprise.is_enabled():
+                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+                if toggles.get("multiuser_login") and toggles.get("rbac"):
+                    fn_key = _JOB_PERMISSIONS.get(name, "system.features")
+                    role = str(user.get("role") or "")
+                    if not await anyio.to_thread.run_sync(rbac.allows, role, fn_key, rbac.RW):
+                        raise Refused(403, "insufficient permission")
+        req = {"op": "job", "code": body.get("code", ""), "name": name}
         if name == "restore":           # the typed word and the hash shown, checked by the helper
             req["confirm"] = body.get("confirm")
             req["sha256"] = body.get("sha256")

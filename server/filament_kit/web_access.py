@@ -51,6 +51,8 @@ LOCK_FILES = ("inventory.lock", "profiles/lines.lock", "profiles/live.lock", "pr
 RW_TREES = ()                              # no folder of the kit is writable by the web user
 RO_TREES = ("profiles", "library", "library-local", "reader-fw")
 ETC_FILES = ("config.xml", "config.json", "web_passphrase", "anthropic_key", "local_intake_token")
+ENTERPRISE_ETC_FILES = ("enterprise/enterprise.xml", "enterprise/roles.xml")
+ENTERPRISE_STATE_FILES = ("enterprise/sessions.xml",)
 WEB_ROLE = pairing.WEB_ROLE                # devices.json "role" of the web unit's pairing (the web-only routes)
 
 
@@ -322,8 +324,14 @@ def grant(web_uid: int, kit_uid: int) -> list[str]:
     one(etc_parent, p.etc.name, X)
     for name in ETC_FILES:
         one(p.etc, name, R)
+    one(p.etc, "enterprise", X)
+    for name in ENTERPRISE_ETC_FILES:
+        one(p.etc, name, R)
     one(state_parent, p.state.name, X)
     one(p.state, "web", R | X)
+    one(p.state, "enterprise", X)
+    for name in ENTERPRISE_STATE_FILES:
+        one(p.state, name, R)
     for name in LOCK_FILES:
         one(p.state, name, R)
     for name in RW_TREES:
@@ -332,6 +340,21 @@ def grant(web_uid: int, kit_uid: int) -> list[str]:
         one(p.state, name, R | X, {web_uid: R | X}, tree=True)
     _revoke_old_slot_token(web_uid)
     return done
+
+
+def reapply_enterprise_file_acl(dest: Path) -> None:
+    """Re-grant `filament-kit-web` read-only ACL on a newly replaced enterprise XML file."""
+    if os.name == "nt" or not acl.supported():
+        return
+    if dest.name not in ("enterprise.xml", "roles.xml", "sessions.xml"):
+        return
+    try:
+        import pwd
+
+        web_uid = pwd.getpwnam(config.WEB_USER).pw_uid
+        acl.grant(dest, {web_uid: acl.R})
+    except Exception:
+        pass
 
 
 def _settings() -> dict:

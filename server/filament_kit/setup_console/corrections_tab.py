@@ -58,7 +58,7 @@ def routes(page) -> list[tuple]:
         waiting = await anyio.to_thread.run_sync(lambda: call(reader_corrections.waiting))
         if not waiting["count"]:
             raise Refused(409, reader_corrections.EMPTY, code="empty")
-        await page._helper({"op": "job", "code": body["code"], "name": "corrections_send"})
+        await page._helper({"op": "job", "code": body.get("code", ""), "name": "corrections_send"})
         page.audit(request, "job corrections_send started")
         return {"ok": True, "name": "corrections_send", "count": waiting["count"]}
 

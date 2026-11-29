@@ -8,11 +8,15 @@ import logging
 import re
 import secrets
 import struct
+import threading
 import time
+from pathlib import Path
 from urllib.parse import quote
 
+from .. import config, demo
 from .._vendor import segno
 from . import secrets_store, users
+from .policy import _locked_file, _read_nofollow, _write_atomic
 
 log = logging.getLogger("filament_kit.enterprise.mfa")
 
@@ -101,18 +105,20 @@ def _normalize_recovery_code(code: str) -> str:
     return _RECOVERY_CLEAN_RE.sub("", str(code or "")).upper()
 
 
-def _hash_recovery_code(code: str) -> str:
+def _hash_recovery_code(code: str, *, salt_hex: str | None = None) -> str:
     norm = _normalize_recovery_code(code)
-    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+    salt = salt_hex if salt_hex is not None else secrets.token_hex(16)
+    digest = hashlib.sha256(f"{salt}:{norm}".encode("utf-8")).hexdigest()
+    return f"$s1${salt}${digest}"
 
 
 def generate_recovery_codes(count: int = 10) -> tuple[list[str], list[str]]:
-    """Generate `count` single-use recovery codes and their SHA-256 hex hashes."""
+    """Generate `count` single-use recovery codes and their salted SHA-256 hashes."""
     plain: list[str] = []
     hashes: list[str] = []
     for _ in range(max(0, int(count))):
-        raw = secrets.token_hex(4).upper()
-        code = f"{raw[:4]}-{raw[4:]}"
+        raw = secrets.token_hex(8).upper()
+        code = f"{raw[:4]}-{raw[4:8]}-{raw[8:12]}-{raw[12:]}"
         plain.append(code)
         hashes.append(_hash_recovery_code(code))
     return plain, hashes
@@ -123,10 +129,20 @@ def verify_and_consume_recovery_code(code: str, stored_hashes: list[str]) -> tup
     norm = _normalize_recovery_code(code)
     if not norm or not stored_hashes:
         return False, list(stored_hashes)
-    candidate_hash = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+    plain_candidate = hashlib.sha256(norm.encode("utf-8")).hexdigest()
     matched_idx = -1
     for idx, stored in enumerate(stored_hashes):
-        if stored and hmac.compare_digest(str(stored), candidate_hash) and matched_idx == -1:
+        s = str(stored or "")
+        if not s:
+            continue
+        if s.startswith("$s1$"):
+            parts = s.split("$")
+            if len(parts) != 4 or not parts[2] or not parts[3]:
+                continue
+            candidate = _hash_recovery_code(norm, salt_hex=parts[2])
+        else:
+            candidate = plain_candidate
+        if hmac.compare_digest(s, candidate) and matched_idx == -1:
             matched_idx = idx
     if matched_idx == -1:
         return False, list(stored_hashes)
@@ -164,36 +180,169 @@ def confirm_enrollment(
     return True
 
 
+def _mfa_state_path() -> Path:
+    return demo.where(config.paths().state / "enterprise" / "mfa_state.xml", "enterprise/mfa_state.xml")
+
+
+def _parse_mfa_state_xml(raw: bytes) -> dict[str, dict]:
+    return users._parse_mfa_state_xml(raw)
+
+
+def _render_mfa_state_xml(state: dict[str, dict]) -> bytes:
+    return users._render_mfa_state_xml(state)
+
+
+def reset_user_mfa_state(user_id: str) -> None:
+    """Remove any mutable MFA state entry for `user_id` from `state/enterprise/mfa_state.xml`."""
+    state_path = _mfa_state_path()
+    with _locked_file(state_path):
+        state = _parse_mfa_state_xml(_read_nofollow(state_path))
+        if user_id in state:
+            del state[user_id]
+            _write_atomic(state_path, _render_mfa_state_xml(state), 0o640)
+
+
 def verify_user_mfa(user_id: str, code: str) -> bool:
-    """Verify a TOTP or recovery code for `user_id`, updating replay/recovery state."""
-    user = users.get_user_internal(user_id)
-    if not user or not user.get("mfa_enabled") or not user.get("mfa_secret_enc"):
+    """Verify a TOTP or recovery code for `user_id`, updating replay/recovery state in `mfa_state.xml`."""
+    u = users.get_user_internal(user_id)
+    if u is None or u.get("active") is not True:
+        return False
+    if not u.get("mfa_enabled") or not u.get("mfa_secret_enc"):
         return False
 
-    secret_enc = user["mfa_secret_enc"]
     try:
-        secret_b32 = secrets_store.decrypt_secret(f"mfa:{user_id}", secret_enc)
+        secret_b32 = secrets_store.decrypt_secret(f"mfa:{user_id}", u["mfa_secret_enc"])
     except secrets_store.SecretsError as exc:
         log.warning("Failed to decrypt MFA secret for user %s: %s", user_id, exc)
         return False
 
-    last_step = int(user.get("mfa_last_step", 0) or 0)
-    raw_hashes = user.get("mfa_recovery_hashes", "")
-    stored_hashes = [h for h in raw_hashes.split(",") if h] if isinstance(raw_hashes, str) else list(raw_hashes or [])
+    state_path = _mfa_state_path()
+    with _locked_file(state_path):
+        state = _parse_mfa_state_xml(_read_nofollow(state_path))
+        entry = state.get(user_id)
+        if entry is None:
+            last_step = int(u.get("mfa_last_step", 0) or 0)
+            raw_hashes = u.get("mfa_recovery_hashes", "")
+        else:
+            last_step = int(entry.get("mfa_last_step", 0) or 0)
+            raw_hashes = entry.get("mfa_recovery_hashes", "")
+        stored_hashes = (
+            [h for h in raw_hashes.split(",") if h]
+            if isinstance(raw_hashes, str)
+            else list(raw_hashes or [])
+        )
 
-    ok, step = verify_totp(secret_b32, code, last_step=last_step)
-    if ok:
-        users.set_user_mfa(user_id, True, secret_enc, stored_hashes, last_step=step)
-        return True
+        ok, step = verify_totp(secret_b32, code, last_step=last_step)
+        if ok:
+            updated = dict(entry or {})
+            updated["mfa_last_step"] = step
+            updated["mfa_recovery_hashes"] = ",".join(stored_hashes)
+            state[user_id] = updated
+            _write_atomic(state_path, _render_mfa_state_xml(state), 0o640)
+            return True
 
-    rec_ok, remaining = verify_and_consume_recovery_code(code, stored_hashes)
-    if rec_ok:
-        users.set_user_mfa(user_id, True, secret_enc, remaining, last_step=last_step)
-        return True
+        rec_ok, remaining = verify_and_consume_recovery_code(code, stored_hashes)
+        if rec_ok:
+            updated = dict(entry or {})
+            updated["mfa_last_step"] = last_step
+            updated["mfa_recovery_hashes"] = ",".join(remaining)
+            state[user_id] = updated
+            _write_atomic(state_path, _render_mfa_state_xml(state), 0o640)
+            return True
 
-    return False
+        return False
 
 
 def disable_user_mfa(user_id: str) -> None:
     """Disable MFA and clear stored MFA secret and recovery hashes for `user_id`."""
     users.set_user_mfa(user_id, False, "", "", last_step=0)
+    reset_user_mfa_state(user_id)
+
+
+_MFA_ENROLL_LOCK = threading.RLock()
+_MFA_ENROLL_PENDING: dict[str, tuple[str, list[str], float]] = {}
+_MFA_ENROLL_FAILS: dict[str, int] = {}
+_MFA_CHALLENGE_LOCK = threading.RLock()
+_MFA_CHALLENGE_FAILS: dict[str, int] = {}
+
+
+def store_enroll_pending(
+    user_id: str,
+    secret: str,
+    recovery_hashes: list[str],
+    *,
+    ttl_s: float = 600.0,
+) -> None:
+    """Store pending MFA enrollment secret and recovery hashes for `user_id`."""
+    now = time.time()
+    with _MFA_ENROLL_LOCK:
+        expired = [k for k, v in _MFA_ENROLL_PENDING.items() if v[2] <= now]
+        for k in expired:
+            del _MFA_ENROLL_PENDING[k]
+            _MFA_ENROLL_FAILS.pop(k, None)
+        _MFA_ENROLL_PENDING[user_id] = (secret, list(recovery_hashes), now + ttl_s)
+        _MFA_ENROLL_FAILS.pop(user_id, None)
+
+
+def get_enroll_pending(user_id: str) -> tuple[str, list[str]] | None:
+    """Return `(secret, recovery_hashes)` for `user_id` if pending and not expired, else `None`."""
+    now = time.time()
+    with _MFA_ENROLL_LOCK:
+        entry = _MFA_ENROLL_PENDING.get(user_id)
+        if entry is None:
+            return None
+        secret, recovery_hashes, expires_at = entry
+        if expires_at <= now:
+            _MFA_ENROLL_PENDING.pop(user_id, None)
+            _MFA_ENROLL_FAILS.pop(user_id, None)
+            return None
+        return secret, list(recovery_hashes)
+
+
+def pop_enroll_pending(user_id: str) -> tuple[str, list[str]] | None:
+    """Pop and return `(secret, recovery_hashes)` for `user_id` if pending and not expired, else `None`."""
+    now = time.time()
+    with _MFA_ENROLL_LOCK:
+        entry = _MFA_ENROLL_PENDING.pop(user_id, None)
+        _MFA_ENROLL_FAILS.pop(user_id, None)
+        if entry is None:
+            return None
+        secret, recovery_hashes, expires_at = entry
+        if expires_at <= now:
+            return None
+        return secret, list(recovery_hashes)
+
+
+def record_enroll_failure(user_id: str, *, max_attempts: int = 5) -> bool:
+    """Record a failed MFA enrollment confirmation for `user_id`; invalidate pending enrollment at `>= max_attempts`."""
+    with _MFA_ENROLL_LOCK:
+        fails = _MFA_ENROLL_FAILS.get(user_id, 0) + 1
+        if fails >= max_attempts:
+            _MFA_ENROLL_PENDING.pop(user_id, None)
+            _MFA_ENROLL_FAILS.pop(user_id, None)
+            return True
+        _MFA_ENROLL_FAILS[user_id] = fails
+        return False
+
+
+def clear_enroll_failures(user_id: str) -> None:
+    """Clear recorded MFA enrollment failure count for `user_id`."""
+    with _MFA_ENROLL_LOCK:
+        _MFA_ENROLL_FAILS.pop(user_id, None)
+
+
+def record_challenge_failure(token: str, max_fails: int = 5) -> bool:
+    """Record a failed MFA challenge attempt for `token`; return True if `>= max_fails` reached."""
+    with _MFA_CHALLENGE_LOCK:
+        fails = _MFA_CHALLENGE_FAILS.get(token, 0) + 1
+        if fails >= max_fails:
+            _MFA_CHALLENGE_FAILS.pop(token, None)
+            return True
+        _MFA_CHALLENGE_FAILS[token] = fails
+        return False
+
+
+def clear_challenge_failures(token: str) -> None:
+    """Clear recorded MFA challenge failure count for `token`."""
+    with _MFA_CHALLENGE_LOCK:
+        _MFA_CHALLENGE_FAILS.pop(token, None)

@@ -190,7 +190,7 @@ def _render_roles_xml(roles: dict[str, dict]) -> bytes:
 def list_roles() -> list[dict]:
     """Return all built-in roles followed by custom roles."""
     path = _roles_path()
-    with _locked_file(path):
+    with _locked_file(path, readonly=True):
         custom = _parse_roles_xml(_read_nofollow(path))
     out = [copy.deepcopy(BUILTIN_ROLES[rid]) for rid in BUILTIN_ROLES]
     out.extend(copy.deepcopy(custom[rid]) for rid in sorted(custom))
@@ -202,7 +202,7 @@ def get_role(role_id: str) -> dict | None:
     if role_id in BUILTIN_ROLES:
         return copy.deepcopy(BUILTIN_ROLES[role_id])
     path = _roles_path()
-    with _locked_file(path):
+    with _locked_file(path, readonly=True):
         custom = _parse_roles_xml(_read_nofollow(path))
     role = custom.get(role_id)
     return copy.deepcopy(role) if role is not None else None
@@ -237,7 +237,7 @@ def create_role(
             "functions": norm_fn,
         }
         custom[rid] = role
-        _write_atomic(path, _render_roles_xml(custom), 0o600)
+        _write_atomic(path, _render_roles_xml(custom), 0o640)
         return copy.deepcopy(role)
 
 
@@ -270,7 +270,7 @@ def update_role(
             role["sections"] = merged_sec
         if functions is not None:
             role["functions"] = _normalize_functions(functions)
-        _write_atomic(path, _render_roles_xml(custom), 0o600)
+        _write_atomic(path, _render_roles_xml(custom), 0o640)
         return copy.deepcopy(role)
 
 
@@ -286,7 +286,7 @@ def delete_role(role_id: str, in_use_roles: set[str] | list[str] | tuple[str, ..
         if role_id not in custom:
             raise RoleError(f"Role {role_id!r} not found")
         del custom[role_id]
-        _write_atomic(path, _render_roles_xml(custom), 0o600)
+        _write_atomic(path, _render_roles_xml(custom), 0o640)
 
 
 def effective_permissions(role_id: str) -> dict[str, int]:
@@ -327,6 +327,17 @@ def is_subset_of(candidate_role_or_perms: str | dict[str, int], caller_role_id: 
     return all(int(candidate_perms.get(fn, NA)) <= caller_perms.get(fn, NA) for fn in ALL_FUNCTIONS)
 
 
+def is_admin_role(role_id: str) -> bool:
+    """Return True if `role_id` is `administrator` or grants RW on enterprise.*, system.*, or devices.paired."""
+    if (role_id or "").strip().lower() == "administrator":
+        return True
+    perms = effective_permissions(role_id)
+    return any(
+        (fn.startswith("enterprise.") or fn.startswith("system.") or fn == "devices.paired") and lvl >= RW
+        for fn, lvl in perms.items()
+    )
+
+
 _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/setup/api/enterprise/toggles", "enterprise.toggles"),
     ("/setup/api/enterprise/policy", "enterprise.toggles"),
@@ -347,6 +358,12 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/setup/api/enterprise/siem", "enterprise.audit"),
     ("/setup/api/modules", "system.features"),
     ("/setup/api/features", "system.features"),
+    ("/setup/api/start", "spools.inventory"),
+    ("/setup/api/languages", "spools.inventory"),
+    ("/setup/api/orders", "spools.inventory"),
+    ("/setup/api/library", "spools.inventory"),
+    ("/setup/api/labels", "spools.labels"),
+    ("/setup/api/label-reader/corrections", "recent.corrections"),
     ("/setup/api/settings", "system.settings"),
     ("/setup/api/config", "system.settings"),
     ("/setup/api/alerts", "system.settings"),
@@ -362,19 +379,33 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/setup/api/pairing", "devices.paired"),
     ("/setup/api/trust", "devices.paired"),
     ("/setup/api/devices", "devices.paired"),
+    ("/setup/api/device", "devices.paired"),
     ("/setup/api/stations", "devices.stations"),
     ("/setup/api/station", "devices.stations"),
     ("/setup/api/readers", "devices.readers"),
     ("/setup/api/reader", "devices.readers"),
     ("/setup/api/flash", "devices.flash"),
+    ("/setup/api/firmware", "devices.flash"),
+    ("/setup/api/activity", "analytics.view"),
+    ("/setup/api/health", "analytics.view"),
+    ("/setup/api/analytics", "analytics.view"),
+    ("/setup/api/import", "spools.import_export"),
+    ("/setup/api/export", "spools.import_export"),
+    ("/setup/api/intake/history", "recent.intake"),
+    ("/setup/api/report", "system.logs"),
     ("/setup/api/storage", "spools.storage"),
     ("/api/storage", "spools.storage"),
     ("/api/locations", "spools.storage"),
     ("/api/library", "spools.inventory"),
     ("/api/catalog", "spools.inventory"),
+    ("/api/tags", "spools.inventory"),
+    ("/api/filaments", "spools.inventory"),
+    ("/api/vendors", "spools.inventory"),
     ("/api/import", "spools.import_export"),
     ("/api/export", "spools.import_export"),
     ("/api/labels", "spools.labels"),
+    ("/api/sync", "presets.sync"),
+    ("/api/profiles", "presets.sync"),
     ("/api/undo", "analytics.undo"),
     ("/api/alerts", "system.settings"),
     ("/api/label-reader/corrections", "recent.corrections"),
@@ -382,6 +413,25 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/api/reader", "devices.readers"),
     ("/api/stations", "devices.stations"),
     ("/api/station", "devices.stations"),
+    ("/api/voice", "devices.stations"),
+    ("/intake/api/alerts", "system.settings"),
+    ("/intake/api/voice", "devices.stations"),
+    ("/intake/api/read", "devices.readers"),
+    ("/intake/api/add", "recent.intake"),
+    ("/intake/api/tag", "spools.inventory"),
+    ("/intake/api/find", "spools.inventory"),
+    ("/intake/api/filaments", "spools.inventory"),
+    ("/intake/api/vendors", "spools.inventory"),
+    ("/intake/api/parents", "spools.inventory"),
+    ("/intake/api/updates", "system.updates"),
+    ("/intake/api/share-corrections", "recent.intake"),
+    ("/intake/api/history", "recent.intake"),
+    ("/intake/api/label-reader/corrections", "recent.corrections"),
+    ("/intake/api/line_add", "presets.manage"),
+    ("/intake/api/line_new", "presets.manage"),
+    ("/intake/api/generate", "presets.manage"),
+    ("/intake/api/updates_accept", "presets.manage"),
+    ("/intake/api/restore_deleted", "presets.manage"),
 )
 
 
@@ -404,22 +454,66 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("enterprise.toggles", RO)
     if clean_path == "/setup/api/enterprise/activity":
         return ("enterprise.audit", RO)
-    if clean_path in ("/api/info", "/api/health", "/api/hub", "/api/status"):
+    if clean_path == "/setup/api/export/enterprise_activity.csv":
+        return ("enterprise.audit", RO)
+    if clean_path == "/setup/api/job/log":
+        return ("system.logs", RO)
+    if clean_path == "/setup/api/restore" or clean_path.startswith("/setup/api/restore/"):
+        return ("system.backups", RW)
+    if clean_path in ("/api/info", "/api/health", "/api/hub", "/api/status", "/intake/api/hub", "/intake/api/health", "/setup/api/overview"):
         return ("spools.inventory", RO)
+    if clean_path == "/setup/api/webapp":
+        return ("spools.inventory", RO) if need == RO else ("system.settings", RW)
+    if clean_path in ("/api/storage-use", "/setup/api/storage-use", "/intake/api/storage-use"):
+        return ("spools.storage", RO)
+    if clean_path in ("/api/languages", "/intake/api/languages") or clean_path.startswith(("/api/strings/", "/intake/api/strings/")):
+        return ("spools.inventory", RO)
+    if clean_path == "/api/intake/add":
+        return ("recent.intake", RW)
     if clean_path in ("/api/pair", "/setup/api/pair"):
         return ("devices.paired", RW)
-    if clean_path in ("/setup/api/apply", "/setup/api/mode", "/setup/api/job"):
+    if clean_path == "/setup/api/mode":
         return ("system.features", RW)
-    if clean_path == "/api/events/batch":
+    if clean_path in ("/setup/api/apply", "/setup/api/job"):
+        return ("system.features", need)
+    if clean_path in ("/api/events/batch", "/api/events/web"):
         return ("recent.intake", RW)
-    if clean_path.startswith("/api/events/") and clean_path.endswith("/undo") and len(clean_path) > len("/api/events//undo"):
+    parts = clean_path.strip("/").split("/")
+    if (
+        (clean_path.startswith("/api/events/") and clean_path.endswith("/undo") and len(clean_path) > len("/api/events//undo"))
+        or (clean_path.startswith("/setup/api/events/") and clean_path.endswith("/undo") and len(clean_path) > len("/setup/api/events//undo"))
+        or (clean_path.startswith("/intake/api/events/") and clean_path.endswith("/undo") and len(clean_path) > len("/intake/api/events//undo"))
+        or (clean_path.startswith("/api/usage/") and clean_path.endswith("/undo") and len(clean_path) > len("/api/usage//undo"))
+        or (clean_path.startswith("/setup/api/usage/") and clean_path.endswith("/undo") and len(clean_path) > len("/setup/api/usage//undo"))
+        or (clean_path.startswith("/intake/api/usage/") and clean_path.endswith("/undo") and len(clean_path) > len("/intake/api/usage//undo"))
+        or (len(parts) == 6 and parts[0] == "api" and parts[1] == "printers" and bool(parts[2]) and parts[3] == "usage" and bool(parts[4]) and parts[5] == "undo")
+        or (len(parts) == 7 and parts[0] == "intake" and parts[1] == "api" and parts[2] == "printers" and bool(parts[3]) and parts[4] == "usage" and bool(parts[5]) and parts[6] == "undo")
+    ):
         return ("analytics.undo", RW)
-    if clean_path == "/api/events" or clean_path.startswith("/api/events/"):
-        return ("analytics.view", RO)
+    if clean_path in ("/api/events", "/setup/api/events", "/intake/api/events") or clean_path.startswith(("/api/events/", "/setup/api/events/", "/intake/api/events/")):
+        return ("analytics.view", need)
 
     for prefix, fn_key in _EXACT_OR_PREFIX_ROUTES:
         if clean_path == prefix or clean_path.startswith(prefix + "/"):
             return (fn_key, need)
+
+    if clean_path == "/intake/api/printers" or clean_path.startswith("/intake/api/printers/"):
+        if clean_path.startswith("/intake/api/printers/"):
+            return (
+                _match_subpath(
+                    clean_path,
+                    (
+                        ("/camera", "printers.camera"),
+                        ("/slots", "printers.slots"),
+                        ("/auto/choose", "printers.slots"),
+                        ("/auto/cancel", "printers.slots"),
+                        ("/command", "printers.control"),
+                    ),
+                    "printers.manage",
+                ),
+                need,
+            )
+        return ("printers.manage", need)
 
     if clean_path.startswith(("/api/printers", "/setup/api/printers")):
         return (
@@ -428,7 +522,10 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
                 (
                     ("/camera", "printers.camera"),
                     ("/slots", "printers.slots"),
+                    ("/auto/choose", "printers.slots"),
+                    ("/auto/cancel", "printers.slots"),
                     ("/control", "printers.control"),
+                    ("/command", "printers.control"),
                     ("/pause", "printers.control"),
                     ("/resume", "printers.control"),
                     ("/stop", "printers.control"),
@@ -461,7 +558,45 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
     if clean_path.startswith("/api/analytics"):
         return (_match_subpath(clean_path, (("/undo", "analytics.undo"),), "analytics.view"), need)
 
-    if clean_path.startswith(("/intake/api/", "/api/intake", "/api/recent")):
+    if clean_path.startswith("/intake/api/spools"):
+        return (
+            _match_subpath(
+                clean_path,
+                (
+                    ("/storage", "spools.storage"),
+                    ("/locations", "spools.storage"),
+                    ("/import", "spools.import_export"),
+                    ("/export", "spools.import_export"),
+                    ("/labels", "spools.labels"),
+                    ("/label", "spools.labels"),
+                    ("/label.svg", "spools.labels"),
+                ),
+                "spools.inventory",
+            ),
+            need,
+        )
+
+    if clean_path == "/intake/api/open" or clean_path.startswith("/intake/api/library"):
+        return ("spools.inventory", need)
+
+    if clean_path.startswith(("/intake/api/storage", "/intake/api/locations")):
+        return ("spools.storage", need)
+
+    if clean_path.startswith(("/intake/api/export", "/intake/api/import")):
+        return ("spools.import_export", need)
+
+    if clean_path.startswith(("/intake/api/analytics", "/intake/api/activity")):
+        return ("analytics.view", need)
+
+    if clean_path.startswith("/intake/api/presets"):
+        return ("presets.manage", need)
+
+    if clean_path.startswith("/intake/api/demo"):
+        return ("system.settings", need)
+
+    if clean_path.startswith(
+        ("/intake/api/intake", "/intake/api/recent", "/intake/api/scan", "/intake/api/corrections", "/api/intake", "/api/recent")
+    ):
         return (_match_subpath(clean_path, (("/corrections", "recent.corrections"),), "recent.intake"), need)
 
     if upper_method in ("POST", "PUT", "PATCH", "DELETE") and clean_path.startswith(("/setup/api/", "/api/")) and not clean_path.startswith("/api/auth/"):

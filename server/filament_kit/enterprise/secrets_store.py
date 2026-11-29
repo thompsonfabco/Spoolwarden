@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -12,6 +13,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .. import config, demo
 from .policy import _locked_file, _read_nofollow, _write_atomic
+
+log = logging.getLogger("filament_kit.enterprise.secrets_store")
 
 ENC_PREFIX = "enc:v1:"
 _NONCE_LEN = 12
@@ -24,6 +27,19 @@ class SecretsError(ValueError):
 
 def _master_key_path() -> Path:
     return demo.where(config.paths().etc / "enterprise" / "master.key", "enterprise/master.key")
+
+
+def _new_master_key_path() -> Path:
+    path = _master_key_path()
+    return path.with_name(f"{path.name}.new")
+
+
+def _check_rotatable() -> None:
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip():
+        raise SecretsError("Cannot rotate master key while SPOOLWARDEN_SECRETS_KEY is set")
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir and (Path(cred_dir) / "enterprise_master_key").is_file():
+        raise SecretsError("Cannot rotate master key while systemd credential enterprise_master_key is active")
 
 
 def _parse_kek_text(raw_text: str, source: str) -> bytes:
@@ -58,7 +74,7 @@ def _parse_kek_bytes(raw: bytes, source: str) -> bytes:
     return _parse_kek_text(text, source)
 
 
-def _load_or_create_kek() -> bytes:
+def _load_or_create_kek(*, create: bool = True) -> bytes:
     env_key = os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip()
     if env_key:
         return _parse_kek_text(env_key, "SPOOLWARDEN_SECRETS_KEY")
@@ -70,13 +86,19 @@ def _load_or_create_kek() -> bytes:
             return _parse_kek_bytes(cred_path.read_bytes(), str(cred_path))
 
     path = _master_key_path()
-    with _locked_file(path):
+    with _locked_file(path, readonly=True):
+        raw = _read_nofollow(path)
+    if raw.strip():
+        return _parse_kek_bytes(raw, str(path))
+    if not create:
+        raise SecretsError("Enterprise master key not found")
+    with _locked_file(path, readonly=False):
         raw = _read_nofollow(path)
         if raw.strip():
             return _parse_kek_bytes(raw, str(path))
         kek = secrets.token_bytes(_KEY_LEN)
         encoded = base64.b64encode(kek) + b"\n"
-        _write_atomic(path, encoded, 0o400)
+        _write_atomic(path, encoded, 0o640)
         return kek
 
 
@@ -88,15 +110,17 @@ def _encrypt_with_kek(kek: bytes, key_name: str, plaintext: str) -> str:
     return f"{ENC_PREFIX}{token}"
 
 
-def encrypt_secret(key_name: str, plaintext: str) -> str:
+def encrypt_secret(key_name: str, plaintext: str, *, kek: bytes | None = None) -> str:
     """Encrypt `plaintext` with AES-256-GCM bound to `key_name` as AAD."""
-    kek = _load_or_create_kek()
-    return _encrypt_with_kek(kek, key_name, plaintext)
+    active_kek = kek if kek is not None else _load_or_create_kek()
+    return _encrypt_with_kek(active_kek, key_name, plaintext)
 
 
 def decrypt_secret(key_name: str, stored: str) -> str:
     """Decrypt an `enc:v1:` secret, or return legacy plaintext as-is."""
     if not isinstance(stored, str) or not stored.startswith(ENC_PREFIX):
+        if isinstance(stored, str) and stored:
+            log.warning("Reading unencrypted plaintext secret for %r", key_name)
         return stored
     payload = stored[len(ENC_PREFIX) :]
     padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
@@ -107,25 +131,45 @@ def decrypt_secret(key_name: str, stored: str) -> str:
     if len(blob) < _NONCE_LEN + 16:
         raise SecretsError(f"Truncated encrypted secret for {key_name!r}")
     nonce, ct = blob[:_NONCE_LEN], blob[_NONCE_LEN:]
-    kek = _load_or_create_kek()
+    aad = key_name.encode("utf-8")
+    kek = _load_or_create_kek(create=False)
     try:
-        pt = AESGCM(kek).decrypt(nonce, ct, key_name.encode("utf-8"))
+        pt = AESGCM(kek).decrypt(nonce, ct, aad)
     except InvalidTag as exc:
+        new_path = _new_master_key_path()
+        if new_path.is_file():
+            try:
+                fallback_raw = _read_nofollow(new_path)
+                if fallback_raw.strip():
+                    fallback_kek = _parse_kek_bytes(fallback_raw, str(new_path))
+                    pt = AESGCM(fallback_kek).decrypt(nonce, ct, aad)
+                    return pt.decode("utf-8")
+            except (InvalidTag, SecretsError):
+                pass
         raise SecretsError(f"Failed to decrypt secret {key_name!r}") from exc
     return pt.decode("utf-8")
 
 
-def rotate_master_key(secrets_dict: dict[str, str]) -> dict[str, str]:
-    """Generate a new 32-byte KEK in `master.key` and re-encrypt all secrets."""
-    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip():
-        raise SecretsError("Cannot rotate master key while SPOOLWARDEN_SECRETS_KEY is set")
-    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
-    if cred_dir and (Path(cred_dir) / "enterprise_master_key").is_file():
-        raise SecretsError("Cannot rotate master key while systemd credential enterprise_master_key is active")
-
-    plaintext_map = {k: decrypt_secret(k, v) for k, v in secrets_dict.items()}
+def prepare_new_kek() -> tuple[bytes, Path]:
+    """Generate a new 32-byte KEK and write it atomically to `master.key.new`."""
+    _check_rotatable()
     new_kek = secrets.token_bytes(_KEY_LEN)
+    new_path = _new_master_key_path()
+    _write_atomic(new_path, base64.b64encode(new_kek) + b"\n", 0o640)
+    return new_kek, new_path
+
+
+def commit_new_kek(new_path: Path) -> None:
+    """Atomically promote `new_path` to `master.key`."""
     path = _master_key_path()
     with _locked_file(path):
-        _write_atomic(path, base64.b64encode(new_kek) + b"\n", 0o400)
+        os.replace(new_path, path)
+
+
+def rotate_master_key(secrets_dict: dict[str, str]) -> dict[str, str]:
+    """Generate a new 32-byte KEK in `master.key` and re-encrypt all secrets."""
+    _check_rotatable()
+    plaintext_map = {k: decrypt_secret(k, v) for k, v in secrets_dict.items()}
+    new_kek, new_path = prepare_new_kek()
+    commit_new_kek(new_path)
     return {k: _encrypt_with_kek(new_kek, k, pt) for k, pt in plaintext_map.items()}

@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
+import ipaddress
 import os
 import secrets
+import shutil
+import subprocess
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -120,9 +124,11 @@ DEFAULTS: dict = {
         "redirect_uri": "",
         "scopes": "openid profile email groups",
         "groups_claim": "groups",
+        "group_map": {},
         "group_rules": [],
         "default_role": "viewer",
         "jit_provision": True,
+        "allow_private_ip": False,
     },
     "siem": {
         "syslog_host": "",
@@ -131,12 +137,14 @@ DEFAULTS: dict = {
         "webhook_url": "",
         "format": "json",
         "retention_days": 90,
+        "allow_private_ip": False,
     },
     "acme": {
         "directory_url": "https://acme-v02.api.letsencrypt.org/directory",
         "email": "",
         "domains": [],
         "renew_days_before": 30,
+        "allow_private_ip": False,
     },
     "network": {
         "trusted_proxies": [],
@@ -172,22 +180,44 @@ def _win_lock(lk) -> None:
 
 
 @contextlib.contextmanager
-def _locked_file(path: Path):
+def _locked_file(path: Path, *, readonly: bool = False):
     """Acquire an in-process RLock and an OS-level flock/msvcrt lock on `path.with_suffix('.lock')`."""
     tlock = _thread_lock_for(path)
     with tlock:
-        path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = path.with_suffix(".lock")
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        with os.fdopen(fd, "r+b") as lk:
+        if readonly:
+            try:
+                fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            except OSError as exc:
+                if isinstance(exc, (FileNotFoundError, PermissionError)) or exc.errno in (
+                    errno.ENOENT,
+                    errno.EROFS,
+                    errno.EACCES,
+                    errno.EPERM,
+                ):
+                    yield
+                    return
+                raise
+            mode = "rb"
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                _chown_kit_state(lock_path)
+            except OSError:
+                pass
+            mode = "r+b"
+        with os.fdopen(fd, mode) as lk:
+            win_locked = False
             if fcntl is not None:
-                fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
-            else:
+                fcntl.flock(lk.fileno(), fcntl.LOCK_SH if readonly else fcntl.LOCK_EX)
+            elif not readonly:
                 _win_lock(lk)
+                win_locked = True
             try:
                 yield
             finally:
-                if fcntl is None:
+                if fcntl is None and win_locked:
                     lk.seek(0)
                     msvcrt.locking(lk.fileno(), msvcrt.LK_UNLCK, 1)
 
@@ -202,8 +232,73 @@ def _read_nofollow(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
         return fh.read(max_bytes)
 
 
+def _tighten_win_acl(dest: Path) -> None:
+    """Best-effort Windows DACL tightening for sensitive files; skips under pytest."""
+    if os.name != "nt" or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    icacls = shutil.which("icacls")
+    if not icacls:
+        return
+    grants = ["*S-1-5-18:(F)", "*S-1-5-32-544:(F)"]
+    user = os.environ.get("USERNAME", "").strip()
+    if user:
+        grants.append(f"{user}:(F)")
+    try:
+        subprocess.run(
+            [icacls, str(dest), "/inheritance:r", "/grant:r", *grants],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def _chgrp_kit(path: Path) -> None:
+    """Best-effort chgrp to `filament-kit` on POSIX so the service can read 0640 root-written files."""
+    if os.name == "nt":
+        return
+    try:
+        import grp
+
+        gid = grp.getgrnam("filament-kit").gr_gid
+        os.chown(path, -1, gid)
+    except (ImportError, KeyError, PermissionError, OSError):
+        pass
+
+
+def _chown_kit_state(path: Path) -> None:
+    """Best-effort chown to `filament-kit:filament-kit` when running as root on POSIX."""
+    if os.name == "nt":
+        return
+    try:
+        if os.geteuid() != 0:
+            return
+        import grp
+        import pwd
+
+        uid = pwd.getpwnam("filament-kit").pw_uid
+        gid = grp.getgrnam("filament-kit").gr_gid
+        state_ent = (config.paths().state / "enterprise").resolve()
+        try:
+            parent_resolved = path.parent.resolve()
+            if parent_resolved == state_ent or state_ent in parent_resolved.parents:
+                os.chown(path.parent, uid, gid)
+        except OSError:
+            pass
+        os.chown(path, uid, gid)
+    except (AttributeError, ImportError, KeyError, PermissionError, OSError):
+        pass
+
+
 def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt" and mode == 0o640:
+        try:
+            os.chmod(dest.parent, 0o750)
+        except OSError:
+            pass
+        _chgrp_kit(dest.parent)
     tmp = dest.with_name(f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
         if os.name == "nt":
@@ -215,6 +310,8 @@ def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
+            if mode == 0o640:
+                _chgrp_kit(tmp)
         for tries in range(50):
             try:
                 os.replace(tmp, dest)
@@ -223,6 +320,30 @@ def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
                 if os.name != "nt" or tries == 49:
                     raise
                 time.sleep(0.02)
+        if os.name != "nt":
+            is_state_target = mode == 0o640 and dest.name in (
+                "sessions.xml",
+                "lockouts.xml",
+                "mfa_state.xml",
+                "sa_usage.xml",
+            )
+            if not is_state_target:
+                try:
+                    state_root = config.paths().state.resolve()
+                    is_state_target = state_root in dest.resolve().parents
+                except OSError:
+                    is_state_target = False
+            if is_state_target:
+                _chown_kit_state(dest)
+            if dest.name in ("enterprise.xml", "roles.xml", "sessions.xml"):
+                try:
+                    from .. import web_access
+
+                    web_access.reapply_enterprise_file_acl(dest)
+                except Exception:
+                    pass
+        if os.name == "nt" and mode <= 0o600:
+            _tighten_win_acl(dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -345,9 +466,13 @@ def _normalize_policy(data: dict | None) -> dict:
         for key in ("issuer_url", "client_id", "redirect_uri", "scopes", "groups_claim", "default_role"):
             if key in raw_oidc and raw_oidc[key] is not None:
                 out["oidc"][key] = str(raw_oidc[key])
-        for key in ("enabled", "jit_provision"):
+        for key in ("enabled", "jit_provision", "allow_private_ip"):
             if key in raw_oidc:
                 out["oidc"][key] = _parse_bool(raw_oidc[key], out["oidc"][key])
+        if isinstance(raw_oidc.get("group_map"), dict):
+            out["oidc"]["group_map"] = {
+                str(k): str(v) for k, v in raw_oidc["group_map"].items() if str(k).strip() and str(v).strip()
+            }
         if "group_rules" in raw_oidc:
             out["oidc"]["group_rules"] = _normalize_group_rules(raw_oidc["group_rules"])
 
@@ -356,8 +481,9 @@ def _normalize_policy(data: dict | None) -> dict:
         for key in ("syslog_host", "webhook_url", "format"):
             if key in raw_siem and raw_siem[key] is not None:
                 out["siem"][key] = str(raw_siem[key])
-        if "syslog_tls" in raw_siem:
-            out["siem"]["syslog_tls"] = _parse_bool(raw_siem["syslog_tls"], out["siem"]["syslog_tls"])
+        for key in ("syslog_tls", "allow_private_ip"):
+            if key in raw_siem:
+                out["siem"][key] = _parse_bool(raw_siem[key], out["siem"][key])
         if "syslog_port" in raw_siem:
             out["siem"]["syslog_port"] = _parse_int(raw_siem["syslog_port"], DEFAULTS["siem"]["syslog_port"], minimum=1)
         if "retention_days" in raw_siem:
@@ -368,6 +494,8 @@ def _normalize_policy(data: dict | None) -> dict:
         for key in ("directory_url", "email"):
             if key in raw_acme and raw_acme[key] is not None:
                 out["acme"][key] = str(raw_acme[key])
+        if "allow_private_ip" in raw_acme:
+            out["acme"]["allow_private_ip"] = _parse_bool(raw_acme["allow_private_ip"], out["acme"]["allow_private_ip"])
         if "renew_days_before" in raw_acme:
             out["acme"]["renew_days_before"] = _parse_int(raw_acme["renew_days_before"], DEFAULTS["acme"]["renew_days_before"], minimum=1)
         if "domains" in raw_acme:
@@ -377,7 +505,17 @@ def _normalize_policy(data: dict | None) -> dict:
     if isinstance(raw_net, dict):
         for key in ("trusted_proxies", "admin_allowlist"):
             if key in raw_net:
-                out["network"][key] = _normalize_str_list(raw_net[key])
+                entries = _normalize_str_list(raw_net[key])
+                norm_entries: list[str] = []
+                for entry in entries:
+                    try:
+                        net = ipaddress.ip_network(entry, strict=False)
+                    except ValueError as exc:
+                        raise PolicyError(f"Invalid CIDR in network.{key}: {entry!r}") from exc
+                    if key == "trusted_proxies" and net.prefixlen == 0:
+                        raise PolicyError(f"Wildcard CIDR {entry!r} is not allowed in network.trusted_proxies")
+                    norm_entries.append(str(net))
+                out["network"][key] = norm_entries
 
     return out
 
@@ -478,9 +616,16 @@ def _parse_xml(raw: bytes) -> dict:
 
     oidc_el = root.find("oidc")
     if oidc_el is not None:
-        for key in ("enabled", "issuer_url", "client_id", "redirect_uri", "scopes", "groups_claim", "default_role", "jit_provision"):
+        for key in ("enabled", "issuer_url", "client_id", "redirect_uri", "scopes", "groups_claim", "default_role", "jit_provision", "allow_private_ip"):
             if key in oidc_el.attrib:
                 data["oidc"][key] = oidc_el.attrib[key]
+        gm_el = oidc_el.find("group_map")
+        if gm_el is not None:
+            data["oidc"]["group_map"] = {
+                e.attrib["group"]: e.attrib["role"]
+                for e in gm_el.findall("entry")
+                if e.attrib.get("group") and e.attrib.get("role")
+            }
         if oidc_el.find("group_rules") is not None:
             data["oidc"]["group_rules"] = _parse_group_rules_xml(oidc_el)
 
@@ -492,7 +637,7 @@ def _parse_xml(raw: bytes) -> dict:
 
     acme_el = root.find("acme")
     if acme_el is not None:
-        for key in ("directory_url", "email", "renew_days_before"):
+        for key in ("directory_url", "email", "renew_days_before", "allow_private_ip"):
             if key in acme_el.attrib:
                 data["acme"][key] = acme_el.attrib[key]
         domains_el = acme_el.find("domains")
@@ -513,11 +658,18 @@ def _parse_xml(raw: bytes) -> dict:
     return _normalize_policy(data)
 
 
+def _strip_ctrl(val: str | None, *, keep_newlines: bool = False) -> str:
+    """Strip XML-illegal ASCII control characters (ord < 0x20)."""
+    if keep_newlines:
+        return "".join(ch for ch in str(val or "") if ord(ch) >= 0x20 or ch in ("\n", "\r"))
+    return "".join(ch for ch in str(val or "") if ord(ch) >= 0x20)
+
+
 def _render_group_rules(lines: list[str], rules: list[dict], indent: str = "    ") -> None:
     lines.append(f"{indent}<group_rules>")
     for rule in rules:
         lines.append(
-            f"{indent}  <rule group={quoteattr(str(rule['group']))} role={quoteattr(str(rule['role']))}/>"
+            f"{indent}  <rule group={quoteattr(_strip_ctrl(rule['group']))} role={quoteattr(_strip_ctrl(rule['role']))}/>"
         )
     lines.append(f"{indent}</group_rules>")
 
@@ -527,7 +679,7 @@ def _render_xml(pol: dict) -> bytes:
     lines.append("  <toggles>")
     for key in TOGGLE_KEYS:
         val = "true" if pol["toggles"].get(key) else "false"
-        lines.append(f"    <toggle name={quoteattr(key)} value={quoteattr(val)}/>")
+        lines.append(f"    <toggle name={quoteattr(_strip_ctrl(key))} value={quoteattr(val)}/>")
     lines.append("  </toggles>")
 
     s = pol["sessions"]
@@ -553,44 +705,44 @@ def _render_xml(pol: dict) -> bytes:
 
     ld = pol["ldap"]
     lines.append(
-        f'  <ldap url={quoteattr(str(ld["url"]))} '
+        f'  <ldap url={quoteattr(_strip_ctrl(ld["url"]))} '
         f'starttls={quoteattr("true" if ld["starttls"] else "false")} '
-        f'bind_dn={quoteattr(str(ld["bind_dn"]))} '
-        f'base_dn={quoteattr(str(ld["base_dn"]))} '
-        f'user_filter={quoteattr(str(ld["user_filter"]))} '
-        f'group_attr={quoteattr(str(ld["group_attr"]))} '
+        f'bind_dn={quoteattr(_strip_ctrl(ld["bind_dn"]))} '
+        f'base_dn={quoteattr(_strip_ctrl(ld["base_dn"]))} '
+        f'user_filter={quoteattr(_strip_ctrl(ld["user_filter"]))} '
+        f'group_attr={quoteattr(_strip_ctrl(ld["group_attr"]))} '
         f'nested_groups={quoteattr("true" if ld["nested_groups"] else "false")} '
         f'sync_interval_s={quoteattr(str(int(ld["sync_interval_s"])))} '
-        f'default_role={quoteattr(str(ld["default_role"]))} '
+        f'default_role={quoteattr(_strip_ctrl(ld["default_role"]))} '
         f'jit_provision={quoteattr("true" if ld["jit_provision"] else "false")} '
         f'verify_tls={quoteattr("true" if ld["verify_tls"] else "false")}>'
     )
     lines.append("    <group_map>")
     for grp, role in ld.get("group_map", {}).items():
-        lines.append(f"      <entry group={quoteattr(str(grp))} role={quoteattr(str(role))}/>")
+        lines.append(f"      <entry group={quoteattr(_strip_ctrl(grp))} role={quoteattr(_strip_ctrl(role))}/>")
     lines.append("    </group_map>")
     _render_group_rules(lines, ld.get("group_rules", []))
     lines.append("  </ldap>")
 
     sm = pol["saml"]
     lines.append(
-        f'  <saml sp_base_url={quoteattr(str(sm["sp_base_url"]))} '
-        f'idp_entity_id={quoteattr(str(sm["idp_entity_id"]))} '
-        f'idp_sso_url={quoteattr(str(sm["idp_sso_url"]))} '
-        f'idp_slo_url={quoteattr(str(sm["idp_slo_url"]))} '
+        f'  <saml sp_base_url={quoteattr(_strip_ctrl(sm["sp_base_url"]))} '
+        f'idp_entity_id={quoteattr(_strip_ctrl(sm["idp_entity_id"]))} '
+        f'idp_sso_url={quoteattr(_strip_ctrl(sm["idp_sso_url"]))} '
+        f'idp_slo_url={quoteattr(_strip_ctrl(sm["idp_slo_url"]))} '
         f'sign_requests={quoteattr("true" if sm["sign_requests"] else "false")} '
-        f'role_attr={quoteattr(str(sm["role_attr"]))} '
-        f'default_role={quoteattr(str(sm["default_role"]))} '
+        f'role_attr={quoteattr(_strip_ctrl(sm["role_attr"]))} '
+        f'default_role={quoteattr(_strip_ctrl(sm["default_role"]))} '
         f'jit_provision={quoteattr("true" if sm["jit_provision"] else "false")}>'
     )
-    lines.append(f"    <idp_cert_pem>{escape(str(sm.get('idp_cert_pem', '')))}</idp_cert_pem>")
+    lines.append(f"    <idp_cert_pem>{escape(_strip_ctrl(sm.get('idp_cert_pem', ''), keep_newlines=True))}</idp_cert_pem>")
     lines.append("    <idp_certs_pem>")
     for cert in sm.get("idp_certs_pem", []):
-        lines.append(f"      <cert>{escape(str(cert))}</cert>")
+        lines.append(f"      <cert>{escape(_strip_ctrl(cert, keep_newlines=True))}</cert>")
     lines.append("    </idp_certs_pem>")
     lines.append("    <group_map>")
     for grp, role in sm.get("group_map", {}).items():
-        lines.append(f"      <entry group={quoteattr(str(grp))} role={quoteattr(str(role))}/>")
+        lines.append(f"      <entry group={quoteattr(_strip_ctrl(grp))} role={quoteattr(_strip_ctrl(role))}/>")
     lines.append("    </group_map>")
     _render_group_rules(lines, sm.get("group_rules", []))
     lines.append("  </saml>")
@@ -598,36 +750,43 @@ def _render_xml(pol: dict) -> bytes:
     oc = pol["oidc"]
     lines.append(
         f'  <oidc enabled={quoteattr("true" if oc["enabled"] else "false")} '
-        f'issuer_url={quoteattr(str(oc["issuer_url"]))} '
-        f'client_id={quoteattr(str(oc["client_id"]))} '
-        f'redirect_uri={quoteattr(str(oc["redirect_uri"]))} '
-        f'scopes={quoteattr(str(oc["scopes"]))} '
-        f'groups_claim={quoteattr(str(oc["groups_claim"]))} '
-        f'default_role={quoteattr(str(oc["default_role"]))} '
-        f'jit_provision={quoteattr("true" if oc["jit_provision"] else "false")}>'
+        f'issuer_url={quoteattr(_strip_ctrl(oc["issuer_url"]))} '
+        f'client_id={quoteattr(_strip_ctrl(oc["client_id"]))} '
+        f'redirect_uri={quoteattr(_strip_ctrl(oc["redirect_uri"]))} '
+        f'scopes={quoteattr(_strip_ctrl(oc["scopes"]))} '
+        f'groups_claim={quoteattr(_strip_ctrl(oc["groups_claim"]))} '
+        f'default_role={quoteattr(_strip_ctrl(oc["default_role"]))} '
+        f'jit_provision={quoteattr("true" if oc["jit_provision"] else "false")} '
+        f'allow_private_ip={quoteattr("true" if oc["allow_private_ip"] else "false")}>'
     )
+    lines.append("    <group_map>")
+    for grp, role in oc.get("group_map", {}).items():
+        lines.append(f"      <entry group={quoteattr(_strip_ctrl(grp))} role={quoteattr(_strip_ctrl(role))}/>")
+    lines.append("    </group_map>")
     _render_group_rules(lines, oc.get("group_rules", []))
     lines.append("  </oidc>")
 
     si = pol["siem"]
     lines.append(
-        f'  <siem syslog_host={quoteattr(str(si["syslog_host"]))} '
+        f'  <siem syslog_host={quoteattr(_strip_ctrl(si["syslog_host"]))} '
         f'syslog_port={quoteattr(str(int(si["syslog_port"])))} '
         f'syslog_tls={quoteattr("true" if si["syslog_tls"] else "false")} '
-        f'webhook_url={quoteattr(str(si["webhook_url"]))} '
-        f'format={quoteattr(str(si["format"]))} '
-        f'retention_days={quoteattr(str(int(si["retention_days"])))}/>'
+        f'webhook_url={quoteattr(_strip_ctrl(si["webhook_url"]))} '
+        f'format={quoteattr(_strip_ctrl(si["format"]))} '
+        f'retention_days={quoteattr(str(int(si["retention_days"])))} '
+        f'allow_private_ip={quoteattr("true" if si["allow_private_ip"] else "false")}/>'
     )
 
     ac = pol["acme"]
     lines.append(
-        f'  <acme directory_url={quoteattr(str(ac["directory_url"]))} '
-        f'email={quoteattr(str(ac["email"]))} '
-        f'renew_days_before={quoteattr(str(int(ac["renew_days_before"])))}>'
+        f'  <acme directory_url={quoteattr(_strip_ctrl(ac["directory_url"]))} '
+        f'email={quoteattr(_strip_ctrl(ac["email"]))} '
+        f'renew_days_before={quoteattr(str(int(ac["renew_days_before"])))} '
+        f'allow_private_ip={quoteattr("true" if ac["allow_private_ip"] else "false")}>'
     )
     lines.append("    <domains>")
     for dom in ac.get("domains", []):
-        lines.append(f"      <domain>{escape(str(dom))}</domain>")
+        lines.append(f"      <domain>{escape(_strip_ctrl(dom))}</domain>")
     lines.append("    </domains>")
     lines.append("  </acme>")
 
@@ -636,7 +795,7 @@ def _render_xml(pol: dict) -> bytes:
     for key in ("trusted_proxies", "admin_allowlist"):
         lines.append(f"    <{key}>")
         for val in nw.get(key, []):
-            lines.append(f"      <entry>{escape(str(val))}</entry>")
+            lines.append(f"      <entry>{escape(_strip_ctrl(val))}</entry>")
         lines.append(f"    </{key}>")
     lines.append("  </network>")
 
@@ -647,10 +806,18 @@ def _render_xml(pol: dict) -> bytes:
 def load_policy() -> dict:
     """Load the enterprise policy from XML, returning defaults if not yet created."""
     path = _policy_path()
-    if not path.exists():
+    try:
+        os.stat(path)
+    except FileNotFoundError:
         return copy.deepcopy(DEFAULTS)
-    with _locked_file(path):
-        return _parse_xml(_read_nofollow(path))
+    except OSError as exc:
+        raise PolicyError(f"Failed to access enterprise policy {path}: {exc}") from exc
+    try:
+        with _locked_file(path, readonly=True):
+            raw = _read_nofollow(path)
+    except OSError as exc:
+        raise PolicyError(f"Failed to read enterprise policy {path}: {exc}") from exc
+    return _parse_xml(raw)
 
 
 def save_policy(data: dict) -> dict:
@@ -658,7 +825,7 @@ def save_policy(data: dict) -> dict:
     pol = _normalize_policy(data)
     path = _policy_path()
     with _locked_file(path):
-        _write_atomic(path, _render_xml(pol), 0o600)
+        _write_atomic(path, _render_xml(pol), 0o640)
     return pol
 
 
@@ -687,3 +854,7 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
 
     if not toggles["setup_code_fallback"] and not active_admins:
         raise PolicyError("Cannot disable setup_code_fallback without at least one active administrator")
+
+    if toggles.get("mtls_enabled") and not demo.is_on():
+        if not (config.paths().etc / "enterprise" / "mtls_ca.pem").is_file():
+            raise PolicyError("Cannot enable mtls_enabled without an installed Enterprise CA bundle (mtls_ca.pem)")

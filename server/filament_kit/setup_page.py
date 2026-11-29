@@ -98,6 +98,7 @@ KINDS = {"phone": "", "pc": "pc", "station": "station", "home-assistant": "home-
 ENTRY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PRINTER_PORT = 8883
 _CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_client", default="?")
+_ENTERPRISE_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar("setup_enterprise_session", default="")
 
 
 class Refused(Exception):
@@ -405,15 +406,16 @@ class SetupPage:
             for part in reversed(xff.split(",")):
                 cand_str = part.strip()
                 if not cand_str:
-                    return str(addr)
+                    return ""
                 try:
                     cand = ipaddress.ip_address(cand_str)
                 except ValueError:
-                    return str(addr)
+                    return ""
                 if getattr(cand, "ipv4_mapped", None):
                     cand = cand.ipv4_mapped
                 if not any(cand in net for net in trusted_nets):
                     return str(cand)
+            return ""
         return str(addr)
 
     @classmethod
@@ -460,7 +462,7 @@ class SetupPage:
         return bool(origin) and origin == f"https://{host}"
 
     def audit(self, request: Request, what: str) -> None:
-        log.info("setup: %s from %s", what, self._ip(request))
+        log.info("setup: %s from %s", what, self._effective_client_ip(request))
 
     async def _body(self, request: Request) -> dict:
         """The JSON body, refused past MAX_BODY bytes via the shared bounded body reader."""
@@ -487,6 +489,23 @@ class SetupPage:
 
     async def _is_unlocked(self, request: Request) -> bool:
         """True when no setup code is set, a trusted-computer cookie verifies, or X-Setup-Code verifies."""
+        cfg = await anyio.to_thread.run_sync(config.load)
+        ent_on = "enterprise" in modules.enabled(cfg)
+        toggles = await anyio.to_thread.run_sync(policy.get_toggles) if ent_on else {}
+        multiuser = ent_on and bool(toggles.get("multiuser_login"))
+        if multiuser:
+            if getattr(request.state, "enterprise_user", None) is not None:
+                return True
+            if not bool(toggles.get("setup_code_fallback", True)):
+                return False
+            explicit = request.headers.get("x-setup-code", "")
+            if not isinstance(explicit, str) or not explicit.strip():
+                return False
+            try:
+                await self._helper({"op": "check", "code": explicit.strip(), "client": self._client_key(request)})
+            except Refused:
+                return False
+            return True
         if not setup_code.is_set():
             return True
         check_body: dict = {"code": request.headers.get("x-setup-code", "")}
@@ -537,6 +556,7 @@ class SetupPage:
         return {
             **u,
             "must_change_password": bool(u.get("must_change_password")) or bool(sess.get("must_change_password")),
+            "mfa_enroll_required": bool(sess.get("mfa_enroll_required")),
         }
 
     @staticmethod
@@ -566,6 +586,7 @@ class SetupPage:
         the code, and its time is renewed when it did."""
         async def route(request: Request):
             _CLIENT.set(self._client_key(request))
+            _ENTERPRISE_SESSION.set("")
             if not self._lan(request):
                 return JSONResponse({"error": HOME_ONLY}, 403)
             if not self._host_ok(request):
@@ -574,7 +595,42 @@ class SetupPage:
                 cfg = await anyio.to_thread.run_sync(config.load)
                 ent_on = "enterprise" in modules.enabled(cfg)
                 path = request.url.path
-                if ent_on and path.startswith("/setup/api/"):
+                is_admin_allowlist_path = (
+                    path.startswith((
+                        "/setup/api/enterprise/",
+                        "/setup/api/logs",
+                        "/setup/api/report",
+                        "/setup/api/export/enterprise_activity.csv",
+                        "/setup/api/import",
+                        "/setup/api/events",
+                        "/setup/api/devices",
+                        "/setup/api/device/",
+                        "/setup/api/remote/firewall",
+                    ))
+                    or path == "/setup/api/printers"
+                    or path.startswith("/setup/api/printers/")
+                    or path == "/setup/api/readers"
+                    or path.startswith("/setup/api/readers/")
+                    or (
+                        request.method not in ("GET", "HEAD", "OPTIONS")
+                        and path.startswith((
+                            "/setup/api/settings",
+                            "/setup/api/modules",
+                            "/setup/api/backups",
+                            "/setup/api/updates",
+                            "/setup/api/trust",
+                            "/setup/api/pair",
+                            "/setup/api/restore",
+                            "/setup/api/job",
+                            "/setup/api/apply",
+                            "/setup/api/mode",
+                            "/setup/api/passphrase",
+                            "/setup/api/key",
+                            "/setup/api/local_intake_token",
+                        ))
+                    )
+                )
+                if ent_on and is_admin_allowlist_path:
                     pol = await anyio.to_thread.run_sync(policy.load_policy)
                     allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
                     if allowlist and not self._admin_ip_allowed(request, allowlist):
@@ -590,6 +646,11 @@ class SetupPage:
                     if sid:
                         user = await anyio.to_thread.run_sync(self._verify_session, sid)
                     request.state.enterprise_user = user
+                    if user is not None and await anyio.to_thread.run_sync(rbac.is_admin_role, user.get("role", "")):
+                        pol = await anyio.to_thread.run_sync(policy.load_policy)
+                        allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+                        if allowlist and not self._admin_ip_allowed(request, allowlist):
+                            return JSONResponse({"error": "admin_ip_denied"}, 403)
 
                 is_auth_route = path.startswith("/setup/api/auth/")
                 is_state_get = request.method == "GET" and path == "/setup/api/state"
@@ -603,17 +664,38 @@ class SetupPage:
                     body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request)
 
                 if multiuser and user is not None:
+                    _ENTERPRISE_SESSION.set(request.cookies.get("fk_session", "") or "")
                     if user.get("must_change_password") and path not in (
                         "/setup/api/auth/change-password",
+                        "/setup/api/auth/mfa/enroll",
+                        "/setup/api/auth/mfa/confirm",
                         "/setup/api/auth/me",
                         "/setup/api/auth/logout",
                     ) and not is_state_get:
                         return JSONResponse({"error": "password_change_required", "password_change_required": True}, 403)
-                    if rbac_on and not is_auth_route and not is_state_get:
-                        if not await anyio.to_thread.run_sync(self._rbac_allowed, user, request.method, path):
-                            actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
-                            await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
-                            return JSONResponse({"error": "insufficient permission"}, 403)
+                    if user.get("mfa_enroll_required") and path not in (
+                        "/auth/mfa/enroll",
+                        "/auth/mfa/confirm",
+                        "/auth/me",
+                        "/auth/logout",
+                        "/setup/api/auth/mfa/enroll",
+                        "/setup/api/auth/mfa/confirm",
+                        "/setup/api/auth/me",
+                        "/setup/api/auth/logout",
+                    ) and not is_state_get:
+                        return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
+                    if not is_auth_route and not is_state_get:
+                        if rbac_on:
+                            if not (request.method == "POST" and path == "/setup/api/job"):
+                                if not await anyio.to_thread.run_sync(self._rbac_allowed, user, request.method, path):
+                                    actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
+                                    await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
+                                    return JSONResponse({"error": "insufficient permission"}, 403)
+                        elif path.startswith("/setup/api/"):
+                            if (user.get("role") or "").strip().lower() != "administrator":
+                                actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
+                                await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
+                                return JSONResponse({"error": "administrator role required"}, 403)
                 elif multiuser and not is_auth_route and not is_state_get:
                     if not code_fallback:
                         return JSONResponse({"error": "login_required", "login_required": True}, 401)
@@ -669,6 +751,9 @@ class SetupPage:
     async def _helper_file(self, req: dict):
         """(reply, file) from a helper op that hands back an open file; Refused as _helper."""
         req.setdefault("client", _CLIENT.get())
+        es = _ENTERPRISE_SESSION.get()
+        if es:
+            req.setdefault("enterprise_session", es)
         r, fh = await anyio.to_thread.run_sync(self.helper.open_file, req)
         if not r.get("ok") or fh is None:
             if fh is not None:
@@ -679,6 +764,9 @@ class SetupPage:
 
     async def _helper(self, req: dict) -> dict:
         req.setdefault("client", _CLIENT.get())       # the address the helper's lockout counts against
+        es = _ENTERPRISE_SESSION.get()
+        if es:
+            req.setdefault("enterprise_session", es)
         r = await anyio.to_thread.run_sync(self.helper, req)
         if not r.get("ok"):
             extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "errors", "code") if k in r}
@@ -796,14 +884,46 @@ class SetupPage:
         toggles = policy.get_toggles() if ent_on else {}
         multiuser = ent_on and bool(toggles.get("multiuser_login"))
         rbac_on = ent_on and bool(toggles.get("rbac"))
+        enterprise_restricted = multiuser and (
+            user is None
+            or bool(user.get("must_change_password"))
+            or bool(user.get("mfa_enroll_required"))
+            or (not rbac_on and (user.get("role") or "").strip().lower() != "administrator")
+        )
+        if enterprise_restricted:
+            unlocked = False
         permissions = None
         if rbac_on and user is not None:
             role_id = user.get("role") or ""
             permissions = rbac.effective_permissions(role_id) if role_id else user.get("permissions")
-        try:
-            readers, readers_error = reader_tokens.TokenStore().list(), None
-        except reader_tokens.TokenFileError as e:
-            readers, readers_error = [], str(e)
+        printers_unlocked = unlocked
+        if enterprise_restricted:
+            readers, readers_error = [], None
+            devices = []
+            public_url = ""
+            station_url = ""
+            backup_last = None
+            printers_unlocked = False
+        else:
+            rbac_filter = multiuser and rbac_on and user is not None
+            role_id = (user.get("role") or "") if rbac_filter else ""
+            if not rbac_filter or rbac.allows(role_id, "devices.readers", rbac.RO):
+                try:
+                    readers, readers_error = reader_tokens.TokenStore().list(), None
+                except reader_tokens.TokenFileError as e:
+                    readers, readers_error = [], str(e)
+            else:
+                readers, readers_error = [], None
+            devices = self._device_rows(cfg) if (not rbac_filter or rbac.allows(role_id, "devices.paired", rbac.RO)) else []
+            if not rbac_filter or rbac.allows(role_id, "system.settings", rbac.RO):
+                public_url = (cfg.get("web") or {}).get("public_url") or ""
+                station_url = (cfg.get("station") or {}).get("url")
+            else:
+                public_url = ""
+                station_url = ""
+            backup_last = self._last_backup() if (not rbac_filter or rbac.allows(role_id, "system.backups", rbac.RO)) else None
+            if rbac_filter and not rbac.allows(role_id, "printers.manage", rbac.RO):
+                printers_unlocked = False
         from .setup_console import jobs
         return {
             "server_name": cfg["server_name"], "address": setup_code.page_url(cfg), "code_set": setup_code.is_set(),
@@ -812,6 +932,8 @@ class SetupPage:
                 "login_required": multiuser and user is None,
                 "rbac": rbac_on,
                 "saml_sso": bool(toggles.get("saml_sso")),
+                "oidc_sso": bool(toggles.get("oidc_sso")),
+                "ldap_sso": bool(toggles.get("ldap_sso")),
                 "user": user,
                 "permissions": permissions,
             },
@@ -821,25 +943,25 @@ class SetupPage:
             "modes": [{"name": n, "modules": sorted(m), "here": "server" in m} for n, m in modules.MODES.items()],
             "modules": [{"name": n, "title": m.title, "description": m.description, "needs": modules.needs_of(n),
                          "optional_ai": m.optional_ai, "on": n in on} for n, m in modules.MODULES.items()],
-            "anthropic": {"set": _present(cli.KEY_FILE), "ai_intake": "ai_intake" in on},
-            "passphrase": {"set": _present(cli.WEB_PASSPHRASE), "web": "web" in on},
+            "anthropic": {"set": False if enterprise_restricted else _present(cli.KEY_FILE), "ai_intake": "ai_intake" in on},
+            "passphrase": {"set": False if enterprise_restricted else _present(cli.WEB_PASSPHRASE), "web": "web" in on},
             "reader_install_pending": getting_started.reader_install_pending(cfg),
             "history": self.history,
             "local_intake_token": {"set": _present("local_intake_token"), "on": "local_intake" in on},
             "printers": {"on": bool(self.families), "bambu": "bambu" in self.families,
-                         "klipper": "klipper" in self.families, "list": self._printer_rows(unlocked=unlocked)},
-            "printers_redacted": not unlocked,
+                         "klipper": "klipper" in self.families, "list": self._printer_rows(unlocked=printers_unlocked)},
+            "printers_redacted": not printers_unlocked,
             "readers": {"list": readers, "error": readers_error},
-            "devices": self._device_rows(cfg),
+            "devices": devices,
             # the public address as stored, for the Settings field (the Hub's report and logs still hide it: redact.py)
             "web": {"public_set": bool((cfg.get("web") or {}).get("public_url")),
-                    "public_url": (cfg.get("web") or {}).get("public_url") or ""},
-            "station": {"url": (cfg.get("station") or {}).get("url")},
+                    "public_url": public_url},
+            "station": {"url": station_url},
             "apply": jobs.view(0, with_text=False),
             # the time of the newest backup, no code (N12): nothing else about backups leaves the root-only folder
-            "backup": {"last": self._last_backup()},
+            "backup": {"last": backup_last},
             # the Label Reader's Cloud reads in the last 24 h and the limit (the same count as the Overview's check)
-            "cloud_reads": {"used": cli._reads_today(), "limit": cfg["reads_per_day"]},
+            "cloud_reads": {"used": 0, "limit": 0} if enterprise_restricted else {"used": cli._reads_today(), "limit": cfg["reads_per_day"]},
         }
 
     def _device_rows(self, cfg: dict) -> list[dict]:
@@ -910,12 +1032,12 @@ class SetupPage:
     # ---------- the Anthropic key (root helper) ----------
     async def key_set(self, request: Request, body: dict):
         had = _present("anthropic_key")
-        await self._helper({"op": "key_set", "code": body["code"], "key": body.get("key")})
+        await self._helper({"op": "key_set", "code": body.get("code", ""), "key": body.get("key")})
         self.audit(request, "anthropic key replaced" if had else "anthropic key set")
         return {"ok": True, "set": True}
 
     async def key_remove(self, request: Request, body: dict):
-        r = await self._helper({"op": "key_remove", "code": body["code"]})
+        r = await self._helper({"op": "key_remove", "code": body.get("code", "")})
         if r.get("removed"):
             self.audit(request, "anthropic key removed")
         return {"ok": True, "set": False}
@@ -1056,18 +1178,18 @@ class SetupPage:
     # ---------- the web passphrase, the library token (root helper) ----------
     async def passphrase(self, request: Request, body: dict):
         had = _present("web_passphrase")
-        await self._helper({"op": "passphrase_set", "code": body["code"], "passphrase": body.get("passphrase")})
+        await self._helper({"op": "passphrase_set", "code": body.get("code", ""), "passphrase": body.get("passphrase")})
         self.audit(request, "web passphrase replaced" if had else "web passphrase set")
         return {"ok": True, "set": True}
 
     async def local_intake_token(self, request: Request, body: dict):
         had = _present("local_intake_token")
-        await self._helper({"op": "local_intake_token_set", "code": body["code"], "token": body.get("token")})
+        await self._helper({"op": "local_intake_token_set", "code": body.get("code", ""), "token": body.get("token")})
         self.audit(request, "local reader token replaced" if had else "local reader token set")
         return {"ok": True, "set": True}
 
     async def local_intake_token_remove(self, request: Request, body: dict):
-        r = await self._helper({"op": "local_intake_token_remove", "code": body["code"]})
+        r = await self._helper({"op": "local_intake_token_remove", "code": body.get("code", "")})
         if r.get("removed"):
             self.audit(request, "local reader token removed")
         return {"ok": True, "set": False}
@@ -1139,7 +1261,7 @@ class SetupPage:
     # ---------- modules, addresses, the apply (root helper) ----------
     async def module(self, request: Request, body: dict):
         name, on = body.get("name"), body.get("on")
-        r = await self._helper({"op": "module", "code": body["code"], "name": name, "on": on,
+        r = await self._helper({"op": "module", "code": body.get("code", ""), "name": name, "on": on,
                                 "settings": body.get("settings")})
         if r.get("changed"):
             self.audit(request, f"module {name} switched {'on' if on else 'off'}")
@@ -1147,13 +1269,13 @@ class SetupPage:
 
     async def setting(self, request: Request, body: dict):
         key = body.get("key")
-        await self._helper({"op": "setting", "code": body["code"], "key": key, "value": body.get("value")})
+        await self._helper({"op": "setting", "code": body.get("code", ""), "key": key, "value": body.get("value")})
         self.audit(request, {"web.public_url": "web public address", "station.url": "station address"}
                    .get(key, "setting") + " changed")
         return {"ok": True}
 
     async def apply_start(self, request: Request, body: dict):
-        await self._helper({"op": "apply", "code": body["code"]})
+        await self._helper({"op": "apply", "code": body.get("code", "")})
         self.audit(request, "modules apply started")
         return {"ok": True}
 

@@ -323,4 +323,4 @@ def test_check_cert_expiry_alerts_and_mtls_ssl_context(cert_env):
     ca_pem = ca_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
     ctx = certs.mtls_ssl_context(ca_pem)
     assert isinstance(ctx, ssl.SSLContext)
-    assert ctx.verify_mode == ssl.CERT_OPTIONAL
+    assert ctx.verify_mode == ssl.CERT_REQUIRED

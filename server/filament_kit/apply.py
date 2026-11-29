@@ -38,6 +38,8 @@ SETUP_TMPFILES = "/etc/tmpfiles.d/filament-kit-setup.conf"
 SETUP_TMPFILES_TEXT = "d /run/filament-kit-setup 0750 root filament-kit -\n"
 DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"
 SPOOLMAN_DROPIN = "/etc/systemd/system/spoolman.service.d/kit.conf"
+ENTERPRISE_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"
+_ENTERPRISE_EGRESS_TOGGLES = ("oidc_sso", "acme_enabled", "ldap_sso", "siem_forwarding")
 # station.page_from: which addresses the station's unit admits for its page, besides station.allow
 PAGE_FROM = ("home", "subnets", "allowed")
 LOOPBACK_RANGES = ("127.0.0.0/8", "::1/128")
@@ -383,6 +385,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("remote_off", remote.route_name(cfg)))
     if "enterprise" in on:
         acts.append(A("enterprise_deps"))
+    acts.append(A("enterprise_egress_dropin", "enterprise" in on))
     acts.append(A("daemon_reload"))
 
     # Phase 2: start things, Spoolman first.
@@ -500,6 +503,16 @@ def _https_local_ok(url: str) -> bool:
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # the kit's own self-signed certificate, on localhost (curl -k today)
+    client_cert = config.paths().etc / "enterprise" / "mtls_client.pem"
+    if client_cert.is_file():
+        client_key = config.paths().etc / "enterprise" / "mtls_client.key"
+        try:
+            ctx.load_cert_chain(
+                certfile=str(client_cert),
+                keyfile=str(client_key) if client_key.is_file() else None,
+            )
+        except (OSError, ssl.SSLError):
+            pass
     try:
         with urllib.request.urlopen(url, timeout=3, context=ctx) as r:
             return 200 <= r.status < 300
@@ -660,6 +673,21 @@ def _server_setup(ex: _Exec, arg: str) -> None:
         if f.exists():
             ex.cmd(["chown", "root:filament-kit", str(f)])
             ex.cmd(["chmod", "640", str(f)])
+    enterprise_dir = etc / "enterprise"
+    if enterprise_dir.exists():
+        ex.cmd(["chown", "root:filament-kit", str(enterprise_dir)])
+        ex.cmd(["chmod", "750", str(enterprise_dir)])
+        for p in sorted(enterprise_dir.rglob("*")):
+            if p.is_dir():
+                ex.cmd(["chown", "root:filament-kit", str(p)])
+                ex.cmd(["chmod", "750", str(p)])
+            elif p.is_file():
+                if p.name == "csr_key.pem" and p.parent == enterprise_dir:
+                    ex.cmd(["chown", "root:root", str(p)])
+                    ex.cmd(["chmod", "600", str(p)])
+                else:
+                    ex.cmd(["chown", "root:filament-kit", str(p)])
+                    ex.cmd(["chmod", "640", str(p)])
 
     # the setup page's code (setup_code.py): made once, shown at the end (finish) and by `setup-code`
     from . import setup_code
@@ -962,6 +990,21 @@ def _enterprise_deps(ex: _Exec) -> None:
         os.unlink(f.name)
 
 
+def _enterprise_egress_dropin(ex: _Exec, enterprise_on: bool) -> None:
+    """Write or remove the filament-kit.service outbound egress drop-in based on enterprise toggles."""
+    need_egress = False
+    if enterprise_on:
+        from .enterprise import policy
+        toggles = policy.get_toggles()
+        need_egress = any(bool(toggles.get(k)) for k in _ENTERPRISE_EGRESS_TOGGLES)
+    if need_egress:
+        ex.write(ENTERPRISE_EGRESS_DROPIN, b"[Service]\nIPAddressAllow=any\n", 0o644)
+    else:
+        f = _under(ex.root, ENTERPRISE_EGRESS_DROPIN)
+        if not ex.dry and f.exists():
+            f.unlink()
+
+
 def _station_pairing_owner(ex: _Exec) -> None:
     """A pairing kept across a plain uninstall (it keeps /etc/filament-kit-station, it removes the user): the
     reinstalled station user may have another uid, so hand the folder and token to the user there is now."""
@@ -1069,6 +1112,8 @@ def _step(ex: _Exec, a: Action) -> None:
             _enterprise_deps(ex)
         except Exception as e:  # noqa: BLE001
             print(f"warning: the Enterprise dependency step failed ({type(e).__name__}: {e})")
+    elif k == "enterprise_egress_dropin":
+        _enterprise_egress_dropin(ex, bool(arg))
     elif k == "first_build":
         # Before the PC sync has uploaded the Bambu Studio presets this only prints what to do next;
         # it never stops apply.

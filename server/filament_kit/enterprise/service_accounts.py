@@ -27,6 +27,10 @@ def _accounts_path() -> Path:
     return demo.where(config.paths().etc / "enterprise" / "service_accounts.xml", "enterprise/service_accounts.xml")
 
 
+def _usage_path() -> Path:
+    return demo.where(config.paths().state / "enterprise" / "sa_usage.xml", "enterprise/sa_usage.xml")
+
+
 def _now_utc() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
@@ -119,6 +123,36 @@ def _render_accounts_xml(accounts: list[dict]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _parse_usage_xml(raw: bytes) -> dict[str, str]:
+    if not raw.strip():
+        return {}
+    try:
+        root = DET.fromstring(raw)
+    except (DefusedXmlException, ET.ParseError) as exc:
+        raise ServiceAccountError(f"Malformed service account usage XML: {exc}") from exc
+    if root.tag != "service-account-usage":
+        raise ServiceAccountError("Invalid service account usage root element")
+    usage: dict[str, str] = {}
+    for el in root.findall("usage"):
+        sa_id = el.attrib.get("id", "").strip()
+        last_used = el.attrib.get("last_used_at", "").strip()
+        if sa_id and last_used:
+            usage[sa_id] = last_used
+    return usage
+
+
+def _render_usage_xml(usage: dict[str, str]) -> bytes:
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<service-account-usage version="1">']
+    for sa_id in sorted(usage):
+        last_used = usage[sa_id]
+        if sa_id and last_used:
+            lines.append(
+                f'  <usage id={quoteattr(_strip_ctrl(sa_id))} last_used_at={quoteattr(_strip_ctrl(last_used))}/>'
+            )
+    lines.append("</service-account-usage>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
 def create_service_account(
     name: str,
     role: str,
@@ -173,7 +207,7 @@ def create_service_account(
     with _locked_file(path):
         accounts = _parse_accounts_xml(_read_nofollow(path))
         accounts.append(acc)
-        _write_atomic(path, _render_accounts_xml(accounts), 0o600)
+        _write_atomic(path, _render_accounts_xml(accounts), 0o640)
 
     return raw_token, _public_account(acc)
 
@@ -181,8 +215,14 @@ def create_service_account(
 def list_service_accounts() -> list[dict]:
     """Return all service accounts without token hashes."""
     path = _accounts_path()
-    with _locked_file(path):
+    with _locked_file(path, readonly=True):
         accounts = _parse_accounts_xml(_read_nofollow(path))
+    usage_path = _usage_path()
+    with _locked_file(usage_path, readonly=True):
+        usage = _parse_usage_xml(_read_nofollow(usage_path))
+    for acc in accounts:
+        if acc["id"] in usage:
+            acc["last_used_at"] = usage[acc["id"]]
     return [_public_account(a) for a in accounts]
 
 
@@ -198,7 +238,7 @@ def revoke_service_account(sa_id: str) -> bool:
         if target is None:
             return False
         target["active"] = False
-        _write_atomic(path, _render_accounts_xml(accounts), 0o600)
+        _write_atomic(path, _render_accounts_xml(accounts), 0o640)
     return True
 
 
@@ -210,7 +250,7 @@ def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
     now = _now_utc()
 
     path = _accounts_path()
-    with _locked_file(path):
+    with _locked_file(path, readonly=True):
         accounts = _parse_accounts_xml(_read_nofollow(path))
         matched = None
         for acc in accounts:
@@ -231,13 +271,17 @@ def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
                 return None
             try:
                 addr = ipaddress.ip_address(client_ip.strip())
+                addr = getattr(addr, "ipv4_mapped", None) or addr
             except ValueError:
                 return None
             if not any(addr in ipaddress.ip_network(c, strict=False) for c in cidrs):
                 return None
 
-        matched["last_used_at"] = now.isoformat(timespec="seconds")
-        _write_atomic(path, _render_accounts_xml(accounts), 0o600)
+    usage_path = _usage_path()
+    with _locked_file(usage_path):
+        usage = _parse_usage_xml(_read_nofollow(usage_path))
+        usage[matched["id"]] = now.isoformat(timespec="seconds")
+        _write_atomic(usage_path, _render_usage_xml(usage), 0o600)
 
     return {
         "id": matched["id"],

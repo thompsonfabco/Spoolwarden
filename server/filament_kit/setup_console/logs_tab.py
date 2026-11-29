@@ -15,7 +15,7 @@ def routes(page) -> list[tuple]:
         return {"units": await anyio.to_thread.run_sync(lambda: setup_helper.journal_units(config.load()))}
 
     async def read(request, body):
-        r = await page._helper({"op": "journal", "code": body["code"], "unit": body.get("unit"),
+        r = await page._helper({"op": "journal", "code": body.get("code", ""), "unit": body.get("unit"),
                                 "lines": body.get("lines", 100)})
         page.audit(request, f"log of {r['unit']} read")
         return {"unit": r["unit"], "text": r["text"], "truncated": r["truncated"]}

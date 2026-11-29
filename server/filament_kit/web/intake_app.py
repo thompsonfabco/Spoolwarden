@@ -563,18 +563,17 @@ class IntakeApp:
         if not tok:
             return None
         try:
-            from ..enterprise import sessions, users
-            sess = sessions.validate_session(tok)
+            from ..enterprise import sessions
+            sess = sessions.validate_session(tok, touch=False)
             if sess is None:
                 return None
-            u = users.get_user(sess["user_id"])
-            if u is None or u.get("active") is not True:
-                return None
             return {
-                "id": u["id"],
-                "username": u["username"],
-                "role": u["role"],
-                "must_change_password": bool(u.get("must_change_password")) or bool(sess.get("must_change_password")),
+                "id": sess["user_id"],
+                "username": sess["username"],
+                "role": sess["role"],
+                "must_change_password": bool(sess.get("must_change_password")),
+                "mfa_enroll_required": bool(sess.get("mfa_enroll_required")),
+                "active": True,
             }
         except Exception:  # noqa: BLE001 - invalid/expired session cookie -> None
             return None
@@ -589,7 +588,8 @@ class IntakeApp:
     @staticmethod
     def _rbac_denied(user: dict, method: str, path: str) -> bool:
         from ..enterprise import policy, rbac
-        if not policy.get_toggles().get("rbac"):
+        toggles = policy.get_toggles()
+        if not (toggles.get("multiuser_login") or toggles.get("rbac")):
             return False
         perm = rbac.route_permission(method, path)
         if perm is None:
@@ -602,15 +602,40 @@ class IntakeApp:
         target = request.url.path + (("?" + request.url.query) if request.url.query else "")
         return RedirectResponse(f"/auth/login?next={quote(target or '/intake', safe='/')}", status_code=302)
 
-    async def page(self, request: Request):
+    async def _check_page_access(self, request: Request) -> tuple[dict | None, Response | None]:
         if not self._lan(request):
-            return self._refusal(request)
+            return None, self._refusal(request)
         user = None
         if self._enterprise_login_required():
             user = await anyio.to_thread.run_sync(self._session_user, request)
             if user is None:
-                return self._login_redirect(request)
+                if self.origin is not None:
+                    client = request.client.host if request.client else ""
+                    return None, HTMLResponse(
+                        pages.refusal(
+                            self.shared,
+                            self.base,
+                            client,
+                            reason="sign in required — open the Hub Setup Console to sign in",
+                        ),
+                        401,
+                        headers=HEADERS,
+                    )
+                return None, self._login_redirect(request)
+            from .. import enterprise
+            if await anyio.to_thread.run_sync(enterprise.rbac.is_admin_role, user.get("role", "")) and await anyio.to_thread.run_sync(self._admin_allowlist_denied, request):
+                return None, self._refusal(request, reason="admin IP not allowed")
+            if user.get("must_change_password"):
+                return None, self._refusal(request, reason="password change required")
+            if user.get("mfa_enroll_required"):
+                return None, self._refusal(request, reason="MFA enrollment required")
             request.state.user = user
+        return user, None
+
+    async def page(self, request: Request):
+        user, denied = await self._check_page_access(request)
+        if denied is not None:
+            return denied
         lang = await anyio.to_thread.run_sync(self._language_for, request)
         if user is not None:
             with event_sink.acting({"type": "user", "id": user["id"], "name": user["username"]}):
@@ -621,14 +646,9 @@ class IntakeApp:
 
     async def labels_page(self, request: Request):
         """The print page: the size choice, the labels the Hub draws, the line about the printed address and Print."""
-        if not self._lan(request):
-            return self._refusal(request)
-        user = None
-        if self._enterprise_login_required():
-            user = await anyio.to_thread.run_sync(self._session_user, request)
-            if user is None:
-                return self._login_redirect(request)
-            request.state.user = user
+        _user, denied = await self._check_page_access(request)
+        if denied is not None:
+            return denied
         ids, size = request.query_params.get("ids", ""), request.query_params.get("size", "62x29")
         if not self.LABEL_IDS.fullmatch(ids) or size not in self.LABEL_SIZES:
             text = self._say("labels_bad_ids" if not self.LABEL_IDS.fullmatch(ids) else "labels_bad_size")
@@ -745,6 +765,18 @@ class IntakeApp:
     async def manifest_dark(self, request: Request):
         return self._manifest("dark")
 
+    def _admin_allowlist_denied(self, request: Request) -> bool:
+        cfg = self.tools.cfg()
+        if "enterprise" not in modules.enabled(cfg):
+            return False
+        from .. import enterprise
+        from ..setup_page import SetupPage
+        pol = enterprise.policy.load_policy()
+        allowlist = (pol.get("network") or {}).get("admin_allowlist") or []
+        if not allowlist:
+            return False
+        return not SetupPage._admin_ip_allowed(request, allowlist)
+
     def api(self, fn):
         async def route(request: Request):
             if not self._lan(request):
@@ -757,12 +789,24 @@ class IntakeApp:
                 if user is None:
                     return JSONResponse({"error": "session_expired", "code": "session_expired",
                                          "message": "sign in required"}, 401)
+                from .. import enterprise
+                if await anyio.to_thread.run_sync(enterprise.rbac.is_admin_role, user.get("role", "")) and await anyio.to_thread.run_sync(self._admin_allowlist_denied, request):
+                    return JSONResponse({"error": "admin_ip_denied"}, 403)
+                root_path = (request.scope.get("root_path") or "").rstrip("/")
+                raw_path = request.url.path
+                rel_path = raw_path[len(root_path):] if root_path and raw_path.startswith(root_path) else raw_path
                 if user.get("must_change_password"):
                     return JSONResponse({"error": "password_change_required"}, 403)
-                path = request.scope["path"]
-                if await anyio.to_thread.run_sync(self._rbac_denied, user, request.method, path):
+                if user.get("mfa_enroll_required") and rel_path not in (
+                    "/auth/mfa/enroll",
+                    "/auth/mfa/confirm",
+                    "/auth/me",
+                    "/auth/logout",
+                ):
+                    return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
+                if rel_path.startswith("/intake/api/") and await anyio.to_thread.run_sync(self._rbac_denied, user, request.method, rel_path):
                     actor = {"type": "user", "id": user["id"], "name": user["username"]}
-                    await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
+                    await anyio.to_thread.run_sync(self._emit_auth_denied, rel_path, request.method, actor)
                     return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
                 request.state.user = user
             try:
@@ -1042,6 +1086,40 @@ class IntakeApp:
         except SlotError as e:
             return self._kit_refusal(e)
 
+    async def _filter_audit_events(self, request: Request, res):
+        """Strip auth/enterprise/cert events when enterprise RBAC is active and the caller lacks enterprise.audit: RO."""
+        if not isinstance(res, dict):
+            return res
+
+        def _can_read_audit() -> bool:
+            if not self._enterprise_login_required():
+                return True
+            from .. import enterprise
+            toggles = enterprise.policy.get_toggles()
+            if not (toggles.get("multiuser_login") or toggles.get("rbac")):
+                return True
+            user = getattr(request.state, "user", None)
+            if user is None:
+                return False
+            role = user.get("role", "")
+            if toggles.get("rbac"):
+                return bool(enterprise.rbac.allows(role, "enterprise.audit", enterprise.rbac.RO))
+            return (role or "").strip().lower() == "administrator"
+
+        if not await anyio.to_thread.run_sync(_can_read_audit):
+            audit_prefixes = ("auth.", "enterprise.", "cert.")
+            if isinstance(res.get("events"), list):
+                res["events"] = [
+                    e for e in res["events"]
+                    if not str((e or {}).get("kind", "")).startswith(audit_prefixes)
+                ]
+            if isinstance(res.get("conditions"), list):
+                res["conditions"] = [
+                    e for e in res["conditions"]
+                    if not str((e or {}).get("kind", "")).startswith(audit_prefixes)
+                ]
+        return res
+
     async def events_twin(self, request: Request):
         """The twin of GET api/events: the Hub's answer, for the parameters the Hub's route has."""
         q = {k: request.query_params[k] for k in self.EVENT_PARAMS if k in request.query_params}
@@ -1050,7 +1128,8 @@ class IntakeApp:
             q["wait"] = f"{wait:g}"
         except (KeyError, ValueError):
             pass
-        return await self._hub_get("/api/events" + ("?" + urlencode(q) if q else ""))
+        res = await self._hub_get("/api/events" + ("?" + urlencode(q) if q else ""))
+        return await self._filter_audit_events(request, res)
 
     async def alerts_twin(self, request: Request):
         return await self._hub_get("/api/alerts")
@@ -1089,7 +1168,8 @@ class IntakeApp:
             if "limit" in q and not q["limit"].isdigit():
                 return self._refuse("bad_request", "activity_limit_number")
             q["limit"] = str(min(int(q.get("limit") or 50), 200))
-        return await self._hub_get("/api/events?" + urlencode({"activity": "1", **q}))
+        res = await self._hub_get("/api/events?" + urlencode({"activity": "1", **q}))
+        return await self._filter_audit_events(request, res)
 
     async def undo_twin(self, request: Request):
         """Put one action back; the Hub's refusal ("changed_since", "too_old", "already_undone", "not_undoable") keeps its code."""

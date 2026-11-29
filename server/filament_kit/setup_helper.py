@@ -1194,11 +1194,302 @@ def _check(req: dict) -> dict:
     return {}
 
 
+_RO, _RW = 1, 2
+_BREAK_GLASS_OPS = frozenset({
+    "trust_add", "trust_enabled", "trust_revoke", "trust_revoke_all",
+    "key_set", "key_remove", "passphrase_set",
+    "restore_pin", "restore_password", "restore_forget",
+})
+_SECURITY_CRITICAL_TOGGLES = frozenset({
+    "multiuser_login", "setup_code_fallback", "rbac", "local_accounts",
+    "ldap_sso", "saml_sso", "oidc_sso", "scim_enabled",
+    "mfa_enabled", "mfa_require_admins", "mfa_require_all_local",
+    "siem_forwarding", "activity_audit", "allow_legacy_device_tokens",
+    "mtls_enabled", "cert_management", "acme_enabled",
+})
+_SECURITY_CRITICAL_SECTIONS = frozenset({
+    "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network",
+})
+_ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
+    "enterprise_get": ("enterprise.toggles", _RO),
+    "enterprise_policy_set": ("enterprise.toggles", _RW),
+    "enterprise_user_op": ("enterprise.users", _RW),
+    "enterprise_role_op": ("enterprise.roles", _RW),
+    "enterprise_secret_set": ("enterprise.sso", _RW),
+    "enterprise_saml_sp_key": ("enterprise.sso", _RW),
+    "enterprise_mfa_reset": ("enterprise.users", _RW),
+    "enterprise_service_account_op": ("enterprise.users", _RW),
+    "cert_info": ("enterprise.certs", _RO),
+    "cert_renew_self": ("enterprise.certs", _RW),
+    "cert_csr": ("enterprise.certs", _RW),
+    "cert_upload": ("enterprise.certs", _RW),
+    "cert_ca_bundle": ("enterprise.certs", _RW),
+    "cert_acme_renew": ("enterprise.certs", _RW),
+    "module": ("system.features", _RW),
+    "apply": ("system.features", _RW),
+    "mode": ("system.features", _RW),
+    "job": ("system.features", _RW),
+    "setting": ("system.settings", _RW),
+    "general": ("system.settings", _RW),
+    "general_group": ("system.settings", _RW),
+    "spoolman_url": ("system.settings", _RW),
+    "port_change": ("system.settings", _RW),
+    "backup_keep": ("system.backups", _RW),
+    "backup_list": ("system.backups", _RW),
+    "backup_open": ("system.backups", _RW),
+    "backup_password_set": ("system.backups", _RW),
+    "backup_password_remove": ("system.backups", _RW),
+    "journal": ("system.logs", _RO),
+    "report_open": ("system.logs", _RO),
+    "station_pairing": ("devices.stations", _RW),
+    "reader_usb": ("devices.stations", _RW),
+    "local_intake_token_set": ("devices.paired", _RW),
+    "local_intake_token_remove": ("devices.paired", _RW),
+}
+_JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
+    "backup": ("system.backups", _RW),
+    "restore": ("system.backups", _RW),
+    "update": ("system.updates", _RW),
+    "rollback": ("system.updates", _RW),
+    "report": ("system.logs", _RW),
+    "remote_issue": ("system.logs", _RW),
+    "station_pair": ("devices.stations", _RW),
+    "local_intake_install": ("devices.paired", _RW),
+    "library_update": ("spools.inventory", _RW),
+}
+
+
+def _resolve_target_user_optional(users_mod, req: dict) -> dict | None:
+    uid = req.get("user_id")
+    if isinstance(uid, str) and uid.strip():
+        return users_mod.get_user(uid.strip())
+    uname = req.get("username")
+    if isinstance(uname, str) and uname.strip():
+        return users_mod.get_by_username(uname.strip())
+    return None
+
+
+def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, users) -> str | None:
+    action = req.get("action")
+    if op == "enterprise_user_op":
+        if action == "create":
+            target_role = req.get("role") or "viewer"
+            if not isinstance(target_role, str) or not rbac.is_subset_of(target_role, caller_role):
+                return "cannot create user with role exceeding caller permissions"
+        elif action in ("update", "delete", "set_password"):
+            target = _resolve_target_user_optional(users, req)
+            if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
+                return "cannot manage user whose role exceeds caller permissions"
+            if action == "update" and req.get("role") is not None:
+                new_role = req.get("role")
+                if not isinstance(new_role, str) or not rbac.is_subset_of(new_role, caller_role):
+                    return "cannot assign role exceeding caller permissions"
+    elif op == "enterprise_mfa_reset":
+        target = _resolve_target_user_optional(users, req)
+        if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
+            return "cannot reset MFA for user whose role exceeds caller permissions"
+    elif op == "enterprise_service_account_op":
+        if action == "create":
+            target_role = req.get("role") or "viewer"
+            if not isinstance(target_role, str) or not target_role.strip() or not rbac.is_subset_of(target_role.strip(), caller_role):
+                return "cannot create service account with role exceeding caller permissions"
+        elif action == "revoke":
+            sa_id = req.get("sa_id")
+            if isinstance(sa_id, str) and sa_id.strip():
+                from .enterprise import service_accounts
+                sa = next(
+                    (item for item in service_accounts.list_service_accounts() if item.get("id") == sa_id.strip()),
+                    None,
+                )
+                if sa is not None and not rbac.is_subset_of(sa.get("role") or "", caller_role):
+                    return "cannot revoke service account whose role exceeds caller permissions"
+    elif op == "enterprise_role_op":
+        raw_id = req.get("id") if req.get("id") is not None else req.get("role_id")
+        role_id = raw_id.strip() if isinstance(raw_id, str) else ""
+        if action == "delete" and role_id:
+            if rbac.get_role(role_id) is not None and not rbac.is_subset_of(role_id, caller_role):
+                return "cannot delete role exceeding caller permissions"
+        elif action == "create":
+            sections = req.get("sections")
+            functions = req.get("functions") if req.get("functions") is not None else req.get("overrides")
+            if (sections is None or isinstance(sections, dict)) and (functions is None or isinstance(functions, dict)):
+                try:
+                    sec_levels = rbac._normalize_sections(sections)
+                    fn_overrides = rbac._normalize_functions(functions)
+                except rbac.RoleError as e:
+                    raise Refused(400, str(e)) from e
+                cand_perms = {
+                    fn: fn_overrides.get(fn, sec_levels.get(sec, rbac.NA))
+                    for sec, fns in rbac.SECTIONS.items()
+                    for fn in fns
+                }
+                if not rbac.is_subset_of(cand_perms, caller_role):
+                    return "cannot create role with permissions exceeding caller permissions"
+        elif action == "update" and role_id:
+            existing = rbac.get_role(role_id)
+            if existing is not None:
+                if not rbac.is_subset_of(role_id, caller_role):
+                    return "cannot modify role exceeding caller permissions"
+                sections = req.get("sections")
+                functions = req.get("functions") if "functions" in req else req.get("overrides")
+                if (sections is None or isinstance(sections, dict)) and (functions is None or isinstance(functions, dict)):
+                    try:
+                        merged_sec = dict(existing.get("sections", {}))
+                        if sections is not None:
+                            for sec, lvl in sections.items():
+                                if sec not in rbac.SECTIONS:
+                                    raise rbac.RoleError(f"Unknown section: {sec!r}")
+                                merged_sec[sec] = rbac._coerce_level(lvl)
+                        merged_fn = (
+                            rbac._normalize_functions(functions)
+                            if functions is not None
+                            else dict(existing.get("functions", {}))
+                        )
+                    except rbac.RoleError as e:
+                        raise Refused(400, str(e)) from e
+                    cand_perms = {
+                        fn: merged_fn.get(fn, merged_sec.get(sec, rbac.NA))
+                        for sec, fns in rbac.SECTIONS.items()
+                        for fn in fns
+                    }
+                    if not rbac.is_subset_of(cand_perms, caller_role):
+                        return "cannot update role with permissions exceeding caller permissions"
+    return None
+
+
+def _enterprise_requires_admin(op: str, req: dict, policy_mod) -> bool:
+    if op in (
+        "enterprise_secret_set",
+        "enterprise_saml_sp_key",
+        "cert_upload",
+        "cert_ca_bundle",
+        "cert_renew_self",
+        "cert_csr",
+        "cert_acme_renew",
+    ):
+        return True
+    if op != "enterprise_policy_set":
+        return False
+    pol_arg = req.get("policy") if isinstance(req.get("policy"), dict) else {}
+    if any(
+        (k in req and req[k] is not None) or (k in pol_arg and pol_arg[k] is not None)
+        for k in _SECURITY_CRITICAL_SECTIONS
+    ):
+        return True
+    toggles_upd: dict = {}
+    if isinstance(pol_arg.get("toggles"), dict):
+        toggles_upd.update(pol_arg["toggles"])
+    if isinstance(req.get("toggles"), dict):
+        toggles_upd.update(req["toggles"])
+    if not toggles_upd:
+        return False
+    cur_toggles = policy_mod.load_policy().get("toggles") or {}
+    return any(
+        k in _SECURITY_CRITICAL_TOGGLES
+        and (
+            v != bool(cur_toggles.get(k))
+            or (k == "rbac" and v is False)
+            or (k == "setup_code_fallback" and v is True)
+        )
+        for k, v in toggles_upd.items()
+    )
+
+
 def _access(req: dict) -> None:
-    """The code, or a trusted computer's token in its place. A token that doesn't work counts against no lockout: 256 random
-    bits are out of a guesser's reach, and a revoked browser's owner shouldn't be locked out for it."""
+    """Enterprise session, or the code, or a trusted computer's token in its place. A token that doesn't work counts
+    against no lockout: 256 random bits are out of a guesser's reach, and a revoked browser's owner shouldn't be
+    locked out for it."""
+    op = req.get("op")
     code = req.get("code")
+    ent_tok = req.get("enterprise_session")
+    if op == "cert_upload" and isinstance(req.get("acme_internal_mac"), str) and req["acme_internal_mac"].strip():
+        import hashlib
+        import hmac
+        from .enterprise import policy, secrets_store
+        if not policy.get_toggles().get("acme_enabled"):
+            raise Refused(403, "invalid internal ACME certificate signature")
+        try:
+            kek = secrets_store._load_or_create_kek(create=False)
+        except (secrets_store.SecretsError, OSError):
+            raise Refused(403, "invalid internal ACME certificate signature") from None
+        payload = (str(req.get("cert") or "") + "\n" + str(req.get("key") or "")).encode("utf-8")
+        expected_mac = hmac.new(kek, payload, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(req["acme_internal_mac"].strip(), expected_mac):
+            return
+        raise Refused(403, "invalid internal ACME certificate signature")
+    if op == "enterprise_mfa_set":
+        from .enterprise import policy, sessions, users
+        if "enterprise" in modules.enabled(config.load()):
+            toggles = policy.get_toggles()
+            if toggles.get("multiuser_login"):
+                fallback_allowed = bool(toggles.get("setup_code_fallback", True))
+                if isinstance(ent_tok, str) and ent_tok.strip():
+                    sess = sessions.validate_session(ent_tok.strip(), touch=False)
+                    if sess is not None:
+                        u = users.get_user(sess["user_id"])
+                        if u is not None and u.get("active") is True:
+                            return
+                if not fallback_allowed:
+                    raise Refused(401, "enterprise session required")
+    elif op not in _BREAK_GLASS_OPS and op in _ENTERPRISE_OP_PERMS:
+        from .enterprise import policy, rbac, sessions, users
+        if "enterprise" in modules.enabled(config.load()):
+            toggles = policy.get_toggles()
+            if toggles.get("multiuser_login"):
+                rbac_on = bool(toggles.get("rbac"))
+                fallback_allowed = bool(toggles.get("setup_code_fallback", True))
+                if isinstance(ent_tok, str) and ent_tok.strip():
+                    sess = sessions.validate_session(ent_tok.strip(), touch=False)
+                    if sess is not None:
+                        u = users.get_user(sess["user_id"])
+                        if (
+                            u is not None
+                            and u.get("active") is True
+                            and not u.get("must_change_password")
+                            and not sess.get("must_change_password")
+                            and not sess.get("mfa_enroll_required")
+                        ):
+                            if not rbac_on:
+                                if not (
+                                    (sess.get("role") or "").strip().lower() == "administrator"
+                                    and (u.get("role") or "").strip().lower() == "administrator"
+                                ):
+                                    if not code or not fallback_allowed:
+                                        raise Refused(403, "administrator role required")
+                                else:
+                                    return
+                            fn_key, need_level = (
+                                _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
+                                if op == "job"
+                                else _ENTERPRISE_OP_PERMS[op]
+                            )
+                            if not rbac.allows(u["role"], fn_key, need_level):
+                                if not code or not fallback_allowed:
+                                    raise Refused(403, f"role {u['role']!r} is not permitted to perform {op}")
+                            elif _enterprise_requires_admin(op, req, policy) and (u.get("role") or "").strip().lower() != "administrator":
+                                if not code or not fallback_allowed:
+                                    raise Refused(403, "administrator role required for security-critical policy or secret changes")
+                            else:
+                                violation = (
+                                    _enterprise_subset_violation(op, req, u["role"], rbac, users)
+                                    if op in (
+                                        "enterprise_user_op",
+                                        "enterprise_mfa_reset",
+                                        "enterprise_role_op",
+                                        "enterprise_service_account_op",
+                                    )
+                                    else None
+                                )
+                                if violation:
+                                    if not code or not fallback_allowed:
+                                        raise Refused(403, violation)
+                                else:
+                                    return
+                if not fallback_allowed:
+                    raise Refused(401, "enterprise session required")
     if isinstance(code, str) and code.startswith(trusted.PREFIX):
+        if op == "enterprise_mfa_set":
+            raise Refused(403, "trusted browser token cannot be used to update MFA")
         d = trusted.use(code[len(trusted.PREFIX):], req["client"] if isinstance(req.get("client"), str) else "?")
         if d is None:
             raise Refused(403, TRUST_GONE, trust_gone=True)
@@ -1312,6 +1603,7 @@ def _enterprise_policy_set(req: dict) -> dict:
         raise Refused(400, "at least one policy section is required", field="policy")
     demo.stop()
     cur = policy.load_policy()
+    mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
     new_pol = {key: dict(cur.get(key, {})) for key in section_keys}
     for key, val in updates.items():
         new_pol[key].update(val)
@@ -1320,6 +1612,8 @@ def _enterprise_policy_set(req: dict) -> dict:
         saved = policy.save_policy(new_pol)
     except (policy.PolicyError, ValueError) as e:
         raise Refused(400, str(e)) from e
+    if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
+        _restart_kit()
     _emit_enterprise_event("enterprise.policy_changed")
     return {"policy": saved}
 
@@ -1454,7 +1748,10 @@ def _enterprise_mfa_reset(req: dict) -> dict:
         user = users.set_user_mfa(uid, False, "", [], 0)
     except (users.UserError, ValueError, KeyError) as e:
         raise Refused(400, str(e)) from e
-    sessions.revoke_user_sessions(uid)
+    try:
+        sessions.revoke_user_sessions(uid)
+    except OSError:
+        pass
     return {"user": _strip_hash(user)}
 
 
@@ -1524,13 +1821,16 @@ def _enterprise_secret_set(req: dict) -> dict:
 
 
 def _enterprise_auth_local(req: dict) -> dict:
-    from .enterprise import users
+    from .enterprise import policy, users
+    pol = policy.load_policy()
+    if not (pol.get("toggles") or {}).get("local_accounts", True):
+        raise Refused(403, "Local account authentication is disabled")
     username = _text(req, "username", 128, word=True)
     pw = req.get("password")
     if not isinstance(pw, str) or not pw:
         raise Refused(400, "password is required", field="password")
     try:
-        user = users.authenticate_local(username, pw)
+        user = users.authenticate_local(username, pw, record_lockout=False)
     except users.AuthError as e:
         raise Refused(401, str(e)) from e
     except users.UserError as e:
@@ -1539,8 +1839,17 @@ def _enterprise_auth_local(req: dict) -> dict:
 
 
 def _enterprise_change_password(req: dict) -> dict:
-    from .enterprise import policy, users
+    from .enterprise import policy, sessions, users
     uid = _resolve_enterprise_user_id(users, req)
+    ent_tok = req.get("enterprise_session")
+    if isinstance(ent_tok, str) and ent_tok.strip():
+        sess = sessions.validate_session(ent_tok.strip(), touch=False)
+        if sess is None or sess.get("user_id") != uid:
+            raise Refused(403, "valid enterprise session required for password change")
+    else:
+        if not policy.get_toggles().get("setup_code_fallback", True):
+            raise Refused(401, "enterprise session required")
+        _check_code(req.get("code"), req.get("client"))
     current_pw = req.get("current_password")
     if not isinstance(current_pw, str) or not current_pw:
         raise Refused(400, "current_password is required", field="current_password")
@@ -1646,6 +1955,7 @@ def _cert_ca_bundle(req: dict) -> dict:
             certs.cert_ca_bundle(bundle)
     except (certs.CertError, ValueError) as e:
         raise Refused(400, str(e)) from e
+    _restart_kit()
     return {}
 
 
@@ -1668,6 +1978,90 @@ def _cert_acme_renew(req: dict) -> dict:
     return {"cert": info}
 
 
+def _enterprise_saml_sp_key(req: dict) -> dict:
+    from .enterprise import saml_auth
+    demo.stop()
+    cert_pem, _ = saml_auth.ensure_sp_keypair()
+    return {"ok": True, "sp_cert": cert_pem}
+
+
+def _enterprise_mfa_set(req: dict) -> dict:
+    from .enterprise import mfa, policy, rbac, sessions, users
+    uid = _resolve_enterprise_user_id(users, req)
+    ent_tok = req.get("enterprise_session")
+    if isinstance(ent_tok, str) and ent_tok.strip():
+        sess = sessions.validate_session(ent_tok.strip(), touch=False)
+        if sess is None or sess.get("user_id") != uid:
+            raise Refused(403, "valid enterprise session required for MFA update")
+    else:
+        if not policy.get_toggles().get("setup_code_fallback", True):
+            raise Refused(401, "enterprise session required")
+        _check_code(req.get("code"), req.get("client"))
+    enabled = bool(req.get("enabled"))
+    if not enabled:
+        target_user = users.get_user(uid)
+        if target_user is None:
+            raise Refused(404, "user not found")
+        toggles = policy.get_toggles()
+        if (
+            toggles.get("mfa_enabled")
+            or (toggles.get("mfa_require_all_local") and target_user.get("source") == "local")
+            or (toggles.get("mfa_require_admins") and rbac.is_admin_role(target_user.get("role", "")))
+        ):
+            raise Refused(403, "MFA cannot be disabled while required by policy")
+        current_code = req.get("current_code")
+        password = req.get("password")
+        has_code = isinstance(current_code, str) and bool(current_code.strip())
+        has_pw = isinstance(password, str) and bool(password)
+        if not has_code and not has_pw:
+            raise Refused(400, "current_code or password is required to disable MFA")
+        if has_code and not mfa.verify_user_mfa(uid, current_code.strip()):
+            raise Refused(401, "invalid MFA code", field="current_code")
+        if has_pw and not users.verify_local_password(uid, password):
+            raise Refused(401, "password is incorrect", field="password")
+    secret_enc = req.get("secret_enc") or ""
+    recovery_hashes = req.get("recovery_hashes") or []
+    last_step = req.get("last_step") or 0
+    if not isinstance(secret_enc, str) or not isinstance(recovery_hashes, list) or isinstance(last_step, bool) or not isinstance(last_step, int):
+        raise Refused(400, "invalid MFA parameters")
+    if enabled and not secret_enc.startswith("enc:v1:"):
+        raise Refused(400, "MFA secret must be encrypted")
+    demo.stop()
+    try:
+        user = users.set_user_mfa(uid, enabled, secret_enc, recovery_hashes, last_step)
+    except (users.UserError, ValueError, KeyError) as e:
+        raise Refused(400, str(e)) from e
+    return {"user": _strip_hash(user)}
+
+
+def _enterprise_scim_op(req: dict) -> dict:
+    from .enterprise import policy, scim, users
+    if not (policy.get_toggles().get("scim_enabled")):
+        raise Refused(403, "SCIM provisioning is disabled")
+    auth = req.get("auth") or ""
+    if not isinstance(auth, str) or not scim.authenticate_scim(auth):
+        raise Refused(401, "invalid SCIM bearer token")
+    action = _text(req, "action", 32, word=True)
+    if action not in ("create", "delete", "patch"):
+        raise Refused(400, f"unknown SCIM action {action!r}", field="action")
+    demo.stop()
+    try:
+        if action == "create":
+            payload = req.get("payload")
+            if not isinstance(payload, dict):
+                raise Refused(400, "payload must be an object", field="payload")
+            return {"user": scim.create_user_from_scim(payload)}
+        uid = _text(req, "user_id", 128, word=True)
+        if action == "delete":
+            return {"deleted": scim.delete_user_from_scim(uid)}
+        payload = req.get("payload")
+        if not isinstance(payload, dict):
+            raise Refused(400, "payload must be an object", field="payload")
+        return {"user": scim.patch_user_from_scim(uid, payload)}
+    except (scim.ScimError, users.UserError, ValueError) as e:
+        raise Refused(400, str(e)) from e
+
+
 OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphrase_set": _passphrase_set,
        "local_intake_token_set": _local_intake_token_set, "local_intake_token_remove": _local_intake_token_remove,
        "module": _module, "setting": _setting, "general": _general, "general_group": _general_group, "backup_last": lambda req: _backup_last(), "spoolman_url": _spoolman_url, "apply": _apply, "mode": _mode, "job": _job,
@@ -1682,9 +2076,12 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_get": _enterprise_get, "enterprise_policy_set": _enterprise_policy_set,
        "enterprise_user_op": _enterprise_user_op, "enterprise_role_op": _enterprise_role_op,
        "enterprise_secret_set": _enterprise_secret_set, "enterprise_auth_local": _enterprise_auth_local,
+       "enterprise_saml_sp_key": _enterprise_saml_sp_key,
        "enterprise_change_password": _enterprise_change_password,
+       "enterprise_mfa_set": _enterprise_mfa_set,
        "enterprise_mfa_reset": _enterprise_mfa_reset,
        "enterprise_service_account_op": _enterprise_service_account_op,
+       "enterprise_scim_op": _enterprise_scim_op,
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
        "cert_acme_renew": _cert_acme_renew}
@@ -1695,7 +2092,8 @@ LOCKED_OPS = ("module", "setting", "general", "general_group", "spoolman_url", "
 NO_CODE_OPS = ("trust_status",              # it answers only about the token it was given
                "backup_last",               # the time of the newest backup, and nothing else (N12)
                "enterprise_auth_local",     # kit server verifies local user passwords without reading scrypt hashes
-               "enterprise_change_password") # authenticated user self-service password change without setup code
+               "enterprise_change_password", # authenticated user self-service password change without setup code
+               "enterprise_scim_op")        # SCIM bearer-token authenticated user provisioning
 
 
 def handle(req) -> dict:

@@ -1,5 +1,6 @@
 """Run the app API: `python -m filament_kit` (HTTPS on 0.0.0.0:<port>, one worker)."""
 import logging
+import ssl
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -48,7 +49,7 @@ def discovery_callback(manager):
 
 
 def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=None, tracker=None, mapper=None,
-                     klipper=None, watcher=None, loop=None):
+                     klipper=None, watcher=None, loop=None, enterprise_scheduler=None):
     """Starlette lifespan: the printer connection manager and the SSDP listener live as long as the app.
     A listener that cannot bind (port in use) is logged and skipped; printers already set up still work.
     The slot mapper (if given) restores, once its printer is connected and idle, any slot snapshot a killed job
@@ -73,6 +74,8 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
                 watcher.start()
             if loop is not None:
                 loop.start()
+            if enterprise_scheduler is not None:
+                enterprise_scheduler.start()
             if mapper is not None:
                 try:
                     mapper.recover_pending()
@@ -81,7 +84,7 @@ def printer_lifespan(manager, listener_factory=discovery.Listener, camera_hub=No
             yield
         finally:
             try:
-                for events_part in (loop, watcher):
+                for events_part in (enterprise_scheduler, loop, watcher):
                     if events_part is not None:
                         await anyio.to_thread.run_sync(events_part.stop)
                 if mapper is not None:
@@ -178,6 +181,12 @@ def main() -> None:
     klipper = KlipperFamily(sm, browser_factory=_browser) if "klipper" in on else None
     if klipper is not None:           # the real family while the demo is off, the pretend one while it is on
         klipper = demo_printers.Switch(klipper, demo_printers.Family("klipper", sm))
+    ent_kw: dict = {}
+    if "enterprise" in on:
+        from . import enterprise
+        ent_sched = getattr(enterprise, "scheduler", None)
+        if ent_sched is not None:
+            ent_kw["enterprise_scheduler"] = ent_sched
     if "printers" in on:
         manager = demo_printers.Switch(Manager(spoolman=sm), demo_printers.Family("bambu", sm))
         tracker = usage.Tracker(manager, sm)   # listens before the manager connects: sees every first report
@@ -189,7 +198,7 @@ def main() -> None:
                          enabled_modules=on)
         watcher, loop = event_parts(sm, manager, klipper, mapper)
         app.router.lifespan_context = printer_lifespan(manager, camera_hub=hub, tracker=tracker, mapper=mapper,
-                                                       klipper=klipper, watcher=watcher, loop=loop)
+                                                       klipper=klipper, watcher=watcher, loop=loop, **ent_kw)
     elif klipper is not None:
         # Klipper printers only: no Bambu Manager, SSDP listener, usage tracker or slot mapper
         printers = family.Printers(bambu=None, klipper=klipper)
@@ -197,12 +206,12 @@ def main() -> None:
         app = create_app(sm, printers=printers, camera_hub=hub, mapper=object(), enabled_modules=on)
         watcher, loop = event_parts(sm, None, klipper)
         app.router.lifespan_context = printer_lifespan(None, camera_hub=hub, klipper=klipper, watcher=watcher,
-                                                       loop=loop)
+                                                       loop=loop, **ent_kw)
     else:
         # no bridge at all: the printer routes answer 409 module_off and never reach these stand-ins
         hub = _NoHub()
         app = create_app(sm, printers=object(), camera_hub=hub, mapper=object(), enabled_modules=on)
-        app.router.lifespan_context = printer_lifespan(None, loop=event_parts(sm)[1])
+        app.router.lifespan_context = printer_lifespan(None, loop=event_parts(sm)[1], **ent_kw)
     serve(app, hub, **serve_options(cfg, etc))
 
 
@@ -212,9 +221,27 @@ def serve_options(cfg: dict, etc) -> dict:
     by default) must not become the client address the setup page's LAN check, lockout and audit lines use.
     No access log: request lines go to the journal, and a query string or path can hold what must stay out of it (the
     PC sync's Bambu Studio user id, printer serials); the kit's own log lines say what happened."""
-    return {"host": "0.0.0.0", "port": cfg["port"], "ssl_certfile": str(etc / "cert.pem"),
-            "ssl_keyfile": str(etc / "key.pem"), "workers": 1, "timeout_graceful_shutdown": GRACEFUL_SHUTDOWN,
-            "proxy_headers": False, "forwarded_allow_ips": "", "access_log": False}
+    opts: dict = {
+        "host": "0.0.0.0",
+        "port": cfg["port"],
+        "ssl_certfile": str(etc / "cert.pem"),
+        "ssl_keyfile": str(etc / "key.pem"),
+        "workers": 1,
+        "timeout_graceful_shutdown": GRACEFUL_SHUTDOWN,
+        "proxy_headers": False,
+        "forwarded_allow_ips": "",
+        "access_log": False,
+    }
+    if "enterprise" in modules.enabled(cfg):
+        from . import enterprise
+        if enterprise.policy.get_toggles().get("mtls_enabled"):
+            ca_path = etc / "enterprise" / "mtls_ca.pem"
+            if not ca_path.is_file():
+                raise RuntimeError("mtls_enabled is True but etc/enterprise/mtls_ca.pem is missing")
+            # mTLS requires client certs on the HTTPS port; internal loopback health checks use etc/enterprise/mtls_client.pem when present
+            opts["ssl_cert_reqs"] = ssl.CERT_REQUIRED
+            opts["ssl_ca_certs"] = str(ca_path)
+    return opts
 
 
 if __name__ == "__main__":

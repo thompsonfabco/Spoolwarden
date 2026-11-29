@@ -6182,6 +6182,10 @@ def cmd_enterprise(args) -> int:
         else:
             for sess in sessions.list_sessions():
                 sessions.revoke_session(sess["id"])
+        if hasattr(users, "clear_user_fails"):
+            users.clear_user_fails()
+        if hasattr(sessions, "clear_rate_limits"):
+            sessions.clear_rate_limits()
         output.emit({"unlocked": True})
         output.result("Emergency unlock complete.")
         return 0

@@ -1,10 +1,14 @@
 """LDAP / Active Directory authentication and connection testing (lazy `ldap3` import)."""
 from __future__ import annotations
 
+import ipaddress
+import logging
 import ssl
 from urllib.parse import urlparse
 
 from .. import demo
+
+log = logging.getLogger(__name__)
 
 
 class LdapError(Exception):
@@ -39,12 +43,27 @@ def _import_ldap3():
         raise LdapError("ldap3 package is not installed") from exc
 
 
+def _is_loopback_host(host: str) -> bool:
+    clean = (host or "").strip().lower()
+    if clean == "localhost" or clean.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
 def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
     url = (cfg.get("url") or "").strip()
     if not url:
         raise LdapError("LDAP server URL is not configured")
     parsed = urlparse(url)
     use_ssl = parsed.scheme.lower() == "ldaps"
+    starttls = bool(cfg.get("starttls", False))
+    allow_insecure = bool(cfg.get("allow_insecure_ldap", False))
+    host = (parsed.hostname or "").strip()
+    if not use_ssl and not starttls and not allow_insecure and not _is_loopback_host(host):
+        raise LdapError("LDAP requires LDAPS or StartTLS")
     verify_tls = bool(cfg.get("verify_tls", True))
     tls = ldap3.Tls(
         validate=ssl.CERT_REQUIRED if verify_tls else ssl.CERT_NONE,
@@ -53,7 +72,23 @@ def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
     return ldap3.Server(url, use_ssl=use_ssl, tls=tls, get_info=ldap3.NONE), use_ssl
 
 
-def _open_connection(ldap3, server, use_ssl: bool, starttls: bool, bind_dn: str = "", bind_pw: str = ""):
+def _open_connection(
+    ldap3,
+    server,
+    use_ssl: bool,
+    starttls: bool,
+    bind_dn: str = "",
+    bind_pw: str = "",
+    *,
+    allow_insecure: bool = False,
+):
+    if not use_ssl and not starttls:
+        host = getattr(server, "host", "") or ""
+        if not host and getattr(server, "url", ""):
+            host = (urlparse(str(server.url)).hostname or "").strip()
+        if not allow_insecure and not _is_loopback_host(host):
+            raise LdapError("LDAP requires LDAPS or StartTLS")
+        log.warning("LDAP connection is using cleartext ldap:// without StartTLS")
     kwargs: dict = {"auto_bind": False}
     if bind_dn:
         kwargs["user"] = bind_dn
@@ -142,6 +177,7 @@ def authenticate_ldap(
     ldap3, LDAPException = _import_ldap3()
     server, use_ssl = _build_server(ldap3, cfg, ca_pem=ca_pem)
     starttls = bool(cfg.get("starttls", False))
+    allow_insecure = bool(cfg.get("allow_insecure_ldap", False))
     bind_dn = (cfg.get("bind_dn") or "").strip()
     base_dn = (cfg.get("base_dn") or "").strip()
     if not base_dn:
@@ -153,19 +189,30 @@ def authenticate_ldap(
     attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail"]))
 
     try:
-        conn = _open_connection(ldap3, server, use_ssl, starttls, bind_dn=bind_dn, bind_pw=bind_pw)
+        conn = _open_connection(
+            ldap3,
+            server,
+            use_ssl,
+            starttls,
+            bind_dn=bind_dn,
+            bind_pw=bind_pw,
+            allow_insecure=allow_insecure,
+        )
         try:
             conn.search(search_base=base_dn, search_filter=search_filter, attributes=attrs)
             entries = list(conn.entries)
             if not entries:
-                raise LdapError("User not found in LDAP directory")
+                log.warning("LDAP authentication failed for %r: user not found", clean_user)
+                raise LdapError("Invalid username or password")
             if len(entries) > 1:
-                raise LdapError("Ambiguous LDAP user match")
+                log.warning("LDAP authentication failed for %r: ambiguous (%d entries)", clean_user, len(entries))
+                raise LdapError("Invalid username or password")
 
             entry = entries[0]
             user_dn = str(entry.entry_dn or "").strip()
             if not user_dn:
-                raise LdapError("invalid credentials")
+                log.warning("LDAP authentication failed for %r: bad credentials (empty DN)", clean_user)
+                raise LdapError("Invalid username or password")
             groups = _resolve_groups(conn, entry, user_dn, base_dn, cfg)
         finally:
             conn.unbind()
@@ -175,12 +222,19 @@ def authenticate_ldap(
         raise LdapError(f"LDAP search failed: {exc}") from exc
 
     try:
-        user_conn = _open_connection(ldap3, server, use_ssl, starttls, bind_dn=user_dn, bind_pw=password)
+        user_conn = _open_connection(
+            ldap3,
+            server,
+            use_ssl,
+            starttls,
+            bind_dn=user_dn,
+            bind_pw=password,
+            allow_insecure=allow_insecure,
+        )
         user_conn.unbind()
-    except LdapError as exc:
-        raise LdapError("Invalid LDAP credentials") from exc
-    except LDAPException as exc:
-        raise LdapError("Invalid LDAP credentials") from exc
+    except (LdapError, LDAPException) as exc:
+        log.warning("LDAP authentication failed for %r: bad credentials (%s)", clean_user, exc)
+        raise LdapError("Invalid username or password") from exc
 
     display_vals = _entry_attr(entry, "displayName") or _entry_attr(entry, "cn")
     mail_vals = _entry_attr(entry, "mail")
@@ -210,6 +264,7 @@ def sync_user_status(
     ldap3, LDAPException = _import_ldap3()
     server, use_ssl = _build_server(ldap3, cfg, ca_pem=ca_pem)
     starttls = bool(cfg.get("starttls", False))
+    allow_insecure = bool(cfg.get("allow_insecure_ldap", False))
     bind_dn = (cfg.get("bind_dn") or "").strip()
     base_dn = (cfg.get("base_dn") or "").strip()
     if not base_dn:
@@ -221,7 +276,15 @@ def sync_user_status(
     attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", "userAccountControl"]))
 
     try:
-        conn = _open_connection(ldap3, server, use_ssl, starttls, bind_dn=bind_dn, bind_pw=bind_pw)
+        conn = _open_connection(
+            ldap3,
+            server,
+            use_ssl,
+            starttls,
+            bind_dn=bind_dn,
+            bind_pw=bind_pw,
+            allow_insecure=allow_insecure,
+        )
         try:
             conn.search(search_base=base_dn, search_filter=search_filter, attributes=attrs)
             entries = list(conn.entries)
@@ -270,11 +333,20 @@ def test_connection(
     ldap3, LDAPException = _import_ldap3()
     server, use_ssl = _build_server(ldap3, cfg, ca_pem=ca_pem)
     starttls = bool(cfg.get("starttls", False))
+    allow_insecure = bool(cfg.get("allow_insecure_ldap", False))
     bind_dn = (cfg.get("bind_dn") or "").strip()
     base_dn = (cfg.get("base_dn") or "").strip()
 
     try:
-        conn = _open_connection(ldap3, server, use_ssl, starttls, bind_dn=bind_dn, bind_pw=bind_pw)
+        conn = _open_connection(
+            ldap3,
+            server,
+            use_ssl,
+            starttls,
+            bind_dn=bind_dn,
+            bind_pw=bind_pw,
+            allow_insecure=allow_insecure,
+        )
         try:
             sample_dn = ""
             if sample_user.strip():

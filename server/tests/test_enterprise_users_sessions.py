@@ -130,7 +130,7 @@ def test_browser_session_idle_and_absolute_expiry(monkeypatch):
     clock = [1_000_000.0]
     monkeypatch.setattr(sessions.time, "time", lambda: clock[0])
 
-    u = users.create_user("dana", "operator", password="dana-password-123")
+    u = users.create_user("dana", "operator", password="strong-secret-123!")
     tok, sess = sessions.create_session(u, kind="browser", auth_method="local")
     assert sess["kind"] == "browser"
     assert sess["idle_s"] == 28800
@@ -153,7 +153,7 @@ def test_browser_session_absolute_cap(monkeypatch):
     clock = [2_000_000.0]
     monkeypatch.setattr(sessions.time, "time", lambda: clock[0])
 
-    u = users.create_user("eli", "operator", password="eli-password-123")
+    u = users.create_user("eli", "operator", password="strong-secret-123!")
     tok, _ = sessions.create_session(u, kind="browser")
 
     # Touch every 6h; at 24h absolute cap it must expire
@@ -168,8 +168,8 @@ def test_client_session_30d_sliding_and_revocation(monkeypatch):
     clock = [3_000_000.0]
     monkeypatch.setattr(sessions.time, "time", lambda: clock[0])
 
-    u1 = users.create_user("fay", "operator", password="fay-password-123")
-    u2 = users.create_user("gus", "viewer", password="gus-password-123")
+    u1 = users.create_user("fay", "operator", password="strong-secret-123!")
+    u2 = users.create_user("gus", "viewer", password="strong-secret-123!")
 
     tok1, s1 = sessions.create_session(u1, kind="client")
     tok1b, _ = sessions.create_session(u1, kind="client")
@@ -207,7 +207,7 @@ def test_pkce_s256_exchange_replay_wrong_verifier_and_expiry(monkeypatch):
     clock = [4_000_000.0]
     monkeypatch.setattr(sessions.time, "time", lambda: clock[0])
 
-    u = users.create_user("hana", "operator", password="hana-password-123")
+    u = users.create_user("hana", "operator", password="strong-secret-123!")
     verifier = "verifier-secret-string-for-pkce-s256"
     challenge = _s256(verifier)
 
@@ -442,6 +442,12 @@ def test_password_history_and_common_password_denylist():
     # Rotate again -> history_count=2 retains [third, second], so first-unique-password-1 has aged out
     users.set_password(u["id"], "third-unique-password-3")
     users.set_password(u["id"], "first-unique-password-1")
+
+    # Password containing username or repeated characters is rejected (L1)
+    with pytest.raises(UserError, match="username"):
+        users.create_user("alice", "operator", password="alice-secret-123")
+    with pytest.raises(UserError, match="distinct characters"):
+        users.create_user("alice", "operator", password="aaaaaaaaaaaa")
 
 
 def test_set_password_revokes_other_sessions():

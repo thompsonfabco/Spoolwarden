@@ -252,7 +252,7 @@ def test_ldap_starttls_and_bad_credentials(monkeypatch):
         "base_dn": "dc=example,dc=com",
     }
 
-    with pytest.raises(ldap_auth.LdapError, match="Invalid LDAP credentials"):
+    with pytest.raises(ldap_auth.LdapError, match="Invalid username or password"):
         ldap_auth.authenticate_ldap("bob", "wrong-pw", cfg, bind_pw="svc-pw")
 
     assert rec["servers"][0]["use_ssl"] is False
