@@ -204,6 +204,33 @@ def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
                 pass
 
 
+# Sign-in toggles that need a phishing-resistant factor: with none registered they would leave every account they
+# cover restricted to enrolment (ctx.begin_user adds enrol_phr), so they are refused at save until one exists.
+PHISHING_RESISTANT_TOGGLES = ("require_phishing_resistant_admins", "require_phishing_resistant_all_local")
+
+
+def phishing_resistant_toggle_problem(new_policy: Any) -> str | None:
+    """The refusal text when `new_policy` turns on a phishing-resistant requirement while no registered sign-in
+    provider is phishing-resistant (from the provider registry); None otherwise."""
+    if not isinstance(new_policy, dict):
+        return None
+    toggles = new_policy.get("toggles") if isinstance(new_policy.get("toggles"), dict) else {}
+    asked = [
+        key for key in PHISHING_RESISTANT_TOGGLES
+        if _parse_bool(toggles.get(key, new_policy.get(key, False)), False)
+    ]
+    if not asked:
+        return None
+    from .auth import registry
+
+    if any(bool(getattr(p, "phishing_resistant", False)) for p in registry.all_providers()):
+        return None
+    return (
+        f"Cannot enable {', '.join(asked)}: no phishing-resistant sign-in method is available on this Hub, so "
+        "every account it covers could only enrol"
+    )
+
+
 def device_role_problem(devices: dict, *, tx: Any = None) -> str | None:
     """Why the `devices` section may not be saved, or None: a role id that does not exist, or any of the 7
     `NO_ADMIN_DEVICE_ROLE_KEYS` given an administrator-class role (D-03)."""
@@ -920,6 +947,9 @@ def save_policy(
     from .store.errors import ConstraintViolation
     from .store.repos import policy as policy_repo
 
+    phr_problem = phishing_resistant_toggle_problem(data)
+    if phr_problem:
+        raise PolicyError(phr_problem)
     pol = _normalize_policy(data)
     doc_bytes = _render_xml(pol)
     doc_text = doc_bytes.decode("utf-8")
@@ -1089,6 +1119,9 @@ def check_admins_local_only_role(
 def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: Any = None) -> None:
     """Validate that a proposed policy does not violate lockout, `admins_local_only` (§5.6(b)), device role (D-03),
     audit retention (§6.3), egress, SAML, or mTLS invariants."""
+    phr_problem = phishing_resistant_toggle_problem(new_policy)
+    if phr_problem:
+        raise PolicyError(phr_problem)
     pol = _normalize_policy(new_policy)
     toggles = pol["toggles"]
 

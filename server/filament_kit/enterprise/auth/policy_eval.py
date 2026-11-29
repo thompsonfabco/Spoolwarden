@@ -227,6 +227,10 @@ def evaluate(
         second_factor_required_flag=second_factor_required_flag,
         registered_providers=registered_providers,
     )
+    if account.source == "local":
+        # a local account's factors count only when the root helper verified them (a kit-verified result, e.g. a
+        # provider with no credential of its own, can never satisfy or raise a local sign-in)
+        satisfied_results = tuple(res for res in satisfied_results if res.verified_by == "helper")
 
     by_id = {p.id: p for p in registered_providers}
     single_combo_aal2 = any(
@@ -288,6 +292,7 @@ def evaluate(
             if "second" in p.roles
             and p.id not in satisfied_ids
             and (not req.distinct_kinds or p.kind not in satisfied_kinds)
+            and p.verifier == "helper"
             and (p.credential_type is None or p.credential_type in account.credential_types)
             and p.applicable(account, policy, client)
         )
