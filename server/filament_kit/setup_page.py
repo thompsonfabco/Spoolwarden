@@ -419,6 +419,11 @@ class SetupPage:
                 if not any(cand in net for net in trusted_nets):
                     return str(cand)
             return ""
+        headers = getattr(request, "headers", None) or {}
+        if addr.is_loopback and "x-forwarded-for" in headers and "x-spoolwarden-web-unit" not in headers:
+            # nothing proxies the Hub's port: a same-host proxy left out of trusted_proxies (F-110), a status row
+            from .enterprise import forwarded
+            forwarded.note(str(addr))
         return str(addr)
 
     @classmethod

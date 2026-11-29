@@ -3350,6 +3350,8 @@ window.SW_TEXT = Object.freeze({
   "check_reader_cert_fix": "Press Test in Settings > Label Reader to trust the new certificate.",
   "check_spoolman_open": "Spoolman answers on port 7912 from other machines, with no sign-in, while Enterprise is on.",
   "check_spoolman_open_fix": "To keep it to this machine, set spoolman.host to 127.0.0.1 in /etc/filament-kit/config.json, then: sudo spoolwarden modules apply (printers and other machines then can't reach Spoolman directly).",
+  "check_proxy_untrusted": "Requests from this machine reach the Hub carrying X-Forwarded-For, but 127.0.0.1 is not a trusted proxy: every client behind that proxy counts as the home network.",
+  "check_proxy_untrusted_fix": "If a reverse proxy on this machine forwards to the Hub, add 127.0.0.1/32 (and ::1/128) to Trusted proxies in Enterprise > Network Posture on the Hub page. If none should, find the program on this machine that sends X-Forwarded-For.",
   "devices_kind_phone": "Phone",
   "devices_kind_pc": "Slicer Sync PC",
   "devices_kind_station": "Weigh Station",
