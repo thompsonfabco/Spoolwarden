@@ -12,7 +12,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import os
-import re
 import stat
 import sys
 import types
@@ -410,7 +409,13 @@ def test_f093_a_flood_of_spool_items_never_pushes_a_denial_out_of_the_outbox(tmp
     assert "auth.denied" in [i["kind"] for i in box.pending()]
 
 
+def _sink_name(c) -> str:
+    return f"{c.__module__}.{c.__qualname__}"
+
+
 def _sink_classes():
+    """The sink classes of the code, by qualified name: the root helper's Enterprise sink is made per request
+    (setup_helper._make_pg_helper_sink), so one name may stand for several class objects."""
     seen, todo = set(), [event_sink.NullSink]
     while todo:
         c = todo.pop()
@@ -418,38 +423,45 @@ def _sink_classes():
             if s not in seen:
                 seen.add(s)
                 todo.append(s)
-    return {c for c in seen if c.__module__.startswith("filament_kit")}     # not the sinks other tests define
+    return {_sink_name(c) for c in seen if c.__module__.startswith("filament_kit")}     # not the sinks other tests define
 
 
 def test_p11_every_process_sink_hands_security_events_on(tmp_path):
     """The class: each sink a process may run with (the Hub and the root command line: StoreSink; the root helper:
-    ReplySink; the web unit: OutboxSink) keeps a security event; a new sink class fails here until it is listed."""
+    ReplySink with the module off, its own database sink with it on; the web unit: OutboxSink) keeps a security event;
+    a new sink class fails here until it is listed. With the module on the helper writes its own events through
+    api.event_append (storage design revision 5, 8.6), so its sink is checked against the database."""
     calls = []
+    helper_sink = setup_helper._make_pg_helper_sink(event_sink, {})
     handled = {
-        event_sink.StoreSink: lambda: event_sink.StoreSink().write("auth.denied", {"type": "hub", "id": "/p"},
-                                                                     event_sink.HUB, {"method": "GET"}),
-        event_sink.ReplySink: lambda: event_sink.ReplySink(lambda *a: calls.append(a)).write(
+        _sink_name(event_sink.StoreSink): lambda: event_sink.StoreSink().write(
             "auth.denied", {"type": "hub", "id": "/p"}, event_sink.HUB, {"method": "GET"}),
-        eo.OutboxSink: lambda: eo.OutboxSink(eo.Outbox(tmp_path / "x.xml")).write(
+        _sink_name(event_sink.ReplySink): lambda: event_sink.ReplySink(lambda *a: calls.append(a)).write(
+            "auth.denied", {"type": "hub", "id": "/p"}, event_sink.HUB, {"method": "GET"}),
+        _sink_name(eo.OutboxSink): lambda: eo.OutboxSink(eo.Outbox(tmp_path / "x.xml")).write(
             "auth.denied", {"type": "hub", "id": "/p"}, None, {"method": "GET"}),
+        _sink_name(type(helper_sink)): lambda: helper_sink.write(
+            "auth.denied", {"type": "hub", "id": "/helper"}, event_sink.HUB, {"method": "GET"}),
     }
     assert _sink_classes() == set(handled), f"an event sink this test does not check: {_sink_classes() - set(handled)}"
-    handled[event_sink.StoreSink]()
+    handled[_sink_name(event_sink.StoreSink)]()
     assert _kinds_stored("auth.denied")
-    handled[event_sink.ReplySink]()
+    handled[_sink_name(event_sink.ReplySink)]()
     assert calls and calls[0][0] == "auth.denied"
-    handled[eo.OutboxSink]()
+    handled[_sink_name(eo.OutboxSink)]()
     assert [i["kind"] for i in eo.Outbox(tmp_path / "x.xml").pending()] == ["auth.denied"]
+    handled[_sink_name(type(helper_sink))]()
+    from_helper = [e for e in _kinds_stored("auth.denied") if e["subject"]["id"] == "/helper"]
+    assert from_helper and from_helper[0].get("entry_hash"), "the helper's database sink did not keep the event"
     # every set_sink call in the code gives one of these (or puts the one before back)
     uses = set()
     for path in PKG.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "set_sink" and node.args:
                 a = node.args[0]
-                name = (a.func.attr if isinstance(a.func, ast.Attribute) else getattr(a.func, "id", "")) \
-                    if isinstance(a, ast.Call) else ("None" if isinstance(a, ast.Constant) else "restore")
+                name = (a.func.attr if isinstance(a.func, ast.Attribute) else getattr(a.func, "id", ""))                     if isinstance(a, ast.Call) else ("None" if isinstance(a, ast.Constant) else "restore")
                 uses.add(name)
-    assert uses <= {"StoreSink", "ReplySink", "OutboxSink", "None", "restore"}, uses
+    assert uses <= {"StoreSink", "ReplySink", "OutboxSink", "_make_pg_helper_sink", "None", "restore"}, uses
 
 
 # ---------------------------------------------------------------- F-076, F-117 (P8): the caller's audit right
@@ -715,15 +727,23 @@ def test_f078_r2_an_unwritable_cursor_reports_once_holds_its_place_and_fails_the
     assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state in (status.FAIL, status.WARN)
 
 
-def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_chain(monkeypatch):
-    """d-R01 test_a6: a device.paired from before the upgrade (no hash) in the audit export: it verifies (E10)."""
+def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_chain(monkeypatch, pg_role_conn):
+    """d-R01 test_a6: a device.paired from before the upgrade (no hash) in the audit export: it verifies (E10).
+    The database chains every security kind from its first event (audit.kind), so such an event reaches it only
+    through the enable import of the file store, unhashed and below its kind's chain start (storage design revision 5,
+    3.4 and 1.2): it is written there before the upgrade and imported."""
     import csv
     import io
+    from filament_kit.enterprise.store import event_import
     from filament_kit.setup_console import history_tab
+    file_store = events.EventStore()                # the file store the module's enable imports
     old = event_kinds.is_security
     monkeypatch.setattr(events.event_kinds, "is_security", lambda k: str(k).startswith(event_kinds.SECURITY_PREFIXES))
-    events.write("device.paired", {"type": "device", "id": "d1"}, event_sink.HUB, {"kind": "phone"})   # pre-upgrade
+    file_store.write("device.paired", {"type": "device", "id": "d1"}, event_sink.HUB, {"kind": "phone"})  # pre-upgrade
     monkeypatch.setattr(events.event_kinds, "is_security", old)
+    event_sink.record_chain_start(file_store)       # the upgrade: where each late kind's chain starts
+    with pg_role_conn("sw_owner") as conn:
+        assert event_import.import_from_files(conn) == 1
     event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
     event_sink.emit("device.paired", {"type": "device", "id": "d2"}, {"kind": "phone"})
     rows = list(csv.DictReader(io.StringIO(history_tab._export_enterprise_activity(days=30, **_EXPORT_AUDIT))))
@@ -732,6 +752,7 @@ def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_ch
     assert siem.verify_chain(rows)
     # a hash taken off an event written after the chain start is never outside the chain
     later = next(r for r in rows if r["id"] == "3")
+    assert later["entry_hash"]
     assert not siem.verify_chain([*[r for r in rows if r is not later], {**later, "entry_hash": ""}])
 
 
@@ -745,25 +766,29 @@ def test_f076_r2_the_hub_report_leaves_security_events_out():
     assert any("spool.moved" in ln for ln in lines) and any("1 security events left out" in ln for ln in lines)
 
 
-def test_f095_r3_an_always_chained_kind_never_leaves_the_chain():
+def test_f095_r3_an_always_chained_kind_never_leaves_the_chain(pg_role_conn):
     """d-R02 test_r2_pre_upgrade_chained_rows_cannot_be_stripped_and_edited: auth.login (chained), its anchor, the
-    upgrade (chain start recorded), a second auth.login; then the first row's hash is taken off and it is edited."""
+    upgrade (chain start recorded), a second auth.login; then the first row's hash is taken off and it is edited.
+    The stored row is in audit.event (storage design revision 5, 3.1): the edit is made there as its owner, with the
+    append-only trigger off, and the row is made to pass the table's check (unhashed means not security)."""
     import csv
     import io
     from filament_kit.setup_console import history_tab
     event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
     one = _kinds_stored("auth.login")[0]
+    assert one["id"] == 1
     anchor = {"head_id": 1, "head_hash": one["entry_hash"]}
     event_sink.record_chain_start(events.store())
     event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
-    month = next(p for p in events.store().root.iterdir() if re.match(r"\d{4}-\d{2}\.xml$", p.name))
-    text = month.read_bytes().decode("utf-8")
-    m = next(x for x in re.finditer(r"<event\b[^>]*>", text) if 'id="1"' in x.group(0))
-    head = re.sub(r'\s(prev-hash|hash)="[^"]*"', "", m.group(0)).replace('subject-id="boss"', 'subject-id="nobody"')
-    month.write_bytes(text.replace(m.group(0), head).encode("utf-8"))
+    with pg_role_conn("sw_owner") as conn:
+        conn.execute("ALTER TABLE audit.event DISABLE TRIGGER USER")
+        conn.execute("UPDATE audit.event SET security = false, prev_hash = NULL, hash = NULL, "
+                     "subject_id = 'nobody' WHERE id = 1")
+        conn.execute("ALTER TABLE audit.event ENABLE TRIGGER USER")
+        conn.commit()
     rows = list(csv.DictReader(io.StringIO(history_tab._export_enterprise_activity(days=30, **_EXPORT_AUDIT))))
     first = next(r for r in rows if r["id"] == "1")
-    assert first["prev_hash"] != siem.OUTSIDE_CHAIN
+    assert first["prev_hash"] != siem.OUTSIDE_CHAIN and not first["entry_hash"]
     assert not siem.verify_chain(rows, [anchor])
     marked = [{**r, "prev_hash": siem.OUTSIDE_CHAIN} if r["id"] == "1" else r for r in rows]   # a forged export
     assert not siem.verify_chain(marked, [anchor]) and not siem.verify_chain(marked)
