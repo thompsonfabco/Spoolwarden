@@ -627,7 +627,9 @@ def _oidc_login(cfg: dict, priv, jwk: dict, sub: str, username: str) -> dict:
 
     opener = SimpleNamespace(open=lambda req, timeout=10.0: _Resp({"id_token": id_token}))
     ext = oidc_auth.exchange_and_verify("code-1", meta["state"], cfg, opener=opener, jwks_override={"keys": [jwk]})
-    return users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext["role"])
+    # an older sign-in path also offered a bare-subject match; pass it on where the provider still returns it
+    extra = {"legacy_external_id": ext["legacy_external_id"]} if "legacy_external_id" in ext else {}
+    return users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext["role"], **extra)
 
 
 def _rsa_jwk():
@@ -695,7 +697,8 @@ def test_issuer_switch_never_hands_a_bare_admin_record_to_the_new_idp(source):
     # an administrator switches the IdP through the helper (the path every policy change takes)
     setup_helper._enterprise_policy_set(
         {"oidc": {"issuer_url": new_iss}} if source == "oidc" else {"saml": {"idp_entity_id": new_iss}})
-    assert users.configured_issuer(source) == new_iss
+    pol = policy.load_policy()
+    assert (pol["oidc"]["issuer_url"] if source == "oidc" else pol["saml"]["idp_entity_id"]) == new_iss
     if source == "oidc":
         priv, jwk = _rsa_jwk()
         newcomer = _oidc_login(_oidc_cfg(new_iss), priv, jwk, "sub-1", "mallory")
