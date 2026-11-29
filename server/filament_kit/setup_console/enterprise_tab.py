@@ -1741,6 +1741,7 @@ def _auth_endpoints(page) -> list[tuple]:
             sess = await anyio.to_thread.run_sync(lambda: sessions.validate_session(token, touch=False))
             if sess:
                 await anyio.to_thread.run_sync(sessions.revoke_session, sess["id"])
+                await anyio.to_thread.run_sync(sessions.request_root_unseal, token)     # F-002: the root seal goes too
                 _emit("auth.logout", {"type": "hub", "id": sess.get("username") or ""}, {"surface": "setup"})
         resp = JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
         _clear_session_cookie(resp)

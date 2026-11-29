@@ -1242,7 +1242,7 @@ class _ConfigMenu:
             return locations_cli.summary(self.storage_editor().rows), False
         if gid == "alerts":
             now = {k: self.value(_ITEMS["alert_" + k]) for k in alerts.KEYS}
-            return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v),
+            return alerts_api.say("cli_alerts_summary", count=sum(1 for v in now.values() if v), total=len(now),
                                   grams=self.value(it["alert_low"]), warn=self.value(it["alert_warn"])).replace(
                 " · ", sep), False
         if gid == "reader":
@@ -6101,6 +6101,13 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
 
 
 def cmd_enterprise(args) -> int:
+    """Root decisions read and write the real places only: a demo marker the service user plants must not move them
+    to the demo's folder."""
+    with demo.real_paths():
+        return _cmd_enterprise(args)
+
+
+def _cmd_enterprise(args) -> int:
     """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, rotate-master-key, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
     from .enterprise import policy, sessions, users
 
@@ -6154,6 +6161,7 @@ def cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        sessions.clear_seals(target["id"])
         output.emit({"username": args.username, "reset": True})
         output.result(f"Password updated for {args.username!r}.")
         return 0
@@ -6182,6 +6190,7 @@ def cmd_enterprise(args) -> int:
         else:
             for sess in sessions.list_sessions():
                 sessions.revoke_session(sess["id"])
+        sessions.clear_seals()
         if hasattr(users, "clear_user_fails"):
             users.clear_user_fails()
         if hasattr(sessions, "clear_rate_limits"):
@@ -6201,6 +6210,7 @@ def cmd_enterprise(args) -> int:
             _err_line(f"{e}; nothing was changed")
             return 1
         sessions.revoke_user_sessions(target["id"])
+        sessions.clear_seals(target["id"])
         output.emit({"username": args.username, "mfa_reset": True})
         output.result(f"MFA reset for {args.username!r}.")
         return 0
@@ -6246,6 +6256,7 @@ def cmd_enterprise(args) -> int:
         if stop is not None:
             return stop
         count = sessions.revoke_all_sessions()
+        sessions.clear_seals()
         output.emit({"revoked": count})
         output.result(f"Revoked {count} active session(s).")
         return 0

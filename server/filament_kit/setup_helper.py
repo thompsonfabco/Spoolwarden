@@ -67,6 +67,7 @@ instance names show in systemctl and the journal. The job runs the same command 
 commands print neither the setup code nor a pairing link."""
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
 import logging
@@ -1204,10 +1205,10 @@ _BREAK_GLASS_OPS = frozenset({
     "key_set", "key_remove", "passphrase_set",
     "restore_pin", "restore_password", "restore_forget",
 })
-# Interim ruling I5 (F-002 part): removing the backup password, opening a backup and the backup job need the setup code
+# I5 (F-002 part): removing the backup password, opening a backup and the backup job need the setup code
 # (or the root command line) even with an administrator's session. This list is the one place that choice lives.
 _CODE_ALWAYS_OPS = frozenset({"backup_password_remove", "backup_open"})
-_CODE_ALWAYS_JOBS = frozenset({"backup"})
+_CODE_ALWAYS_JOBS = frozenset({"backup", "restore"})
 CONFIRM_CODE = "this change also needs the setup code (at the server: sudo spoolwarden setup-code)"
 _SECURITY_CRITICAL_TOGGLES = frozenset({
     "multiuser_login", "setup_code_fallback", "rbac", "local_accounts",
@@ -1412,6 +1413,44 @@ def _root_user(user_id) -> dict | None:
     return next((u for u in users._read_users_file(users._users_path()) if u.get("id") == user_id), None)
 
 
+def _pw_stamp(root_u: dict | None) -> str:
+    """What a seal remembers of the account's password: any new password (a new salt) changes it."""
+    import hashlib
+    if not root_u:
+        return ""
+    raw = f"{root_u.get('password_hash') or ''}|{root_u.get('password_changed_at') or ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _sealed_root_user(tok: str, sess: dict) -> dict | None:
+    """The root-written account behind `tok` when this helper sealed it for that account and the account's password
+    has not changed since (F-002); None otherwise."""
+    from .enterprise import sessions
+    seal = sessions.sealed_session(tok)
+    if seal is None or seal.get("user_id") != sess.get("user_id"):
+        return None
+    root_u = _root_user(sess["user_id"])
+    if root_u is None or not hmac.compare_digest(_pw_stamp(root_u), str(seal.get("pw_stamp") or "")):
+        return None
+    return root_u
+
+
+def _admin_session(tok) -> bool:
+    """A live enterprise session of an active administrator (sealed or not): what the code must come with when the
+    fallback is off."""
+    from .enterprise import rbac, sessions, users
+    if not isinstance(tok, str) or not tok.strip():
+        return False
+    sess = sessions.validate_session(tok.strip(), touch=False)
+    if sess is None or sess.get("must_change_password") or sess.get("mfa_enroll_required"):
+        return False
+    u = _sealed_root_user(tok.strip(), sess) or users.get_user(sess["user_id"])
+    if u is None or u.get("active") is not True or u.get("must_change_password"):
+        return False
+    role = str(u.get("role") or "")
+    return role.strip().lower() == "administrator" or rbac.is_admin_role(role)
+
+
 def _emit_code_used(op, req: dict, reason: str) -> None:
     """Every time the setup code stands in for (or confirms) an enterprise login: an audit event, severity bad (I4)."""
     from . import event_sink
@@ -1421,8 +1460,8 @@ def _emit_code_used(op, req: dict, reason: str) -> None:
 
 
 def _code_only_limits(op, req: dict) -> None:
-    """The setup code alone never gets around a local account's second factor (ruling 1, limit 2): it sets no
-    authenticator, and it neither resets the second factor nor sets the password of an account that has one."""
+    """The setup code alone never gets around a local account's second factor (the owner's MFA rule, limit 2): it
+    sets no authenticator, and it neither resets the second factor nor sets the password of an account that has one."""
     from .enterprise import users
     if op == "enterprise_mfa_set":
         raise Refused(401, "enterprise session required")
@@ -1455,6 +1494,13 @@ def _access(req: dict) -> None:
         if multiuser and isinstance(code, str) and code.startswith(trusted.PREFIX):
             raise Refused(401, "a trusted computer does not stand in for a login under multi-user login: sign in",
                           trust_gone=True)
+    confirmed = False
+    if op == "session_unseal":
+        # the kit server's sign-out: only the holder of the token drops its seal, and dropping one gives nothing
+        tok = req.get("token")
+        if isinstance(tok, str) and tok.strip() and isinstance(ent_tok, str) and hmac.compare_digest(tok, ent_tok):
+            return
+        raise Refused(403, "only the session itself may drop its seal")
     if op == "enterprise_mfa_set":
         from .enterprise import sessions, users
         if multiuser:
@@ -1474,7 +1520,7 @@ def _access(req: dict) -> None:
             tok = ent_tok.strip()
             sess = sessions.validate_session(tok, touch=False)
             if sess is not None:
-                root_u = _root_user(sess["user_id"]) if sessions.sealed_session_user(tok) == sess["user_id"] else None
+                root_u = _sealed_root_user(tok, sess)
                 u = root_u if root_u is not None else users.get_user(sess["user_id"])
                 if (
                     u is not None
@@ -1520,6 +1566,14 @@ def _access(req: dict) -> None:
                         raise Refused(403, denied)
         if not fallback_allowed:
             raise Refused(401, "enterprise session required")
+    elif multiuser:
+        # break-glass ops and the ones outside the map: with the fallback off the code alone is no login; it must
+        # come with an administrator's session (or the root command line does it)
+        from .enterprise import policy
+        if not policy.setup_code_fallback_effective(toggles):
+            if not _admin_session(ent_tok):
+                raise Refused(401, "enterprise session required")
+            confirmed = True
     if isinstance(code, str) and code.startswith(trusted.PREFIX):
         if op == "enterprise_mfa_set":
             raise Refused(403, "trusted browser token cannot be used to update MFA")
@@ -1530,9 +1584,10 @@ def _access(req: dict) -> None:
     else:
         _check_code(code, req.get("client"))
     if ent_on:
-        _code_only_limits(op, req)
+        if not confirmed:
+            _code_only_limits(op, req)
         if multiuser:
-            _emit_code_used(op, req, "code_only")
+            _emit_code_used(op, req, "confirm" if confirmed else "code_only")
 
 
 def _trust_status(req: dict) -> dict:
@@ -1695,6 +1750,7 @@ def _enterprise_user_op(req: dict) -> dict:
             active = req.get("active") if "active" in req else req.get("enabled")
             if active is False:
                 res = users.update_user(res["id"], active=False)
+                _clear_user_seals(res["id"])
             return {"user": _strip_hash(res)}
         uid = _resolve_enterprise_user_id(users, req)
         if action == "update":
@@ -1707,9 +1763,12 @@ def _enterprise_user_op(req: dict) -> dict:
                 active=active,
                 must_change_password=req.get("must_change_password"),
             )
+            if active is False:
+                _clear_user_seals(uid)
             return {"user": _strip_hash(res)}
         if action == "delete":
             users.delete_user(uid)
+            _clear_user_seals(uid)
             return {}
         pw = req.get("password")
         if not isinstance(pw, str) or not pw:
@@ -1719,6 +1778,7 @@ def _enterprise_user_op(req: dict) -> dict:
             raise Refused(400, "keep_session_id must be a string", field="keep_session_id")
         min_len = int(policy.load_policy()["password"].get("min_length", 12))
         users.set_password(uid, pw, min_length=min_len, keep_session_id=keep_session_id)
+        _clear_user_seals(uid)
         return {}
     except (users.UserError, ValueError, KeyError) as e:
         raise Refused(400, str(e)) from e
@@ -1789,6 +1849,7 @@ def _enterprise_mfa_reset(req: dict) -> dict:
         sessions.revoke_user_sessions(uid)
     except OSError:
         pass
+    _clear_user_seals(uid)
     return {"user": _strip_hash(user)}
 
 
@@ -1894,16 +1955,35 @@ def _session_seal(req: dict) -> dict:
     sess = sessions.validate_session(tok.strip(), touch=False)
     if sess is None or sess.get("kind") != "browser" or sess.get("auth_method") != "local":
         raise Refused(403, "no session to seal")
-    if _root_user(sess.get("user_id")) is None:
+    root_u = _root_user(sess.get("user_id"))
+    if root_u is None:
         raise Refused(403, "no session to seal")
     pol = policy.load_policy()
     ttl = float((pol.get("sessions") or {}).get("browser_abs_s") or policy.DEFAULTS["sessions"]["browser_abs_s"])
     abs_at = float(sess.get("abs_expires_at") or 0.0)
     if abs_at > 0:
         ttl = min(ttl, max(0.0, abs_at - time.time()))
-    if not sessions.seal_session(tok.strip(), sess["user_id"], ttl_s=ttl):
+    if not sessions.seal_session(tok.strip(), sess["user_id"], ttl_s=ttl, session_id=str(sess.get("id") or ""),
+                                 pw_stamp=_pw_stamp(root_u)):
         raise Refused(403, "no sign-in to seal")
     return {}
+
+
+def _session_unseal(req: dict) -> dict:
+    """The kit server's sign-out (`_access` checked the token is the caller's own)."""
+    from .enterprise import sessions
+    sessions.clear_seals(token=req["token"])
+    return {}
+
+
+def _clear_user_seals(uid: str) -> None:
+    """A root revocation of an account (disable, delete, new password, second factor reset) ends its seals too."""
+    from .enterprise import sessions
+    try:
+        sessions.clear_seals(uid)
+    except (OSError, sessions.SessionError):
+        log.warning("setup helper: could not clear the session seals of a revoked account")
+        raise
 
 
 def _enterprise_change_password(req: dict) -> dict:
@@ -1935,6 +2015,9 @@ def _enterprise_change_password(req: dict) -> dict:
         users.set_password(uid, new_pw, min_length=min_len, keep_session_id=keep_session_id)
     except (users.UserError, ValueError, KeyError) as e:
         raise Refused(400, str(e)) from e
+    # the new password ends every seal of the account but the session that changed it, which carries the new stamp
+    root_u = _root_user(uid)
+    sessions.clear_seals(uid, keep_session_id=keep_session_id or None, pw_stamp=_pw_stamp(root_u))
     return {}
 
 
@@ -2233,7 +2316,8 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
        "cert_acme_renew": _cert_acme_renew,
-       "session_seal": _session_seal, "acme_csr": _acme_csr, "acme_install": _acme_install}
+       "session_seal": _session_seal, "session_unseal": _session_unseal,
+       "acme_csr": _acme_csr, "acme_install": _acme_install}
 
 
 # what may save a setting and start a job: these run under _job_lock, whole
@@ -2257,15 +2341,18 @@ def handle(req) -> dict:
         _sweep_stale_reader_pending()
         if not isinstance(req, dict) or op not in OPS:
             raise Refused(400, "unknown request")
-        if op not in NO_CODE_OPS:
-            _access(req)
-        if op != "check" and demo.is_on():       # demo: nothing is changed through the root helper
+        # demo: nothing is changed through the root helper. Decided once, before any trust read; from here on every
+        # path is the real one, whatever marker appears meanwhile
+        if op != "check" and demo.is_on():
             raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
-        if op in LOCKED_OPS:
-            with _job_lock():
+        with demo.real_paths():
+            if op not in NO_CODE_OPS:
+                _access(req)
+            if op in LOCKED_OPS:
+                with _job_lock():
+                    reply = {"ok": True, "status": 200, **OPS[op](req)}
+            else:
                 reply = {"ok": True, "status": 200, **OPS[op](req)}
-        else:
-            reply = {"ok": True, "status": 200, **OPS[op](req)}
         log.debug("setup helper: op=%s status=200 elapsed_ms=%.1f", op_label, (time.monotonic() - t0) * 1000)
         return reply
     except Refused as e:
@@ -2427,6 +2514,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     reply_to = sys.stdout.buffer
     sys.stdout = sys.stderr            # whatever a CLI function prints goes to the journal, never into the reply
+    from . import event_sink
+    event_sink.set_sink(event_sink.StoreSink())     # the helper's own events (setup code used, cert changed) are kept
     fd = _stdin_fd()
     # the request is read (within READ_TIMEOUT) before any answer, even a refusal: closing a socket with unread
     # data resets it, and the caller would never see why

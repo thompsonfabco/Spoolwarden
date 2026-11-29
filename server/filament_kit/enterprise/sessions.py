@@ -748,13 +748,52 @@ def clear_rate_limits() -> None:
 # takes only a session it sealed itself: when the helper checks a local account's password (op enterprise_auth_local)
 # it leaves a short-lived grant for that account in a file only root can read or write; the kit server's
 # create_session then asks the helper (op session_seal) to turn one grant into a seal on the new token. A record the
-# service user writes into sessions.xml has no seal, and a seal needs a password the helper checked.
+# service user writes into sessions.xml has no seal, and a seal needs a password the helper checked. A seal carries the
+# account's password stamp (a new password ends it) and goes with every root revocation (clear_seals) and with
+# the kit server's sign-out (op session_unseal). The file and its lock are root's alone: no demo folder, no chown.
 ROOT_GRANT_TTL_S = MFA_CHALLENGE_TTL_S + 120      # the password step, then the second factor, then the session
 _MAX_ROOT_GRANTS_PER_USER = 5
+_SEALS_LOCK = threading.RLock()
 
 
 def _seals_path() -> Path:
-    return demo.where(config.paths().etc / "enterprise" / "session_seals.xml", "enterprise/session_seals.xml")
+    return config.paths().etc / "enterprise" / "session_seals.xml"
+
+
+class _SealsLock:
+    """flock on a root-only lock file beside the seals (policy._locked_file would give its lock to the service user)."""
+
+    def __init__(self, readonly: bool):
+        self.readonly = readonly
+        self.fd: int | None = None
+
+    def __enter__(self):
+        import os
+        _SEALS_LOCK.acquire()
+        try:
+            path = _seals_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.fd = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            if hasattr(os, "geteuid") and os.fstat(self.fd).st_uid != os.geteuid():
+                raise SessionError("the session seals lock is not this process's own")
+            try:
+                import fcntl
+            except ImportError:  # Windows dev PCs: the thread lock only
+                fcntl = None
+            if fcntl is not None:
+                fcntl.flock(self.fd, fcntl.LOCK_SH if self.readonly else fcntl.LOCK_EX)
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        import os
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+        _SEALS_LOCK.release()
+        return False
 
 
 def _parse_seals_xml(raw: bytes) -> tuple[list[dict], list[dict]]:
@@ -770,6 +809,7 @@ def _parse_seals_xml(raw: bytes) -> tuple[list[dict], list[dict]]:
         grants = [{"user_id": el.attrib.get("user_id", ""), "expires_at": float(el.attrib.get("expires_at", "0"))}
                   for el in root.findall("grant")]
         seals = [{"token_hash": el.attrib.get("token_hash", ""), "user_id": el.attrib.get("user_id", ""),
+                  "session_id": el.attrib.get("session_id", ""), "pw_stamp": el.attrib.get("pw_stamp", ""),
                   "expires_at": float(el.attrib.get("expires_at", "0"))} for el in root.findall("seal")]
     except ValueError as exc:
         raise SessionError(f"Malformed session seals XML: {exc}") from exc
@@ -782,71 +822,103 @@ def _render_seals_xml(grants: list[dict], seals: list[dict]) -> bytes:
         lines.append(f"  <grant user_id={quoteattr(g['user_id'])} expires_at={quoteattr(repr(float(g['expires_at'])))}/>")
     for s in seals:
         lines.append(f"  <seal token_hash={quoteattr(s['token_hash'])} user_id={quoteattr(s['user_id'])} "
+                     f"session_id={quoteattr(s.get('session_id', ''))} pw_stamp={quoteattr(s.get('pw_stamp', ''))} "
                      f"expires_at={quoteattr(repr(float(s['expires_at'])))}/>")
     lines.append("</enterprise-session-seals>")
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _live_seals() -> tuple[list[dict], list[dict]]:
+    now = time.time()
+    grants, seals = _parse_seals_xml(_read_nofollow(_seals_path()))
+    return [g for g in grants if now < g["expires_at"]], [s for s in seals if now < s["expires_at"]]
 
 
 def grant_root_seal(user_id: str) -> None:
     """Root helper only, right after it checked this local account's password: one session may be sealed for it."""
     if not user_id:
         return
-    now = time.time()
-    path = _seals_path()
-    with _locked_file(path):
-        grants, seals = _parse_seals_xml(_read_nofollow(path))
-        grants = [g for g in grants if now < g["expires_at"]]
-        seals = [s for s in seals if now < s["expires_at"]]
+    with _SealsLock(readonly=False):
+        grants, seals = _live_seals()
         mine = [g for g in grants if g["user_id"] == user_id]
         if len(mine) >= _MAX_ROOT_GRANTS_PER_USER:
             drop = id(min(mine, key=lambda g: g["expires_at"]))
             grants = [g for g in grants if id(g) != drop]
-        grants.append({"user_id": user_id, "expires_at": now + ROOT_GRANT_TTL_S})
-        _write_atomic(path, _render_seals_xml(grants, seals), 0o600)
+        grants.append({"user_id": user_id, "expires_at": time.time() + ROOT_GRANT_TTL_S})
+        _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
 
 
-def seal_session(token: str, user_id: str, *, ttl_s: float) -> bool:
+def seal_session(token: str, user_id: str, *, ttl_s: float, session_id: str = "", pw_stamp: str = "") -> bool:
     """Root helper only: spend one live grant of `user_id` on `token`; False when there is none."""
     if not isinstance(token, str) or not token or not user_id:
         return False
-    now = time.time()
-    path = _seals_path()
-    with _locked_file(path):
-        grants, seals = _parse_seals_xml(_read_nofollow(path))
-        grants = [g for g in grants if now < g["expires_at"]]
-        seals = [s for s in seals if now < s["expires_at"]]
+    with _SealsLock(readonly=False):
+        grants, seals = _live_seals()
         spend = next((g for g in grants if g["user_id"] == user_id), None)
         if spend is None:
-            _write_atomic(path, _render_seals_xml(grants, seals), 0o600)
+            _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
             return False
         grants = [g for g in grants if g is not spend]
         target = _sha256_hex(token)
         seals = [s for s in seals if not hmac.compare_digest(s["token_hash"], target)]
-        seals.append({"token_hash": target, "user_id": user_id, "expires_at": now + max(0.0, float(ttl_s))})
-        _write_atomic(path, _render_seals_xml(grants, seals), 0o600)
+        seals.append({"token_hash": target, "user_id": user_id, "session_id": str(session_id or ""),
+                      "pw_stamp": str(pw_stamp or ""), "expires_at": time.time() + max(0.0, float(ttl_s))})
+        _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
     return True
+
+
+def sealed_session(token: str) -> dict | None:
+    """Root helper only: the live seal of `token` ({user_id, session_id, pw_stamp, ...}), or None."""
+    if not isinstance(token, str) or not token:
+        return None
+    target = _sha256_hex(token)
+    try:
+        with _SealsLock(readonly=True):
+            _, seals = _live_seals()
+    except (OSError, SessionError):
+        return None
+    return next((dict(s) for s in seals if hmac.compare_digest(s["token_hash"], target)), None)
 
 
 def sealed_session_user(token: str) -> str | None:
     """Root helper only: the user id the helper sealed `token` for, or None (no seal, expired, or unreadable)."""
-    if not isinstance(token, str) or not token:
-        return None
-    now = time.time()
-    target = _sha256_hex(token)
-    path = _seals_path()
-    try:
-        with _locked_file(path, readonly=True):
-            _, seals = _parse_seals_xml(_read_nofollow(path))
-    except (OSError, SessionError):
-        return None
-    for s in seals:
-        if now < s["expires_at"] and hmac.compare_digest(s["token_hash"], target):
-            return s["user_id"] or None
-    return None
+    s = sealed_session(token)
+    return (s or {}).get("user_id") or None
 
 
-def _request_root_seal(raw_token: str) -> None:
-    """Kit server side of the seal: ask the root helper over its socket. No helper (tests, a dev PC) is no seal."""
+def clear_seals(user_id: str | None = None, *, token: str | None = None, keep_session_id: str | None = None,
+                pw_stamp: str | None = None) -> int:
+    """Root only: drop seals (and grants): all of them, one account's, or one token's. `keep_session_id` keeps that
+    session's seal of `user_id` and stamps it with the new `pw_stamp` (the helper's own password change)."""
+    target = _sha256_hex(token) if isinstance(token, str) and token else None
+    with _SealsLock(readonly=False):
+        grants, seals = _live_seals()
+        kept: list[dict] = []
+        for s in seals:
+            if target is not None:
+                gone = hmac.compare_digest(s["token_hash"], target)
+            elif user_id is None:
+                gone = True
+            elif s["user_id"] != user_id:
+                gone = False
+            elif keep_session_id and s.get("session_id") == keep_session_id:
+                gone = False
+                if pw_stamp is not None:
+                    s["pw_stamp"] = pw_stamp
+            else:
+                gone = True
+            if not gone:
+                kept.append(s)
+        if target is None:
+            grants = [] if user_id is None else [g for g in grants if g["user_id"] != user_id]
+        removed = len(seals) - len(kept)
+        _write_atomic(_seals_path(), _render_seals_xml(grants, kept), 0o600)
+    return removed
+
+
+def _ask_root_helper(req: dict) -> None:
+    """Kit server side of the seal: one request to the root helper over its socket. No helper (tests, a dev PC) is
+    nothing."""
     import json
     import os
     import socket
@@ -858,9 +930,20 @@ def _request_root_seal(raw_token: str) -> None:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(10)
             s.connect(sock_path)
-            s.sendall(json.dumps({"op": "session_seal", "token": raw_token}).encode("utf-8") + b"\n")
+            s.sendall(json.dumps(req).encode("utf-8") + b"\n")
             s.shutdown(socket.SHUT_WR)
             while s.recv(65536):
                 pass
     except OSError:
         return
+
+
+def _request_root_seal(raw_token: str) -> None:
+    _ask_root_helper({"op": "session_seal", "token": raw_token})
+
+
+def request_root_unseal(raw_token: str) -> None:
+    """The kit server's sign-out: the helper drops the seal of this token (op session_unseal, the token is its own
+    proof)."""
+    if isinstance(raw_token, str) and raw_token:
+        _ask_root_helper({"op": "session_unseal", "token": raw_token, "enterprise_session": raw_token})

@@ -71,7 +71,7 @@ def cmd_list() -> int:
     on = sum(1 for t in view["types"] if t["on"])
     heads = say("cli_alerts_columns").split("|")
     rows = [[t["key"], t["title"], ", ".join(t["events"]), _state(t["on"])] for t in view["types"]]
-    output.out(_sep(say("cli_alerts_heading", count=on)))
+    output.out(_sep(say("cli_alerts_heading", count=on, total=len(alerts.KEYS))))
     output.out_lines(output.table(heads, rows, long=1))
     output.out()
     output.out(say("cli_alerts_last_spool", state=_state(view["last_spool_only"])))

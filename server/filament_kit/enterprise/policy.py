@@ -860,7 +860,7 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
             raise PolicyError("Cannot enable mtls_enabled without an installed Enterprise CA bundle (mtls_ca.pem)")
 
 
-# Interim ruling I4 (F-006): once an active administrator account exists, the setup code stops being an administrator
+# I4 (F-006): once an active administrator account exists, the setup code stops being an administrator
 # credential under multi-user login; only `sudo spoolwarden enterprise setup-code-fallback on` at the Hub turns it
 # back on (break-glass). This default is the one place that choice lives.
 SETUP_CODE_FALLBACK_AFTER_ADMIN = False
@@ -868,7 +868,7 @@ SETUP_CODE_FALLBACK_AFTER_ADMIN = False
 
 def _setup_code_fallback_path() -> Path:
     """The break-glass switch: written by root only (the command line), read by the kit server and the helper."""
-    return demo.where(config.paths().etc / "enterprise" / "setup_code_fallback", "enterprise/setup_code_fallback")
+    return config.paths().etc / "enterprise" / "setup_code_fallback"     # never the demo's folder
 
 
 def setup_code_fallback_break_glass() -> bool | None:

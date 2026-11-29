@@ -658,12 +658,14 @@ class SetupPage:
                 # F-016: with multi-user login off, the Enterprise reads need the code (or an unlocked page)
                 is_enterprise_get = (request.method in ("GET", "HEAD")
                                      and path.startswith("/setup/api/enterprise/"))
-                # F-048: with no user signed in, the admin allow-list covers every write and every read that needs
-                # the code, not only a list of paths
+                # F-048: with no user signed in, the admin allow-list covers every write, every read that needs the
+                # code, and any request that brings a code or a trusted computer's cookie, not only a list of paths
                 if ent_on and user is None and not is_auth_route and (
                     request.method not in ("GET", "HEAD", "OPTIONS")
                     or (multiuser and not is_state_get)
                     or is_enterprise_get
+                    or request.headers.get("x-setup-code", "").strip()
+                    or request.cookies.get(trusted.COOKIE)
                 ):
                     pol = await anyio.to_thread.run_sync(policy.load_policy)
                     allowlist = (pol.get("network") or {}).get("admin_allowlist") or []

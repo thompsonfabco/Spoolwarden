@@ -199,12 +199,14 @@ def test_f006_setup_code_alone_is_refused_once_an_administrator_exists(op):
 
 
 def test_f006_page_get_with_only_the_setup_code_answers_401():
-    """Reviewer A's test: multi-user login on, default policy, X-Setup-Code alone."""
+    """Reviewer A's proof: multi-user login on, default policy, X-Setup-Code alone reads Enterprise data (200 on
+    2aa3b2c83 for the reads the page answers itself; /enterprise/users then failed later, in the helper)."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     _, c = _page_client()
-    r = c.get("/setup/api/enterprise/users", headers={"X-Setup-Code": CODE})
-    assert r.status_code == 401, r.text
+    for path in ("/setup/api/enterprise/sessions", "/setup/api/enterprise/users"):
+        r = c.get(path, headers={"X-Setup-Code": CODE})
+        assert r.status_code == 401, (path, r.status_code, r.text[:200])
 
 
 def test_f006_break_glass_is_the_root_command_line_and_every_use_is_a_bad_event(monkeypatch, emitted):
@@ -243,7 +245,7 @@ def test_f006_trusted_computer_token_is_refused_under_multiuser_login():
 
 
 def test_f006_setup_code_never_gets_around_a_local_second_factor(monkeypatch):
-    """Ruling 1, limit 2: even with the break-glass switch on, the code alone resets no second factor and sets no
+    """The owner's MFA rule, limit 2: even with the break-glass switch on, the code alone resets no second factor and sets no
     password of an account that has one."""
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     users.set_user_mfa(boss["id"], True, "enc:v1:placeholder", [], 0)
@@ -286,6 +288,25 @@ def test_f016_activity_shows_no_signin_events_to_anonymous_callers(monkeypatch):
 
 
 # ---------------------------------------------------------------- F-048
+
+
+def test_f048_admin_allowlist_covers_every_request_that_brings_the_code():
+    """Every route and method: no user, the code in the header, from outside the allow-list."""
+    pol = policy.load_policy()
+    pol["network"]["admin_allowlist"] = ["10.9.9.0/24"]
+    policy.save_policy(pol)
+    page, c = _page_client()
+    guarded = {r.path for r in page.routes()
+               if isinstance(r, Route) and "guard.<locals>" in getattr(r.endpoint, "__qualname__", "")}
+    walked = 0
+    for m, p in _routes(page):
+        if p not in guarded or p.startswith("/setup/api/auth/") or m == "HEAD":
+            continue
+        kw = {"json": {"code": CODE}} if m != "GET" else {}
+        r = c.request(m, _fill(p), headers={**ORIGIN, "X-Setup-Code": CODE}, **kw)
+        assert r.status_code == 403 and "admin_ip_denied" in r.text, (m, p, r.status_code, r.text[:200])
+        walked += 1
+    assert walked > 60
 
 
 def test_f048_admin_allowlist_covers_every_write_without_a_user():
@@ -441,3 +462,230 @@ def test_f059c_a_clear_account_key_from_before_is_encrypted_and_removed(monkeypa
     assert not legacy.exists()
     assert got.private_numbers().private_value == old.private_numbers().private_value
     assert acme_client._encrypted_account_key_path().read_text(encoding="ascii").startswith(secrets_store.ENC_PREFIX)
+
+
+# ---------------------------------------------------------------- second round: demo marker, revocation, feeds
+
+
+def test_a1_a_demo_marker_planted_mid_request_moves_no_trust_read():
+    """The marker lives in the service user's state folder; while the helper decides, every trust read stays on
+    the real files. The planted seal and users copy in the demo folder are never consulted."""
+    import fcntl
+    import os
+    import threading
+    import time
+    from filament_kit import demo
+    admin = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")   # kit-made, never sealed
+    assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})["ok"] is False
+    marker = demo.folder() / demo.MARKER
+    dseals = demo.folder() / "enterprise" / "session_seals.xml"
+    dseals.parent.mkdir(parents=True, exist_ok=True)
+    dseals.write_bytes(sessions._render_seals_xml([], [{"token_hash": sessions._sha256_hex(tok),
+                                                        "user_id": admin["id"], "expires_at": time.time() + 3600}]))
+    (demo.folder() / "enterprise" / "users.xml").write_bytes(
+        users._render_users_xml(users._read_users_file(users._users_path())))
+    dlock = dseals.with_suffix(".lock")
+    dlock.touch()
+    f1 = os.open(sessions._sessions_path().with_suffix(".lock"), os.O_RDWR | os.O_CREAT)
+    f2 = os.open(dlock, os.O_RDWR)
+    fcntl.flock(f1, fcntl.LOCK_EX)
+    fcntl.flock(f2, fcntl.LOCK_EX)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=setup_helper.handle(
+        {"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})))
+    t.start()
+    time.sleep(0.5)
+    marker.write_bytes(b"<demo/>")
+    fcntl.flock(f1, fcntl.LOCK_UN)
+    time.sleep(0.5)
+    marker.unlink()
+    fcntl.flock(f2, fcntl.LOCK_UN)
+    t.join(20)
+    os.close(f1)
+    os.close(f2)
+    assert out["r"].get("ok") is False, out["r"]
+
+
+def test_a5_the_break_glass_switch_ignores_a_demo_marker(monkeypatch):
+    from filament_kit import demo
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    policy.set_setup_code_fallback_break_glass(True)
+    marker = demo.folder() / demo.MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(b"<demo/>")
+    rc = cli._main(["enterprise", "setup-code-fallback", "off"])
+    marker.unlink()
+    assert policy.setup_code_fallback_break_glass() is False, rc
+
+
+def test_a2_seal_ends_with_revoke_all_sessions(monkeypatch):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    path = sessions._sessions_path()
+    saved = path.read_bytes()
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    assert cli._main(["enterprise", "revoke-all-sessions", "--yes"]) == 0
+    path.write_bytes(saved)              # the service user puts its copy back
+    r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
+    assert r.get("ok") is False, r
+
+
+def test_a2b_seal_ends_with_a_new_password():
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    saved = sessions._sessions_path().read_bytes()
+    users.set_password(boss["id"], "Brand-new-passw0rd-88")
+    sessions.revoke_user_sessions(boss["id"])
+    sessions._sessions_path().write_bytes(saved)
+    r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
+    assert r.get("ok") is False, r
+
+
+@pytest.mark.parametrize("req", [{"action": "delete"}, {"action": "update", "active": False},
+                                 {"action": "set_password", "password": "Another-passw0rd-91"}])
+def test_a2c_root_account_revocations_end_the_seals(req):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("chief", "administrator", password="Kx9-quartz-meadow-2026")
+    _multiuser()
+    tok_boss = _sealed("boss", ADMIN_PW)
+    tok_chief = _sealed("chief", "Kx9-quartz-meadow-2026")
+    saved = sessions._sessions_path().read_bytes()
+    r = setup_helper.handle({"op": "enterprise_user_op", "enterprise_session": tok_chief, "client": "loopback",
+                             "username": "boss", **req})
+    assert r.get("ok") is True, r
+    assert sessions.sealed_session(tok_boss) is None
+    sessions._sessions_path().write_bytes(saved)
+    assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok_boss})["ok"] is False
+
+
+def test_a2d_sign_out_drops_the_seal_and_only_its_own_token_may():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    other = setup_helper.handle({"op": "session_unseal", "token": tok, "enterprise_session": "fks_someone_else"})
+    assert other.get("ok") is False and sessions.sealed_session(tok) is not None
+    assert setup_helper.handle({"op": "session_unseal", "token": tok, "enterprise_session": tok}).get("ok") is True
+    assert sessions.sealed_session(tok) is None
+
+
+def test_a2e_own_password_change_keeps_this_session_sealed_and_ends_the_others():
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok_a = _sealed("boss", ADMIN_PW)
+    tok_b = _sealed("boss", ADMIN_PW)
+    sess_a = sessions.validate_session(tok_a, touch=False)
+    r = setup_helper.handle({"op": "enterprise_change_password", "enterprise_session": tok_a, "user_id": boss["id"],
+                             "current_password": ADMIN_PW, "new_password": "Brand-new-passw0rd-88",
+                             "keep_session_id": sess_a["id"]})
+    assert r.get("ok") is True, r
+    assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok_a})["ok"] is True
+    assert sessions.sealed_session(tok_b) is None
+
+
+def test_seals_lock_is_root_only():
+    import os
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    _sealed("boss", ADMIN_PW)
+    lock = sessions._seals_path().with_suffix(".lock")
+    st = lock.stat()
+    assert st.st_mode & 0o077 == 0 and st.st_uid == os.geteuid()
+
+
+def test_a3c_no_get_route_opens_with_the_code_from_outside_the_allowlist():
+    pol = policy.load_policy()
+    pol["network"]["admin_allowlist"] = ["10.9.9.0/24"]
+    policy.save_policy(pol)
+    page, c = _page_client()
+    leaks = []
+    for m, p in _routes(page):
+        if m != "GET" or not p.startswith("/setup/api/"):
+            continue
+        a = c.get(_fill(p))
+        b = c.get(_fill(p), headers={"X-Setup-Code": CODE})
+        if a.status_code in (401, 403) and b.status_code == 200:
+            leaks.append(p)
+    assert leaks == [], leaks
+    coded = c.get("/setup/api/state", headers={"X-Setup-Code": CODE})
+    assert coded.status_code == 403
+
+
+@pytest.mark.parametrize("req", [{"op": "trust_list"}, {"op": "trust_rename", "id": "x", "name": "y"},
+                                 {"op": "key_remove"}, {"op": "passphrase_set"}, {"op": "restore_forget"},
+                                 {"op": "trust_enabled", "enabled": True}, {"op": "trust_add", "name": "pc"},
+                                 {"op": "check"}])
+def test_a4_no_op_takes_the_code_alone_with_the_fallback_off(req):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    assert policy.setup_code_fallback_effective() is False
+    with pytest.raises(setup_helper.Refused) as e:
+        setup_helper._access({**req, "code": CODE, "client": "10.0.0.9"})
+    assert e.value.status == 401
+    tok = _sealed("boss", ADMIN_PW)       # an administrator's session and the code still do it
+    assert setup_helper._access({**req, "code": CODE, "enterprise_session": tok, "client": "10.0.0.9"}) is None
+
+
+def test_a7_restore_job_needs_the_code_even_with_an_administrator_session():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    with pytest.raises(setup_helper.Refused) as e:
+        setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "client": "loopback"})
+    assert e.value.extra.get("field") == "code"
+
+
+def test_i4_setup_code_use_is_an_alert_type_on_by_default():
+    from filament_kit import alerts, alerts_api
+    assert alerts.type_of("auth.setup_code_used") == "setup_code"
+    assert alerts.load()["types"]["setup_code"] is True
+    ev = {"id": 1, "at": "2026-11-29T01:00:00Z", "kind": "auth.setup_code_used", "severity": "bad",
+          "subject": {"type": "hub", "id": "setup_code", "name": ""}, "actor": {"type": "page", "id": "", "name": ""},
+          "data": {"op": "enterprise_policy_set", "ip": "10.0.0.9", "reason": "code_only"}, "condition": None}
+    assert alerts.is_alert(ev)
+    assert alerts_api.words(ev)[0].startswith("The setup code was used")
+    view = alerts_api.alerts_view()
+    assert any(t["key"] == "setup_code" and t["on"] for t in view["types"])
+
+
+def test_a9_events_feed_hides_signin_events_from_anonymous_callers(monkeypatch):
+    monkeypatch.setattr(event_sink, "_sink", events.store())
+    events.write("auth.login_failed", {"type": "hub", "id": "bob"}, {"type": "hub"},
+                 {"username": "bob", "method": "local", "ip": "10.0.0.7", "reason": "bad_credentials"})
+    _, c = _page_client()
+    for feed in ("/setup/api/events", "/setup/api/activity"):
+        r = c.get(feed)
+        assert r.status_code == 200, (feed, r.text[:200])
+        kinds = [e["kind"] for e in r.json().get("events", [])]
+        assert not any(k.startswith(("auth.", "enterprise.", "cert.")) for k in kinds), (feed, kinds)
+        unlocked = c.get(feed, headers={"X-Setup-Code": CODE})
+        assert "auth.login_failed" in [e["kind"] for e in unlocked.json().get("events", [])], feed
+
+
+def test_a6_master_key_rotation_keeps_the_acme_account_key(monkeypatch):
+    secrets_store._load_or_create_kek(create=True)
+    monkeypatch.setattr(users, "set_secret", lambda n, v: (_ for _ in ()).throw(PermissionError(13, "denied")))
+    k1 = acme_client.ensure_account_key()
+    secrets_store.rotate_master_key({})
+    k2 = acme_client.ensure_account_key()
+    assert k1.private_numbers().private_value == k2.private_numbers().private_value
+
+
+def test_a6b_the_command_line_rotation_keeps_the_acme_account_key_for_the_next_renewal(monkeypatch):
+    """Rotation as `sudo spoolwarden enterprise rotate-master-key` does it, then the account key a renewal loads."""
+    secrets_store._load_or_create_kek(create=True)
+    real_set = users.set_secret
+    monkeypatch.setattr(users, "set_secret", lambda n, v: (_ for _ in ()).throw(PermissionError(13, "denied")))
+    k1 = acme_client.ensure_account_key()
+    monkeypatch.setattr(users, "set_secret", real_set)
+    users.set_secret("ldap_bind_pw", "bind-secret")
+    before = acme_client._encrypted_account_key_path().read_text(encoding="ascii")
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    assert cli._main(["enterprise", "rotate-master-key", "--yes"]) == 0
+    assert acme_client._encrypted_account_key_path().read_text(encoding="ascii") != before
+    assert users.get_secret("ldap_bind_pw") == "bind-secret"
+    k2 = acme_client.ensure_account_key()
+    assert k1.private_numbers().private_value == k2.private_numbers().private_value

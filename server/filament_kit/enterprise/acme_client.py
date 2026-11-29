@@ -85,8 +85,9 @@ def _fallback_account_key_path():
 
 def _encrypted_account_key_path():
     """The kit server cannot write secrets.xml (root's), so its account key waits here, encrypted with the secrets
-    master key (secrets_store), never in clear."""
-    return config.paths().state / "enterprise" / "acme_account.key"
+    master key (secrets_store, which re-encrypts it on a rotation), never in clear."""
+    from . import secrets_store
+    return secrets_store.acme_account_key_path()
 
 
 def _store_account_key(pem: str) -> None:
