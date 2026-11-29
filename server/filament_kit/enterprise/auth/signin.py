@@ -1010,6 +1010,51 @@ def begin(
         return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
 
 
+def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcome:
+    """Start a sign-in that names no provider (a username and a knowledge secret, e.g. /api/auth/login).
+
+    The engine looks up the account and picks, from the registry, a first-factor knowledge provider that applies:
+    helper-verified for a local account; kit-verified for a directory account, or for a name it does not know.
+    When nothing applies to the account, the choice an unknown name would get is used, so the answer never tells a
+    known name apart. The chosen provider then runs through `begin` like any other."""
+    registry.ensure_builtins_loaded()
+    proof_map = proof if isinstance(proof, dict) else {}
+    username = str(proof_map.get("username") or "").strip()
+    store_unavail = _store_unavailable_exc()
+    try:
+        pol = _load_policy()
+        account: AccountRef | None = None
+        if username:
+            with _store().write.task("signin") as tx:
+                found = _lookup_account(tx, username=username)
+            account = found[0] if found is not None else None
+    except store_unavail:
+        return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+
+    candidates = [p for p in registry.all_providers() if p.kind == Kind.KNOWLEDGE and "first" in p.roles]
+
+    def _pick(acct: AccountRef | None) -> AuthenticatorProvider | None:
+        if acct is None:
+            order: tuple[str, ...] = ("kit", "helper")
+        elif acct.source == "local":
+            order = ("helper",)
+        else:
+            order = ("kit",)
+        for verifier in order:
+            for prov in candidates:
+                if prov.verifier == verifier and prov.applicable(acct, pol, client):
+                    return prov
+        return None
+
+    chosen = (_pick(account) if account is not None else None) or _pick(None)
+    if chosen is None:
+        # nothing applies at all: the helper-verified one refuses it the way it refuses any name
+        chosen = next((prov for prov in candidates if prov.verifier == "helper"), None)
+    if chosen is None:
+        return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
+    return begin(chosen.id, proof_map, client)
+
+
 def continue_step(
     pending_ref: str,
     provider_id: str,

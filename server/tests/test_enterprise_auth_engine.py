@@ -984,3 +984,51 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
     assert su.principal.assurance.aal == 2
     assert [r["op"] for r in step_up_reqs] == ["enterprise_factor_step_up"]
     assert signin.step_up_requirement("enterprise.users", 2, su.principal, {"admin_min_aal": 2, "admin_step_up_max_age_s": 900}) is None
+
+
+def test_begin_identify_picks_the_knowledge_provider_from_the_account(isolated_registry, monkeypatch: pytest.MonkeyPatch):
+    """Ruling 4: /api/auth/login names no provider; the engine picks one from the registry by the account: a
+    helper-verified knowledge provider for a local account, a kit-verified one for a directory account or an unknown
+    name, and the unknown-name choice when nothing applies to the account (no known name told apart)."""
+    h = _InMemoryHarness()
+    h.add_user(
+        _FakeUserRec(
+            id="usr_0000000000000011", username="loc", display_name="Loc", email="loc@example.test",
+            source="local", issuer=None, subject=None, role_id="operator", admin_class=False, active=True,
+        ),
+    )
+    h.add_user(
+        _FakeUserRec(
+            id="usr_0000000000000012", username="dir", display_name="Dir", email="dir@example.test",
+            source="ldap", issuer="ldap:dir.example.test", subject="uid=dir", role_id="operator",
+            admin_class=False, active=True,
+        ),
+        cred_types=(),
+    )
+    h.install(monkeypatch)
+
+    class _DirProvider(_DummyProvider):
+        directory_on = True
+
+        def applicable(self, account, policy, client):
+            return self.directory_on and (account is None or account.source != "local")
+
+    local_kn = _DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}), credential_type="dummy_first_cred")
+    dir_kn = _DirProvider("dummy_dir", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}), credential_type=None, verifier="kit")
+    second = _DummyProvider("dummy_second", kind=Kind.POSSESSION, roles=frozenset({"second"}), credential_type="dummy_second_cred")
+    for prov in (local_kn, dir_kn, second):
+        isolated_registry.register(prov)
+
+    picked: list[str] = []
+    monkeypatch.setattr(signin, "begin", lambda pid, proof, client, **kw: picked.append(pid) or signin.SignInOutcome(state="REFUSED"))
+
+    for name in ("loc", "dir", "nobody"):
+        signin.begin_identify({"username": name, "password": "x"}, _client("client", "api"))
+    assert picked == ["dummy_first", "dummy_dir", "dummy_dir"]
+
+    # the directory is off: a directory account and an unknown name both go to the helper-verified provider
+    picked.clear()
+    _DirProvider.directory_on = False
+    for name in ("dir", "nobody", "loc"):
+        signin.begin_identify({"username": name, "password": "x"}, _client("client", "api"))
+    assert picked == ["dummy_first", "dummy_first", "dummy_first"]
