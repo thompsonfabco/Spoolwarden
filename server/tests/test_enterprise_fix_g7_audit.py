@@ -533,6 +533,9 @@ def test_f059e_tls_syslog_uses_octet_counting_and_cef_src_is_an_address(monkeypa
             return _Sock()
 
     monkeypatch.setattr(siem.socket, "create_connection", lambda *a, **k: _Sock())
+    # direct mode resolves the name inside the egress wrapper (F-082, E15): the made-up host answers a public address
+    monkeypatch.setattr(siem.socket, "getaddrinfo", lambda host, *a, **k: [(siem.socket.AF_INET, siem.socket.SOCK_STREAM,
+                                                                         6, "", ("203.0.113.9", 0))])
     monkeypatch.setattr(siem, "_ssl_context", lambda: _Ctx())
     ev = {"kind": "auth.login", "at": "2026-01-01T12:00:00Z", "actor": {"type": "user", "name": "alice"},
           "subject": {"type": "hub", "id": "usr_1"}, "data": {"method": "local", "ip": "10.0.0.9"}}

@@ -187,195 +187,259 @@ def test_the_timer_run_says_nothing_when_nothing_changed(monkeypatch, capsys):
     assert cli._cli_actor(args) == "hub"
 
 
-# ---------------------------------------------------------------- P10: every egress address passes the one filter
+# ---------------------------------------------------------------- P10 by construction (E15): one egress wrapper
 
-FILTER_CALLS = {"refused_address", "_refuse_literal", "proxy_address"}
-# (file, function) -> why its addresses need no filter call of its own
-ROUTED = {
-    ("enterprise/acme_client.py", "_resolve_and_pin_ip"): "pins an address it connects to through egress.create_connection",
-    ("enterprise/oidc_auth.py", "_resolve_and_pin_ip"): "pins an address it connects to through egress.create_connection",
-    ("enterprise/siem.py", "_validate_syslog_host"): "pins an address it connects to through egress.create_connection",
-    ("enterprise/siem.py", "_validate_webhook_url"): "pins an address it connects to through egress.create_connection",
-    ("apply.py", "default_resolve"): "the resolver: enterprise_egress_text filters each answer it gives",
-    ("enterprise/egress.py", "proxy_from_policy"): "parse_proxy, which filters",
-    ("enterprise/egress.py", "current_proxy"): "proxy_from_policy, which filters",
-    ("enterprise/egress.py", "via_proxy"): "only asks whether a proxy is set",
-    ("enterprise/policy.py", "_normalize_policy"): "parse_proxy, which filters",
-    ("setup_helper.py", "_egress_inputs"): "compares what the drop-in is made from; no address",
-    ("enterprise/policy.py", "validate_policy_change"): "checks each configured host with egress.host_refused",
+# The network modules: whoever imports one (import, alias, from-import) or reaches one dynamically (__import__,
+# importlib, getattr) can open a connection.
+NET = ("socket", "ssl", "asyncio", "smtplib", "ftplib", "poplib", "imaplib", "telnetlib", "http.client",
+       "urllib.request", "xmlrpc.client", "httpx", "requests", "aiohttp", "ldap3", "websockets", "paho", "selectors")
+DYNAMIC = {"__import__", "import_module", "find_spec", "find_loader", "load_module", "spec_from_file_location"}
+WRAPPER = "enterprise/egress.py"
+ENTERPRISE = ("enterprise/", "setup_console/enterprise_tab.py")
+# Inside the Enterprise module, outside the wrapper, only these names of a network module may be used; anything else
+# (a call that connects, resolves, wraps a socket or opens a URL) fails. The seams named here are checked below.
+ENTERPRISE_ALLOWED = {
+    "socket": {"gaierror", "SOCK_STREAM", "timeout"},
+    "ssl": {"SSLContext", "create_default_context", "CERT_REQUIRED", "CERT_NONE", "PROTOCOL_TLS_SERVER",
+            "PROTOCOL_TLS_CLIENT", "SSLError", "Purpose", "TLSVersion", "DER_cert_to_PEM_cert", "PEM_cert_to_DER_cert"},
+    "http.client": {"HTTPSConnection"},  # only as the base of _PinnedHTTPSConnection, whose connect() is egress's
+    "urllib.request": {"Request", "OpenerDirector", "HTTPSHandler", "HTTPDefaultErrorHandler", "HTTPErrorProcessor",
+                       "HTTPRedirectHandler", "UnknownHandler"},
+    "ldap3": {"Tls", "NONE", "core"},    # Server and Connection only through egress.ldap_server / ldap_connection
+    "asyncio": {"Lock", "Event", "Condition", "Semaphore", "sleep", "wait_for", "TimeoutError", "get_running_loop",
+                "CancelledError", "Future", "shield", "create_task", "gather"},
 }
-# (file, function) that produce egress addresses and must call the filter themselves
-FILTERED = {("enterprise/egress.py", "parse_proxy"), ("enterprise/egress.py", "proxy_address"),
-            ("enterprise/egress.py", "create_connection"), ("enterprise/egress.py", "_refuse_literal"),
-            ("apply.py", "enterprise_egress_text")}
-_SOCKET_CALLS = {"getaddrinfo", "gethostbyname", "gethostbyname_ex", "create_connection"}
-_EGRESS_SOURCES = {"endpoints", "proxy_from_policy", "parse_proxy", "current_proxy"}
+# A few more names for single files, each with its reason (the seams are checked in test_the_allowed_seams_hold)
+ENTERPRISE_PER_FILE = {
+    "enterprise/scheduler.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},   # the root helper's unix socket
+    "enterprise/sessions.py": {"socket": {"socket", "AF_UNIX", "SHUT_WR"}},    # the root helper's unix socket
+    "enterprise/siem.py": {"socket": {"create_connection", "gethostname"},     # the test seam (compared, never
+                           "urllib.request": {"urlopen"}},                     # called); the syslog HOSTNAME field
+    "enterprise/acme_client.py": {"urllib.request": {"urlopen"}},              # the _ORIG_URLOPEN test seam
+    "setup_console/enterprise_tab.py": {"urllib.request": {"urlopen"}},        # siem's _ORIG_URLOPEN test seam
+}
+# Outside the Enterprise module: what each file reaches (the Hub's own LAN, loopback and release traffic). None of it
+# is Enterprise egress, whose filter refuses exactly what these need (Spoolman on 127.0.0.1, printers on the LAN).
+OUTSIDE = {
+    "__main__.py": "uvicorn serving the Hub", "_vendor/": "vendored QR library",
+    "apply.py": "apply-time health checks and resolve()", "bridge/": "printers on the LAN (MQTT, FTPS, camera)",
+    "cli.py": "the command line's local checks", "csv_io.py": "Spoolman export", "hostaddr.py": "this machine",
+    "klipper_cli.py": "Moonraker on the LAN", "library.py": "the filament library download",
+    "local_reader.py": "the label reader on the LAN", "pairing.py": "this machine's addresses and certificate",
+    "release.py": "the signed release download", "setup_console/": "the Hub page's local checks",
+    "setup_page.py": "this machine", "setup_helper.py": "the root helper's unix socket", "spoolman.py": "Spoolman",
+    "station/": "the Weigh Station's Hub and voices", "station_client.py": "the Weigh Station",
+    "tagsources.py": "tag sources", "web/": "the web unit and its push sender", "backup.py": "this machine's name",
+    "config.py": "this machine's name", "hubport.py": "a free local port", "report.py": "this machine's name",
+    "updates.py": "the signed release download",
+}
 
 
-def _functions(path: Path):
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+def _net_of(dotted: str) -> str | None:
+    for net in sorted(NET, key=len, reverse=True):
+        if dotted == net or dotted.startswith(net + "."):
+            return net
+    return None
+
+
+def net_uses(source: str) -> list[tuple[int, str]]:
+    """(line, use) for every use of a network module: `import <net>`, a dotted name it resolves to through any alias
+    or from-import ("socket.create_connection"), "dynamic import" and "getattr <target>"."""
+    tree = ast.parse(source)
+    alias: dict[str, str] = {}
+    out: list[tuple[int, str]] = []
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield node
-
-
-def _called(fn) -> set[str]:
-    out = set()
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call):
-            f = node.func
-            out.add(f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", ""))
-    return out
-
-
-def _socket_calls(fn) -> set[str]:
-    return {n.func.attr for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-            and isinstance(n.func.value, ast.Name) and n.func.value.id == "socket" and n.func.attr in _SOCKET_CALLS}
-
-
-def test_every_place_that_produces_an_egress_address_calls_the_one_filter():
-    """The class (P10): every function of the enterprise package, apply.py and the root helper that resolves a name,
-    opens a socket or takes the proxy or the endpoints is either filtered (calls refused_address, or a function of
-    egress.py that does) or listed in ROUTED with the reason it needs none. A new one fails here until classified."""
-    files = sorted((PKG / "enterprise").glob("*.py")) + [PKG / "apply.py", PKG / "setup_helper.py"]
-    found = {}
-    for path in files:
-        rel = path.relative_to(PKG).as_posix()
-        for fn in _functions(path):
-            if fn.name in FILTER_CALLS - {"refused_address"} and rel == "enterprise/egress.py":
-                found[(rel, fn.name)] = fn
-                continue
-            if (rel, fn.name) in FILTERED or _socket_calls(fn) or _called(fn) & _EGRESS_SOURCES:
-                found[(rel, fn.name)] = fn
-    unclassified = sorted(set(found) - FILTERED - set(ROUTED))
-    assert unclassified == [], unclassified
-    for key in FILTERED:
-        assert key in found, key                          # still a producer (the list stays true)
-        assert _called(found[key]) & FILTER_CALLS, f"{key} does not call the egress filter"
-    for key in ROUTED:
-        assert key in found, f"{key} is listed but no longer resolves or connects: drop it from ROUTED"
-    # a pinned address of the HTTPS and syslog clients reaches only egress.create_connection, never a bare socket
-    for path in files:
-        rel = path.relative_to(PKG).as_posix()
-        if rel.startswith("enterprise/") and rel != "enterprise/egress.py":
-            for fn in _functions(path):
-                assert "create_connection" not in _socket_calls(fn), (rel, fn.name)
-
-
-# Outbound primitives: socket, urllib, http.client, httpx, ldap3 (calls, class bases, `from ... import`, ldap3 loads)
-_PRIMITIVES = {"create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex", "urlopen", "build_opener",
-               "OpenerDirector", "HTTPConnection", "HTTPSConnection", "Server", "Connection", "Client", "AsyncClient"}
-_OUTBOUND_MODULES = {"socket", "urllib.request", "http.client", "httpx", "ldap3", "requests", "aiohttp"}
-# The Enterprise module's outbound code: every primitive there is classified by (file, owner), and checked below
-ENTERPRISE_FILES = ("enterprise/", "setup_console/enterprise_tab.py")
-ENTERPRISE_SITES = {
-    ("enterprise/egress.py", "create_connection"): "the filter: _refuse_literal and proxy_address before the socket",
-    ("enterprise/egress.py", "proxy_address"): "the filter: every DNS answer for the proxy through refused_address",
-    ("enterprise/ldap_auth.py", "_server_class"): "the filter: ldap3's resolved addresses through refused_address",
-    ("enterprise/ldap_auth.py", "_open_connection"): "a Server made by _build_server (filtered at connect)",
-    ("enterprise/ldap_auth.py", "_import_ldap3"): "the import only",
-    ("enterprise/acme_client.py", "_PinnedHTTPSConnection"): "connect() is egress.create_connection",
-    ("enterprise/acme_client.py", "_build_https_opener"): "its only HTTPS handler opens _PinnedHTTPSConnection",
-    ("enterprise/acme_client.py", "_resolve_and_pin_ip"): "pins an address connected to by egress.create_connection",
-    ("enterprise/acme_client.py", "_http_request"): "urlopen only while a test replaced it (the _ORIG_URLOPEN seam)",
-    ("enterprise/oidc_auth.py", "_PinnedHTTPSConnection"): "connect() is egress.create_connection",
-    ("enterprise/oidc_auth.py", "_build_default_opener"): "its only HTTPS handler opens _PinnedHTTPSConnection",
-    ("enterprise/oidc_auth.py", "_resolve_and_pin_ip"): "pins an address connected to by egress.create_connection",
-    ("enterprise/siem.py", "_PinnedHTTPSConnection"): "connect() is egress.create_connection",
-    ("enterprise/siem.py", "_build_https_opener"): "its only HTTPS handler opens _PinnedHTTPSConnection",
-    ("enterprise/siem.py", "_validate_syslog_host"): "pins an address connected to by egress.create_connection",
-    ("enterprise/siem.py", "_validate_webhook_url"): "pins an address connected to by egress.create_connection",
-    ("enterprise/siem.py", "_send_webhook"): "urlopen only while a test replaced it (the _ORIG_URLOPEN seam)",
-    ("setup_console/enterprise_tab.py", "_run_unsigned"): "siem's pinned opener; urlopen only while a test replaced it",
-}
-# Everything else that opens connections is not Enterprise egress: the kit's own LAN, loopback and release traffic
-NOT_ENTERPRISE = {
-    "__main__.py": "uvicorn's Server: the Hub's listener", "_vendor/segno/__init__.py": "vendored QR library",
-    "api.py": "the Hub's own clients (Spoolman, readers)", "apply.py": "apply-time health checks and resolve()",
-    "bridge/": "printers on the LAN (MQTT, FTPS, camera, Moonraker)", "cli.py": "the command line's local checks",
-    "csv_io.py": "Spoolman export", "hostaddr.py": "this machine's addresses", "klipper_cli.py": "Moonraker on the LAN",
-    "library.py": "the filament library download", "local_reader.py": "the label reader on the LAN",
-    "pairing.py": "this machine's addresses", "release.py": "the signed release download",
-    "setup_console/station_tab.py": "the Weigh Station on the LAN", "setup_console/voice_tab.py": "this machine",
-    "setup_page.py": "this machine's names", "spoolman.py": "Spoolman", "station/": "the station's Hub and voices",
-    "station_client.py": "the Weigh Station", "station_requests.py": "the Weigh Station", "tagsources.py": "tag sources",
-    "web/": "the web unit's Hub calls",
-}
-
-
-def _owner_map(tree):
-    owners = {}
-
-    def walk(node, owner):
-        for ch in ast.iter_child_nodes(node):
-            inner = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else owner
-            owners[ch] = inner
-            walk(ch, inner)
-    walk(tree, "<module>")
-    return owners
-
-
-def _outbound_sites(path: Path):
-    """(owner, what) for each outbound primitive in `path`; owner is the innermost function or class."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    owners = _owner_map(tree)
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if _net_of(a.name):
+                    out.append((node.lineno, f"import {_net_of(a.name)}"))
+                alias[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "importlib" or node.module.startswith("importlib."):
+                out.append((node.lineno, "dynamic import"))
+            for a in node.names:
+                full = f"{node.module}.{a.name}"
+                alias[a.asname or a.name] = full
+                if _net_of(full) and full == _net_of(full):
+                    out.append((node.lineno, f"import {full}"))     # from urllib import request
+                elif _net_of(node.module):
+                    out.append((node.lineno, f"import {_net_of(node.module)}"))
+    parents = {ch: n for n in ast.walk(tree) for ch in ast.iter_child_nodes(n)}
     for node in ast.walk(tree):
-        what = None
         if isinstance(node, ast.Call):
             f = node.func
             name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-            base = getattr(getattr(f, "value", None), "id", "")
-            if isinstance(f, ast.Attribute) and base == "egress":
-                continue                                          # egress.create_connection: the filter itself
-            if name in _PRIMITIVES or base in {"httpx", "requests", "aiohttp"}:
-                what = name
-            elif name == "connect" and node.args and isinstance(node.args[0], ast.Tuple):
-                what = "socket.connect"
-        elif isinstance(node, ast.Attribute) and getattr(node.value, "id", "") == "ldap3" and node.attr in (
-                "Server", "Connection") and isinstance(node.ctx, ast.Load):
-            what = f"ldap3.{node.attr}"
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            mods = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
-            if any(m in _OUTBOUND_MODULES - {"socket", "urllib.request", "http.client"} for m in mods if m):
-                what = f"import {mods[0]}"
-        elif isinstance(node, ast.ClassDef):
-            if any(getattr(b, "attr", "") in ("HTTPConnection", "HTTPSConnection") for b in node.bases):
-                what = "class(HTTPSConnection)"
-                yield node.name, what
+            if name in DYNAMIC:
+                out.append((node.lineno, "dynamic import"))
+            elif name == "getattr" and node.args:
+                target = ast.unparse(node.args[0])
+                head = target.split(".")[0]
+                if _net_of(alias.get(head, head) + target[len(head):]):
+                    out.append((node.lineno, f"getattr {target}"))
+        if isinstance(node, (ast.Attribute, ast.Name)) and isinstance(getattr(node, "ctx", None), ast.Load):
+            if isinstance(parents.get(node), ast.Attribute):
+                continue                                      # the outermost dotted name only
+            text = ast.unparse(node)
+            head = text.split(".")[0]
+            if head not in alias:
                 continue
-        if what:
-            yield owners.get(node, "<module>"), what
+            full = alias[head] + text[len(head):]
+            net = _net_of(full)
+            if net and full != net:
+                out.append((node.lineno, full))
+    return out
 
 
-def test_every_outbound_client_of_the_enterprise_module_meets_the_filter_at_connect_time():
-    """The refuter: LDAP (ldap3 resolves and connects itself) bypassed the one filter, and the walk saw only
-    `socket.<attr>` calls in three files. Every outbound primitive (socket, urllib, http.client, httpx, ldap3) in
-    every file of filament_kit is found; in the Enterprise module each site is listed in ENTERPRISE_SITES with the way
-    it meets egress.refused_address at connect time, and every other file is listed in NOT_ENTERPRISE (E8e)."""
-    sites, unlisted_files = set(), []
+def wrapper_reports(rel: str, source: str) -> list[str]:
+    """What breaks the rule in one file: in the Enterprise module (outside the wrapper) a network module that is not
+    allowed, a name of one outside ENTERPRISE_ALLOWED, a dynamic import or a getattr on one; elsewhere a file that
+    uses a network module and is not in OUTSIDE, or a dynamic import of one."""
+    uses = net_uses(source)
+    if not uses or rel == WRAPPER:
+        return []
+    if not rel.startswith(ENTERPRISE):
+        if any(rel == k or (k.endswith("/") and rel.startswith(k)) for k in OUTSIDE):
+            return [f"{rel}:{ln} {u}" for ln, u in uses if u.startswith("getattr")]
+        return [f"{rel}:{ln} {u}" for ln, u in uses if u.startswith(("import ", "getattr"))][:1] or [
+            f"{rel}: uses a network module and is not in OUTSIDE"]
+    bad = []
+    for ln, use in uses:
+        if use.startswith("import "):
+            ok = use[7:] in ENTERPRISE_ALLOWED
+        elif use == "dynamic import" or use.startswith("getattr"):
+            ok = False
+        else:
+            net = _net_of(use)
+            name = use[len(net) + 1:].split(".")[0].split("(")[0]
+            ok = net in ENTERPRISE_ALLOWED and (name in ENTERPRISE_ALLOWED[net]
+                                                or name in ENTERPRISE_PER_FILE.get(rel, {}).get(net, ()))
+        if not ok:
+            bad.append(f"{rel}:{ln} {use}")
+    return bad
+
+
+PROBE_FORMS = {      # the refuter's seven outbound forms (N1), each must be reported in an Enterprise module
+    "socket.create_connection((h, 1))": "import socket\ndef f(h):\n    socket.create_connection((h, 1))\n",
+    "socket.socket().connect": "import socket\ndef f(a):\n    s = socket.socket()\n    s.connect(a)\n",
+    "from-import alias": "from socket import create_connection as cc\ndef f(h):\n    cc((h, 1))\n",
+    "asyncio.open_connection": "import asyncio\nasync def f(h):\n    await asyncio.open_connection(h, 1)\n",
+    "smtplib.SMTP": "import smtplib\ndef f(h):\n    smtplib.SMTP(h)\n",
+    "getattr(socket, ...)": "import socket\ndef f(h):\n    getattr(socket, 'create_connection')((h, 1))\n",
+    "ssl-wrapped socket": "import socket, ssl\ndef f(c, h):\n    c.wrap_socket(socket.socket()).connect((h, 1))\n",
+    "importlib": "import importlib\ndef f(h):\n    importlib.import_module('socket').create_connection((h, 1))\n",
+    "__import__": "def f(h):\n    __import__('socket').create_connection((h, 1))\n",
+    "http.client": "import http.client\ndef f(h):\n    http.client.HTTPConnection(h).request('GET', '/')\n",
+    "urllib": "from urllib import request\ndef f(u):\n    request.urlopen(u)\n",
+}
+
+
+@pytest.mark.parametrize("form", sorted(PROBE_FORMS))
+def test_every_outbound_form_in_an_enterprise_module_is_reported(form):
+    """The refuter's N1: a probe module with seven outbound forms; the walk found only one."""
+    assert wrapper_reports("enterprise/zz_probe.py", PROBE_FORMS[form]), form
+
+
+def test_outbound_network_access_is_only_in_the_egress_wrapper():
+    """E15: every file of filament_kit is walked. In the Enterprise module only egress.py (the wrapper) opens, resolves
+    or wraps; the other modules use only the harmless names of ENTERPRISE_ALLOWED; every other file that uses a
+    network module is listed in OUTSIDE with what it talks to. A new use anywhere fails here until it is placed."""
+    bad = []
     for path in sorted(PKG.rglob("*.py")):
         rel = path.relative_to(PKG).as_posix()
-        got = set(_outbound_sites(path))
-        if not got:
+        bad += wrapper_reports(rel, path.read_text(encoding="utf-8"))
+    assert bad == [], bad
+    stale = [k for k in OUTSIDE if not any(net_uses(p.read_text(encoding="utf-8")) for p in PKG.rglob("*.py")
+                                           if p.relative_to(PKG).as_posix() == k
+                                           or (k.endswith("/") and p.relative_to(PKG).as_posix().startswith(k)))]
+    assert stale == [], f"listed in OUTSIDE but no network use: {stale}"
+
+
+def test_the_allowed_seams_hold():
+    """The names ENTERPRISE_ALLOWED lets through are harmless only as used: socket.socket with AF_UNIX (the root
+    helper), socket.create_connection never called, urlopen only beside the _ORIG_URLOPEN seam, every wrap_socket and
+    HTTPSConnection subclass on a socket from egress.create_connection, and the wrapper's entry points filter."""
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG).as_posix()
+        if not rel.startswith(ENTERPRISE) or rel == WRAPPER:
             continue
-        if rel.startswith(ENTERPRISE_FILES):
-            sites |= {(rel, owner) for owner, _ in got}
-        elif not any(rel == k or (k.endswith("/") and rel.startswith(k)) for k in NOT_ENTERPRISE):
-            unlisted_files.append(rel)
-    assert unlisted_files == [], unlisted_files
-    assert sorted(sites - set(ENTERPRISE_SITES)) == [], sorted(sites - set(ENTERPRISE_SITES))
-    assert sorted(set(ENTERPRISE_SITES) - sites) == [], "listed but gone: " + repr(sorted(set(ENTERPRISE_SITES) - sites))
-    # the claims of the table that code can check
-    for rel in ("enterprise/acme_client.py", "enterprise/oidc_auth.py", "enterprise/siem.py"):
-        tree = ast.parse((PKG / rel).read_text(encoding="utf-8"))
-        cls = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "_PinnedHTTPSConnection")
-        connect = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "connect")
-        assert any(isinstance(n, ast.Attribute) and n.attr == "create_connection" and getattr(n.value, "id", "") ==
-                   "egress" for n in ast.walk(connect)), rel
-    ldap_tree = ast.parse((PKG / "enterprise/ldap_auth.py").read_text(encoding="utf-8"))
-    fns = {n.name: n for n in ast.walk(ldap_tree) if isinstance(n, ast.FunctionDef)}
-    assert "refused_address" in _called(fns["_check_host"]) and "_check_host" in _called(fns["_build_server"])
-    assert "_server_class" in _called(fns["_build_server"])
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+            calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
+            names = {ast.unparse(c.func) for c in calls}
+            for c in calls:
+                text = ast.unparse(c.func)
+                if text == "socket.socket":
+                    assert c.args and ast.unparse(c.args[0]) == "socket.AF_UNIX", (rel, fn.name)
+                assert text != "socket.create_connection", (rel, fn.name)
+                if text.endswith("urlopen"):
+                    assert "_ORIG_URLOPEN" in ast.unparse(fn), (rel, fn.name)
+                if text.endswith(".wrap_socket"):
+                    assert "egress.create_connection" in names or fn.name == "connect", (rel, fn.name)
+        for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
+            if any(ast.unparse(b).endswith("HTTPSConnection") for b in cls.bases):
+                connect = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "connect")
+                assert "egress.create_connection" in ast.unparse(connect), (rel, cls.name)
+    wrapper = ast.parse((PKG / WRAPPER).read_text(encoding="utf-8"))
+    fns = {n.name: n for n in wrapper.body if isinstance(n, ast.FunctionDef)}
+    filters = {"refused_address", "_refuse_literal", "proxy_address", "_connect_direct", "getaddrinfo",
+               "_ldap_server_class"}
+    for entry in ("create_connection", "getaddrinfo", "proxy_address", "ldap_server", "_connect_direct",
+                  "_ldap_server_class"):
+        called = {ast.unparse(c.func).split(".")[-1] for c in ast.walk(fns[entry]) if isinstance(c, ast.Call)}
+        assert called & filters, f"egress.{entry} applies no filter"
+
+
+REFUTER_ADDRESSES = [("127.0.0.1", 7912), ("fd00:ec2::254", 80), ("169.254.169.254", 80), ("fe80::1", 636)]
+
+
+@pytest.mark.parametrize("addr", REFUTER_ADDRESSES, ids=[a for a, _ in REFUTER_ADDRESSES])
+def test_a_name_in_direct_mode_is_resolved_and_filtered_inside_the_wrapper(addr, monkeypatch):
+    """The refuter's N2: egress.create_connection handed a host NAME to socket.create_connection, whose own lookup is
+    unfiltered: a name answering each of these was connected to."""
+    ip, port = addr
+    fam = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: [(fam, socket.SOCK_STREAM, 6, "", (ip, port))])
+    seen = _record_connects(monkeypatch)
+    with pytest.raises(OSError) as e:
+        egress.create_connection(("evil.example", port), 5, proxy=None)
+    assert seen == [] and ip in str(e.value), (seen, e.value)
+    with pytest.raises(socket.gaierror):
+        egress.getaddrinfo("evil.example", port)
+
+
+def test_a_name_in_direct_mode_connects_to_its_allowed_answer_only(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.9", 443))])
+    seen = _record_connects(monkeypatch)
+    with pytest.raises(OSError, match="recorded"):
+        egress.create_connection(("idp.example.com", 443), 5, proxy=None)
+    assert seen == [("203.0.113.9", 443)]
+
+
+def test_a_failed_oidc_discovery_keeps_the_discovered_endpoints(tmp_path, monkeypatch):
+    """The refuter's N3: with jwks_uri on another host, an hourly run whose discovery timed out rewrote the drop-in
+    without that host, restarted the kit and logged "changed" (E8d: keep the last addresses, say lookup_failed)."""
+    events = []
+    monkeypatch.setattr(event_sink, "emit_stored", lambda kind, subject, data=None, **k: events.append(data))
+    policy.save_policy(_pol(toggles={"oidc_sso": True}, oidc={"issuer_url": "https://login.example.com"}))
+    ex = apply._Exec(lambda cmd: None, tmp_path, tmp_path)
+    monkeypatch.setattr(ex, "dry", False)
+    table = {"login.example.com": ["198.51.100.1"], "jwks.example.net": ["203.0.113.9"]}
+    answer = {"doc": {"jwks_uri": "https://jwks.example.net/k"}}
+
+    def discover(issuer):
+        if isinstance(answer["doc"], Exception):
+            raise answer["doc"]
+        return answer["doc"]
+    monkeypatch.setattr(apply, "_oidc_discover", lambda pol: discover)
+    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: table[h])
+    answer["doc"] = OSError("timed out")
+    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: table[h]) is False
+    dropin = tmp_path / apply.ENTERPRISE_EGRESS_DROPIN.lstrip("/")
+    assert apply.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.1", "203.0.113.9"]
+    assert [e["state"] for e in events] == ["changed", "lookup_failed"], events
+    assert "oidc discovery login.example.com" in events[1]["changes"]
 
 
 LDAP_ATTACKS = ["ldap://127.0.0.1:7912", "ldaps://[fd00:ec2::254]:80", "ldaps://169.254.169.254:80",
@@ -807,39 +871,83 @@ def test_the_guard_fails_both_skips_in_a_real_run(tmp_path):
 
 
 # (file, line text) of an import handler that does not re-raise, with the reason it is not a silent pass
+# (file, function) of an import-guard shape kept on purpose, with the reason
 IMPORT_GUARDS_ALLOWED = {
-    ("test_enterprise_c2_g_net.py", "except ImportError:"): "probes of the guard itself (a skip raised in the handler)",
+    ("test_enterprise_c2_g_net.py", "test_a_skip_raised_while_an_import_error_is_handled_fails_whatever_its_reason"):
+        "a probe of the guard itself: the skip it raises is caught and checked",
+    ("test_enterprise_fix_g2_helper.py", "test_f002_a_sealed_administrator_session_reaches_root_operations"):
+        "__import__('os') asks whether the platform has geteuid; os is always there",
+    ("test_enterprise_fix_g2_helper.py", "test_f035_acme_install_takes_only_a_cert_for_roots_pending_key"):
+        "__import__('os') asks whether the platform has geteuid; os is always there",
+}
+_DYNAMIC_CHECKS = {"find_spec", "import_module", "__import__", "find_loader", "load_module", "spec_from_file_location"}
+
+
+def import_guards(source: str):
+    """(function, line, shape) for every import-guard shape (E15): a try whose body imports (statement or dynamic call)
+    with any handler that does not re-raise (ImportError, Exception, BaseException, a tuple or bare), a dynamic
+    import or find_spec check, and a `sys.modules` membership or get check."""
+    tree = ast.parse(source)
+    owner: dict = {}
+
+    def walk(node, name):
+        for ch in ast.iter_child_nodes(node):
+            inner = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else name
+            owner[ch] = inner
+            walk(ch, inner)
+    walk(tree, "<module>")
+
+    def dynamic(n) -> bool:
+        return isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] in _DYNAMIC_CHECKS
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Try):
+            imports = any(isinstance(n, (ast.Import, ast.ImportFrom)) or dynamic(n)
+                          for b in node.body for n in ast.walk(b))
+            for h in node.handlers:
+                if imports and not any(isinstance(n, ast.Raise) for b in h.body for n in ast.walk(b)):
+                    yield owner.get(node, "<module>"), h.lineno, f"except {ast.unparse(h.type) if h.type else ''}"
+        elif dynamic(node):
+            yield owner.get(node, "<module>"), node.lineno, "dynamic import check"
+        elif isinstance(node, ast.Compare) and any(isinstance(o, (ast.In, ast.NotIn)) for o in node.ops) and any(
+                ast.unparse(c).endswith("sys.modules") for c in node.comparators):
+            yield owner.get(node, "<module>"), node.lineno, "sys.modules check"
+        elif isinstance(node, ast.Call) and ast.unparse(node.func).endswith("sys.modules.get"):
+            yield owner.get(node, "<module>"), node.lineno, "sys.modules check"
+
+
+GUARD_PROBES = {
+    "except ImportError: return": "def t():\n    try:\n        import x\n    except ImportError:\n        return\n",
+    "except Exception: return": "def t():\n    try:\n        import x\n    except Exception:\n        return\n",
+    "except BaseException: pass": "def t():\n    try:\n        import x\n    except BaseException:\n        pass\n",
+    "bare except": "def t():\n    try:\n        import x\n    except:\n        x = None\n",
+    "tuple": "def t():\n    try:\n        import x\n    except (OSError, ImportError):\n        return\n",
+    "find_spec": "import importlib.util\ndef t():\n    if importlib.util.find_spec('x') is None:\n        return\n",
+    "import_module in try": ("import importlib\ndef t():\n    try:\n        importlib.import_module('x')\n"
+                             "    except Exception:\n        return\n"),
+    "sys.modules": "import sys\ndef t():\n    if 'x' not in sys.modules:\n        return\n",
+    "sys.modules.get": "import sys\ndef t():\n    if sys.modules.get('x') is None:\n        return\n",
 }
 
-
-def _swallowing_handlers(path: Path):
-    """Every `except ImportError` / `ModuleNotFoundError` (alone, in a tuple, or bare `except:` around an import) in
-    `path` whose body never raises: the code after it runs on whether a module is there (a stand-in, a `return`)."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Try):
-            continue
-        imports = any(isinstance(n, (ast.Import, ast.ImportFrom)) for b in node.body for n in ast.walk(b))
-        for h in node.handlers:
-            names = ([h.type] if not isinstance(h.type, ast.Tuple) else list(h.type.elts)) if h.type else []
-            catches = (h.type is None and imports) or any(
-                getattr(n, "id", getattr(n, "attr", "")) in ("ImportError", "ModuleNotFoundError") for n in names)
-            if catches and not any(isinstance(n, ast.Raise) for b in h.body for n in ast.walk(b)):
-                yield h.lineno
+@pytest.mark.parametrize("shape", sorted(GUARD_PROBES))
+def test_every_import_guard_shape_is_found(shape):
+    """The refuter's N4: `except Exception: return` around an import and a find_spec check passed unflagged."""
+    assert list(import_guards(GUARD_PROBES[shape])), shape
 
 
 def test_no_enterprise_test_swallows_an_import_error():
     """The refuter (and X-g-01): `except ImportError: return` in test_enterprise_sso.py passed without the extra, and
-    test_enterprise_ciso_regression.py swapped in a fake lxml and signxml. A handler that does not re-raise in a
-    test_enterprise_*.py file is a failure unless listed in IMPORT_GUARDS_ALLOWED with its reason (E8c)."""
-    found = []
+    test_enterprise_ciso_regression.py swapped in a fake lxml and signxml. Every import-guard shape in a
+    test_enterprise_*.py file fails unless its (file, function) is in IMPORT_GUARDS_ALLOWED with a reason (E15)."""
+    found, used = [], set()
     for path in sorted(Path(__file__).resolve().parent.glob("test_enterprise_*.py")):
-        lines = path.read_text(encoding="utf-8").splitlines()
-        for lineno in _swallowing_handlers(path):
-            key = (path.name, lines[lineno - 1].strip().split("#")[0].strip())
-            if key not in IMPORT_GUARDS_ALLOWED:
-                found.append(f"{path.name}:{lineno}")
+        for fn, lineno, shape in import_guards(path.read_text(encoding="utf-8")):
+            if (path.name, fn) in IMPORT_GUARDS_ALLOWED:
+                used.add((path.name, fn))
+            else:
+                found.append(f"{path.name}:{lineno} {fn} {shape}")
     assert found == [], found
+    assert used == set(IMPORT_GUARDS_ALLOWED), f"allowed but gone: {set(IMPORT_GUARDS_ALLOWED) - used}"
 
 
 # ---------------------------------------------------------------- F-118: the lock never downgrades the base install
