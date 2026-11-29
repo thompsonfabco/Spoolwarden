@@ -1,0 +1,547 @@
+"""Audit trail and SIEM forwarding (findings F-007, F-008, F-014, F-015, F-024, F-025, F-046, F-059 e).
+
+Each test names the finding it proves. The SIEM targets are replaced by a recording sender, so nothing leaves the
+machine; the forwarder's thread is not started (the tests drive delivery with `siem.flush`)."""
+from __future__ import annotations
+
+import argparse
+import ast
+import csv
+import hashlib
+import io
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
+
+from filament_kit import (backup, cli, config, event_kinds, event_sink, events, pairing, setup_helper, setup_page,
+                          status, watch)
+from filament_kit.enterprise import policy, scheduler, sessions, siem, users
+from filament_kit.setup_console import history_tab
+
+PKG = Path(event_sink.__file__).parent
+HOOK = "https://siem.example.test/ingest"
+ADMIN = {"type": "user", "id": "usr_x", "name": "boss"}
+PASSWORD = "correct-horse-battery-staple-9"
+
+
+@pytest.fixture(autouse=True)
+def enterprise_env(tmp_path, monkeypatch):
+    for name in ("etc", "state", "opt"):
+        d = tmp_path / name
+        d.mkdir(exist_ok=True)
+        monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    pairing.make_cert("fkhost", [], tmp_path / "etc")
+    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
+    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)        # the tests deliver, no thread
+    monkeypatch.setattr(siem, "_retry_at", 0.0, raising=False)
+    monkeypatch.setattr(siem, "_last_anchor", 0.0, raising=False)
+    monkeypatch.setattr(siem, "_since_hint", None, raising=False)
+    event_sink.set_sink(event_sink.StoreSink())
+    yield
+    event_sink.set_sink(None)
+
+
+@pytest.fixture
+def collector(monkeypatch):
+    """The SIEM webhook, recorded: `sent` holds (event, target url); `down[0]` True makes every send fail."""
+    sent: list[tuple[dict, str]] = []
+    down = [False]
+
+    def fake_send(event, cfg):
+        if down[0]:
+            raise OSError("collector unreachable")
+        sent.append((dict(event), cfg.get("webhook_url")))
+    monkeypatch.setattr(siem, "_send_webhook", fake_send)
+    return sent, down
+
+
+def _forwarding(on=True, **siem_cfg):
+    pol = policy.load_policy()
+    pol["toggles"]["siem_forwarding"] = on
+    pol["siem"].update({"webhook_url": HOOK, **siem_cfg})
+    policy.save_policy(pol)
+
+
+def _deliver_all() -> None:
+    """Let the forwarder send what it can now."""
+    if hasattr(siem, "flush"):
+        siem.flush(timeout=0)
+    else:                                   # the in-memory queue of the old forwarder, drained here
+        q = getattr(siem, "_QUEUE", None)
+        while q is not None and not q.empty():
+            ev, cfg = q.get()
+            siem._deliver_event(ev, cfg)
+            q.task_done()
+
+
+def _stored(kind_prefix=""):
+    return [e for e in events.read(limit=1000)["events"] if e["kind"].startswith(kind_prefix)]
+
+
+def _admin_client():
+    pol = policy.load_policy()
+    pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True})
+    policy.save_policy(pol)
+    admin = users.create_user("boss_g7", "administrator", password=PASSWORD)
+    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
+    c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
+    c.cookies.set("fk_session", tok)
+    return c
+
+
+ORIGIN = {"Origin": "https://workshop-hub:8710"}
+
+
+# ---------------------------------------------------------------- F-008
+
+SECURITY_EMITS = {
+    "enterprise.role_changed": {"role": "auditor", "action": "updated"},
+    "enterprise.user_changed": {"target": "bob", "action": "updated", "role": "administrator"},
+    "enterprise.service_account_changed": {"target": "sa1", "action": "created", "role": "viewer"},
+    "enterprise.sso_changed": {"provider": "saml", "action": "saved"},
+    "enterprise.session_revoked": {"target": "bob", "session_id": "s1", "reason": "admin"},
+    "cert.changed": {"action": "uploaded", "subject": "CN=hub"},
+}
+
+
+def test_f008_activity_audit_off_still_records_and_forwards_security_events(monkeypatch):
+    """B's PoC: with activity_audit off every security kind is recorded and forwarded; only activity kinds follow it."""
+    pol = policy.load_policy()
+    pol["toggles"]["activity_audit"] = False
+    pol["toggles"]["siem_forwarding"] = True
+    pol["siem"]["webhook_url"] = HOOK
+    policy.save_policy(pol)
+    forwarded = []
+    monkeypatch.setattr(siem, "enqueue", lambda ev=None: forwarded.append(ev["kind"]))
+    for kind, data in SECURITY_EMITS.items():
+        event_sink.emit(kind, {"type": "hub", "id": "x"}, data, actor=ADMIN)
+    event_sink.emit("spool.moved", {"type": "spool", "id": "1"}, {"spool": "1"}, actor=ADMIN)
+    recorded = {k: any(e["kind"] == k for e in _stored()) for k in SECURITY_EMITS}
+    assert all(recorded.values()), f"security events dropped: {recorded}"
+    assert sorted(forwarded) == sorted(SECURITY_EMITS), forwarded
+    assert not _stored("spool."), "the switch still governs activity kinds"
+
+
+def test_f008_the_activity_audit_hint_says_security_events_are_always_recorded():
+    root = PKG.parents[1]
+    en = json.loads((root / "strings" / "en.json").read_text(encoding="utf-8"))
+    hint = en["ent_toggle_activity_audit_hint"]
+    assert "always recorded" in hint and "certificate" in hint
+    assert hint in (PKG / "shared_static" / "strings.js").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- F-007
+
+def test_f007_turning_forwarding_off_is_sent_to_the_siem_before_it_stops(collector):
+    """A's PoC through the route: the change that turns forwarding off reaches the SIEM, with what changed."""
+    sent, _ = collector
+    c = _admin_client()
+    _forwarding(True)
+    r = c.post("/setup/api/enterprise/toggles", headers=ORIGIN, json={"toggles": {"siem_forwarding": False}})
+    assert r.status_code == 200, r.text
+    assert policy.load_policy()["toggles"]["siem_forwarding"] is False
+    notices = [e for e, _url in sent if e["kind"] == "enterprise.policy_changed"]
+    print("forwarded for the change that turned forwarding off:", len(notices))
+    assert len(notices) == 1, sent
+    assert notices[0]["data"]["state"] == "disabling"
+    assert "toggles.siem_forwarding: true -> false" in notices[0]["data"]["changes"]
+
+
+def test_f007_policy_changed_names_old_and_new_values_and_redacts_secrets():
+    c = _admin_client()
+    r = c.post("/setup/api/enterprise/toggles", headers=ORIGIN, json={"toggles": {"mfa_enabled": True}})
+    assert r.status_code == 200, r.text
+    changes = [e["data"].get("changes", "") for e in _stored("enterprise.policy_changed")]
+    assert any("toggles.mfa_enabled: false -> true" in ch for ch in changes), changes
+    text = siem.policy_changes({"siem": {"webhook_url": "https://a/x?token=1"}, "ldap": {"bind_pw": "s3"}},
+                               {"siem": {"webhook_url": "https://b/y"}, "ldap": {"bind_pw": "s4"}})
+    assert "s3" not in text and "token=1" not in text and "(redacted)" in text
+
+
+def test_f007_moving_forwarding_tells_the_old_target_and_then_the_new_one(collector):
+    sent, _ = collector
+    c = _admin_client()
+    _forwarding(True)
+    new = "https://siem2.example.test/ingest"
+    r = c.post("/setup/api/enterprise/siem", headers=ORIGIN, json={"webhook_url": new})
+    assert r.status_code == 200, r.text
+    siem.flush(timeout=0)
+    old_notice = [e for e, url in sent if url == HOOK and e["data"].get("state") == "retargeting"]
+    new_notice = [e for e, url in sent if url == new and e["kind"] == "enterprise.policy_changed"]
+    assert old_notice, f"the old target never heard of the move: {sent}"
+    assert "siem.webhook_url: (redacted) -> (redacted)" in old_notice[0]["data"]["changes"]
+    assert new_notice, f"the new target never heard of the move: {sent}"
+
+
+def test_f007_helper_and_backup_events_reach_the_siem(collector):
+    """Helper and backup events were written to the store directly and never forwarded."""
+    sent, _ = collector
+    _forwarding(True)
+    event_sink.emit("enterprise.sso_changed", {"type": "hub", "id": "x"}, {"provider": "ldap", "action": "saved"})
+    _deliver_all()
+    sent.clear()
+    event_sink.set_sink(None)                 # the root helper and the backup job run with no sink given
+    setup_helper._emit_enterprise_event("enterprise.policy_changed", setting="network", state="saved")
+    backup._emit_event("backup.finished", "hub", {"file": "b.zip", "bytes": "1", "encrypted": "yes"})
+    event_sink.set_sink(event_sink.StoreSink())
+    _deliver_all()
+    kinds = [e["kind"] for e, _url in sent]
+    assert "enterprise.policy_changed" in kinds and "backup.finished" in kinds, kinds
+
+
+# ---------------------------------------------------------------- F-024
+
+def test_f024_a_security_event_the_schema_refuses_is_recorded_as_a_refusal():
+    ev = event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "x"}, {"setting": "acme", "nope": "1"})
+    assert ev is not None, "a refused security event vanished"
+    rejected = _stored("enterprise.audit_rejected")
+    assert rejected and rejected[0]["data"]["rejected"] == "enterprise.policy_changed"
+
+
+def test_f024_cert_expiring_matches_the_schema_and_is_retried_until_written(monkeypatch):
+    alert = {"days_left": 5, "threshold": 7, "subject": "CN=hub", "not_after": "2026-12-04T00:00:00Z"}
+    monkeypatch.setattr(scheduler.certs, "check_cert_expiry_alerts", lambda: dict(alert))
+    scheduler._SENT_CERT_ALERTS.clear()
+    monkeypatch.setattr(event_sink, "emit", lambda *a, **k: None)     # nothing written: the day is not yet sent
+    scheduler._check_cert_expiry()
+    monkeypatch.setattr(event_sink, "emit", _real_emit)
+    scheduler._check_cert_expiry()
+    got = _stored("cert.expiring")
+    assert got, "cert.expiring was dropped (schema) or never retried (dedupe filled first)"
+    assert got[0]["severity"] == "bad" and got[0]["data"]["days_left"] == "5"
+    assert not _stored("enterprise.audit_rejected")
+
+
+_real_emit = event_sink.emit
+SECURITY = ("auth.", "enterprise.", "cert.", "siem.")        # event_kinds.SECURITY_PREFIXES (checked below)
+
+# the positions of kind, subject, actor and data in each emitting call (None: not passed)
+_CALLS = {"emit": (1, None, 2), "_emit": (1, None, 2), "emit_stored": (1, None, 2), "_emit_stored": (1, None, 2),
+          "write": (1, 2, 3), "_emit_event": (None, 1, 2), "_enterprise_audit": (None, None, 1),
+          "_emit_enterprise_event": (None, None, "kw")}
+
+
+def _literal(node):
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Dict) and all(isinstance(k, ast.Constant) for k in node.keys):
+        out = {}
+        for k, v in zip(node.keys, node.values):
+            out[k.value] = v.value if isinstance(v, ast.Constant) else "1"
+        return out
+    return None
+
+
+def _security_calls():
+    for path in sorted(PKG.rglob("*.py")):
+        if "_vendor" in path.parts:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str) and node.args[0].value.startswith(SECURITY)):
+                continue
+            fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if fn not in _CALLS:
+                continue
+            yield path, node, fn
+
+
+def _choice_safe(kind: str, data: dict) -> dict:
+    k = event_kinds.get(kind)
+    for name, allowed in (k.choices if k else ()):
+        if name in data and data[name] not in allowed:
+            data[name] = allowed[0]
+    return data
+
+
+def test_f024_every_literal_security_emit_in_the_tree_passes_the_store_schema(tmp_path):
+    """A walk of server/filament_kit: every call that emits or writes a security kind by name, pushed through the
+    store's validation with the subject, actor and value names it uses."""
+    store = events.EventStore(tmp_path / "ev")
+    failures, seen = [], 0
+    for path, node, fn in _security_calls():
+        kind = node.args[0].value
+        s_pos, a_pos, d_pos = _CALLS[fn]
+        args = node.args
+        kws = {k.arg: k.value for k in node.keywords if k.arg}
+        subject = _literal(args[s_pos]) if s_pos is not None and len(args) > s_pos else {"type": "hub"}
+        actor = _literal(kws["actor"]) if "actor" in kws else None
+        if a_pos is not None and len(args) > a_pos:
+            actor = _literal(args[a_pos])
+        if d_pos == "kw":
+            data = {k: "1" for k in kws}
+        elif d_pos is not None and len(args) > d_pos:
+            data = _literal(args[d_pos])
+        else:
+            data = _literal(kws["data"]) if "data" in kws else {}
+        subject = subject if isinstance(subject, (dict, str)) else {"type": "hub"}
+        actor = actor if isinstance(actor, (dict, str)) else {"type": "hub"}
+        data = _choice_safe(kind, dict(data)) if isinstance(data, dict) else {}
+        seen += 1
+        try:
+            store._prepare(kind, subject, actor, data, None, None, None)
+        except events.EventError as e:
+            failures.append(f"{path.relative_to(PKG)}:{node.lineno} {kind}: {e}")
+    assert seen >= 60, f"the walk found only {seen} security emits"
+    assert not failures, "\n".join(failures)
+    assert event_kinds.SECURITY_PREFIXES == SECURITY
+
+
+# ---------------------------------------------------------------- F-046
+
+READ_ONLY = {"status"}
+
+
+def _enterprise_subcommands():
+    _ap, sub = cli._build_parser()
+    ent = sub.choices["enterprise"]
+    action = next(a for a in ent._actions if isinstance(a, argparse._SubParsersAction))
+    return action.choices
+
+
+def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch):
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
+    monkeypatch.setenv("SUDO_USER", "opsadmin")
+    users.create_user("alice_g7", "viewer", password=PASSWORD)
+    commands = _enterprise_subcommands()
+    assert READ_ONLY <= set(commands)
+    missing = {}
+    for name, parser in commands.items():
+        if name in READ_ONLY:
+            continue
+        positional = [a for a in parser._actions if not a.option_strings and a.dest != "help"]
+        flags = ["--yes"] if any("--yes" in a.option_strings for a in parser._actions) else []
+        before = events.last_id()
+        rc = None
+        for who in ("alice_g7", f"new_{name.replace('-', '_')}"):
+            argv = ["enterprise", name] + [who for _ in positional] + flags
+            rc = cli._main(argv)
+            if rc == 0 or not positional:
+                break
+        assert rc == 0, f"enterprise {name} failed ({rc})"
+        evs = [e for e in events.read(since=before, limit=1000)["events"] if e["kind"].startswith("enterprise.")]
+        ok = [e for e in evs if e["actor"]["type"] == "cli" and e["actor"]["name"] == "opsadmin"]
+        if not ok:
+            missing[name] = [e["kind"] for e in evs]
+    assert not missing, f"break-glass commands without an audit event: {missing}"
+
+
+# ---------------------------------------------------------------- F-014
+
+def test_f014_an_outage_delays_events_and_loses_none(collector):
+    """B: the sender fails for 10 events, then works: all 10 reach the collector (A: or a gap event)."""
+    sent, down = collector
+    _forwarding(True)
+    event_sink.emit("enterprise.sso_changed", {"type": "hub", "id": "x"}, {"provider": "ldap", "action": "saved"})
+    _deliver_all()
+    sent.clear()
+    down[0] = True
+    for i in range(10):
+        event_sink.emit("enterprise.user_changed", {"type": "hub", "id": f"u{i}"},
+                        {"target": f"u{i}", "action": "updated"}, actor=ADMIN)
+        _deliver_all()
+    assert not sent
+    down[0] = False
+    _deliver_all()
+    got = [e["subject"]["id"] for e, _url in sent if e["kind"] == "enterprise.user_changed"]
+    gaps = [e for e, _url in sent if e["kind"] == "siem.gap"]
+    assert got == [f"u{i}" for i in range(10)] or gaps, f"delivered after the outage: {got}"
+
+
+def test_f014_restart_resumes_from_the_stored_cursor(collector):
+    sent, down = collector
+    _forwarding(True)
+    event_sink.emit("enterprise.sso_changed", {"type": "hub", "id": "x"}, {"provider": "ldap", "action": "saved"})
+    siem.flush(timeout=0)
+    down[0] = True
+    event_sink.emit("enterprise.sso_changed", {"type": "hub", "id": "y"}, {"provider": "oidc", "action": "saved"})
+    assert siem.flush(timeout=0) is False
+    cursor = events.store().read_note(siem.CURSOR_NOTE)
+    assert cursor is not None and int(cursor.get("failures")) == 1    # kept on disk: a restart starts here
+    down[0] = False
+    sent.clear()
+    assert siem.flush(timeout=0) is True
+    assert [e["subject"]["id"] for e, _u in sent] == ["y"]
+
+
+def test_f014_events_pruned_before_they_were_sent_are_reported_as_a_gap(collector):
+    sent, _ = collector
+    _forwarding(True)
+    siem.mark_start()                                      # forwarding on with an empty store: from event 1
+    st = events.store()
+    old = datetime.now(timezone.utc) - timedelta(days=200)
+    for i in range(3):
+        st.write("enterprise.sso_changed", "hub", "hub", {"provider": "saml", "action": str(i)}, now=old)
+    st.write("enterprise.sso_changed", "hub", "hub", {"provider": "saml", "action": "now"})
+    assert st.prune(30)
+    siem.flush(timeout=0)
+    gaps = [e for e, _u in sent if e["kind"] == "siem.gap"]
+    assert gaps and gaps[0]["data"]["count"] == "3" and gaps[0]["data"]["reason"] == "pruned", sent
+    assert siem.dropped_count() == 3
+    assert any(e["data"].get("action") == "now" for e, _u in sent)
+
+
+def test_f014_repeated_failures_make_the_checks_row_need_a_look(collector):
+    _sent, down = collector
+    _forwarding(True)
+    down[0] = True
+    for i in range(siem._ALERT_AFTER):
+        event_sink.emit("enterprise.sso_changed", {"type": "hub", "id": "x"}, {"provider": "ldap", "action": "saved"})
+        siem.flush(timeout=0)
+    st = siem.status()
+    assert st["failing"] and st["failures"] >= siem._ALERT_AFTER and st["waiting"] >= 1
+    rows = {r.key: r for r in status.siem_rows()}
+    assert rows["hub.siem-forwarding"].state == status.FAIL
+    down[0] = False
+    siem.flush(timeout=0)
+    assert {r.key: r for r in status.siem_rows()}["hub.siem-forwarding"].state == status.OK
+
+
+# ---------------------------------------------------------------- F-015
+
+def _export_rows():
+    text = history_tab._export_enterprise_activity(days=30)
+    rows = list(csv.DictReader(io.StringIO(text)))
+    assert rows and "payload" in rows[0], "the export does not carry the hashed fields"
+    return rows
+
+
+def _check(rows, anchor=None) -> bool:
+    """An auditor's own check of an export (independent of siem.verify_chain)."""
+    prev = None
+    for r in sorted(rows, key=lambda r: int(r["id"])):
+        if hashlib.sha256((r["prev_hash"] + r["payload"]).encode("utf-8")).hexdigest() != r["entry_hash"]:
+            return False
+        if prev is not None and r["prev_hash"] != prev["entry_hash"]:
+            return False
+        prev = r
+    if anchor is not None:
+        match = [r for r in rows if int(r["id"]) == anchor["head_id"]]
+        if not match or match[0]["entry_hash"] != anchor["head_hash"]:
+            return False
+    return True
+
+
+def _three_events():
+    for who in ("alice", "bob", "carol"):
+        event_sink.emit("enterprise.user_changed", {"type": "hub", "id": who},
+                        {"target": who, "action": "updated", "role": "viewer"}, actor=ADMIN)
+
+
+def _month_file():
+    root = events.store().root
+    return next(p for p in root.iterdir() if re.match(r"\d{4}-\d{2}\.xml$", p.name))
+
+
+def test_f015_an_edited_stored_event_fails_verification():
+    """B: edit one stored event, export, verification fails."""
+    _three_events()
+    rows = _export_rows()
+    assert _check(rows) and siem.verify_chain(rows)
+    f = _month_file()
+    f.write_bytes(f.read_bytes().replace(b">bob</v>", b">mallory</v>"))
+    rows2 = _export_rows()
+    assert any("mallory" in r["payload"] for r in rows2)
+    assert not _check(rows2) and not siem.verify_chain(rows2)
+
+
+def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collector):
+    """A: export, anchor, edit one event and recompute every hash, export again: the earlier anchor does not match."""
+    sent, _ = collector
+    _forwarding(True)
+    _three_events()
+    siem._maybe_anchor()
+    siem.flush(timeout=0)
+    anchors = [e["data"] for e, _u in sent if e["kind"] == "siem.anchor"]
+    assert anchors, "no anchor was sent to the SIEM"
+    anchor = {"head_id": int(anchors[0]["head_id"]), "head_hash": anchors[0]["head_hash"]}
+    assert _check(_export_rows(), anchor)
+    # the attacker edits bob's event and rebuilds a consistent chain in the month file
+    f = _month_file()
+    raw = f.read_bytes().replace(b">bob</v>", b">mallory</v>")
+    import xml.etree.ElementTree as ET
+    text = raw.decode("utf-8")
+    prev = events.ZERO_HASH
+    for m in re.finditer(r"<event\b.*?</event>", text, re.S):
+        el = ET.fromstring(m.group(0))
+        if not el.get("hash"):
+            continue
+        ev = events._event(el)
+        new_hash = events.chain_hash(prev, events.chain_payload(ev))
+        text = text.replace(f'prev-hash="{el.get("prev-hash")}" hash="{el.get("hash")}"',
+                            f'prev-hash="{prev}" hash="{new_hash}"')
+        prev = new_hash
+    f.write_bytes(text.encode("utf-8"))
+    rows = _export_rows()
+    assert _check(rows), "the forged chain is self-consistent"
+    assert not _check(rows, anchor) and not siem.verify_chain(rows, [anchor])
+
+
+# ---------------------------------------------------------------- F-025
+
+def test_f025_audit_retention_is_applied_by_the_daily_prune():
+    pol = policy.load_policy()
+    pol["siem"]["retention_days"] = 31
+    policy.save_policy(pol)
+    old = datetime.now(timezone.utc) - timedelta(days=60 + 31)
+    events.store().write("spool.moved", {"type": "spool", "id": "1"}, "hub", {"spool": "1"}, now=old)
+    month = events.store().root / f"{old.strftime('%Y-%m')}.xml"
+    assert month.exists()
+    watch.Loop()._prune()
+    assert not month.exists(), "siem.retention_days was not applied (events.keep_days 400 kept the month)"
+
+
+# ---------------------------------------------------------------- F-059 (e)
+
+def test_f059e_tls_syslog_uses_octet_counting_and_cef_src_is_an_address(monkeypatch):
+    wire = []
+
+    class _Sock:
+        def settimeout(self, t):
+            pass
+
+        def sendall(self, b):
+            wire.append(b)
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _Ctx:
+        def wrap_socket(self, sock, server_hostname=None):
+            return _Sock()
+
+    monkeypatch.setattr(siem.socket, "create_connection", lambda *a, **k: _Sock())
+    monkeypatch.setattr(siem, "_ssl_context", lambda: _Ctx())
+    ev = {"kind": "auth.login", "at": "2026-01-01T12:00:00Z", "actor": {"type": "user", "name": "alice"},
+          "subject": {"type": "hub", "id": "usr_1"}, "data": {"method": "local", "ip": "10.0.0.9"}}
+    siem._send_syslog(ev, {"syslog_host": "siem.example.test", "syslog_port": 6514, "syslog_tls": True})
+    frame = wire[-1]
+    length, _, msg = frame.partition(b" ")
+    assert length.isdigit() and int(length) == len(msg) and msg.startswith(b"<134>1 ") and not msg.endswith(b"\n")
+    siem._send_syslog(ev, {"syslog_host": "siem.example.test", "syslog_port": 514, "syslog_tls": False})
+    assert wire[-1].startswith(b"<134>1 ") and wire[-1].endswith(b"\n")
+    cef = siem._format_payload(ev, "cef")
+    assert " src=10.0.0.9 " in cef and "cs2=user cs2Label=actorType" in cef and "src=user" not in cef
+    no_ip = siem._format_payload({**ev, "data": {"method": "local"}}, "cef")
+    assert "src=" not in no_ip
+
+
+def test_f059e_syslog_without_tls_is_allowed_but_the_status_view_warns():
+    _forwarding(True, syslog_host="siem.example.test", syslog_tls=False, webhook_url="")
+    assert "syslog_without_tls" in siem.status()["warnings"]
+    rows = {r.key: r for r in status.siem_rows()}
+    assert rows["hub.siem-tls"].state == status.FAIL
