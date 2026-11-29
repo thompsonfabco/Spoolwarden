@@ -127,6 +127,7 @@ def _write(dest: Path, data: bytes, mode: int, group: str | None) -> None:
                 os.fsync(fh.fileno())
                 if os.geteuid() == 0:
                     os.fchown(fh.fileno(), 0, _gid(group))
+                config._give_by_table(dest, fh.fileno())     # perms.TABLE has the last word (P2)
         for tries in range(50):   # Windows: a reader or scanner may hold the destination for a moment
             try:
                 os.replace(tmp, dest)

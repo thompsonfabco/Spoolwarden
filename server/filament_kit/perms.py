@@ -61,8 +61,15 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/setup_code.plain", _ROOT_ONLY),
     ("etc/setup_lockout.xml", _ROOT_ONLY),
     ("etc/setup_lockout.lock", _ROOT_ONLY),
+    ("etc/setup_lockout", _ROOT_ONLY),                    # the development builds' JSON form (removed by --new)
+    ("etc/setup_trusted.xml", _ROOT_ONLY),
     ("etc/job.lock", _ROOT_ONLY),
     ("etc/pending_port", _ROOT_ONLY),
+    ("etc/backup_password", _ROOT_ONLY),                  # the backups' password (backup.py)
+    ("etc/reader-setup.xml", _ROOT_ONLY),                 # a pending reader flash (reader_flash.py), and its old forms
+    ("etc/reader-setup.json", _ROOT_ONLY),
+    ("etc/reader-setup.json.sha256", _ROOT_ONLY),
+    ("etc/reader-ota.pub", Perm(ROOT, ROOT, 0o644)),      # an operator's OTA public key (reader_setup.py reads it)
     # ---- the Enterprise settings (/etc/filament-kit/enterprise): the group may read, never write
     ("etc/enterprise", Perm(ROOT, KIT, 0o750)),
     ("etc/enterprise/*.lock", _ROOT_ONLY),                # root's locks: never the service user's (F-077)
@@ -72,6 +79,8 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/enterprise/master.key.new", _ROOT_ONLY),        # becomes master.key's entry when it is committed
     ("etc/enterprise/master.key", _HUB_READS),
     ("etc/enterprise/mtls_ca.pem", Perm(ROOT, KIT, 0o644)),
+    ("etc/enterprise/mtls_client.pem", _HUB_READS),       # the loopback health check's client pair (__main__.py)
+    ("etc/enterprise/mtls_client.key", _HUB_READS),
     ("etc/enterprise/enterprise.xml", _HUB_READS),
     ("etc/enterprise/roles.xml", _HUB_READS),
     ("etc/enterprise/users.xml", _HUB_READS),
@@ -92,6 +101,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("state/enterprise/oidc_states.xml", _STATE_PRIVATE),
     ("state/enterprise/saml_requests.xml", _STATE_PRIVATE),
     ("state/enterprise/acme_account.key", _STATE_PRIVATE),
+    ("state/enterprise/acme_account.pem", _STATE_PRIVATE),    # the older plain form, removed once it is encrypted
     # ---- the event store (/var/lib/filament-kit/events): the service user's; the web unit reads it
     ("state/events", Perm(KIT, KIT, 0o750)),
     ("state/events/*", Perm(KIT, KIT, 0o644)),
