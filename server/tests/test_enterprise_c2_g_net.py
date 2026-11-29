@@ -202,6 +202,7 @@ ROUTED = {
     ("enterprise/egress.py", "via_proxy"): "only asks whether a proxy is set",
     ("enterprise/policy.py", "_normalize_policy"): "parse_proxy, which filters",
     ("setup_helper.py", "_egress_inputs"): "compares what the drop-in is made from; no address",
+    ("enterprise/policy.py", "validate_policy_change"): "checks each configured host with egress.host_refused",
 }
 # (file, function) that produce egress addresses and must call the filter themselves
 FILTERED = {("enterprise/egress.py", "parse_proxy"), ("enterprise/egress.py", "proxy_address"),
@@ -261,6 +262,217 @@ def test_every_place_that_produces_an_egress_address_calls_the_one_filter():
                 assert "create_connection" not in _socket_calls(fn), (rel, fn.name)
 
 
+# Outbound primitives: socket, urllib, http.client, httpx, ldap3 (calls, class bases, `from ... import`, ldap3 loads)
+_PRIMITIVES = {"create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex", "urlopen", "build_opener",
+               "OpenerDirector", "HTTPConnection", "HTTPSConnection", "Server", "Connection", "Client", "AsyncClient"}
+_OUTBOUND_MODULES = {"socket", "urllib.request", "http.client", "httpx", "ldap3", "requests", "aiohttp"}
+# The Enterprise module's outbound code: every primitive there is classified by (file, owner), and checked below
+ENTERPRISE_FILES = ("enterprise/", "setup_console/enterprise_tab.py")
+ENTERPRISE_SITES = {
+    ("enterprise/egress.py", "create_connection"): "the filter: _refuse_literal and proxy_address before the socket",
+    ("enterprise/egress.py", "proxy_address"): "the filter: every DNS answer for the proxy through refused_address",
+    ("enterprise/ldap_auth.py", "_server_class"): "the filter: ldap3's resolved addresses through refused_address",
+    ("enterprise/ldap_auth.py", "_open_connection"): "a Server made by _build_server (filtered at connect)",
+    ("enterprise/ldap_auth.py", "_import_ldap3"): "the import only",
+    ("enterprise/acme_client.py", "_PinnedHTTPSConnection"): "connect() is egress.create_connection",
+    ("enterprise/acme_client.py", "_build_https_opener"): "its only HTTPS handler opens _PinnedHTTPSConnection",
+    ("enterprise/acme_client.py", "_resolve_and_pin_ip"): "pins an address connected to by egress.create_connection",
+    ("enterprise/acme_client.py", "_http_request"): "urlopen only while a test replaced it (the _ORIG_URLOPEN seam)",
+    ("enterprise/oidc_auth.py", "_PinnedHTTPSConnection"): "connect() is egress.create_connection",
+    ("enterprise/oidc_auth.py", "_build_default_opener"): "its only HTTPS handler opens _PinnedHTTPSConnection",
+    ("enterprise/oidc_auth.py", "_resolve_and_pin_ip"): "pins an address connected to by egress.create_connection",
+    ("enterprise/siem.py", "_PinnedHTTPSConnection"): "connect() is egress.create_connection",
+    ("enterprise/siem.py", "_build_https_opener"): "its only HTTPS handler opens _PinnedHTTPSConnection",
+    ("enterprise/siem.py", "_validate_syslog_host"): "pins an address connected to by egress.create_connection",
+    ("enterprise/siem.py", "_validate_webhook_url"): "pins an address connected to by egress.create_connection",
+    ("enterprise/siem.py", "_send_webhook"): "urlopen only while a test replaced it (the _ORIG_URLOPEN seam)",
+    ("setup_console/enterprise_tab.py", "_run_unsigned"): "siem's pinned opener; urlopen only while a test replaced it",
+}
+# Everything else that opens connections is not Enterprise egress: the kit's own LAN, loopback and release traffic
+NOT_ENTERPRISE = {
+    "__main__.py": "uvicorn's Server: the Hub's listener", "_vendor/segno/__init__.py": "vendored QR library",
+    "api.py": "the Hub's own clients (Spoolman, readers)", "apply.py": "apply-time health checks and resolve()",
+    "bridge/": "printers on the LAN (MQTT, FTPS, camera, Moonraker)", "cli.py": "the command line's local checks",
+    "csv_io.py": "Spoolman export", "hostaddr.py": "this machine's addresses", "klipper_cli.py": "Moonraker on the LAN",
+    "library.py": "the filament library download", "local_reader.py": "the label reader on the LAN",
+    "pairing.py": "this machine's addresses", "release.py": "the signed release download",
+    "setup_console/station_tab.py": "the Weigh Station on the LAN", "setup_console/voice_tab.py": "this machine",
+    "setup_page.py": "this machine's names", "spoolman.py": "Spoolman", "station/": "the station's Hub and voices",
+    "station_client.py": "the Weigh Station", "station_requests.py": "the Weigh Station", "tagsources.py": "tag sources",
+    "web/": "the web unit's Hub calls",
+}
+
+
+def _owner_map(tree):
+    owners = {}
+
+    def walk(node, owner):
+        for ch in ast.iter_child_nodes(node):
+            inner = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else owner
+            owners[ch] = inner
+            walk(ch, inner)
+    walk(tree, "<module>")
+    return owners
+
+
+def _outbound_sites(path: Path):
+    """(owner, what) for each outbound primitive in `path`; owner is the innermost function or class."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    owners = _owner_map(tree)
+    for node in ast.walk(tree):
+        what = None
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+            base = getattr(getattr(f, "value", None), "id", "")
+            if isinstance(f, ast.Attribute) and base == "egress":
+                continue                                          # egress.create_connection: the filter itself
+            if name in _PRIMITIVES or base in {"httpx", "requests", "aiohttp"}:
+                what = name
+            elif name == "connect" and node.args and isinstance(node.args[0], ast.Tuple):
+                what = "socket.connect"
+        elif isinstance(node, ast.Attribute) and getattr(node.value, "id", "") == "ldap3" and node.attr in (
+                "Server", "Connection") and isinstance(node.ctx, ast.Load):
+            what = f"ldap3.{node.attr}"
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            mods = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+            if any(m in _OUTBOUND_MODULES - {"socket", "urllib.request", "http.client"} for m in mods if m):
+                what = f"import {mods[0]}"
+        elif isinstance(node, ast.ClassDef):
+            if any(getattr(b, "attr", "") in ("HTTPConnection", "HTTPSConnection") for b in node.bases):
+                what = "class(HTTPSConnection)"
+                yield node.name, what
+                continue
+        if what:
+            yield owners.get(node, "<module>"), what
+
+
+def test_every_outbound_client_of_the_enterprise_module_meets_the_filter_at_connect_time():
+    """The refuter: LDAP (ldap3 resolves and connects itself) bypassed the one filter, and the walk saw only
+    `socket.<attr>` calls in three files. Every outbound primitive (socket, urllib, http.client, httpx, ldap3) in
+    every file of filament_kit is found; in the Enterprise module each site is listed in ENTERPRISE_SITES with the way
+    it meets egress.refused_address at connect time, and every other file is listed in NOT_ENTERPRISE (E8e)."""
+    sites, unlisted_files = set(), []
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG).as_posix()
+        got = set(_outbound_sites(path))
+        if not got:
+            continue
+        if rel.startswith(ENTERPRISE_FILES):
+            sites |= {(rel, owner) for owner, _ in got}
+        elif not any(rel == k or (k.endswith("/") and rel.startswith(k)) for k in NOT_ENTERPRISE):
+            unlisted_files.append(rel)
+    assert unlisted_files == [], unlisted_files
+    assert sorted(sites - set(ENTERPRISE_SITES)) == [], sorted(sites - set(ENTERPRISE_SITES))
+    assert sorted(set(ENTERPRISE_SITES) - sites) == [], "listed but gone: " + repr(sorted(set(ENTERPRISE_SITES) - sites))
+    # the claims of the table that code can check
+    for rel in ("enterprise/acme_client.py", "enterprise/oidc_auth.py", "enterprise/siem.py"):
+        tree = ast.parse((PKG / rel).read_text(encoding="utf-8"))
+        cls = next(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "_PinnedHTTPSConnection")
+        connect = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "connect")
+        assert any(isinstance(n, ast.Attribute) and n.attr == "create_connection" and getattr(n.value, "id", "") ==
+                   "egress" for n in ast.walk(connect)), rel
+    ldap_tree = ast.parse((PKG / "enterprise/ldap_auth.py").read_text(encoding="utf-8"))
+    fns = {n.name: n for n in ast.walk(ldap_tree) if isinstance(n, ast.FunctionDef)}
+    assert "refused_address" in _called(fns["_check_host"]) and "_check_host" in _called(fns["_build_server"])
+    assert "_server_class" in _called(fns["_build_server"])
+
+
+LDAP_ATTACKS = ["ldap://127.0.0.1:7912", "ldaps://[fd00:ec2::254]:80", "ldaps://169.254.169.254:80",
+                "ldaps://[fe80::1]:636", "ldaps://localhost:636", "ldaps://0x7f000001:636"]
+
+
+@pytest.mark.parametrize("url", LDAP_ATTACKS)
+def test_ldap_to_a_refused_address_opens_no_socket(url, monkeypatch):
+    """The refuter's attack: ldap_auth.test_connection opened sockets to each of these (ldap3 connects by itself)."""
+    from filament_kit.enterprise import ldap_auth
+    seen = []
+    real = socket.socket.connect
+
+    class Watch(socket.socket):
+        def connect(self, address):
+            seen.append(address)
+            raise OSError("recorded")
+    monkeypatch.setattr(socket, "socket", Watch)
+    with pytest.raises(ldap_auth.LdapError):
+        ldap_auth.test_connection({**{"base_dn": "dc=x"}, "url": url, "allow_insecure_ldap": True}, bind_pw="pw")
+    assert seen == [], seen
+    del real
+
+
+def test_an_ldap_name_answering_a_refused_address_is_never_connected(monkeypatch):
+    """A DNS answer of 127.0.0.1 for the directory's name: ldap3's own lookup is filtered, so nothing connects."""
+    from filament_kit.enterprise import ldap_auth
+    import threading
+    srv = socket.create_server(("127.0.0.1", 0))
+    srv.settimeout(3)
+    port = srv.getsockname()[1]
+    came = []
+
+    def serve():
+        try:
+            conn, peer = srv.accept()
+        except OSError:
+            return
+        came.append(peer)
+        conn.close()                                          # an old tree connects: answered, then closed
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    real_gai = socket.getaddrinfo
+
+    def gai(host, *a, **k):
+        if host == "dc.corp.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+        return real_gai(host, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", gai)
+    with pytest.raises(ldap_auth.LdapError):
+        ldap_auth.test_connection({"base_dn": "dc=x", "url": f"ldaps://dc.corp.example:{port}"}, bind_pw="pw")
+    t.join(5)
+    srv.close()
+    assert came == [], came                                   # nothing connected
+
+
+@pytest.mark.parametrize("url", ["ldaps://169.254.169.254", "ldaps://127.0.0.1", "ldaps://localhost",
+                                 "ldaps://[fe80::1]"])
+def test_a_policy_naming_a_refused_ldap_host_is_refused(url):
+    admins = [{"id": "u1", "username": "boss", "role": "administrator", "active": True}]
+    with pytest.raises(policy.PolicyError, match="ldap.url"):
+        policy.validate_policy_change(_pol(toggles={"ldap_sso": True}, ldap={"url": url}), admins)
+    policy.validate_policy_change(_pol(toggles={"ldap_sso": True}, ldap={"url": "ldaps://10.1.2.3"}), admins)
+
+
+def _egress_writer(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(event_sink, "emit_stored", lambda kind, subject, data=None, **k: events.append(data))
+    policy.save_policy(_pol(toggles={"ldap_sso": True}, ldap={"url": "ldaps://dc.corp.example"}))
+    ex = apply._Exec(lambda cmd: None, tmp_path, tmp_path)
+    monkeypatch.setattr(ex, "dry", False)
+    return ex, events, tmp_path / apply.ENTERPRISE_EGRESS_DROPIN.lstrip("/")
+
+
+def test_the_order_of_the_answers_is_no_change(tmp_path, monkeypatch):
+    """The refuter: answers [a, b], [b, a], [a, b] rewrote the drop-in, restarted the kit and logged an event 3 times."""
+    ex, events, _ = _egress_writer(tmp_path, monkeypatch)
+    changed = []
+    for answer in (["10.1.1.2", "10.1.1.1"], ["10.1.1.1", "10.1.1.2"], ["10.1.1.2", "10.1.1.1"]):
+        changed.append(apply._write_enterprise_egress(ex, True, resolve=lambda h, a=answer: a, discover=False))
+    assert changed == [True, False, False] and len(events) == 1, (changed, events)
+
+
+def test_a_failed_lookup_keeps_the_last_drop_in_and_says_so(tmp_path, monkeypatch):
+    """The refuter: one `Temporary failure in name resolution` deleted the drop-in, restarted the kit and logged
+    "removed": the timer turned a DNS blip into an outage."""
+    ex, events, dropin = _egress_writer(tmp_path, monkeypatch)
+    assert apply._write_enterprise_egress(ex, True, resolve=lambda h: ["10.1.1.1"], discover=False)
+
+    def blip(host):
+        raise OSError("Temporary failure in name resolution")
+    assert apply._write_enterprise_egress(ex, True, resolve=blip, discover=False) is False
+    assert apply.egress_allowed(dropin.read_text(encoding="utf-8")) == ["10.1.1.1"]
+    assert [e["state"] for e in events] == ["changed", "lookup_failed"], events
+    assert "dc.corp.example" in events[1]["changes"] and "10.1.1.1" in events[1]["changes"]
+
+
 # ---------------------------------------------------------------- F-110: a same-host proxy that is not trusted
 
 def _request(peer: str, **headers):
@@ -270,11 +482,8 @@ def _request(peer: str, **headers):
 
 @pytest.fixture
 def note_reset(monkeypatch):
-    try:
-        from filament_kit.enterprise import forwarded
-        monkeypatch.setattr(forwarded, "_last_note", 0.0)
-    except ImportError:
-        pass
+    from filament_kit.enterprise import forwarded
+    monkeypatch.setattr(forwarded, "_last_note", 0.0)
 
 
 def _ent_on():
@@ -372,6 +581,10 @@ def test_an_administrator_class_device_role_meets_the_admin_allow_list_for_every
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     h = {"Authorization": f"Bearer {tok}"}
     assert c.get("/api/spools", headers=h).status_code == 200
+    if kind == "cli":               # E8b: a role a command-line pairing holds cannot be made administrator-class
+        with pytest.raises(rbac.RoleError, match="devices.cli_role"):
+            rbac.update_role("helper", functions={"spools.inventory": rbac.RO, "system.settings": rbac.RW})
+        return
     rbac.update_role("helper", functions={"spools.inventory": rbac.RO, "system.settings": rbac.RW})
     assert rbac.is_admin_role("helper")
     r = c.get("/api/spools", headers=h)
@@ -401,6 +614,101 @@ def test_the_command_line_refuses_an_administrator_class_device_role(monkeypatch
     assert policy.load_policy()["devices"]["web_role"] == "device-web"
 
 
+SECURITY_OFF = {"types": {"setup_code": False, "admin_login_lost": False}}
+
+
+def _multiuser_legacy(allowlist=None):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["toggles"].update(multiuser_login=True, allow_legacy_device_tokens=True)
+    if allowlist is not None:
+        pol["network"]["admin_allowlist"] = allowlist
+    policy.save_policy(pol)
+
+
+@pytest.mark.parametrize("who", ["phone", "intake"])
+def test_a_device_cannot_switch_off_the_security_alerts(sm, who):
+    """The refuter (E8a): a legacy phone (and the web unit's and phone web app's roles, X-g3-02) switched off the
+    setup_code and admin_login_lost alerts with `PATCH /api/alerts` (200), the I4 detection control included."""
+    from filament_kit import alerts_api
+    from filament_kit.web.slots import INTAKE_DEVICE
+    assert set(alerts_api.security_types()) == {"setup_code", "admin_login_lost"}
+    tok = _device("Pixel") if who == "phone" else _device(INTAKE_DEVICE, role=pairing.WEB_ROLE)
+    _multiuser_legacy(["10.99.0.0/16"])
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    h = {"Authorization": f"Bearer {tok}"}
+    r = c.patch("/api/alerts", headers=h, json=SECURITY_OFF)
+    assert r.status_code == 403 and "system.settings" in r.json()["message"], r.text
+    on = {t["key"]: t["on"] for t in c.get("/api/alerts", headers=h).json()["types"]}
+    assert on["setup_code"] and on["admin_login_lost"]
+    # its own alert settings stay its own: the other types, and the security ones sent back unchanged
+    r = c.patch("/api/alerts", headers=h, json={"types": {"finished": True, "setup_code": True}})
+    assert r.status_code == 200, r.text
+
+
+def test_an_administrator_switches_the_security_alerts_from_the_allow_list_only(sm):
+    _multiuser_legacy()
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    tok = c.post("/api/auth/login", json={"username": "boss", "password": ADMIN_PW, "client": "pc-sync"}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    assert c.patch("/api/alerts", headers=h, json=SECURITY_OFF).status_code == 200
+    pol = policy.load_policy()
+    pol["network"]["admin_allowlist"] = ["10.99.0.0/16"]
+    policy.save_policy(pol)
+    r = c.patch("/api/alerts", headers=h, json={"types": {"setup_code": True}})
+    assert r.status_code == 403 and r.json()["error"] == "admin_ip_denied", r.text
+
+
+def test_a_custom_user_role_with_devices_alerts_cannot_switch_the_security_alerts(sm):
+    _multiuser_legacy()
+    rbac.create_role("notifier", "Notifier", {}, {"devices.alerts": rbac.RW, "spools.inventory": rbac.RO})
+    users.create_user("nina", "notifier", password="Nq3-amber-falcon-27")
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    tok = c.post("/api/auth/login", json={"username": "nina", "password": "Nq3-amber-falcon-27",
+                                          "client": "pc-sync"}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    assert c.patch("/api/alerts", headers=h, json=SECURITY_OFF).status_code == 403
+    assert c.patch("/api/alerts", headers=h, json={"types": {"finished": True}}).status_code == 200
+
+
+def test_a_device_role_cannot_be_made_administrator_class_afterwards():
+    """The refuter's R4: cli_role=helper, then `update_role` added devices.paired RW: no refusal (E8b)."""
+    rbac.create_role("helper", "Helper", {}, {"spools.inventory": rbac.RO})
+    policy.save_policy(_pol(devices={"cli_role": "helper"}))
+    with pytest.raises(rbac.RoleError, match="devices.cli_role"):
+        rbac.update_role("helper", functions={"spools.inventory": rbac.RO, "devices.paired": rbac.RW})
+    assert not rbac.is_admin_role("helper")
+    rbac.update_role("helper", functions={"spools.inventory": rbac.RW})        # a non-admin change stays allowed
+
+
+def test_an_unknown_device_role_is_refused_and_cannot_be_created_admin_class_later():
+    """The refuter's R5: web_role="future" (no such role) was accepted; creating `future` with system.settings RW
+    afterwards left an administrator-class web role."""
+    admins = [{"id": "u1", "username": "boss", "role": "administrator", "active": True}]
+    with pytest.raises(policy.PolicyError, match="devices.web_role"):
+        policy.validate_policy_change(_pol(devices={"web_role": "future"}), admins)
+    policy.save_policy(_pol(devices={"web_role": "future"}))                   # a file written before the rule
+    with pytest.raises(rbac.RoleError, match="devices.web_role"):
+        rbac.create_role("future", "Future", {}, {"system.settings": rbac.RW})
+
+
+def test_an_administrator_class_role_on_a_cli_token_is_refused_at_use(sm, monkeypatch):
+    """The refuter's R4 at request time: the CLI token's `DELETE /api/pair` went 403 -> 200 with the default empty
+    allow-list once its role was made administrator-class. Whatever made it so, the kind refuses it (E8b)."""
+    from filament_kit.web.slots import CLI_DEVICE
+    _multiuser_legacy()
+    rbac.create_role("helper", "Helper", {}, {"printers.manage": rbac.RW})
+    pol = policy.load_policy()
+    pol["devices"]["cli_role"] = "helper"
+    policy.save_policy(pol)
+    tok = _device(CLI_DEVICE)
+    monkeypatch.setattr(rbac, "_refuse_admin_device_role", lambda rid, role: None, raising=False)  # a hand-edited file
+    rbac.update_role("helper", functions={"printers.manage": rbac.RW, "devices.paired": rbac.RW})
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
+    r = c.delete("/api/pair", headers={"Authorization": f"Bearer {tok}"})
+    assert r.status_code == 403, r.text
+
+
 # ---------------------------------------------------------------- F-083: the no-skip guard
 
 def test_a_custom_reason_skip_fails_and_a_platform_skip_stays():
@@ -411,8 +719,17 @@ def test_a_custom_reason_skip_fails_and_a_platform_skip_stays():
     assert must_fail("GNU tar", node, platform="linux")
     assert not must_fail("POSIX links, owners and modes", node, platform="win32")
     assert not must_fail("Windows: the root helper is Linux-only (fcntl file locks)", node, platform="win32")
-    assert not must_fail("needs root (fchown)", node, platform="linux")
+    assert not must_fail("Windows only: no fchown", node, platform="linux")
     assert must_fail("Windows only", "tests/test_enterprise_sso.py::test_saml_x", platform="linux")
+
+
+@pytest.mark.parametrize("why", ["POSIX: safe_fs is the fix", "needs root", "needs root (fchown)", "Linux only",
+                                 "POSIX links, owners and modes"])
+def test_on_linux_a_skip_holds_only_for_another_platform(why):
+    """The refuter: `skipif(..., reason="POSIX: safe_fs is the fix")` and `reason="needs root"` stayed SKIPPED on Linux,
+    where neither is a real platform skip and no as-root job runs the Enterprise tests (E8c)."""
+    from enterprise_no_skip import must_fail
+    assert must_fail(why, "tests/test_enterprise_x.py::t", platform="linux")
 
 
 def test_a_skip_raised_while_an_import_error_is_handled_fails_whatever_its_reason():
@@ -450,7 +767,17 @@ def test_skip_inside_an_import_handler():
         pytest.skip("POSIX only: says a platform")
 
 
-@pytest.mark.skipif(True, reason="POSIX only: no symlinks or fchown on Windows")
+@pytest.mark.skipif(True, reason="POSIX: safe_fs is the fix")
+def test_posix_words_on_linux():
+    pass
+
+
+@pytest.mark.skipif(True, reason="needs root")
+def test_needs_root():
+    pass
+
+
+@pytest.mark.skipif(True, reason="Windows only: no fchown here")
 def test_platform_skip():
     pass
 '''
@@ -470,10 +797,49 @@ def test_the_guard_fails_both_skips_in_a_real_run(tmp_path):
                         "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path), str(tmp_path)],
                        capture_output=True, text=True, timeout=120, env=env, cwd=tmp_path)
     out = r.stdout + r.stderr
-    for name in ("test_marker_after_a_caught_import", "test_skip_inside_an_import_handler"):
+    failing = ["test_marker_after_a_caught_import", "test_skip_inside_an_import_handler"]
+    if sys.platform.startswith("linux"):
+        failing += ["test_posix_words_on_linux", "test_needs_root"]
+    for name in failing:
         # a skipif marker is decided at setup: the guard's failure then reads ERROR
         assert re.search(rf"^(FAILED|ERROR) test_enterprise_probe_c2\.py::{name}\b", out, re.M), (name, out[-3000:])
-    assert re.search(r"^SKIPPED .*test_enterprise_probe_c2\.py:\d+: POSIX only", out, re.M), out[-3000:]
+    assert re.search(r"^SKIPPED .*test_enterprise_probe_c2\.py:\d+: Windows only", out, re.M), out[-3000:]
+
+
+# (file, line text) of an import handler that does not re-raise, with the reason it is not a silent pass
+IMPORT_GUARDS_ALLOWED = {
+    ("test_enterprise_c2_g_net.py", "except ImportError:"): "probes of the guard itself (a skip raised in the handler)",
+}
+
+
+def _swallowing_handlers(path: Path):
+    """Every `except ImportError` / `ModuleNotFoundError` (alone, in a tuple, or bare `except:` around an import) in
+    `path` whose body never raises: the code after it runs on whether a module is there (a stand-in, a `return`)."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        imports = any(isinstance(n, (ast.Import, ast.ImportFrom)) for b in node.body for n in ast.walk(b))
+        for h in node.handlers:
+            names = ([h.type] if not isinstance(h.type, ast.Tuple) else list(h.type.elts)) if h.type else []
+            catches = (h.type is None and imports) or any(
+                getattr(n, "id", getattr(n, "attr", "")) in ("ImportError", "ModuleNotFoundError") for n in names)
+            if catches and not any(isinstance(n, ast.Raise) for b in h.body for n in ast.walk(b)):
+                yield h.lineno
+
+
+def test_no_enterprise_test_swallows_an_import_error():
+    """The refuter (and X-g-01): `except ImportError: return` in test_enterprise_sso.py passed without the extra, and
+    test_enterprise_ciso_regression.py swapped in a fake lxml and signxml. A handler that does not re-raise in a
+    test_enterprise_*.py file is a failure unless listed in IMPORT_GUARDS_ALLOWED with its reason (E8c)."""
+    found = []
+    for path in sorted(Path(__file__).resolve().parent.glob("test_enterprise_*.py")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for lineno in _swallowing_handlers(path):
+            key = (path.name, lines[lineno - 1].strip().split("#")[0].strip())
+            if key not in IMPORT_GUARDS_ALLOWED:
+                found.append(f"{path.name}:{lineno}")
+    assert found == [], found
 
 
 # ---------------------------------------------------------------- F-118: the lock never downgrades the base install
