@@ -155,6 +155,27 @@ def _emit_event(kind: str, actor: str | None, data: dict[str, str]) -> None:
     event_sink.emit_stored(kind, "hub", data, actor=actor)
 
 
+def _audit_state() -> dict | None:
+    if "enterprise" not in modules.enabled(config.load()):
+        return None
+    try:
+        from .enterprise import siem
+        return siem.audit_state()
+    except Exception:  # noqa: BLE001 - the restore goes on; the notice is a courtesy to the SIEM
+        log.warning("restore: SIEM state could not be read", exc_info=True)
+        return None
+
+
+def _audit_restore(before: dict | None) -> None:
+    if before is None:
+        return
+    try:
+        from .enterprise import siem
+        siem.notice_restore(before)
+    except Exception:  # noqa: BLE001
+        log.warning("restore: SIEM notice failed", exc_info=True)
+
+
 def roots() -> list[tuple[str, Path]]:
     """(name in the zip, folder on this machine)."""
     p = config.paths()
@@ -952,6 +973,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
             except (OSError, sqlite3.Error) as e:
                 out(f"error: could not keep a backup of what is here first ({type(e).__name__}). Nothing was changed.")
                 return 1
+        audit_before = _audit_state()       # forwarding as it is now: a restore that stops or moves it says so
         step("Stopping the services")
         _stop_kit(run)
         step("Putting the backup in place")
@@ -1007,6 +1029,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                     "sudo spoolwarden features apply")
             return 1
         _carry_event_ids(last_event)
+        _audit_restore(audit_before)        # before the services start: to the SIEM that was set before
         if kept_password is not None:       # the folder swap took it away with the old etc/: put the same bytes back
             try:
                 _put_password_file(kept_password)

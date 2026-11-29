@@ -578,6 +578,138 @@ def flush(upto: int | None = None, timeout: float = FLUSH_TIMEOUT_S) -> bool:
         return False
 
 
+POLICY_SECTIONS = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network")
+
+
+class SectionError(ValueError):
+    """A section of a policy change is not an object (`section` names it: "policy" for the whole)."""
+
+    def __init__(self, section: str):
+        super().__init__(f"{section} must be an object")
+        self.section = section
+
+
+def policy_updates(req: dict) -> dict[str, dict]:
+    """The sections a policy-change request sets (the helper's `enterprise_policy_set` and the page that sends it use
+    this one merge): `policy.<section>` first, the request's own `<section>` over it."""
+    updates: dict[str, dict] = {}
+    pol_arg = req.get("policy")
+    if pol_arg is not None:
+        if not isinstance(pol_arg, dict):
+            raise SectionError("policy")
+        for key in POLICY_SECTIONS:
+            if key in pol_arg and pol_arg[key] is not None:
+                if not isinstance(pol_arg[key], dict):
+                    raise SectionError(key)
+                updates[key] = dict(pol_arg[key])
+    for key in POLICY_SECTIONS:
+        if key in req and req[key] is not None:
+            if not isinstance(req[key], dict):
+                raise SectionError(key)
+            updates[key] = {**updates.get(key, {}), **req[key]}
+    return updates
+
+
+def merged_policy(cur: dict, updates: dict[str, dict]) -> dict:
+    """`cur` with `updates` laid over it, section by section (not yet normalized)."""
+    new_pol = {key: dict(cur.get(key, {})) for key in POLICY_SECTIONS}
+    for key, val in updates.items():
+        new_pol[key].update(val)
+    return new_pol
+
+
+def effective_policy(cur: dict, req: dict) -> dict:
+    """The policy a change request leads to, normalized as `save_policy` stores it (so "off", "0" and False are one)."""
+    return policy._normalize_policy(merged_policy(cur, policy_updates(req)))
+
+
+def _target(pol: dict) -> dict:
+    return {k: (pol.get("siem") or {}).get(k) for k in ("syslog_host", "syslog_port", "syslog_tls", "webhook_url",
+                                                         "format")}
+
+
+def audit_state(cfg: dict | None = None) -> dict:
+    """What decides whether events reach the SIEM: the module, the two switches and the target (for `notice_*`)."""
+    from .. import config, modules
+    try:
+        module_on = "enterprise" in modules.enabled(cfg if cfg is not None else config.load())
+    except Exception:  # noqa: BLE001
+        module_on = False
+    pol = policy.load_policy()
+    return {"module": module_on, "policy": pol}
+
+
+def _forwards(state: dict) -> bool:
+    pol = state["policy"]
+    t = _target(pol)
+    return bool(state["module"] and (pol.get("toggles") or {}).get("siem_forwarding") and
+                (t["syslog_host"] or t["webhook_url"]))
+
+
+def notice(setting: str, state: str, changes: str | None, *, subject_id: str = "enterprise",
+           to: dict | None = None, timeout: float = FLUSH_TIMEOUT_S) -> dict | None:
+    """Record a security event for a change that stops or moves forwarding, and send it now, before the change: to
+    the target set now (`flush`), or to `to` (a SIEM configuration saved before, for a change already made, as a
+    restore). Returns the event; never raises. A process that cannot reach the network (the root setup helper) only
+    records it."""
+    try:
+        ev = event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": subject_id},
+                                    {"setting": setting, "state": state, "changes": changes or None})
+        if ev is None:
+            return None
+        if to is not None:
+            try:
+                _deliver_event(ev, to)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("the SIEM did not take the notice of event %s: %s", ev.get("id"), exc)
+        elif not flush(ev["id"], timeout=timeout):
+            log.warning("the SIEM did not take the notice of this change (event %s); it is kept in the event store",
+                        ev.get("id"))
+        return ev
+    except Exception:  # noqa: BLE001
+        log.warning("SIEM notice failed", exc_info=True)
+        return None
+
+
+def notice_module_change(old_cfg: dict | None, new_cfg: dict) -> dict | None:
+    """Before a configuration that switches the Enterprise module off is saved while forwarding is on: the notice
+    goes to the SIEM first (after the change nothing forwards). config.save calls it, so every path is covered."""
+    from .. import modules
+    try:
+        if "enterprise" in modules.enabled(new_cfg):
+            return None
+        before = audit_state(old_cfg)
+        if not _forwards(before):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return notice("enterprise_module", "disabling", "modules.enterprise: true -> false",
+                  timeout=3.0 if _is_root() else FLUSH_TIMEOUT_S)    # the root helper has no network: do not wait long
+
+
+def notice_restore(before: dict) -> dict | None:
+    """After a restore put another state in place (before its services start): when it stops forwarding, turns the
+    module off or moves the target, a security event records that the restore changed it and goes to the target that
+    was set before the restore (`before` is `audit_state()` taken before)."""
+    try:
+        after = audit_state()
+        if not _forwards(before):
+            return None
+        stopped = not _forwards(after)
+        moved = not stopped and _target(before["policy"]) != _target(after["policy"])
+        if not stopped and not moved:
+            return None
+        changes = policy_changes({"toggles": before["policy"].get("toggles"), "siem": before["policy"].get("siem")},
+                                 {"toggles": after["policy"].get("toggles"), "siem": after["policy"].get("siem")})
+        if before["module"] and not after["module"]:
+            changes = "; ".join(p for p in ("modules.enterprise: true -> false", changes) if p)
+        return notice("restore", "disabling" if stopped else "retargeting", changes,
+                      to=dict(before["policy"].get("siem") or {}))
+    except Exception:  # noqa: BLE001
+        log.warning("SIEM restore notice failed", exc_info=True)
+        return None
+
+
 def status() -> dict:
     """What the status views show: events waiting, events never delivered, consecutive failures, the last error, and
     warnings about the settings (syslog without TLS)."""
@@ -595,12 +727,43 @@ def status() -> dict:
             "warnings": warnings}
 
 
-_SECRET_WORDS = ("secret", "password", "token", "key", "pem", "webhook_url", "bind_pw")
+# policy fields whose values never go into an event (exact names); a changed one is named, its values not
+SECRET_FIELDS = frozenset({"ldap.bind_pw", "ldap.bind_password", "oidc.client_secret", "siem.webhook_secret",
+                           "scim.token"})
+# certificate fields: their change shows as certificate fingerprints
+CERT_FIELDS = frozenset({"saml.idp_cert_pem", "saml.idp_certs_pem"})
+URL_FIELDS = frozenset({"siem.webhook_url"})            # shown without user info, query and fragment
+
+
+def _cert_fingerprints(v) -> str:
+    """`sha256:<first 16 hex>` of each PEM certificate in `v` (a text or a list of texts), or "none"."""
+    import base64
+    import re
+    texts = v if isinstance(v, list) else [v]
+    out = []
+    for t in texts:
+        for body in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", str(t or ""), re.S):
+            try:
+                der = base64.b64decode("".join(body.split()), validate=False)
+            except ValueError:
+                der = body.encode("utf-8")
+            out.append("sha256:" + hashlib.sha256(der).hexdigest()[:16])
+    return ",".join(out) or "none"
+
+
+def _safe_url(v) -> str:
+    u = urllib.parse.urlsplit(str(v or ""))
+    if not u.scheme:
+        return _short(v)
+    host = u.hostname or ""
+    port = f":{u.port}" if u.port else ""
+    return f"{u.scheme}://{host}{port}{u.path}"
 
 
 def policy_changes(before: dict | None, after: dict | None, *, limit: int = 1500) -> str:
     """The changed policy fields as `section.field: old -> new` lines joined by "; " (what `enterprise.policy_changed`
-    carries in `changes`). Secret fields name the change but not the values."""
+    carries in `changes`). A field of SECRET_FIELDS is named without its values; certificates show as fingerprints;
+    the webhook address without user info or query."""
     before, after = before or {}, after or {}
     parts: list[str] = []
     for section in sorted(set(before) | set(after)):
@@ -613,8 +776,13 @@ def policy_changes(before: dict | None, after: dict | None, *, limit: int = 1500
         for field in sorted(set(b) | set(a)):
             if b.get(field) == a.get(field):
                 continue
-            if any(w in field.lower() for w in _SECRET_WORDS):
-                parts.append(f"{section}.{field}: (redacted) -> (redacted)")
+            name = f"{section}.{field}"
+            if name in SECRET_FIELDS:
+                parts.append(f"{name}: (redacted) -> (redacted)")
+            elif name in CERT_FIELDS:
+                parts.append(f"{name}: {_cert_fingerprints(b.get(field))} -> {_cert_fingerprints(a.get(field))}")
+            elif name in URL_FIELDS:
+                parts.append(f"{name}: {_safe_url(b.get(field))} -> {_safe_url(a.get(field))}")
             else:
                 parts.append(f"{section}.{field}: {_short(b.get(field))} -> {_short(a.get(field))}")
     text = "; ".join(parts)
@@ -669,8 +837,12 @@ def test_siem(cfg: dict | None = None) -> dict:
 def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
     """Check exported (or forwarded) chained events: each row's `entry_hash` is the hash of its `prev_hash` and its
     `payload` (events.chain_payload), each row chains to the row before it (by id), and every anchor (`head_id`,
-    `head_hash`, as a `siem.anchor` event sent them) whose event is in `rows` matches. False on any mismatch."""
+    `head_hash`, as a `siem.anchor` event sent them) matches its row. An anchor at or above the first row whose row is
+    missing, or above the last row (the chain ends before it), fails: a deleted anchored event is tampering. Rendered
+    columns a row carries (`kind`, `at`) must match its payload. False on any mismatch."""
     rows = sorted(rows, key=lambda r: int(r["id"]))
+    if not rows:
+        return not anchors
     by_id = {}
     prev = None
     for r in rows:
@@ -678,15 +850,24 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
             return False
         if events.chain_hash(r.get("prev_hash", ""), r.get("payload", "")) != r["entry_hash"]:
             return False
-        if json.loads(r["payload"]).get("id") != int(r["id"]):
+        body = json.loads(r["payload"])
+        if body.get("id") != int(r["id"]):
+            return False
+        if any(r.get(k) not in (None, "") and r.get(k) != body.get(k) for k in ("kind", "at")):
             return False
         if prev is not None and r.get("prev_hash") != prev["entry_hash"]:
             return False
         by_id[int(r["id"])] = r
         prev = r
+    first, last = int(rows[0]["id"]), int(rows[-1]["id"])
     for a in anchors or []:
-        row = by_id.get(_int(a.get("head_id"), -1))
-        if row is not None and row["entry_hash"] != a.get("head_hash"):
+        head = _int(a.get("head_id"), -1)
+        if head < first:
+            continue                                # anchored before what the rows cover
+        if head > last:
+            return False                            # the chain ends before an event the SIEM was told of
+        row = by_id.get(head)
+        if row is None or row["entry_hash"] != a.get("head_hash"):
             return False
     return True
 

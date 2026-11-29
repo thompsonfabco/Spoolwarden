@@ -5619,7 +5619,7 @@
   "ent_siem_format": "Формат событий",
   "ent_siem_format_json": "JSON",
   "ent_siem_format_cef": "CEF (Common Event Format)",
-  "ent_siem_retention_days": "Хранение локального аудита (дней)",
+  "ent_siem_retention_days": "Локальное хранение аудита, дней (0: столько же, сколько история событий)",
   "ent_siem_saved": "Настройки SIEM сохранены.",
   "ent_siem_test_btn": "Проверить SIEM",
   "ent_siem_test_ok": "Тестовое событие SIEM доставлено.",

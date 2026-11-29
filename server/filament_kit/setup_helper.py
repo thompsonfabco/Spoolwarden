@@ -1582,31 +1582,17 @@ def _enterprise_get(req: dict) -> dict:
 
 
 def _enterprise_policy_set(req: dict) -> dict:
-    from .enterprise import policy, users
-    section_keys = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network")
-    updates: dict[str, dict] = {}
-    pol_arg = req.get("policy")
-    if pol_arg is not None:
-        if not isinstance(pol_arg, dict):
-            raise Refused(400, "policy must be an object", field="policy")
-        for key in section_keys:
-            if key in pol_arg and pol_arg[key] is not None:
-                if not isinstance(pol_arg[key], dict):
-                    raise Refused(400, f"{key} must be an object", field=key)
-                updates[key] = dict(pol_arg[key])
-    for key in section_keys:
-        if key in req and req[key] is not None:
-            if not isinstance(req[key], dict):
-                raise Refused(400, f"{key} must be an object", field=key)
-            updates[key] = {**updates.get(key, {}), **req[key]}
+    from .enterprise import policy, siem, users
+    try:                                # the one merge the page also uses to see what the change turns off
+        updates = siem.policy_updates(req)
+    except siem.SectionError as e:
+        raise Refused(400, str(e), field=e.section) from None
     if not updates:
         raise Refused(400, "at least one policy section is required", field="policy")
     demo.stop()
     cur = policy.load_policy()
     mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
-    new_pol = {key: dict(cur.get(key, {})) for key in section_keys}
-    for key, val in updates.items():
-        new_pol[key].update(val)
+    new_pol = siem.merged_policy(cur, updates)
     try:
         policy.validate_policy_change(new_pol, users.list_users())
         saved = policy.save_policy(new_pol)
@@ -1614,7 +1600,6 @@ def _enterprise_policy_set(req: dict) -> dict:
         raise Refused(400, str(e)) from e
     if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
-    from .enterprise import siem
     _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="saved",
                            changes=siem.policy_changes(cur, saved) or None)
     return {"policy": saved}

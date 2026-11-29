@@ -133,37 +133,33 @@ _AUDIT_TOGGLES = ("siem_forwarding", "activity_audit")
 _SIEM_TARGET_KEYS = ("syslog_host", "syslog_port", "syslog_tls", "webhook_url", "format")
 
 
-def _wanted_toggles(toggles: dict | None, pol_arg) -> dict:
-    out = dict(toggles or {})
-    if isinstance(pol_arg, dict) and isinstance(pol_arg.get("toggles"), dict):
-        out.update(pol_arg["toggles"])
-    return out
-
-
-async def _before_audit_change(before: dict, wanted: dict, siem_patch: dict | None = None) -> None:
+async def _before_audit_change(before: dict, req: dict) -> None:
     """Before a change that switches SIEM forwarding or activity audit off, or moves forwarding to another target, the
     change is recorded and sent now to the target set now (the change itself stops or moves forwarding, so this is
-    the only moment that target can hear of it). Switching forwarding on for the first time starts its cursor."""
+    the only moment that target can hear of it). Switching forwarding on for the first time starts its cursor. What
+    the change does is read from the policy the helper will save (the same merge, normalized), so no spelling or
+    order of the request gets past it."""
     from ..enterprise import siem
-    cur = before.get("toggles") or {}
-    if wanted.get("siem_forwarding") is True and not cur.get("siem_forwarding"):
+    try:
+        after = siem.effective_policy(before, req)
+    except (siem.SectionError, ValueError, TypeError):
+        return                                  # the helper refuses it: nothing changes
+    cur, new = before.get("toggles") or {}, after.get("toggles") or {}
+    if new.get("siem_forwarding") and not cur.get("siem_forwarding"):
         await anyio.to_thread.run_sync(siem.mark_start)
-    off = [k for k in _AUDIT_TOGGLES if cur.get(k) and wanted.get(k) is False]
-    old_siem = before.get("siem") or {}
-    moved = bool(cur.get("siem_forwarding")) and any(
-        k in (siem_patch or {}) and siem_patch[k] != old_siem.get(k) for k in _SIEM_TARGET_KEYS)
+    off = [k for k in _AUDIT_TOGGLES if cur.get(k) and not new.get(k)]
+    old_siem, new_siem = before.get("siem") or {}, after.get("siem") or {}
+    moved = bool(cur.get("siem_forwarding")) and any(new_siem.get(k) != old_siem.get(k) for k in _SIEM_TARGET_KEYS)
     if not off and not moved:
         return
-    after = copy.deepcopy(before)
-    after.setdefault("toggles", {}).update({k: v for k, v in wanted.items() if isinstance(v, bool)})
-    after.setdefault("siem", {}).update(siem_patch or {})
-    ev = event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "siem" if not off else "enterprise"},
-                         {"setting": ",".join(off) or "siem_target", "state": "disabling" if off else "retargeting",
-                          "changes": siem.policy_changes(before, after)})
-    if ev is not None and cur.get("siem_forwarding"):
-        if not await anyio.to_thread.run_sync(lambda: siem.flush(ev["id"])):
-            log.warning("the SIEM did not take the notice of this change (event %s); it is kept in the event store",
-                        ev["id"])
+    changes = siem.policy_changes(before, after)
+    if not cur.get("siem_forwarding"):          # nothing forwards now: the notice is only recorded
+        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                        {"setting": ",".join(off), "state": "disabling", "changes": changes})
+        return
+    await anyio.to_thread.run_sync(lambda: siem.notice(",".join(off) or "siem_target",
+                                                       "disabling" if off else "retargeting", changes,
+                                                       subject_id="siem" if not off else "enterprise"))
 
 
 def _str_field(body: dict, key: str, *, required: bool = False, max_len: int = 256) -> str | None:
@@ -501,10 +497,7 @@ def routes(page) -> list[tuple]:
             req["policy"] = pol_arg
         req.update(sections_arg)
         before = await anyio.to_thread.run_sync(policy.load_policy)
-        siem_patch = dict(sections_arg.get("siem") or {})
-        if isinstance(pol_arg, dict) and isinstance(pol_arg.get("siem"), dict):
-            siem_patch = {**pol_arg["siem"], **siem_patch}
-        await _before_audit_change(before, _wanted_toggles(toggles, pol_arg), siem_patch)
+        await _before_audit_change(before, req)
         r = await page._helper(req)
         saved_pol = r.get("policy") or {}
         from ..enterprise import siem
@@ -1162,7 +1155,7 @@ def routes(page) -> list[tuple]:
         webhook_url = _str_field(body, "webhook_url", max_len=512)
         webhook_secret = _str_field(body, "webhook_secret", max_len=512)
         fmt = _str_field(body, "format", max_len=32)
-        retention_days = _int_field(body.get("retention_days"), "retention_days", minimum=1)
+        retention_days = _int_field(body.get("retention_days"), "retention_days", minimum=0)
         siem_patch: dict = {}
         for k, v in (
             ("syslog_host", syslog_host),
@@ -1183,7 +1176,7 @@ def routes(page) -> list[tuple]:
         before = await anyio.to_thread.run_sync(policy.load_policy)
         saved_pol = before
         if siem_patch or enabled is not None:
-            await _before_audit_change(before, dict(req.get("toggles") or {}), siem_patch)
+            await _before_audit_change(before, req)
             saved_pol = (await page._helper(req)).get("policy") or before
         if webhook_secret is not None:
             s_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "siem_webhook_secret"}

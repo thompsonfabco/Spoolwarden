@@ -6761,7 +6761,7 @@
     <string name="ent_siem_format">Event format</string>
     <string name="ent_siem_format_json">JSON</string>
     <string name="ent_siem_format_cef">CEF (Common Event Format)</string>
-    <string name="ent_siem_retention_days">Local audit retention (days)</string>
+    <string name="ent_siem_retention_days">Local audit retention in days (0: as long as the event history)</string>
     <string name="ent_siem_saved">SIEM settings saved.</string>
     <string name="ent_siem_test_btn">Test SIEM</string>
     <string name="ent_siem_test_ok">Test SIEM event delivered.</string>

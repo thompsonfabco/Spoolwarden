@@ -1261,6 +1261,14 @@ class SetupPage:
     # ---------- modules, addresses, the apply (root helper) ----------
     async def module(self, request: Request, body: dict):
         name, on = body.get("name"), body.get("on")
+        if on is False and name in modules.MODULES:      # the helper cannot reach the SIEM: the Hub tells it first
+            def notice():
+                from .enterprise import siem
+                cfg = config.load()
+                if name in modules.enabled(cfg):
+                    after = {**cfg, "modules": {n: True for n in modules.toggle(modules.enabled(cfg), name)[0]}}
+                    siem.notice_module_change(cfg, after)
+            await anyio.to_thread.run_sync(notice)
         r = await self._helper({"op": "module", "code": body.get("code", ""), "name": name, "on": on,
                                 "settings": body.get("settings")})
         if r.get("changed"):

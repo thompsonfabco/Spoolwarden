@@ -5331,7 +5331,7 @@
   "ent_siem_format": "Ereignisformat",
   "ent_siem_format_json": "JSON",
   "ent_siem_format_cef": "CEF (Common Event Format)",
-  "ent_siem_retention_days": "Lokale Audit-Aufbewahrung (Tage)",
+  "ent_siem_retention_days": "Lokale Audit-Aufbewahrung in Tagen (0: so lange wie der Ereignisverlauf)",
   "ent_siem_saved": "SIEM-Einstellungen gespeichert.",
   "ent_siem_test_btn": "SIEM testen",
   "ent_siem_test_ok": "SIEM-Testereignis zugestellt.",
