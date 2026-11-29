@@ -213,6 +213,7 @@ def test_validate_policy_change_anti_lockout_guards():
         },
         active_admin,
     )
+    # local accounts off needs an administrator on an enabled method: the setup code is no way in once one exists
     policy.validate_policy_change(
         {
             "toggles": {
@@ -222,7 +223,7 @@ def test_validate_policy_change_anti_lockout_guards():
                 "saml_sso": False,
             }
         },
-        active_admin,
+        [{"username": "alice", "role": "administrator", "active": True, "source": "ldap"}],
     )
 
 

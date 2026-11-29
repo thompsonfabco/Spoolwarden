@@ -1041,6 +1041,17 @@ def admin_login_path_exists(toggles: dict, users: list[dict]) -> bool:
     )
 
 
+def admin_login_lost(toggles: dict, users: list[dict]) -> bool:
+    """True when multi-user login is on and no active administrator in `users` could sign in under `toggles`: no
+    enabled sign-in method (admin_login_path_exists) and no setup code standing in for one. The code counts only as
+    setup_code_fallback_effective says (off once an administrator exists, I4), never the raw policy toggle."""
+    return bool(
+        toggles.get("multiuser_login")
+        and not setup_code_fallback_effective(toggles, users)
+        and not admin_login_path_exists(toggles, users)
+    )
+
+
 def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     """Validate that a proposed policy does not lock out all administrators or disable all auth methods."""
     from . import users
@@ -1065,9 +1076,7 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     if not toggles["setup_code_fallback"] and not active_admins:
         raise PolicyError("Cannot disable setup_code_fallback without at least one active administrator")
 
-    if toggles["multiuser_login"] and not toggles["setup_code_fallback"] and not admin_login_path_exists(
-        toggles, active_users
-    ):
+    if admin_login_lost(toggles, active_users):
         raise PolicyError(
             "Cannot save a policy under which no active administrator can sign in "
             "(turn on local_accounts or setup_code_fallback, or keep an administrator on an enabled sign-in method)"
