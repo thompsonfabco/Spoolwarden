@@ -8,10 +8,13 @@ is not a platform reason (F-083: a test that caught an import error earlier and 
 and on Linux any skip of a SAML or LDAP test fails whatever its reason. Only a platform skip stays a skip: on Linux a
 reason naming another platform (Windows, macOS), elsewhere one naming Windows, POSIX, Linux, macOS or root. An xfail
 or xpass there always fails. Silent passes behind a caught import error are found by a scan of the files
-(test_enterprise_c2_g_net.py, test_no_enterprise_test_swallows_an_import_error).
+(test_enterprise_c2_g_net.py, test_no_enterprise_test_swallows_an_import_error) and, on Linux, at run time: a test
+that passes after an import it made raised ImportError fails (pytest_runtest_call, E19).
 """
 from __future__ import annotations
 
+import builtins
+import importlib
 import re
 import sys
 from pathlib import Path
@@ -64,11 +67,65 @@ def must_fail(why: str, nodeid: str, *, platform: str = sys.platform, exc: BaseE
     return not PLATFORM.search(why)
 
 
+RUNTIME_TEXT = ("an Enterprise test passed after an import in it failed ({what}): it returned without testing; install "
+                "the enterprise extra or fix the test")
+
+
+def _watch_imports(test_file: str, seen: list):
+    """builtins.__import__ and importlib.import_module that record an ImportError raised for an import written in
+    `test_file` (the frame that asked for it), then re-raise it: the code under test is not watched."""
+    real_import, real_module = builtins.__import__, importlib.import_module
+
+    def asked_from_test(depth: int) -> bool:
+        f = sys._getframe(depth)
+        return str(f.f_code.co_filename) == test_file
+
+    def watched_import(name, *args, **kwargs):
+        try:
+            return real_import(name, *args, **kwargs)
+        except ImportError:
+            if asked_from_test(2):
+                seen.append(name)
+            raise
+
+    def watched_module(name, *args, **kwargs):
+        try:
+            return real_module(name, *args, **kwargs)
+        except ImportError:
+            if asked_from_test(2):
+                seen.append(name)
+            raise
+    return (real_import, real_module), (watched_import, watched_module)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    """E19, at run time: on Linux, while a test_enterprise_*.py test runs, an ImportError of an import the test itself
+    makes is recorded; a test that then passes (it caught the error and returned) is failed in makereport."""
+    expected = getattr(getattr(item, "function", None), "_fk_expects_import_error", False)
+    if expected or not (guarded(getattr(item, "path", None)) and sys.platform.startswith("linux")):
+        yield
+        return
+    seen: list = []
+    item._fk_import_failures = seen
+    real, watched = _watch_imports(str(item.path), seen)
+    builtins.__import__, importlib.import_module = watched
+    try:
+        yield
+    finally:
+        builtins.__import__, importlib.import_module = real
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     rep = outcome.get_result()
     if not guarded(getattr(item, "path", None)):
+        return
+    failures = getattr(item, "_fk_import_failures", None)
+    if call.when == "call" and rep.passed and failures:
+        rep.longrepr = RUNTIME_TEXT.format(what=", ".join(sorted(set(failures)))[:200])
+        rep.outcome = "failed"
         return
     exc = call.excinfo.value if call.excinfo is not None else None
     if hasattr(rep, "wasxfail") or (rep.skipped and must_fail(_why(rep), item.nodeid, exc=exc)):
