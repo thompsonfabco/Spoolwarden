@@ -1949,7 +1949,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                             headers={"Retry-After": str(acct_retry)},
                         )
                     try:
-                        enterprise.users.reserve_attempt(
+                        stamp = enterprise.users.reserve_attempt(
                             internal_user["id"],
                             admin=enterprise.rbac.is_admin_role(internal_user.get("role", "")),
                             policy=pol,
@@ -1968,7 +1968,13 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                             pass
                         return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
                     code_or_recovery = code.strip() if has_code else recovery_code.strip()
-                    verified = enterprise.mfa.verify_user_mfa(challenge["user_id"], code_or_recovery)
+                    # the admin allow-list is decided before the code is checked, with the answer of a wrong code
+                    # (F-116): an address outside it learns nothing about the code
+                    ip_denied = (
+                        enterprise.rbac.is_admin_role(internal_user.get("role", ""))
+                        and _admin_allowlist_denied_global(request) is not None
+                    )
+                    verified = not ip_denied and enterprise.mfa.verify_user_mfa(challenge["user_id"], code_or_recovery)
                     if not verified:
                         if enterprise.mfa.record_challenge_failure(tok):
                             enterprise.sessions.consume_mfa_challenge(tok)
@@ -1976,7 +1982,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                             event_sink.emit(
                                 "auth.mfa_failed",
                                 {"type": "hub", "id": challenge["username"]},
-                                {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "bad_code"},
+                                {"username": challenge["username"], "method": method_used, "ip": client_ip,
+                                 "reason": "admin_ip_denied" if ip_denied else "bad_code"},
                                 actor={"type": "hub", "id": "", "name": ""},
                             )
                         except Exception:
@@ -1994,7 +2001,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 denied = _admin_allowlist_denied_global(request)
                 if denied is not None:
                     return denied
-            enterprise.users.clear_attempts(pub_user["id"], client_ip)
+            enterprise.users.clear_attempts(pub_user["id"], client_ip, stamp)
             enterprise.users.remember_network(pub_user["id"], client_ip)
             max_age_days = int(pw_cfg.get("max_age_days") or 0)
             expired = enterprise.users.is_password_expired(pub_user, max_age_days)
@@ -2122,14 +2129,13 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 code = current_code.strip()
                 if not code:
                     return _err(403, "forbidden", "current MFA code is required to re-enroll")
-                try:
-                    enterprise.users.check_lockout(user["username"], client_ip)
+                try:   # reserved before the check, as a login is (F-105): parallel wrong codes all count
+                    stamp = enterprise.users.reserve_session_secret(user["id"], client_ip, pol)
                 except enterprise.users.AuthError:
                     return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
                 if not enterprise.mfa.verify_user_mfa(user["id"], code):
-                    enterprise.users.record_auth_failure(user["username"], client_ip)
                     return _err(403, "forbidden", "current MFA code is required to re-enroll")
-                enterprise.users.clear_auth_failures(user["username"])
+                enterprise.users.refund_attempt(user["id"], stamp, clear=True, client=client_ip)
             info = enterprise.mfa.begin_enrollment(user["id"], user["username"])
             secret = info["secret"]
             recovery_hashes = list(
@@ -2282,14 +2288,13 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     status_code=429,
                     headers={"Retry-After": str(retry_after)},
                 )
-            username = user.get("username", "")
-            try:
-                enterprise.users.check_lockout(username, client_ip)
+            try:   # reserved before the check, as a login is (F-105): parallel wrong passwords all count
+                stamp = enterprise.users.reserve_session_secret(user["id"], client_ip, pol)
             except enterprise.users.AuthError:
                 return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
             if not enterprise.users.verify_local_password(user["id"], current_pw):
-                enterprise.users.record_auth_failure(username, client_ip)
                 return _err(401, "invalid_credentials", "current password is incorrect")
+            enterprise.users.refund_attempt(user["id"], stamp, clear=True, client=client_ip)
             raw_tok = getattr(request.state, "token", "") or ""
             reply = _call_setup_helper({
                 "op": "enterprise_change_password",

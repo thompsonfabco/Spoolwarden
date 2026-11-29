@@ -2462,8 +2462,9 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, str(e)) from None
         current_pw = _str_field(body, "current_password", required=True, max_len=256)
         new_pw = _str_field(body, "new_password", required=True, max_len=256)
-        try:
-            await anyio.to_thread.run_sync(users.check_lockout, sess["username"], page._client_key(request))
+        client_key = page._client_key(request)
+        try:   # reserved before the check, as a login is (F-105): parallel wrong passwords all count
+            stamp = await anyio.to_thread.run_sync(users.reserve_session_secret, sess["user_id"], client_key, pol)
         except users.AuthError as e:
             raise Refused(429, str(e)) from e
         try:
@@ -2476,10 +2477,10 @@ def _auth_endpoints(page) -> list[tuple]:
                 "keep_session_id": sess["id"],
             })
         except Refused as e:
-            if e.status == 401:
-                await anyio.to_thread.run_sync(users.record_auth_failure, sess["username"], page._client_key(request))
+            if e.status != 401:     # only a wrong password stays counted
+                await anyio.to_thread.run_sync(lambda: users.refund_attempt(sess["user_id"], stamp, client=client_key))
             raise
-        await anyio.to_thread.run_sync(users.clear_auth_failures, sess["username"])
+        await anyio.to_thread.run_sync(lambda: users.refund_attempt(sess["user_id"], stamp, clear=True, client=client_key))
         await anyio.to_thread.run_sync(
             lambda: sessions.revoke_user_sessions(sess["user_id"], except_session_id=sess["id"])
         )
@@ -2535,17 +2536,17 @@ def _auth_endpoints(page) -> list[tuple]:
             limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_enroll")
             if limited is not None:
                 return limited
-            try:
-                await anyio.to_thread.run_sync(users.check_lockout, sess["username"], page._client_key(request))
-            except users.AuthError as e:
-                raise Refused(429, str(e)) from e
             current_code = _str_field(body, "current_code", max_len=64) or ""
             if not current_code:
                 raise Refused(403, "current MFA code is required to re-enroll", field="current_code")
+            client_key = page._client_key(request)
+            try:   # reserved before the check, as a login is (F-105): parallel wrong codes all count
+                stamp = await anyio.to_thread.run_sync(users.reserve_session_secret, sess["user_id"], client_key, pol)
+            except users.AuthError as e:
+                raise Refused(429, str(e)) from e
             if not await anyio.to_thread.run_sync(mfa.verify_user_mfa, sess["user_id"], current_code):
-                await anyio.to_thread.run_sync(users.record_auth_failure, sess["username"], page._client_key(request))
                 raise Refused(403, "current MFA code is required to re-enroll", field="current_code")
-            await anyio.to_thread.run_sync(users.clear_auth_failures, sess["username"])
+            await anyio.to_thread.run_sync(lambda: users.refund_attempt(sess["user_id"], stamp, clear=True, client=client_key))
         info = await anyio.to_thread.run_sync(mfa.begin_enrollment, sess["user_id"], sess["username"])
         secret = info["secret"]
         recovery_hashes = list(
@@ -2650,6 +2651,7 @@ def _auth_endpoints(page) -> list[tuple]:
         code_or_recovery = code or recovery_code
         method_used = "totp" if code else "recovery"
         client_key = page._client_key(request)
+        reserved: dict = {}
 
         def _verify_and_consume() -> tuple[str, dict | None]:
             # the account's lock (not the challenge lock every user needs) is held across the check
@@ -2675,19 +2677,27 @@ def _auth_endpoints(page) -> list[tuple]:
                 ) > 0:
                     return ("rate_limited", ch)
                 try:
-                    users.reserve_attempt(
+                    reserved["stamp"] = users.reserve_attempt(
                         ch["user_id"], admin=rbac.is_admin_role(ch.get("role", "")), client=client_key, sleep=False,
                     )
                 except users.AuthError:
                     return ("locked", ch)
-                if not mfa.verify_user_mfa(ch["user_id"], code_or_recovery):
+                # the admin allow-list is decided before the code is checked, with the answer of a wrong code
+                # (F-116): an address outside it learns nothing about the code
+                current = users.get_user(ch["user_id"]) or {}
+                allowlist = (policy.load_policy().get("network") or {}).get("admin_allowlist") or []
+                ip_denied = bool(
+                    rbac.is_admin_role(current.get("role", ch.get("role", "")))
+                    and allowlist and not page._admin_ip_allowed(request, allowlist)
+                )
+                if ip_denied or not mfa.verify_user_mfa(ch["user_id"], code_or_recovery):
                     res = mfa.record_challenge_failure(mfa_token)
                     exceeded = res if isinstance(res, bool) else (
                         isinstance(res, int) and res >= getattr(mfa, "MFA_CHALLENGE_MAX_FAILS", 5)
                     )
                     if exceeded:
                         sessions.consume_mfa_challenge(mfa_token)
-                    return ("bad_code", ch)
+                    return ("ip_denied" if ip_denied else "bad_code", ch)
                 consumed = sessions.consume_mfa_challenge(mfa_token)
                 mfa.clear_challenge_failures(mfa_token)
                 if consumed is None:
@@ -2734,11 +2744,12 @@ def _auth_endpoints(page) -> list[tuple]:
                 {"username": challenge["username"], "method": method_used, "ip": page._client_key(request), "reason": status},
             )
             raise Refused(429, "account is temporarily locked due to failed attempts")
-        if status == "bad_code":
+        if status in ("bad_code", "ip_denied"):
             _emit(
                 "auth.mfa_failed",
                 {"type": "hub", "id": challenge["username"]},
-                {"username": challenge["username"], "method": method_used, "ip": page._client_key(request), "reason": "bad_code"},
+                {"username": challenge["username"], "method": method_used, "ip": page._client_key(request),
+                 "reason": "admin_ip_denied" if status == "ip_denied" else "bad_code"},
             )
             raise Refused(401, "invalid MFA code")
 
@@ -2754,7 +2765,7 @@ def _auth_endpoints(page) -> list[tuple]:
         denied = _admin_login_denied(request, pol, pub_user, challenge.get("auth_method") or "local")
         if denied is not None:
             return denied
-        await anyio.to_thread.run_sync(users.clear_attempts, pub_user["id"], client_key)
+        await anyio.to_thread.run_sync(users.clear_attempts, pub_user["id"], client_key, reserved.get("stamp"))
         await anyio.to_thread.run_sync(users.remember_network, pub_user["id"], client_key)
         max_age_days = int((pol.get("password") or {}).get("max_age_days") or 0)
         expired = await anyio.to_thread.run_sync(lambda: users.is_password_expired(pub_user, max_age_days))
@@ -2832,20 +2843,19 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, str(e)) from None
         code = _str_field(body, "code", required=True, max_len=64)
         from ..enterprise import mfa
-        try:
-            await anyio.to_thread.run_sync(users.check_lockout, sess["username"], page._client_key(request))
+        client_key = page._client_key(request)
+        try:   # one try reserved before both checks, as a login is (F-105): parallel wrong codes all count
+            stamp = await anyio.to_thread.run_sync(users.reserve_session_secret, sess["user_id"], client_key, pol)
         except users.AuthError as e:
             raise Refused(429, str(e)) from e
         ok = await anyio.to_thread.run_sync(mfa.verify_user_mfa, sess["user_id"], code)
         if not ok:
-            await anyio.to_thread.run_sync(users.record_auth_failure, sess["username"], page._client_key(request))
             raise Refused(401, "invalid MFA code", field="code")
         if is_local:
             password = _str_field(body, "password", required=True, max_len=256)
             if not await anyio.to_thread.run_sync(users.verify_local_password, sess["user_id"], password):
-                await anyio.to_thread.run_sync(users.record_auth_failure, sess["username"], page._client_key(request))
                 raise Refused(401, "password is incorrect", field="password")
-        await anyio.to_thread.run_sync(users.clear_auth_failures, sess["username"])
+        await anyio.to_thread.run_sync(lambda: users.refund_attempt(sess["user_id"], stamp, clear=True, client=client_key))
         try:
             await anyio.to_thread.run_sync(
                 lambda: users.set_user_mfa(sess["user_id"], False, "", [], 0)
