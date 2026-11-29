@@ -23,7 +23,7 @@
             using="true"/>
   </table>
 
-  <!-- ================================================================ ops (8 tables) -->
+  <!-- ================================================================ ops (9 tables) -->
   <table schema="ops" name="schema_state" template="ops" backup="schema-only">
     <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
   </table>
@@ -59,6 +59,16 @@
     <read role="service_r" access="views" levels="self admin" consistency="lagging"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_api" ops="select insert update"/>
+  </table>
+
+  <!-- The stopped LDAP sync pass's gone-entry snapshot (typed, never JSON in ops.note); a pending pass, so schema-only -->
+  <table schema="ops" name="ldap_sync_snapshot" template="ops" backup="schema-only">
+    <write role="service_w" access="api" functions="ldap_snapshot_put ldap_snapshot_clear"/>
+    <write role="helper_w" access="direct" ops="select insert update delete"/>
+    <read role="service_w" access="api" functions="ldap_snapshot_get"/>
+    <read role="helper_r" access="direct"/>
+    <definer role="sw_api" ops="select insert update delete" tasks="ldap_sync"/>
+    <task name="ldap_sync" ops="select insert update delete"/>
   </table>
 
   <table schema="ops" name="acme_account" template="ops" backup="data">
@@ -176,7 +186,7 @@
     <read role="service_r" access="views" levels="self manager admin" consistency="fresh"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_ctx" ops="select"/>
-    <definer role="sw_api" ops="select(id,user_id,type,state)" tasks="signin"/>
+    <definer role="sw_api" ops="select(user_id,type,state)" tasks="signin"/>
     <task name="signin" ops="select"/>
   </table>
 
@@ -435,8 +445,10 @@
     <write role="helper_w" access="api" functions="event_append"/>
     <read role="service_r" access="views" levels="self auditor" consistency="lagging"/>
     <read role="helper_r" access="direct"/>
-    <!-- R5-03: sw_api directly upserts/deletes audit.condition from api.event_append (3 single-command policies) -->
-    <definer role="sw_api" ops="insert update delete"/>
+    <!-- R5-03: sw_api directly upserts/deletes audit.condition from api.event_append. ON CONFLICT (key) and
+         DELETE ... WHERE key need SELECT on the key column and a SELECT policy (4 single-command policies) -->
+    <definer role="sw_api" ops="select(key) insert update delete"/>
+    <policy name="condition_api_select" command="select" roles="sw_api" using="true"/>
     <policy name="condition_api_insert" command="insert" roles="sw_api" with-check="true"/>
     <policy name="condition_api_update" command="update" roles="sw_api" using="true" with-check="true"/>
     <policy name="condition_api_delete" command="delete" roles="sw_api" using="true"/>
@@ -522,6 +534,7 @@
     <function schema="api"    name="session_revoke"         args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="user|manager|admin|task:maintenance"/>
     <function schema="api"    name="session_revoke_user"    args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="self|manager|admin|task:maintenance"/>
     <function schema="api"    name="session_revoke_by_sid"  args="text, text, text"                                                                                              owner="sw_api" execute="sw_service_w" context="task:signin|task:maintenance"/>
+    <function schema="api"    name="session_revoke_by_subject" args="text, text"                                                                                              owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="revocation_note"        args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="manager|admin|task:maintenance"/>
     <function schema="api"    name="revoked_at"             args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="any"/>
     <function schema="api"    name="pending_put"            args="bytea, text, text, text, inet, text, text, text, text, text[], boolean, text[], integer"                       owner="sw_api" execute="sw_service_w" context="task:signin"/>
@@ -550,6 +563,9 @@
     <function schema="api"    name="acme_account_get"       args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:acme"/>
     <function schema="api"    name="acme_account_put"       args="text, text, text, bigint"                                                                                      owner="sw_api" execute="sw_service_w" context="task:acme"/>
     <function schema="api"    name="note_set"               args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="non_restricted"/>
+    <function schema="api"    name="ldap_snapshot_put"      args="text, text, integer, text[], integer"                                                                          owner="sw_api" execute="sw_service_w" context="task:ldap_sync"/>
+    <function schema="api"    name="ldap_snapshot_get"      args=""                                                                                                              owner="sw_api" execute="sw_service_w" context="task:ldap_sync"/>
+    <function schema="api"    name="ldap_snapshot_clear"    args=""                                                                                                              owner="sw_api" execute="sw_service_w" context="task:ldap_sync"/>
     <function schema="api"    name="cleanup_expired_flows"  args="integer"                                                                                                       owner="sw_api" execute="sw_service_w sw_helper_w" context="task:maintenance"/>
     <function schema="audit"  name="_f"                     args="text"                                                                                                          owner="sw_api" execute="sw_api sw_owner"/>
     <function schema="audit"  name="payload_v2"             args="bigint, timestamptz, text, text, text[], text[], text[], bigint, text[], text[]"                               owner="sw_api" execute="sw_api sw_owner"/>

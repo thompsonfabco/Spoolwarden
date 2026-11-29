@@ -453,6 +453,13 @@ def revoke_by_sid(
     return int(row[0]) if row else 0
 
 
+def revoke_by_subject(tx: Tx, issuer: str, subject: str) -> int:
+    """Revoke the sessions of the OIDC account (current policy issuer) named by issuer and subject. Handle: W."""
+    tx.cur.execute("SELECT api.session_revoke_by_subject(%s, %s)", (issuer, subject))
+    row = tx.cur.fetchone()
+    return int(row[0]) if row else 0
+
+
 def revocation_note(tx: Tx, subject: str) -> datetime:
     """Record a monotonic revocation watermark via api.revocation_note. Handle: W."""
     tx.cur.execute("SELECT api.revocation_note(%s)", (subject,))
@@ -742,3 +749,15 @@ def code_grant_issue(
         (h, client, bool(admin_level), ttl_s),
     )
     return tx.cur.fetchone()[0]
+
+
+def code_grant_admin_level(tx: Tx, ref_hash: bytes) -> bool:
+    """True when `ref_hash` names a live, unexpired code grant with admin_level = true. Handle: HR / HW."""
+    h = _require_hash32(ref_hash, "ref_hash")
+    tx.cur.execute(
+        "SELECT admin_level FROM auth.code_grant "
+        "WHERE ref_hash = %s AND expires_at > statement_timestamp()",
+        (h,),
+    )
+    row = tx.cur.fetchone()
+    return bool(row is not None and row[0] is True)

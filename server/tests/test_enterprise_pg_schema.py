@@ -56,7 +56,7 @@ READ_ROLES = frozenset({"sw_service_r", "sw_web_r", "sw_helper_r", "sw_backup"})
 EXPECTED_TABLES_0001: frozenset[tuple[str, str]] = frozenset({
     # restore_state (1)
     ("restore_state", "restore_pending"),
-    # ops (8)
+    # ops (9)
     ("ops", "schema_state"),
     ("ops", "schema_migration"),
     ("ops", "process"),
@@ -64,6 +64,7 @@ EXPECTED_TABLES_0001: frozenset[tuple[str, str]] = frozenset({
     ("ops", "task"),
     ("ops", "task_grant"),
     ("ops", "note"),
+    ("ops", "ldap_sync_snapshot"),
     ("ops", "acme_account"),
     # policy (8)
     ("policy", "document"),
@@ -255,7 +256,7 @@ def test_0001_base_sql_ddl_lint_and_structure():
     created_tables = set(
         re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]+)\.([a-z_]+)\s*\(", code)
     )
-    assert len(EXPECTED_TABLES_0001) == 53
+    assert len(EXPECTED_TABLES_0001) == 54
     assert created_tables == EXPECTED_TABLES_0001
     assert ("ctx", "key") not in created_tables
     assert ("ops", "restore_pending") not in created_tables
@@ -363,9 +364,9 @@ def test_manifest_xml_completeness_and_security_invariants():
         assert schemas[name].attrib["backup"] == "none"
     assert LOGIN_ROLES <= set(schemas["restore_state"].attrib["usage"].split())
 
-    # 54 tables
+    # 55 tables
     tables = {(el.attrib["schema"], el.attrib["name"]): el for el in root.findall("table")}
-    assert len(tables) == 54
+    assert len(tables) == 55
     assert set(tables) == EXPECTED_TABLES_ALL
 
     # Plan Review 2 change 4: restore_state.restore_pending SELECT + policy for all 7 login roles
