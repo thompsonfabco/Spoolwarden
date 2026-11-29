@@ -34,7 +34,7 @@ except ImportError:
 
 
 _STORE_DIR = Path(__file__).resolve().parent
-_DEFAULT_MANIFEST = _STORE_DIR / "manifest.xml"
+MANIFEST_PATH = _STORE_DIR / "manifest.xml"
 _DEFAULT_MIGRATIONS = _STORE_DIR / "migrations"
 
 _PROCESS_KEYS: tuple[str, ...] = (
@@ -162,6 +162,7 @@ _BUILTIN_FUNCTION_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("api", "session_revoke"): frozenset({"service_w"}),
     ("api", "session_revoke_user"): frozenset({"service_w"}),
     ("api", "session_revoke_by_sid"): frozenset({"service_w"}),
+    ("api", "session_revoke_by_subject"): frozenset({"service_w"}),
     ("api", "revocation_note"): frozenset({"service_w"}),
     ("api", "revoked_at"): frozenset({"service_w"}),
     ("api", "pending_put"): frozenset({"service_w"}),
@@ -190,6 +191,9 @@ _BUILTIN_FUNCTION_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("api", "acme_account_get"): frozenset({"service_w"}),
     ("api", "acme_account_put"): frozenset({"service_w"}),
     ("api", "note_set"): frozenset({"service_w"}),
+    ("api", "ldap_snapshot_put"): frozenset({"service_w"}),
+    ("api", "ldap_snapshot_get"): frozenset({"service_w"}),
+    ("api", "ldap_snapshot_clear"): frozenset({"service_w"}),
     ("api", "cleanup_expired_flows"): frozenset({"service_w", "helper_w"}),
     ("api", "kind_security"): frozenset({"service_w", "helper_w"}),
     ("api", "event_append"): frozenset({"service_w", "helper_w"}),
@@ -322,7 +326,7 @@ def _normalize_role_key(role_name: str) -> str:
 
 
 def _load_manifest(manifest_path: Path | None = None) -> _Manifest:
-    path = manifest_path or _DEFAULT_MANIFEST
+    path = manifest_path or MANIFEST_PATH
     tree = ET.parse(str(path))
     root = tree.getroot()
     if root is None or root.tag != "store-manifest":
@@ -866,6 +870,25 @@ def _render_table_grants_and_rls(
             "SELECT", [backup_role], true_expr, None,
             existing=existing_pols, additive=additive,
         )
+        # pg_dump --data-only also reads the sequences the dumped tables own (identity columns); SELECT on a
+        # sequence reads its value and nothing else. Only sequences owned by this table, never a whole schema.
+        cur.execute(
+            "SELECT sn.nspname::text, sc.relname::text "
+            "  FROM pg_catalog.pg_depend d "
+            "  JOIN pg_catalog.pg_class sc ON sc.oid = d.objid AND sc.relkind = 'S' "
+            "  JOIN pg_catalog.pg_namespace sn ON sn.oid = sc.relnamespace "
+            " WHERE d.classid = 'pg_catalog.pg_class'::regclass "
+            "   AND d.refclassid = 'pg_catalog.pg_class'::regclass "
+            "   AND d.refobjid = %s::regclass "
+            "   AND d.deptype IN ('a', 'i')",
+            (f"{schema}.{table}",),
+        )
+        for seq_schema, seq_name in cur.fetchall():
+            cur.execute(
+                sql.SQL("GRANT SELECT ON SEQUENCE {}.{} TO {}").format(
+                    sql.Identifier(seq_schema), sql.Identifier(seq_name), sql.Identifier(backup_role)
+                )
+            )
 
     # 3. Self-check tables readable by all 7 login roles (incl. restore_state.restore_pending)
     if key in _SELF_CHECK_TABLES:
@@ -2028,6 +2051,28 @@ def apply_manifest(conn: Any, *, additive: bool = False) -> None:
     # Monthly partitions and strict partition ACLs
     ensure_partitions(conn)
 
+    # The installer's first policy version, when the database has none yet
+    ensure_installer_policy(conn)
+
+
+def ensure_installer_policy(conn: Any) -> int | None:
+    """Write the first `policy.document` version (actor_type 'installer', today's defaults) when none exists.
+
+    Runs as sw_owner at the end of every render, so a freshly provisioned cluster (migrate) and the test template
+    (`build_template_db`) start from the same first policy. A database that already holds a version is left as is.
+    Returns the new version, or None when nothing was written.
+    """
+    from .repos import policy as policy_repo
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT to_regclass('policy.document') IS NOT NULL AND to_regclass('policy.device_role') IS NOT NULL"
+        )
+        row = cur.fetchone()
+        if not (row and row[0]):
+            return None
+        return policy_repo.ensure_installer_version(cur)
+
 
 def check_rls_gate(conn: Any) -> None:
     """Enforce the end-of-migrate RLS, manifest, partition ACL, and view barrier gate (§3.5).
@@ -2085,6 +2130,7 @@ def check_rls_gate(conn: Any) -> None:
             "  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
             "  JOIN pg_catalog.pg_roles nr ON nr.oid = n.nspowner "
             " WHERE c.relispartition "
+            "   AND c.relkind IN ('r', 'p') "
             "   AND nr.rolname = %s "
             " ORDER BY n.nspname, c.relname",
             (owner_role,),
@@ -2212,8 +2258,8 @@ def build_template_db(
     """Build a test template database in one transaction with zero dependency on migrate.py.
 
     Executes sorted SQL migrations from ``migrations_dir``, seeds ``ops.process_role``
-    and a random test HMAC key in ``ctx.key``, renders the manifest, and runs
-    ``check_rls_gate``.
+    and a random test HMAC key in ``ctx.key``, renders the manifest (which writes the installer's first policy
+    version, as on a freshly provisioned cluster), and runs ``check_rls_gate``.
     """
     from psycopg import sql
 

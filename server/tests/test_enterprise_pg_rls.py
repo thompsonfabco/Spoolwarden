@@ -965,7 +965,7 @@ def test_rls_gate_refuses_unmanifested_unforced_or_leaked_partition(pg_role_conn
             cur.execute(
                 "SELECT c.relname FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = 'audit' AND c.relispartition LIMIT 1"
+                "WHERE n.nspname = 'audit' AND c.relispartition AND c.relkind = 'r' LIMIT 1"
             )
             part = cur.fetchone()[0]
             cur.execute(

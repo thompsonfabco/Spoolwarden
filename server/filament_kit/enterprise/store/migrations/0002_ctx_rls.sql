@@ -500,17 +500,17 @@ BEGIN
        OR (coalesce(d.password_max_age_days, 0) > 0
            AND pw_at IS NOT NULL
            AND t >= pw_at + make_interval(days => d.password_max_age_days)) THEN
-      res := res || 'change_password';
+      res := array_append(res, 'change_password'::text);
     END IF;
     IF NOT two AND auth.second_factor_required(u.id) THEN
-      res := res || 'enrol_factor';
+      res := array_append(res, 'enrol_factor'::text);
     END IF;
     IF NOT s.phishing_resistant
        AND (
          'require_phishing_resistant_all_local' = ANY (d.toggles_on)
          OR (r.admin_class AND 'require_phishing_resistant_admins' = ANY (d.toggles_on))
        ) THEN
-      res := res || 'enrol_phr';
+      res := array_append(res, 'enrol_phr'::text);
     END IF;
   END IF;
 

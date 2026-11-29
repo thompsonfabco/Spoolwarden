@@ -144,7 +144,20 @@ INSERT INTO ops.task_grant (process, task) VALUES
 CREATE TABLE ops.note (
   name text PRIMARY KEY CHECK (name ~ '^[a-z_]{1,40}$'),
   at timestamptz NOT NULL,
-  value text NOT NULL DEFAULT '' CHECK (length(value) <= 65536)
+  value text NOT NULL DEFAULT '' CHECK (length(value) <= 200)
+);
+
+-- The gone-entry snapshot of the last LDAP sync pass the share guard stopped (F-070): confirm removes only these
+-- accounts. One pending snapshot at a time; typed columns, never JSON in ops.note.
+CREATE TABLE ops.ldap_sync_snapshot (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  pass_id text NOT NULL CHECK (pass_id ~ '^lsnap_[0-9a-f]{24}$'),
+  server text NOT NULL DEFAULT '' CHECK (length(server) <= 2048 AND server !~ '[[:cntrl:]]'),
+  checked_count integer NOT NULL CHECK (checked_count >= 0),
+  gone_user_ids text[] NOT NULL CHECK (cardinality(gone_user_ids) <= 100000 AND array_position(gone_user_ids, NULL) IS NULL),
+  taken_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  expires_at timestamptz NOT NULL,
+  CHECK (expires_at > taken_at)
 );
 
 CREATE TABLE ops.acme_account (

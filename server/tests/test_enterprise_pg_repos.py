@@ -111,7 +111,9 @@ def test_0003_sql_static_hygiene() -> None:
 
     # Every function body ($$ ... $$) must have zero EXECUTE, zero format(, and zero % in RAISE.
     bodies = re.findall(r"\$\$(.*?)\$\$", text, flags=re.DOTALL)
-    assert len(bodies) == 36, f"expected 36 function bodies (1 sw_mint + 1 policy + 34 api), got {len(bodies)}"
+    # 40 api: the 34 of the base list, signin_account_lookup and attempt_count (CONTRACT section 5.4),
+    # session_revoke_by_subject (ruling 1) and the three ldap_snapshot_* functions (typed LDAP gone-snapshot).
+    assert len(bodies) == 42, f"expected 42 function bodies (1 sw_mint + 1 policy + 40 api), got {len(bodies)}"
     for body in bodies:
         assert not re.search(r"\bEXECUTE\b", body, flags=re.IGNORECASE), "dynamic EXECUTE forbidden in function body"
         assert not re.search(r"\bformat\s*\(", body, flags=re.IGNORECASE), "format() forbidden in function body"
@@ -382,23 +384,21 @@ def test_session_mint_lifetimes_local_vs_federated_and_admins_local_only(pg_stor
         )
         assert sid_fa.startswith("ses_")
 
-    # Append policy with admins_local_only=True -> auth.session_mint refuses federated admin.
+    # Revision 5 section 5.6 (b) rule 1: turning admins_local_only on is refused while an active federated
+    # account holds an admin-class role (the policy.document guard), so that state never exists.
+    from filament_kit.enterprise.store.errors import ConstraintViolation
+
+    with pytest.raises(ConstraintViolation, match="administrators must be local accounts"):
+        _seed_policy(helper, typed_overrides={"admins_local_only": True})
+
+    # Demoted first, the policy goes in; then the federated account can never become an administrator again,
+    # and auth.session_mint has no federated administrator to mint for.
+    with helper.write.helper() as tx:
+        repos.users.update_user(tx, fed_admin.id, role_id="viewer")
     _seed_policy(helper, typed_overrides={"admins_local_only": True})
-    with pytest.raises(Exception):
-        with svc.write.task("signin") as tx:
-            repos.sessions.mint_federated(
-                tx,
-                token_hash=_sha256("tok-fed-admin-blocked"),
-                user_id=fed_admin.id,
-                kind="browser",
-                client_type="hub",
-                auth_method="oidc",
-                amr=("fed",),
-                idp_acr="",
-                auth_time=now,
-                client_ip=None,
-                user_agent="",
-            )
+    with pytest.raises(ConstraintViolation):
+        with helper.write.helper() as tx:
+            repos.users.update_user(tx, fed_admin.id, role_id="administrator")
 
 
 def test_local_sealing_and_step_up_browser_only_aal2(pg_store: Any) -> None:

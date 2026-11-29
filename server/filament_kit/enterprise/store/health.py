@@ -711,6 +711,10 @@ def _open_owner_conn():
             except Exception:  # noqa: BLE001
                 pass
             raise StoreUnavailable(f"owner restore-pending check failed: {exc}") from exc
+    # Autocommit: every write below runs in its own `conn.transaction()` and commits there. Without it, the
+    # first bare read opens an implicit transaction, every later block becomes a savepoint inside it, and
+    # close() rolls back all of the pass (dropped partitions, cleaned rows, notes).
+    conn.autocommit = True
     return conn
 
 
