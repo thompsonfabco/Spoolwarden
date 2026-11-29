@@ -55,7 +55,8 @@
   "reason": "regular expression",
   "values": [
    "(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\\d{8}-\\d{4}(-\\d+)?-v\\d+\\.\\d+\\.\\d+\\.zip(\\.enc)?",
-   "enterprise/(master\\.key|key_mode)(\\..*)?|enterprise/(master|key_mode)\\.lock"
+   "enterprise/(master\\.key|key_mode)(\\..*)?|enterprise/(master|key_mode)\\.lock",
+   "enterprise/(master\\.key|key_mode|restore-pending\\.xml)(\\..*)?|enterprise/(master|key_mode)\\.lock"
   ]
  },
  "backup.py::_who": {
@@ -186,8 +187,20 @@
    "0x[0-9a-f]*|[0-9]+"
   ]
  },
- "enterprise/oidc_auth.py::_logout_jti_key": {
+ "enterprise/oidc_auth.py::_logout_jti_hash": {
   "reason": "replay-store key of a logout token, hashed at once",
+  "values": [
+   "|"
+  ]
+ },
+ "enterprise/sessions.py::_run": {
+  "reason": "prefix of a remembered-network marker key (known:<account>|...), not a federated id",
+  "values": [
+   "|"
+  ]
+ },
+ "enterprise/sessions.py::revoke_user_sessions": {
+  "reason": "prefix of a remembered-network marker key (known:<account>|...), not a federated id",
   "values": [
    "|"
   ]
@@ -205,6 +218,24 @@
    "CEF:0|ThompsonFab|Spoolwarden|1.0|",
    "|",
    "|5|rt="
+  ]
+ },
+ "enterprise/siem.py::_parse_payload_v2_body": {
+  "reason": "framing tag of the stored event payload, not a federated id",
+  "values": [
+   "sw-event-v2|"
+  ]
+ },
+ "enterprise/siem.py::_verify_one_row": {
+  "reason": "framing tag of the stored event payload, not a federated id",
+  "values": [
+   "sw-event-v2|"
+  ]
+ },
+ "enterprise/siem.py::payload_v2": {
+  "reason": "framing tag of the stored event payload, not a federated id",
+  "values": [
+   "sw-event-v2|"
   ]
  },
  "enterprise/users.py::<module>": {
@@ -304,6 +335,12 @@
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
+  ]
+ },
+ "enterprise/users.py::revoke_device_markers": {
+  "reason": "prefix of a remembered-network marker key (known:<account>|...), not a federated id",
+  "values": [
+   "|"
   ]
  },
  "firstrun.py::_main": {

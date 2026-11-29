@@ -612,6 +612,8 @@ def test_every_enterprise_outbound_path_connects_only_through_the_wrapper(path, 
     egress.py (or ldap3 for LDAP); against a name answering each refused address, and that address as a literal, it
     tries nothing."""
     call = _paths()[path]
+    # fail closed: egress reads the saved policy at each connection, so a store with no policy connects to nothing
+    policy.save_policy(_pol())
     _drive(call, "endpoint.example.com")
     assert connects.seen and all(ip == "93.184.215.14" and wrapped for ip, _, wrapped in connects.seen), connects.seen
     for ip, _port in REFUTER_ADDRESSES:

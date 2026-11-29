@@ -543,6 +543,7 @@ def _probe_setup(c, method, url, **kw):
 
 
 def test_f076_every_setup_page_event_route_decides_on_the_audit_right():
+    policy.save_policy(policy._normalize_policy({}))     # module on, no saved policy: 503 (fail closed)
     from filament_kit import report
     _audit_events()
     report.collect(journal_fn=lambda unit, n: [])
@@ -600,6 +601,7 @@ def test_f117_siem_kinds_are_hidden_with_every_other_security_kind():
 def test_f076_the_phone_web_app_hides_security_events_without_a_signed_in_audit_role(monkeypatch):
     """The phone app's twins of api/events and the activity list: with multi-user login off nobody is signed in, so
     nobody on the LAN reads security events (A: /intake/api/events?kinds=auth)."""
+    policy.save_policy(policy._normalize_policy({}))     # module on, no saved policy: 503 (fail closed)
     pytest.importorskip("mcp")
     from test_web_printers import FakeKit, make_app, signed
     from filament_kit import modules

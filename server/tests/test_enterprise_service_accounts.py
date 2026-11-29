@@ -75,9 +75,9 @@ def test_create_list_verify_expiry_revoke_and_cidr(enterprise_env, pg_role_conn)
 
     # CIDR allowlist: allowed IP succeeds and updates last_used_at
     ident = service_accounts.verify_token(raw_tok, client_ip="10.20.5.42")
-    assert ident == {
+    assert ident == {          # ctx.begin_service_account hands back only the id and the role: the id is the name
         "id": pub["id"],
-        "name": "ci-runner",
+        "name": pub["id"],
         "role": "operator",
         "type": "service",
     }

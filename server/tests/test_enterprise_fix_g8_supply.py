@@ -502,7 +502,7 @@ def test_every_enterprise_requirement_is_pinned_with_hashes():
     extra = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))["project"][
         "optional-dependencies"]["enterprise"]
     for spec in extra:          # the pins satisfy the extra's floors
-        name, floor = re.fullmatch(r"([a-z0-9]+)>=([0-9.]+)", spec).groups()
+        name, floor = re.fullmatch(r"([a-z0-9-]+)>=([0-9.]+)", spec).groups()
         assert tuple(map(int, reqs[name][0].split(".")[:2])) >= tuple(map(int, floor.split(".")[:2])), spec
 
 
