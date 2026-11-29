@@ -2360,6 +2360,15 @@
     <string name="signin_title">Spoolwarden sign-in</string>
     <string name="signin_too_many">Too many wrong passphrases. Wait 10 minutes.</string>
     <string name="signin_wrong">Wrong passphrase.</string>
+    <string name="signin_admin_text">Multi-user sign-in is on: an administrator of this Hub signs in here as well.</string>
+    <string name="signin_admin_username">Administrator username</string>
+    <string name="signin_admin_password">Administrator password</string>
+    <string name="signin_admin_code">Authenticator code (if the account has one)</string>
+    <string name="signin_admin_code_needed">Enter the code from the administrator\'s authenticator app.</string>
+    <string name="signin_admin_wrong">The Hub did not accept that administrator sign-in.</string>
+    <string name="signin_admin_ip_denied">This administrator may not sign in from this computer\'s address (the Hub\'s admin allow-list).</string>
+    <string name="signin_admin_not_admin">Only an administrator of this Hub may allow this.</string>
+    <string name="signin_admin_unreachable">The Hub did not answer. Try again in a moment.</string>
     <!-- 1=hex 2=grams -->
     <string name="printer_slot_detail">%1$s · %2$s g left</string>
     <!-- 1=label 2=type -->
@@ -6648,7 +6657,7 @@
     <string name="ent_client_login_allow">Allow</string>
     <string name="ent_client_login_cancel">Cancel</string>
     <string name="ent_toggle_allow_legacy_device_tokens">Allow legacy device tokens</string>
-    <string name="ent_toggle_allow_legacy_device_tokens_hint">Accept older paired device bearer tokens alongside user sessions.</string>
+    <string name="ent_toggle_allow_legacy_device_tokens_hint">With multi-user sign-in on, still accept phones and computers paired before it, with the role set under Sessions &amp; Password Policy. Off unless you turn it on.</string>
     <string name="ent_toggle_mfa_enabled">Multi-factor authentication (MFA)</string>
     <string name="ent_toggle_mfa_enabled_hint">Allow local users to enroll TOTP authenticator apps.</string>
     <string name="ent_toggle_mfa_require_admins">Require MFA for administrators</string>
@@ -6676,6 +6685,8 @@
     <string name="ent_pol_max_age_days">Max password age (days, 0 = never)</string>
     <string name="ent_pol_ip_rate_max">Max failed logins per IP</string>
     <string name="ent_pol_ip_rate_window_s">IP rate-limit window (seconds)</string>
+    <string name="ent_pol_legacy_role">Role of paired phones and computers</string>
+    <string name="ent_pol_legacy_role_hint">What paired phones and PC syncs may do while RBAC or multi-user sign-in is on (with multi-user sign-in, only while \"Allow legacy device tokens\" is on). device, the default, allows what the phone app and the PC sync use and no administration.</string>
     <string name="ent_sessions_revoke_all">Revoke All Sessions</string>
     <string name="ent_sessions_revoke_all_title">Revoke all active sessions?</string>
     <string name="ent_sessions_revoke_all_text">Every signed-in browser and client will need to sign in again.</string>

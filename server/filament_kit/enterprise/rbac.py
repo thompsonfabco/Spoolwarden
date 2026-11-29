@@ -96,6 +96,78 @@ BUILTIN_ROLES: dict[str, dict] = {
     },
 }
 
+# The roles a paired device's token is checked with (api._rbac_denied), chosen per kind of device in the policy's
+# `devices` section. Each is what that device's own routes need and nothing more; its scope list in api.py still
+# narrows it to those routes. Not offered for user accounts (list_roles leaves them out), never overridden by roles.xml.
+# The calls each one must allow are replayed by test_enterprise_fix_g3_kitapi.py (read from each client's code).
+DEVICE_ROLES: dict[str, dict] = {
+    "device": {          # a paired phone (the Android app) or PC sync: what those two clients call, no administration
+        "id": "device",
+        "name": "Paired phone or PC",
+        "builtin": True,
+        "sections": {sec: NA for sec in SECTIONS},
+        "functions": {
+            "spools.inventory": RW, "spools.storage": RO, "spools.import_export": RO, "spools.labels": RO,
+            "printers.manage": RW, "printers.slots": RW, "printers.control": RW, "printers.camera": RO,
+            "presets.manage": RW, "presets.sync": RW, "analytics.view": RO, "analytics.undo": RW,
+            "recent.intake": RW, "recent.corrections": RW,
+            "devices.stations": RW, "system.settings": RW,
+        },
+    },
+    "device-web": {      # the web unit (api.WEB_ROUTES): its pages, the connector's tools and its preset writes
+        "id": "device-web",
+        "name": "Web unit",
+        "builtin": True,
+        "sections": {sec: NA for sec in SECTIONS},
+        "functions": {
+            "spools.inventory": RW, "spools.storage": RO, "spools.import_export": RO, "spools.labels": RO,
+            "printers.manage": RW, "printers.slots": RW, "printers.control": RW, "printers.camera": RO,
+            "presets.manage": RW, "analytics.view": RO, "analytics.undo": RW,
+            "recent.intake": RW, "recent.corrections": RO,
+            "devices.readers": RW, "devices.stations": RO, "system.settings": RW,
+        },
+    },
+    "device-intake": {   # the kit's own phone web app: the web unit's routes and its voice and alert settings
+        "id": "device-intake",
+        "name": "Phone web app",
+        "builtin": True,
+        "sections": {sec: NA for sec in SECTIONS},
+        "functions": {
+            "spools.inventory": RW, "spools.storage": RO, "spools.import_export": RO, "spools.labels": RO,
+            "printers.manage": RW, "printers.slots": RW, "printers.control": RW, "printers.camera": RO,
+            "presets.manage": RW, "analytics.view": RO, "analytics.undo": RW,
+            "recent.intake": RW, "recent.corrections": RO,
+            "devices.readers": RW, "devices.stations": RW, "system.settings": RW,
+        },
+    },
+    "device-station": {  # a Weigh Station: /api/station/* only
+        "id": "device-station",
+        "name": "Weigh Station",
+        "builtin": True,
+        "sections": {sec: NA for sec in SECTIONS},
+        "functions": {"devices.stations": RW},
+    },
+    "device-cli": {      # the command line's own pairing: printer map/report/slots, spools, catalog, history, voice
+        "id": "device-cli",
+        "name": "Command line",
+        "builtin": True,
+        "sections": {sec: NA for sec in SECTIONS},
+        "functions": {"printers.manage": RW, "printers.slots": RW, "spools.inventory": RW, "analytics.view": RO,
+                      "devices.stations": RW},
+    },
+    "device-ha": {       # Home Assistant (viewer and control pairings; the viewer's scope list keeps it to reads)
+        "id": "device-ha",
+        "name": "Home Assistant",
+        "builtin": True,
+        "sections": {sec: NA for sec in SECTIONS},
+        "functions": {
+            "spools.inventory": RO, "spools.storage": RO, "printers.manage": RO, "printers.camera": RO,
+            "printers.slots": RW, "printers.control": RW, "analytics.view": RO, "devices.stations": RO,
+            "system.settings": RO,
+        },
+    },
+}
+
 
 def _roles_path() -> Path:
     return demo.where(config.paths().etc / "enterprise" / "roles.xml", "enterprise/roles.xml")
@@ -148,7 +220,7 @@ def _parse_roles_xml(raw: bytes) -> dict[str, dict]:
     roles: dict[str, dict] = {}
     for role_el in root.findall("role"):
         rid = role_el.attrib.get("id", "").strip()
-        if not rid or rid in BUILTIN_ROLES:
+        if not rid or rid in BUILTIN_ROLES or rid in DEVICE_ROLES:
             continue
         name = role_el.attrib.get("name", rid)
         sections = {sec: NA for sec in SECTIONS}
@@ -201,6 +273,8 @@ def get_role(role_id: str) -> dict | None:
     """Return a role dict by id, or None if not found."""
     if role_id in BUILTIN_ROLES:
         return copy.deepcopy(BUILTIN_ROLES[role_id])
+    if role_id in DEVICE_ROLES:
+        return copy.deepcopy(DEVICE_ROLES[role_id])
     path = _roles_path()
     with _locked_file(path, readonly=True):
         custom = _parse_roles_xml(_read_nofollow(path))
@@ -218,7 +292,7 @@ def create_role(
     rid = (role_id or "").strip().lower()
     if not _ROLE_ID_RE.match(rid):
         raise RoleError("Invalid role_id: must match ^[a-z0-9][a-z0-9_-]{0,63}$")
-    if rid in BUILTIN_ROLES:
+    if rid in BUILTIN_ROLES or rid in DEVICE_ROLES:
         raise RoleError(f"Cannot create role with built-in id {rid!r}")
     clean_name = "".join(ch for ch in str(name or "") if ord(ch) >= 0x20).strip() or rid
     norm_sec = _normalize_sections(sections)
@@ -409,7 +483,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/api/export", "spools.import_export"),
     ("/api/labels", "spools.labels"),
     ("/api/sync", "presets.sync"),
-    ("/api/profiles", "presets.sync"),
+    ("/api/profiles", "presets.manage"),     # line, update and restore writes; the PC sync calls /api/sync only
     ("/api/undo", "analytics.undo"),
     ("/api/alerts", "system.settings"),
     ("/api/label-reader/corrections", "recent.corrections"),
@@ -446,6 +520,27 @@ def _match_subpath(rest: str, rules: tuple[tuple[str, str], ...], default: str) 
     return default
 
 
+# The printer routes' keys by the fixed segment after the printer id (`/api/printers/<id>/<segment>/...`).
+_PRINTER_SEGMENTS: dict[str, str] = {
+    "camera": "printers.camera",
+    "camera.mjpeg": "printers.camera",
+    "slots": "printers.slots",
+    "auto": "printers.slots",            # auto/choose, auto/cancel
+    "control": "printers.control",
+    "command": "printers.control",
+    "pause": "printers.control",
+    "resume": "printers.control",
+    "stop": "printers.control",
+}
+
+
+def _printer_permission(rest: str) -> str:
+    """The key of a printer route from what follows its base path: `/<id>/<segment>/...`. Only the segment after the
+    id counts, never text inside the id (ids are slugs of the owner's names: "camera-lab", "stopwatch")."""
+    parts = rest.strip("/").split("/")
+    return _PRINTER_SEGMENTS.get(parts[1] if len(parts) > 1 else "", "printers.manage")
+
+
 def route_permission(method: str, path: str) -> tuple[str, int] | None:
     """Map an HTTP method and path under `/setup/api/*`, `/api/*`, or `/intake/api/*` to `(fn_key, RO|RW)`."""
     clean_path = (path or "").split("?", 1)[0]
@@ -460,8 +555,12 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         return ("enterprise.audit", RO)
     if clean_path == "/setup/api/export/enterprise_activity.csv":
         return ("enterprise.audit", RO)
-    if clean_path == "/setup/api/job/log":
-        return ("system.logs", RO)
+    if clean_path == "/setup/api/job/log":       # the whole job log: not for every reader of the logs
+        return ("system.logs", RW)
+    if clean_path == "/setup/api/flash/provision":   # it issues a reader token, as /setup/api/readers does
+        return ("devices.readers", RW)
+    if clean_path == "/setup/api/languages" or clean_path.startswith("/setup/api/languages/"):
+        return ("spools.inventory", RO) if need == RO else ("system.settings", RW)   # install / remove a pack
     if clean_path == "/setup/api/restore" or clean_path.startswith("/setup/api/restore/"):
         return ("system.backups", RW)
     if clean_path in ("/api/info", "/api/health", "/api/hub", "/api/status", "/intake/api/hub", "/intake/api/health", "/setup/api/overview"):
@@ -501,43 +600,9 @@ def route_permission(method: str, path: str) -> tuple[str, int] | None:
         if clean_path == prefix or clean_path.startswith(prefix + "/"):
             return (fn_key, need)
 
-    if clean_path == "/intake/api/printers" or clean_path.startswith("/intake/api/printers/"):
-        if clean_path.startswith("/intake/api/printers/"):
-            return (
-                _match_subpath(
-                    clean_path,
-                    (
-                        ("/camera", "printers.camera"),
-                        ("/slots", "printers.slots"),
-                        ("/auto/choose", "printers.slots"),
-                        ("/auto/cancel", "printers.slots"),
-                        ("/command", "printers.control"),
-                    ),
-                    "printers.manage",
-                ),
-                need,
-            )
-        return ("printers.manage", need)
-
-    if clean_path.startswith(("/api/printers", "/setup/api/printers")):
-        return (
-            _match_subpath(
-                clean_path,
-                (
-                    ("/camera", "printers.camera"),
-                    ("/slots", "printers.slots"),
-                    ("/auto/choose", "printers.slots"),
-                    ("/auto/cancel", "printers.slots"),
-                    ("/control", "printers.control"),
-                    ("/command", "printers.control"),
-                    ("/pause", "printers.control"),
-                    ("/resume", "printers.control"),
-                    ("/stop", "printers.control"),
-                ),
-                "printers.manage",
-            ),
-            need,
-        )
+    for base in ("/intake/api/printers", "/api/printers", "/setup/api/printers"):
+        if clean_path.startswith(base):
+            return (_printer_permission(clean_path[len(base):]), need)
 
     if clean_path.startswith(("/api/spools", "/setup/api/spools")):
         return (

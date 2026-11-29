@@ -496,7 +496,7 @@ def routes(page) -> list[tuple]:
         pol_arg = body.get("policy")
         sections_arg = {
             k: body[k]
-            for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network")
+            for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")
             if k in body and body[k] is not None
         }
         if toggles is None and pol_arg is None and not sections_arg:
@@ -534,7 +534,7 @@ def routes(page) -> list[tuple]:
                     )
                 ):
                     raise Refused(403, "only administrators may change security-critical toggles")
-            restricted_sections = {"password", "sessions", "ldap", "saml", "oidc", "network", "siem", "acme"}
+            restricted_sections = {"password", "sessions", "ldap", "saml", "oidc", "network", "siem", "acme", "devices"}
             if any(k in restricted_sections for k in sections_arg) or (
                 isinstance(pol_arg, dict) and any(k in restricted_sections and pol_arg[k] is not None for k in pol_arg)
             ):

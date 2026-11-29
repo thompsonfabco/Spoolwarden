@@ -1209,7 +1209,7 @@ _SECURITY_CRITICAL_TOGGLES = frozenset({
     "mtls_enabled", "cert_management", "acme_enabled",
 })
 _SECURITY_CRITICAL_SECTIONS = frozenset({
-    "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network",
+    "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices",
 })
 _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "enterprise_get": ("enterprise.toggles", _RO),

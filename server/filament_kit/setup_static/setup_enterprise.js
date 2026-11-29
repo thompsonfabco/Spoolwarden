@@ -282,6 +282,13 @@ function entOverviewPanel(data, out) {
   const maxAgeDays = entNumField("ent_pol_max_age_days", "max_age_days", pwPol.max_age_days ?? 0, 0);
   const ipRateMax = entNumField("ent_pol_ip_rate_max", "ip_rate_max", pwPol.ip_rate_max ?? 20, 1);
   const ipRateWin = entNumField("ent_pol_ip_rate_window_s", "ip_rate_window_s", pwPol.ip_rate_window_s ?? 300, 1);
+  // The role of devices paired before multi-user login, when "Allow legacy device tokens" lets them in
+  const devPol = policy.devices || {};
+  const legacyIds = Object.keys((data.rbac && data.rbac.builtin_roles) || {});
+  const curLegacy = devPol.legacy_role || "sync";
+  if (!legacyIds.includes(curLegacy)) legacyIds.push(curLegacy);
+  const legacyRole = SW.field({ label: SW.t("ent_pol_legacy_role"), hint: SW.t("ent_pol_legacy_role_hint"),
+    name: "legacy_role", type: "select", value: curLegacy, options: legacyIds.map((id) => ({ value: id, label: id })) });
 
   const collectPolicy = () => ({
     ...policy,
@@ -298,6 +305,7 @@ function entOverviewPanel(data, out) {
       ip_rate_max: Number(ipRateMax._control.value),
       ip_rate_window_s: Number(ipRateWin._control.value),
     },
+    devices: { ...devPol, legacy_role: legacyRole._control.value },
   });
 
   const saveBtn = SW.btn(SW.t("common_save"), { cls: "btn--primary", run: () => {
@@ -445,7 +453,8 @@ function entOverviewPanel(data, out) {
       box),
     h("section", { class: "card" },
       h("h2", {}, SW.t("ent_policy_title")),
-      h("div", { class: "ent__form" }, clientAbsS, maxSessions, historyCount, checkCommon, maxAgeDays, ipRateMax, ipRateWin),
+      h("div", { class: "ent__form" }, clientAbsS, maxSessions, historyCount, checkCommon, maxAgeDays, ipRateMax, ipRateWin,
+        legacyRole),
       h("div", { class: "ent__actions" }, savePolBtn, revokeAllBtn),
       polBox),
     h("div", { class: "ent__grid" },
