@@ -6295,6 +6295,8 @@ def _cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
+        from .enterprise import root_mfa
+        root_mfa.clear(target["id"])            # the root helper's own copy of the factor goes too (I15)
         sessions.revoke_user_sessions(target["id"])
         sessions.clear_seals(target["id"])
         _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
@@ -6326,7 +6328,10 @@ def _cmd_enterprise(args) -> int:
         stop = _confirm("Rotate the enterprise secrets master key?", "rotating the master key", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
+        from .enterprise import root_mfa
+        held = root_mfa.decrypt_all()           # the root helper's copy of the second factors, under the new key too
         count = users.rotate_secrets_master_key()
+        count += root_mfa.encrypt_all(held)
         _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
         output.emit({"rotated": True, "secrets_count": count})
         output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")

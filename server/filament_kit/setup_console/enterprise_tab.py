@@ -2774,6 +2774,15 @@ def _auth_endpoints(page) -> list[tuple]:
                 json_extra = {"ok": True, "user": pub_user, **({"must_change_password": True} if must_change else {})}
             return _pkce_consent_reply(pub_user, client_type, code_challenge, redirect_uri, pkce_state, json_extra)
 
+        if (challenge.get("auth_method") or "local") == "local":
+            # I15: the root helper checks the same code against its own copy before this sign-in's session may be
+            # sealed; refused, the sign-in still works here but reaches no root operation
+            try:
+                await page._helper({"op": "enterprise_auth_mfa", "user_id": pub_user["id"],
+                                    "mfa_code": code_or_recovery})
+            except Refused as e:
+                log.warning("setup helper did not confirm the second factor of user %s (%s)", pub_user["id"],
+                            e.status)
         raw_token, sess = await anyio.to_thread.run_sync(
             lambda: sessions.create_session(
                 pub_user,

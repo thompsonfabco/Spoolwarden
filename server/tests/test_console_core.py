@@ -1041,7 +1041,7 @@ def test_helper_ops_are_the_closed_list():
                                      "trust_status", "trust_add", "trust_list", "trust_rename", "trust_revoke",
                                      "trust_revoke_all", "trust_enabled", "reader_usb", "port_change", "report_open",
                                      "enterprise_get", "enterprise_policy_set", "enterprise_user_op",
-                                     "enterprise_role_op", "enterprise_secret_set", "enterprise_auth_local",
+                                     "enterprise_role_op", "enterprise_secret_set", "enterprise_auth_local", "enterprise_auth_mfa",
                                      "enterprise_change_password", "enterprise_mfa_reset",
                                      "enterprise_mfa_set", "enterprise_scim_op", "enterprise_saml_sp_key",
                                      "enterprise_service_account_op",
