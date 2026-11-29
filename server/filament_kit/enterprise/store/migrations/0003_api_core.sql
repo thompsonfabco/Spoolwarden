@@ -546,6 +546,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+  v_iss text;
   v_rows integer;
 BEGIN
   IF (SELECT ctx.task()) NOT IN ('signin', 'maintenance') THEN
@@ -568,9 +569,23 @@ BEGIN
          AND s.saml_name_id = p_name_id_or_sid;
     END IF;
   ELSE
+    -- An OIDC sid is only unique per provider: end only sessions of accounts at the current policy's OIDC issuer.
+    SELECT rtrim(ss.issuer, '/') INTO v_iss
+      FROM policy.source_setting ss
+     WHERE ss.source = 'oidc'
+       AND ss.version = (SELECT max(d.version) FROM policy.document d);
+    IF v_iss IS NULL OR v_iss = '' THEN
+      RETURN 0;
+    END IF;
     DELETE FROM auth.session s
      WHERE s.auth_method = 'oidc'
-       AND s.oidc_sid = p_name_id_or_sid;
+       AND s.oidc_sid = p_name_id_or_sid
+       AND s.user_id IN (
+         SELECT u.id
+           FROM identity.app_user u
+          WHERE u.source = 'oidc'
+            AND u.issuer IN (v_iss, v_iss || '/')
+       );
   END IF;
 
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -578,9 +593,11 @@ BEGIN
 END
 $$;
 
--- OIDC back-channel logout: the kit verified the logout token with its pinned JWKS; this ends the sessions of the
--- account the token names. Only source = 'oidc' accounts of the current policy's OIDC issuer.
-CREATE FUNCTION api.session_revoke_by_subject(p_issuer text, p_subject text)
+-- OIDC back-channel logout: the kit verified the logout token with its pinned JWKS; this ends the sessions the token
+-- names, only ever of source = 'oidc' accounts of the current policy's OIDC issuer (Back-Channel Logout 1.0 section 2.4).
+-- sub alone: every session of that account. sid alone: the oidc sessions with that sid. Both: that account's sessions
+-- with that sid, plus its sessions stored without a sid (they cannot be told apart, so they end too).
+CREATE FUNCTION api.session_revoke_by_subject(p_issuer text, p_subject text, p_sid text DEFAULT '')
 RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -588,13 +605,15 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_iss text;
+  v_sub text := coalesce(p_subject, '');
+  v_sid text := coalesce(p_sid, '');
   v_rows integer;
 BEGIN
   IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
-  IF p_issuer IS NULL OR p_issuer = '' OR p_subject IS NULL OR p_subject = '' THEN
+  IF p_issuer IS NULL OR p_issuer = '' OR (v_sub = '' AND v_sid = '') THEN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
@@ -606,14 +625,27 @@ BEGIN
     RETURN 0;
   END IF;
 
-  DELETE FROM auth.session s
-   WHERE s.user_id IN (
-     SELECT u.id
-       FROM identity.app_user u
-      WHERE u.source = 'oidc'
-        AND u.issuer IN (v_iss, v_iss || '/')
-        AND u.subject = p_subject
-   );
+  IF v_sub = '' THEN
+    DELETE FROM auth.session s
+     WHERE s.auth_method = 'oidc'
+       AND s.oidc_sid = v_sid
+       AND s.user_id IN (
+         SELECT u.id
+           FROM identity.app_user u
+          WHERE u.source = 'oidc'
+            AND u.issuer IN (v_iss, v_iss || '/')
+       );
+  ELSE
+    DELETE FROM auth.session s
+     WHERE s.user_id IN (
+       SELECT u.id
+         FROM identity.app_user u
+        WHERE u.source = 'oidc'
+          AND u.issuer IN (v_iss, v_iss || '/')
+          AND u.subject = v_sub
+     )
+       AND (v_sid = '' OR s.oidc_sid IN (v_sid, ''));
+  END IF;
 
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows;
@@ -1956,7 +1988,7 @@ GRANT EXECUTE ON FUNCTION
   api.session_revoke(text),
   api.session_revoke_user(text, text),
   api.session_revoke_by_sid(text, text, text),
-  api.session_revoke_by_subject(text, text),
+  api.session_revoke_by_subject(text, text, text),
   api.revocation_note(text),
   api.revoked_at(text),
   api.pending_put(bytea, text, text, text, inet, text, text, text, text, text[], boolean, text[], integer),

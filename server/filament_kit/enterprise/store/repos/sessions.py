@@ -453,9 +453,10 @@ def revoke_by_sid(
     return int(row[0]) if row else 0
 
 
-def revoke_by_subject(tx: Tx, issuer: str, subject: str) -> int:
-    """Revoke the sessions of the OIDC account (current policy issuer) named by issuer and subject. Handle: W."""
-    tx.cur.execute("SELECT api.session_revoke_by_subject(%s, %s)", (issuer, subject))
+def revoke_by_subject(tx: Tx, issuer: str, subject: str, sid: str = "") -> int:
+    """Revoke OIDC sessions named by a back-channel logout token (sub and/or sid), only of accounts at the current
+    policy issuer; with both, only that account's sessions with that sid (or stored without one). Handle: W."""
+    tx.cur.execute("SELECT api.session_revoke_by_subject(%s, %s, %s)", (issuer, subject, sid))
     row = tx.cur.fetchone()
     return int(row[0]) if row else 0
 
