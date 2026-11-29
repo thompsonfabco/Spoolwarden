@@ -209,7 +209,11 @@ def fix(path, path_key: str | None = None) -> Perm | None:
     if _is_root():
         uid, gid = ids(perm)
         if uid != -1 or gid != -1:
-            safe_fs.change(path, uid=uid, gid=gid)
+            try:
+                safe_fs.change(path, uid=uid, gid=gid)
+            except PermissionError:             # as in apply: only a process that is not really root goes on
+                if safe_fs.really_root():
+                    raise
     safe_fs.change(path, mode=perm.mode)
     return perm
 
