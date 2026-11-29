@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from filament_kit import apply, cli, config, modules, release, updates
 from filament_kit.profiles import statexml
 from step_lines import sentences
-from test_release import FakeRelease
+from test_release import FakeRelease, make_tarball
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -195,7 +195,7 @@ def test_update_installs_and_keeps_the_previous(env, srv, key, capsys):
     srv.add("1.1.0")
     run = Runner()
     assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=run, now=1000.0) == 0
-    assert run.installed == ["filament-kit-1.1.0"]
+    assert run.installed == ["spoolwarden-1.1.0"]
     st = _state(env)
     assert st["previous"] == "1.0.0" and st["held"] is None and st["last_ok_at"] == 1000.0
     kept = sorted(p.name for p in (env / "opt/releases").iterdir() if p.is_dir())
@@ -246,9 +246,9 @@ def test_install_failing_halfway_reinstalls_the_running_version(env, srv, key, s
     srv.add("1.0.0")
     srv.add("1.1.0")
     updates._write_state(previous="0.9.0")
-    run = Runner(rc={"filament-kit-1.1.0": 7})
+    run = Runner(rc={"spoolwarden-1.1.0": 7})
     assert updates.update(_cfg(env, on=_on()), fetcher=srv.fetcher(), run=run, now=50.0) == 1
-    assert run.installed == ["filament-kit-1.1.0", "filament-kit-1.0.0"]
+    assert run.installed == ["spoolwarden-1.1.0", "spoolwarden-1.0.0"]
     # the failed attempt started the units again before the reinstall stopped them once more
     i = run.cmds.index(["bash", run.cmds[2][1]])
     assert run.cmds[i + 1:i + 3] == START
@@ -261,9 +261,28 @@ def test_previous_is_recorded_before_the_install(env, srv, key):
     srv.add("1.0.0")
     srv.add("1.1.0")
     seen = []
-    run = Runner(rc={"filament-kit-1.1.0": lambda: seen.append(updates._read_state().get("previous")) or 0})
+    run = Runner(rc={"spoolwarden-1.1.0": lambda: seen.append(updates._read_state().get("previous")) or 0})
     assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=run) == 0
     assert seen == ["1.0.0"]
+
+
+def test_update_from_an_old_named_release_and_rollback_to_it(env, srv, key, monkeypatch):
+    """A release after 0.6.12 carries spoolwarden-<v>.tar.gz only; the running release's own copy may still be
+    filament-kit-<v>.tar.gz. Both are kept, and the rollback installs the old-named one."""
+    srv.add("1.0.0", brand="filament-kit", tarball=make_tarball("1.0.0", top="filament-kit-1.0.0"))
+    srv.add("1.1.0")
+    assert sorted(srv.by_ver["1.1.0"].files) == ["SHA256SUMS", "SHA256SUMS.sig", "spoolwarden-1.1.0.tar.gz"]
+    cfg = _cfg(env)
+    run = Runner()
+    assert updates.update(cfg, fetcher=srv.fetcher(), run=run) == 0
+    assert run.installed == ["spoolwarden-1.1.0"]
+    store = env / "opt" / "releases"
+    assert sorted(os.listdir(store / "1.1.0")) == ["SHA256SUMS", "SHA256SUMS.sig", "spoolwarden-1.1.0.tar.gz"]
+    assert sorted(os.listdir(store / "1.0.0")) == ["SHA256SUMS", "SHA256SUMS.sig", "filament-kit-1.0.0.tar.gz"]
+    monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
+    run = Runner()
+    assert updates.rollback(cfg, run=run) == 0
+    assert run.installed == ["filament-kit-1.0.0"]
 
 
 def test_both_failing_keeps_previous_and_says_how_to_roll_back(env, srv, key, systemd, monkeypatch, capsys):
@@ -272,21 +291,21 @@ def test_both_failing_keeps_previous_and_says_how_to_roll_back(env, srv, key, sy
     cfg = _cfg(env, on=_on())
     run = Runner(rc=9)
     assert updates.update(cfg, fetcher=srv.fetcher(), run=run) == 1
-    assert run.installed == ["filament-kit-1.1.0", "filament-kit-1.0.0"]
+    assert run.installed == ["spoolwarden-1.1.0", "spoolwarden-1.0.0"]
     assert run.cmds[-2:] == START
     assert updates._read_state()["previous"] == "1.0.0"
     assert "sudo spoolwarden update --rollback" in capsys.readouterr().err
     # the rollback afterwards works (this process may still report the old version after a half-done install)
     run = Runner()
     assert updates.rollback(cfg, run=run) == 0
-    assert run.installed == ["filament-kit-1.0.0"]
+    assert run.installed == ["spoolwarden-1.0.0"]
 
 
 def test_failed_version_is_not_retried_daily(env, srv, key):
     srv.add("1.0.0")
     srv.add("1.1.0")
     cfg = _cfg(env)
-    run = Runner(rc={"filament-kit-1.1.0": 1})
+    run = Runner(rc={"spoolwarden-1.1.0": 1})
     assert updates.update(cfg, scheduled=True, fetcher=srv.fetcher(), run=run, now=0.0) == 1
     run = Runner()
     for day in (1, 2, 3):
@@ -295,17 +314,17 @@ def test_failed_version_is_not_retried_daily(env, srv, key):
     # a newer release is tried, and clears the mark
     srv.add("1.2.0")
     assert updates.update(cfg, scheduled=True, fetcher=srv.fetcher(), run=run, now=4 * 86400.0) == 0
-    assert run.installed == ["filament-kit-1.2.0"] and updates._read_state()["failed"] is None
+    assert run.installed == ["spoolwarden-1.2.0"] and updates._read_state()["failed"] is None
 
 
 def test_manual_update_retries_a_failed_version(env, srv, key):
     srv.add("1.0.0")
     srv.add("1.1.0")
     cfg = _cfg(env)
-    assert updates.update(cfg, fetcher=srv.fetcher(), run=Runner(rc={"filament-kit-1.1.0": 1})) == 1
+    assert updates.update(cfg, fetcher=srv.fetcher(), run=Runner(rc={"spoolwarden-1.1.0": 1})) == 1
     run = Runner()
     assert updates.update(cfg, fetcher=srv.fetcher(), run=run) == 0
-    assert run.installed == ["filament-kit-1.1.0"] and updates._read_state()["failed"] is None
+    assert run.installed == ["spoolwarden-1.1.0"] and updates._read_state()["failed"] is None
 
 
 def test_run_raising_oserror_starts_the_units_again(env, srv, key, systemd):
@@ -382,7 +401,7 @@ def test_killed_install_is_marked_failed_and_not_retried_by_the_timer(env, srv, 
     srv.add("1.0.0")
     srv.add("1.1.0")
     cfg = _cfg(env)
-    run = Runner(rc={"filament-kit-1.1.0": _term if kill == "sigterm" else RuntimeError("boom")})
+    run = Runner(rc={"spoolwarden-1.1.0": _term if kill == "sigterm" else RuntimeError("boom")})
     with pytest.raises(SystemExit if kill == "sigterm" else RuntimeError):
         updates.update(cfg, scheduled=True, fetcher=srv.fetcher(), run=run, now=100.0)
     st = updates._read_state()
@@ -390,7 +409,7 @@ def test_killed_install_is_marked_failed_and_not_retried_by_the_timer(env, srv, 
     run = Runner()
     assert updates.update(cfg, scheduled=True, fetcher=srv.fetcher(), run=run, now=100.0 + 86400) == 0
     assert run.cmds == []
-    assert updates.rollback(cfg, run=run) == 0 and run.installed == ["filament-kit-1.0.0"]
+    assert updates.rollback(cfg, run=run) == 0 and run.installed == ["spoolwarden-1.0.0"]
 
 
 def test_refused_unpack_keeps_previous_as_it_was(env, srv, key, systemd, monkeypatch, capsys):
@@ -445,7 +464,7 @@ def test_scheduled_needs_the_module_and_a_due_check(env, srv, key, capsys):
     assert updates.update(cfg, scheduled=True, fetcher=srv.fetcher(), run=run, now=1000.0 + 3600) == 0
     assert "not due" in capsys.readouterr().out and run.cmds == []
     assert updates.update(cfg, scheduled=True, fetcher=srv.fetcher(), run=run, now=1000.0 + 21 * 3600) == 0
-    assert run.installed == ["filament-kit-1.1.0"]
+    assert run.installed == ["spoolwarden-1.1.0"]
 
 
 def test_weekly_schedule(env, srv, key):
@@ -498,7 +517,7 @@ def test_rollback_reinstalls_the_previous_and_holds_the_newer(env, srv, key, mon
     monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
     run = Runner()
     assert updates.rollback(cfg, run=run) == 0
-    assert run.installed == ["filament-kit-1.0.0"]
+    assert run.installed == ["spoolwarden-1.0.0"]
     assert _state(env)["held"] == "1.1.0" and _state(env)["previous"] is None
     # the timer leaves the rolled-back version alone; by hand it installs
     monkeypatch.setattr(updates, "current_version", lambda: "1.0.0")
@@ -507,7 +526,7 @@ def test_rollback_reinstalls_the_previous_and_holds_the_newer(env, srv, key, mon
     assert updates.update(cfg, scheduled=True, fetcher=srv.fetcher(), run=run, now=10 ** 6) == 0
     assert run.cmds == [] and "rolled back" in capsys.readouterr().out
     assert updates.update(cfg, fetcher=srv.fetcher(), run=run) == 0
-    assert run.installed == ["filament-kit-1.1.0"] and _state(env)["held"] is None
+    assert run.installed == ["spoolwarden-1.1.0"] and _state(env)["held"] is None
 
 
 def test_rollback_without_a_kept_version(env, key, capsys):
@@ -520,7 +539,7 @@ def test_rollback_refuses_a_changed_copy(env, srv, key, monkeypatch, capsys):
     srv.add("1.1.0")
     cfg = _cfg(env)
     assert updates.update(cfg, fetcher=srv.fetcher(), run=Runner()) == 0
-    tar = env / "opt/releases/1.0.0/filament-kit-1.0.0.tar.gz"
+    tar = env / "opt/releases/1.0.0/spoolwarden-1.0.0.tar.gz"
     tar.write_bytes(tar.read_bytes() + b"x")
     monkeypatch.setattr(updates, "current_version", lambda: "1.1.0")
     run = Runner()
@@ -596,7 +615,7 @@ def _updated_to_1_1_0(env, srv, monkeypatch):
 def test_rollback_removes_the_units_only_the_newer_version_ships(env, srv, key, systemd, unit_dir, monkeypatch, capsys):
     cfg = _updated_to_1_1_0(env, srv, monkeypatch)
     (unit_dir / "someone-elses.service").write_text("[Unit]\n")
-    run = Runner({"filament-kit-1.0.0": _ships_then(env, 0, "filament-kit.service")})
+    run = Runner({"spoolwarden-1.0.0": _ships_then(env, 0, "filament-kit.service")})
     assert updates.rollback(cfg, run=run) == 0
     assert sorted(p.name for p in unit_dir.iterdir()) == ["filament-kit.service", "someone-elses.service"]
     assert ["systemctl", "disable", "--now", "filament-kit-new.timer"] in run.cmds
@@ -608,7 +627,7 @@ def test_rollback_removes_the_units_only_the_newer_version_ships(env, srv, key, 
 def test_rollback_never_stops_a_template_it_may_be_running_in(env, srv, key, systemd, unit_dir, monkeypatch):
     """The setup page's rollback runs inside filament-kit-setup-job@rollback.service: its file goes, it runs on."""
     cfg = _updated_to_1_1_0(env, srv, monkeypatch)
-    run = Runner({"filament-kit-1.0.0": _ships_then(env, 0, "filament-kit.service")})
+    run = Runner({"spoolwarden-1.0.0": _ships_then(env, 0, "filament-kit.service")})
     assert updates.rollback(cfg, run=run) == 0
     assert ["systemctl", "disable", "filament-kit-job@.service"] in run.cmds
     assert ["systemctl", "disable", "--now", "filament-kit-job@.service"] not in run.cmds
@@ -618,14 +637,14 @@ def test_rollback_never_stops_a_template_it_may_be_running_in(env, srv, key, sys
 
 def test_failed_rollback_removes_no_unit(env, srv, key, systemd, unit_dir, monkeypatch):
     cfg = _updated_to_1_1_0(env, srv, monkeypatch)
-    run = Runner({"filament-kit-1.0.0": _ships_then(env, 1, "filament-kit.service")})
+    run = Runner({"spoolwarden-1.0.0": _ships_then(env, 1, "filament-kit.service")})
     assert updates.rollback(cfg, run=run) == 1
     assert (unit_dir / "filament-kit-new.timer").exists() and (unit_dir / "filament-kit-job@.service").exists()
 
 
 def test_rollback_with_the_same_units_reloads_nothing(env, srv, key, systemd, unit_dir, monkeypatch):
     cfg = _updated_to_1_1_0(env, srv, monkeypatch)
-    run = Runner({"filament-kit-1.0.0": _ships_then(env, 0, *NEWER_UNITS)})
+    run = Runner({"spoolwarden-1.0.0": _ships_then(env, 0, *NEWER_UNITS)})
     assert updates.rollback(cfg, run=run) == 0
     assert ["systemctl", "daemon-reload"] not in run.cmds
     assert (unit_dir / "filament-kit-new.timer").exists()
@@ -638,7 +657,7 @@ def test_rollback_leaving_no_unit_list_removes_nothing(env, srv, key, systemd, u
     def install():
         shutil.rmtree(env / "opt" / "resources")
         return 0
-    assert updates.rollback(cfg, run=Runner({"filament-kit-1.0.0": install})) == 0
+    assert updates.rollback(cfg, run=Runner({"spoolwarden-1.0.0": install})) == 0
     assert (unit_dir / "filament-kit-new.timer").exists()
 
 
@@ -651,7 +670,7 @@ def test_a_unit_that_cannot_be_removed_only_warns(env, srv, key, systemd, unit_d
             raise PermissionError("read-only")
         return real(self, *a, **kw)
     monkeypatch.setattr(Path, "unlink", unlink)
-    run = Runner({"filament-kit-1.0.0": _ships_then(env, 0, "filament-kit.service")})
+    run = Runner({"spoolwarden-1.0.0": _ships_then(env, 0, "filament-kit.service")})
     assert updates.rollback(cfg, run=run) == 0
     err = capsys.readouterr().err
     assert "filament-kit-new.timer" in err and "warning" in err
@@ -662,10 +681,10 @@ def test_failed_update_put_back_removes_what_the_failed_version_added(env, srv, 
     srv.add("1.0.0")
     srv.add("1.1.0")
     _ship(env, "filament-kit.service")
-    run = Runner({"filament-kit-1.1.0": _ships_then(env, 1, "filament-kit.service", "filament-kit-new.timer"),
-                  "filament-kit-1.0.0": _ships_then(env, 0, "filament-kit.service")})
+    run = Runner({"spoolwarden-1.1.0": _ships_then(env, 1, "filament-kit.service", "filament-kit-new.timer"),
+                  "spoolwarden-1.0.0": _ships_then(env, 0, "filament-kit.service")})
     assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=run) == 1
-    assert run.installed == ["filament-kit-1.1.0", "filament-kit-1.0.0"]
+    assert run.installed == ["spoolwarden-1.1.0", "spoolwarden-1.0.0"]
     assert not (unit_dir / "filament-kit-new.timer").exists()
     assert (unit_dir / "filament-kit.service").exists()
 
@@ -674,14 +693,14 @@ def test_an_update_removes_no_unit(env, srv, key, systemd, unit_dir):
     srv.add("1.0.0")
     srv.add("1.1.0")
     _ship(env, "filament-kit.service", "filament-kit-new.timer")
-    run = Runner({"filament-kit-1.1.0": _ships_then(env, 0, "filament-kit.service")})
+    run = Runner({"spoolwarden-1.1.0": _ships_then(env, 0, "filament-kit.service")})
     assert updates.update(_cfg(env), fetcher=srv.fetcher(), run=run) == 0
     assert (unit_dir / "filament-kit-new.timer").exists()
 
 
 def test_no_systemd_touches_no_unit_file(env, srv, key, unit_dir, monkeypatch):
     cfg = _updated_to_1_1_0(env, srv, monkeypatch)
-    run = Runner({"filament-kit-1.0.0": _ships_then(env, 0, "filament-kit.service")})
+    run = Runner({"spoolwarden-1.0.0": _ships_then(env, 0, "filament-kit.service")})
     assert updates.rollback(cfg, run=run) == 0
     assert (unit_dir / "filament-kit-new.timer").exists()
 

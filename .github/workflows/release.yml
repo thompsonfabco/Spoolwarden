@@ -141,12 +141,12 @@ jobs:
           FK_LIBRARY_SRC: ${{ github.workspace }}/filament-library
         run: |
           bash tools/make_release.sh
-          tarball="dist/filament-kit-$VERSION.tar.gz"
+          tarball="dist/spoolwarden-$VERSION.tar.gz"
           # Gradle names an unsigned release build app-release-unsigned.apk: this file is the signed one.
           apk="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$tarball" || { echo "::error::$tarball was not built"; exit 1; }
           test -f "$apk" || { echo "::error::no signed APK at $apk"; exit 1; }
-          tar -xzOf "$tarball" "filament-kit-$VERSION/app/filament-kit.apk" > "$RUNNER_TEMP/staged.apk"
+          tar -xzOf "$tarball" "spoolwarden-$VERSION/app/filament-kit.apk" > "$RUNNER_TEMP/staged.apk"
           cmp "$apk" "$RUNNER_TEMP/staged.apk" || { echo "::error::the tarball's app/filament-kit.apk is not this build"; exit 1; }
           cp "$apk" dist/filament-kit.apk
 
@@ -158,7 +158,7 @@ jobs:
         with:
           name: server
           path: |
-            dist/filament-kit-${{ needs.version.outputs.version }}.tar.gz
+            dist/spoolwarden-${{ needs.version.outputs.version }}.tar.gz
             dist/filament-kit.apk
             dist/bambu_hardware.xml
             dist/klipper_hardware.xml
@@ -318,7 +318,7 @@ jobs:
             exit 1
           fi
           cp get.sh dist/get.sh
-          assets="filament-kit-$VERSION.tar.gz filament-kit.apk filament-kit-sync-setup-$VERSION.exe filament-kit-sync-linux-x86_64-$VERSION.tar.gz get.sh bambu_hardware.xml klipper_hardware.xml fk-printer-pack.tar.gz library.tar.gz"
+          assets="spoolwarden-$VERSION.tar.gz filament-kit.apk filament-kit-sync-setup-$VERSION.exe filament-kit-sync-linux-x86_64-$VERSION.tar.gz get.sh bambu_hardware.xml klipper_hardware.xml fk-printer-pack.tar.gz library.tar.gz"
           (cd dist && sha256sum $assets > SHA256SUMS)
           # refuses (and writes no signature) when the key does not match PUBKEY in release.py
           python tools/sign_release.py sign dist/SHA256SUMS
@@ -353,7 +353,7 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ steps.pre.outputs.prerelease }}
           make_latest: ${{ steps.pre.outputs.make_latest }}
-          # from the sums step: dist/filament-kit-<version>.tar.gz, dist/filament-kit.apk,
+          # from the sums step: dist/spoolwarden-<version>.tar.gz, dist/filament-kit.apk,
           # dist/filament-kit-sync-setup-<version>.exe, dist/filament-kit-sync-linux-x86_64-<version>.tar.gz,
           # dist/get.sh, dist/bambu_hardware.xml, dist/klipper_hardware.xml, dist/fk-printer-pack.tar.gz,
           # dist/library.tar.gz (when built), dist/SHA256SUMS and dist/SHA256SUMS.sig

@@ -173,9 +173,9 @@ Standard library only, no package imports: get.sh carries this file verbatim (be
 kept in step by `tools/sign_release.py sync-get`) and runs it with the system python3 before anything is
 installed; the updater (`filament_kit.updates`) imports it.
 
-A release holds the tarball `filament-kit-<version>.tar.gz`, `SHA256SUMS` (sha256sum lines for every asset) and
-`SHA256SUMS.sig` (base64 of the ed25519 signature of SHA256SUMS, made by release CI with the secret
-FK_RELEASE_KEY). The signature is checked with PUBKEY below before the tarball is downloaded, then the tarball's
+A release holds the tarball `spoolwarden-<version>.tar.gz` (`filament-kit-<version>.tar.gz` up to 0.6.12, still
+read), `SHA256SUMS` (sha256sum lines for every asset) and `SHA256SUMS.sig` (base64 of the ed25519 signature of
+SHA256SUMS, made by release CI with the secret FK_RELEASE_KEY). The signature is checked with PUBKEY below before the tarball is downloaded, then the tarball's
 hash against the signed list; anything that does not match is deleted and nothing is unpacked.
 
 A GitHub token (private repos; `--token-file` or FK_GITHUB_TOKEN) is sent only over https to TOKEN_HOSTS and
@@ -324,14 +324,16 @@ def parse_version(text: str) -> tuple[int, int, int]:
 
 
 def tarball_name(version: str) -> str:
+    """The name releases after 0.6.12 publish their tarball under (and its top folder, without .tar.gz)."""
     parse_version(version)
-    return f"filament-kit-{version}.tar.gz"
+    return f"spoolwarden-{version}.tar.gz"
 
 
 def tarball_names(version: str) -> tuple[str, str]:
-    """The names a release may carry its tarball under: the one the kit publishes, then the one after the rename."""
+    """The names a release may carry its tarball under: the one published since the rename, then the one of
+    0.6.12 and older (a pinned version or a rollback to such a release)."""
     parse_version(version)
-    return f"filament-kit-{version}.tar.gz", f"spoolwarden-{version}.tar.gz"
+    return f"spoolwarden-{version}.tar.gz", f"filament-kit-{version}.tar.gz"
 
 
 def parse_sums(data: bytes) -> dict[str, str]:
@@ -580,13 +582,13 @@ def _member_ok(m: tarfile.TarInfo, top: str) -> bool:
 
 def extract(tarball: Path, version: str, dest: Path) -> Path:
     """Unpack a verified tarball into `dest`; returns the folder holding install.sh. Only plain files and
-    folders under filament-kit-<version>/ (or spoolwarden-<version>/) are accepted."""
+    folders under spoolwarden-<version>/ (or filament-kit-<version>/, 0.6.12 and older) are accepted."""
     dest = Path(dest)
     with tarfile.open(tarball, "r:gz") as tf:
         members = tf.getmembers()
         first = PurePosixPath(members[0].name).parts[:1] if members else ()
-        top = (first[0] if first and first[0] in (f"filament-kit-{version}", f"spoolwarden-{version}")
-               else f"filament-kit-{version}")
+        top = (first[0] if first and first[0] in (f"spoolwarden-{version}", f"filament-kit-{version}")
+               else f"spoolwarden-{version}")
         bad = [m.name for m in members if not _member_ok(m, top)]
         if bad:
             raise ReleaseError(f"the tarball holds an unexpected entry {bad[0]!r}; nothing was installed")
