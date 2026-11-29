@@ -6160,18 +6160,24 @@ def _enterprise_devices(args) -> int:
 def _enterprise_key(args, sub: str) -> int:
     """`enterprise key-export --out FILE`, `key-import FILE` and `key-mode [auto|credential|file]` (root): the master
     key is in no backup (I14), so it moves to another host wrapped under a passphrase; where it is kept here (the
-    systemd credential or the key file, I13) the switch decides. Each change is an audit event."""
+    systemd credential or the key file, I13) the switch decides. Every key-mode change and every key-import attempt
+    is an audit event, whatever happens after it (written in a finally: a failed restart after the key moved is
+    still recorded)."""
     from .enterprise import secrets_store
     if sub == "key-mode":
         mode = getattr(args, "mode", None)
         if mode is not None:
+            failed = ""
             try:
                 secrets_store.set_key_mode_setting(mode)
                 apply.refresh_enterprise_key_mode()
             except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
-                _err_line(f"{e}")
+                failed = str(e) or type(e).__name__
+                _err_line(failed)
                 return 1
-            _enterprise_audit("enterprise.policy_changed", {"setting": "master_key_mode", "state": mode})
+            finally:
+                _enterprise_audit("enterprise.policy_changed", {"setting": "master_key_mode", "state": mode,
+                                                                "changes": f"failed: {failed}" if failed else None})
         setting = secrets_store.key_mode_setting()
         held = "credential" if secrets_store.credential_configured() else "file"
         output.emit({"key_mode": setting, "key_held_in": held})
@@ -6205,35 +6211,47 @@ def _enterprise_key(args, sub: str) -> int:
         output.result(f"Master key written to {dest} (root only, wrapped under the passphrase). Keep it and the "
                       "passphrase apart, off this Hub.")
         return 0
+    state, why = "import_refused", ""
     try:
-        with open(args.file, "rb") as fh:
-            blob = fh.read(secrets_store.EXPORT_MAX_BYTES + 1)
-    except OSError as e:
-        _err_line(f"{args.file}: {e.strerror or e}; nothing was changed")
-        return 1
-    try:
-        pw = secret_input.ask("Passphrase of the key file: ")
-    except EOFError:
-        return _input_ended()
-    try:
-        kek = secrets_store.unwrap_export(blob, pw)
-    except secrets_store.SecretsError as e:
-        _err_line(f"{e}")
-        return 1
-    stop = _confirm("Replace this Hub's enterprise master key with the one in the file? Secrets encrypted with the "
-                    "current key cannot be read afterwards.", "replacing the master key", yes=getattr(args, "yes", False))
-    if stop is not None:
-        return stop
-    try:
-        held = secrets_store.install_kek(kek)
-        apply.refresh_enterprise_key_mode()
-    except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
-        _err_line(f"{e}")
-        return 1
-    _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": "imported"})
-    output.emit({"imported": True, "key_held_in": held})
-    output.result("Master key imported; the Hub service was restarted with it.")
-    return 0
+        try:
+            with open(args.file, "rb") as fh:
+                blob = fh.read(secrets_store.EXPORT_MAX_BYTES + 1)
+        except OSError as e:
+            why = f"{args.file}: {e.strerror or e}"
+            _err_line(f"{why}; nothing was changed")
+            return 1
+        try:
+            pw = secret_input.ask("Passphrase of the key file: ")
+        except EOFError:
+            why = "no passphrase"
+            return _input_ended()
+        try:
+            kek = secrets_store.unwrap_export(blob, pw)
+        except secrets_store.SecretsError as e:
+            why = str(e)
+            _err_line(why)
+            return 1
+        stop = _confirm("Replace this Hub's enterprise master key with the one in the file? Secrets encrypted with "
+                        "the current key cannot be read afterwards.", "replacing the master key",
+                        yes=getattr(args, "yes", False))
+        if stop is not None:
+            state = "import_cancelled"
+            return stop
+        try:
+            state = "import_failed"
+            held = secrets_store.install_kek(kek)
+            state = "imported"              # the key is replaced: recorded whatever the restart does
+            apply.refresh_enterprise_key_mode()
+        except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
+            why = str(e) or type(e).__name__
+            _err_line(why)
+            return 1
+        output.emit({"imported": True, "key_held_in": held})
+        output.result("Master key imported; the Hub service was restarted with it.")
+        return 0
+    finally:
+        _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": state,
+                                                        "changes": f"failed: {why}" if why else None})
 
 
 def cmd_enterprise(args) -> int:

@@ -62,10 +62,16 @@ EXCLUDE = {
     # the reader's pending Wi-Fi answers (reader_flash.PENDING) or the enterprise master key, which moves to another
     # host only by `enterprise key-export` (I14)
     "etc/filament-kit": ("backup_password", "reader-setup.json", "reader-setup.xml", "enterprise/session_seals.xml",
-                         "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new"),
+                         "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
+                         "enterprise/key_mode"),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD),
 }
-EXCLUDE_GLOB = {"var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),)}
+# The master key's and the key-mode switch's files in every form a writer leaves them (`.new`, a crash's
+# `<name>.<pid>.<hex>.tmp`, the `.lock`): the key moves only by key-export, the switch changes only by the root
+# command line (I13, I14), so no backup holds one and no restore brings one back.
+KEY_FILES = re.compile(r"enterprise/(master\.key|key_mode)(\..*)?|enterprise/(master|key_mode)\.lock")
+EXCLUDE_GLOB = {"var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),),
+                "etc/filament-kit": (KEY_FILES,)}
 NAME = re.compile(r"(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\d{8}-\d{4}(-\d+)?-v\d+\.\d+\.\d+\.zip(\.enc)?")
 DAILY = re.compile(r"\d{4}-\d{2}-\d{2}\.tar\.gz(\.enc)?")
 PASSWORD_FILE = "backup_password"
@@ -1270,6 +1276,33 @@ def _master_key_bytes() -> bytes | None:
     return data if data.strip() else None
 
 
+KEY_MODE = "enterprise/key_mode"       # in etc/filament-kit: the I13 switch (secrets_store._key_mode_path)
+
+
+def _key_mode_bytes() -> bytes | None:
+    """The key-mode switch as it is now (None when it was never set)."""
+    from .enterprise import policy as ent_policy
+    try:
+        data = ent_policy._read_nofollow(config.paths().etc / KEY_MODE, max_bytes=64)
+    except OSError as e:
+        log.warning("restore: the enterprise key mode could not be read (%s)", e)
+        return None
+    return data or None
+
+
+def _carry_key_mode(kept: bytes | None) -> None:
+    """The folder swap took this Hub's key-mode switch with the old etc/ (a backup never holds one): put the same
+    bytes back, so the apply after the restore keeps the key where it is (never a credential turned into the key
+    file by a restore, I13)."""
+    if kept is None:
+        return
+    from .enterprise import policy as ent_policy
+    try:
+        ent_policy._write_atomic(config.paths().etc / KEY_MODE, kept, 0o600)
+    except OSError as e:
+        log.error("restore: could not put the enterprise key mode back (%s)", e)
+
+
 def _carry_master_key(m: Manifest, kept: bytes | None) -> None:
     """A backup without the master key (a plain zip or nightly leaves it out) keeps this Hub's: the folder swap took it
     away with the old etc/, and without it every enterprise secret and TOTP seed is unreadable (F-041). A backup that
@@ -1359,22 +1392,16 @@ def _open_encrypted_for_restore(
     password_file: Path | None = None,
     yes: bool = False,
     ask: Callable[[str], str] = input,
-    sidecar: Path | None = None,
+    job_password: str | None = None,
 ) -> tuple[Path, str]:
-    """Decrypt `enc_path` into `dec_dir / 'backup.zip'` and return `(decrypted_path, opening_password)`. `sidecar`:
-    the password file the root job left beside the upload (default: beside `enc_path`).
+    """Decrypt `enc_path` into `dec_dir / 'backup.zip'` and return `(decrypted_path, opening_password)`.
+    `job_password`: the one the page's unlock left for the root job (_take_job_password).
     Raises `backup_crypt.WrongPasswordOrDamaged` if no password opens it."""
     candidates: list[str] = []
     if password is not None:
         candidates.append(password)
-    sidecar = sidecar if sidecar is not None else enc_path.with_name(enc_path.name + ".password")
-    if sidecar.is_file():
-        try:
-            candidates.append(sidecar.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
-            pass
-        finally:
-            sidecar.unlink(missing_ok=True)
+    if job_password:
+        candidates.append(job_password)
     if password_file is not None:
         try:
             candidates.append(Path(password_file).read_text(encoding="utf-8").rstrip("\r\n"))
@@ -1403,6 +1430,47 @@ def _open_encrypted_for_restore(
     raise backup_crypt.WrongPasswordOrDamaged()
 
 
+JOB_UPLOAD = re.compile(r"\.restore-\d+\.zip")     # take_upload's name for the job's copy of the page's upload
+
+
+def _take_job_password(zip_path: Path) -> str | None:
+    """The password take_upload left beside the job's own copy of the upload (`.restore-<time>.zip.password`, in the
+    root-only backups folder), read and removed through that folder's descriptor. Only that one: a restore of a file
+    the administrator names elsewhere never reads or removes a file beside it."""
+    folder = backups_dir()
+    if not JOB_UPLOAD.fullmatch(zip_path.name) or os.path.abspath(zip_path.parent) != os.path.abspath(folder):
+        return None
+    name = zip_path.name + ".password"
+    if not safe_fs.supported():
+        try:
+            data = (folder / name).read_bytes()
+        except OSError:
+            return None
+        (folder / name).unlink(missing_ok=True)
+    else:
+        try:
+            dfd = safe_fs.open_dir(folder)
+        except OSError:
+            return None
+        try:
+            try:
+                fd = safe_fs.open_file(dfd, name, os.O_RDONLY, where=folder / name)
+            except OSError:
+                return None
+            with os.fdopen(fd, "rb") as fh:
+                data = fh.read(4 * MAX_PASSWORD_LEN + 16)
+            try:
+                os.unlink(name, dir_fd=dfd)
+            except OSError:
+                pass
+        finally:
+            os.close(dfd)
+    try:
+        return data.decode("utf-8") or None
+    except UnicodeDecodeError:
+        return None
+
+
 def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = input,
             run: Callable[[list[str]], int] | None = None, out=print,
             step: Callable[[str], None] | None = None,
@@ -1417,6 +1485,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
     step = step or (lambda _text: None)
     zip_path = Path(zip_path)
     step("Checking the backup")
+    job_password = _take_job_password(zip_path)
     with tempfile.TemporaryDirectory(dir=_scratch_parent(), prefix=".restore-dec-") as dec_dir:
         opened_with: str | None = None
         # root's own copy first (root-only scratch): what is checked below is what is restored, whatever happens to
@@ -1431,7 +1500,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 work_zip, opened_with = _open_encrypted_for_restore(
                     work_zip, Path(dec_dir),
                     password=password, password_file=password_file, yes=yes, ask=ask,
-                    sidecar=zip_path.with_name(zip_path.name + ".password"),
+                    job_password=job_password,
                 )
             except backup_crypt.WrongPasswordOrDamaged as e:
                 out(f"Error: {e}")
@@ -1481,6 +1550,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         step("Putting the backup in place")
         kept_password = _password_bytes()   # a restore never replaces the Hub's backup password (it is not in the backup)
         kept_master_key = _master_key_bytes()   # nor loses the enterprise master key a plain backup leaves out
+        kept_key_mode = _key_mode_bytes()       # nor changes where the key is kept (the switch is in no backup)
         last_event = _last_event_id()       # the ids this Hub has given: the restored store must go on above them
         here = dict(roots())
         folders = {}            # each root folder's owner and mode on this install: the restored one keeps them
@@ -1536,6 +1606,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
             return 1
         _carry_event_ids(last_event)
         _carry_master_key(m, kept_master_key)
+        _carry_key_mode(kept_key_mode)
         _revoke_sessions()
         _audit_restore(audit_before)        # before the services start: to the SIEM that was set before
         if kept_password is not None:       # the folder swap took it away with the old etc/: put the same bytes back

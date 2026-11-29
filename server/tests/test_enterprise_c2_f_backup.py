@@ -12,6 +12,7 @@ import collections
 import hashlib
 import io
 import os
+import re
 import sqlite3
 import stat
 import tarfile
@@ -75,7 +76,9 @@ def creds(kit, monkeypatch):
 
 def _ex(kit, monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    return apply._Exec(lambda cmd: None, kit / "opt", kit / "root")
+    ex = apply._Exec(lambda cmd: None, kit / "opt", kit / "root")      # not dry: it writes under kit/root
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")                          # everything else still runs no systemctl
+    return ex
 
 
 def _dropins(kit) -> dict[str, str | None]:
@@ -257,6 +260,7 @@ def test_f053_key_export_and_import_move_the_key_to_another_host(kit, monkeypatc
     assert secrets_store.decrypt_secret("ldap_bind_pw", stored) == "bind-secret"
     assert stat.S_IMODE(os.stat(secrets_store._master_key_path()).st_mode) == 0o640
     assert [(k, d["state"]) for k, d in audits] == [("enterprise.policy_changed", "exported"),
+                                                    ("enterprise.policy_changed", "import_refused"),
                                                     ("enterprise.policy_changed", "imported")]
 
 
@@ -515,9 +519,10 @@ ALLOWED = {
     ("_has_data", "(config.paths().etc / 'config.json').exists"): (1, R_ETC),
     ("_open_encrypted_for_restore", "Path(password_file).read_text"): (1, R_CLI),
     ("_open_encrypted_for_restore", "backup_crypt.decrypt_file"): (2, R_BACKUPS),
-    ("_open_encrypted_for_restore", "sidecar.is_file"): (1, R_BACKUPS),
-    ("_open_encrypted_for_restore", "sidecar.read_text"): (1, R_BACKUPS),
-    ("_open_encrypted_for_restore", "sidecar.unlink"): (1, R_BACKUPS),
+    ("_pax_attrs", "os.getxattr"): (1, R_FD),
+    ("_pax_attrs", "os.listxattr"): (1, R_FD),
+    ("_take_job_password", "(folder / name).read_bytes"): (1, R_WIN),
+    ("_take_job_password", "(folder / name).unlink"): (1, R_WIN),
     ("_fds_on", "os.listdir"): (1, R_PROC),
     ("_open_upload", "os.open"): (1, R_WIN),
     ("_own", "os.chmod"): (1, R_WIN),
@@ -620,18 +625,60 @@ ALLOWED = {
     ("unlock_pending", "tempfile.TemporaryDirectory"): (1, R_BACKUPS),
 }
 
-_OS_OPS = {"open", "chmod", "chown", "lchown", "stat", "lstat", "replace", "rename", "unlink", "remove", "mkdir",
-           "makedirs", "rmdir", "listdir", "walk", "fwalk", "link", "symlink", "readlink", "utime", "access",
-           "scandir", "truncate"}
-_DIR_FD_OK = {"open", "stat", "lstat", "unlink", "remove", "mkdir", "rmdir", "replace", "rename", "chmod", "chown"}
-_PATH_OS = {"isfile", "isdir", "islink", "exists", "lexists", "getsize"}
-_SHUTIL = {"rmtree", "copy", "copy2", "copyfile", "copytree", "move"}
-_PATH_METHODS = {"read_text", "read_bytes", "write_text", "write_bytes", "unlink", "mkdir", "chmod", "exists",
-                 "is_file", "is_dir", "is_symlink", "stat", "lstat", "open", "rename", "replace", "rmdir", "touch",
-                 "iterdir", "glob", "rglob", "lchmod", "owner", "group", "readlink", "symlink_to", "hardlink_to"}
-_OTHER = {"sqlite3.connect", "zipfile.ZipFile", "tarfile.open", "tempfile.TemporaryDirectory", "tempfile.mkstemp",
-          "tempfile.mkdtemp", "tempfile.TemporaryFile", "tempfile.NamedTemporaryFile", "tempfile.SpooledTemporaryFile",
-          "backup_crypt.encrypt_file", "backup_crypt.decrypt_file", "backup_crypt.is_encrypted"}
+# Every call is a candidate unless it is known to take no file name: os.* except the descriptor-only calls (and the
+# dir_fd forms, dir_fd=None counting as a name); os.path.* except the pure string functions; shutil.* except
+# copyfileobj; every tempfile/zipfile/tarfile/sqlite3 module call and backup_crypt's file calls; the methods of an
+# open zip or tar except those that read or write members by stream; and the pathlib methods that touch a file.
+_FD_ONLY_OS = {"fstat", "fchmod", "fchown", "close", "read", "write", "lseek", "fsync", "fdatasync", "dup", "dup2",
+               "fdopen", "set_blocking", "get_blocking", "getuid", "geteuid", "getgid", "getegid", "getpid",
+               "urandom", "strerror", "fspath", "isatty", "ftruncate", "fstatvfs", "cpu_count", "get_terminal_size"}
+_DIR_FD_OK = {"open", "stat", "lstat", "unlink", "remove", "mkdir", "rmdir", "replace", "rename", "chmod", "chown",
+              "link", "symlink", "readlink", "utime", "access", "mkfifo", "mknod", "scandir", "listdir"}
+_PURE_OS_PATH = {"join", "basename", "dirname", "split", "splitext", "normpath", "abspath", "relpath", "commonpath",
+                 "commonprefix", "isabs", "normcase", "splitdrive"}
+_PURE_SHUTIL = {"copyfileobj"}
+_MODULES = {"tempfile", "zipfile", "tarfile", "sqlite3", "glob"}
+_MODULE_PURE = {"TarInfo", "ZipInfo"}          # objects, no file
+_CRYPT_STREAMS = {"encrypt_stream", "decrypt_stream", "WrongPasswordOrDamaged"}
+_ARCHIVE = re.compile(r"(?:self\.)?(?:zf|tf|zipf|tarf|archive|\w+_zf|\w+_tf)")
+_ARCHIVE_SAFE = {"read", "writestr", "addfile", "getinfo", "getmember", "getmembers", "getnames", "infolist",
+                 "namelist", "close", "extractfile", "testzip", "setpassword"}
+_PATH_METHODS = {"read_text", "read_bytes", "write_text", "write_bytes", "unlink", "mkdir", "chmod", "lchmod",
+                 "exists", "is_file", "is_dir", "is_symlink", "is_fifo", "is_socket", "is_mount", "stat", "lstat",
+                 "open", "rename", "replace", "rmdir", "touch", "iterdir", "glob", "rglob", "walk", "owner", "group",
+                 "readlink", "symlink_to", "hardlink_to", "link_to", "copy", "copy_into", "move", "move_into",
+                 "resolve", "samefile", "chown"}
+
+
+def _uses_dir_fd(node: ast.Call) -> bool:
+    return any(k.arg in ("dir_fd", "src_dir_fd") and not (isinstance(k.value, ast.Constant) and k.value.value is None)
+               for k in node.keywords)
+
+
+def _is_path_op(node: ast.Call) -> bool:
+    f = node.func
+    if isinstance(f, ast.Name):
+        return f.id == "open"
+    if not isinstance(f, ast.Attribute):
+        return False
+    base = ast.unparse(f.value)
+    if base == "os":
+        if f.attr in _FD_ONLY_OS:
+            return False
+        return not (f.attr in _DIR_FD_OK and _uses_dir_fd(node))
+    if base == "os.path":
+        return f.attr not in _PURE_OS_PATH
+    if base == "shutil":
+        return f.attr not in _PURE_SHUTIL
+    if base in _MODULES:
+        return f.attr not in _MODULE_PURE
+    if base == "backup_crypt":
+        return f.attr not in _CRYPT_STREAMS
+    if base in ("safe_fs", "nofollow", "os.environ"):
+        return False
+    if _ARCHIVE.fullmatch(base):
+        return f.attr not in _ARCHIVE_SAFE
+    return f.attr in _PATH_METHODS
 
 
 def _path_ops(tree: ast.AST) -> collections.Counter:
@@ -650,23 +697,8 @@ def _path_ops(tree: ast.AST) -> collections.Counter:
         visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _scope
 
         def visit_Call(self, node):
-            f = node.func
-            kws = {k.arg for k in node.keywords}
-            hit = isinstance(f, ast.Name) and f.id == "open"
-            if isinstance(f, ast.Attribute):
-                base, name = ast.unparse(f.value), ast.unparse(f)
-                if base == "os":
-                    hit = f.attr in _OS_OPS and not (f.attr in _DIR_FD_OK and kws & {"dir_fd", "src_dir_fd"})
-                elif base == "os.path":
-                    hit = f.attr in _PATH_OS
-                elif base == "shutil":
-                    hit = f.attr in _SHUTIL
-                elif name in _OTHER:
-                    hit = True
-                elif base not in ("safe_fs", "nofollow"):
-                    hit = f.attr in _PATH_METHODS
-            if hit:
-                found[(".".join(self.stack) or "<module>", ast.unparse(f))] += 1
+            if _is_path_op(node):
+                found[(".".join(self.stack) or "<module>", ast.unparse(node.func))] += 1
             self.generic_visit(node)
 
     Walk().visit(tree)
@@ -687,5 +719,103 @@ def test_p1_every_path_based_file_operation_in_backup_py_is_on_the_reasoned_allo
 
 def test_p1_the_walker_catches_a_new_path_operation():
     tree = ast.parse("def restore():\n    open('/var/lib/filament-kit/x')\n    os.chmod(p, 0o600)\n"
-                     "    os.open(n, 0, dir_fd=d)\n")
+                     "    os.open(n, 0, dir_fd=d)\n    os.fstat(fd)\n    shutil.copyfileobj(a, b)\n")
     assert _path_ops(tree) == collections.Counter({("restore", "open"): 1, ("restore", "os.chmod"): 1})
+
+
+@pytest.mark.parametrize("call", [
+    "zf.extractall(p)", "zf.extract(n, p)", "zf.write(p)", "tf.add(p)", "tf.extractall(p)", "shutil.chown(p, u)",
+    "shutil.copymode(a, b)", "shutil.unpack_archive(a, b)", "os.getxattr(p, 'x')", "os.setxattr(p, 'x', b'')",
+    "os.open(p, 0, dir_fd=None)", "os.renames(a, b)", "os.path.getmtime(p)", "os.mkfifo(p)", "os.removedirs(p)",
+    "shutil.copy(a, b)", "shutil.move(a, b)", "self.tf.extract(m, p)", "zipfile.ZipFile(p).extractall(d)",
+    "tarfile.open(p).extractall(d)", "Path(p).chmod(0o600)", "p.touch()", "p.write_bytes(b'')", "p.hardlink_to(q)",
+])
+def test_p1_the_walker_sees_every_kind_of_name_based_call(call):
+    """The refuter's calls (R01, A2) and more: each one, added to backup.py, would fail the allow-list test."""
+    assert _path_ops(ast.parse(f"def restore():\n    {call}\n")), call
+
+
+# ---------------------------------------------------------------- round 2 (R01: A1, A3, A4)
+
+
+def test_r01_a1_no_backup_holds_a_key_or_key_mode_file_and_a_restore_keeps_this_hosts_switch(kit, creds, monkeypatch,
+                                                                                            tmp_path):
+    secrets_store.encrypt_secret("probe", "x")
+    secrets_store.set_key_mode_setting("file")
+    etc = kit / "etc" / "enterprise"
+    for name in ("master.key.123.abcd.tmp", "key_mode.9.ff.tmp", "master.lock", "key_mode.lock"):
+        (etc / name).write_bytes(b"x\n")
+    z = backup.create()
+    names = _unzip_names(z)
+    assert not [n for n in names if n.startswith("files/etc/filament-kit/enterprise/") and
+                ("master" in n or "key_mode" in n)], names
+    out = tmp_path / "n.tar.gz"
+    out.write_bytes(b"")
+    backup.nightly_tar(out, tmp_path)
+    with tarfile.open(out) as tf:
+        assert not [n for n in tf.getnames() if "master.key" in n or "key_mode" in n or "master.lock" in n]
+    # this host moves to credential mode; then a zip that holds key_mode=file (an older or a crafted one) is restored
+    secrets_store.set_key_mode_setting("auto")
+    apply._enterprise_key_mode(_ex(kit, monkeypatch))
+    assert os.path.exists(secrets_store.credential_path())
+    crafted = _craft(backup.create(), {"enterprise/key_mode": b"file\n"})
+    assert "etc/filament-kit/enterprise/key_mode" in backup.verify(crafted).left_out
+
+    def run(cmd):
+        if cmd[1:3] == ["modules", "apply"]:            # the apply the restore runs: the key where the switch says
+            apply._enterprise_key_mode(_ex(kit, monkeypatch))
+        return 0
+    assert backup.restore(crafted, yes=True, run=run) == 0
+    assert secrets_store.key_mode_setting() == "auto"
+    assert os.path.exists(secrets_store.credential_path()), "the restore turned the credential back into a key file"
+    assert not secrets_store._master_key_path().exists()
+
+
+def test_r01_a3_a_command_line_restore_never_reads_or_removes_a_file_beside_the_zip(kit, tmp_path):
+    backup.write_password("a-long-backup-password")
+    z = backup.create()
+    backup.remove_password()
+    folder = tmp_path / "anyones"
+    folder.mkdir()
+    named = folder / z.name
+    named.write_bytes(z.read_bytes())
+    planted = folder / (z.name + ".password")
+    planted.write_text("a-long-backup-password", encoding="utf-8")
+    assert backup.restore(named, yes=True, run=lambda cmd: 0) == 1, "a password planted beside the zip opened it"
+    assert planted.exists(), "root removed a file it did not make"
+
+
+def test_r01_a3_the_jobs_own_password_note_still_opens_the_pinned_upload(kit):
+    backup.write_password("a-long-backup-password")
+    z = backup.create()
+    backup.remove_password()
+    job = backup.backups_dir() / ".restore-1700000000.zip"
+    job.write_bytes(z.read_bytes())
+    note = job.with_name(job.name + ".password")
+    note.write_text("a-long-backup-password", encoding="utf-8")
+    assert backup.restore(job, yes=True, run=lambda cmd: 0) == 0
+    assert not note.exists()
+
+
+@pytest.mark.parametrize("sub", ["key-mode", "key-import"])
+def test_r01_a4_a_key_change_is_audited_even_when_the_restart_fails(kit, monkeypatch, tmp_path, sub):
+    secrets_store.encrypt_secret("probe", "x")
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    audits = []
+    monkeypatch.setattr(cli, "_enterprise_audit", lambda kind, data: audits.append((kind, dict(data))))
+    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "correct horse battery")
+
+    def fail(**kw):
+        raise apply.ApplyError("systemctl try-restart failed")
+    monkeypatch.setattr(apply, "refresh_enterprise_key_mode", fail)
+    if sub == "key-mode":
+        argv = ["enterprise", "key-mode", "file"]
+        want = ("master_key_mode", "file")
+    else:
+        f = tmp_path / "k.key"
+        f.write_bytes(secrets_store.export_wrapped("correct horse battery"))
+        argv = ["enterprise", "key-import", str(f), "--yes"]
+        want = ("master_key", "imported")
+    assert cli._main(argv) == 1
+    assert [(d["setting"], d["state"]) for _k, d in audits] == [want]
+    assert "failed" in audits[0][1].get("changes", "")
