@@ -6622,8 +6622,8 @@
     <string name="ent_signin_password_change_required">You must change your password before signing in.</string>
     <string name="ent_toggle_allow_legacy_device_tokens">Allow legacy device tokens</string>
     <string name="ent_toggle_allow_legacy_device_tokens_hint">Accept older paired device bearer tokens alongside user sessions.</string>
-    <string name="ent_toggle_mfa_enabled">Multi-factor authentication (MFA)</string>
-    <string name="ent_toggle_mfa_enabled_hint">Allow local users to enroll TOTP authenticator apps.</string>
+    <string name="ent_toggle_mfa_enabled">Multi-factor authentication (MFA) for local accounts</string>
+    <string name="ent_toggle_mfa_enabled_hint">Every local account enrolls a TOTP authenticator app. SSO and LDAP sign-ins use their identity provider\'s MFA, not this one.</string>
     <string name="ent_toggle_mfa_require_admins">Require MFA for administrators</string>
     <string name="ent_toggle_mfa_require_admins_hint">Require TOTP MFA for all administrator accounts.</string>
     <string name="ent_toggle_mfa_require_all_local">Require MFA for all local accounts</string>
@@ -6666,6 +6666,9 @@
     <string name="ent_mfa_disable_title">Disable MFA?</string>
     <string name="ent_mfa_disable_text">Enter your current authenticator code if required to turn off MFA.</string>
     <string name="ent_mfa_disabled">MFA disabled.</string>
+    <string name="ent_mfa_idp_handled">MFA: handled by your identity provider</string>
+    <string name="ent_mfa_enrol_code">Enrollment code (from an administrator)</string>
+    <string name="ent_mfa_enrol_code_text">A first enrollment needs a one-time code from an administrator.</string>
     <string name="ent_my_pw_title">Change Password</string>
     <string name="ent_pw_current">Current password</string>
     <string name="ent_pw_new">New password</string>
@@ -6679,6 +6682,13 @@
     <string name="ent_user_reset_mfa_title">Reset MFA for %1$s?</string>
     <string name="ent_user_reset_mfa_text">This clears the user\'s TOTP secret and recovery codes.</string>
     <string name="ent_user_reset_mfa_done">User MFA reset.</string>
+    <string name="ent_user_mfa_code_btn">MFA Enrollment Code</string>
+    <!-- 1=user -->
+    <string name="ent_user_mfa_code_title">Issue an MFA enrollment code for %1$s?</string>
+    <string name="ent_user_mfa_code_text">The code works once and for a short time. Give it to the user directly; they type it when enrolling an authenticator.</string>
+    <!-- 1=user 2=code 3=minutes -->
+    <string name="ent_user_mfa_code_done">Enrollment code for %1$s: %2$s (works once, for %3$s minutes)</string>
+    <string name="ent_user_mfa_idp">MFA by identity provider</string>
     <string name="ent_sa_title">Service Accounts</string>
     <string name="ent_sa_add">Create Service Account</string>
     <string name="ent_sa_field_name">Name</string>

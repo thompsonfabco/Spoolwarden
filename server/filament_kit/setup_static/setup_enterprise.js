@@ -326,10 +326,29 @@ function entOverviewPanel(data, out) {
     if (qrBlobUrl) { URL.revokeObjectURL(qrBlobUrl); qrBlobUrl = null; }
   };
 
+  // the signed-in account: an SSO or LDAP one has its MFA at its identity provider, so no local enrollment is offered
+  const me = (S && typeof S.enterprise_user === "object" && S.enterprise_user) || null;
+  const ssoAccount = !!(me && me.source && me.source !== "local");
+
   const enrollBtn = SW.btn(SW.t("ent_mfa_enroll_btn"), { cls: "btn--primary", run: async () => {
+    let payload = {};
+    if (!(me && me.mfa_enabled)) {
+      // a first enrollment needs the one-time code an administrator issued
+      const codeField = entryField({ label: SW.t("ent_mfa_enrol_code"), name: "enrol_code", mono: true }, "ent_mfa_enrol_code_text");
+      const enrolCode = await SW.ask({
+        kind: "entry",
+        title: SW.t("ent_mfa_enroll_btn"),
+        text: SW.t("ent_mfa_enrol_code_text"),
+        fields: [codeField],
+        confirm: SW.t("ent_mfa_enroll_btn"),
+        run: async () => codeField._control.value.trim(),
+      });
+      if (!enrolCode) return;
+      payload = { enrol_code: enrolCode };
+    }
     SW.busy(enrollBtn, SW.t("common_working"));
     try {
-      const r = await api("auth/mfa/enroll", {});
+      const r = await api("auth/mfa/enroll", payload);
       clearQrUrl();
       const qrKids = [];
       if (r.qr_svg) {
@@ -454,7 +473,9 @@ function entOverviewPanel(data, out) {
     h("div", { class: "ent__grid" },
       h("section", { class: "card" },
         h("h2", {}, SW.t("ent_my_mfa_title")),
-        h("div", { class: "ent__actions" }, enrollBtn, disableMfaBtn),
+        ssoAccount
+          ? h("p", { class: "muted", textContent: SW.t("ent_mfa_idp_handled") })
+          : h("div", { class: "ent__actions" }, enrollBtn, disableMfaBtn),
         mfaPreview,
         mfaBox),
       h("section", { class: "card" },
@@ -663,6 +684,16 @@ function entUsersPanel(data, out) {
           h("td", {}, SW.status(u.active === false ? "off" : "ok", { small: true, text: SW.t(u.active === false ? "ent_user_disabled" : "ent_user_active") })),
           h("td", {}, h("div", { class: "ent__actions" },
             SW.btn(SW.t("ent_user_edit_btn"), { cls: "btn--ghost", run: () => entUserDialog(roles, u, userBox) }),
+            (u.source || "local") === "local"
+              ? SW.btn(SW.t("ent_user_mfa_code_btn"), { cls: "btn--ghost", run: () => {
+                asking(userBox, `enterprise/users/${encodeURIComponent(u.id || u.username)}/mfa-enrol-code`, {
+                  title: SW.t("ent_user_mfa_code_title", { user: u.username }),
+                  text: SW.t("ent_user_mfa_code_text"),
+                  confirm: SW.t("ent_user_mfa_code_btn"),
+                }, () => ({}), (r) => say(userBox, SW.t("ent_user_mfa_code_done",
+                  { user: u.username, code: r.enrol_code, minutes: Math.round((r.ttl_s || 0) / 60) }), true));
+              } })
+              : h("span", { class: "muted", textContent: SW.t("ent_user_mfa_idp") }),
             SW.btn(SW.t("ent_user_reset_mfa_btn"), { cls: "btn--ghost", run: () => {
               asking(userBox, `enterprise/users/${encodeURIComponent(u.id || u.username)}/reset-mfa`,
                 destroy("ent_user_reset_mfa_title", "ent_user_reset_mfa_text", "ent_user_reset_mfa_btn", { user: u.username }),

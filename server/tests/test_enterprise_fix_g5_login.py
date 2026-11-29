@@ -1,0 +1,525 @@
+"""Enterprise login fixes (group g5): local MFA only for local accounts, wrong codes count against the account,
+reserve-then-verify lockouts, LDAP lockout on the resolved entry, the admin allow-list before the password, a
+fail-closed MFA state, administrator back-off instead of a hard lock, administrator-issued enrolment codes, dummy
+verification on early exits and ASCII-only TOTP codes. Each test fails on 2aa3b2c83 for the reason in its docstring."""
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
+
+from filament_kit import api, cli, config, pairing, setup_helper, setup_page
+from filament_kit.enterprise import ldap_auth, mfa, policy, secrets_store, sessions, users
+from filament_kit.spoolman import Spoolman
+
+ORIGIN = {"Origin": "https://workshop-hub:8710"}
+DN = "uid=alice,ou=people,dc=example,dc=test"
+
+
+@pytest.fixture(autouse=True)
+def enterprise_env(tmp_path, monkeypatch):
+    for name in ("etc", "state", "opt"):
+        d = tmp_path / name
+        d.mkdir(exist_ok=True)
+        monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    pairing.make_cert("fkhost", [], tmp_path / "etc")
+    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
+    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    sessions.clear_rate_limits()
+    yield
+    sessions.clear_rate_limits()
+
+
+def _toggles(**kw) -> dict:
+    pol = policy.load_policy()
+    pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True, **kw})
+    policy.save_policy(pol)
+    return pol
+
+
+def _ldap_on(**kw) -> None:
+    pol = _toggles(ldap_sso=True, **kw)
+    pol["ldap"].update({"url": "ldaps://dir.example.test", "base_dn": "dc=example,dc=test"})
+    policy.save_policy(pol)
+
+
+class _RealHelper:
+    """The setup page's helper, running the real root-helper handler for password checks."""
+
+    def __init__(self, verify_hook=None):
+        self.verify_hook = verify_hook
+
+    def __call__(self, req):
+        if req.get("op") == "enterprise_auth_local":
+            if self.verify_hook is not None:
+                return self.verify_hook(req)
+            try:
+                return {"ok": True, **setup_helper._enterprise_auth_local(req)}
+            except setup_helper.Refused as e:
+                return {"ok": False, "status": e.status, "error": e.message}
+        return {"ok": True}
+
+
+def _setup_client(ip: str = "127.0.0.1", helper=None) -> TestClient:
+    page = setup_page.SetupPage(helper=helper or _RealHelper(), hosts=lambda: {"workshop-hub"})
+    return TestClient(Starlette(routes=page.routes()), client=(ip, 1234), base_url="https://workshop-hub:8710")
+
+
+@pytest.fixture
+def api_app(spoolman_url):
+    sm = Spoolman(spoolman_url)
+    sm.ensure_fields()
+    return api.create_app(sm=sm)
+
+
+def _api_client(app, ip: str = "127.0.0.1") -> TestClient:
+    return TestClient(app, client=(ip, 1234), base_url="https://workshop-hub:8710")
+
+
+def _enrol(uid: str) -> str:
+    secret = mfa.generate_totp_secret()
+    _, rec_hashes = mfa.generate_recovery_codes()
+    users.set_user_mfa(uid, True, secrets_store.encrypt_secret(f"mfa:{uid}", secret), rec_hashes, last_step=0)
+    return secret
+
+
+def _wrong_code(secret: str) -> str:
+    good = {mfa.totp_code(secret, time.time() + d * 30) for d in (-1, 0, 1)}
+    return next(c for c in ("000000", "111111", "222222", "333333") if c not in good)
+
+
+def _fake_ldap(directory: dict, calls: list | None = None, delay: float = 0.0):
+    """A directory: typed name -> (DN, password). Calls `before_bind` like the real client."""
+
+    def fake(uname, password, cfg, bind_pw="", ca_pem="", before_bind=None):
+        entry = directory.get(uname)
+        if entry is None:
+            raise ldap_auth.LdapError("Invalid username or password")
+        dn, pw = entry
+        if before_bind is not None:
+            before_bind(dn)
+        if calls is not None:
+            calls.append(uname)
+        if delay:
+            time.sleep(delay)
+        if password != pw:
+            raise ldap_auth.LdapError("Invalid username or password")
+        return {"external_id": dn, "username": uname, "role": "operator", "display_name": "Alice", "email": ""}
+
+    return fake
+
+
+# ---------------------------------------------------------------------------
+# F-010: local MFA is for local accounts only
+# ---------------------------------------------------------------------------
+
+
+def test_f010_ldap_user_not_made_to_enrol_and_api_enrol_refused(api_app, monkeypatch):
+    """Before: first LDAP login carried mfa_enroll_required and /api/auth/mfa/enroll answered 200."""
+    users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
+    _ldap_on(mfa_enabled=True)
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({"alice": (DN, "AD-Password-2026!")}))
+    c = _api_client(api_app)
+    first = c.post("/api/auth/login", json={"username": "alice", "password": "AD-Password-2026!", "client": "pc-sync"})
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert not body.get("mfa_enroll_required")
+    h = {"Authorization": f"Bearer {body['token']}"}
+    en = c.post("/api/auth/mfa/enroll", headers=h, json={})
+    assert en.status_code == 403 and en.json()["error"] == "mfa_handled_by_idp"
+    assert c.get("/api/auth/me", headers=h).status_code == 200
+
+
+def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
+    """Before: a JIT SAML user's validated session had mfa_enroll_required True and the console enrolled it."""
+    _toggles(mfa_enabled=True, saml_sso=True)
+    u = users.upsert_external_user("saml", "nameid-alice", "alice", "operator")
+    tok, _ = sessions.create_session(u, kind="browser", auth_method="saml")
+    assert sessions.validate_session(tok)["mfa_enroll_required"] is False
+    c = _setup_client()
+    c.cookies.set("fk_session", tok)
+    r = c.post("/setup/api/auth/mfa/enroll", headers=ORIGIN, json={})
+    assert r.status_code == 403, r.text
+    assert r.json().get("code") == "mfa_handled_by_idp"
+
+
+def test_f010_local_accounts_still_need_their_factor():
+    """A local account's password sign-in still needs its factor: under mfa_enabled it has to enrol."""
+    _toggles(mfa_enabled=True)
+    u = users.create_user("carol", "operator", password="Kx4-orchid-harbor-52")
+    tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
+    assert sessions.validate_session(tok)["mfa_enroll_required"] is True
+    assert sessions.local_mfa_required({"mfa_require_admins": True}, {"source": "ldap", "role": "administrator"}) is False
+
+
+# ---------------------------------------------------------------------------
+# F-011 and F-059(a): wrong codes count against the account
+# ---------------------------------------------------------------------------
+
+
+def test_f011_thirty_wrong_codes_over_six_challenges_from_three_ips_lock_the_account(api_app):
+    """Before: each correct password cleared the counter and wrong codes never counted; the account never locked."""
+    u = users.create_user("dave", "operator", password="Lm2-violet-anchor-77")
+    secret = _enrol(u["id"])
+    _toggles()
+    clients = [_api_client(api_app, ip) for ip in ("192.168.1.11", "192.168.1.12", "192.168.1.13")]
+    for i in range(6):
+        c = clients[i % 3]
+        r = c.post("/api/auth/login", json={"username": "dave", "password": "Lm2-violet-anchor-77"})
+        if r.status_code != 200:
+            continue
+        tok = r.json()["mfa_token"]
+        for _ in range(5):
+            c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": _wrong_code(secret)})
+    with pytest.raises(users.AuthError):
+        users.check_lockout("dave")
+    r = clients[0].post("/api/auth/login", json={"username": "dave", "password": "Lm2-violet-anchor-77"})
+    assert r.status_code == 401 and "mfa_token" not in r.json()
+
+
+def test_f011_console_three_cycles_of_password_and_wrong_codes_lock_the_fourth_login():
+    """Before: the console cleared the failures on every correct password, so the 4th login gave a new challenge."""
+    u = users.create_user("erin", "operator", password="Rb8-copper-meadow-34")
+    secret = _enrol(u["id"])
+    _toggles()
+    c = _setup_client()
+    for _ in range(3):
+        r = c.post("/auth/login", headers=ORIGIN, json={"username": "erin", "password": "Rb8-copper-meadow-34"})
+        if r.status_code != 200:
+            break
+        tok = r.json()["mfa_token"]
+        for _ in range(5):
+            c.post("/auth/mfa/verify", headers=ORIGIN, json={"mfa_token": tok, "code": _wrong_code(secret)})
+    fourth = c.post("/auth/login", headers=ORIGIN, json={"username": "erin", "password": "Rb8-copper-meadow-34"})
+    assert fourth.status_code == 401, fourth.text
+    assert "mfa_token" not in fourth.json()
+
+
+def test_f011_full_login_clears_and_password_alone_does_not(api_app):
+    """A correct password with MFA pending keeps the failures; the verified code clears them."""
+    u = users.create_user("fay", "operator", password="Wd3-silver-canyon-58")
+    secret = _enrol(u["id"])
+    _toggles()
+    c = _api_client(api_app)
+    for _ in range(2):
+        c.post("/api/auth/login", json={"username": "fay", "password": "wrong-password-x"})
+    tok = c.post("/api/auth/login", json={"username": "fay", "password": "Wd3-silver-canyon-58"}).json()["mfa_token"]
+    assert len(users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path())).get(u["id"], [])) == 2
+    ok = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": mfa.totp_code(secret)})
+    assert ok.status_code == 200 and ok.json()["token"]
+    assert u["id"] not in users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path()))
+
+
+def test_f059a_non_ascii_digits_are_a_wrong_code_not_a_500(api_app):
+    """Before: str.isdigit() let Arabic-Indic digits through and hmac.compare_digest raised TypeError."""
+    secret = mfa.generate_totp_secret()
+    assert mfa.verify_totp(secret, "١٢٣٤٥٦") == (False, 0)
+    u = users.create_user("gil", "operator", password="Hp5-amber-glacier-26")
+    _enrol(u["id"])
+    _toggles()
+    c = _api_client(api_app)
+    tok = c.post("/api/auth/login", json={"username": "gil", "password": "Hp5-amber-glacier-26"}).json()["mfa_token"]
+    r = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": "١٢٣٤٥٦"})
+    assert r.status_code == 401 and r.json()["error"] == "invalid_mfa_code"
+    assert len(users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path())).get(u["id"], [])) == 1
+
+
+def test_f011_ipv6_rate_limit_buckets_by_64():
+    """Before: every IPv6 address of one /64 had its own bucket."""
+    assert sessions.check_ip_rate_limit("2001:db8:1:2::1", "t64", 2, 60) == 0
+    assert sessions.check_ip_rate_limit("2001:db8:1:2::2", "t64", 2, 60) == 0
+    assert sessions.check_ip_rate_limit("2001:db8:1:2:ffff::3", "t64", 2, 60) > 0
+    assert sessions.check_ip_rate_limit("2001:db8:1:3::1", "t64", 2, 60) == 0
+
+
+# ---------------------------------------------------------------------------
+# F-026: reserve before verify
+# ---------------------------------------------------------------------------
+
+
+def _parallel(n: int, fn) -> None:
+    start = threading.Barrier(n)
+
+    def run():
+        start.wait()
+        fn()
+
+    threads = [threading.Thread(target=run) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+
+
+def test_f026_ten_concurrent_console_logins_reach_the_verifier_at_most_lock_max_times():
+    """Before: all ten passed check_lockout before the first failure was recorded, so ten reached the helper."""
+    users.create_user("hank", "operator", password="Zt6-maple-harbor-81")
+    _toggles()
+    reached: list[int] = []
+
+    def slow_wrong(req):
+        reached.append(1)
+        time.sleep(0.3)
+        return {"ok": False, "status": 401, "error": "Invalid username or password"}
+
+    helper = _RealHelper(verify_hook=slow_wrong)
+    _parallel(10, lambda: _setup_client(helper=helper).post(
+        "/auth/login", headers=ORIGIN, json={"username": "hank", "password": "wrong-password-1"}))
+    assert len(reached) <= 5, len(reached)
+
+
+def test_f026_ten_concurrent_ldap_logins_reach_the_directory_at_most_lock_max_times(api_app, monkeypatch):
+    """Before: the API LDAP path checked the typed name (no Hub user: never counted), so all ten reached the bind."""
+    _ldap_on()
+    calls: list[str] = []
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({"alice": (DN, "right")}, calls, delay=0.3))
+    _parallel(10, lambda: _api_client(api_app).post("/api/auth/login", json={"username": "alice", "password": "bad"}))
+    assert len(calls) <= 5, len(calls)
+
+
+# ---------------------------------------------------------------------------
+# F-027: LDAP lockout on the resolved entry
+# ---------------------------------------------------------------------------
+
+
+def test_f027_aliases_of_one_dn_share_the_lockout(api_app, monkeypatch):
+    """Before: 'alice@corp' was a fresh name with no Hub user, so it was never locked."""
+    _ldap_on()
+    directory = {"alice": (DN, "AD-Password-2026!"), "alice@corp": (DN, "AD-Password-2026!")}
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap(directory))
+    c = _api_client(api_app)
+    for _ in range(5):
+        assert c.post("/api/auth/login", json={"username": "alice", "password": "nope"}).status_code == 401
+    r = c.post("/api/auth/login", json={"username": "alice@corp", "password": "AD-Password-2026!"})
+    assert r.status_code == 401, r.text
+
+
+def test_f027_failed_directory_tries_never_lock_a_same_named_local_account(monkeypatch):
+    """Before: console LDAP failures were recorded with record_auth_failure('bob'), locking the local bob."""
+    users.create_user("bob", "operator", password="Gq9-cobalt-prairie-63")
+    _ldap_on()
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({"bob": ("uid=bob,dc=example,dc=test", "dir-pw")}))
+    c = _setup_client()
+    for _ in range(5):
+        c.post("/auth/login", headers=ORIGIN, json={"username": "bob", "password": "nope", "provider": "ldap"})
+    ok = c.post("/auth/login", headers=ORIGIN, json={"username": "bob", "password": "Gq9-cobalt-prairie-63"})
+    assert ok.status_code == 200, ok.text
+
+
+# ---------------------------------------------------------------------------
+# F-030: the admin allow-list before the password
+# ---------------------------------------------------------------------------
+
+
+def _admin_behind_allowlist() -> dict:
+    admin = users.create_user("root_admin", "administrator", password="Vn4-indigo-summit-19")
+    pol = _toggles()
+    pol["network"]["admin_allowlist"] = ["10.99.0.0/24"]
+    policy.save_policy(pol)
+    return admin
+
+
+def test_f030_api_denied_admin_gets_a_wrong_password_answer_and_keeps_failures(api_app):
+    """Before: the right password from a refused address answered 403 admin_ip_denied and cleared the failures."""
+    admin = _admin_behind_allowlist()
+    c = _api_client(api_app, "192.168.1.50")
+    bad = c.post("/api/auth/login", json={"username": "root_admin", "password": "wrong-password-1"})
+    users.record_auth_failure("root_admin")
+    good = c.post("/api/auth/login", json={"username": "root_admin", "password": "Vn4-indigo-summit-19"})
+    assert good.status_code == bad.status_code == 401
+    assert good.json() == bad.json()
+    assert users._parse_lockouts_xml(users._read_nofollow(users._lockouts_path())).get(admin["id"])
+
+
+def test_f030_console_denied_admin_gets_a_wrong_password_answer():
+    """Before: the console answered 403 admin_ip_denied once the password was right."""
+    _admin_behind_allowlist()
+    c = _setup_client("192.168.1.50")
+    bad = c.post("/auth/login", headers=ORIGIN, json={"username": "root_admin", "password": "wrong-password-1"})
+    good = c.post("/auth/login", headers=ORIGIN, json={"username": "root_admin", "password": "Vn4-indigo-summit-19"})
+    assert good.status_code == bad.status_code == 401
+    assert good.json() == bad.json()
+
+
+# ---------------------------------------------------------------------------
+# F-036: a corrupt or truncated MFA state fails closed; delete prunes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "truncated"])
+def test_f036_damaged_mfa_state_refuses_local_password_login(api_app, damage):
+    """Before: a parse error or a 1 MiB truncated read gave empty MFA state, so the password alone signed in."""
+    u = users.create_user("ivy", "operator", password="Fs7-ember-willow-42")
+    _enrol(u["id"])
+    _toggles()
+    path = users._mfa_state_path()
+    if damage == "corrupt":
+        path.write_bytes(path.read_bytes()[:-20])
+    else:
+        raw = path.read_bytes().decode("utf-8")
+        path.write_bytes(raw.replace("<enterprise-mfa-state", "<!--" + "x" * (1024 * 1024) + "--><enterprise-mfa-state", 1)
+                         .encode("utf-8"))
+    r = _api_client(api_app).post("/api/auth/login", json={"username": "ivy", "password": "Fs7-ember-willow-42"})
+    assert r.status_code == 401, r.text
+    with pytest.raises(users.AuthError) as exc:
+        users.authenticate_local("ivy", "Fs7-ember-willow-42")
+    assert exc.value.reason == "mfa_state_unreadable"
+
+
+def test_f036_corrupt_state_is_not_overwritten_and_delete_prunes():
+    """Before: the next enrolment rewrote a corrupt file with only its own entry; delete_user left MFA entries."""
+    keep = users.create_user("jo", "operator", password="Dk2-hazel-orchard-75")
+    gone = users.create_user("kim", "operator", password="Pw8-russet-lagoon-30")
+    _enrol(keep["id"])
+    _enrol(gone["id"])
+    users.delete_user(gone["id"])
+    assert gone["id"] not in users._read_mfa_state_file(users._mfa_state_path(), strict=True)
+    path = users._mfa_state_path()
+    damaged = path.read_bytes()[:-20]
+    path.write_bytes(damaged)
+    with pytest.raises(users.MfaStateError):
+        users.set_user_mfa(keep["id"], False, "", [], 0)
+    assert path.read_bytes() == damaged
+
+
+# ---------------------------------------------------------------------------
+# F-039: administrators get a growing delay, never a hard lock
+# ---------------------------------------------------------------------------
+
+
+def test_f039_admin_is_delayed_not_locked(monkeypatch):
+    """Before: five wrong tries locked an administrator for the whole window."""
+    users.create_user("adm", "administrator", password="Yc5-tundra-beacon-88")
+    _toggles()
+    for _ in range(5):
+        with pytest.raises(users.AuthError):
+            users.authenticate_local("adm", "wrong-password-1")
+    with pytest.raises(users.AuthError) as exc:  # inside the back-off delay
+        users.authenticate_local("adm", "Yc5-tundra-beacon-88")
+    assert exc.value.reason == "locked"
+    monkeypatch.setattr(users, "ADMIN_BACKOFF_BASE_S", 0)
+    assert users.authenticate_local("adm", "Yc5-tundra-beacon-88")["username"] == "adm"
+    # an ordinary account stays hard-locked
+    users.create_user("op", "operator", password="Ub3-saffron-delta-64")
+    for _ in range(5):
+        with pytest.raises(users.AuthError):
+            users.authenticate_local("op", "wrong-password-1")
+    with pytest.raises(users.AuthError):
+        users.authenticate_local("op", "Ub3-saffron-delta-64")
+
+
+def test_f039_backoff_grows_and_is_capped():
+    now = 1000.0
+    assert users._must_wait([now] * 4, now, 5, admin=True) is False
+    assert users._must_wait([now] * 5, now + users.ADMIN_BACKOFF_BASE_S - 0.1, 5, admin=True) is True
+    assert users._must_wait([now] * 5, now + users.ADMIN_BACKOFF_BASE_S + 0.1, 5, admin=True) is False
+    assert users._must_wait([now] * 6, now + users.ADMIN_BACKOFF_BASE_S + 0.1, 5, admin=True) is True
+    assert users._must_wait([now] * 60, now + users.ADMIN_BACKOFF_CAP_S + 0.1, 5, admin=True) is False
+
+
+# ---------------------------------------------------------------------------
+# F-047: a first enrolment needs an administrator-issued, single-use, short-lived code
+# ---------------------------------------------------------------------------
+
+
+def test_f047_api_first_enrolment_needs_an_issued_code(api_app):
+    """Before: the password session alone enrolled an authenticator under mandatory MFA."""
+    u = users.create_user("lee", "operator", password="Ah6-granite-fjord-27")
+    _toggles(mfa_require_all_local=True)
+    c = _api_client(api_app)
+    body = c.post("/api/auth/login", json={"username": "lee", "password": "Ah6-granite-fjord-27"}).json()
+    assert body["mfa_enroll_required"] is True
+    h = {"Authorization": f"Bearer {body['token']}"}
+    assert c.post("/api/auth/mfa/enroll", headers=h, json={}).json()["error"] == "enrol_code_required"
+    assert c.post("/api/auth/mfa/enroll", headers=h, json={"enrol_code": "AAAA-BBBB-CCCC-DDDD"}).status_code == 403
+    code, _exp = mfa.issue_enrol_code(u["id"])
+    assert code.replace("-", "") not in mfa._enrol_codes_path().read_text(encoding="utf-8")
+    en = c.post("/api/auth/mfa/enroll", headers=h, json={"enrol_code": code})
+    assert en.status_code == 200, en.text
+    assert c.post("/api/auth/mfa/enroll", headers=h, json={"enrol_code": code}).status_code == 403  # single use
+    cf = c.post("/api/auth/mfa/confirm", headers=h, json={"code": mfa.totp_code(en.json()["secret"])})
+    assert cf.status_code == 200, cf.text
+
+
+def test_f047_expired_code_is_refused(monkeypatch):
+    u = users.create_user("max", "operator", password="Ej4-quartz-heron-53")
+    monkeypatch.setattr(mfa, "ENROL_CODE_TTL_S", -1)
+    code, _ = mfa.issue_enrol_code(u["id"])
+    assert mfa.consume_enrol_code(u["id"], code) is False
+
+
+def test_f047_console_issue_and_enrol(monkeypatch):
+    """Before: the console enrolled without any code; the issue route did not exist."""
+    admin = users.create_user("boss2", "administrator", password="Tq7-zebra-lantern-92")
+    lee = users.create_user("ned", "operator", password="Ah6-granite-fjord-28")
+    _toggles()
+    c = _setup_client()
+    admin_tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    c.cookies.set("fk_session", admin_tok)
+    issued = c.post(f"/setup/api/enterprise/users/{lee['id']}/mfa-enrol-code", headers=ORIGIN, json={})
+    assert issued.status_code == 200, issued.text
+    code = issued.json()["enrol_code"]
+    user_tok, _ = sessions.create_session(lee, kind="browser", auth_method="local")
+    c.cookies.set("fk_session", user_tok)
+    assert c.post("/setup/api/auth/mfa/enroll", headers=ORIGIN, json={}).status_code == 403
+    r = c.post("/setup/api/auth/mfa/enroll", headers=ORIGIN, json={"enrol_code": code})
+    assert r.status_code == 200, r.text
+
+
+def test_f047_root_cli_issues_a_code_for_the_create_admin_flow(monkeypatch, capsys):
+    """The command-line path: create-admin, then mfa-enrol-code gives a code the enrolment accepts."""
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    boss = users.create_user("chief", "administrator", password="Tq7-zebra-lantern-93")
+    capsys.readouterr()
+    assert cli.main(["enterprise", "mfa-enrol-code", "chief"]) == 0
+    out = capsys.readouterr().out
+    code = next(w for w in out.split() if w.count("-") == 3 and len(w) == 19)
+    assert mfa.consume_enrol_code(boss["id"], code) is True
+
+
+# ---------------------------------------------------------------------------
+# F-054: a dummy verification on every early exit
+# ---------------------------------------------------------------------------
+
+
+def test_f054_console_locked_exit_still_runs_a_verification(monkeypatch):
+    """Before: a locked account returned from check_lockout without any scrypt work."""
+    users.create_user("olga", "operator", password="Mb9-sienna-ridge-46")
+    _toggles()
+    c = _setup_client()
+    for _ in range(5):
+        c.post("/auth/login", headers=ORIGIN, json={"username": "olga", "password": "wrong-password-1"})
+    seen: list[int] = []
+    real = users._verify_password
+    monkeypatch.setattr(users, "_verify_password", lambda pw, stored: seen.append(1) or real(pw, stored))
+    r = c.post("/auth/login", headers=ORIGIN, json={"username": "olga", "password": "Mb9-sienna-ridge-46"})
+    assert r.status_code == 401
+    assert seen, "the locked exit did no password-verification work"
+
+
+def test_f054_ldap_locked_exit_runs_a_verification(api_app, monkeypatch):
+    _ldap_on()
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({"alice": (DN, "right")}))
+    c = _api_client(api_app)
+    for _ in range(5):
+        c.post("/api/auth/login", json={"username": "alice", "password": "bad"})
+    seen: list[int] = []
+    real = users._verify_password
+    monkeypatch.setattr(users, "_verify_password", lambda pw, stored: seen.append(1) or real(pw, stored))
+    assert c.post("/api/auth/login", json={"username": "alice", "password": "right"}).status_code == 401
+    assert seen
+
+
+# ---------------------------------------------------------------------------
+# Module off and plain local accounts: unchanged
+# ---------------------------------------------------------------------------
+
+
+def test_local_account_without_mfa_logs_in_as_before(api_app):
+    users.create_user("pat", "operator", password="Nc1-lilac-harbor-97")
+    _toggles()
+    r = _api_client(api_app).post("/api/auth/login", json={"username": "pat", "password": "Nc1-lilac-harbor-97"})
+    assert r.status_code == 200 and r.json()["token"] and not r.json().get("mfa_enroll_required")

@@ -8,6 +8,7 @@ Setup Console routes (mounted under /setup/api by setup_console/__init__.py):
     POST /enterprise/users/{user_id}          update user
     POST /enterprise/users/{user_id}/password set user password
     POST /enterprise/users/{user_id}/delete   delete user
+    POST /enterprise/users/{user_id}/mfa-enrol-code  issue a single-use MFA enrolment code
     GET  /enterprise/roles                    list custom & built-in roles
     POST /enterprise/roles                    create or update custom role
     POST /enterprise/roles/{role_id}/delete   delete custom role
@@ -599,6 +600,7 @@ def routes(page) -> list[tuple]:
                 "user_id": uid,
             })
         await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
+        await anyio.to_thread.run_sync(users.prune_user_mfa, uid)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "deleted", "role": ""})
         page.audit(request, f"enterprise user {uid} deleted")
         return {"ok": True}
@@ -758,6 +760,20 @@ def routes(page) -> list[tuple]:
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_reset", "role": ""})
         page.audit(request, f"enterprise user {uid} MFA reset")
         return {"ok": True, "user": pub_user}
+
+    async def users_mfa_enrol_code(request, body):
+        """Issue a local account's single-use MFA enrolment code (shown once; only its hash is kept)."""
+        demo.stop()
+        uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
+        await _check_target_user_subset(request, uid)
+        from ..enterprise import mfa
+        try:
+            code, expires_at = await anyio.to_thread.run_sync(mfa.issue_enrol_code, uid)
+        except (users.UserError, ValueError, KeyError) as e:
+            raise Refused(400, str(e)) from e
+        _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_enrol_code_issued", "role": ""})
+        page.audit(request, f"enterprise user {uid} MFA enrolment code issued")
+        return {"ok": True, "enrol_code": code, "expires_at": int(expires_at), "ttl_s": mfa.ENROL_CODE_TTL_S}
 
     # ---------- SSO (LDAP & SAML) ----------
     async def sso_get(request, body):
@@ -1508,6 +1524,7 @@ def routes(page) -> list[tuple]:
         ("/enterprise/users/{user_id}", w(users_update), "POST"),
         ("/enterprise/users/{user_id}/password", w(users_password), "POST"),
         ("/enterprise/users/{user_id}/reset-mfa", w(users_reset_mfa), "POST"),
+        ("/enterprise/users/{user_id}/mfa-enrol-code", w(users_mfa_enrol_code), "POST"),
         ("/enterprise/users/{user_id}/delete", w(users_delete), "POST"),
         ("/enterprise/roles", g(roles_list), "GET"),
         ("/enterprise/roles", w(roles_upsert), "POST"),
@@ -1630,18 +1647,32 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "provider must be local or ldap", field="provider")
 
         pol = await anyio.to_thread.run_sync(policy.load_policy)
-        try:
-            await anyio.to_thread.run_sync(users.check_lockout, username)
-        except users.AuthError as e:
-            _emit(
-                "auth.login_failed",
-                {"type": "hub", "id": username},
-                {"username": username, "method": provider, "ip": page._client_key(request), "reason": "locked"},
-            )
-            raise Refused(401, str(e)) from e
+        ldap_reservations: list = []
         if provider == "local":
             if not (pol.get("toggles") or {}).get("local_accounts"):
                 raise Refused(403, "Local account authentication is disabled")
+            rec = await anyio.to_thread.run_sync(users.get_by_username, username)
+            local_rec = rec if rec is not None and rec.get("source", "local") == "local" else None
+            # the admin allow-list is decided before the password is checked, with a wrong password's answer
+            if local_rec is not None and _admin_login_denied(request, pol, local_rec, provider) is not None:
+                await anyio.to_thread.run_sync(users.dummy_verify, password)
+                raise Refused(401, "invalid username or password")
+            stamp = None
+            if local_rec is not None:
+                # reserve the try as a failure before the password is checked, so parallel tries cannot all pass
+                is_admin = await anyio.to_thread.run_sync(rbac.is_admin_role, local_rec.get("role", ""))
+                try:
+                    stamp = await anyio.to_thread.run_sync(
+                        lambda: users.reserve_attempt(local_rec["id"], admin=is_admin, policy=pol)
+                    )
+                except users.AuthError as e:
+                    await anyio.to_thread.run_sync(users.dummy_verify, password)
+                    _emit(
+                        "auth.login_failed",
+                        {"type": "hub", "id": username},
+                        {"username": username, "method": provider, "ip": page._client_key(request), "reason": "locked"},
+                    )
+                    raise Refused(401, str(e)) from e
             try:
                 r = await page._helper({
                     "op": "enterprise_auth_local",
@@ -1649,8 +1680,8 @@ def _auth_endpoints(page) -> list[tuple]:
                     "password": password,
                 })
             except Refused as e:
-                if e.status == 401:
-                    await anyio.to_thread.run_sync(users.record_auth_failure, username)
+                if e.status != 401 and stamp is not None:
+                    await anyio.to_thread.run_sync(lambda: users.refund_attempt(local_rec["id"], stamp))
                 if e.status in (401, 403):
                     _emit(
                         "auth.login_failed",
@@ -1661,43 +1692,47 @@ def _auth_endpoints(page) -> list[tuple]:
             user = r.get("user")
             if not isinstance(user, dict):
                 raise Refused(401, "invalid username or password")
-            await anyio.to_thread.run_sync(users.clear_auth_failures, username)
+            if stamp is not None:
+                # an MFA-enrolled account keeps its earlier failures until the code is verified too
+                mfa_pending = bool(user.get("mfa_enabled"))
+                await anyio.to_thread.run_sync(
+                    lambda: users.refund_attempt(local_rec["id"], stamp, clear=not mfa_pending)
+                )
         else:
             if not pol.get("toggles", {}).get("ldap_sso"):
                 raise Refused(403, "LDAP authentication is disabled")
             bind_pw = await anyio.to_thread.run_sync(users.get_secret, "ldap_bind_pw") or ""
             ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
             try:
-                ext = await anyio.to_thread.run_sync(
-                    lambda: ldap_auth.authenticate_ldap(username, password, pol["ldap"], bind_pw=bind_pw, ca_pem=ca_pem)
+                ext, ldap_reservations = await anyio.to_thread.run_sync(
+                    lambda: users.authenticate_ldap_locked(
+                        username, password, pol["ldap"], bind_pw=bind_pw, ca_pem=ca_pem, policy=pol,
+                    )
                 )
-            except ldap_auth.LdapError as e:
-                await anyio.to_thread.run_sync(users.record_auth_failure, username)
+            except users.AuthError as e:
                 _emit(
                     "auth.login_failed",
                     {"type": "hub", "id": username},
-                    {"username": username, "method": provider, "ip": page._client_key(request), "reason": "ldap_error"},
+                    {"username": username, "method": provider, "ip": page._client_key(request),
+                     "reason": "locked" if e.reason == "locked" else "ldap_error"},
                 )
                 raise Refused(401, str(e)) from e
             try:
                 user = await _external_user_login(page, "ldap", ext, pol["ldap"])
             except (users.UserError, users.AuthError) as e:
                 raise Refused(401, str(e)) from e
-            await anyio.to_thread.run_sync(users.clear_auth_failures, username)
 
-        denied = _admin_login_denied(request, pol, user, provider)
-        if denied is not None:
-            return denied
+        if _admin_login_denied(request, pol, user, provider) is not None:
+            raise Refused(401, "invalid username or password")
 
+        # a local second factor is for local accounts only; an LDAP sign-in has none here
         toggles = pol.get("toggles") or {}
-        mfa_enrolled = bool(user.get("mfa_enabled"))
-        mfa_required = (
-            bool(toggles.get("mfa_enabled"))
-            or mfa_enrolled
-            or (bool(toggles.get("mfa_require_admins")) and await anyio.to_thread.run_sync(rbac.is_admin_role, user.get("role", "")))
-            or (bool(toggles.get("mfa_require_all_local")) and provider == "local")
+        is_local = provider == "local"
+        mfa_enrolled = is_local and bool(user.get("mfa_enabled"))
+        mfa_required = mfa_enrolled or (
+            is_local and await anyio.to_thread.run_sync(sessions.local_mfa_required, toggles, user)
         )
-        if mfa_required and mfa_enrolled:
+        if mfa_enrolled:
             mfa_token = await anyio.to_thread.run_sync(lambda: sessions.create_mfa_challenge(user, provider))
             return JSONResponse(
                 {"ok": True, "mfa_required": True, "mfa_token": mfa_token},
@@ -1720,6 +1755,8 @@ def _auth_endpoints(page) -> list[tuple]:
                 mfa_enroll_required=mfa_enroll_needed,
             )
         )
+        if ldap_reservations:
+            await anyio.to_thread.run_sync(users.clear_reservations, ldap_reservations)
         _emit(
             "auth.login",
             {"type": "hub", "id": username},
@@ -1799,11 +1836,7 @@ def _auth_endpoints(page) -> list[tuple]:
             return denied
         toggles = pol.get("toggles") or {}
         if not pub_user.get("mfa_enabled"):
-            need_mfa = (
-                bool(toggles.get("mfa_enabled"))
-                or (bool(toggles.get("mfa_require_admins")) and await anyio.to_thread.run_sync(rbac.is_admin_role, pub_user.get("role", "")))
-                or (bool(toggles.get("mfa_require_all_local")) and pub_user.get("source", "local") == "local")
-            )
+            need_mfa = await anyio.to_thread.run_sync(sessions.local_mfa_required, toggles, pub_user)
             if need_mfa:
                 raise Refused(403, "mfa_enroll_required")
         try:
@@ -1890,34 +1923,9 @@ def _auth_endpoints(page) -> list[tuple]:
         code_challenge: str = "",
         state: str = "",
     ) -> tuple[Response | None, bool]:
-        toggles = pol.get("toggles") or {}
-        mfa_enrolled = bool(user.get("mfa_enabled"))
-        mfa_required = (
-            mfa_enrolled
-            or bool(toggles.get("mfa_enabled"))
-            or (bool(toggles.get("mfa_require_admins")) and await anyio.to_thread.run_sync(rbac.is_admin_role, user.get("role", "")))
-        )
-        if mfa_required and mfa_enrolled:
-            mfa_token = await anyio.to_thread.run_sync(
-                lambda: sessions.create_mfa_challenge(
-                    user,
-                    provider,
-                    client_type=client_type,
-                    redirect_uri=redirect_uri,
-                    code_challenge=code_challenge,
-                    state=state,
-                )
-            )
-            if "application/json" in (request.headers.get("accept") or "").lower():
-                resp: Response = JSONResponse(
-                    {"ok": True, "mfa_required": True, "mfa_token": mfa_token},
-                    headers={"Cache-Control": "no-store"},
-                )
-            else:
-                resp = RedirectResponse(f"/auth/login?{urlencode({'mfa_token': mfa_token})}", status_code=302)
-            resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite=nonce_samesite)
-            return resp, False
-        return None, bool(mfa_required and not mfa_enrolled)
+        """An SSO sign-in's second factor belongs to its identity provider: no local challenge is
+        issued and no local enrolment is demanded. Kept as the one place SSO handlers ask, so that stays so."""
+        return None, False
 
     async def saml_acs(request: Request):
         demo.stop()
@@ -2193,7 +2201,27 @@ def _auth_endpoints(page) -> list[tuple]:
         internal_user = await anyio.to_thread.run_sync(users.get_user_internal, sess["user_id"])
         if internal_user is None:
             raise Refused(401, "authentication required")
+        if (internal_user.get("source") or "local") != "local":
+            raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         from ..enterprise import mfa
+        if not internal_user.get("mfa_enabled") and mfa.FIRST_ENROL_NEEDS_CODE:
+            # a first enrolment needs the administrator's single-use code: the password alone binds nothing
+            limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_enroll")
+            if limited is not None:
+                return limited
+            enrol_code = _str_field(body, "enrol_code", max_len=64) or ""
+            if not enrol_code:
+                raise Refused(403, "an enrolment code from an administrator is required", field="enrol_code")
+            is_admin = await anyio.to_thread.run_sync(rbac.is_admin_role, internal_user.get("role", ""))
+            try:
+                stamp = await anyio.to_thread.run_sync(
+                    lambda: users.reserve_attempt(sess["user_id"], admin=is_admin, policy=pol)
+                )
+            except users.AuthError as e:
+                raise Refused(429, str(e)) from e
+            if not await anyio.to_thread.run_sync(mfa.consume_enrol_code, sess["user_id"], enrol_code):
+                raise Refused(403, "invalid or expired enrolment code", field="enrol_code")
+            await anyio.to_thread.run_sync(users.refund_attempt, sess["user_id"], stamp)
         if internal_user.get("mfa_enabled"):
             limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_enroll")
             if limited is not None:
@@ -2250,6 +2278,9 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "secret must not be supplied by client", field="secret")
         code = _str_field(body, "code", required=True, max_len=32)
         from ..enterprise import mfa, secrets_store
+        owner = await anyio.to_thread.run_sync(users.get_user, sess["user_id"])
+        if owner is None or (owner.get("source") or "local") != "local":
+            raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         pending = await anyio.to_thread.run_sync(mfa.get_enroll_pending, sess["user_id"])
         if not pending:
             raise Refused(400, "no pending MFA enrollment; call /auth/mfa/enroll first")
@@ -2307,6 +2338,19 @@ def _auth_endpoints(page) -> list[tuple]:
                 ch = sessions.peek_mfa_challenge(mfa_token)
                 if ch is None:
                     return ("invalid_token", None)
+                # a wrong code counts against the account, like a wrong password, whatever challenge or address
+                pw_cfg = policy.load_policy().get("password") or {}
+                if sessions.check_ip_rate_limit(
+                    "user:" + ch["user_id"],
+                    "mfa_verify_account",
+                    int(pw_cfg.get("ip_rate_max", 20)),
+                    int(pw_cfg.get("ip_rate_window_s", 300)),
+                ) > 0:
+                    return ("rate_limited", ch)
+                try:
+                    users.reserve_attempt(ch["user_id"], admin=rbac.is_admin_role(ch.get("role", "")))
+                except users.AuthError:
+                    return ("locked", ch)
                 if not mfa.verify_user_mfa(ch["user_id"], code_or_recovery):
                     res = mfa.record_challenge_failure(mfa_token)
                     exceeded = res if isinstance(res, bool) else (
@@ -2329,6 +2373,13 @@ def _auth_endpoints(page) -> list[tuple]:
                 {"username": "", "method": method_used, "ip": page._client_key(request), "reason": "invalid_token"},
             )
             raise Refused(401, "invalid or expired MFA challenge")
+        if status in ("locked", "rate_limited"):
+            _emit(
+                "auth.mfa_failed",
+                {"type": "hub", "id": challenge["username"]},
+                {"username": challenge["username"], "method": method_used, "ip": page._client_key(request), "reason": status},
+            )
+            raise Refused(429, "account is temporarily locked due to failed attempts")
         if status == "bad_code":
             _emit(
                 "auth.mfa_failed",
@@ -2349,6 +2400,7 @@ def _auth_endpoints(page) -> list[tuple]:
         denied = _admin_login_denied(request, pol, pub_user, challenge.get("auth_method") or "local")
         if denied is not None:
             return denied
+        await anyio.to_thread.run_sync(users.clear_attempts, pub_user["id"])
         max_age_days = int((pol.get("password") or {}).get("max_age_days") or 0)
         expired = await anyio.to_thread.run_sync(lambda: users.is_password_expired(pub_user, max_age_days))
         must_change = bool(pub_user.get("must_change_password")) or expired

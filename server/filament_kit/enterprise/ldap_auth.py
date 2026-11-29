@@ -167,8 +167,13 @@ def authenticate_ldap(
     cfg: dict,
     bind_pw: str = "",
     ca_pem: str = "",
+    before_bind=None,
 ) -> dict:
-    """Authenticate a user via LDAP service bind -> search -> user re-bind -> group mapping."""
+    """Authenticate a user via LDAP service bind -> search -> user re-bind -> group mapping.
+
+    `before_bind(user_dn)` runs once the entry is resolved and before its password is tried; it may raise (the
+    caller's lockout on the resolved entry) to stop the attempt.
+    """
     demo.stop()
     clean_user = (username or "").strip()
     if not clean_user or not password:
@@ -221,6 +226,8 @@ def authenticate_ldap(
     except LDAPException as exc:
         raise LdapError(f"LDAP search failed: {exc}") from exc
 
+    if before_bind is not None:
+        before_bind(user_dn)
     try:
         user_conn = _open_connection(
             ldap3,

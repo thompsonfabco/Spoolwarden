@@ -6101,7 +6101,7 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
 
 
 def cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, disable-login, emergency-unlock, rotate-master-key, clear-allowlist, revoke-all-sessions."""
+    """`spoolwarden enterprise` subcommands: status, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, rotate-master-key, clear-allowlist, revoke-all-sessions."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
@@ -6138,6 +6138,8 @@ def cmd_enterprise(args) -> int:
             return 1
         output.emit({"username": args.username, "role": "administrator", "user": user})
         output.result(f"Admin user {args.username!r} created.")
+        output.out("Enrolling an authenticator (MFA) needs a one-time code from:")
+        output.out(f"  sudo spoolwarden enterprise mfa-enrol-code {args.username}")
         return 0
 
     if sub == "reset-password":
@@ -6203,6 +6205,34 @@ def cmd_enterprise(args) -> int:
         sessions.revoke_user_sessions(target["id"])
         output.emit({"username": args.username, "mfa_reset": True})
         output.result(f"MFA reset for {args.username!r}.")
+        return 0
+
+    if sub == "mfa-enrol-code":
+        from . import event_sink
+        from .enterprise import mfa
+
+        target = users.get_by_username(args.username)
+        if target is None:
+            _err_line(f"User {args.username!r} not found; nothing was changed")
+            return 1
+        try:
+            code, expires_at = mfa.issue_enrol_code(target["id"])
+        except (users.UserError, ValueError, KeyError) as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        try:
+            event_sink.emit(
+                "enterprise.user_changed",
+                {"type": "hub", "id": target["id"]},
+                {"target": target["username"], "action": "mfa_enrol_code_issued", "role": target.get("role", "")},
+                actor={"type": "cli", "id": "root", "name": "root"},
+            )
+        except Exception:  # noqa: BLE001 - the code is issued whatever the sink does
+            pass
+        minutes = mfa.ENROL_CODE_TTL_S // 60
+        output.emit({"username": args.username, "enrol_code": code, "expires_at": int(expires_at)})
+        output.out(f"MFA enrolment code for {args.username!r}: {code}")
+        output.result(f"Single use, valid for {minutes} minutes; typed when enrolling an authenticator.")
         return 0
 
     if sub == "rotate-master-key":
@@ -7037,6 +7067,8 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   'Emergency recovery: disable login and revoke sessions (root)', '(none)'),
  ('`enterprise reset-mfa <username>`',
   'Clear MFA enrollment for a local or SSO user (root)', '(none)'),
+ ('`enterprise mfa-enrol-code <username>`',
+  "Issue a local user's single-use MFA enrolment code (root)", '(none)'),
  ('`enterprise rotate-master-key [-y]`',
   'Rotate the enterprise secrets master key (root)', '(none)'),
  ('`enterprise clear-allowlist [-y]`',
@@ -7712,6 +7744,8 @@ def _build_parser():
     _add_yes(ent_eu)
     ent_rm = entsub.add_parser("reset-mfa", help="clear MFA enrollment for a user (root)")
     ent_rm.add_argument("username", help="username whose MFA to reset")
+    ent_ec = entsub.add_parser("mfa-enrol-code", help="issue a local user's single-use MFA enrolment code (root)")
+    ent_ec.add_argument("username", help="username who will enrol an authenticator")
     ent_rk = entsub.add_parser("rotate-master-key", help="rotate the enterprise secrets master key (root)")
     _add_yes(ent_rk)
     ent_ca_al = entsub.add_parser("clear-allowlist", help="clear the enterprise admin IP allowlist (root)")

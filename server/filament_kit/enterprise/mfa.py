@@ -10,8 +10,13 @@ import secrets
 import struct
 import threading
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote
+from xml.sax.saxutils import quoteattr
+
+import defusedxml.ElementTree as DET
+from defusedxml import DefusedXmlException
 
 from .. import config, demo
 from .._vendor import segno
@@ -67,7 +72,7 @@ def verify_totp(
     Returns `(True, matched_step)` on success or `(False, 0)` on failure.
     """
     cleaned = str(code or "").strip()
-    if len(cleaned) != _DIGITS or not cleaned.isdigit():
+    if len(cleaned) != _DIGITS or not (cleaned.isascii() and cleaned.isdigit()):
         return False, 0
     try:
         key = _decode_b32(secret_b32)
@@ -196,7 +201,7 @@ def reset_user_mfa_state(user_id: str) -> None:
     """Remove any mutable MFA state entry for `user_id` from `state/enterprise/mfa_state.xml`."""
     state_path = _mfa_state_path()
     with _locked_file(state_path):
-        state = _parse_mfa_state_xml(_read_nofollow(state_path))
+        state = users.load_mfa_state_locked(state_path)
         if user_id in state:
             del state[user_id]
             _write_atomic(state_path, _render_mfa_state_xml(state), 0o640)
@@ -218,7 +223,11 @@ def verify_user_mfa(user_id: str, code: str) -> bool:
 
     state_path = _mfa_state_path()
     with _locked_file(state_path):
-        state = _parse_mfa_state_xml(_read_nofollow(state_path))
+        try:
+            state = users.load_mfa_state_locked(state_path)
+        except users.MfaStateError as exc:
+            log.warning("MFA state unreadable, code for user %s refused: %s", user_id, exc)
+            return False
         entry = state.get(user_id)
         if entry is None:
             last_step = int(u.get("mfa_last_step", 0) or 0)
@@ -346,3 +355,98 @@ def clear_challenge_failures(token: str) -> None:
     """Clear recorded MFA challenge failure count for `token`."""
     with _MFA_CHALLENGE_LOCK:
         _MFA_CHALLENGE_FAILS.pop(token, None)
+
+
+# A first enrolment needs a single-use code an administrator issued (Hub setup page or the root command line), so a
+# password alone cannot bind an attacker's authenticator. The code lives this long; only its hash is stored.
+FIRST_ENROL_NEEDS_CODE = True
+ENROL_CODE_TTL_S = 15 * 60
+
+
+def _enrol_codes_path() -> Path:
+    return demo.where(config.paths().state / "enterprise" / "mfa_enrol_codes.xml", "enterprise/mfa_enrol_codes.xml")
+
+
+def _hash_enrol_code(code: str) -> str:
+    return hashlib.sha256(f"enrol:{_normalize_recovery_code(code)}".encode("utf-8")).hexdigest()
+
+
+def _parse_enrol_codes_xml(raw: bytes) -> dict[str, tuple[str, float]]:
+    """`{user_id: (code_hash, expires_at)}`; an unreadable file holds no valid code (every code is refused)."""
+    if not raw.strip():
+        return {}
+    try:
+        root = DET.fromstring(raw)
+    except (DefusedXmlException, ET.ParseError, ValueError):
+        return {}
+    if root.tag != "enterprise-mfa-enrol-codes":
+        return {}
+    out: dict[str, tuple[str, float]] = {}
+    for el in root.findall("code"):
+        uid = (el.attrib.get("user_id") or "").strip()
+        digest = (el.attrib.get("hash") or "").strip()
+        try:
+            expires_at = float(el.attrib.get("expires_at", "0") or "0")
+        except ValueError:
+            continue
+        if uid and digest:
+            out[uid] = (digest, expires_at)
+    return out
+
+
+def _render_enrol_codes_xml(codes: dict[str, tuple[str, float]]) -> bytes:
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<enterprise-mfa-enrol-codes version="1">']
+    for uid, (digest, expires_at) in sorted(codes.items()):
+        lines.append(
+            f"  <code user_id={quoteattr(users._strip_ctrl(uid))} hash={quoteattr(users._strip_ctrl(digest))} "
+            f"expires_at={quoteattr(repr(float(expires_at)))} />"
+        )
+    lines.append("</enterprise-mfa-enrol-codes>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def issue_enrol_code(user_id: str) -> tuple[str, float]:
+    """Issue (or replace) the single-use enrolment code of a local account; returns `(code, expires_at)`."""
+    u = users.get_user(user_id)
+    if u is None:
+        raise users.UserError(f"User {user_id!r} not found")
+    if (u.get("source") or "local") != "local":
+        raise users.UserError("MFA of an SSO account is handled by its identity provider")
+    raw = secrets.token_hex(8).upper()
+    code = f"{raw[:4]}-{raw[4:8]}-{raw[8:12]}-{raw[12:]}"
+    now = time.time()
+    expires_at = now + ENROL_CODE_TTL_S
+    path = _enrol_codes_path()
+    with _locked_file(path):
+        codes = {k: v for k, v in _parse_enrol_codes_xml(_read_nofollow(path)).items() if v[1] > now}
+        codes[user_id] = (_hash_enrol_code(code), expires_at)
+        _write_atomic(path, _render_enrol_codes_xml(codes), 0o640)
+    return code, expires_at
+
+
+def consume_enrol_code(user_id: str, code: str) -> bool:
+    """Check and spend `user_id`'s enrolment code; False when it is wrong, expired or none was issued."""
+    if not isinstance(code, str) or not _normalize_recovery_code(code):
+        return False
+    now = time.time()
+    path = _enrol_codes_path()
+    with _locked_file(path):
+        codes = _parse_enrol_codes_xml(_read_nofollow(path))
+        entry = codes.get(user_id)
+        if entry is None or entry[1] <= now:
+            return False
+        if not hmac.compare_digest(entry[0], _hash_enrol_code(code)):
+            return False
+        del codes[user_id]
+        codes = {k: v for k, v in codes.items() if v[1] > now}
+        _write_atomic(path, _render_enrol_codes_xml(codes), 0o640)
+    return True
+
+
+def drop_enrol_code(user_id: str) -> None:
+    """Forget any enrolment code of `user_id` (the account was deleted)."""
+    path = _enrol_codes_path()
+    with _locked_file(path):
+        codes = _parse_enrol_codes_xml(_read_nofollow(path))
+        if codes.pop(user_id, None) is not None:
+            _write_atomic(path, _render_enrol_codes_xml(codes), 0o640)
