@@ -6,6 +6,7 @@ import collections
 import copy
 import hashlib
 import hmac
+import ipaddress
 import math
 import secrets
 import threading
@@ -28,6 +29,8 @@ _DEFAULT_CLIENT_ABS_S = 7776000
 _DEFAULT_MAX_SESSIONS_PER_USER = 10
 # Sign-in methods whose client tokens take the `sso_client_*` lifetimes of the policy.
 _SSO_AUTH_METHODS = frozenset({"saml", "oidc", "ldap"})
+
+_SSO_AUTH_METHODS = frozenset({"ldap", "saml", "oidc"})
 
 _RATE_LIMIT_LOCK = threading.Lock()
 _RATE_LIMIT_BUCKETS: dict[tuple[str, str], collections.deque[float]] = {}
@@ -307,6 +310,18 @@ def create_session(
     return raw_token, _public_session(session)
 
 
+def local_mfa_required(toggles: dict, user: dict) -> bool:
+    """Whether the policy demands a local second factor of `user`: local accounts only, as an SSO, LDAP or SCIM
+    account's second factor belongs to its identity provider."""
+    if str(user.get("source") or "local") != "local":
+        return False
+    return bool(
+        toggles.get("mfa_enabled")
+        or toggles.get("mfa_require_all_local")
+        or (toggles.get("mfa_require_admins") and rbac.is_admin_role(user.get("role", "")))
+    )
+
+
 def validate_session(token: str, *, touch: bool = True) -> dict | None:
     """Validate a raw session token, optionally renewing idle/sliding expiry."""
     if not isinstance(token, str) or not token:
@@ -387,20 +402,16 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
     if pol is not None:
         toggles = pol.get("toggles", {})
         if u is not None:
-            mfa_required = bool(
-                toggles.get("mfa_enabled")
-                or (toggles.get("mfa_require_all_local") and u.get("source") == "local")
-                or (toggles.get("mfa_require_admins") and rbac.is_admin_role(u.get("role", "")))
-            )
+            mfa_required = local_mfa_required(toggles, u)
             out["mfa_enroll_required"] = (not bool(u.get("mfa_enabled", False))) and mfa_required
             max_age_days = int(pol.get("password", {}).get("max_age_days", 0) or 0)
             if u.get("source") == "local" and users_mod.is_password_expired(u, max_age_days):
                 out["must_change_password"] = True
         elif user_store_unreadable:
             mfa_enrolled = bool(matched.get("mfa_enrolled", False))
-            if not mfa_enrolled and (
+            if not mfa_enrolled and matched.get("auth_method") not in _SSO_AUTH_METHODS and (
                 toggles.get("mfa_enabled")
-                or (toggles.get("mfa_require_all_local") and matched.get("auth_method") == "local")
+                or toggles.get("mfa_require_all_local")
                 or (toggles.get("mfa_require_admins") and rbac.is_admin_role(matched.get("role", "")))
             ):
                 out["mfa_enroll_required"] = True
@@ -759,13 +770,34 @@ def consume_mfa_challenge(token: str) -> dict | None:
     return out
 
 
+# Starting an SSO sign-in guesses nothing (its pending store is capped per /64 on its own), so those buckets count
+# each address; every bucket that guards a secret counts an IPv6 client by its /64.
+_PER_ADDRESS_BUCKETS = frozenset({"saml_login", "oidc_login"})
+
+
+def _rate_limit_client(ip: str, bucket: str = "") -> str:
+    """The rate-limit bucket of a client: its IPv4 address, or its IPv6 /64 (one host holds a whole /64)."""
+    raw = str(ip or "unknown")
+    if bucket in _PER_ADDRESS_BUCKETS:
+        return raw
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return raw
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return raw
+
+
 def check_ip_rate_limit(ip: str, bucket: str, max_hits: int, window_s: int) -> int:
     """Sliding-window per-IP rate limiter; returns 0 if allowed or retry-after seconds >= 1."""
     if max_hits <= 0 or window_s <= 0:
         return max(1, int(window_s or 1))
     now = time.monotonic()
     cutoff = now - window_s
-    key = (str(bucket), str(ip or "unknown"))
+    key = (str(bucket), _rate_limit_client(ip, str(bucket)))
     with _RATE_LIMIT_LOCK:
         dq = _RATE_LIMIT_BUCKETS.get(key)
         if dq is None:

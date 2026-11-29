@@ -1997,7 +1997,8 @@ def _enterprise_auth_local(req: dict) -> dict:
     if not isinstance(pw, str) or not pw:
         raise Refused(400, "password is required", field="password")
     try:
-        user = users.authenticate_local(username, pw, record_lockout=False)
+        # the kit service reserved this try under the account's lockout before calling (enterprise_tab.login_post)
+        user = users.authenticate_local(username, pw, record_lockout=False, check_lockout=False)
     except users.AuthError as e:
         raise Refused(401, str(e)) from e
     except users.UserError as e:
