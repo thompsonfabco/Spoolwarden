@@ -308,6 +308,14 @@ def _open_read(path: Path, flags: int) -> int:
     return os.open(path, flags)
 
 
+def _exists(path: Path) -> bool:
+    return os.path.lexists(path)
+
+
+def _is_file(path: Path) -> bool:
+    return Path(path).is_file() and not Path(path).is_symlink()
+
+
 def _plain(path: Path):
     try:
         data = json.loads(_read_regular(Path(path)).decode("utf-8"))
@@ -333,16 +341,16 @@ def quarantine(path: Path) -> bool:
     (an older one `.2`, ...), the newest copy always takes `.unreadable`. At most KEEP_UNREADABLE copies are kept; the
     oldest one beyond that is deleted and noted as a problem. True when there was a file to keep."""
     xp = xml_path(path)
-    if not xp.is_file():
+    if not _is_file(xp):
         return False
     names = [xp.with_name(xp.name + ".unreadable" + (f".{i}" if i else "")) for i in range(KEEP_UNREADABLE)]
     dropped = None
     try:
-        if names[-1].exists():
+        if _exists(names[-1]):
             _unlink(names[-1])
             dropped = names[-1]
         for i in range(KEEP_UNREADABLE - 1, 0, -1):
-            if names[i - 1].exists():
+            if _exists(names[i - 1]):
                 _rename(names[i - 1], names[i])
         _rename(xp, names[0])
     except OSError:
@@ -353,8 +361,8 @@ def quarantine(path: Path) -> bool:
     return True
 
 
-# ---- shared block: identical in both copies (a test holds them to it); OLD_FORMAT, _put, _mkdir, _unlink, _link and
-# _open_read are each copy's own ----
+# ---- shared block: identical in both copies (a test holds them to it); OLD_FORMAT, _put, _mkdir, _unlink, _link,
+# _open_read, _exists and _is_file are each copy's own ----
 
 def _json_path(path: Path, old_name) -> Path:
     """The old (JSON) form of state file `path`: its own name, or `old_name` (a file name next to it, or a path) when the
@@ -542,7 +550,7 @@ def _move(path: Path, data, tag: str, mode: int | None, state_owned: bool, keep_
     moving = xp.with_name(xp.name + ".moving")
     m = _DEFAULT_MODE if mode is None else mode
     try:
-        if xp.exists():
+        if _exists(xp):
             return
         _put(moving, dumps_list(tag, data) if isinstance(data, list) else dumps(tag, data), m, state_owned)
         try:
@@ -585,7 +593,7 @@ def migrate_list(path: Path, items: list, mode: int | None = None, *, tag: str |
 
 def _write_xml(path: Path, data, t: str, mode: int, state_owned: bool, is_list: bool) -> None:
     xp = xml_path(path)
-    if xp.exists():                                 # never overwrite what could not be read
+    if _exists(xp):                                 # never overwrite what could not be read
         try:
             raw = _read_regular(xp)
             loads_list(raw, t) if is_list else loads(raw, t, keep_version=True)
