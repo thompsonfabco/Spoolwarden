@@ -1348,3 +1348,61 @@ def test_d15_mfa_known_network_admin_goes_right_after_the_verification_in_progre
                              admin_ip, {"mfa_token": tokens[-1], "code": good}, hdr, "chief11", held, entered)
     assert clean.status_code == 200, clean.text
     assert entered[1] == good
+
+
+# ---------------------------------------------------------------------------
+# Round 8 (F-027, F-039): the lockout store stays bounded under a many-network attack and is never set aside by it
+# ---------------------------------------------------------------------------
+
+_BOUND_ADMINS_UNDER_ATTACK = 50
+
+
+def test_w1_worst_case_store_stays_under_the_read_cap():
+    """The computed bound: with every per-key and per-account cap full, the store is smaller than the read cap.
+
+    What the soft size can never shed (locks, account counters, overflow counters, known-network markers) for
+    `_BOUND_ADMINS_UNDER_ATTACK` administrators under attack plus a full pool of locked typed names, plus the soft size
+    itself for the sheddable rest."""
+    now = 1_800_000_000.123456
+    stamps = lambda n: [now - i - 0.123456 for i in range(n)]
+    worst: dict[str, list[float]] = {}
+    for a in range(_BOUND_ADMINS_UNDER_ATTACK):
+        uid = f"usr_{a:016x}"
+        worst[uid] = stamps(users._MAX_FAILS_ACCOUNT_KEY)
+        worst[users._overflow_key(uid)] = stamps(users._MAX_FAILS_PER_KEY)
+        for n in range(users.MAX_KNOWN_NETWORKS_PER_USER):
+            worst[users._known_key(uid, f"10.{a}.{n}.1")] = [now]
+    for i in range(users._MAX_PREAUTH_KEYS):
+        worst[users.lockout_key_for_name(f"locked{i}")] = stamps(users._MAX_FAILS_PER_KEY)
+    protected = len(users._render_lockouts_xml(worst))
+    assert users._lockouts_size(worst) >= protected   # the size estimate is an upper bound
+    assert protected + users._LOCKOUTS_SOFT_BYTES < users._LOCKOUTS_MAX_BYTES, protected
+
+
+def test_w1_thousand_networks_on_three_admins_never_overflow_the_store(monkeypatch):
+    """Before: per-network admin counters were bounded in keys, not bytes; 1000 /64s pushed lockouts.xml past its read
+    cap, the file was set aside, and every lock and every proven network went with it. Scaled: caps / 16."""
+    monkeypatch.setattr(users, "_LOCKOUTS_MAX_BYTES", 64 * 1024)
+    monkeypatch.setattr(users, "_LOCKOUTS_SOFT_BYTES", 16 * 1024, raising=False)
+    pol = _toggles()
+    clock = _Clock()
+    monkeypatch.setattr(users, "time", clock)
+    targets = [users.create_user(f"target{i}", "administrator", password=f"Tq7-zebra-lantern-6{i}") for i in range(3)]
+    other = users.create_user("otheradm", "administrator", password="Tq7-zebra-lantern-59")
+    users.remember_network(other["id"], "10.55.0.9") if hasattr(users, "remember_network") else None
+    plain = users.create_user("plainy", "operator", password="Ub3-saffron-delta-65")
+    for _ in range(5):
+        users.reserve_attempt(plain["id"], policy=pol)
+    for n in range(1000):
+        for t in targets:
+            clock.now += 0.05
+            try:
+                users.reserve_attempt(t["id"], admin=True, policy=pol, client=f"2001:db8:9:{n:x}::7", sleep=False)
+            except users.AuthError:
+                pass
+    path = users._lockouts_path()
+    assert not list(path.parent.glob("lockouts.xml.damaged-*")), "the store was set aside"
+    assert path.stat().st_size < users._LOCKOUTS_MAX_BYTES
+    assert users.login_precheck(user_id=other["id"], client="10.55.0.20", policy=pol)[1] == "proven"
+    with pytest.raises(users.AuthError):
+        users.check_lockout("plainy")
