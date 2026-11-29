@@ -646,6 +646,7 @@ def reserve_attempt(
     policy: dict | None = None,
     legacy_fails: list[float] | tuple[float, ...] = (),
     client: str = "",
+    sleep: bool = True,
 ) -> float:
     """Atomically refuse a locked `key` or record a provisional failure for it; returns the failure's stamp.
 
@@ -683,9 +684,34 @@ def reserve_attempt(
             if sessions.check_ip_rate_limit(client or key, "lockout_overflow:" + decide, lock_max, lock_window) > 0:
                 raise AuthError("Invalid username or password", reason="locked")
         _write_atomic(path, _render_lockouts_xml(pruned), 0o640)
-    if tarpit > 0:
+    if tarpit > 0 and sleep:
         time.sleep(tarpit)
     return now
+
+
+def account_lock(name: str) -> threading.Lock:
+    """The per-account lock every login path holds across the administrator slow-down and the verification, so
+    parallel tries against one account (from any number of networks) are verified one after another. Keyed on the
+    lower-cased login name; separate from `authenticate_local`'s own lock, so a caller may hold it around that call
+    (or around the root helper's, which takes that lock itself when it runs in the same process)."""
+    return _auth_lock_for("slot:" + _strip_ctrl(name).strip().lower())
+
+
+def tarpit_wait(key: str, *, policy: dict | None = None) -> None:
+    """Sleep an administrator's account-wide slow-down for `key` (call it holding `account_lock`, and never under a
+    lock other accounts need)."""
+    lock_max, lock_window = _lock_limits(policy)
+    path = _lockouts_path()
+    try:
+        with _locked_file(path, readonly=True):
+            lockouts = _load_lockouts(path, writable=False)
+    except OSError:
+        return
+    now = time.time()
+    fails = [t for t in lockouts.get(key, []) if t > now - _horizon(lock_window, admin=True)]
+    delay = _tarpit_s(len(fails), lock_max)
+    if delay > 0:
+        time.sleep(delay)
 
 
 def refund_attempt(key: str, stamp: float | None, *, clear: bool = False, client: str = "") -> None:
@@ -745,6 +771,20 @@ def authenticate_ldap_locked(
         raise AuthError("Invalid username or password", reason="bad_input")
     merged = _load_merged_users()
     clean_name = _strip_ctrl(username).strip().lower()
+    with account_lock(clean_name):
+        held: list[threading.Lock] = []
+        try:
+            return _authenticate_ldap_locked(
+                username, password, cfg, bind_pw, ca_pem, policy, client, merged, clean_name, held, ldap_auth,
+            )
+        finally:
+            for lock in held:
+                lock.release()
+
+
+def _authenticate_ldap_locked(
+    username, password, cfg, bind_pw, ca_pem, policy, client, merged, clean_name, held, ldap_auth,
+) -> tuple[dict, list[tuple[str, float]]]:
     name_admin = any(u["username"].lower() == clean_name and _is_admin_role(u.get("role", "")) for u in merged)
     name_key = lockout_key_for_name(username)
     reservations: list[tuple[str, float]] = []
@@ -756,6 +796,10 @@ def authenticate_ldap_locked(
 
     def _before_bind(user_dn: str) -> None:
         dn_key = lockout_key_for_dn(user_dn)
+        dn_lock = _auth_lock_for(dn_key)
+        if dn_lock not in held:
+            dn_lock.acquire()
+            held.append(dn_lock)
         dn_admin = any(
             u.get("source") == "ldap"
             and lockout_key_for_dn(u.get("external_id") or "") == dn_key

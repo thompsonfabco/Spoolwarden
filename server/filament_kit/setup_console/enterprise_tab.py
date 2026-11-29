@@ -78,6 +78,27 @@ _OIDC_STATE_LOCK = threading.Lock()
 _OIDC_STATE: dict[str, tuple[str, str, str, str, str, str, float]] = {}
 
 
+_CONSOLE_SLOTS_MAX = 4096
+_CONSOLE_SLOTS_GUARD = threading.Lock()
+_CONSOLE_SLOTS: dict[str, anyio.Lock] = {}
+
+
+def _console_slot(username: str) -> anyio.Lock:
+    """The console's per-account async lock (bounded; idle ones are dropped first)."""
+    import asyncio
+
+    key = f"{id(asyncio.get_running_loop())}:{(username or '').strip().lower()}"
+    with _CONSOLE_SLOTS_GUARD:
+        lock = _CONSOLE_SLOTS.get(key)
+        if lock is None:
+            if len(_CONSOLE_SLOTS) >= _CONSOLE_SLOTS_MAX:
+                for k in [k for k, v in _CONSOLE_SLOTS.items() if not v.locked()]:
+                    del _CONSOLE_SLOTS[k]
+            lock = anyio.Lock()
+            _CONSOLE_SLOTS[key] = lock
+        return lock
+
+
 def _check_rate_limit(page, request: Request, bucket: str) -> JSONResponse | None:
     """Return a 429 JSONResponse with Retry-After header when per-IP rate limit is exceeded."""
     pol = policy.load_policy()
@@ -1661,50 +1682,58 @@ def _auth_endpoints(page) -> list[tuple]:
             if local_rec is not None and _admin_login_denied(request, pol, local_rec, provider) is not None:
                 await anyio.to_thread.run_sync(users.dummy_verify, password)
                 raise Refused(401, _LOGIN_REFUSED)
-            stamp = None
-            if local_rec is not None:
-                # reserve the try as a failure before the password is checked, so parallel tries cannot all pass
-                is_admin = await anyio.to_thread.run_sync(rbac.is_admin_role, local_rec.get("role", ""))
+            # one try at a time per account (the administrator slow-down then holds every network's tries back):
+            # an async lock while waiting, so no worker thread is held, then the lock the kit API path holds too
+            async with _console_slot(username):
+                acct_lock = users.account_lock(username)
+                await anyio.to_thread.run_sync(acct_lock.acquire)
                 try:
-                    stamp = await anyio.to_thread.run_sync(
-                        lambda: users.reserve_attempt(local_rec["id"], admin=is_admin, policy=pol, client=client_key)
-                    )
-                except users.AuthError as e:
-                    await anyio.to_thread.run_sync(users.dummy_verify, password)
-                    _emit(
-                        "auth.login_failed",
-                        {"type": "hub", "id": username},
-                        {"username": username, "method": provider, "ip": page._client_key(request), "reason": "locked"},
-                    )
-                    raise Refused(401, _LOGIN_REFUSED) from e
-            try:
-                r = await page._helper({
-                    "op": "enterprise_auth_local",
-                    "username": username,
-                    "password": password,
-                })
-            except Refused as e:
-                if e.status != 401 and stamp is not None:
-                    await anyio.to_thread.run_sync(lambda: users.refund_attempt(local_rec["id"], stamp, client=client_key))
-                if e.status in (401, 403):
-                    _emit(
-                        "auth.login_failed",
-                        {"type": "hub", "id": username},
-                        {"username": username, "method": provider, "ip": page._client_key(request), "reason": "bad_credentials"},
-                    )
-                if e.status == 401:
-                    raise Refused(401, _LOGIN_REFUSED) from e
-                raise
-            user = r.get("user")
-            if not isinstance(user, dict):
-                raise Refused(401, _LOGIN_REFUSED)
-            user.pop("mfa_marker_current", None)
-            if stamp is not None:
-                # an MFA-enrolled account keeps its earlier failures until the code is verified too
-                mfa_pending = bool(user.get("mfa_enabled"))
-                await anyio.to_thread.run_sync(
-                    lambda: users.refund_attempt(local_rec["id"], stamp, clear=not mfa_pending, client=client_key)
-                )
+                    stamp = None
+                    if local_rec is not None:
+                        # reserve the try as a failure before the password is checked, so parallel tries cannot all pass
+                        is_admin = await anyio.to_thread.run_sync(rbac.is_admin_role, local_rec.get("role", ""))
+                        try:
+                            stamp = await anyio.to_thread.run_sync(
+                                lambda: users.reserve_attempt(local_rec["id"], admin=is_admin, policy=pol, client=client_key)
+                            )
+                        except users.AuthError as e:
+                            await anyio.to_thread.run_sync(users.dummy_verify, password)
+                            _emit(
+                                "auth.login_failed",
+                                {"type": "hub", "id": username},
+                                {"username": username, "method": provider, "ip": page._client_key(request), "reason": "locked"},
+                            )
+                            raise Refused(401, _LOGIN_REFUSED) from e
+                    try:
+                        r = await page._helper({
+                            "op": "enterprise_auth_local",
+                            "username": username,
+                            "password": password,
+                        })
+                    except Refused as e:
+                        if e.status != 401 and stamp is not None:
+                            await anyio.to_thread.run_sync(lambda: users.refund_attempt(local_rec["id"], stamp, client=client_key))
+                        if e.status in (401, 403):
+                            _emit(
+                                "auth.login_failed",
+                                {"type": "hub", "id": username},
+                                {"username": username, "method": provider, "ip": page._client_key(request), "reason": "bad_credentials"},
+                            )
+                        if e.status == 401:
+                            raise Refused(401, _LOGIN_REFUSED) from e
+                        raise
+                    user = r.get("user")
+                    if not isinstance(user, dict):
+                        raise Refused(401, _LOGIN_REFUSED)
+                    user.pop("mfa_marker_current", None)
+                    if stamp is not None:
+                        # an MFA-enrolled account keeps its earlier failures until the code is verified too
+                        mfa_pending = bool(user.get("mfa_enabled"))
+                        await anyio.to_thread.run_sync(
+                            lambda: users.refund_attempt(local_rec["id"], stamp, clear=not mfa_pending, client=client_key)
+                        )
+                finally:
+                    acct_lock.release()
         else:
             if not pol.get("toggles", {}).get("ldap_sso"):
                 raise Refused(403, "LDAP authentication is disabled")
@@ -2354,6 +2383,16 @@ def _auth_endpoints(page) -> list[tuple]:
         client_key = page._client_key(request)
 
         def _verify_and_consume() -> tuple[str, dict | None]:
+            # the account's lock (not the challenge lock every user needs) is held across the slow-down and the check
+            pre = sessions.peek_mfa_challenge(mfa_token)
+            if pre is None:
+                return _verify_locked()
+            with users.account_lock(pre.get("username") or ""):
+                if rbac.is_admin_role(pre.get("role", "")):
+                    users.tarpit_wait(pre["user_id"])
+                return _verify_locked()
+
+        def _verify_locked() -> tuple[str, dict | None]:
             lock = getattr(mfa, "MFA_CHALLENGE_LOCK", None) or getattr(mfa, "_MFA_CHALLENGE_LOCK", None)
             with (lock if lock is not None else _FALLBACK_CHALLENGE_LOCK):
                 ch = sessions.peek_mfa_challenge(mfa_token)
@@ -2369,7 +2408,9 @@ def _auth_endpoints(page) -> list[tuple]:
                 ) > 0:
                     return ("rate_limited", ch)
                 try:
-                    users.reserve_attempt(ch["user_id"], admin=rbac.is_admin_role(ch.get("role", "")), client=client_key)
+                    users.reserve_attempt(
+                        ch["user_id"], admin=rbac.is_admin_role(ch.get("role", "")), client=client_key, sleep=False,
+                    )
                 except users.AuthError:
                     return ("locked", ch)
                 if not mfa.verify_user_mfa(ch["user_id"], code_or_recovery):

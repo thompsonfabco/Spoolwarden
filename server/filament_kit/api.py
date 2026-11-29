@@ -6,6 +6,7 @@ tracebacks are logged here and never sent.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -1579,7 +1580,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                         enterprise.users.directory_lookup_only(uname, pol)
                         raise enterprise.users.AuthError("Invalid username or password", reason="admin_ip_denied")
                     try:
-                        user = enterprise.users.authenticate_local(uname, password, policy=pol, client=client_ip)
+                        with enterprise.users.account_lock(uname):
+                            user = enterprise.users.authenticate_local(uname, password, policy=pol, client=client_ip)
                         if user.pop("mfa_marker_current", True) is False:
                             # the MFA marker lives in /etc, which only the root helper writes: its own password check
                             # of this login writes it, as a Setup Console login does
@@ -1750,73 +1752,81 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     headers={"Retry-After": str(retry_after)},
                 )
             tok = mfa_token.strip()
-            with enterprise.mfa._MFA_CHALLENGE_LOCK:
-                challenge = enterprise.sessions.peek_mfa_challenge(tok)
-                if challenge is None:
-                    try:
-                        event_sink.emit(
-                            "auth.mfa_failed",
-                            {"type": "hub", "id": "mfa"},
-                            {"username": "", "method": "totp", "ip": client_ip, "reason": "invalid_token"},
-                            actor={"type": "hub", "id": "", "name": ""},
-                        )
-                    except Exception:
-                        pass
-                    return _err(401, "invalid_mfa_token", "invalid or expired MFA challenge")
-                internal_user = enterprise.users.get_user_internal(challenge["user_id"])
-                if internal_user is None or internal_user.get("active") is not True:
-                    return _err(401, "account_disabled", "account is disabled")
-                if not internal_user.get("mfa_enabled"):
-                    return _err(401, "mfa_not_enabled", "MFA is not enabled for this user")
-                method_used = "totp" if has_code else "recovery"
-                # a wrong code counts against the account, like a wrong password, whatever challenge or address
-                acct_retry = enterprise.sessions.check_ip_rate_limit(
-                    "user:" + internal_user["id"],
-                    "mfa_verify_account",
-                    int(pw_cfg.get("ip_rate_max", 20)),
-                    int(pw_cfg.get("ip_rate_window_s", 300)),
-                )
-                if acct_retry > 0:
-                    return JSONResponse(
-                        {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": acct_retry},
-                        status_code=429,
-                        headers={"Retry-After": str(acct_retry)},
+            # the account's lock (not the challenge lock every user needs) is held across the slow-down and the check
+            pre = enterprise.sessions.peek_mfa_challenge(tok)
+            pre_user = enterprise.users.get_user_internal(pre["user_id"]) if pre is not None else None
+            acct_lock = enterprise.users.account_lock(pre["username"]) if pre is not None else contextlib.nullcontext()
+            with acct_lock:
+                if pre_user is not None and enterprise.rbac.is_admin_role(pre_user.get("role", "")):
+                    enterprise.users.tarpit_wait(pre_user["id"], policy=pol)
+                with enterprise.mfa._MFA_CHALLENGE_LOCK:
+                    challenge = enterprise.sessions.peek_mfa_challenge(tok)
+                    if challenge is None:
+                        try:
+                            event_sink.emit(
+                                "auth.mfa_failed",
+                                {"type": "hub", "id": "mfa"},
+                                {"username": "", "method": "totp", "ip": client_ip, "reason": "invalid_token"},
+                                actor={"type": "hub", "id": "", "name": ""},
+                            )
+                        except Exception:
+                            pass
+                        return _err(401, "invalid_mfa_token", "invalid or expired MFA challenge")
+                    internal_user = enterprise.users.get_user_internal(challenge["user_id"])
+                    if internal_user is None or internal_user.get("active") is not True:
+                        return _err(401, "account_disabled", "account is disabled")
+                    if not internal_user.get("mfa_enabled"):
+                        return _err(401, "mfa_not_enabled", "MFA is not enabled for this user")
+                    method_used = "totp" if has_code else "recovery"
+                    # a wrong code counts against the account, like a wrong password, whatever challenge or address
+                    acct_retry = enterprise.sessions.check_ip_rate_limit(
+                        "user:" + internal_user["id"],
+                        "mfa_verify_account",
+                        int(pw_cfg.get("ip_rate_max", 20)),
+                        int(pw_cfg.get("ip_rate_window_s", 300)),
                     )
-                try:
-                    enterprise.users.reserve_attempt(
-                        internal_user["id"],
-                        admin=enterprise.rbac.is_admin_role(internal_user.get("role", "")),
-                        policy=pol,
-                        client=client_ip,
-                    )
-                except enterprise.users.AuthError:
-                    try:
-                        event_sink.emit(
-                            "auth.mfa_failed",
-                            {"type": "hub", "id": challenge["username"]},
-                            {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "locked"},
-                            actor={"type": "hub", "id": "", "name": ""},
+                    if acct_retry > 0:
+                        return JSONResponse(
+                            {"error": "rate_limited", "code": "rate_limited", "message": "rate limit exceeded", "retry_after": acct_retry},
+                            status_code=429,
+                            headers={"Retry-After": str(acct_retry)},
                         )
-                    except Exception:
-                        pass
-                    return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
-                code_or_recovery = code.strip() if has_code else recovery_code.strip()
-                verified = enterprise.mfa.verify_user_mfa(challenge["user_id"], code_or_recovery)
-                if not verified:
-                    if enterprise.mfa.record_challenge_failure(tok):
-                        enterprise.sessions.consume_mfa_challenge(tok)
                     try:
-                        event_sink.emit(
-                            "auth.mfa_failed",
-                            {"type": "hub", "id": challenge["username"]},
-                            {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "bad_code"},
-                            actor={"type": "hub", "id": "", "name": ""},
+                        enterprise.users.reserve_attempt(
+                            internal_user["id"],
+                            admin=enterprise.rbac.is_admin_role(internal_user.get("role", "")),
+                            policy=pol,
+                            client=client_ip,
+                            sleep=False,
                         )
-                    except Exception:
-                        pass
-                    return _err(401, "invalid_mfa_code", "invalid MFA code")
-                consumed = enterprise.sessions.consume_mfa_challenge(tok)
-                enterprise.mfa.clear_challenge_failures(tok)
+                    except enterprise.users.AuthError:
+                        try:
+                            event_sink.emit(
+                                "auth.mfa_failed",
+                                {"type": "hub", "id": challenge["username"]},
+                                {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "locked"},
+                                actor={"type": "hub", "id": "", "name": ""},
+                            )
+                        except Exception:
+                            pass
+                        return _err(429, "account_locked", "account is temporarily locked due to failed attempts")
+                    code_or_recovery = code.strip() if has_code else recovery_code.strip()
+                    verified = enterprise.mfa.verify_user_mfa(challenge["user_id"], code_or_recovery)
+                    if not verified:
+                        if enterprise.mfa.record_challenge_failure(tok):
+                            enterprise.sessions.consume_mfa_challenge(tok)
+                        try:
+                            event_sink.emit(
+                                "auth.mfa_failed",
+                                {"type": "hub", "id": challenge["username"]},
+                                {"username": challenge["username"], "method": method_used, "ip": client_ip, "reason": "bad_code"},
+                                actor={"type": "hub", "id": "", "name": ""},
+                            )
+                        except Exception:
+                            pass
+                        return _err(401, "invalid_mfa_code", "invalid MFA code")
+                    consumed = enterprise.sessions.consume_mfa_challenge(tok)
+                    enterprise.mfa.clear_challenge_failures(tok)
             if consumed is None:
                 return _err(401, "invalid_mfa_token", "invalid or expired MFA challenge")
             challenge = consumed

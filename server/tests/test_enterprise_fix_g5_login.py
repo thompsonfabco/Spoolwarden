@@ -848,3 +848,77 @@ def test_d10d_create_and_rename_refuse_names_over_the_login_cap():
     users.upsert_external_user("saml", "nameid-x", "xavier", "operator")
     with pytest.raises(users.UserError):
         users.upsert_external_user("saml", "nameid-x", long_name, "operator")
+
+
+# ---------------------------------------------------------------------------
+# Round 4 (F-039): the account-wide slow-down is served one try at a time per account, never under a global lock
+# ---------------------------------------------------------------------------
+
+
+def _admin_under_attack(name: str, password: str, failures: int = 40) -> dict:
+    admin = users.create_user(name, "administrator", password=password)
+    now = time.time()
+    lockouts = _lockouts()
+    lockouts[admin["id"]] = [now - 1000 + i for i in range(failures)]
+    users._write_atomic(users._lockouts_path(), users._render_lockouts_xml(lockouts), 0o640)
+    return admin
+
+
+def test_z1_parallel_console_tries_from_many_networks_are_served_one_at_a_time(monkeypatch):
+    """Before: 12 parallel tries from 12 networks all slept at once (3.7 s for 12 x 3 s); now >= 11 x the delay."""
+    monkeypatch.setattr(users, "ADMIN_TARPIT_STEP_S", 0.1)
+    monkeypatch.setattr(users, "ADMIN_TARPIT_CAP_S", 0.3)
+    _toggles()
+    _admin_under_attack("boss3", "Tq7-zebra-lantern-95")
+    reached: list[int] = []
+
+    def wrong(req):
+        reached.append(1)
+        return {"ok": False, "status": 401, "error": "Invalid username or password"}
+
+    helper = _RealHelper(verify_hook=wrong)
+    clients = [_setup_client(f"192.168.{20 + i}.5", helper=helper) for i in range(12)]
+    start = threading.Barrier(12)
+    done: list[float] = []
+
+    def run(c):
+        start.wait()
+        c.post("/auth/login", headers=ORIGIN, json={"username": "boss3", "password": "wrong-password-1"})
+        done.append(time.monotonic())
+
+    t0 = time.monotonic()
+    threads = [threading.Thread(target=run, args=(c,)) for c in clients]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert len(reached) == 12
+    assert max(done) - t0 >= 11 * 0.3, max(done) - t0
+
+
+@pytest.mark.parametrize("route", ["api", "console"])
+def test_z1_one_admins_slow_down_does_not_stall_another_users_mfa(api_app, monkeypatch, route):
+    """Before: the MFA routes slept the admin's slow-down under the process-wide challenge lock, stalling user B."""
+    monkeypatch.setattr(users, "ADMIN_TARPIT_STEP_S", 0.1)
+    monkeypatch.setattr(users, "ADMIN_TARPIT_CAP_S", 1.0)
+    _toggles()
+    a = _admin_under_attack("boss4", "Tq7-zebra-lantern-96")
+    a_secret = _enrol(a["id"])
+    b = users.create_user("bea", "operator", password="Cw7-linen-harbor-40")
+    b_secret = _enrol(b["id"])
+    tok_a = sessions.create_mfa_challenge(users.get_user(a["id"]), "local")
+    tok_b = sessions.create_mfa_challenge(users.get_user(b["id"]), "local")
+    if route == "api":
+        ca, cb = _api_client(api_app, "192.168.30.1"), _api_client(api_app, "192.168.31.1")
+        path, hdr = "/api/auth/mfa/verify", {}
+    else:
+        ca, cb = _setup_client("192.168.30.1"), _setup_client("192.168.31.1")
+        path, hdr = "/auth/mfa/verify", ORIGIN
+    slow = threading.Thread(target=lambda: ca.post(path, headers=hdr, json={"mfa_token": tok_a, "code": _wrong_code(a_secret)}))
+    slow.start()
+    time.sleep(0.25)
+    t0 = time.monotonic()
+    cb.post(path, headers=hdr, json={"mfa_token": tok_b, "code": _wrong_code(b_secret)})
+    took = time.monotonic() - t0
+    slow.join(30)
+    assert took < 0.5, took
