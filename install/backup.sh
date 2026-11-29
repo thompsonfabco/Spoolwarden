@@ -59,6 +59,8 @@ trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
 # --acls/--xattrs: the web unit's grants (filament_kit/web_access.py) come back with a restore
 tar_excludes=(
     --exclude='etc/filament-kit/backup_password'
+    --exclude='etc/filament-kit/enterprise/session_seals.xml'
+    --exclude='etc/filament-kit/enterprise/session_seals.lock'
     --exclude='var/lib/filament-kit/profiles/live/system'
     --exclude='var/lib/filament-kit/library/versions'
     --exclude='var/lib/filament-kit/profiles/builds/*.tmp'

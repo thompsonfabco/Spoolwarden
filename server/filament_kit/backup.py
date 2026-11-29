@@ -57,7 +57,9 @@ CHUNK = 2**20
 UPLOAD = "restore-upload"      # in the state folder: what the setup page received, until the restore job takes it
 # Relative to their root: left out, as install/backup.sh leaves them out.
 EXCLUDE = {
-    "etc/filament-kit": ("backup_password", "reader-setup.json"),
+    # the root helper's session seals never go into a backup: a restore must not bring old ones back (F-002)
+    "etc/filament-kit": ("backup_password", "reader-setup.json", "enterprise/session_seals.xml",
+                         "enterprise/session_seals.lock"),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD),
 }
 EXCLUDE_GLOB = {"var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),)}
@@ -1038,6 +1040,10 @@ def _revoke_sessions() -> None:
     rewritten is removed. Its folder is opened once without following a link (safe_fs) and the store is looked at and
     removed only through that descriptor: a folder swapped for a link is refused and nothing is done through it."""
     from .enterprise import sessions
+    try:                            # every root seal goes, whatever the sessions store looks like (F-002)
+        sessions.clear_seals()
+    except Exception as e:  # noqa: BLE001 - logged; the sessions below are revoked all the same
+        log.error("restore: the enterprise session seals could not be cleared (%s)", e)
     path = sessions._sessions_path()
     if not safe_fs.supported():
         if not path.exists() and not path.is_symlink():

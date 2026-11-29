@@ -284,8 +284,10 @@ def create_session(
     }
 
     path = _sessions_path()
+    gone: list[str] = []
     with _locked_file(path):
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+        gone = [s["id"] for s in sessions if _is_expired(s, now)]
         sessions = [s for s in sessions if not _is_expired(s, now)]
         pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
         mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
@@ -294,9 +296,11 @@ def create_session(
             if len(user_sessions) >= max_sessions:
                 user_sessions.sort(key=lambda s: (s["created_at"], s["last_seen_at"]))
                 evict_ids = {s["id"] for s in user_sessions[: len(user_sessions) - max_sessions + 1]}
+                gone += sorted(evict_ids)
                 sessions = [s for s in sessions if s["id"] not in evict_ids]
         sessions.append(session)
         _write_atomic(path, _render_sessions_xml(sessions, pkce_codes, mfa_challenges), 0o640)
+    _forget_seals(gone)
 
     if kind == "browser" and session["auth_method"] == "local":
         _request_root_seal(raw_token)
@@ -316,8 +320,12 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
         before_count = len(sessions)
         active: list[dict] = []
         matched: dict | None = None
+        expired_mine: list[str] = []
+        pruned = [s["id"] for s in sessions if _is_expired(s, now)]
         for s in sessions:
             if _is_expired(s, now):
+                if hmac.compare_digest(s["token_hash"], target_hash):
+                    expired_mine.append(s["id"])
                 continue
             if hmac.compare_digest(s["token_hash"], target_hash):
                 matched = s
@@ -339,6 +347,9 @@ def validate_session(token: str, *, touch: bool = True) -> dict | None:
             pkce_codes = [p for p in pkce_codes if now < p["expires_at"]]
             mfa_challenges = [c for c in mfa_challenges if now < c["expires_at"]]
             _write_atomic(path, _render_sessions_xml(active, pkce_codes, mfa_challenges), 0o640)
+        else:
+            pruned = []
+    _forget_seals(expired_mine + pruned)
 
     if matched is None:
         return None
@@ -404,10 +415,10 @@ def revoke_session(session_id: str) -> bool:
     with _locked_file(path):
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         kept = [s for s in sessions if s["id"] != session_id]
-        if len(kept) == len(sessions):
-            return False
-        _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o640)
-        return True
+        if len(kept) != len(sessions):
+            _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o640)
+    _forget_seals([session_id])
+    return len(kept) != len(sessions)
 
 
 def revoke_user_sessions(user_id: str, *, except_session_id: str | None = None) -> int:
@@ -425,7 +436,10 @@ def revoke_user_sessions(user_id: str, *, except_session_id: str | None = None) 
         removed = len(sessions) - len(kept)
         if removed or len(kept_pkce) != len(pkce_codes) or len(kept_mfa) != len(mfa_challenges):
             _write_atomic(path, _render_sessions_xml(kept, kept_pkce, kept_mfa), 0o640)
-        return removed
+        kept_ids = {s["id"] for s in kept}
+        gone = [s["id"] for s in sessions if s["id"] not in kept_ids]
+    _forget_seals(gone)
+    return removed
 
 
 def revoke_sessions_by_saml(name_id: str, session_index: str = "") -> int:
@@ -436,15 +450,16 @@ def revoke_sessions_by_saml(name_id: str, session_index: str = "") -> int:
     with _locked_file(path):
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
         kept: list[dict] = []
-        removed = 0
+        gone: list[str] = []
         for s in sessions:
             if s.get("saml_name_id") == name_id and (not session_index or s.get("saml_session_index") == session_index):
-                removed += 1
+                gone.append(s["id"])
             else:
                 kept.append(s)
-        if removed:
+        if gone:
             _write_atomic(path, _render_sessions_xml(kept, pkce_codes, mfa_challenges), 0o640)
-        return removed
+    _forget_seals(gone)
+    return len(gone)
 
 
 def clear_must_change_password(user_id: str) -> None:
@@ -520,7 +535,8 @@ def revoke_all_sessions() -> int:
         removed = len(sessions)
         if removed or pkce_codes or mfa_challenges:
             _write_atomic(path, _render_sessions_xml([], [], []), 0o640)
-        return removed
+    _forget_seals(everything=True)
+    return removed
 
 
 def list_sessions(user_id: str | None = None) -> list[dict]:
@@ -848,7 +864,9 @@ def _parse_seals_xml(raw: bytes) -> tuple[list[dict], list[dict]]:
                   for el in root.findall("grant")]
         seals = [{"token_hash": el.attrib.get("token_hash", ""), "user_id": el.attrib.get("user_id", ""),
                   "session_id": el.attrib.get("session_id", ""), "pw_stamp": el.attrib.get("pw_stamp", ""),
-                  "expires_at": float(el.attrib.get("expires_at", "0"))} for el in root.findall("seal")]
+                  "expires_at": float(el.attrib.get("expires_at", "0")),
+                  "idle_s": float(el.attrib.get("idle_s", "0")),
+                  "last_used": float(el.attrib.get("last_used", "0"))} for el in root.findall("seal")]
     except ValueError as exc:
         raise SessionError(f"Malformed session seals XML: {exc}") from exc
     return grants, seals
@@ -861,15 +879,25 @@ def _render_seals_xml(grants: list[dict], seals: list[dict]) -> bytes:
     for s in seals:
         lines.append(f"  <seal token_hash={quoteattr(s['token_hash'])} user_id={quoteattr(s['user_id'])} "
                      f"session_id={quoteattr(s.get('session_id', ''))} pw_stamp={quoteattr(s.get('pw_stamp', ''))} "
+                     f"idle_s={quoteattr(repr(float(s.get('idle_s', 0.0))))} "
+                     f"last_used={quoteattr(repr(float(s.get('last_used', 0.0))))} "
                      f"expires_at={quoteattr(repr(float(s['expires_at'])))}/>")
     lines.append("</enterprise-session-seals>")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _seal_live(s: dict, now: float) -> bool:
+    """The helper's own lifetime of a seal (absolute and idle, from the session policy at seal time), never the kit's."""
+    if now >= s["expires_at"]:
+        return False
+    idle = float(s.get("idle_s") or 0.0)
+    return idle <= 0 or now < float(s.get("last_used") or 0.0) + idle
+
+
 def _live_seals() -> tuple[list[dict], list[dict]]:
     now = time.time()
     grants, seals = _parse_seals_xml(_read_nofollow(_seals_path()))
-    return [g for g in grants if now < g["expires_at"]], [s for s in seals if now < s["expires_at"]]
+    return [g for g in grants if now < g["expires_at"]], [s for s in seals if _seal_live(s, now)]
 
 
 def grant_root_seal(user_id: str) -> None:
@@ -886,7 +914,8 @@ def grant_root_seal(user_id: str) -> None:
         _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
 
 
-def seal_session(token: str, user_id: str, *, ttl_s: float, session_id: str = "", pw_stamp: str = "") -> bool:
+def seal_session(token: str, user_id: str, *, ttl_s: float, session_id: str = "", pw_stamp: str = "",
+                 idle_s: float = 0.0) -> bool:
     """Root helper only: spend one live grant of `user_id` on `token`; False when there is none."""
     if not isinstance(token, str) or not token or not user_id:
         return False
@@ -899,8 +928,10 @@ def seal_session(token: str, user_id: str, *, ttl_s: float, session_id: str = ""
         grants = [g for g in grants if g is not spend]
         target = _sha256_hex(token)
         seals = [s for s in seals if not hmac.compare_digest(s["token_hash"], target)]
+        now = time.time()
         seals.append({"token_hash": target, "user_id": user_id, "session_id": str(session_id or ""),
-                      "pw_stamp": str(pw_stamp or ""), "expires_at": time.time() + max(0.0, float(ttl_s))})
+                      "pw_stamp": str(pw_stamp or ""), "expires_at": now + max(0.0, float(ttl_s)),
+                      "idle_s": max(0.0, float(idle_s)), "last_used": now})
         _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
     return True
 
@@ -916,6 +947,24 @@ def sealed_session(token: str) -> dict | None:
     except (OSError, SessionError):
         return None
     return next((dict(s) for s in seals if hmac.compare_digest(s["token_hash"], target)), None)
+
+
+def use_seal(token: str) -> dict | None:
+    """Root helper only: the live seal of `token`, its idle time renewed (each sealed use of the helper), or None.
+    A seal past its own idle or absolute time is dropped here."""
+    if not isinstance(token, str) or not token:
+        return None
+    target = _sha256_hex(token)
+    try:
+        with _SealsLock(readonly=False):
+            grants, seals = _live_seals()
+            hit = next((s for s in seals if hmac.compare_digest(s["token_hash"], target)), None)
+            if hit is not None:
+                hit["last_used"] = time.time()
+            _write_atomic(_seals_path(), _render_seals_xml(grants, seals), 0o600)
+    except (OSError, SessionError):
+        return None
+    return dict(hit) if hit is not None else None
 
 
 def sealed_session_user(token: str) -> str | None:
@@ -978,6 +1027,26 @@ def _ask_root_helper(req: dict) -> None:
                 pass
     except OSError:
         return
+
+
+_FORGOTTEN: collections.deque = collections.deque(maxlen=4096)
+
+
+def _forget_seals(session_ids=(), *, everything: bool = False) -> None:
+    """Wherever a session record goes (revoke, revoke-all, a user's sessions, the per-user cap, expiry), its root
+    seal goes too. Root (the helper, the command line, a restore) drops it here; the kit server, which cannot write
+    root's file, asks the helper (op session_seals_forget: it only takes away, so it takes no credential)."""
+    ids = [str(i) for i in session_ids if i and str(i) not in _FORGOTTEN]
+    if not everything and not ids:
+        return
+    try:
+        if everything:
+            clear_seals()
+        else:
+            clear_seals(session_ids=ids)
+    except (OSError, SessionError):
+        _ask_root_helper({"op": "session_seals_forget", **({"all": True} if everything else {"session_ids": ids})})
+    _FORGOTTEN.extend(ids)
 
 
 def _request_root_seal(raw_token: str) -> None:

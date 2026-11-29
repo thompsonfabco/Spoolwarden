@@ -6331,8 +6331,7 @@ def _cmd_enterprise(args) -> int:
             if stop is not None:
                 return stop
         policy.set_setup_code_fallback_break_glass(on)
-        event_sink.emit("enterprise.setup_code_fallback", {"type": "hub", "id": "setup_code"},
-                        {"state": "on" if on else "off"}, actor={"type": "cli"})
+        _enterprise_audit("enterprise.setup_code_fallback", {"state": "on" if on else "off"})
         output.emit({"setup_code_fallback": on})
         output.result("Setup code fallback " + ("on: every use is recorded as a bad event." if on else "off."))
         return 0

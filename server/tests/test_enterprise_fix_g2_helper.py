@@ -799,7 +799,7 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
     with caplog.at_level(logging.WARNING, logger="filament_kit.setup_helper"):
         r = c.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
     assert r.status_code == 200, r.text
-    journal = [rec.getMessage() for rec in caplog.records if rec.name == "filament_kit.setup_helper"]
+    journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("filament_kit.setup_helper")]
     assert any("event auth.setup_code_used" in m and "op=check" in m for m in journal), journal
     stored = [e for e in events.store()._events_after(0, ()) if e["kind"] == "auth.setup_code_used"]
     assert stored and stored[-1]["severity"] == "bad"
@@ -817,3 +817,123 @@ def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only
     forged = {"events": [{"kind": "auth.login", "subject": {"type": "hub", "id": "x"}, "data": {}}]}
     assert setup_helper.store_reply_events(forged) == 0
     assert setup_helper.store_reply_events(r) == 1
+
+
+# ---------------------------------------------------------------- fourth round: the helper owns each seal's lifetime
+
+
+def _restore_and_ask(tok, saved):
+    sessions._sessions_path().write_bytes(saved)          # the service user writes its copy back
+    return setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
+
+
+def test_r1_kit_api_sign_out_of_a_console_session_ends_root_access(spoolman_url):
+    from filament_kit.api import create_app
+    from filament_kit.spoolman import Spoolman
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    saved = sessions._sessions_path().read_bytes()
+    sm = Spoolman(spoolman_url)
+    sm.ensure_fields()
+    c = TestClient(create_app(sm=sm))
+    out = c.post("/api/auth/logout", headers={"Authorization": f"Bearer {tok}"})
+    assert sessions.validate_session(tok, touch=False) is None, out.text
+    r = _restore_and_ask(tok, saved)
+    assert r.get("ok") is False, r
+
+
+def test_r2_a_restore_clears_every_seal():
+    from filament_kit import backup
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    saved = sessions._sessions_path().read_bytes()
+    backup._revoke_sessions()
+    assert sessions.validate_session(tok, touch=False) is None
+    r = _restore_and_ask(tok, saved)
+    assert r.get("ok") is False, r
+
+
+def test_r2b_backups_leave_the_seals_out():
+    from pathlib import Path
+    from filament_kit import backup
+    assert backup._excluded("etc/filament-kit", "enterprise/session_seals.xml")
+    assert backup._excluded("etc/filament-kit", "enterprise/session_seals.lock")
+    script = (Path(__file__).resolve().parents[2] / "install" / "backup.sh").read_text(encoding="utf-8")
+    assert "--exclude='etc/filament-kit/enterprise/session_seals.xml'" in script
+
+
+def test_r3_the_per_user_session_cap_ends_the_evicted_seal():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["sessions"]["max_sessions_per_user"] = 1
+    policy.save_policy(pol)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    saved = sessions._sessions_path().read_bytes()
+    sessions.create_session(users.get_by_username("boss"), kind="browser", auth_method="local")
+    assert sessions.validate_session(tok, touch=False) is None
+    r = _restore_and_ask(tok, saved)
+    assert r.get("ok") is False, r
+
+
+def test_r4_an_idle_expired_record_written_back_gets_no_root_access():
+    import time
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    path = sessions._sessions_path()
+    sess, pkce, ch = sessions._parse_sessions_xml(path.read_bytes())
+    live = [dict(s) for s in sess]
+    for s in sess:
+        s["idle_expires_at"] = time.time() - 1
+    path.write_bytes(sessions._render_sessions_xml(sess, pkce, ch))
+    assert sessions.validate_session(tok, touch=False) is None            # idle-expired
+    path.write_bytes(sessions._render_sessions_xml(live, pkce, ch))
+    r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
+    assert r.get("ok") is False, r
+
+
+def test_r4b_the_helper_keeps_its_own_idle_time(monkeypatch):
+    """Even when nobody reports the idle expiry, a seal unused for the idle time of the policy is refused; each use
+    of the helper renews it."""
+    import time
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["sessions"]["browser_idle_s"] = 600
+    policy.save_policy(pol)
+    _multiuser()
+    tok = _sealed("boss", ADMIN_PW)
+    seal = sessions.sealed_session(tok)
+    assert seal["idle_s"] == 600
+    t0 = time.time()
+    monkeypatch.setattr(sessions.time, "time", lambda: t0 + 500)
+    assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok})["ok"] is True      # renews
+    monkeypatch.setattr(sessions.time, "time", lambda: t0 + 1000)
+    assert sessions.sealed_session(tok) is not None                                                   # 500 s idle
+    monkeypatch.setattr(sessions.time, "time", lambda: t0 + 1200)
+    assert sessions.sealed_session(tok) is None                                                       # 700 s idle
+
+
+def test_r6_the_journal_line_survives_log_level_error():
+    import io
+    import logging
+    from filament_kit import logging_cfg
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    policy.set_setup_code_fallback_break_glass(True)
+    buf = io.StringIO()
+    lg = logging.getLogger("filament_kit")
+    h = logging.StreamHandler(buf)
+    lg.addHandler(h)
+    before = lg.level
+    try:
+        logging_cfg.apply_level("error")
+        r = setup_helper.handle({"op": "check", "code": CODE, "client": "10.0.0.9"})
+        assert r.get("ok"), r
+        assert any(e.get("kind") == "auth.setup_code_used" for e in r.get("events") or ()), r
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(before)
+    assert "event auth.setup_code_used" in buf.getvalue(), buf.getvalue()

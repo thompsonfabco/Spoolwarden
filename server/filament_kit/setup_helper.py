@@ -1444,7 +1444,7 @@ def _sealed_root_user(tok: str, sess: dict) -> dict | None:
     """The root-written account behind `tok` when this helper sealed it for that account and the account's password
     has not changed since (F-002); None otherwise."""
     from .enterprise import sessions
-    seal = sessions.sealed_session(tok)
+    seal = sessions.use_seal(tok)          # the helper's own idle and absolute time, renewed by this use
     if seal is None or seal.get("user_id") != sess.get("user_id"):
         return None
     if not seal.get("session_id") or seal.get("session_id") != sess.get("id"):
@@ -1478,9 +1478,14 @@ REPLY_EVENT_KINDS = frozenset({"auth.setup_code_used", "cert.changed"})
 _REPLY_EVENTS: list[dict] = []
 
 
+# its own level, so no log_level setting filters these lines out of the journal (the Hub's handler has none)
+_SECURITY_LOG = logging.getLogger("filament_kit.setup_helper.security")
+_SECURITY_LOG.setLevel(logging.INFO)
+
+
 def _reply_event(kind: str, subject: dict, data: dict, actor: dict) -> None:
     clean = {k: str(v) for k, v in data.items() if v is not None}
-    log.warning("setup helper: event %s %s", kind, " ".join(f"{k}={v}" for k, v in sorted(clean.items())))
+    _SECURITY_LOG.warning("setup helper: event %s %s", kind, " ".join(f"{k}={v}" for k, v in sorted(clean.items())))
     _REPLY_EVENTS.append({"kind": kind, "subject": subject, "data": clean, "actor": actor})
 
 
@@ -2023,12 +2028,14 @@ def _session_seal(req: dict) -> dict:
     if root_u is None:
         raise Refused(403, "no session to seal")
     pol = policy.load_policy()
-    ttl = float((pol.get("sessions") or {}).get("browser_abs_s") or policy.DEFAULTS["sessions"]["browser_abs_s"])
+    scfg = pol.get("sessions") or {}
+    ttl = float(scfg.get("browser_abs_s") or policy.DEFAULTS["sessions"]["browser_abs_s"])
+    idle = float(scfg.get("browser_idle_s") or policy.DEFAULTS["sessions"]["browser_idle_s"])
     abs_at = float(sess.get("abs_expires_at") or 0.0)
     if abs_at > 0:
         ttl = min(ttl, max(0.0, abs_at - time.time()))
     if not sessions.seal_session(tok.strip(), sess["user_id"], ttl_s=ttl, session_id=str(sess.get("id") or ""),
-                                 pw_stamp=_pw_stamp(root_u)):
+                                 pw_stamp=_pw_stamp(root_u), idle_s=idle):
         raise Refused(403, "no sign-in to seal")
     return {}
 
@@ -2042,6 +2049,11 @@ def _session_seals_drop(req: dict) -> dict:
     if not isinstance(ids, list) or not ids or len(ids) > 10000 or not all(isinstance(i, str) and i for i in ids):
         raise Refused(400, "session_ids must be a list of session ids, or all: true", field="session_ids")
     return {"dropped": sessions.clear_seals(session_ids=ids)}
+
+
+def _session_seals_forget(req: dict) -> dict:
+    """The kit server's own removals (sessions.py: revoke, cap, expiry): their seals go. Takes nothing but ids."""
+    return _session_seals_drop(req)
 
 
 def _session_unseal(req: dict) -> dict:
@@ -2391,6 +2403,7 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
        "cert_acme_renew": _cert_acme_renew,
        "session_seal": _session_seal, "session_unseal": _session_unseal, "session_seals_drop": _session_seals_drop,
+       "session_seals_forget": _session_seals_forget,
        "acme_csr": _acme_csr, "acme_install": _acme_install}
 
 
@@ -2402,6 +2415,7 @@ NO_CODE_OPS = ("trust_status",              # it answers only about the token it
                "enterprise_change_password", # authenticated user self-service password change without setup code
                "enterprise_scim_op",        # SCIM bearer-token authenticated user provisioning
                "session_seal",              # spends a grant left by enterprise_auth_local; no grant, no seal
+               "session_seals_forget",      # drops seals of records the kit removed; it only takes away
                "acme_csr", "acme_install")  # scheduled ACME renewal: only a cert for root's own pending key
 
 
