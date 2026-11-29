@@ -117,7 +117,7 @@ def test_an_upload_over_the_limit_is_refused_by_its_declared_size(app, monkeypat
     from filament_kit.setup_console import backup_tab
     monkeypatch.setattr(backup_tab, "MAX_UPLOAD", 100)
     r = _upload(app, b"x" * 101)
-    assert r.status_code == 413 and "filament-kit restore" in r.json()["error"]
+    assert r.status_code == 413 and "spoolwarden restore" in r.json()["error"]
     assert not backup.uploaded().parent.exists() and not backup.pending().exists()
 
 
