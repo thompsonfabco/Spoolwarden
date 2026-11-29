@@ -9,10 +9,12 @@ and F-092 (users and sessions only for their read right). Each test fails on 8a4
 from __future__ import annotations
 
 import ast
+import base64
 import datetime as dt
 import inspect
 import subprocess
 import textwrap
+import time
 
 import enterprise_seal
 import pytest
@@ -391,7 +393,10 @@ def test_f066_password_and_the_live_code_checked_by_the_helper_seal_the_session(
                  else "111111")["status"] == 401
     assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret)).get("sealable") is True
     assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret))["status"] == 401  # replay
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    # the kit's session after that step says the second factor was passed (F-064: an enrolled account's session
+    # without it is refused)
+    tok, _ = sessions.create_session(users.get_user(admin["id"]), kind="browser", auth_method="local",
+                                     mfa_satisfied=True)
     _call("session_seal", token=tok)
     assert sessions.sealed_session(tok) is not None
     assert setup_helper._access({"op": "enterprise_role_op", "action": "list", "enterprise_session": tok,
@@ -426,7 +431,7 @@ def test_e11_another_hosts_key_leaves_the_store_unreadable_and_closed():
     """E11 g: a restore to another host brings the store without its key: those accounts enrol again."""
     from filament_kit.enterprise import root_mfa
     admin, secret = _enrolled_admin()
-    root_mfa._key_path().write_bytes(__import__("base64").b64encode(b"k" * 32) + b"\n")
+    root_mfa._key_path().write_bytes(base64.b64encode(b"k" * 32) + b"\n")
     assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
     assert _call("enterprise_auth_mfa", user_id=admin["id"], mfa_code=_next_code(secret))["status"] == 409
 
@@ -447,7 +452,9 @@ def test_e11_first_enrolment_needs_the_administrators_code_in_the_helper():
 
 def test_e11_replacing_roots_factor_needs_a_code_from_it():
     admin, secret = _enrolled_admin()
-    tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    # a signed-in session of the enrolled account (F-064: one without the second factor is refused before the code)
+    tok, _ = sessions.create_session(users.get_user(admin["id"]), kind="browser", auth_method="local",
+                                     mfa_satisfied=True)
     assert _call("enterprise_mfa_enrol_begin", tok, user_id=admin["id"], current_code="000000")["status"] == 403
     got = _call("enterprise_mfa_enrol_begin", tok, user_id=admin["id"], current_code=_next_code(secret))
     assert got.get("secret") and got["secret"] != secret
@@ -509,7 +516,7 @@ def test_f066_parallel_tries_each_count():
 
 def test_f066_helper_slows_down_code_guessing():
     admin, secret = _enrolled_admin()
-    good = {mfa.totp_code(secret, __import__("time").time() + d * 30) for d in (-1, 0, 1)}
+    good = {mfa.totp_code(secret, time.time() + d * 30) for d in (-1, 0, 1)}
     wrong = next(c for c in ("000000", "111111", "222222", "333333") if c not in good)
     assert _call("enterprise_auth_local", username="boss", password=ADMIN_PW).get("ok")
     for _ in range(12):
@@ -1002,7 +1009,7 @@ def _kit_only_account() -> dict:
 
 
 def test_r3_an_account_root_does_not_know_gets_no_store_entry():
-    """R02 item 1: enrol_confirm from a kit-written record of a kit-only account made a store entry for it."""
+    """Before: enrol_confirm from a kit-written record of a kit-only account made a store entry for it."""
     from filament_kit.enterprise import root_mfa
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
@@ -1018,7 +1025,7 @@ def test_r3_an_account_root_does_not_know_gets_no_store_entry():
 
 
 def test_r3_an_unusable_store_blocks_no_other_accounts_sign_in():
-    """R02 item 1: a store past the read cap made every local password sign-in answer 401."""
+    """Before: a store past the read cap made every local password sign-in answer 401."""
     from filament_kit.enterprise import root_mfa
     admin, secret = _enrolled_admin()
     users.create_user("plain", "operator", password=MGR_PW)
@@ -1081,7 +1088,7 @@ def test_r3_the_store_never_grows_past_its_read_cap(monkeypatch):
 
 
 def test_r3_xe_an_already_qualified_external_id_is_kept():
-    """R02 item 3: "issuer|sub" was qualified again into "issuer|issuer|sub"."""
+    """Before: "issuer|sub" was qualified again into "issuer|issuer|sub"."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)

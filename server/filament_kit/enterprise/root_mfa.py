@@ -1,4 +1,4 @@
-"""The root helper's own second factors (F-066, ruling I15, design E11): the helper is the only verifier of the
+"""The root helper's own second factors (F-066): the helper is the only verifier of the
 factors it relies on, with secrets the kit server cannot read.
 
 - A root-only MFA key, /etc/filament-kit/root-mfa/mfa.key (root:root 600, folder 700): NOT the enterprise master key,

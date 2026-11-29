@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -249,17 +250,22 @@ NOT_CREDENTIALS = {
     "bridge/connection.py:start": "a printer job id",
     "bridge/klipper/manual.py:start": "a printer job id",
     "bridge/manual.py:start": "a printer job id",
+    "demo/__init__.py:start": "a temporary file name",
     "enterprise/mfa.py:_hash_recovery_code": "a salt",
     "enterprise/mfa.py:generate_totp_secret": "the second factor's seed (its state is the account's MFA state)",
     "enterprise/oidc_auth.py:build_auth_url": "state, nonce and verifier of one OIDC round trip (10 min, single use, "
                                               "becomes a session that is re-checked)",
     "enterprise/policy.py:_write_atomic_fd": "a temporary file name",
     "enterprise/policy.py:_write_atomic": "a temporary file name",
+    "enterprise/root_mfa.py:_key": "the root-only MFA key (root reads it, the kit never does)",
+    "enterprise/root_mfa.py:_seal": "a nonce",
+    "enterprise/root_mfa.py:issue_enrol_code": "enrol_code",
     "enterprise/saml_auth.py:build_authn_request": "a SAML request id (single use, becomes a re-checked session)",
     "enterprise/saml_auth.py:build_logout_request": "a SAML request id",
     "enterprise/secrets_store.py:_encrypt_with_kek": "a nonce",
     "enterprise/secrets_store.py:prepare_new_kek": "the master key",
     "enterprise/secrets_store.py:_load_or_create_kek": "the master key",
+    "enterprise/secrets_store.py:use_credential": "the master key",
     "enterprise/service_accounts.py:create_service_account": "service_account_key",
     "enterprise/sessions.py:create_pkce_code": "pkce_code",
     "enterprise/sessions.py:create_session": "session",
@@ -285,6 +291,7 @@ NOT_CREDENTIALS = {
     "setup_code.py:take": "a refund ticket of the setup-code lockout (no right)",
     "setup_code.py:_write": "a temporary file name",
     "setup_console/enterprise_tab.py:_oidc_refused": "an error reference",
+    "setup_console/enterprise_tab.py:_refuse": "an error reference",
     "setup_console/enterprise_tab.py:_pkce_consent_reply": "the consent record: 5 minutes, bound to the browser; it "
                                                           "becomes a pkce_code, re-checked there",
     "setup_console/enterprise_tab.py:scim_token": "scim_token",
@@ -441,6 +448,7 @@ def _sc_seal(change: str) -> str:
     r = setup_helper.handle({"op": "enterprise_auth_local", "username": u["username"], "password": OP_PW,
                              "client": "loopback"})
     assert r.get("ok"), r
+    enterprise_seal.second_step(u["id"])        # no seal on a password alone: the factor root holds, checked by root
     tok, _ = sessions.create_session(users.get_user(u["id"]), kind="browser", auth_method="local",
                                      **_kw(sessions.create_session, mfa_satisfied=False))
     setup_helper.handle({"op": "session_seal", "token": tok})
@@ -749,13 +757,17 @@ def test_f064_kit_api_confirm_reaches_the_helpers_marker_write(api_app, monkeypa
     monkeypatch.setattr(api, "_call_setup_helper", helper)
     c = _api_client(api_app)
     tok = c.post("/api/auth/login", json={"username": "op_h", "password": OP_PW}).json()["token"]
-    code, _ = mfa.issue_enrol_code(u["id"])
+    from filament_kit.enterprise import root_mfa
+    code, _ = root_mfa.issue_enrol_code(u["id"])        # the helper checks the enrolment code in root's store
     en = c.post("/api/auth/mfa/enroll", headers=_h(tok), json={"enrol_code": code})
     assert en.status_code == 200, en.text
     cf = c.post("/api/auth/mfa/confirm", headers=_h(tok), json={"code": mfa.totp_code(en.json()["secret"])})
     assert cf.status_code == 200, cf.text
-    mfa_set = [r for op, r in replies if op == "enterprise_mfa_set"]
-    assert mfa_set and all(r.get("ok") for r in mfa_set), mfa_set
+    # the helper made the seed, so the helper's confirm takes the code and writes the account record's marker
+    confirmed = [r for op, r in replies if op == "enterprise_mfa_enrol_confirm"]
+    assert confirmed and all(r.get("ok") and r.get("enrolled") is True for r in confirmed), confirmed
+    record = next(r for r in users._parse_users_xml(users._read_nofollow(users._users_path())) if r["id"] == u["id"])
+    assert record.get("mfa_enabled") is True
     assert c.get("/api/auth/me", headers=_h(tok)).status_code == 200
 
 
@@ -1268,8 +1280,8 @@ def test_f068_ldap_administrator_keeps_its_known_address(monkeypatch):
 
 
 def test_f067_known_lane_is_never_refused_by_outside_guessers(api_app):
-    """Round 2 (a3, ruling 2): 85 failures from 17 outside networks made the ceiling refuse a correct try from a new
-    network inside web.lan."""
+    """Before: 85 failures from 17 outside networks made the ceiling refuse a correct try from a new network inside
+    web.lan."""
     admin = users.create_user("chief_h", "administrator", password=ADMIN_PW)
     pol = _toggles()
     for n in range(17):
@@ -1302,7 +1314,7 @@ def test_f067_allowlist_networks_reach_their_own_ceiling(monkeypatch):
     ("2001:db8:1:2::10", "2001:db8:1:2::11", [f"2001:db8:1:2::{i:x}" for i in range(100, 160)]),   # IPv6 temporary
 ])
 def test_f068_a_known_device_on_a_new_address_in_its_network_is_not_kept_out(monkeypatch, known, now_at, attacker):
-    """Round 2 (a5, ruling 4): a new address inside a proven network fell to the network counter: 1 or 3 of 144.
+    """Before: a new address inside a proven network fell to the network counter: 1 or 3 of 144.
     The device marker a full sign-in gave the client keeps it apart from the other hosts of that network."""
     admin = users.create_user("chief_j", "administrator", password=ADMIN_PW)
     pol = _toggles()

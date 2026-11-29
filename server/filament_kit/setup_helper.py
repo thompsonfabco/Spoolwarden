@@ -378,7 +378,8 @@ _SCHEMAS: dict[str, dict] = {
     "port_change": {"port": _n_port},
     "enterprise_get": {},
     "enterprise_policy_set": {"policy": _n_obj, **{k: _n_obj for k in (
-        "toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")}},
+        "toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")},
+                              "ldap_bind_password": _n_raw(1024)},
     "enterprise_user_op": {"action": _n_choice("list", "create", "update", "delete", "set_password"), **_USER_REF,
                            "password": _n_raw(1024), "role": _n_role, "display_name": _n_text(200),
                            "email": _n_text(320), "source": _n_choice("local", "ldap", "saml", "oidc", "scim"),
@@ -412,7 +413,7 @@ _SCHEMAS: dict[str, dict] = {
                         "days": _n_int},
     "cert_csr": {"cn": _n_text(253), "sans": _n_list(_n_text(253), 100), "key_type": _n_text(16)},
     "cert_upload": {"cert": _n_raw(), "key": _n_raw(), "chain": _n_raw()},
-    "cert_ca_bundle": {"delete": _n_flag, "bundle": _n_raw()},
+    "cert_ca_bundle": {"delete": _n_flag, "bundle": _n_raw(), "ldap_bind_password": _n_raw(1024)},
     "cert_acme_renew": {"directory_url": _n_text(2048), "domains": _n_list(_n_text(253), 100),
                         "email": _n_text(320), "ca_pem": _n_raw()},
     "session_seal": {"token": _n_raw(256)},
