@@ -12,7 +12,6 @@ from .. import demo
 
 log = logging.getLogger(__name__)
 
-LDAP_SYNC_SNAPSHOT_NOTE = "ldap_sync_pending_gone"
 LDAP_SYNC_SNAPSHOT_TTL_S = 3600
 
 
