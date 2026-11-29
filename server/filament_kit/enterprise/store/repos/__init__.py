@@ -1,0 +1,192 @@
+"""PostgreSQL repositories for Enterprise storage."""
+from __future__ import annotations
+
+import importlib
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Callable, TypeVar
+
+from ..errors import ConstraintViolation
+
+if TYPE_CHECKING:
+    from ..tx import Tx
+
+_T = TypeVar("_T")
+
+
+def _pg_sql() -> Any:
+    """Lazily import psycopg.sql so importing repos never pulls psycopg when Enterprise is off."""
+    from psycopg import sql
+    return sql
+
+
+def _pg_errors() -> Any:
+    """Lazily import psycopg.errors."""
+    from psycopg import errors
+    return errors
+
+
+def _require_utc(dt: datetime, name: str = "timestamp") -> datetime:
+    if not isinstance(dt, datetime):
+        raise ValueError(f"{name} must be a datetime")
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware UTC")
+    return dt.astimezone(timezone.utc)
+
+
+def _opt_utc(dt: datetime | None, name: str = "timestamp") -> datetime | None:
+    if dt is None:
+        return None
+    return _require_utc(dt, name)
+
+
+def _require_hash32(val: bytes, name: str = "hash") -> bytes:
+    if not isinstance(val, (bytes, bytearray, memoryview)):
+        raise ValueError(f"{name} must be 32 raw bytes")
+    raw = bytes(val)
+    if len(raw) != 32:
+        raise ValueError(f"{name} must be 32 bytes, got {len(raw)}")
+    return raw
+
+
+def _as_bytes(val: Any) -> bytes:
+    if isinstance(val, bytes):
+        return val
+    return bytes(val)
+
+
+def _as_ip_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    return str(val)
+
+
+def _can_select(tx: Tx, qualified_name: str) -> bool:
+    """Return True if the relation exists and current_user has SELECT on it."""
+    tx.cur.execute(
+        "SELECT CASE WHEN pg_catalog.to_regclass(%s) IS NOT NULL "
+        "THEN pg_catalog.has_table_privilege(current_user, pg_catalog.to_regclass(%s), 'SELECT') "
+        "ELSE false END",
+        (qualified_name, qualified_name),
+    )
+    row = tx.cur.fetchone()
+    return bool(row and row[0])
+
+
+def _rel_columns(tx: Tx, qualified_name: str) -> set[str]:
+    """Return the set of active column names on an existing table or view."""
+    tx.cur.execute(
+        "SELECT a.attname "
+        "FROM pg_catalog.pg_attribute a "
+        "WHERE a.attrelid = pg_catalog.to_regclass(%s) "
+        "AND a.attnum > 0 AND NOT a.attisdropped",
+        (qualified_name,),
+    )
+    return {str(r[0]) for r in tx.cur.fetchall()}
+
+
+def _resolve_read_rel(
+    tx: Tx,
+    base_schema: str,
+    base_table: str,
+    *,
+    manager_scope: str | None = None,
+    view_names: tuple[str, ...] | None = None,
+    levels: tuple[str, ...] = ("admin", "manager", "self"),
+) -> tuple[str, str, set[str]] | None:
+    """Pick the direct base table (for helper_r/helper_w/owner) or the best readable v_* view."""
+    base_qual = f"{base_schema}.{base_table}"
+    if _can_select(tx, base_qual):
+        return base_schema, base_table, _rel_columns(tx, base_qual)
+
+    is_admin = False
+    is_manager = False
+    if "admin" in levels:
+        tx.cur.execute("SELECT ctx.is_admin()")
+        row = tx.cur.fetchone()
+        is_admin = bool(row and row[0])
+    if not is_admin and "manager" in levels and manager_scope is not None:
+        tx.cur.execute("SELECT ctx.at_least('manager', %s)", (manager_scope,))
+        row = tx.cur.fetchone()
+        is_manager = bool(row and row[0])
+
+    candidate_schemas: list[str] = []
+    if is_admin and "admin" in levels:
+        candidate_schemas.append("v_admin")
+    if (is_admin or is_manager) and "manager" in levels:
+        candidate_schemas.append("v_manager")
+    if "self" in levels:
+        candidate_schemas.append("v_self")
+
+    names = view_names if view_names is not None else (base_table,)
+    for v_schema in candidate_schemas:
+        for v_name in names:
+            qual = f"{v_schema}.{v_name}"
+            if _can_select(tx, qual):
+                return v_schema, v_name, _rel_columns(tx, qual)
+    return None
+
+
+def _with_id_retry(
+    tx: Tx,
+    fn: Callable[[], _T],
+    *,
+    pk_constraints: tuple[str, ...],
+    max_attempts: int = 5,
+) -> _T:
+    """Execute an INSERT using ops.new_id() with SAVEPOINT retry on PK SQLSTATE 23505 collision."""
+    pg_errors = _pg_errors()
+    for attempt in range(max_attempts):
+        tx.cur.execute("SAVEPOINT sw_id_retry")
+        try:
+            result = fn()
+        except pg_errors.UniqueViolation as exc:
+            tx.cur.execute("ROLLBACK TO SAVEPOINT sw_id_retry")
+            tx.cur.execute("RELEASE SAVEPOINT sw_id_retry")
+            cname = getattr(getattr(exc, "diag", None), "constraint_name", None)
+            if cname in pk_constraints and attempt + 1 < max_attempts:
+                continue
+            raise ConstraintViolation(str(exc)) from exc
+        except Exception:
+            tx.cur.execute("ROLLBACK TO SAVEPOINT sw_id_retry")
+            tx.cur.execute("RELEASE SAVEPOINT sw_id_retry")
+            raise
+        tx.cur.execute("RELEASE SAVEPOINT sw_id_retry")
+        return result
+    raise ConstraintViolation("exceeded ops.new_id collision retry limit")
+
+
+from . import (  # noqa: E402
+    credentials,
+    federation,
+    lockout,
+    ops,
+    policy,
+    roles,
+    secrets,
+    service_accounts,
+    sessions,
+    signin,
+    users,
+)
+
+__all__ = [
+    "credentials",
+    "federation",
+    "lockout",
+    "ops",
+    "policy",
+    "roles",
+    "secrets",
+    "service_accounts",
+    "sessions",
+    "signin",
+    "users",
+]
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("events", "siem"):
+        mod = importlib.import_module(f".{name}", __name__)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

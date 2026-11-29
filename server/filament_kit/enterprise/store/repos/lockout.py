@@ -1,0 +1,64 @@
+"""PostgreSQL repository for auth attempt counters and network markers."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from ..types import AttemptReserveResult
+from . import _require_utc
+
+if TYPE_CHECKING:
+    from ..tx import Tx
+
+
+def attempt_reserve(
+    tx: Tx,
+    key: str,
+    window_s: int,
+    max_attempts: int,
+) -> AttemptReserveResult:
+    """Atomically count and reserve a sign-in attempt slot via api.attempt_reserve. Handle: W."""
+    tx.cur.execute(
+        "SELECT reservation, recent FROM api.attempt_reserve(%s, %s, %s)",
+        (key, int(window_s), int(max_attempts)),
+    )
+    row = tx.cur.fetchone()
+    return AttemptReserveResult(
+        reservation=row[0],
+        recent=int(row[1]),
+    )
+
+
+def attempt_refund(tx: Tx, reservation: UUID, *, clear_key: bool = False) -> None:
+    """Refund a reserved attempt slot (and optionally clear the counter key) via api.attempt_refund. Handle: W."""
+    tx.cur.execute("SELECT api.attempt_refund(%s, %s)", (reservation, bool(clear_key)))
+
+
+def marker_set(tx: Tx, key: str, until: datetime) -> None:
+    """Set or extend a network/device marker via api.marker_set. Handle: W."""
+    until_utc = _require_utc(until, "until")
+    tx.cur.execute("SELECT api.marker_set(%s, %s)", (key, until_utc))
+
+
+def marker_live(tx: Tx, key: str) -> datetime | None:
+    """Return the expiry of a live marker via api.marker_live, or None. Handle: W."""
+    tx.cur.execute("SELECT api.marker_live(%s)", (key,))
+    row = tx.cur.fetchone()
+    return row[0] if row is not None else None
+
+
+def marker_delete_prefix(tx: Tx, prefix: str) -> int:
+    """Delete markers starting with prefix via api.marker_delete_prefix. Handle: W."""
+    tx.cur.execute("SELECT api.marker_delete_prefix(%s)", (prefix,))
+    row = tx.cur.fetchone()
+    return int(row[0]) if row else 0
+
+
+def clear_all_counters(tx: Tx) -> int:
+    """Delete all attempt counters and network markers (emergency-unlock). Handle: HW."""
+    tx.cur.execute("DELETE FROM auth.attempt_counter")
+    removed = int(tx.cur.rowcount)
+    tx.cur.execute("DELETE FROM auth.network_marker")
+    removed += int(tx.cur.rowcount)
+    return removed
