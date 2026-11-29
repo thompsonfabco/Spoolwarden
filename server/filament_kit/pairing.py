@@ -95,7 +95,8 @@ def fingerprint(cert_pem: bytes) -> str:
 def _root_safe() -> bool:
     """Root on POSIX: the writers below then go through safe_fs, so no link or hard link the service user put in its
     folders is followed (X-02)."""
-    return getattr(os, "geteuid", lambda: -1)() == 0 and safe_fs.supported()
+    return (getattr(os, "geteuid", lambda: -1)() == 0 and safe_fs.supported() and hasattr(os, "fchown")
+            and hasattr(os, "fchmod"))
 
 
 def give_to_state_owner(path) -> None:
@@ -107,7 +108,7 @@ def give_to_state_owner(path) -> None:
         st = os.stat(config.paths().state)
     except FileNotFoundError:
         return
-    if safe_fs.supported():         # through descriptors from the trusted root: no link on the way, no hard link
+    if _root_safe():                # through descriptors from the trusted root: no link on the way, no hard link
         safe_fs.change(path, uid=st.st_uid, gid=st.st_gid)
         return
     os.chown(path, st.st_uid, st.st_gid, follow_symlinks=False)      # never through a planted link
