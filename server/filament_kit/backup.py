@@ -51,6 +51,7 @@ PREFIX = "filament-kit-backup"
 PRE_RESTORE = "pre-restore"
 NEW, OLD = ".fk-restore-new", ".fk-restore-old"
 MAX_MANIFEST = 16 * 2**20
+MAX_REL = 1024                 # the longest path below a root a backup holds (verify refuses longer; the walk skips it)
 MAX_TOTAL = 8 * 2**30          # what a zip may unpack to
 CHUNK = 2**20
 UPLOAD = "restore-upload"      # in the state folder: what the setup page received, until the restore job takes it
@@ -322,7 +323,8 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) ->
             entries = sorted(os.listdir(rfd))
         finally:
             os.close(rfd)
-    except OSError:                 # as os.walk: a folder that cannot be listed is left out
+    except OSError as e:            # as os.walk: a folder that cannot be listed is left out, said in the log
+        nofollow.skipped(f"{name}/{rel_dir}" if rel_dir else name, f"not listed, the walk stops here ({e.strerror or e})")
         return []
     folders, files = [], []
     for e in entries:
@@ -335,6 +337,9 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) ->
         rel = f"{rel_dir}/{d}" if rel_dir else d
         if _excluded(name, rel):
             continue
+        if _bad_rel(rel):           # a name or depth the restore refuses would make the whole backup unrestorable
+            nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
         w.folder(name, rel, dst.st_mode, *_names(dst))
         keep.append((d, dst, rel))
     for f, fst in files:
@@ -345,6 +350,9 @@ def _walk_one(w: _Writer, name: str, dfd: int, rel_dir: str, encrypted: bool) ->
             continue
         if not stat.S_ISREG(fst.st_mode):
             continue        # sockets, links: nothing to keep
+        if _bad_rel(rel):
+            nofollow.skipped(f"{name}/{rel}", f"a path a restore refuses (longer than {MAX_REL} characters or a bad name)")
+            continue
         fd = nofollow.open_node(f, dfd, f"{name}/{rel}", dirs=False)
         if fd is None:
             continue        # a link, a hard link or a swap: logged, nothing read through it
@@ -684,7 +692,7 @@ class Manifest:
 
 def _bad_rel(rel: str) -> bool:
     parts = rel.split("/")
-    return (not rel or rel.startswith("/") or "\\" in rel or "\0" in rel or len(rel) > 1024
+    return (not rel or rel.startswith("/") or "\\" in rel or "\0" in rel or len(rel) > MAX_REL
             or any(p in ("", ".", "..") for p in parts))
 
 

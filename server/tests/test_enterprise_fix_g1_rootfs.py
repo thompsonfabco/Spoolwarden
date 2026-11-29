@@ -662,11 +662,13 @@ def test_x01_the_backup_walk_takes_1500_nested_folders(kit):
         os.close(leaf)
     finally:
         os.close(fd)
-    z = backup.create()
+    z = backup.create()                 # no RecursionError; below the restore's path limit the folders are kept
     with zipfile.ZipFile(z) as zf:
         names = zf.namelist()
-    assert "files/var/lib/filament-kit/" + "d/" * 1500 + "leaf.json" in names
-    assert "files/var/lib/filament-kit/devices.json" in names
+    prefix = "files/var/lib/filament-kit/"
+    assert all(len(n) - len(prefix) <= backup.MAX_REL for n in names if n.startswith(prefix))
+    assert prefix + "devices.json" in names
+    assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0
 
 
 def test_x05_the_hard_link_scan_never_stops_the_nightly_when_a_file_vanishes():
@@ -678,3 +680,62 @@ def test_x05_the_hard_link_scan_never_stops_the_nightly_when_a_file_vanishes():
     script = f'set -euo pipefail\np=var/lib/does-not-exist-here\nhardlinked=/dev/null\n{line}\necho survived\n'
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0 and r.stdout.strip() == "survived", (r.returncode, r.stdout, r.stderr)
+
+
+# ---------------------------------------------------------------- rework 04: X-01 path limit and descriptor limit
+
+
+def _nest(top: Path, names: list[str], leaf: str | None = None) -> None:
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for n in names:                 # through descriptors: deeper than a path name may be
+            os.mkdir(n, dir_fd=fd)
+            nfd = os.open(n, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        if leaf:
+            f = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=fd)
+            os.write(f, b"{}\n")
+            os.close(f)
+    finally:
+        os.close(fd)
+
+
+def test_x01_a_path_the_restore_would_refuse_is_left_out_of_the_backup_and_logged(kit, caplog):
+    import logging
+    import zipfile
+    names = [c * 250 for c in "abcdefghijklmnopqrst"]          # 20 nested folders of 250 characters
+    _nest(kit / "state", names, "leaf.json")
+    with caplog.at_level(logging.WARNING):
+        z = backup.create()
+    with zipfile.ZipFile(z) as zf:
+        longest = max(len(n) - len("files/var/lib/filament-kit/") for n in zf.namelist()
+                      if n.startswith("files/var/lib/filament-kit/"))
+    assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0, "a Hub-made backup could not be restored"
+    assert (kit / "state" / "devices.json").exists()
+    first_bad = "/".join(names[:5])                             # 5 * 251 - 1 = 1254 > MAX_REL
+    assert longest <= backup.MAX_REL < len(first_bad) and len("/".join(names[:4])) <= backup.MAX_REL
+    assert any(first_bad in r.getMessage() and "restore refuses" in r.getMessage() for r in caplog.records), \
+        "no warning names the skipped path"
+
+
+def test_x01_hitting_the_open_folder_limit_logs_where_the_walk_stopped(kit, caplog):
+    import logging
+    import io
+    import resource
+    _nest(kit / "state", ["d"] * 120, "leaf.json")
+    p = kit / "state"
+    for _ in range(120):                                        # a sibling at every level keeps each parent open
+        (p / "e").mkdir()
+        p = p / "d"
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    in_use = len(os.listdir("/proc/self/fd"))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (in_use + 40, hard))
+    try:
+        with caplog.at_level(logging.WARNING):
+            backup._walk(backup._Writer(io.BytesIO()))
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    stopped = [r.getMessage() for r in caplog.records if "var/lib/filament-kit/d/d" in r.getMessage()
+               and ("not listed" in r.getMessage() or "not walked" in r.getMessage())]
+    assert stopped, "the walk stopped at the open-folder limit without a warning naming the folder"
