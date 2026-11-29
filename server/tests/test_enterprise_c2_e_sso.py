@@ -906,7 +906,7 @@ def idp(monkeypatch):
             return {"keys": [jwk]}
         raise oidc_auth.OidcError(f"unexpected fetch {url}")
     monkeypatch.setattr(oidc_auth, "_fetch_json", fetch)
-    monkeypatch.setattr(oidc_auth, "_LOGOUT_KEY_CACHE", {})
+    monkeypatch.setattr(oidc_auth, "_LOGOUT_KEY_CACHE", {}, raising=False)      # new in round 2
     # the policy keeps only the issuer: the keys' address comes from discovery, as against a real provider
     def disc(issuer_url, ca_pem="", **kw):
         fetched.append(f"discovery {issuer_url}")
