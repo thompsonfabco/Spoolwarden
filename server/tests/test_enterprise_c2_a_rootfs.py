@@ -775,14 +775,24 @@ def _under_roots(p) -> str | None:
     return None
 
 
-def _maker() -> str:
-    f = sys._getframe(2)
+_STDLIB = os.path.dirname(os.__file__).replace("\\", "/")
+
+
+def _maker() -> str | None:
+    """The frame that made the file event: the first caller outside the standard library (pathlib, shutil, tempfile,
+    the audit machinery) and this hook, named as it is, package or not (a-R03: the walk used to skip to the nearest
+    package frame and named the wrong one)."""
+    f = sys._getframe(1)
     while f is not None:
         name = f.f_code.co_filename.replace("\\", "/")
-        if "/filament_kit/" in name and not name.endswith(("/safe_fs.py", "/nofollow.py")):
-            return f"{name.split('/filament_kit/', 1)[1]}:{f.f_lineno} {f.f_code.co_name}"
-        f = f.f_back
-    return "<not the package>"
+        if name.startswith(_STDLIB) or f.f_code in (_maker.__code__, _audit.__code__)                 or name.endswith("/tests/conftest.py"):           # conftest wraps open (its path guard)
+            f = f.f_back
+            continue
+        short = name.split("/filament_kit/", 1)[1] if "/filament_kit/" in name else name.rsplit("/", 1)[-1]
+        if "/filament_kit/" not in name and not short.startswith("test_"):
+            return None             # a test helper (libsnap's snapshot, a fixture): not code root runs
+        return f"{short}:{f.f_lineno} {f.f_code.co_name}"
+    return "<unknown>"
 
 
 def _audit(event: str, args: tuple) -> None:
@@ -797,7 +807,9 @@ def _audit(event: str, args: tuple) -> None:
         if i < len(args) and not isinstance(args[i], int):
             hit = _under_roots(args[i])
             if hit:
-                _AUDIT["hits"].append((event, hit, _maker()))
+                maker = _maker()
+                if maker is not None:
+                    _AUDIT["hits"].append((event, hit, maker))
 
 
 sys.addaudithook(_audit)
@@ -909,6 +921,87 @@ def test_p1_the_audit_hook_catches_a_path_operation_outside_the_wrappers(kit):
     with _armed() as hits:
         safe_fs.unlink(target)                              # through the wrapper: marked
     assert hits == []
+
+
+
+
+def _drive_apply_and_pairing(kit, monkeypatch) -> list:
+    """modules apply's steps that act on service folders, in this process (a-R03): the library check of the plan, the
+    server setup, the web unit's state (web_access migrate, shared files, pairing, ACLs), the station pairing owner and
+    the egress drop-in, with a recording runner and the system files under a temporary root; then the root commands
+    that pair (`weigh-station pair --local` -> pairing.issue)."""
+    import pwd
+    import types as _types
+    from filament_kit import apply, cli, setup_code
+    sysroot = kit / "sysroot"
+    res = kit / "res"
+    (res / "avahi").mkdir(parents=True, exist_ok=True)
+    (res / "avahi" / "filament-kit.service").write_text("<port>8710</port>\n")
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: _types.SimpleNamespace(pw_uid=NOBODY, pw_gid=NOBODY,
+                                                                           pw_name=n, pw_dir="/nonexistent"))
+    monkeypatch.setattr(apply, "_can_ask", lambda: False)
+    ran: list = []
+    ex = apply._Exec(lambda cmd: ran.append(cmd), res, sysroot)
+    ex.dry = False                                     # the steps act (on the temporary root), the runner records
+    out = [("plan:_library_missing", apply._library_missing())]
+    for a in (apply.Action("server_setup", ""), apply.Action("web_state"), apply.Action("station_pairing_owner"),
+              apply.Action("enterprise_egress_dropin", "on")):
+        try:
+            apply._step(ex, a)
+            out.append((a.kind, "ok"))
+        except BaseException as e:  # noqa: BLE001 - only the file events matter here
+            out.append((a.kind, type(e).__name__))
+    for argv in (["weigh-station", "pair", "--local"], ["pair", "--json"]):
+        try:
+            out.append((argv, cli.main(list(argv))))
+        except BaseException as e:  # noqa: BLE001
+            out.append((argv, type(e).__name__))
+    assert setup_code is not None
+    return out
+
+
+@pytest.mark.parametrize("who", ["fake-root", "real-root"])
+def test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers(kit, monkeypatch, who):
+    """E16 / a-R03: the apply steps and the pairing commands, as root, with the audit hook armed."""
+    if who == "real-root" and not AS_ROOT:
+        pytest.skip("real root: run as root (sudo -n), as tools/testenv.sh --root does")
+    _root_env(kit, monkeypatch)
+    (kit / "state" / "devices.json").write_text('[{"id": "d1", "token_sha256": "' + "0" * 64 + '"}]\n')
+    if who == "fake-root":
+        _fake_root(monkeypatch)
+    with _armed() as hits:
+        out = _drive_apply_and_pairing(kit, monkeypatch)
+    assert out
+    assert hits == [], "unanchored file operations under a service folder:\n" + "\n".join(
+        f"  {e} {p}  <- {m}" for e, p, m in sorted(set(hits)))
+
+
+def test_p1_the_drive_catches_pairing_reading_by_path_as_root(kit, monkeypatch):
+    """The refuter's m2: pairing._refuse_links with no anchored branch opens devices.json and the pending files by
+    path (the form 5a04da7e6 kept for a process that is not root). The apply drive with the hook must catch it: it
+    did not reach pairing before a-R03."""
+    from filament_kit import pairing
+    _root_env(kit, monkeypatch)
+    (kit / "state" / "devices.json").write_text('[{"id": "d1", "token_sha256": "' + "0" * 64 + '"}]' + chr(10))
+    _fake_root(monkeypatch)
+
+    def by_path(paths):                     # the by-path check, as the root branch switched off would run it
+        for p in paths:
+            try:
+                os.close(os.open(p, os.O_RDONLY | os.O_NOFOLLOW))
+            except FileNotFoundError:
+                pass
+    monkeypatch.setattr(pairing, "_refuse_links", by_path)
+    with _armed() as hits:
+        _drive_apply_and_pairing(kit, monkeypatch)
+    assert [h for h in hits if h[2].startswith("test_enterprise_c2_a_rootfs.py") and "by_path" in h[2]], hits
+
+
+def test_p1_the_hook_names_the_frame_that_made_the_event(kit):
+    target = kit / "state" / "named.txt"
+    with _armed() as hits:
+        target.write_text("x")                          # this test's own line, not a package frame above it
+    assert hits and hits[0][2].startswith("test_enterprise_c2_a_rootfs.py:"), hits
 
 
 def test_x_a_06_the_demo_lock_is_root_owned_in_the_settings_folder(kit, monkeypatch):
@@ -1058,7 +1151,6 @@ ALLOW: dict[tuple[str, str, str], tuple[int, str]] = {
     ("enterprise/sessions.py", "_SealsLock.__enter__", "os.open"): (1, ETC + " (and the owner is checked)"),
     ("nofollow.py", "open_dir", "os.open"): (1, PRIMITIVE),
     ("pairing.py", "_locked", ".mkdir"): (1, TRUSTED),
-    ("pairing.py", "_refuse_links", "os.open"): (1, NONROOT),
     ("pairing.py", "_write", ".mkdir"): (1, TRUSTED),
     ("pairing.py", "_write_atomic", "os.chmod"): (1, NONROOT),
     ("pairing.py", "_write_atomic", "os.replace"): (1, NONROOT),
