@@ -37,13 +37,19 @@ KEY = "enterprise/master.key"
 WINDOWS = sys.platform == "win32"
 posix_files = pytest.mark.skipif(WINDOWS, reason="Windows: no descriptor-anchored file calls, POSIX links or owners "
                                                  "(backup_io uses plain paths there)")
+# With the Enterprise module on, a backup needs a backup password and carries the database dump (revision 5 §11.1,
+# §11.3; owner decision 16.2 #10): every backup here is encrypted with this one.
+PASSWORD = "a-long-backup-password"
 
 
 @pytest.fixture
 def kit(tmp_path, monkeypatch, pg_store):
+    db_xml = (Path(os.environ["FK_ETC"]) / "enterprise" / "database.xml").read_bytes()    # pg_db's: the dump uses it
     for name in ("etc", "state", "opt"):
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+    (tmp_path / "etc" / "enterprise").mkdir()
+    (tmp_path / "etc" / "enterprise" / "database.xml").write_bytes(db_xml)
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
@@ -55,6 +61,7 @@ def kit(tmp_path, monkeypatch, pg_store):
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
     config.save(cfg)
+    backup.write_password(PASSWORD)
     (tmp_path / "state" / "devices.json").write_text('[{"id": "d1"}]\n')
     (tmp_path / "spoolman").mkdir()
     db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
@@ -209,12 +216,17 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
 # ---------------------------------------------------------------- I14 (F-053, F-097): no key in any backup
 
 
-def _unzip_names(z: Path, password: str | None = None) -> list[str]:
-    if password is not None:
-        plain = z.with_name(z.name + ".plain")
-        backup_crypt.decrypt_file(z, plain, password)
-        z = plain
-    with zipfile.ZipFile(z) as zf:
+def _plain(z: Path, password: str = PASSWORD) -> Path:
+    """The zip inside the encrypted backup `z`, written beside the backups folder (not into it); a plain zip as it is."""
+    if not backup_crypt.is_encrypted(z):
+        return z
+    out = z.parent.parent / (z.name + ".plain")
+    backup_crypt.decrypt_file(z, out, password)
+    return out
+
+
+def _unzip_names(z: Path, password: str = PASSWORD) -> list[str]:
+    with zipfile.ZipFile(_plain(z, password)) as zf:
         return zf.namelist()
 
 
@@ -237,6 +249,8 @@ def test_f097_the_nightly_holds_no_master_key_with_or_without_a_password(kit, tm
     for password in (None, "a-long-backup-password"):
         if password:
             backup.write_password(password)
+        else:
+            backup.remove_password()        # the tar itself never depends on the password (backup.sh encrypts it)
         out = tmp_path / f"n-{bool(password)}.tar.gz"
         out.write_bytes(b"")
         backup.nightly_tar(out, tmp_path)
@@ -344,8 +358,9 @@ def test_f098_a_hard_link_with_a_newline_or_made_during_the_walk_is_not_in_the_n
 
 
 def _craft(z: Path, extra: dict[str, bytes], *, spoolman_size: str | None = None, encrypt_member: str = "") -> Path:
-    """`z` with the files `extra` (etc/filament-kit relative names) added, listed in its manifest with their hashes."""
-    with zipfile.ZipFile(z) as zf:
+    """`z` with the files `extra` (etc/filament-kit relative names) added, listed in its manifest with their hashes;
+    a plain zip, as a crafter writes it."""
+    with zipfile.ZipFile(_plain(z)) as zf:
         members = {n: zf.read(n) for n in zf.namelist()}
     root = ET.fromstring(members.pop("manifest.xml"))
     files = root.find("files")
@@ -356,7 +371,7 @@ def _craft(z: Path, extra: dict[str, bytes], *, spoolman_size: str | None = None
     if spoolman_size is not None:
         root.find("spoolman").set("size", spoolman_size)
     members["manifest.xml"] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-    out = z.with_name("crafted-" + z.name)
+    out = z.with_name("crafted-" + z.name.removesuffix(".enc"))
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         for n, data in members.items():
             zf.writestr(n, data)
@@ -375,12 +390,12 @@ def _craft(z: Path, extra: dict[str, bytes], *, spoolman_size: str | None = None
 def test_f099_a_crafted_zip_brings_back_no_backup_password_reader_answers_or_master_key(kit):
     secrets_store.encrypt_secret("probe", "x")
     own_key = secrets_store._master_key_path().read_bytes()
-    assert not backup.password_set()
+    assert backup.read_password() == PASSWORD
     z = _craft(backup.create(), {"backup_password": b"crafters-password\n",
                                  "reader-setup.xml": b"<reader-setup><wifi_password>w</wifi_password></reader-setup>",
                                  KEY: base64.b64encode(os.urandom(32)) + b"\n"})
     assert backup.restore(z, yes=True, run=lambda cmd: 0) == 0
-    assert not backup.password_set(), "the restore set the crafter's backup password"
+    assert backup.read_password() == PASSWORD, "the restore set the crafter's backup password"
     assert not (kit / "etc" / "reader-setup.xml").exists()
     assert secrets_store._master_key_path().read_bytes() == own_key
     m = backup.verify(z)
@@ -809,7 +824,7 @@ def test_p1_at_run_time_backup_nightly_verify_restore_and_upload_touch_files_onl
     (kit / "state" / "sub").mkdir()
     (kit / "state" / "sub" / "f.json").write_text("{}\n")
     z = backup.create()                                         # backup
-    backup.verify(z)                                            # verify
+    backup.verify(_plain(z))                                    # verify
     out = backup.backups_dir() / "2026-01-01.tar.gz"
     out.write_bytes(b"")
     backup.nightly_tar(out, tmp_path)                           # nightly
