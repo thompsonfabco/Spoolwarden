@@ -121,7 +121,7 @@ def _search(conn, **kw) -> list:
 def _entry_at_dn(ldap3, conn, dn: str, attrs: list[str]):
     """The entry stored under `dn` (a base search), or None only when the directory answers noSuchObject."""
     returned = conn.search(search_base=dn, search_filter="(objectClass=*)", attributes=attrs,
-                           search_scope=getattr(ldap3, "BASE", "BASE"))
+                           search_scope="BASE")
     code = _result_code(conn, returned)
     if code == _NO_SUCH_OBJECT:
         return None

@@ -79,7 +79,7 @@ _APP_REDIRECT_URI = "spoolwarden://auth/callback"   # the Android app's PKCE cal
 _CLIENT_LOGIN_TTL_S = 300        # how long the "allow this sign-in" page stays valid
 # The loopback clients the consent page names. Any other client_type is shown as an unknown client: the caller never
 # chooses the words the page shows. A sign-in through the app link (custom scheme) is never named: any phone app can
-# register that scheme, so the page says only that an app on the phone asks (lead ruling; no App Links this cycle).
+# register that scheme, so the page says only that an app on the phone asks (there are no App Links yet).
 _KNOWN_CLIENTS = frozenset({"pc-sync"})
 _CONSENT_COOKIE = "__Host-fk_consent"   # binds an "allow this sign-in" page to the browser that signed in
 _CONSENT_LOCK = threading.Lock()
@@ -973,7 +973,7 @@ def routes(page) -> list[tuple]:
             if _ldap_retargeted(saved_ldap, changes) and await anyio.to_thread.run_sync(users.get_secret, "ldap_bind_pw"):
                 raise Refused(
                     400,
-                    "bind_password is required when changing the server URL, TLS settings or bind DN",
+                    "bind_password is required when changing the directory URL, TLS settings or bind DN",
                     field="bind_password",
                 )
         ldap_patch: dict = {}
@@ -2173,7 +2173,7 @@ def _auth_endpoints(page) -> list[tuple]:
             )
         else:
             if kind in _KNOWN_CLIENTS:
-                client_name = catalogue_text("ent_client_kind_pc_sync", "{product} PC sync")
+                client_name = catalogue_text("ent_client_kind_pc_sync", "{product} desktop sync")
             else:
                 client_name = catalogue_text("ent_client_kind_unknown", "an unknown client")
             ask = catalogue_text(
@@ -2472,7 +2472,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 auth_method="saml",
                 saml_name_id=str(ext.get("name_id") or ""),
                 saml_session_index=str(ext.get("session_index") or ""),
-                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one (ruling 1)
+                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one
             )
             resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="none")
             return resp
@@ -2487,7 +2487,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 mfa_enroll_required=mfa_enroll_needed,
                 saml_name_id=str(ext.get("name_id") or ""),
                 saml_session_index=str(ext.get("session_index") or ""),
-                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one (ruling 1)
+                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one
             )
         )
         target = _safe_relay_state(relay_state)
@@ -3184,7 +3184,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 user_agent=request.headers.get("user-agent", ""),
                 mfa_enroll_required=mfa_enroll_needed,
                 oidc_sid=str(ext.get("sid") or ""),
-                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one (ruling 1)
+                mfa_satisfied=False,     # SSO: the identity provider's factor, no local one
             )
         )
         resp = RedirectResponse(next_path, status_code=302)

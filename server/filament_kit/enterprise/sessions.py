@@ -341,7 +341,7 @@ def second_factor_missing(credential: dict, *, enrolled: bool, source: str | Non
     """P7 (F-064): a credential of a local account that has a second factor counts only if it was issued after that
     factor was checked (`mfa_satisfied`). A password-only session issued before the account enrolled (or while it
     needed to) is refused from the moment it enrols, whichever path enrolled it. SSO, LDAP and SCIM accounts have no
-    local second factor (ruling 1)."""
+    local second factor."""
     return str(source or "local") == "local" and bool(enrolled) and not credential.get("mfa_satisfied")
 
 

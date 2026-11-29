@@ -1,6 +1,6 @@
 """Enterprise cycle 2, group e: LDAP, OIDC, SAML and SCIM. A failed directory search is never "user removed" (F-070),
 re-targeting LDAP needs the bind password again (F-071), LDAP accounts keyed on the directory plus the DN (F-120),
-OpenID Connect back-channel logout (F-042, ruling I18), the consent page names only known clients (F-080), SCIM never
+OpenID Connect back-channel logout (F-042), the consent page names only known clients (F-080), SCIM never
 shows local accounts (F-085), the pending-login cap keys on the address before the /64 (F-086), one qualification of
 federated subjects with the issuer (F-087). Class tests: every LDAP search result is checked (P5) and every place that
 builds or compares a federated external id goes through the one function (P3)."""
@@ -857,7 +857,7 @@ def test_f080_known_clients_are_named_only_on_their_own_kind_of_redirect():
     _signed_in(c, users.create_user("pc_user", "operator", password="correct-horse-battery-1"))
     text = _consent_text(c, {"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256("v" * 43),
                              "client_type": "pc-sync"})
-    assert "PC sync" in text
+    assert "desktop sync" in text
     for kind in ("android", "pc-sync", "Spoolwarden for Android"):
         text = _consent_text(c, {"redirect_uri": "spoolwarden://auth/callback", "code_challenge": _s256("v" * 43),
                                  "code_challenge_method": "S256", "client_type": kind})
@@ -865,7 +865,7 @@ def test_f080_known_clients_are_named_only_on_their_own_kind_of_redirect():
 
 
 def test_f080_the_app_link_never_names_an_app():
-    """Round 2 (lead ruling): any phone app can claim the custom scheme and send client_type=android, so the page
+    """Round 2: any phone app can claim the custom scheme and send client_type=android, so the page
     names no app there, not even the product's own (before: "Spoolwarden Android app")."""
     _toggles()
     c = _client()
@@ -1244,7 +1244,7 @@ def _ca_pem() -> str:
 
 
 def test_r2_f071_a7_a_ca_bundle_change_drops_the_stored_bind_password(monkeypatch):
-    """Refuter A7: the trusted CA swapped while the bind password stayed stored (lead ruling: a CA change is a
+    """Refuter A7: the trusted CA swapped while the bind password stayed stored (a CA change counts as a
     re-target); the stored password is not sent under the new trust."""
     _helper_ldap_configured()
     monkeypatch.setattr(setup_helper, "_restart_kit", lambda: None)
@@ -1355,7 +1355,7 @@ def test_r3_b1_the_generic_secret_op_never_writes_the_ca_bundle():
     for name in ("ca_bundle", "saml_sp_key", "saml_sp_cert", "acme_account_key"):
         with pytest.raises(setup_helper.Refused) as exc:
             setup_helper._enterprise_secret_set({"op": "enterprise_secret_set", "name": name, "value": _ca_pem()})
-        assert exc.value.status == 400 and "only through" in exc.value.message
+        assert exc.value.status == 400 and "unknown enterprise secret" in exc.value.message
     assert not users.get_secret("ca_bundle") and users.get_secret("ldap_bind_pw") == "stored-bind-secret"
     setup_helper._enterprise_secret_set({"op": "enterprise_secret_set", "name": "scim_token", "value": "t-123"})
     assert users.get_secret("scim_token") == "t-123"                    # the other names still go through
@@ -1434,7 +1434,7 @@ def test_r3_f120_a_claim_that_cannot_write_a_store_fails_visibly(monkeypatch, em
     with pytest.raises(users.UserError, match="could not be written"):
         users.claim_ldap_accounts("dir.example.test")
     assert users.get_user(u["id"])["external_id"] == f"ldap:dir.example.test|{KIM_DN}"
-    from filament_kit import events
-    evs = events.read(since=0, limit=1000)["events"]
+    from filament_kit import audit_read, events
+    evs = events.read(since=0, limit=1000, audit=audit_read.decide(None, module_on=False))["events"]
     assert any(e["kind"] == "enterprise.sso_changed" and (e.get("data") or {}).get("action", "").startswith("claim_failed")
                for e in evs), [e["kind"] for e in evs]
