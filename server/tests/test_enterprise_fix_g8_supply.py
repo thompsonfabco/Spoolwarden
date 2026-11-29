@@ -229,14 +229,14 @@ def test_saml_a_valid_assertion_signature_is_accepted(idp):
     rid = _req(cfg)
     signed = _signed(_assertion(rid, "ext-alice", "a1", groups=("admins",)), idp, "a1")
     info = saml_auth.process_acs_response(_b64(_response(rid, signed)), cfg)
-    assert info["external_id"] == "ext-alice" and info["role"] == "administrator"
+    assert info["external_id"] == f"{IDP}|ext-alice" and info["role"] == "administrator"
 
 
 def test_saml_a_valid_response_signature_is_accepted(idp):
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed = _signed(_response(rid, _assertion(rid, "ext-bob", "a2")), idp, "resp_1")
-    assert saml_auth.process_acs_response(_b64(signed), cfg)["external_id"] == "ext-bob"
+    assert saml_auth.process_acs_response(_b64(signed), cfg)["external_id"] == f"{IDP}|ext-bob"
 
 
 def test_saml_an_unsigned_response_is_refused(idp):

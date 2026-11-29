@@ -92,7 +92,7 @@ def _admin_client():
     tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
     page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
     c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
-    c.cookies.set("fk_session", tok)
+    c.cookies.set(sessions.SESSION_COOKIE, tok)
     return c
 
 
@@ -547,7 +547,7 @@ def test_f059e_syslog_without_tls_is_allowed_but_the_status_view_warns():
     assert rows["hub.siem-tls"].state == status.FAIL
 
 
-# ---------------------------------------------------------------- round 2 (refuter report g7-R01)
+# ---------------------------------------------------------------- policy, restore and chain follow-ups
 
 def _notices(sent, state="disabling"):
     return [e for e, _url in sent if e["kind"] == "enterprise.policy_changed" and e["data"].get("state") == state]
@@ -559,7 +559,7 @@ def _notices(sent, state="disabling"):
     {"policy": {"toggles": {"siem_forwarding": "0"}}},
 ], ids=["precedence", "off", "zero"])
 def test_f007_r2_the_notice_follows_the_policy_the_helper_saves(collector, body):
-    """R01 F-007-1/2: the decision is taken from the normalized policy the helper will save."""
+    """F-007-1/2: the decision is taken from the normalized policy the helper will save."""
     sent, _ = collector
     c = _admin_client()
     _forwarding(True)
@@ -570,7 +570,7 @@ def test_f007_r2_the_notice_follows_the_policy_the_helper_saves(collector, body)
 
 
 def test_f007_r2_switching_the_module_off_on_the_page_is_sent_first(collector, monkeypatch):
-    """R01 F-007-3, the setup page: the module goes off, forwarding with it; the SIEM hears of it before."""
+    """F-007-3, the setup page: the module goes off, forwarding with it; the SIEM hears of it before."""
     sent, _ = collector
     monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: None)     # no apply in a test
     c = _admin_client()
@@ -583,7 +583,7 @@ def test_f007_r2_switching_the_module_off_on_the_page_is_sent_first(collector, m
 
 
 def test_f007_r2_any_save_that_switches_the_module_off_is_sent_first(collector):
-    """R01 F-007-3, every other path (`spoolwarden features off`, menus, presets): all save through config.save."""
+    """F-007-3, every other path (`spoolwarden features off`, menus, presets): all save through config.save."""
     sent, _ = collector
     _forwarding(True)
     cfg = config.load()
@@ -597,7 +597,7 @@ def test_f007_r2_any_save_that_switches_the_module_off_is_sent_first(collector):
 
 
 def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(collector, tmp_path, monkeypatch):
-    """R01 F-007-4: the restored policy has forwarding off; the SIEM set before the restore hears of it."""
+    """F-007-4: the restored policy has forwarding off; the SIEM set before the restore hears of it."""
     import sqlite3
     sent, _ = collector
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
@@ -621,7 +621,7 @@ def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(colle
 
 
 def test_f007_r2_redaction_names_secret_fields_only():
-    """R01 F-007-5: security switches show their values; certificates show as fingerprints."""
+    """F-007-5: security switches show their values; certificates show as fingerprints."""
     cert = "-----BEGIN CERTIFICATE-----\nTUlJQ2VydA==\n-----END CERTIFICATE-----"
     text = siem.policy_changes(
         {"toggles": {"allow_legacy_device_tokens": True}, "saml": {"idp_cert_pem": ""},
@@ -662,7 +662,7 @@ def _rechain():
 
 @pytest.mark.parametrize("drop", [{3, 4}, {3}], ids=["truncated", "anchored-event-deleted"])
 def test_f015_r2_a_forged_chain_without_the_anchored_event_fails(collector, drop):
-    """R01 F-015-1: edit event 2, rebuild the chain, delete the anchored event (and the anchor after it)."""
+    """F-015-1: edit event 2, rebuild the chain, delete the anchored event (and the anchor after it)."""
     sent, _ = collector
     _forwarding(True)
     _three_events()                                       # ids 1 to 3
@@ -700,11 +700,11 @@ def test_f025_r2_turning_the_module_on_never_shortens_the_history():
     assert watch.keep_days_now(config.load()) == config.keep_days(config.load())
 
 
-# ---------------------------------------------------------------- round 3 (refuter report g7-R02)
+# ---------------------------------------------------------------- input checks and signing follow-ups
 
 @pytest.mark.parametrize("forwarding", [False, True], ids=["forwarding-off", "forwarding-on"])
 def test_f007_r3_an_invalid_webhook_address_is_refused_and_the_attempt_recorded(collector, forwarding):
-    """R02 F-007-1: port 99999 gave a 500 and (forwarding off) a saved policy with no event."""
+    """F-007-1: port 99999 gave a 500 and (forwarding off) a saved policy with no event."""
     c = _admin_client()
     _forwarding(forwarding)
     before = policy.load_policy()["siem"]["webhook_url"]
@@ -716,7 +716,7 @@ def test_f007_r3_an_invalid_webhook_address_is_refused_and_the_attempt_recorded(
 
 
 def test_f007_r3_webhook_paths_and_queries_never_go_into_events():
-    """R02 F-007-2: collectors carry the token in the path."""
+    """F-007-2: collectors carry the token in the path."""
     text = siem.policy_changes({"siem": {"webhook_url": "https://hooks.example/services/T00/B00/s3cr3tPathToken?k=v"}},
                                {"siem": {"webhook_url": "https://hooks.example:8443/services/T00/B00/n3wPathToken"}})
     assert text == "siem.webhook_url: https://hooks.example -> https://hooks.example:8443", text
@@ -724,7 +724,7 @@ def test_f007_r3_webhook_paths_and_queries_never_go_into_events():
 
 
 def test_f007_r3_a_new_webhook_secret_is_announced_before_it_signs(collector, monkeypatch):
-    """R02 F-007-3: the secret changed after the save, and the only event was signed with the new one."""
+    """F-007-3: the secret changed after the save, and the only event was signed with the new one."""
     sent, _ = collector
     seen_secret = []
     real = siem._send_webhook
@@ -764,7 +764,7 @@ def test_f007_r3_the_delivery_fields_are_one_list():
                                           ("details", "nothing happened"), ("id", "99"), ("at", "2020-01-01T00:00:00Z"),
                                           ("kind", "enterprise.role_changed")])
 def test_f015_r3_an_edit_to_any_shown_column_fails_verification(column, value):
-    """R02 F-015: actor_name, subject_name and details were not checked against the payload."""
+    """F-015: actor_name, subject_name and details were not checked against the payload."""
     _three_events()
     rows = _export_rows()
     assert siem.verify_chain(rows)
