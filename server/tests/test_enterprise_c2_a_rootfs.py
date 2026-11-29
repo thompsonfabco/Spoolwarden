@@ -997,6 +997,19 @@ def test_p1_the_drive_catches_pairing_reading_by_path_as_root(kit, monkeypatch):
     assert [h for h in hits if h[2].startswith("test_enterprise_c2_a_rootfs.py") and "by_path" in h[2]], hits
 
 
+def test_p1_pairing_checks_its_state_files_for_links_without_opening_them_by_path(kit):
+    """a-R03 m2: the link check kept a by-path os.open for a process that was not root (or a root whose anchored
+    branch was off); with one safe_fs.lstat branch nothing is opened by path, whoever runs it."""
+    from filament_kit import pairing
+    (kit / "state" / "devices.json").write_text("[]" + chr(10))
+    with _armed() as hits:
+        pairing._refuse_links([kit / "state" / "devices.json", kit / "state" / "devices.xml"])
+    assert hits == [], hits
+    (kit / "state" / "devices.xml").symlink_to(kit / "state" / "devices.json")
+    with pytest.raises(OSError):
+        pairing._refuse_links([kit / "state" / "devices.xml"])
+
+
 def test_p1_the_hook_names_the_frame_that_made_the_event(kit):
     target = kit / "state" / "named.txt"
     with _armed() as hits:
