@@ -4,7 +4,8 @@
       /mcp                      MCP streamable HTTP (bearer token from the OAuth flow; Host = the public host,
                                 Origin = claude.ai / claude.com only)
       /authorize /token /register /revoke /.well-known/...   the SDK's OAuth routes over auth.Provider
-      /login                    the passphrase page that approves a sign-in (LAN only)
+      /login                    the passphrase page that approves a sign-in (LAN only; with the Enterprise module's
+                                multi-user login on, an administrator's sign-in too, checked by the Hub)
       /health                   "ok"
       /intake ...               the phone web app (LAN only, no sign-in; POSTs need its Origin)
       /reader/...               the Printer Station reader API (LAN only, reader token; reader.py)
@@ -17,6 +18,11 @@ older release is read once); the passphrase hash
 from __future__ import annotations
 
 import contextlib
+import functools
+import json
+import logging
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -27,8 +33,10 @@ from starlette.responses import PlainTextResponse
 
 from .. import __version__, config, event_sink
 from ..spoolman import Spoolman
-from . import auth, event_outbox, mcp_tools, reader
+from . import auth, event_outbox, mcp_tools, reader, slots
 from .intake_app import IntakeApp
+
+log = logging.getLogger(__name__)
 
 ALLOWED_ORIGINS = ["https://claude.ai", "https://claude.com"]
 
@@ -80,7 +88,9 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     async def health(request: Request):
         return PlainTextResponse("ok")
 
-    routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout),
+    routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout,
+                                 admin_required=enterprise_login_required,
+                                 admin_check=functools.partial(hub_admin_check, lambda: tools.kit())),
               *IntakeApp(tools, public_url=public, lan_cidrs=lan,
                          claude=claude, kit_api=kit_api).routes(),
               *reader.Reader(tools, sm, lan_cidrs=lan, queue=reader_queue).routes()]
@@ -92,6 +102,58 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     handover = handover if handover is not None else event_outbox.Handover(kit_api)
     with_handover(app, handover)
     return auth.lan_only(with_root_path(app, urlparse(public).path.rstrip("/")), lan)
+
+
+def enterprise_login_required() -> bool:
+    """The Enterprise module's multi-user login is on: approving a connector then needs an administrator."""
+    from .. import modules
+    if "enterprise" not in modules.enabled(config.load()):
+        return False
+    from ..enterprise import policy
+    return bool(policy.get_toggles().get("multiuser_login"))
+
+
+def hub_admin_check(kit_factory, username: str, password: str, code: str) -> str | None:
+    """An administrator's sign-in, checked by the Hub itself (its lockout, allow-list and second factor): POST
+    /api/auth/login (then /api/auth/mfa/verify with `code`), the role read back from /api/auth/me, the session ended.
+    None when the account is an administrator's (rbac.is_admin_role), else the catalogue key of the refusal."""
+    if not username or not password:
+        return "signin_admin_wrong"
+    kit = kit_factory()
+
+    def call(method: str, path: str, body: dict | None = None, token: str | None = None) -> dict:
+        req = urllib.request.Request(kit.base + path, data=json.dumps(body).encode() if body is not None else None,
+                                     method=method, headers={"Content-Type": "application/json",
+                                                             **({"Authorization": f"Bearer {token}"} if token else {})})
+        return slots._http_json(req, 30, kit._ctx())
+
+    try:
+        r = call("POST", "/api/auth/login", {"username": username, "password": password, "client": "mcp-approval"})
+        if r.get("mfa_required"):
+            if not code:
+                return "signin_admin_code_needed"
+            r = call("POST", "/api/auth/mfa/verify", {"mfa_token": r.get("mfa_token", ""), "code": code})
+    except urllib.error.HTTPError:
+        return "signin_admin_wrong"
+    except (urllib.error.URLError, OSError, ValueError):
+        return "signin_admin_unreachable"
+    token = r.get("token") if isinstance(r, dict) else None
+    if not isinstance(token, str) or not token:
+        return "signin_admin_wrong"
+    try:
+        if r.get("mfa_enroll_required") or r.get("must_change_password"):
+            return "signin_admin_wrong"
+        me = call("GET", "/api/auth/me", token=token)
+        from ..enterprise import rbac
+        role = me.get("role") if isinstance(me, dict) else None
+        return None if isinstance(role, str) and rbac.is_admin_role(role) else "signin_admin_not_admin"
+    except (urllib.error.URLError, OSError, ValueError):
+        return "signin_admin_unreachable"
+    finally:
+        try:
+            call("POST", "/api/auth/logout", {}, token=token)
+        except (urllib.error.URLError, OSError, ValueError):
+            log.debug("login: the approval's Hub session was not ended")
 
 
 def as_phone(endpoint):

@@ -90,8 +90,13 @@ def _calls_in_web() -> set[str]:
     return out
 
 
+# web.app.hub_admin_check: an administrator's own sign-in to approve the connector (Enterprise multi-user login), sent
+# without the web unit's token, so not routes of that token
+ADMIN_SIGN_IN_CALLS = {"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout"}
+
+
 def test_every_path_the_web_unit_writes_is_listed():
-    calls = _calls_in_web()
+    calls = _calls_in_web() - ADMIN_SIGN_IN_CALLS
     assert "/api/intake/orders" in calls and "/api/printers/1/map" in calls       # the scan does find them
     for path in calls:
         if path.endswith("/"):      # slots.printer_path's start: its routes are named below

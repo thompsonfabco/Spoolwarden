@@ -424,22 +424,48 @@ def _verify_service_account_token(token: str, client_ip: str) -> dict | None:
     return sa_mod.verify_token(token, client_ip=client_ip)
 
 
+_LEGACY_KINDS = ("legacy", "ha")    # pairings with no Enterprise role of their own: allowed or blocked together
+
+
+def _device_kind(device: str | None, scope: str | None) -> str:
+    """What a paired device is, for its role (policy section `devices`): "station", "web" (a web unit), "intake" (the
+    kit's own phone web app, INTAKE_DEVICE), "cli" (the command line's own pairing, CLI_DEVICE), "ha" (Home
+    Assistant), else "legacy" (a phone or PC paired as a device)."""
+    if scope == "station":
+        return "station"
+    if scope in (pairing.VIEWER_ROLE, pairing.HA_CONTROL_ROLE):
+        return "ha"
+    name = next((d.get("name") for d in pairing.devices() if d.get("id") == device), None) if device else None
+    if scope == "web":
+        return "intake" if name == INTAKE_DEVICE else "web"
+    if name == CLI_DEVICE:
+        return "cli"
+    if name == INTAKE_DEVICE:
+        return "intake"
+    return "legacy"
+
+
 def _legacy_device_tokens_disabled(device: str | None = None, scope: str | None = None) -> bool:
-    """True when Enterprise multi-user mode forbids legacy paired device tokens."""
-    if scope in ("station", "web"):
-        return False
+    """True when Enterprise multi-user login refuses this device's token: a pairing with no role of its own (a phone
+    or PC, Home Assistant) while `allow_legacy_device_tokens` is off, which is its default (policy.DEFAULTS)."""
     if "enterprise" not in modules.enabled(config.load()):
         return False
     from . import enterprise
     toggles = enterprise.policy.load_policy().get("toggles") or {}
-    if not (bool(toggles.get("multiuser_login")) and not bool(toggles.get("allow_legacy_device_tokens", True))):
+    if not (bool(toggles.get("multiuser_login")) and not bool(toggles.get("allow_legacy_device_tokens"))):
         return False
-    if device is not None and (
-        device in (INTAKE_DEVICE, CLI_DEVICE)
-        or any(d["id"] == device and d["name"] in (INTAKE_DEVICE, CLI_DEVICE) for d in pairing.devices())
-    ):
-        return False
-    return True
+    return _device_kind(device, scope) in _LEGACY_KINDS
+
+
+def _device_caller(device: str, scope: str | None) -> dict | None:
+    """A paired device as `_rbac_denied` sees it: {type: device, id, kind, role}, its role the policy's for its kind
+    (section `devices`). None with the Enterprise module off: then a device has its scope lists only, as before."""
+    if "enterprise" not in modules.enabled(config.load()):
+        return None
+    from . import enterprise
+    kind = _device_kind(device, scope)
+    roles = enterprise.policy.load_policy().get("devices") or {}
+    return {"type": "device", "id": device, "kind": kind, "role": str(roles.get(f"{kind}_role") or "")}
 
 
 def _emit_auth_denied(path: str, method: str, required: str, actor: dict) -> None:
@@ -493,13 +519,16 @@ def _can_read_audit(request: Request) -> bool:
 
 
 def _rbac_denied(user: dict, method: str, path: str) -> str | None:
-    """When `multiuser_login` or `rbac` is on (or for `fka_` service accounts), return the required permission name if `user` lacks it, else None."""
+    """The kit API's one role decision, reached by every caller with a token (`_authed`): returns the permission name
+    `user` lacks, else None. Enterprise user sessions and `fka_` service accounts are always checked, whatever the
+    toggles; a paired device (`_device_caller`, type "device") while `multiuser_login` or `rbac` is on."""
     if path.startswith("/api/auth/"):
         return None
     from . import enterprise
-    toggles = enterprise.policy.get_toggles()
-    if user.get("type") != "service" and not (toggles.get("multiuser_login") or toggles.get("rbac")):
-        return None
+    if user.get("type") == "device":
+        toggles = enterprise.policy.get_toggles()
+        if not (toggles.get("multiuser_login") or toggles.get("rbac")):
+            return None
     req = enterprise.rbac.route_permission(method, path)
     if req is None:
         return "unmapped"
@@ -524,7 +553,7 @@ def _authed(fn):
             device, scope = got
             if await run_in_threadpool(_legacy_device_tokens_disabled, device, scope):
                 return _err(403, "legacy_tokens_disabled", "Enterprise multi-user mode requires user authentication")
-            if scope == "station" and not request.url.path.startswith(STATION_PREFIX):
+            if scope == "station" and not path.startswith(STATION_PREFIX):
                 return _err(403, "forbidden", "the intake station's token is for the station's routes only")
             if (scope == "web" and not _web_may(request.method, path)
                     and not (_home_web_may(request.method, path) and await run_in_threadpool(_is_intake_device, device))):
@@ -538,6 +567,19 @@ def _authed(fn):
                 return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
             if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS):
                 return _err(403, "forbidden", "this route is for the web unit only")
+            caller = await run_in_threadpool(_device_caller, device, scope)
+            if caller is not None:
+                from . import enterprise
+                if (caller["kind"] in _LEGACY_KINDS
+                        and await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"])):
+                    denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
+                    if denied_ip is not None:
+                        return denied_ip
+                denied = await run_in_threadpool(_rbac_denied, caller, request.method, path)
+                if denied is not None:
+                    await run_in_threadpool(_emit_auth_denied, path, request.method, denied,
+                                            {"type": "device", "id": device})
+                    return _err(403, "forbidden", f"permission denied: {denied} required")
             request.state.device = device
             # what this request changes is written as an event done by this device; only a change writes one
             # the name is looked up when an event is written, not for every request (pairing.devices() reads a file)

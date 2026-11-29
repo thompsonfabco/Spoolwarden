@@ -322,12 +322,16 @@ def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
     # Replay /api/auth/exchange fails with 401
     assert c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier}).status_code == 401
 
-    # Existing pairing.issue() device tokens still work alongside enterprise
+    # Existing pairing.issue() device tokens still work alongside enterprise, held to their role while RBAC is on
+    # (the policy's devices.legacy_role, "sync": reads spools, writes nothing here). This asserted the bypass of the
+    # role check as intended before (finding F-005).
     dev_tok = pairing.redeem_code(pairing.issue().code)
     dev_me = c.get("/api/auth/me", headers=_auth(dev_tok))
     assert dev_me.status_code == 200
     assert dev_me.json()["device"] is not None
     assert c.get("/api/spools", headers=_auth(dev_tok)).status_code == 200
+    dev_patch = c.patch("/api/spools/1", headers=_auth(dev_tok), json={"remaining_weight": 1})
+    assert dev_patch.status_code == 403 and dev_patch.json()["error"] == "forbidden"
 
 
 def test_setup_page_and_enterprise_tab_auth_routes():

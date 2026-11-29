@@ -6,6 +6,7 @@ import copy
 import errno
 import ipaddress
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -61,7 +62,9 @@ DEFAULTS: dict = {
         "saml_sso": False,
         "activity_audit": True,
         "cert_management": True,
-        "allow_legacy_device_tokens": True,
+        # Under multi-user login, tokens of devices paired before it are refused unless an administrator allows them
+        # (then they get the role devices.legacy_role). The one place this default lives.
+        "allow_legacy_device_tokens": False,
         "mfa_enabled": False,
         "mfa_require_admins": False,
         "mfa_require_all_local": False,
@@ -150,7 +153,20 @@ DEFAULTS: dict = {
         "trusted_proxies": [],
         "admin_allowlist": [],
     },
+    # The role each kind of paired device is checked with while multi-user login or RBAC is on (api._rbac_denied).
+    # Defaults: the least each device needs for its own job (rbac.DEVICE_ROLES); legacy = phones and PCs paired
+    # before multi-user login, "sync" (what the PC sync calls).
+    "devices": {
+        "legacy_role": "sync",
+        "web_role": "device-web",
+        "intake_role": "device-intake",
+        "station_role": "device-station",
+        "cli_role": "device-cli",
+        "ha_role": "device-ha",
+    },
 }
+
+DEVICE_ROLE_KEYS = tuple(DEFAULTS["devices"])
 
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[Path, threading.RLock] = {}
@@ -393,6 +409,9 @@ def _normalize_str_list(raw_list: object) -> list[str]:
     return [str(v).strip() for v in raw_list if v is not None and str(v).strip()]
 
 
+_DEVICE_ROLE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")   # a role id, as rbac's
+
+
 def _normalize_policy(data: dict | None) -> dict:
     out = copy.deepcopy(DEFAULTS)
     if not isinstance(data, dict):
@@ -516,6 +535,15 @@ def _normalize_policy(data: dict | None) -> dict:
                         raise PolicyError(f"Wildcard CIDR {entry!r} is not allowed in network.trusted_proxies")
                     norm_entries.append(str(net))
                 out["network"][key] = norm_entries
+
+    raw_dev = data.get("devices")
+    if isinstance(raw_dev, dict):
+        for key in DEVICE_ROLE_KEYS:
+            if key in raw_dev and raw_dev[key] is not None:
+                val = str(raw_dev[key]).strip().lower()
+                if not _DEVICE_ROLE_RE.match(val):
+                    raise PolicyError(f"Invalid role id in devices.{key}: {raw_dev[key]!r}")
+                out["devices"][key] = val
 
     return out
 
@@ -654,6 +682,10 @@ def _parse_xml(raw: bytes) -> dict:
                 data["network"][key] = [
                     e.text.strip() for e in sub_el.findall("entry") if e.text and e.text.strip()
                 ]
+
+    dev_el = root.find("devices")
+    if dev_el is not None:
+        data["devices"] = {key: dev_el.attrib[key] for key in DEVICE_ROLE_KEYS if key in dev_el.attrib}
 
     return _normalize_policy(data)
 
@@ -798,6 +830,10 @@ def _render_xml(pol: dict) -> bytes:
             lines.append(f"      <entry>{escape(_strip_ctrl(val))}</entry>")
         lines.append(f"    </{key}>")
     lines.append("  </network>")
+
+    dv = pol.get("devices") or DEFAULTS["devices"]
+    lines.append("  <devices " + " ".join(
+        f"{key}={quoteattr(_strip_ctrl(dv.get(key, DEFAULTS['devices'][key])))}" for key in DEVICE_ROLE_KEYS) + "/>")
 
     lines.append("</enterprise-policy>")
     return ("\n".join(lines) + "\n").encode("utf-8")

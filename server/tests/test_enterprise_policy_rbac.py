@@ -27,7 +27,7 @@ def test_default_policy_toggles(enterprise_env):
         "saml_sso": False,
         "activity_audit": True,
         "cert_management": True,
-        "allow_legacy_device_tokens": True,
+        "allow_legacy_device_tokens": False,     # blocked under multi-user login unless allowed
         "mfa_enabled": False,
         "mfa_require_admins": False,
         "mfa_require_all_local": False,
