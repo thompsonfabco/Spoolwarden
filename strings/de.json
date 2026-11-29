@@ -5247,7 +5247,7 @@
   "ent_client_login_warn": "Erlauben Sie das nur, wenn Sie diese Anmeldung gerade selbst gestartet haben.",
   "ent_client_login_allow": "Erlauben",
   "ent_client_login_cancel": "Abbrechen",
-  "ent_client_kind_pc_sync": "{product}-PC-Sync",
+  "ent_client_kind_pc_sync": "{product}-Desktop-Sync",
   "ent_client_kind_unknown": "ein unbekannter Client",
   "ent_toggle_allow_legacy_device_tokens": "Legacy-Geräte-Tokens zulassen",
   "ent_toggle_allow_legacy_device_tokens_hint": "Bei Mehrbenutzer-Anmeldung weiterhin Handys und Computer annehmen, die vorher gekoppelt wurden, mit der Rolle unter Sitzungs- & Passwortrichtlinie. Aus, solange du es nicht einschaltest.",

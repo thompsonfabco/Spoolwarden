@@ -6682,7 +6682,7 @@
     <string name="ent_client_login_warn">Allow it only if you started this sign-in yourself just now.</string>
     <string name="ent_client_login_allow">Allow</string>
     <string name="ent_client_login_cancel">Cancel</string>
-    <string name="ent_client_kind_pc_sync">Spoolwarden PC sync</string>
+    <string name="ent_client_kind_pc_sync">Spoolwarden desktop sync</string>
     <string name="ent_client_kind_unknown">an unknown client</string>
     <string name="ent_toggle_allow_legacy_device_tokens">Allow legacy device tokens</string>
     <string name="ent_toggle_allow_legacy_device_tokens_hint">With multi-user sign-in on, still accept phones and computers paired before it, with the role set under Sessions &amp; Password Policy. Off unless you turn it on.</string>

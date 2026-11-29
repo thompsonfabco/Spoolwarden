@@ -54,7 +54,8 @@
  "backup.py::<module>": {
   "reason": "regular expression",
   "values": [
-   "(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\\d{8}-\\d{4}(-\\d+)?-v\\d+\\.\\d+\\.\\d+\\.zip(\\.enc)?"
+   "(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\\d{8}-\\d{4}(-\\d+)?-v\\d+\\.\\d+\\.\\d+\\.zip(\\.enc)?",
+   "enterprise/(master\\.key|key_mode)(\\..*)?|enterprise/(master|key_mode)\\.lock"
   ]
  },
  "backup.py::_who": {
@@ -143,7 +144,8 @@
    "`enterprise setup-code-fallback on|off [-y]`",
    "`enterprise egress [--proxy HOST:PORT \\| --no-proxy]`",
    "modules set server\\|station\\|all-in-one [--server ADDR]",
-   "features setup hub\\|weigh-station\\|hub-with-weigh-station [--hub ADDRESS]"
+   "features setup hub\\|weigh-station\\|hub-with-weigh-station [--hub ADDRESS]",
+   "`enterprise key-mode [auto\\|credential\\|file]`"
   ]
  },
  "cli.py::_markdown_table": {
@@ -205,10 +207,35 @@
    "|5|rt="
   ]
  },
+ "enterprise/users.py::<module>": {
+  "reason": "lockout counter key (known-address ceiling), not a federated id",
+  "values": [
+   "|ceil:known"
+  ]
+ },
+ "enterprise/users.py::_addr_key": {
+  "reason": "lockout counter key (the address's net bucket), not a federated id",
+  "values": [
+   "|net:a:"
+  ]
+ },
+ "enterprise/users.py::_device_key": {
+  "reason": "lockout counter key (the device's net bucket), not a federated id",
+  "values": [
+   "|net:d:"
+  ]
+ },
  "enterprise/users.py::_is_account_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
    "|net:"
+  ]
+ },
+ "enterprise/users.py::_is_overflow_key": {
+  "reason": "lockout counter key test (net bucket), not a federated id",
+  "values": [
+   "|net:*",
+   "|net:lan*"
   ]
  },
  "enterprise/users.py::_is_pool_key": {
@@ -223,18 +250,22 @@
    "|net:"
   ]
  },
+ "enterprise/users.py::_lan_overflow_key": {
+  "reason": "lockout counter key (the address's net bucket), not a federated id",
+  "values": [
+   "|net:lan*"
+  ]
+ },
  "enterprise/users.py::_net": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
-   "|net:",
-   "|net:*"
+   "|net:"
   ]
  },
  "enterprise/users.py::_net_counter_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
-   "|net:",
-   "|net:*"
+   "|net:"
   ]
  },
  "enterprise/users.py::_net_key": {
@@ -252,7 +283,9 @@
  "enterprise/users.py::_prune_lockouts": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
-   "|net:"
+   "|net:",
+   "|net:a:",
+   "|net:d:"
   ]
  },
  "enterprise/users.py::clear_user_fails": {
@@ -264,7 +297,7 @@
  "enterprise/users.py::refund_attempt": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
-   "|net:*"
+   "|net:"
   ]
  },
  "enterprise/users.py::remember_network": {
@@ -427,7 +460,7 @@
  "redact.py::<module>": {
   "reason": "regular expression",
   "values": [
-   "\\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+(?:local|localdomain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?",
+   "\\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+(?:local|local\u0064omain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?",
    "\\b(?:user[_-]?id|uid)\\b[=:\\s\\\"']+[^\\s&\\\"']+|\\b\\d{9,}\\b",
    "\\b(?:authorization[=:\\s\\\"']+(?:bearer\\s+)?|bearer[=:\\s\\\"']+|(?:token|password|passwd|secret|access_code|api_?key|backup_?password|passphrase|pairing_?code|setup_?code|x-setup-code)\\s*[=:]\\s*)[^\\s&\\\"']+",
    "\\b(?:sk-ant-[\\w-]+|gh[pousr]_\\w+|github_pat_\\w+)"

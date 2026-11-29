@@ -4816,7 +4816,7 @@ window.SW_TEXT = Object.freeze({
   "ent_client_login_warn": "Allow it only if you started this sign-in yourself just now.",
   "ent_client_login_allow": "Allow",
   "ent_client_login_cancel": "Cancel",
-  "ent_client_kind_pc_sync": "Spoolwarden PC sync",
+  "ent_client_kind_pc_sync": "Spoolwarden desktop sync",
   "ent_client_kind_unknown": "an unknown client",
   "ent_toggle_allow_legacy_device_tokens": "Allow legacy device tokens",
   "ent_toggle_allow_legacy_device_tokens_hint": "With multi-user sign-in on, still accept phones and computers paired before it, with the role set under Sessions & Password Policy. Off unless you turn it on.",
