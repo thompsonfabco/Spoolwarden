@@ -202,12 +202,12 @@ parallel() {
 
 if wanted server; then
     if [ "$SHARD" != audit ]; then
-        parallel server "$ROOT/server" -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
+        parallel server "$ROOT/server" -p fk_pg -m "not browser_audit" "${SHARD_FILES[@]}" "${EXTRA[@]}"
     fi
     if { [ -z "$SHARD" ] || [ "$SHARD" = audit ]; } && grep -rqs --include='*.py' browser_audit "$ROOT/server/tests"; then      # a tree without any has nothing to run as a group
         saved=$WORKERS
         WORKERS=${FK_TESTENV_AUDIT_WORKERS:-2}
-        parallel server-audit "$ROOT/server" -m browser_audit "${EXTRA[@]}"
+        parallel server-audit "$ROOT/server" -p fk_pg -m browser_audit "${EXTRA[@]}"
         if [ "${LAST_RC:-0}" -eq 5 ] && has_selector; then       # exit 5 = nothing selected: the person's own -k or path asked for that
             FAILED=$FAILED_BEFORE
             unset 'SUMMARY[-1]'
@@ -227,7 +227,7 @@ if wanted get; then
 fi
 if [ "$WITH_ROOT" -eq 1 ]; then
     SUDO=()
-    [ "$(id -u)" -eq 0 ] || SUDO=(sudo -n env "PYTHONPATH=$PYTHONPATH" PYTHONDONTWRITEBYTECODE=1 ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"})
+    [ "$(id -u)" -eq 0 ] || SUDO=(sudo -n env "PYTHONPATH=$PYTHONPATH" PYTHONDONTWRITEBYTECODE=1 ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"} ${FK_PG_BIN:+"FK_PG_BIN=$FK_PG_BIN"})
     # The tests that need real root, in one list: test_root_links.py, and the Enterprise cases collected only in a
     # run as root (enterprise_no_skip.py fails a root skip on Linux, so a run that is not root leaves them out)
     ROOT_TESTS=(
@@ -236,8 +236,9 @@ if [ "$WITH_ROOT" -eq 1 ]; then
         tests/test_enterprise_c2_a_rootfs.py::test_f062_a_folder_of_another_owner_renamed_in_as_events_is_refused
         "tests/test_enterprise_c2_a_rootfs.py::test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers[real-root]"
         "tests/test_enterprise_c2_a_rootfs.py::test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers[real-root]"
+        tests/test_enterprise_pg_root_install.py
     )
-    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
+    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" -p fk_pg --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
 fi
 if [ "$WITH_KLIPPER" -eq 1 ]; then
     run klipper "$ROOT" bash tools/e2e/klipper.sh

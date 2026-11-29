@@ -1,0 +1,669 @@
+"""Throwaway PostgreSQL test cluster pytest plugin for Spoolwarden Enterprise storage tests.
+
+Starts one ephemeral PostgreSQL 16-18 cluster per pytest / xdist worker using ``initdb`` in a
+private 0700 socket directory (no TCP on Linux, ``fsync=off`` for speed), bootstraps the 11
+Enterprise roles from ``enterprise/store/bootstrap.sql``, and builds ``sw_template`` once per
+worker via ``enterprise.store.render.build_template_db(conn)``. Each test that writes gets a
+fresh database ``t_<n>`` cloned with ``STRATEGY FILE_COPY`` and dropped on teardown (never
+``TRUNCATE``).
+
+``psycopg`` is imported lazily inside the fixtures only, never at module import time, so runs
+that do not request any ``pg_*`` fixture never load the database driver.
+"""
+from __future__ import annotations
+
+import atexit
+from dataclasses import dataclass
+import itertools
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from typing import Any, Callable, Iterator, Mapping
+from xml.sax.saxutils import quoteattr
+
+import pytest
+
+WINDOWS_SKIP_REASON = "Windows: the Enterprise store needs PostgreSQL on Linux"
+SUPPORTED_MAJORS = (16, 17, 18)
+MIN_MAJOR = 16
+TEMPLATE_DB = "sw_template"
+
+LOGIN_ROLES: tuple[str, ...] = (
+    "sw_owner",
+    "sw_service_r",
+    "sw_service_w",
+    "sw_web_r",
+    "sw_helper_r",
+    "sw_helper_w",
+    "sw_backup",
+)
+RUNTIME_CONNECT_ROLES: tuple[str, ...] = (
+    "sw_service_r",
+    "sw_service_w",
+    "sw_web_r",
+    "sw_helper_r",
+    "sw_helper_w",
+    "sw_backup",
+)
+NOLOGIN_ROLES: tuple[str, ...] = (
+    "sw_views",
+    "sw_ctx",
+    "sw_mint",
+    "sw_api",
+)
+ALL_ROLES: tuple[str, ...] = LOGIN_ROLES + NOLOGIN_ROLES
+PROCESS_NAMES: tuple[str, ...] = ("service", "web", "helper", "owner", "backup")
+
+_DB_COUNTER = itertools.count(1)
+_RO_DB_COUNTER = itertools.count(1)
+
+
+def _exe(bin_dir: Path, name: str) -> Path:
+    if sys.platform.startswith("win"):
+        exe = bin_dir / f"{name}.exe"
+        if exe.is_file():
+            return exe
+    return bin_dir / name
+
+
+def _has_pg_tools(bin_dir: Path) -> bool:
+    return all(_exe(bin_dir, tool).is_file() for tool in ("initdb", "pg_ctl", "psql"))
+
+
+def _parse_pg_major(version_text: str) -> int:
+    m = re.search(r"\b(\d+)(?:\.\d+|beta\d+|rc\d+|devel)?\b", version_text)
+    if not m:
+        raise RuntimeError(f"could not parse PostgreSQL version from: {version_text!r}")
+    return int(m.group(1))
+
+
+def probe_pg_major(bin_dir: Path) -> int:
+    initdb = _exe(bin_dir, "initdb")
+    try:
+        proc = subprocess.run(
+            [str(initdb), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"failed to execute {initdb}: {exc}") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"{initdb} --version failed ({proc.returncode}): {proc.stderr.strip()}")
+    return _parse_pg_major(proc.stdout.strip())
+
+
+def find_pg_bin(
+    *,
+    env: Mapping[str, str] | None = None,
+    platform: str | None = None,
+    pg_root: Path = Path("/usr/lib/postgresql"),
+) -> tuple[Path, int] | None:
+    """Discover PostgreSQL 16-18 binaries.
+
+    Checks ``FK_PG_BIN`` first. Returns ``None`` on Windows when ``FK_PG_BIN`` is unset so
+    fixtures skip with ``WINDOWS_SKIP_REASON``. On Linux/POSIX, raises ``RuntimeError`` when
+    no supported PostgreSQL installation is found.
+    """
+    environ = os.environ if env is None else env
+    plat = sys.platform if platform is None else platform
+
+    override = (environ.get("FK_PG_BIN") or "").strip()
+    if override:
+        bin_dir = Path(override)
+        if not bin_dir.is_dir() or not _has_pg_tools(bin_dir):
+            raise RuntimeError(f"FK_PG_BIN={override!r} does not contain initdb, pg_ctl and psql")
+        major = probe_pg_major(bin_dir)
+        if major < MIN_MAJOR:
+            raise RuntimeError(f"FK_PG_BIN={override!r} is PostgreSQL {major}; version {MIN_MAJOR}+ is required")
+        return bin_dir, major
+
+    if plat.startswith("win"):
+        return None
+
+    candidates: list[tuple[int, Path]] = []
+    if pg_root.is_dir():
+        for entry in pg_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            ver = int(entry.name)
+            bin_dir = entry / "bin"
+            if ver >= MIN_MAJOR and bin_dir.is_dir() and _has_pg_tools(bin_dir):
+                candidates.append((ver, bin_dir))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for ver, bin_dir in candidates:
+            if ver in SUPPORTED_MAJORS:
+                return bin_dir, probe_pg_major(bin_dir)
+        _, bin_dir = candidates[0]
+        return bin_dir, probe_pg_major(bin_dir)
+
+    which_initdb = shutil.which("initdb")
+    if which_initdb:
+        bin_dir = Path(which_initdb).resolve().parent
+        if _has_pg_tools(bin_dir):
+            major = probe_pg_major(bin_dir)
+            if major >= MIN_MAJOR:
+                return bin_dir, major
+
+    raise RuntimeError(
+        "PostgreSQL 16-18 binaries (initdb, pg_ctl, psql) not found in /usr/lib/postgresql/*/bin or FK_PG_BIN"
+    )
+
+
+def _quote_conninfo(value: str) -> str:
+    if value and not any(ch.isspace() or ch in "'\\" for ch in value):
+        return value
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+def _quote_pg_conf(value: str) -> str:
+    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _run_pg_cmd(
+    cmd: list[str],
+    *,
+    run_as: str | None = None,
+    timeout: int = 60,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    for var in ("PGHOST", "PGPORT", "PGUSER", "PGDATABASE", "PGPASSWORD", "PGPASSFILE", "PGOPTIONS", "PGSERVICE"):
+        env.pop(var, None)
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "env": env,
+        "check": False,
+    }
+    if run_as and not sys.platform.startswith("win"):
+        kwargs["user"] = run_as
+    proc = subprocess.run(cmd, **kwargs)
+    if check and proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"command {' '.join(cmd)} failed ({proc.returncode}): {detail}")
+    return proc
+
+
+@dataclass(frozen=True)
+class PgCluster:
+    socket_dir: Path
+    port: int
+    bin_dir: Path
+    major: int
+    log_path: Path
+    data_dir: Path | None = None
+    host: str = ""
+    run_as: str | None = None
+
+    @property
+    def connect_host(self) -> str:
+        return self.host or str(self.socket_dir)
+
+    def conninfo(self, dbname: str = "postgres", user: str = "postgres") -> str:
+        parts = [
+            f"host={_quote_conninfo(self.connect_host)}",
+            f"port={self.port}",
+            f"dbname={_quote_conninfo(dbname)}",
+            f"user={_quote_conninfo(user)}",
+        ]
+        return " ".join(parts)
+
+    def is_running(self) -> bool:
+        if self.data_dir is None or not self.data_dir.is_dir():
+            return False
+        proc = _run_pg_cmd(
+            [str(_exe(self.bin_dir, "pg_ctl")), "-D", str(self.data_dir), "status"],
+            run_as=self.run_as,
+            timeout=15,
+            check=False,
+        )
+        return proc.returncode == 0
+
+    def start(self, timeout: int = 30) -> None:
+        if self.data_dir is None:
+            raise RuntimeError("PgCluster.data_dir is not set")
+        opts = (
+            f"-p {self.port} "
+            "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c timezone=UTC"
+        )
+        _run_pg_cmd(
+            [
+                str(_exe(self.bin_dir, "pg_ctl")),
+                "-D",
+                str(self.data_dir),
+                "-l",
+                str(self.log_path),
+                "-o",
+                opts,
+                "-w",
+                "-t",
+                str(timeout),
+                "start",
+            ],
+            run_as=self.run_as,
+            timeout=timeout + 15,
+            check=True,
+        )
+
+    def stop(self, mode: str = "immediate", timeout: int = 15) -> None:
+        if self.data_dir is None or not self.data_dir.is_dir():
+            return
+        _run_pg_cmd(
+            [
+                str(_exe(self.bin_dir, "pg_ctl")),
+                "-D",
+                str(self.data_dir),
+                "-m",
+                mode,
+                "-w",
+                "-t",
+                str(timeout),
+                "stop",
+            ],
+            run_as=self.run_as,
+            timeout=timeout + 10,
+            check=False,
+        )
+
+
+def _require_pg_and_psycopg() -> tuple[Path, int, Any, Any]:
+    try:
+        found = find_pg_bin()
+    except RuntimeError as exc:
+        pytest.fail(str(exc))
+    if found is None:
+        pytest.skip(WINDOWS_SKIP_REASON)
+    bin_dir, major = found
+    try:
+        import psycopg
+        from psycopg import sql
+    except ImportError as exc:
+        pytest.fail(f"psycopg is required for Enterprise PostgreSQL tests: {exc}")
+    return bin_dir, major, psycopg, sql
+
+
+def _import_psycopg() -> tuple[Any, Any]:
+    try:
+        import psycopg
+        from psycopg import sql
+    except ImportError as exc:
+        pytest.fail(f"psycopg is required for Enterprise PostgreSQL tests: {exc}")
+    return psycopg, sql
+
+
+def render_database_xml(cluster: PgCluster, dbname: str) -> str:
+    """Render local-mode ``database.xml`` matching the Enterprise store schema."""
+    server_attrs = [
+        f"mode={quoteattr('local')}",
+        f"cluster={quoteattr('spoolwarden')}",
+        f"major={quoteattr(str(cluster.major))}",
+        f"socket_dir={quoteattr(str(cluster.socket_dir))}",
+        f"port={quoteattr(str(cluster.port))}",
+        f"dbname={quoteattr(dbname)}",
+    ]
+    if cluster.host:
+        server_attrs.append(f"host={quoteattr(cluster.host)}")
+    roles_attrs = " ".join(
+        f"{key}={quoteattr(role)}"
+        for key, role in (
+            ("service_r", "sw_service_r"),
+            ("service_w", "sw_service_w"),
+            ("web_r", "sw_web_r"),
+            ("helper_r", "sw_helper_r"),
+            ("helper_w", "sw_helper_w"),
+            ("owner", "sw_owner"),
+            ("backup", "sw_backup"),
+            ("views", "sw_views"),
+            ("ctx", "sw_ctx"),
+            ("mint", "sw_mint"),
+            ("api", "sw_api"),
+        )
+    )
+    return (
+        '<enterprise-database version="1">\n'
+        f'  <server {" ".join(server_attrs)}/>\n'
+        f"  <roles {roles_attrs}/>\n"
+        "</enterprise-database>\n"
+    )
+
+
+def write_database_xml(etc_dir: Path, cluster: PgCluster, dbname: str) -> Path:
+    target = etc_dir / "enterprise" / "database.xml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render_database_xml(cluster, dbname), encoding="utf-8")
+    return target
+
+
+def _store_package_dir() -> Path:
+    import filament_kit
+
+    return Path(filament_kit.__file__).resolve().parent / "enterprise" / "store"
+
+
+def _clone_database(cluster: PgCluster, template_db: str, dbname: str, psycopg: Any, sql: Any) -> None:
+    with psycopg.connect(cluster.conninfo(dbname="postgres", user="postgres"), autocommit=True) as conn:
+        conn.execute(
+            sql.SQL("CREATE DATABASE {} TEMPLATE {} STRATEGY FILE_COPY OWNER sw_owner").format(
+                sql.Identifier(dbname),
+                sql.Identifier(template_db),
+            )
+        )
+        conn.execute(sql.SQL("ALTER DATABASE {} SET timezone = 'UTC'").format(sql.Identifier(dbname)))
+        conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(dbname)))
+        conn.execute(
+            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                sql.Identifier(dbname),
+                sql.SQL(", ").join(sql.Identifier(r) for r in RUNTIME_CONNECT_ROLES),
+            )
+        )
+
+
+def _drop_database(cluster: PgCluster, dbname: str, psycopg: Any, sql: Any) -> None:
+    with psycopg.connect(cluster.conninfo(dbname="postgres", user="postgres"), autocommit=True) as conn:
+        conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(dbname)))
+
+
+def _chown_postgres(path: Path) -> None:
+    import pwd
+
+    pw = pwd.getpwnam("postgres")
+    os.chown(path, pw.pw_uid, pw.pw_gid)
+
+
+@pytest.fixture(scope="session")
+def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Iterator[PgCluster]:
+    """Session-scoped throwaway PostgreSQL cluster (one per xdist worker)."""
+    bin_dir, major, _, _ = _require_pg_and_psycopg()
+    worker = (
+        getattr(request.config, "workerinput", {}).get("workerid")
+        or os.environ.get("PYTEST_XDIST_WORKER")
+        or "master"
+    )
+    worker_slug = re.sub(r"[^A-Za-z0-9_-]", "", worker)[:12] or "w"
+    is_windows = sys.platform.startswith("win")
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    run_as = "postgres" if (is_root and not is_windows) else None
+
+    # Keep the Unix socket directory short so AF_UNIX sun_path stays well under 108 bytes.
+    socket_dir = Path(tempfile.mkdtemp(prefix=f"fkpg-{worker_slug}-"))
+    own_data_root: Path | None = None
+    if is_root and not is_windows:
+        # Root's basetemp may not be traversable by the postgres user; use a dedicated root.
+        own_data_root = Path(tempfile.mkdtemp(prefix=f"fkpg-d-{worker_slug}-"))
+        data_root = own_data_root
+    else:
+        data_root = tmp_path_factory.mktemp(f"pgdata-{worker_slug}")
+
+    data_dir = data_root / "pgdata"
+    log_path = data_root / "postgres.log"
+    port = _free_port()
+    host = "127.0.0.1" if is_windows else ""
+
+    if not is_windows:
+        os.chmod(socket_dir, 0o700)
+        if run_as:
+            _chown_postgres(socket_dir)
+            _chown_postgres(data_root)
+            os.chmod(data_root, 0o700)
+
+    cluster = PgCluster(
+        socket_dir=socket_dir,
+        port=port,
+        bin_dir=bin_dir,
+        major=major,
+        log_path=log_path,
+        data_dir=data_dir,
+        host=host,
+        run_as=run_as,
+    )
+
+    def _cleanup() -> None:
+        try:
+            cluster.stop(mode="immediate", timeout=10)
+        except Exception:
+            pass
+        shutil.rmtree(socket_dir, ignore_errors=True)
+        if own_data_root is not None:
+            shutil.rmtree(own_data_root, ignore_errors=True)
+
+    atexit.register(_cleanup)
+    try:
+        _run_pg_cmd(
+            [
+                str(_exe(bin_dir, "initdb")),
+                "-D",
+                str(data_dir),
+                "-U",
+                "postgres",
+                "--auth=trust",
+                "--no-sync",
+                "-E",
+                "UTF8",
+                "--locale=C",
+            ],
+            run_as=run_as,
+            timeout=60,
+            check=True,
+        )
+
+        hba_path = data_dir / "pg_hba.conf"
+        if is_windows:
+            hba_text = (
+                "host    all    all    127.0.0.1/32    trust\n"
+                "host    all    all    ::1/128         trust\n"
+            )
+        else:
+            hba_text = "local    all    all    trust\n"
+        hba_path.write_text(hba_text, encoding="utf-8")
+
+        conf_lines = [
+            "",
+            "# fk_pg throwaway test cluster settings",
+            f"port = {port}",
+            f"listen_addresses = {_quote_pg_conf('127.0.0.1' if is_windows else '')}",
+            "fsync = off",
+            "synchronous_commit = off",
+            "full_page_writes = off",
+            "timezone = 'UTC'",
+            "log_timezone = 'UTC'",
+            "max_connections = 60",
+            "superuser_reserved_connections = 3",
+            "reserved_connections = 4",
+            "log_statement = 'none'",
+            "log_parameter_max_length = 0",
+            "log_parameter_max_length_on_error = 0",
+        ]
+        if not is_windows:
+            conf_lines.append(f"unix_socket_directories = {_quote_pg_conf(str(socket_dir))}")
+        conf_path = data_dir / "postgresql.conf"
+        with conf_path.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(conf_lines) + "\n")
+
+        if run_as:
+            _chown_postgres(hba_path)
+            _chown_postgres(conf_path)
+
+        cluster.start(timeout=30)
+        yield cluster
+    finally:
+        atexit.unregister(_cleanup)
+        _cleanup()
+
+
+@pytest.fixture(scope="session")
+def pg_template_db(pg_cluster: PgCluster) -> str:
+    """Bootstrap the 11 roles and build ``sw_template`` via ``render.build_template_db(conn)``."""
+    psycopg, sql = _import_psycopg()
+    store_dir = _store_package_dir()
+    bootstrap_sql = store_dir / "bootstrap.sql"
+    if not bootstrap_sql.is_file():
+        pytest.fail(f"missing bootstrap.sql at {bootstrap_sql}")
+
+    _run_pg_cmd(
+        [
+            str(_exe(pg_cluster.bin_dir, "psql")),
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-h",
+            pg_cluster.connect_host,
+            "-p",
+            str(pg_cluster.port),
+            "-U",
+            "postgres",
+            "-d",
+            "postgres",
+            "-f",
+            str(bootstrap_sql),
+        ],
+        timeout=60,
+        check=True,
+    )
+
+    with psycopg.connect(pg_cluster.conninfo(dbname="postgres", user="postgres"), autocommit=True) as conn:
+        conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(TEMPLATE_DB)))
+        conn.execute(
+            sql.SQL(
+                "CREATE DATABASE {} OWNER sw_owner ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"
+            ).format(sql.Identifier(TEMPLATE_DB))
+        )
+        conn.execute(sql.SQL("ALTER DATABASE {} SET timezone = 'UTC'").format(sql.Identifier(TEMPLATE_DB)))
+        conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(TEMPLATE_DB)))
+        conn.execute(
+            sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                sql.Identifier(TEMPLATE_DB),
+                sql.SQL(", ").join(sql.Identifier(r) for r in RUNTIME_CONNECT_ROLES),
+            )
+        )
+
+    from filament_kit.enterprise.store import render
+
+    with psycopg.connect(pg_cluster.conninfo(dbname=TEMPLATE_DB, user="sw_owner"), autocommit=False) as conn:
+        render.build_template_db(conn)
+        if conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            conn.commit()
+
+    return TEMPLATE_DB
+
+
+@pytest.fixture(scope="function")
+def pg_db(
+    pg_cluster: PgCluster,
+    pg_template_db: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[str]:
+    """Per-test database ``t_<n>`` cloned from ``sw_template`` via ``STRATEGY FILE_COPY``."""
+    psycopg, sql = _import_psycopg()
+    dbname = f"t_{next(_DB_COUNTER)}"
+    _clone_database(pg_cluster, pg_template_db, dbname, psycopg, sql)
+
+    existing_etc = os.environ.get("FK_ETC")
+    if existing_etc:
+        etc_dir = Path(existing_etc)
+    else:
+        etc_dir = tmp_path / "etc"
+        etc_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("FK_ETC", str(etc_dir))
+    write_database_xml(etc_dir, pg_cluster, dbname)
+
+    try:
+        yield dbname
+    finally:
+        store_mod = sys.modules.get("filament_kit.enterprise.store")
+        if store_mod is not None and hasattr(store_mod, "reset_for_tests"):
+            try:
+                store_mod.reset_for_tests()
+            except Exception:
+                pass
+        if not pg_cluster.is_running():
+            pg_cluster.start(timeout=30)
+        _drop_database(pg_cluster, dbname, psycopg, sql)
+
+
+@pytest.fixture(scope="module")
+def pg_ro_db(pg_cluster: PgCluster, pg_template_db: str) -> Iterator[str]:
+    """Module-scoped read-only clone of ``sw_template`` for catalogue/grant/RLS read tests."""
+    psycopg, sql = _import_psycopg()
+    dbname = f"ro_{next(_RO_DB_COUNTER)}"
+    _clone_database(pg_cluster, pg_template_db, dbname, psycopg, sql)
+    try:
+        yield dbname
+    finally:
+        if not pg_cluster.is_running():
+            pg_cluster.start(timeout=30)
+        _drop_database(pg_cluster, dbname, psycopg, sql)
+
+
+@pytest.fixture(scope="function")
+def pg_store(pg_db: str) -> Iterator[dict[str, Any]]:
+    """Return ``dict[ProcessName, Store]`` wired to ``pg_db``, resetting pools on teardown."""
+    from filament_kit.enterprise import store
+
+    store.reset_for_tests()
+    stores: dict[str, Any] = {}
+    try:
+        for process in PROCESS_NAMES:
+            stores[process] = store.get(process)
+        yield stores
+    finally:
+        for handle in stores.values():
+            try:
+                handle.close()
+            except Exception:
+                pass
+        store.reset_for_tests()
+
+
+@pytest.fixture(scope="function")
+def pg_role_conn(pg_cluster: PgCluster, pg_db: str) -> Iterator[Callable[..., Any]]:
+    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 11 roles."""
+    psycopg, sql = _import_psycopg()
+    opened: list[Any] = []
+    allowed = set(ALL_ROLES) | {"postgres"}
+
+    def _connect(role_name: str, *, dbname: str | None = None, autocommit: bool = False) -> Any:
+        if role_name not in allowed:
+            raise ValueError(f"unknown Enterprise PostgreSQL role: {role_name!r}")
+        target_db = dbname or pg_db
+        if role_name in NOLOGIN_ROLES:
+            conn = psycopg.connect(pg_cluster.conninfo(dbname=target_db, user="sw_owner"), autocommit=True)
+            try:
+                conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role_name)))
+                conn.autocommit = autocommit
+            except Exception:
+                conn.close()
+                raise
+        else:
+            conn = psycopg.connect(
+                pg_cluster.conninfo(dbname=target_db, user=role_name),
+                autocommit=autocommit,
+            )
+        opened.append(conn)
+        return conn
+
+    try:
+        yield _connect
+    finally:
+        for conn in reversed(opened):
+            try:
+                conn.close()
+            except Exception:
+                pass
