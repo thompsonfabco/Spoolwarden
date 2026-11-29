@@ -25,7 +25,6 @@ from filament_kit import config, event_sink, pairing, setup_helper, setup_page
 from filament_kit.enterprise import (
     ldap_auth,
     oidc_auth,
-    pending_cap,
     policy,
     saml_auth,
     scheduler,
@@ -698,6 +697,7 @@ def test_f086_the_pkce_and_oidc_stores_key_on_the_address_too(monkeypatch):
 
 
 def test_f086_the_64_is_a_second_larger_cap():
+    from filament_kit.enterprise import pending_cap      # new with this fix
     assert pending_cap.MAX_PENDING_PER_NETWORK > pending_cap.MAX_PENDING_PER_CLIENT
     aged = [(float(i), f"k{i}", f"fd00:1::{i % 10 + 1:x}") for i in range(pending_cap.MAX_PENDING_PER_NETWORK)]
     drops = pending_cap.drops_for(aged, "fd00:1::99", 1000)
