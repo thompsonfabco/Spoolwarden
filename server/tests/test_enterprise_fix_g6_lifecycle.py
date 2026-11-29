@@ -12,9 +12,7 @@ import json
 import re
 import secrets
 import ssl
-import sys
 import time
-import types
 from types import SimpleNamespace
 
 import pytest
@@ -558,13 +556,10 @@ def _unsigned_assertion_b64(issuer: str, in_response_to: str) -> str:
 
 
 def _saml_signature_faked(monkeypatch):
-    """The signature step is not under test: the signature check is a pass-through. lxml is the real one (the enterprise
+    """The signature step is not under test: the signature check is a pass-through. lxml and signxml are the real ones (the enterprise
     extra: missing, the test fails, never a stand-in, F-083)."""
     import lxml.etree  # noqa: F401
-    if "signxml" not in sys.modules:
-        fake = types.ModuleType("signxml")
-        fake.XMLVerifier = object
-        monkeypatch.setitem(sys.modules, "signxml", fake)
+    import signxml  # noqa: F401
     monkeypatch.setattr(saml_auth, "_verify_xml_signature", lambda root, certs, verifier: SimpleNamespace(signed_xml=root))
 
 
