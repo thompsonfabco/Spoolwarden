@@ -430,6 +430,8 @@ _SCHEMAS: dict[str, dict] = {
     "enterprise_approver_check": dict(_USER_REF),
     "enterprise_oidc_logout_target": {"issuer": _n_text(2048), "subject": _n_text(1024)},
     "enterprise_sso_status": {},
+    "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "deactivate", "role"), "user_id": _n_text(128),
+                                "role": _n_role},
     "enterprise_sessions_revoke_all": {},
     "cert_info": {},
     "cert_renew_self": {"extra_dns": _n_list(_n_text(253), 100), "hosts": _n_list(_n_text(253), 100),
@@ -4918,6 +4920,43 @@ def _enterprise_oidc_logout_target(req: dict) -> dict:
     return {"user_id": rec.id, "username": rec.username}
 
 
+_LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id")
+
+
+def _enterprise_ldap_sync_op(req: dict) -> dict:
+    """The kit server's LDAP sync pass (scheduled, or the Hub's): it asks the directory itself, then has the helper
+    read and change the accounts, which are the helper role's (design 4.2). Bounded to what a directory answer
+    may do: only LDAP accounts, only while LDAP sign-in is on; `deactivate`; `role` never to or from an
+    administrator-class role (the sync's own rule, scheduler.ldap_sync_apply)."""
+    from .enterprise import rbac, users
+    if not _pg_get_toggles().get("ldap_sso"):
+        raise Refused(403, "LDAP sign-in is off")
+    action = _text(req, "action", 32, word=True)
+    if action == "accounts":
+        accounts = [u for u in users.list_users() if u.get("source") == "ldap"]
+        return {"accounts": [{k: u.get(k) for k in _LDAP_SYNC_FIELDS} for u in accounts]}
+    demo.stop()
+    uid = _text(req, "user_id", 128, word=True)
+    target = users.get_user(uid)
+    if target is None or target.get("source") != "ldap":
+        raise Refused(404, "no such LDAP account")
+    try:
+        if action == "deactivate":
+            users.update_user(uid, active=False, disabled_by="ldap_sync", deprovision=True)
+            return {"done": True}
+        if action == "role":
+            new_role = req.get("role")
+            if not isinstance(new_role, str) or not new_role:
+                raise Refused(400, "role is required", field="role")
+            if rbac.is_admin_role(new_role) or rbac.is_admin_role(target.get("role") or ""):
+                raise Refused(403, "the LDAP sync does not give or take an administrator-class role")
+            users.update_user(uid, role=new_role)
+            return {"done": True}
+    except users.UserError as e:
+        raise Refused(400, str(e)) from e
+    raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
+
+
 def _enterprise_sso_status(req: dict) -> dict:
     """What the Hub's SSO page shows about values only the helper may read: whether a SCIM token is set."""
     with _store().read.helper() as tx:
@@ -4968,6 +5007,7 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_approver_check": _enterprise_approver_check,
        "enterprise_oidc_logout_target": _enterprise_oidc_logout_target,
        "enterprise_sso_status": _enterprise_sso_status,
+       "enterprise_ldap_sync_op": _enterprise_ldap_sync_op,
        "enterprise_sessions_revoke_all": _enterprise_sessions_revoke_all,
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
        "cert_upload": _cert_upload, "cert_ca_bundle": _cert_ca_bundle,
@@ -4989,6 +5029,7 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_scim_op",              # SCIM bearer-token authenticated user provisioning
                "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
                "enterprise_oidc_logout_target",   # the configured issuer's account id for a verified logout token
+               "enterprise_ldap_sync_op",         # the scheduled LDAP pass: LDAP accounts only, no admin roles
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
 
 

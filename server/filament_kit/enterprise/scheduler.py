@@ -229,6 +229,40 @@ def ldap_sync_pass(
     return ldap_sync_apply(pol, ldap_sync_check(pol), confirm=confirm, expected_gone=expected_gone)
 
 
+def _root() -> bool:
+    from .auth import helper_client
+
+    return helper_client.root_process()
+
+
+def _ldap_accounts() -> list[dict]:
+    """The LDAP accounts a pass checks. Root (the CLI) reads them itself; the kit server has the helper read them
+    (`enterprise_ldap_sync_op`): account rows are the helper role's (design 4.2)."""
+    if _root():
+        return [u for u in users.list_users() if u.get("source") == "ldap"]
+    from .auth import helper_client
+
+    return list(helper_client.call("enterprise_ldap_sync_op", {"action": "accounts"}).get("accounts") or [])
+
+
+def _deactivate(user_id: str) -> None:
+    if _root():
+        users.update_user(user_id, active=False, disabled_by="ldap_sync", deprovision=True)
+        return
+    from .auth import helper_client
+
+    helper_client.call("enterprise_ldap_sync_op", {"action": "deactivate", "user_id": user_id})
+
+
+def _set_role(user_id: str, role: str) -> None:
+    if _root():
+        users.update_user(user_id, role=role)
+        return
+    from .auth import helper_client
+
+    helper_client.call("enterprise_ldap_sync_op", {"action": "role", "user_id": user_id, "role": role})
+
+
 def ldap_sync_check(pol: dict) -> list[tuple[dict, dict | None]] | None:
     """The directory half of a pass: each active directory account with the directory's answer (None: entry gone).
     Opens no database transaction of its own beyond the account list, so it may take as long as the directory does.
@@ -242,7 +276,7 @@ def ldap_sync_check(pol: dict) -> list[tuple[dict, dict | None]] | None:
     ca_pem = secrets_store.get_config_secret("ca_bundle") or ""
     server = ldap_auth.server_identity(ldap_cfg)
     checked: list[tuple[dict, dict | None]] = []
-    for user in users.list_users():
+    for user in _ldap_accounts():
         if user.get("source") != "ldap" or not user.get("active"):
             continue
         user_dn = users.ldap_dn(user, server)
@@ -278,8 +312,8 @@ def ldap_sync_apply(
 
     `tx`: a transaction the Hub page opened with its request's setup-code grant, once the checks are done. The
     snapshot note and the session revocations run in it and commit together with it. `users.update_user` commits on its
-    own connection, so a deactivation or role change it made stays even when `tx` later fails. Users are processed one
-    by one: an error on one is recorded as an `enterprise.user_changed` event (`ldap_sync_apply_failed`) and the pass
+    own connection (in the kit server: the helper, `enterprise_ldap_sync_op`), so a deactivation or role change it
+    made stays even when `tx` later fails. Users are processed one by one: an error on one is recorded as an `enterprise.user_changed` event (`ldap_sync_apply_failed`) and the pass
     goes on. After a database error inside `tx` (the transaction can take no more statements) the remaining users get
     no session revocation in `tx`, and the first such error is raised at the end, so `tx` rolls back and the caller
     reports it.
@@ -391,7 +425,7 @@ def ldap_sync_apply(
                 if status is None:
                     out["removed"] += 1
                 try:
-                    users.update_user(user["id"], active=False, disabled_by="ldap_sync", deprovision=True)
+                    _deactivate(user["id"])
                 except Exception as exc:  # noqa: BLE001 - sessions are revoked whatever happened
                     log.warning("Could not mark LDAP user %s inactive (%s); revoking sessions anyway", user.get("username"), exc)
                     event_sink.emit(
@@ -417,7 +451,7 @@ def ldap_sync_apply(
                     log.info("Scheduled LDAP sync keeps the Hub-given role of %s", user.get("username"))
                 elif new_role and new_role != user.get("role"):
                     try:
-                        users.update_user(user["id"], role=new_role)
+                        _set_role(user["id"], new_role)
                     except Exception as exc:  # noqa: BLE001
                         log.warning(
                             "Could not update LDAP user %s role to %s (%s); revoking sessions anyway",
