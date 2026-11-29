@@ -187,7 +187,7 @@ def _validate_syslog_host(host: str, port: int) -> str | None:
     except ValueError as exc:
         raise SiemError(f"Disallowed SIEM syslog host: {exc}") from None
     try:
-        infos = socket.getaddrinfo(low, port, type=socket.SOCK_STREAM)
+        infos = egress.getaddrinfo(low, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         if socket.create_connection is _ORIG_CREATE_CONNECTION:
             raise SiemError(f"SIEM syslog hostname resolution failed: {exc}") from exc
@@ -288,7 +288,7 @@ def _validate_webhook_url(url: str, *, allow_private_ip: bool = False) -> str | 
         except ValueError as exc:
             raise SiemError(f"Disallowed SIEM webhook host: {exc}") from None
         try:
-            infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+            infos = egress.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:
             raise SiemError(f"SIEM webhook hostname resolution failed: {exc}") from exc
         pinned_ip: str | None = None
@@ -315,7 +315,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self):
         sock = egress.create_connection(        # through network.egress_proxy when one is set
-            (self._pinned_ip, self.port),
+            (self._pinned_ip or self.host, self.port),
             self.timeout,
             self.source_address,
         )
@@ -345,10 +345,8 @@ def _build_https_opener(ctx: ssl.SSLContext, *, pinned_ip: str | None = None) ->
     """Build an HTTPS-only OpenerDirector without FileHandler, FTPHandler, or redirect handlers."""
     opener = urllib.request.OpenerDirector()
     opener.add_handler(urllib.request.UnknownHandler())
-    if pinned_ip:
-        opener.add_handler(_PinnedHTTPSHandler(context=ctx, pinned_ip=pinned_ip))
-    else:
-        opener.add_handler(urllib.request.HTTPSHandler(context=ctx))
+    # always the pinned handler: without a pinned address it connects by name, filtered in egress (E15)
+    opener.add_handler(_PinnedHTTPSHandler(context=ctx, pinned_ip=pinned_ip))
     opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
     opener.add_handler(urllib.request.HTTPErrorProcessor())
     return opener

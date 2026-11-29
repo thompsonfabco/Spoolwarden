@@ -831,6 +831,20 @@ def changes_of(body) -> dict:
     return out
 
 
+def security_types() -> tuple[str, ...]:
+    """The alert types fed by security event kinds (event_kinds.is_security: setup_code, admin_login_lost): switching
+    one on or off is an administrator action (E8a; api._security_alerts_denied)."""
+    from . import event_kinds
+    return tuple(k for k, kinds, _on in alerts.TYPES if any(event_kinds.is_security(kind) for kind in kinds))
+
+
+def security_changes(body) -> list[str]:
+    """The security alert types `body` would switch (on to off or off to on); [] when it leaves them as they are."""
+    wanted = changes_of(body).get("types") or {}
+    now = alerts.load()["types"]
+    return [k for k in security_types() if k in wanted and bool(wanted[k]) != bool(now.get(k))]
+
+
 def save(body) -> dict:
     """The write behind `GET api/alerts` (the Hub page's `P settings/alerts` calls it in the Hub process; the command
     line as root writes the same file with the same code): checks the body, writes alerts.xml, returns the view."""

@@ -431,6 +431,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
                       group="Spoolman", key="spoolman.reachable")
     if "enterprise" in on and "spoolman" in on:
         yield from _spoolman_open_rows(cfg)
+    if "enterprise" in on and "server" in on:
+        yield from _forwarded_loopback_rows()
 
     if "ai_intake" in on:
         yield from _key_rows(client_factory, live_key)
@@ -481,6 +483,16 @@ def _spoolman_open_rows(cfg: dict) -> Iterator[Row]:
     if apply.spoolman_open():
         yield Row(FAIL, address_texts.say("check_spoolman_open"), address_texts.say("check_spoolman_open_fix"),
                   group="Spoolman", key="spoolman.open")
+
+
+def _forwarded_loopback_rows() -> Iterator[Row]:
+    """With the Enterprise module on: a row while requests from this machine carrying X-Forwarded-For reached the Hub
+    in the last week and loopback is not in network.trusted_proxies (enterprise/forwarded.py, F-110): a reverse proxy
+    on the Hub itself then makes every client look like the home network. Same row in every view (they use rows())."""
+    from .enterprise import forwarded
+    if forwarded.warning_due():
+        yield Row(FAIL, address_texts.say("check_proxy_untrusted"), address_texts.say("check_proxy_untrusted_fix"),
+                  group="Hub", key="hub.proxy-untrusted")
 
 
 def storage_rows(hub_running: bool = False) -> Iterator[Row]:

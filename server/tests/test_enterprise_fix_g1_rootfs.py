@@ -20,10 +20,7 @@ import pytest
 from filament_kit import backup, config
 from filament_kit.enterprise import policy, secrets_store, sessions, users
 
-try:
-    from filament_kit import safe_fs
-except ImportError:         # the tree before the fix
-    safe_fs = None
+from filament_kit import safe_fs
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX links, owners and modes")
 
@@ -235,7 +232,6 @@ def test_f001_state_dir_swapped_for_a_link_while_the_lock_is_held(kit, victim, m
     assert refused is not None
 
 
-@pytest.mark.skipif(safe_fs is None, reason="safe_fs is the fix")
 @pytest.mark.parametrize("swap", ["link", "other_dir"])
 def test_f001_a_swap_between_the_check_and_the_open_is_refused(kit, victim, monkeypatch, swap):
     ent = _ent(kit)
@@ -255,7 +251,6 @@ def test_f001_a_swap_between_the_check_and_the_open_is_refused(kit, victim, monk
     assert not _hits(calls, victim) and list(victim.dir.iterdir()) == []
 
 
-@pytest.mark.skipif(safe_fs is None, reason="safe_fs is the fix")
 def test_f001_a_state_dir_of_another_user_is_refused(kit, monkeypatch):
     _ent(kit).mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(safe_fs, "owners", lambda user=None: frozenset({0}))      # as if the test user were a stranger

@@ -598,6 +598,34 @@ def _rbac_denied(user: dict, method: str, path: str) -> str | None:
     return fn_key
 
 
+def _security_alerts_denied(request: Request, body) -> JSONResponse | None:
+    """E8a: switching a security alert type (alerts_api.security_types) on or off is an administrator action. The
+    caller's role must hold system.settings RW (an administrator-class right, so _authed has already held it to the
+    admin allow-list); devices.alerts covers the other types only. Module off, or a device while neither RBAC nor
+    multi-user login is on: as before."""
+    from . import alerts_api
+    caller = getattr(request.state, "rbac_caller", None)
+    if caller is None or "enterprise" not in modules.enabled(config.load()):
+        return None
+    try:
+        keys = alerts_api.security_changes(body)
+    except alerts_api.AlertsRefused:
+        return None                     # the save refuses the body itself
+    if not keys:
+        return None
+    from . import enterprise
+    if caller.get("type") == "device":
+        toggles = enterprise.policy.get_toggles()
+        if not (toggles.get("multiuser_login") or toggles.get("rbac")):
+            return None
+    if enterprise.rbac.allows(caller.get("role", ""), "system.settings", enterprise.rbac.RW):
+        return None
+    _emit_auth_denied(request.scope["path"], request.method, "system.settings",
+                      {"type": caller.get("type") or "user", "id": caller.get("id") or ""})
+    return _err(403, "forbidden", "permission denied: system.settings required to switch the security alerts "
+                                  f"({', '.join(keys)})")
+
+
 def _authed(fn):
     @functools.wraps(fn)
     async def wrapper(request: Request):
@@ -631,8 +659,15 @@ def _authed(fn):
             caller = await run_in_threadpool(_device_caller, device, scope)
             if caller is not None:
                 from . import enterprise
-                if (caller["kind"] in _LEGACY_KINDS and caller["role"] not in enterprise.rbac.DEVICE_ROLES
-                        and await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"])):
+                # an administrator-class role meets the admin allow-list whoever holds it (F-081): no device kind
+                # and no device role is exempt (the built-in device roles hold nothing administrator-class, I17)
+                if await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"]):
+                    if f"{caller['kind']}_role" in enterprise.policy.NO_ADMIN_DEVICE_ROLE_KEYS:
+                        # F-109 at use: such a device kind is never administrator-class, whatever made its role so
+                        await run_in_threadpool(_emit_auth_denied, path, request.method, "non_admin_device_role",
+                                                {"type": "device", "id": device})
+                        return _err(403, "forbidden", "this device's role is administrator-class, which its kind "
+                                                      "may not hold")
                     denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
                     if denied_ip is not None:
                         return denied_ip
@@ -641,6 +676,7 @@ def _authed(fn):
                     await run_in_threadpool(_emit_auth_denied, path, request.method, denied,
                                             {"type": "device", "id": device})
                     return _err(403, "forbidden", f"permission denied: {denied} required")
+                request.state.rbac_caller = caller
             request.state.device = device
             # what this request changes is written as an event done by this device; only a change writes one
             # the name is looked up when an event is written, not for every request (pairing.devices() reads a file)
@@ -664,6 +700,7 @@ def _authed(fn):
                     if path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS:
                         return _err(403, "forbidden", "this route is for the web unit only")
                     sa_user = {**sa, "type": sa.get("type") or "service", "username": sa.get("name") or sa["id"]}
+                    request.state.rbac_caller = sa_user
                     actor = {"type": "service", "id": sa["id"], "name": sa["name"]}
                     denied = await run_in_threadpool(_rbac_denied, sa_user, request.method, path)
                     if denied is not None:
@@ -714,6 +751,7 @@ def _authed(fn):
                 if path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS:
                     return _err(403, "forbidden", "this route is for the web unit only")
                 actor = {"type": "user", "id": user["id"], "name": user["username"]}
+                request.state.rbac_caller = user
                 denied = await run_in_threadpool(_rbac_denied, user, request.method, path)
                 if denied is not None:
                     await run_in_threadpool(_emit_auth_denied, path, request.method, denied, actor)
@@ -2898,6 +2936,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
     @_authed
     async def alerts_patch(request: Request):
         body = await _json(request)
+        denied = await run_in_threadpool(_security_alerts_denied, request, body)
+        if denied is not None:
+            return denied
         try:
             return JSONResponse(await run_in_threadpool(alerts_api.save, body))
         except alerts_api.AlertsRefused as e:

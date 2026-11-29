@@ -75,7 +75,7 @@ MODULES: dict[str, Module] = {m.name: m for m in (
     _m("local_intake", "Label Reader: On this Hub", "A label reader on your own network reads spool photos, no cloud",
        depends=("server",), needs_text="the local reader service (local_intake.url)", optional_ai=True),
     _m("enterprise", "Enterprise", "Multi-user logins, custom roles, LDAP/LDAPS and SAML SSO, user activity tracking, and certificate management.",
-       depends=("server",)),
+       units=("filament-kit-egress.timer",), depends=("server",)),
 )}
 
 # Switched on by hand (modules set / config menu, the installer's question), never by a mode: a mode is the kit

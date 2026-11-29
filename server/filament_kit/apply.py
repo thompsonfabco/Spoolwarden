@@ -66,6 +66,8 @@ _COMPANION = {
     "filament-kit-library.timer": "filament-kit-library.service",
     "filament-kit-backup.timer": "filament-kit-backup.service",
     "filament-kit-update.timer": "filament-kit-update.service",
+    # Enterprise: the egress drop-in rewritten hourly from the endpoints' current addresses (refresh_enterprise_egress)
+    "filament-kit-egress.timer": "filament-kit-egress.service",
     # reverse pairing: the root side that saves a pairing the station received
     "filament-kit-station-pair.path": "filament-kit-station-pair.service",
     # the setup page's root helper: one instance per request, and the page's background jobs
@@ -389,7 +391,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("server_setup", "key" if "ai_intake" in on else ""))
         acts += [A("install_file", (SETUP_TMPFILES, SETUP_TMPFILES_TEXT, "0644", "root:root")),
                  A("tmpfiles", SETUP_TMPFILES)]
-    for name in ("presets", "library", "backup", "updates"):
+    for name in ("presets", "library", "backup", "updates", "enterprise"):
         if name in on:
             for unit in MODULES[name].units:
                 acts += [A("install_unit", u) for u in _unit_files(unit)]
@@ -443,7 +445,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("ensure_fields"))
         acts.append(A("enable", "filament-kit.service"))
         acts.append(A("enable", "filament-kit-setup.socket"))
-    for name in ("presets", "library", "backup", "updates"):
+    for name in ("presets", "library", "backup", "updates", "enterprise"):
         if name in on:
             acts += [A("enable", u) for u in MODULES[name].units]
     if "web" in on:
@@ -1014,6 +1016,41 @@ def enterprise_pip_command(requirements: Path = ENTERPRISE_REQUIREMENTS) -> list
             "-r", str(requirements)]
 
 
+_PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)")
+
+
+def _version_key(text: str) -> tuple:
+    """A release number as a comparable tuple (50.0.2 -> (50, 0, 2)); packaging's ordering when it is there."""
+    try:
+        from packaging.version import Version
+        return (Version(text),)
+    except Exception:  # noqa: BLE001 - no packaging, or a number it cannot read: compare the leading numbers
+        return tuple(int(p) for p in re.findall(r"\d+", text.split("+")[0])[:4])
+
+
+def enterprise_downgrades(requirements: Path = ENTERPRISE_REQUIREMENTS,
+                          installed: Callable[[str], str] = importlib.metadata.version) -> list[tuple[str, str, str]]:
+    """(name, installed version, pinned version) for each package the enterprise lock pins older than the copy this
+    venv already has (F-118): cryptography, cffi and certifi are shared with the base install, which takes the newest
+    its own ranges allow, so `pip install -r` would downgrade them. A package not installed yet is no conflict."""
+    out = []
+    for line in requirements.read_text(encoding="utf-8").splitlines():
+        m = _PIN.match(line.strip())
+        if not m:
+            continue
+        name, pin = m[1], m[2]
+        try:
+            have = installed(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        try:
+            if _version_key(have) > _version_key(pin):
+                out.append((name, have, pin))
+        except TypeError:
+            continue
+    return out
+
+
 def _enterprise_deps(ex: _Exec) -> None:
     """Install the [enterprise] dependencies into this venv from the hashed requirements file of the installed release
     (pip leaves a package that already has the pinned version as it is)."""
@@ -1021,6 +1058,14 @@ def _enterprise_deps(ex: _Exec) -> None:
     if not ENTERPRISE_REQUIREMENTS.is_file():
         print(f"warning: {ENTERPRISE_REQUIREMENTS} is missing (reinstall the kit); LDAP and SAML need ldap3, signxml, "
               "lxml, and nothing was installed")
+        return
+    downgrades = enterprise_downgrades()
+    if downgrades:
+        print("error: the Enterprise dependencies were not installed: their pinned versions are older than what the "
+              "base install already has, and installing them would downgrade it: "
+              + ", ".join(f"{name} {have} (pinned {pin})" for name, have, pin in downgrades)
+              + ". Nothing was changed; install a release whose enterprise-requirements.txt pins these versions or "
+              "newer, then: sudo spoolwarden modules apply")
         return
     if not ex.ok(enterprise_pip_command()):
         print("warning: could not install [enterprise] dependencies (offline, or a file did not match its pinned "
@@ -1038,18 +1083,21 @@ def _oidc_discover(pol: dict) -> Callable[[str], dict]:
 
 
 def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
-                           discover: Callable[[str], dict] | None = None) -> tuple[str | None, list[str]]:
+                           discover: Callable[[str], dict] | None = None, keep: list[str] | None = None,
+                           failed: list[str] | None = None) -> tuple[str | None, list[str]]:
     """The egress drop-in for `pol` and the notes about it: (None, notes) when no drop-in is needed. It allows the
     resolved addresses of the configured endpoints (enterprise/egress.py), or with network.egress_proxy set only the
     proxy's (and LDAP's: ldap3 cannot use the proxy); never every address. A name that does not resolve gets no
-    address and a note."""
+    address and a note, and is added to `failed`; then the addresses of `keep` (the drop-in as it is) stay allowed
+    beside the new ones, so a DNS failure never takes away egress that worked (F-096). The list is sorted: the order
+    a resolver answers in is no change."""
     from .enterprise import egress
     toggles = pol.get("toggles") or {}
     if not any(bool(toggles.get(k)) for k in _ENTERPRISE_EGRESS_TOGGLES):
         return None, []
     proxy = egress.proxy_from_policy(pol)
     notes: list[str] = []
-    targets = egress.endpoints(pol, discover=None if proxy else discover, notes=notes)
+    targets = egress.endpoints(pol, discover=None if proxy else discover, notes=notes, failed=failed)
     if proxy:
         targets = [("network.egress_proxy", proxy[0]), *[t for t in targets if t[0] == "ldap.url"]]
     addrs: list[str] = []
@@ -1060,19 +1108,31 @@ def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = d
             found, why = [], str(e)
         else:
             why = "no address"
-        good = []
+        good, dropped = [], []
         for a in found:
             try:
                 ip = ipaddress.ip_address(str(a).split("%")[0])
             except ValueError:
                 continue
-            if not ip.is_unspecified:       # 0.0.0.0 or :: would mean every address
+            # the one egress filter (egress.refused_address): never every address, loopback, link-local, metadata
+            refused = egress.refused_address(ip)
+            if refused is None:
                 good.append(str(ip))
+            else:
+                dropped.append(f"{ip} ({refused})")
+        if dropped:
+            notes.append(f"{what} {host}: left out {', '.join(dropped)[:200]}, an address class enterprise egress "
+                         "may not reach")
         if not good:
             notes.append(f"{what} {host} could not be resolved ({why}): the kit service cannot reach it; fix the "
                          "name, then: sudo spoolwarden enterprise egress")
+            if failed is not None:
+                failed.append(f"{what} {host}")
         addrs += good
-    addrs = _uniq(addrs)
+    if failed and keep:
+        notes.append("a name did not resolve: the addresses allowed before stay allowed until it does")
+        addrs += [a for a in keep if _egress_ip(a) is not None and egress.refused_address(_egress_ip(a)) is None]
+    addrs = sorted(_uniq(addrs), key=lambda a: (_egress_ip(a).version, int(_egress_ip(a))))
     if not addrs:
         return None, notes
     # only parsed addresses and fixed words reach the unit file: no host name from a policy or a discovery document
@@ -1088,6 +1148,13 @@ def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = d
 _UNIT_LINE = re.compile(r"[\x20-\x7e]*")
 
 
+def _egress_ip(text: str):
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
 def _check_unit_text(text: str) -> None:
     """A drop-in apply writes holds printable ASCII lines only (no NUL, CR or other control character a value could
     smuggle a directive with); anything else is refused."""
@@ -1101,6 +1168,9 @@ def _write_enterprise_egress(ex: _Exec, enterprise_on: bool, *, resolve: Callabl
     """Write or remove the egress drop-in; True when the file changed. An unreadable policy removes it (fail closed:
     the unit's own rules stay)."""
     text: str | None = None
+    f = _under(ex.root, ENTERPRISE_EGRESS_DROPIN)
+    old = _read_text(f)
+    failed: list[str] = []
     if enterprise_on:
         from .enterprise import policy
         try:
@@ -1110,20 +1180,51 @@ def _write_enterprise_egress(ex: _Exec, enterprise_on: bool, *, resolve: Callabl
             pol = None
         if pol is not None:
             text, notes = enterprise_egress_text(pol, resolve=resolve,
-                                                 discover=_oidc_discover(pol) if discover and not ex.dry else None)
+                                                 discover=_oidc_discover(pol) if discover and not ex.dry else None,
+                                                 keep=egress_allowed(old), failed=failed)
             for n in notes:
                 print(f"warning: {n}")
-    f = _under(ex.root, ENTERPRISE_EGRESS_DROPIN)
-    old = _read_text(f)
+            if failed and not ex.dry:
+                _egress_lookup_event(failed, old)
     if text is not None:
-        if old == text:
-            return False
+        if old == text or (old is not None and set(egress_allowed(old)) == set(egress_allowed(text))):
+            return False                # the same addresses (in any order): nothing to rewrite or restart
         ex.write(ENTERPRISE_EGRESS_DROPIN, text.encode("utf-8"), 0o644)
+        if not ex.dry:
+            _egress_addresses_event(old, text)
         return True
     if old is not None and not ex.dry:
         f.unlink()
+        _egress_addresses_event(old, None)
         return True
     return False
+
+
+def egress_allowed(text: str | None) -> list[str]:
+    """The addresses an egress drop-in's IPAddressAllow line names ([] for no drop-in)."""
+    m = re.search(r"^IPAddressAllow=(.*)$", text or "", re.M)
+    return m[1].split() if m else []
+
+
+def _egress_addresses_event(old: str | None, new: str | None) -> None:
+    """An audit event when the addresses the kit service may reach change (at apply, `enterprise egress` and its
+    hourly timer, filament-kit-egress.timer): an endpoint that moved, or a DNS answer that changed."""
+    before, after = egress_allowed(old), egress_allowed(new)
+    if set(before) == set(after):
+        return
+    from . import event_sink
+    event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                           {"setting": "egress_addresses", "state": "changed" if after else "removed",
+                            "changes": f"IPAddressAllow: {' '.join(before) or 'none'} -> {' '.join(after) or 'none'}"})
+
+
+def _egress_lookup_event(failed: list[str], old: str | None) -> None:
+    """An audit event when an endpoint's name did not resolve: its last addresses stay allowed (F-096)."""
+    from . import event_sink
+    event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                           {"setting": "egress_addresses", "state": "lookup_failed",
+                            "changes": f"{', '.join(failed)[:200]} did not resolve; still allowed: "
+                                       f"{' '.join(egress_allowed(old)) or 'none'}"})
 
 
 def _enterprise_egress_dropin(ex: _Exec, enterprise_on: str | bool) -> None:

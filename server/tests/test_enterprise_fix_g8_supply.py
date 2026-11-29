@@ -123,11 +123,13 @@ def test_a_missing_module_skip_in_an_enterprise_test_fails_and_a_platform_skip_s
     failing = ["test_skip", "test_skipif", "test_xfail", "test_xpass", "test_importorskip"]
     if sys.platform.startswith("linux"):
         failing.append("test_saml_platform_skip")     # on Linux a SAML or LDAP test may not skip at all
+        failing.append("test_windows_platform_skip")  # and a POSIX reason does not hold on Linux (E8c)
     for name in failing:
         assert re.search(rf"^(FAILED|ERROR) test_enterprise_probe\.py::{name}\b", out, re.M), (name, out[-3000:])
     assert re.search(r"^PASSED test_enterprise_probe\.py::test_runs\b", out, re.M), out[-3000:]
     assert re.search(r"^ERROR test_enterprise_modskip\.py", out, re.M), out[-3000:]
-    assert re.search(r"^SKIPPED .*test_enterprise_probe\.py:\d+: POSIX only", out, re.M), out[-3000:]
+    if not sys.platform.startswith("linux"):
+        assert re.search(r"^SKIPPED .*test_enterprise_probe\.py:\d+: POSIX only", out, re.M), out[-3000:]
     assert re.search(r"^SKIPPED .*test_other_probe\.py", out, re.M), out[-3000:]
     assert "may not skip or xfail" in out and r.returncode == 1
 
@@ -449,11 +451,14 @@ def _tls_listener(tmp_path, cert_pem, key_pem) -> int:
     return srv.getsockname()[1]
 
 
-def test_ldaps_checks_the_server_name_against_its_certificate(tmp_path):
+def test_ldaps_checks_the_server_name_against_its_certificate(tmp_path, monkeypatch):
     """Real ldap3 over a real TLS socket: a trusted certificate for another name is refused; one for this name passes
-    the TLS step (and then fails at the bind, there being no LDAP server behind it)."""
+    the TLS step (and then fails at the bind, there being no LDAP server behind it). The listener is on this machine,
+    which enterprise egress refuses (F-082): the egress filter is lifted here, the name check is what is tested."""
     from cryptography import x509
-    from filament_kit.enterprise import ldap_auth
+    from filament_kit.enterprise import egress, ldap_auth
+    monkeypatch.setattr(ldap_auth, "_check_host", lambda host: None)
+    monkeypatch.setattr(egress, "refused_address", lambda ip: None)
     wrong_cert, wrong_key = _tls_cert(x509.DNSName("other.example"))
     port = _tls_listener(tmp_path, wrong_cert, wrong_key)
     cfg = {**LDAP_CFG, "url": f"ldaps://localhost:{port}"}
@@ -695,7 +700,7 @@ def test_with_an_egress_proxy_only_the_proxy_and_ldap_are_allowed():
                ldap={"url": "ldaps://10.1.2.3"}, network={"egress_proxy": "192.0.2.10:3128"})
     text, notes = apply.enterprise_egress_text(pol, resolve=apply.default_resolve,
                                                discover=lambda i: pytest.fail("no discovery through a proxy"))
-    assert re.search(r"^IPAddressAllow=(.*)$", text, re.M)[1].split() == ["192.0.2.10", "10.1.2.3"] and not notes
+    assert re.search(r"^IPAddressAllow=(.*)$", text, re.M)[1].split() == ["10.1.2.3", "192.0.2.10"] and not notes
 
 
 def test_the_egress_proxy_is_a_policy_field_checked_and_kept():
@@ -755,10 +760,11 @@ def test_a_proxy_that_refuses_connect_is_a_failed_connection():
         egress.create_connection(("203.0.113.7", 443), 5, proxy=("127.0.0.1", px.port))
 
 
-def test_create_connection_reads_the_saved_proxy():
+def test_create_connection_reads_the_saved_proxy(monkeypatch):
     egress = _egress()
     px = _Proxy()
-    policy.save_policy(_pol(network={"egress_proxy": f"127.0.0.1:{px.port}"}))
+    policy.save_policy(_pol(network={"egress_proxy": f"{PROXY_IP}:{px.port}"}))
+    _proxy_is_local(monkeypatch, px.port)
     egress.create_connection(("2001:db8::9", 443), 5).close()
     assert px.request.startswith(b"CONNECT [2001:db8::9]:443 HTTP/1.1\r\n")
 
@@ -808,8 +814,23 @@ def _no_local_dns(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
 
 
+# A loopback proxy is refused (F-082): the saved proxy is a documentation address, and the tests that connect send it
+# to the local _Proxy (_proxy_is_local).
+PROXY_IP = "192.0.2.10"
+
+
 def _with_proxy(port: int = 3128) -> None:
-    policy.save_policy(_pol(network={"egress_proxy": f"127.0.0.1:{port}"}))
+    policy.save_policy(_pol(network={"egress_proxy": f"{PROXY_IP}:{port}"}))
+
+
+def _proxy_is_local(monkeypatch, port: int) -> None:
+    real = socket.create_connection
+
+    def connect(address, *a, **k):
+        if tuple(address) == (PROXY_IP, port):
+            address = ("127.0.0.1", port)
+        return real(address, *a, **k)
+    monkeypatch.setattr(socket, "create_connection", connect)
 
 
 def test_with_a_proxy_the_clients_leave_names_to_it(monkeypatch):
@@ -836,6 +857,7 @@ def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch):
 def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch):
     px = _Proxy()
     _with_proxy(px.port)
+    _proxy_is_local(monkeypatch, px.port)
     _no_local_dns(monkeypatch)
     siem._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
                       {"syslog_host": "siem.example.net", "syslog_port": 6514, "syslog_tls": False})
@@ -898,7 +920,9 @@ def test_the_skip_rule_on_windows_and_linux():
     from enterprise_no_skip import must_fail
     sym = "tests/test_enterprise_fix_g1_rootfs.py::test_refuses_a_symlinked_state_dir"
     assert not must_fail("POSIX only: no symlinks on Windows", sym, platform="win32")
-    assert not must_fail("needs root (fchown)", sym, platform="linux")
+    assert must_fail("needs root (fchown)", sym, platform="linux")       # E8c: no root CI job runs these
+    assert must_fail("POSIX only: no symlinks on Windows", sym, platform="linux")
+    assert not must_fail("Windows only: no fchown", sym, platform="linux")
     assert must_fail("could not import 'signxml': No module named 'signxml'", sym, platform="win32")
     assert must_fail("ModuleNotFoundError: No module named 'ldap3'", sym, platform="win32")
     saml = "tests/test_enterprise_sso.py::test_saml_process_acs_response_rejections"

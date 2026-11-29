@@ -28,7 +28,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
     "presets": ("presets.manage", "presets.sync"),
     "analytics": ("analytics.view", "analytics.undo"),
     "recent": ("recent.intake", "recent.corrections"),
-    "devices": ("devices.paired", "devices.stations", "devices.readers", "devices.flash"),
+    "devices": ("devices.paired", "devices.stations", "devices.readers", "devices.flash", "devices.alerts"),
     "system": ("system.features", "system.settings", "system.backups", "system.updates", "system.logs"),
     "enterprise": (
         "enterprise.toggles",
@@ -82,7 +82,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "system": NA,
             "enterprise": NA,
         },
-        "functions": {},
+        "functions": {"devices.alerts": NA},    # the alert settings were under system.settings, NA here
     },
     "sync": {
         "id": "sync",
@@ -111,7 +111,7 @@ DEVICE_ROLES: dict[str, dict] = {
             "printers.manage": RW, "printers.slots": RW, "printers.control": RW, "printers.camera": RO,
             "presets.manage": RW, "presets.sync": RW, "analytics.view": RO, "analytics.undo": RW,
             "recent.intake": RW, "recent.corrections": RW,
-            "devices.stations": RW, "system.settings": RW,
+            "devices.stations": RW, "devices.alerts": RW,
         },
     },
     "device-web": {      # the web unit (api.WEB_ROUTES): its pages, the connector's tools and its preset writes
@@ -124,7 +124,7 @@ DEVICE_ROLES: dict[str, dict] = {
             "printers.manage": RW, "printers.slots": RW, "printers.control": RW, "printers.camera": RO,
             "presets.manage": RW, "analytics.view": RO, "analytics.undo": RW,
             "recent.intake": RW, "recent.corrections": RO,
-            "devices.readers": RW, "devices.stations": RO, "system.settings": RW,
+            "devices.readers": RW, "devices.stations": RO, "devices.alerts": RW,
         },
     },
     "device-intake": {   # the kit's own phone web app: the web unit's routes and its voice and alert settings
@@ -137,7 +137,7 @@ DEVICE_ROLES: dict[str, dict] = {
             "printers.manage": RW, "printers.slots": RW, "printers.control": RW, "printers.camera": RO,
             "presets.manage": RW, "analytics.view": RO, "analytics.undo": RW,
             "recent.intake": RW, "recent.corrections": RO,
-            "devices.readers": RW, "devices.stations": RW, "system.settings": RW,
+            "devices.readers": RW, "devices.stations": RW, "devices.alerts": RW,
         },
     },
     "device-station": {  # a Weigh Station: /api/station/* only
@@ -163,7 +163,7 @@ DEVICE_ROLES: dict[str, dict] = {
         "functions": {
             "spools.inventory": RO, "spools.storage": RO, "printers.manage": RO, "printers.camera": RO,
             "printers.slots": RW, "printers.control": RW, "analytics.view": RO, "devices.stations": RO,
-            "system.settings": RO,
+            "devices.alerts": RO,
         },
     },
 }
@@ -310,6 +310,7 @@ def create_role(
             "sections": norm_sec,
             "functions": norm_fn,
         }
+        _refuse_admin_device_role(rid, role)
         custom[rid] = role
         _write_atomic(path, _render_roles_xml(custom), 0o640)
         return copy.deepcopy(role)
@@ -344,8 +345,27 @@ def update_role(
             role["sections"] = merged_sec
         if functions is not None:
             role["functions"] = _normalize_functions(functions)
+        _refuse_admin_device_role(role_id, role)
         _write_atomic(path, _render_roles_xml(custom), 0o640)
         return copy.deepcopy(role)
+
+
+def _refuse_admin_device_role(role_id: str, role: dict) -> None:
+    """F-109: a role the policy gives a device kind that may not be administrator-class
+    (policy.NO_ADMIN_DEVICE_ROLE_KEYS) cannot be made administrator-class, nor created so under an id such a kind
+    names. An unreadable policy refuses an administrator-class role (fail closed)."""
+    sec_levels, fn_overrides = role.get("sections", {}), role.get("functions", {})
+    perms = {fn: fn_overrides.get(fn, sec_levels.get(sec, NA)) for sec, fns in SECTIONS.items() for fn in fns}
+    if not is_admin_permissions(perms):
+        return
+    from . import policy
+    try:
+        devices = policy.load_policy().get("devices") or {}
+    except policy.PolicyError as exc:
+        raise RoleError(f"the enterprise policy could not be read to check device roles: {exc}") from exc
+    for key in policy.NO_ADMIN_DEVICE_ROLE_KEYS:
+        if str(devices.get(key) or "").strip().lower() == role_id:
+            raise RoleError(f"Role {role_id!r} is devices.{key}: it cannot be administrator-class")
 
 
 def delete_role(role_id: str, in_use_roles: set[str] | list[str] | tuple[str, ...] = ()) -> None:
@@ -485,14 +505,14 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/api/sync", "presets.sync"),
     ("/api/profiles", "presets.manage"),     # line, update and restore writes; the PC sync calls /api/sync only
     ("/api/undo", "analytics.undo"),
-    ("/api/alerts", "system.settings"),
+    ("/api/alerts", "devices.alerts"),
     ("/api/label-reader/corrections", "recent.corrections"),
     ("/api/readers", "devices.readers"),
     ("/api/reader", "devices.readers"),
     ("/api/stations", "devices.stations"),
     ("/api/station", "devices.stations"),
     ("/api/voice", "devices.stations"),
-    ("/intake/api/alerts", "system.settings"),
+    ("/intake/api/alerts", "devices.alerts"),
     ("/intake/api/voice", "devices.stations"),
     ("/intake/api/read", "devices.readers"),
     ("/intake/api/add", "recent.intake"),

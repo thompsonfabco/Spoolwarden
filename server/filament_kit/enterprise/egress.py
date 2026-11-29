@@ -36,6 +36,51 @@ class EgressError(OSError):
     """The egress proxy refused or could not open the tunnel (an OSError, so callers treat it as a failed connection)."""
 
 
+# Cloud metadata and host-agent addresses outside the link-local range (169.254.169.254 is link-local already):
+# AWS over IPv6, Alibaba Cloud, Azure's host agent, Oracle Cloud's second address.
+METADATA_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "fd00:ec2::254/128", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.192/32"))
+
+
+def refused_address(ip) -> str | None:
+    """The one address-class filter of every enterprise egress address (P10): the egress proxy (parse_proxy and the
+    proxy's addresses at connect time), the addresses the drop-in allows (apply.enterprise_egress_text) and a literal
+    address a client connects to (create_connection). The class it is refused as, or None: unspecified (every
+    address), loopback, link-local (169.254.169.254 among them), multicast, broadcast or reserved IPv4, a metadata
+    address (METADATA_NETS), and an IPv6 address that carries one of these as its IPv4 address. Private ranges stay
+    allowed: a directory or SIEM on the company network is the normal case."""
+    for cand in (ip, embedded_ipv4(ip)):
+        if cand is None:
+            continue
+        if cand.is_unspecified:
+            return "unspecified"
+        if cand.is_loopback:
+            return "loopback"
+        if cand.is_link_local:
+            return "link-local"
+        if cand.is_multicast:
+            return "multicast"
+        if isinstance(cand, ipaddress.IPv4Address) and cand.is_reserved:
+            return "reserved"
+        if any(cand in net for net in METADATA_NETS if net.version == cand.version):
+            return "metadata"
+    return None
+
+
+def host_refused(host: str) -> str | None:
+    """What a configured host is when the filter refuses it as written ("this machine", "a link-local address", ...),
+    or None for a name (its answers are filtered at connect time) or an allowed address."""
+    low = (host or "").strip().lower().rstrip(".")
+    if low == "localhost" or low.endswith(".localhost"):
+        return "this machine"
+    try:
+        ip = literal_address(low)
+    except ValueError:
+        return "not a host name or address"
+    why = refused_address(ip) if ip is not None else None
+    return f"a {why} address" if why else None
+
+
 def parse_proxy(value: object) -> tuple[str, int] | None:
     """`host:port` (or `[v6]:port`) -> (host, port); "" or None -> None. Raises ValueError for anything else."""
     text = str(value or "").strip()
@@ -57,12 +102,18 @@ def parse_proxy(value: object) -> tuple[str, int] | None:
     port = int(port_text)
     if not 1 <= port <= 65535:
         raise ValueError(f"egress proxy {text!r}: the port must be 1 to 65535")
+    low = host.lower().rstrip(".")
+    if low == "localhost" or low.endswith(".localhost"):
+        raise ValueError(f"egress proxy {text!r}: {host!r} is this machine (loopback), which is not allowed")
     try:
-        ip = ipaddress.ip_address(host)
+        ip = literal_address(host)          # every spelling the resolver takes: 127.1, 0x7f000001, 2130706433
     except ValueError:
-        ip = None
+        raise ValueError(f"egress proxy {text!r}: {host!r} is not a host name or address") from None
     if ip is not None and ip.is_unspecified:
         raise ValueError(f"egress proxy {text!r}: {host} is every address, not a proxy")
+    why = refused_address(ip) if ip is not None else None
+    if why:
+        raise ValueError(f"egress proxy {text!r}: {host} is a {why} address, which is not allowed")
     if not valid_host(host):
         raise ValueError(f"egress proxy {text!r}: {host!r} is not a host name or address")
     return host, port
@@ -108,16 +159,133 @@ def tunnel(sock: socket.socket, host: str, port: int) -> socket.socket:
     return sock
 
 
+def _refuse_literal(host: str) -> None:
+    """A literal address (any spelling) the filter refuses never gets a connection, direct or through the proxy."""
+    try:
+        ip = literal_address(host)
+    except ValueError:
+        raise EgressError(f"not a host name or address: {host[:60]!r}") from None
+    why = refused_address(ip) if ip is not None else None
+    if why:
+        raise EgressError(f"{host[:60]!r} is a {why} address: enterprise egress may not reach it")
+
+
+def proxy_address(host: str) -> str:
+    """The address to reach the egress proxy `host` at: a literal as it is (parse_proxy checked it), a name resolved
+    here and its first address the filter lets through (a DNS answer of 169.254.169.254 or 127.0.0.1 is refused)."""
+    _refuse_literal(host)
+    if literal_address(host) is not None:
+        return host
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise EgressError(f"the egress proxy {host!r} could not be resolved: {exc}") from exc
+    refused = []
+    for info in infos:
+        addr = str(info[4][0]).split("%")[0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        why = refused_address(ip)
+        if why is None:
+            return str(ip)
+        refused.append(f"{ip} ({why})")
+    raise EgressError(f"the egress proxy {host!r} has no address enterprise egress may reach"
+                      + (f": {', '.join(refused)[:200]}" if refused else ""))
+
+
+def getaddrinfo(host, port, *args, **kwargs) -> list:
+    """socket.getaddrinfo with every answer the filter refuses dropped: the one name lookup of the Enterprise
+    clients (P10, E15). Only refused answers: socket.gaierror (the clients' own "could not be resolved" path)."""
+    infos = socket.getaddrinfo(host, port, *args, **kwargs)
+    kept, refused = [], []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        except (ValueError, IndexError, TypeError):
+            continue
+        why = refused_address(ip)
+        (refused if why else kept).append(info if not why else f"{ip} ({why})")
+    if infos and not kept:
+        raise socket.gaierror(f"{host!r} resolves only to addresses enterprise egress may not reach: "
+                              f"{', '.join(refused)[:200]}")
+    return kept
+
+
+def _connect_direct(address, timeout, source_address) -> socket.socket:
+    """Direct mode: a literal is checked (_refuse_literal), a name resolved here and only the answers the filter lets
+    through are tried in order (never socket.create_connection's own unfiltered lookup)."""
+    host, port = str(address[0]), int(address[1])
+    if literal_address(host) is not None:
+        return socket.create_connection((host, port), timeout, source_address)
+    try:
+        infos = getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise EgressError(f"{host[:60]!r} could not be resolved: {exc}") from exc
+    last: OSError | None = None
+    for info in infos:
+        try:
+            return socket.create_connection((info[4][0], port), timeout, source_address)
+        except OSError as exc:
+            last = exc
+    raise last or EgressError(f"{host[:60]!r} has no address")
+
+
+def ldap_server(ldap3, *args, **kwargs):
+    """ldap3's Server, made here (E15: the LDAP client opens its sockets only through the egress wrapper): its own
+    resolved addresses pass the filter at connect time, so a DNS answer of 127.0.0.1, fe80::1, 169.254.169.254 or
+    fd00:ec2::254 is dropped and never connected to (an empty list fails the connection). A stand-in without ldap3's
+    `address_info` (a test's fake module) is used as it is."""
+    return _ldap_server_class(ldap3)(*args, **kwargs)
+
+
+def ldap_connection(ldap3, server, **kwargs):
+    """ldap3's Connection to a server made by ldap_server."""
+    return ldap3.Connection(server, **kwargs)
+
+
+_LDAP_FILTERED: dict = {}
+
+
+def _ldap_server_class(ldap3):
+    base = ldap3.Server
+    prop = getattr(base, "address_info", None)
+    if not isinstance(base, type) or not isinstance(prop, property):
+        return base
+    if base not in _LDAP_FILTERED:
+        def allowed(info) -> bool:
+            try:
+                ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+            except (ValueError, IndexError, TypeError):
+                return False
+            return refused_address(ip) is None
+
+        def address_info(self):
+            infos = prop.fget(self)
+            kept = [a for a in infos if allowed(a)]
+            if len(kept) != len(infos):
+                infos[:] = kept           # ldap3 keeps its own list: filter it in place
+            return infos
+
+        _LDAP_FILTERED[base] = type("FilteredServer", (base,), {"address_info": property(address_info)})
+    return _LDAP_FILTERED[base]
+
+
 def create_connection(address: tuple[str, int], timeout: float | None = DEFAULT_TIMEOUT_S,
                       source_address=None, *, proxy: tuple[str, int] | None | bool = True) -> socket.socket:
     """socket.create_connection for the enterprise clients: direct when no egress proxy is set, else a CONNECT tunnel
-    through it. `proxy` True reads the saved policy; a tuple or None is given by a caller (tests)."""
+    through it. `proxy` True reads the saved policy; a tuple or None is given by a caller (tests). Direct, a name is
+    resolved and filtered here (_connect_direct)."""
     via = current_proxy() if proxy is True else proxy
+    _refuse_literal(str(address[0]))
     if not via:
-        return socket.create_connection(address, timeout, source_address)
+        return _connect_direct(address, timeout, source_address)
     host = str(address[0])
     if not valid_host(host):        # it goes into the CONNECT line: never a CR, LF or space
         raise EgressError(f"not a host name or address: {host[:60]!r}")
+    if proxy is True:               # the saved proxy by name: connect only to an address the filter lets through
+        via = (proxy_address(via[0]), via[1])
     sock = socket.create_connection(via, timeout, source_address)
     try:
         return tunnel(sock, host, int(address[1]))
@@ -219,7 +387,8 @@ def name_for_proxy(host: str, disallowed) -> str:
     return check_host(host, disallowed, strict_name=True)
 
 
-def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None) -> list[tuple[str, str]]:
+def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None,
+              failed: list[str] | None = None) -> list[tuple[str, str]]:
     """(what, host) for every endpoint the kit service reaches for the toggles that are on: the LDAP server, the OIDC
     issuer and the endpoints its discovery document names, the ACME directory, the SIEM syslog host and webhook.
     `discover(issuer_url) -> dict` fetches the OIDC discovery document (None: only the issuer). A host that is not a
@@ -249,6 +418,8 @@ def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None) -> li
                 doc = discover(issuer) or {}
             except Exception as exc:  # noqa: BLE001 - the issuer stays allowed; the note says why the rest is not
                 doc = {}
+                if failed is not None:      # F-096: a failed discovery keeps the endpoints found before
+                    failed.append(f"oidc discovery {_host_of(issuer)}")
                 said.append(f"OIDC discovery at {_host_of(issuer)} failed ({str(exc)[:160]}): only the issuer is "
                             "allowed, so a token, JWKS or user-info endpoint on another host cannot be reached; fix "
                             "it, then: sudo spoolwarden enterprise egress")

@@ -6143,6 +6143,10 @@ def _enterprise_devices(args) -> int:
             _err_line(f"There is no role {role!r}; nothing was changed")
             return 1
         pol.setdefault("devices", {})[keys[kind]] = role
+    problem = policy.device_role_problem(pol.get("devices") or {})
+    if problem:
+        _err_line(f"{problem}; nothing was changed")
+        return 1
     if legacy is not None:
         pol["toggles"]["allow_legacy_device_tokens"] = legacy == "allow"
     try:
@@ -6380,7 +6384,20 @@ def _cmd_enterprise(args) -> int:
 def _enterprise_egress(args, policy) -> int:
     """`enterprise egress [--proxy HOST:PORT | --no-proxy]`: set the egress proxy (network.egress_proxy), then rewrite
     the kit service's egress drop-in from the policy and the endpoints' current addresses (apply.refresh_enterprise_egress),
-    restarting the service when it changed."""
+    restarting the service when it changed. `--scheduled` (filament-kit-egress.timer, hourly): the same rewrite with
+    nothing said when nothing changed; a change of the addresses is an audit event (apply._egress_addresses_event)."""
+    if getattr(args, "scheduled", False):
+        if "enterprise" not in modules.enabled(config.load()):
+            return 0
+        try:
+            changed = apply.refresh_enterprise_egress()
+        except apply.ApplyError as e:
+            _err_line(str(e))
+            return 1
+        output.emit({"changed": changed})
+        if changed:
+            output.result("Enterprise egress rewritten: an endpoint's addresses changed.")
+        return 0
     proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
     if proxy is not None:
         pol = policy.load_policy()
@@ -7918,6 +7935,8 @@ def _build_parser():
     ent_eg_p.add_argument("--proxy", metavar="HOST:PORT", help="send OIDC, ACME and SIEM traffic through this "
                                                               "HTTP CONNECT proxy; only its address is allowed")
     ent_eg_p.add_argument("--no-proxy", action="store_true", help="connect to the endpoints directly again")
+    ent_eg_p.add_argument("--scheduled", action="store_true", help="the hourly timer's run (filament-kit-egress.timer): "
+                                                                   "rewrite only when an address changed")
     return ap, sub
 
 

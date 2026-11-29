@@ -180,6 +180,27 @@ DEFAULTS: dict = {
 }
 
 DEVICE_ROLE_KEYS = tuple(DEFAULTS["devices"])
+# F-109: the device kinds whose role may never be administrator-class (rbac.is_admin_role): the internet-facing web
+# unit, the phone web app, Weigh Stations and the command line's own pairing have no administration to do. Legacy
+# phones and Home Assistant may be given one by an administrator; it then meets the admin allow-list (api._authed).
+NO_ADMIN_DEVICE_ROLE_KEYS = ("web_role", "intake_role", "station_role", "cli_role")
+
+
+def device_role_problem(devices: dict) -> str | None:
+    """Why the `devices` section may not be saved, or None: a role id that does not exist, or a kind of
+    NO_ADMIN_DEVICE_ROLE_KEYS given an administrator-class role. Checked by every writer of the section
+    (validate_policy_change, `enterprise devices`); rbac.create_role/update_role keep it true afterwards, and
+    api._authed refuses at request time (F-109, E8b)."""
+    from . import rbac
+    for key in DEVICE_ROLE_KEYS:
+        role = str((devices or {}).get(key) or "").strip().lower()
+        if role and rbac.get_role(role) is None:
+            return f"devices.{key} names no role {role!r}"
+    for key in NO_ADMIN_DEVICE_ROLE_KEYS:
+        role = str((devices or {}).get(key) or "").strip().lower()
+        if role and rbac.is_admin_role(role):
+            return f"devices.{key} cannot be the administrator-class role {role!r}"
+    return None
 
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: dict[Path, threading.RLock] = {}
@@ -1092,6 +1113,16 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
         for role_id in mapped:
             if role_id.strip() and rbac.is_admin_role(role_id.strip()):
                 raise PolicyError(f"{sec} cannot map directory or SSO users to the administrator-class role {role_id.strip()!r}")
+
+    problem = device_role_problem(pol.get("devices") or {})
+    if problem:
+        raise PolicyError(problem)
+
+    from . import egress                # P10: an endpoint written as this machine or a refused address class
+    for what, host in egress.endpoints(pol):
+        why = egress.host_refused(host)
+        if why:
+            raise PolicyError(f"{what}: {host!r} is {why}, which enterprise egress may not reach")
 
     if toggles["saml_sso"] and not str(pol["saml"].get("idp_entity_id") or "").strip():
         raise PolicyError("Cannot enable saml_sso without idp_entity_id (the IdP entity ID every assertion's Issuer must match)")

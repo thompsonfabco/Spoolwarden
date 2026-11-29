@@ -13,7 +13,6 @@ import sys
 import time
 import types
 import uuid
-import xml.etree.ElementTree as ET
 import zlib
 
 import pytest
@@ -327,26 +326,9 @@ def _build_encrypted_saml_response_b64(sp_pub_key, *, mode: str) -> str:
 
 
 def _ensure_saml_xml_deps(monkeypatch):
-    """Provide a minimal ElementTree-backed shim when optional lxml/signxml are absent."""
-    try:
-        import lxml.etree  # noqa: F401
-        import signxml  # noqa: F401
-        return
-    except ImportError:
-        pass
-
-    etree_mod = types.ModuleType("lxml.etree")
-    etree_mod.XMLParser = lambda **kw: None
-    etree_mod.fromstring = lambda data, parser=None: ET.fromstring(data)
-    lxml_mod = types.ModuleType("lxml")
-    lxml_mod.etree = etree_mod
-
-    signxml_mod = types.ModuleType("signxml")
-    signxml_mod.XMLVerifier = type("XMLVerifier", (), {})
-
-    monkeypatch.setitem(sys.modules, "lxml", lxml_mod)
-    monkeypatch.setitem(sys.modules, "lxml.etree", etree_mod)
-    monkeypatch.setitem(sys.modules, "signxml", signxml_mod)
+    """The real lxml and signxml (the enterprise extra): missing, the test fails, never a stand-in (F-083)."""
+    import lxml.etree  # noqa: F401
+    import signxml  # noqa: F401
 
 
 def test_c3_saml_padding_oracle_uniform_error(monkeypatch):

@@ -3712,6 +3712,8 @@
   "check_reader_cert_fix": "Drücke unter Einstellungen > Etikettenleser auf „Testen“, um dem neuen Zertifikat zu vertrauen.",
   "check_spoolman_open": "Spoolman antwortet auf Port 7912 auch anderen Rechnern, ohne Anmeldung, während Enterprise eingeschaltet ist.",
   "check_spoolman_open_fix": "Um es auf diesen Rechner zu beschränken, setze spoolman.host in /etc/filament-kit/config.json auf 127.0.0.1, dann: sudo {command} modules apply (Drucker und andere Rechner erreichen Spoolman dann nicht mehr direkt).",
+  "check_proxy_untrusted": "Anfragen von diesem Rechner erreichen den Hub mit X-Forwarded-For, aber 127.0.0.1 ist kein vertrauenswürdiger Proxy: Jeder Client hinter diesem Proxy gilt als Heimnetz.",
+  "check_proxy_untrusted_fix": "Wenn ein Reverse-Proxy auf diesem Rechner an den Hub weiterleitet, trage 127.0.0.1/32 (und ::1/128) unter Enterprise > Netzwerk-Richtlinien auf der Hub-Seite bei Vertrauenswürdige Proxys ein. Soll keiner weiterleiten, suche das Programm auf diesem Rechner, das X-Forwarded-For sendet.",
   "devices_kind_phone": "Telefon",
   "devices_kind_pc": "Slicer Sync-PC",
   "devices_kind_station": "Wiegestation",

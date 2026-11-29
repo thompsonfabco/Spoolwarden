@@ -75,8 +75,14 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "version $version, versionCode $code"
 
-  server:
+  # F-119: nothing is built, signed or published before the server tests pass on the tagged commit. The same jobs as
+  # every push runs (server.yml, through workflow_call), so a release cannot rest on branch protection alone.
+  tests:
     needs: version
+    uses: ./.github/workflows/server.yml
+
+  server:
+    needs: [version, tests]
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 45
     env:
@@ -174,7 +180,7 @@ jobs:
           if-no-files-found: error
 
   sync:
-    needs: version
+    needs: [version, tests]
     runs-on: [self-hosted, Windows, X64, testbox-windows]
     timeout-minutes: 30
     env:
@@ -239,7 +245,7 @@ jobs:
           if-no-files-found: error
 
   sync-linux:
-    needs: version
+    needs: [version, tests]
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 30
     env:
@@ -274,7 +280,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [version, server, sync, sync-linux]
+    needs: [version, tests, server, sync, sync-linux]
     runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 15
     permissions:

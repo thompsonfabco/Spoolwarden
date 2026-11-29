@@ -43,14 +43,21 @@ def _import_ldap3():
         raise LdapError("ldap3 package is not installed") from exc
 
 
-def _is_loopback_host(host: str) -> bool:
-    clean = (host or "").strip().lower()
-    if clean == "localhost" or clean.endswith(".localhost"):
-        return True
+def _check_host(host: str) -> None:
+    """The LDAP server's host meets the one egress filter (egress.refused_address, P10) before ldap3 sees it: this
+    machine, link-local, multicast and metadata addresses are refused in any spelling. No loopback exception: a
+    directory on the Hub itself is reached by its own name, as any other."""
+    from . import egress
+    low = (host or "").strip().lower().rstrip(".")
+    if low == "localhost" or low.endswith(".localhost"):
+        raise LdapError(f"LDAP server {host!r} is this machine (loopback), which enterprise egress may not reach")
     try:
-        return ipaddress.ip_address(clean).is_loopback
+        ip = egress.literal_address(low)
     except ValueError:
-        return False
+        raise LdapError(f"LDAP server {host!r} is not a host name or address") from None
+    why = egress.refused_address(ip) if ip is not None else None
+    if why:
+        raise LdapError(f"LDAP server {host!r} is a {why} address, which enterprise egress may not reach")
 
 
 def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
@@ -62,7 +69,8 @@ def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
     starttls = bool(cfg.get("starttls", False))
     allow_insecure = bool(cfg.get("allow_insecure_ldap", False))
     host = (parsed.hostname or "").strip()
-    if not use_ssl and not starttls and not allow_insecure and not _is_loopback_host(host):
+    _check_host(host)
+    if not use_ssl and not starttls and not allow_insecure:
         raise LdapError("LDAP requires LDAPS or StartTLS")
     verify_tls = bool(cfg.get("verify_tls", True))
     # The certificate must name the configured host: ldap3 compares against `valid_names` explicitly.
@@ -71,7 +79,8 @@ def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
         ca_certs_data=ca_pem.strip() or None,
         valid_names=[host] if host else None,
     )
-    return ldap3.Server(url, use_ssl=use_ssl, tls=tls, get_info=ldap3.NONE), use_ssl
+    from . import egress
+    return egress.ldap_server(ldap3, url, use_ssl=use_ssl, tls=tls, get_info=ldap3.NONE), use_ssl
 
 
 def _open_connection(
@@ -85,10 +94,7 @@ def _open_connection(
     allow_insecure: bool = False,
 ):
     if not use_ssl and not starttls:
-        host = getattr(server, "host", "") or ""
-        if not host and getattr(server, "url", ""):
-            host = (urlparse(str(server.url)).hostname or "").strip()
-        if not allow_insecure and not _is_loopback_host(host):
+        if not allow_insecure:
             raise LdapError("LDAP requires LDAPS or StartTLS")
         log.warning("LDAP connection is using cleartext ldap:// without StartTLS")
     # Referrals are never followed: a referral would send the bind credentials to another server.
@@ -96,7 +102,8 @@ def _open_connection(
     if bind_dn:
         kwargs["user"] = bind_dn
         kwargs["password"] = bind_pw
-    conn = ldap3.Connection(server, **kwargs)
+    from . import egress
+    conn = egress.ldap_connection(ldap3, server, **kwargs)
     conn.open()
     if starttls and not use_ssl:
         if not conn.start_tls():

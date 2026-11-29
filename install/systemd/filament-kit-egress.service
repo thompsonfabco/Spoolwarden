@@ -1,0 +1,23 @@
+[Unit]
+Description=Spoolwarden Enterprise: rewrite the kit service's egress drop-in from the endpoints' current addresses
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# root: it writes /etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf and restarts the kit service
+# when the addresses changed (an audit event says which); with nothing changed it writes nothing
+ExecStart=/opt/filament-kit/venv/bin/filament-kit enterprise egress --scheduled
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
