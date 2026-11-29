@@ -51,13 +51,26 @@ class StoreSink(NullSink):
     """The event store itself (the Hub, and the command line as root): errors are logged, never raised."""
 
     def __init__(self, store=None):
-        self.store = store if store is not None else events.store()
+        self._store = store
+
+    @property
+    def store(self):
+        return self._store if self._store is not None else events.store()
+
+    @store.setter
+    def store(self, value) -> None:
+        self._store = value
+
+    @staticmethod
+    def _is_store_error(exc: Exception) -> bool:
+        return type(exc).__module__.startswith("filament_kit.enterprise.store")
 
     def write(self, kind, subject, actor=None, data=None, **kw):
-        if event_kinds.is_security(kind):
-            record_chain_start(self.store, kind)
+        st = self.store
+        if event_kinds.is_security(kind) and not isinstance(st, events.PgEventStore):
+            record_chain_start(st, kind)
         try:
-            return self.store.write(kind, subject, actor or current_actor(), data, **kw)
+            return st.write(kind, subject, actor or current_actor(), data, **kw)
         except events.EventError as e:
             if not event_kinds.is_security(kind) or kind == REJECTED:
                 log.warning("event %s not written: %s", kind, e)
@@ -65,30 +78,43 @@ class StoreSink(NullSink):
             # a security event the store refuses is never dropped in silence: the refusal is itself recorded
             log.error("security event %s refused by the event store: %s", kind, e)
             try:
-                return self.store.write(REJECTED, HUB, HUB, {"rejected": str(kind)[:64], "error": str(e)[:300]})
-            except (events.EventError, OSError) as e2:
+                return st.write(REJECTED, HUB, HUB, {"rejected": str(kind)[:64], "error": str(e)[:300]})
+            except Exception as e2:  # noqa: BLE001
+                if not isinstance(e2, (events.EventError, OSError)) and not self._is_store_error(e2):
+                    raise
                 log.error("the refusal of security event %s could not be recorded either: %s", kind, e2)
                 return None
         except OSError as e:
             log.warning("event %s not written: %s", kind, e)
             return None
+        except Exception as e:  # noqa: BLE001 - PG StoreUnavailable / StoreError (already spooled by PgEventStore)
+            if not self._is_store_error(e):
+                raise
+            log.warning("event %s not written to Enterprise database: %s", kind, e)
+            return None
 
     def next_id(self) -> int:
         try:
             return self.store.last_id() + 1
-        except (events.EventError, OSError):
+        except Exception as e:  # noqa: BLE001
+            if not isinstance(e, (events.EventError, OSError)) and not self._is_store_error(e):
+                raise
             return 0
 
     def is_raised(self, key: str) -> bool:
         try:
             return self.store.is_raised(key)
-        except (events.EventError, OSError):
+        except Exception as e:  # noqa: BLE001
+            if not isinstance(e, (events.EventError, OSError)) and not self._is_store_error(e):
+                raise
             return False
 
     def conditions(self) -> list:
         try:
             return self.store.conditions()
-        except (events.EventError, OSError):
+        except Exception as e:  # noqa: BLE001
+            if not isinstance(e, (events.EventError, OSError)) and not self._is_store_error(e):
+                raise
             return []
 
 

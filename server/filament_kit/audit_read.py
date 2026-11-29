@@ -12,14 +12,20 @@ from __future__ import annotations
 from . import event_kinds
 
 
-def may_read(user: dict | None, *, unlocked: bool = False) -> bool:
-    """True when `user` (a dict with `role`; None: no user signed in) may read security events; with no user, only an
-    unlocked Hub page may. Never raises: an error means no."""
+def may_read(user: dict | object | None, *, unlocked: bool = False) -> bool:
+    """True when `user` (a dict with `role`/`role_id`, or a Principal; None: no user signed in) may read security
+    events; with no user, only an unlocked Hub page may. Never raises: an error means no."""
     if user is None:
         return bool(unlocked)
     try:
+        if isinstance(user, dict):
+            role = str(user.get("role") or user.get("role_id") or "")
+        else:
+            role = str(getattr(user, "role_id", None) or getattr(user, "role", None) or "")
+        if not role:
+            return False
         from .enterprise import rbac
-        return bool(rbac.allows(str(user.get("role") or ""), "enterprise.audit", rbac.RO))
+        return bool(rbac.allows(role, "enterprise.audit", rbac.RO))
     except Exception:  # noqa: BLE001 - a role that cannot be checked reads nothing
         return False
 
@@ -28,13 +34,31 @@ def hidden(kind) -> bool:
     return event_kinds.is_security(str(kind or ""))
 
 
+def is_hidden_record(record) -> bool:
+    """True when an event dict or PostgreSQL EventRecord must be hidden from callers without audit rights (F-076)."""
+    if isinstance(record, dict):
+        if record.get("security") is True:
+            return True
+        return hidden(record.get("kind"))
+    if getattr(record, "security", False):
+        return True
+    return hidden(getattr(record, "kind", None))
+
+
+def filter_records(records: list, audit) -> list:
+    """Return `records` with security events removed unless `audit` grants security-event visibility (F-076)."""
+    if shows_security(audit):
+        return list(records)
+    return [r for r in records if not is_hidden_record(r)]
+
+
 def strip(res):
     """`res` (an events answer: `events` and `conditions` lists) without the security events; other values as they are."""
     if not isinstance(res, dict):
         return res
     for key in ("events", "conditions"):
         if isinstance(res.get(key), list):
-            res[key] = [e for e in res[key] if not hidden((e or {}).get("kind") if isinstance(e, dict) else None)]
+            res[key] = [e for e in res[key] if not is_hidden_record(e)]
     return res
 
 
