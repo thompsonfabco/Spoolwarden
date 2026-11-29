@@ -2534,7 +2534,9 @@ def _dt_ts(val) -> float | None:
 
 
 def _user_rec_dict(rec, *, mfa_enrolled: bool = False) -> dict:
-    ext = f"{rec.issuer}|{rec.subject}" if rec.issuer and rec.subject else (rec.subject or "")
+    from .enterprise import users as ent_users
+    # the qualified id is built only by enterprise/users.py (one qualification of federated subjects)
+    ext = ent_users.federated_external_id(rec.issuer, rec.subject) if rec.issuer and rec.subject else (rec.subject or "")
     return {
         "id": rec.id,
         "username": rec.username,
@@ -2954,11 +2956,15 @@ def _configured_issuer_for(pol: dict, source: str) -> str:
 
 
 def _split_external_id(source: str, external_id: str, pol: dict) -> tuple[str, str]:
+    """(issuer, subject) of an administrator-entered external id. A qualified id is split by enterprise/users.py
+    (`federated_subject`, the one place that reads `issuer|subject`); a bare one takes the configured issuer."""
+    from .enterprise import users as ent_users
     raw = (external_id or "").strip()
-    if "|" in raw:
-        iss, subj = raw.split("|", 1)
-        if iss.strip() and subj.strip():
-            return iss.strip(), subj.strip()
+    subj = ent_users.federated_subject({"source": source, "external_id": raw})
+    if raw and subj and subj != raw:
+        iss = raw[: len(raw) - len(subj) - 1].strip()
+        if iss and subj.strip():
+            return iss, subj.strip()
     issuer = _configured_issuer_for(pol, source)
     if source in ("saml", "oidc") and raw and not issuer:
         raise Refused(400, f"no {source} issuer is configured for external_id", field="external_id")
