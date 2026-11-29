@@ -45,6 +45,10 @@ MAX_REL = 1024                 # the longest path below a root a backup holds (v
 MAX_TOTAL = 8 * 2**30          # what a zip may unpack to
 CHUNK = 2**20
 UPLOAD = "restore-upload"      # in the state folder: what the setup page received, until the restore job takes it
+# The root helper's own second-factor key and seed store (enterprise/root_mfa.py, group b): root only, never in a
+# backup, never brought back by a restore; this Hub's copy is kept across a restore (_carry_root_mfa).
+ROOT_MFA = "root-mfa"
+ROOT_MFA_FILES = ("mfa.key", "store.xml")
 # Relative to their root: left out of every backup (the zip and the nightly, which install/backup.sh has this module
 # write), and left out of every restore and download too, so a crafted backup cannot bring one back (F-099).
 EXCLUDE = {
@@ -53,7 +57,7 @@ EXCLUDE = {
     # host only by `enterprise key-export` (I14)
     "etc/filament-kit": ("backup_password", "reader-setup.json", "reader-setup.xml", "enterprise/session_seals.xml",
                          "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
-                         "enterprise/key_mode"),
+                         "enterprise/key_mode", ROOT_MFA),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD),
 }
 # The master key's and the key-mode switch's files in every form a writer leaves them (`.new`, a crash's
@@ -1124,6 +1128,35 @@ def _carry_key_mode(kept: bytes | None) -> None:
         log.error("restore: could not put the enterprise key mode back (%s)", e)
 
 
+def _root_mfa_bytes() -> dict[str, bytes]:
+    """This Hub's root MFA key and seed store as they are now (the files that are there)."""
+    out = {}
+    for name in ROOT_MFA_FILES:
+        try:
+            data = bio.read_nofollow(config.paths().etc / ROOT_MFA / name)
+        except OSError as e:
+            log.warning("restore: the root MFA %s could not be read (%s)", name, e)
+            continue
+        if data:
+            out[name] = data
+    return out
+
+
+def _carry_root_mfa(kept: dict[str, bytes]) -> None:
+    """The folder swap took this Hub's root MFA files with the old etc/ (a backup never holds them): put the same bytes
+    back, root only (folder 700, files 600)."""
+    if not kept:
+        return
+    folder = config.paths().etc / ROOT_MFA
+    try:
+        bio.make_dirs(folder, 0o700)
+        for name, data in kept.items():
+            bio.write_atomic(folder / name, data, 0o600)
+        bio.chmod_folder(folder, 0o700)
+    except OSError as e:
+        log.error("restore: could not put the root MFA files back (%s)", e)
+
+
 def _carry_master_key(m: Manifest, kept: bytes | None) -> None:
     """A backup without the master key (a plain zip or nightly leaves it out) keeps this Hub's: the folder swap took it
     away with the old etc/, and without it every enterprise secret and TOTP seed is unreadable (F-041). A backup that
@@ -1343,6 +1376,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         kept_password = _password_bytes()   # a restore never replaces the Hub's backup password (it is not in the backup)
         kept_master_key = _master_key_bytes()   # nor loses the enterprise master key a plain backup leaves out
         kept_key_mode = _key_mode_bytes()       # nor changes where the key is kept (the switch is in no backup)
+        kept_root_mfa = _root_mfa_bytes()       # nor loses the root helper's own MFA key and seeds (in no backup)
         last_event = _last_event_id()       # the ids this Hub has given: the restored store must go on above them
         here = dict(roots())
         folders = {}            # each root folder's owner and mode on this install: the restored one keeps them
@@ -1391,6 +1425,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         _carry_event_ids(last_event)
         _carry_master_key(m, kept_master_key)
         _carry_key_mode(kept_key_mode)
+        _carry_root_mfa(kept_root_mfa)
         _revoke_sessions()
         _audit_restore(audit_before)        # before the services start: to the SIEM that was set before
         if kept_password is not None:       # the folder swap took it away with the old etc/: put the same bytes back

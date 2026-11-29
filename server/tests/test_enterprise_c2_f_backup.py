@@ -768,3 +768,29 @@ def test_r01_a4_a_key_change_is_audited_even_when_the_restart_fails(kit, monkeyp
     assert cli._main(argv) == 1
     assert [(d["setting"], d["state"]) for _k, d in audits] == [want]
     assert "failed" in audits[0][1].get("changes", "")
+
+
+# ---------------------------------------------------------------- the root helper's MFA key and seed store (group b)
+
+
+def test_root_mfa_files_are_in_no_backup_and_a_restore_keeps_this_hubs(kit, tmp_path):
+    folder = kit / "etc" / "root-mfa"
+    folder.mkdir(mode=0o700)
+    for name, data in (("mfa.key", b"HUB-KEY\n"), ("store.xml", b"<root-mfa/>\n"), ("store.lock", b""),
+                       ("store.xml.123.ab.tmp", b"x")):
+        (folder / name).write_bytes(data)
+    names = _unzip_names(backup.create())
+    assert not [n for n in names if "root-mfa" in n], names
+    out = tmp_path / "n.tar.gz"
+    out.write_bytes(b"")
+    backup.nightly_tar(out, tmp_path)
+    with tarfile.open(out) as tf:
+        assert not [n for n in tf.getnames() if "root-mfa" in n]
+    crafted = _craft(backup.create(), {"root-mfa/mfa.key": b"CRAFTED\n", "root-mfa/store.xml": b"<crafted/>\n"})
+    assert {"etc/filament-kit/root-mfa/mfa.key", "etc/filament-kit/root-mfa/store.xml"} <= set(
+        backup.verify(crafted).left_out)
+    assert backup.restore(crafted, yes=True, run=lambda cmd: 0) == 0
+    assert (folder / "mfa.key").read_bytes() == b"HUB-KEY\n", "the restore brought a crafted root MFA key"
+    assert (folder / "store.xml").read_bytes() == b"<root-mfa/>\n"
+    assert stat.S_IMODE(os.stat(folder / "mfa.key").st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700
