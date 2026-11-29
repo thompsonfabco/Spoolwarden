@@ -12,7 +12,7 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from filament_kit import api, cli, config, pairing, setup_helper, setup_page
-from filament_kit.enterprise import ldap_auth, mfa, policy, secrets_store, sessions, users
+from filament_kit.enterprise import ldap_auth, login_gate, mfa, policy, secrets_store, sessions, users
 from filament_kit.spoolman import Spoolman
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
@@ -140,7 +140,7 @@ def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
     tok, _ = sessions.create_session(u, kind="browser", auth_method="saml")
     assert sessions.validate_session(tok)["mfa_enroll_required"] is False
     c = _setup_client()
-    c.cookies.set("fk_session", tok)
+    c.cookies.set(sessions.SESSION_COOKIE, tok)
     r = c.post("/setup/api/auth/mfa/enroll", headers=ORIGIN, json={})
     assert r.status_code == 403, r.text
     assert r.json().get("code") == "mfa_handled_by_idp"
@@ -463,12 +463,12 @@ def test_f047_console_issue_and_enrol(monkeypatch):
     _toggles()
     c = _setup_client()
     admin_tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
-    c.cookies.set("fk_session", admin_tok)
+    c.cookies.set(sessions.SESSION_COOKIE, admin_tok)
     issued = c.post(f"/setup/api/enterprise/users/{lee['id']}/mfa-enrol-code", headers=ORIGIN, json={})
     assert issued.status_code == 200, issued.text
     code = issued.json()["enrol_code"]
     user_tok, _ = sessions.create_session(lee, kind="browser", auth_method="local")
-    c.cookies.set("fk_session", user_tok)
+    c.cookies.set(sessions.SESSION_COOKIE, user_tok)
     assert c.post("/setup/api/auth/mfa/enroll", headers=ORIGIN, json={}).status_code == 403
     r = c.post("/setup/api/auth/mfa/enroll", headers=ORIGIN, json={"enrol_code": code})
     assert r.status_code == 200, r.text
@@ -851,74 +851,167 @@ def test_d10d_create_and_rename_refuse_names_over_the_login_cap():
 
 
 # ---------------------------------------------------------------------------
-# Round 4 (F-039): the account-wide slow-down is served one try at a time per account, never under a global lock
+# Rounds 4-5 (F-039): one try at a time per account, waited for on the event loop (never in the shared thread pool),
+# a bounded queue per account, and the slow-down never under the challenge lock. All asserted by ordering, not time.
 # ---------------------------------------------------------------------------
 
 
-def _admin_under_attack(name: str, password: str, failures: int = 40) -> dict:
-    admin = users.create_user(name, "administrator", password=password)
-    now = time.time()
-    lockouts = _lockouts()
-    lockouts[admin["id"]] = [now - 1000 + i for i in range(failures)]
-    users._write_atomic(users._lockouts_path(), users._render_lockouts_xml(lockouts), 0o640)
-    return admin
+def _asgi_post(app, ip: str, path: str, body: dict, headers: dict | None = None):
+    """One request through the app on the current event loop (so every request shares one thread pool)."""
+    import httpx
+
+    async def go():
+        transport = httpx.ASGITransport(app=app, client=(ip, 1234))
+        async with httpx.AsyncClient(transport=transport, base_url="https://workshop-hub:8710") as c:
+            return await c.post(path, json=body, headers=headers or {})
+
+    return go()
 
 
-def test_z1_parallel_console_tries_from_many_networks_are_served_one_at_a_time(monkeypatch):
-    """Before: 12 parallel tries from 12 networks all slept at once (3.7 s for 12 x 3 s); now >= 11 x the delay."""
-    monkeypatch.setattr(users, "ADMIN_TARPIT_STEP_S", 0.1)
-    monkeypatch.setattr(users, "ADMIN_TARPIT_CAP_S", 0.3)
+def test_z2_a_queue_at_one_admin_never_holds_the_thread_pool(api_app, monkeypatch):
+    """Before: 45 parallel logins at one slowed admin each waited for the account inside a worker thread, so an
+    unrelated user's login could not get a thread until they drained."""
+    import asyncio
+
     _toggles()
-    _admin_under_attack("boss3", "Tq7-zebra-lantern-95")
-    reached: list[int] = []
+    users.create_user("boss5", "administrator", password="Tq7-zebra-lantern-97")
+    users.create_user("olive", "operator", password="Rk3-mango-quarry-62")
+    release = threading.Event()
+    probe = {"inside": 0, "peak": 0, "entries": 0}
+    guard = threading.Lock()
+    real = users.authenticate_local
 
-    def wrong(req):
-        reached.append(1)
+    def held_verify(username, password, *a, **kw):
+        if (username or "").strip().lower() == "boss5":
+            with guard:
+                probe["inside"] += 1
+                probe["entries"] += 1
+                probe["peak"] = max(probe["peak"], probe["inside"])
+            try:
+                release.wait(20)
+            finally:
+                with guard:
+                    probe["inside"] -= 1
+        return real(username, password, *a, **kw)
+
+    monkeypatch.setattr(users, "authenticate_local", held_verify)
+
+    async def main():
+        admin_tries = [asyncio.ensure_future(_asgi_post(api_app, f"10.{i}.0.5", "/api/auth/login",
+                                                        {"username": "boss5", "password": "wrong-password-1"}))
+                       for i in range(45)]
+        for _ in range(500):
+            if probe["inside"]:
+                break
+            await asyncio.sleep(0.01)
+        other = await asyncio.wait_for(_asgi_post(api_app, "10.200.0.5", "/api/auth/login",
+                                                  {"username": "olive", "password": "Rk3-mango-quarry-62"}), 20)
+        admin_still_held = not release.is_set() and probe["inside"] == 1
+        release.set()
+        return other, admin_still_held, await asyncio.gather(*admin_tries)
+
+    other, admin_still_held, results = asyncio.run(main())
+    assert other.status_code == 200, other.text
+    assert admin_still_held, "the unrelated login waited for the admin's queue"
+    assert probe["peak"] == 1
+    assert {r.status_code for r in results} == {401}
+    refused = [r for r in results if "retry-after" in r.headers]
+    assert len(refused) >= 45 - 1 - login_gate.MAX_WAITING_PER_ACCOUNT
+    assert all(r.json()["error"] == "invalid_credentials" for r in results)
+
+
+def test_z2_console_parallel_tries_one_verifier_at_a_time_and_a_bounded_queue():
+    """12 parallel console tries at one admin from 12 networks: one in the verifier at a time; past the queue cap the
+    rest get the wrong-password answer at once."""
+    import asyncio
+
+    _toggles()
+    users.create_user("boss6", "administrator", password="Tq7-zebra-lantern-98")
+    go = threading.Event()
+    probe = {"inside": 0, "peak": 0, "entries": 0}
+    guard = threading.Lock()
+
+    def verify(req):
+        with guard:
+            probe["inside"] += 1
+            probe["entries"] += 1
+            probe["peak"] = max(probe["peak"], probe["inside"])
+        try:
+            go.wait(20)
+        finally:
+            with guard:
+                probe["inside"] -= 1
         return {"ok": False, "status": 401, "error": "Invalid username or password"}
 
-    helper = _RealHelper(verify_hook=wrong)
-    clients = [_setup_client(f"192.168.{20 + i}.5", helper=helper) for i in range(12)]
-    start = threading.Barrier(12)
-    done: list[float] = []
+    page = setup_page.SetupPage(helper=_RealHelper(verify_hook=verify), hosts=lambda: {"workshop-hub"})
+    app = Starlette(routes=page.routes())
 
-    def run(c):
-        start.wait()
-        c.post("/auth/login", headers=ORIGIN, json={"username": "boss3", "password": "wrong-password-1"})
-        done.append(time.monotonic())
+    async def main():
+        tries = [asyncio.ensure_future(_asgi_post(app, f"192.168.{40 + i}.5", "/auth/login",
+                                                  {"username": "boss6", "password": "wrong-password-1"}, ORIGIN))
+                 for i in range(12)]
+        refused_early = 0
+        for _ in range(1000):
+            refused_early = sum(1 for t in tries if t.done())
+            if refused_early >= 12 - 1 - login_gate.MAX_WAITING_PER_ACCOUNT:
+                break
+            await asyncio.sleep(0.01)
+        go.set()
+        return refused_early, await asyncio.gather(*tries)
 
-    t0 = time.monotonic()
-    threads = [threading.Thread(target=run, args=(c,)) for c in clients]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(60)
-    assert len(reached) == 12
-    assert max(done) - t0 >= 11 * 0.3, max(done) - t0
+    refused_early, results = asyncio.run(main())
+    assert refused_early == 12 - 1 - login_gate.MAX_WAITING_PER_ACCOUNT
+    assert probe["peak"] == 1
+    assert probe["entries"] == 1 + login_gate.MAX_WAITING_PER_ACCOUNT
+    assert {r.status_code for r in results} == {401}
+    assert {r.json()["error"] for r in results} == {"Invalid username or password"}
 
 
 @pytest.mark.parametrize("route", ["api", "console"])
-def test_z1_one_admins_slow_down_does_not_stall_another_users_mfa(api_app, monkeypatch, route):
-    """Before: the MFA routes slept the admin's slow-down under the process-wide challenge lock, stalling user B."""
-    monkeypatch.setattr(users, "ADMIN_TARPIT_STEP_S", 0.1)
-    monkeypatch.setattr(users, "ADMIN_TARPIT_CAP_S", 1.0)
+def test_z2_user_b_mfa_completes_while_admin_a_is_held_in_its_slow_down(api_app, monkeypatch, route):
+    """Admin A is held inside its slow-down; user B's MFA verification finishes meanwhile (no global stall)."""
+    import asyncio
+
     _toggles()
-    a = _admin_under_attack("boss4", "Tq7-zebra-lantern-96")
+    a = users.create_user("boss7", "administrator", password="Tq7-zebra-lantern-99")
     a_secret = _enrol(a["id"])
-    b = users.create_user("bea", "operator", password="Cw7-linen-harbor-40")
+    b = users.create_user("bert", "operator", password="Cw7-linen-harbor-41")
     b_secret = _enrol(b["id"])
     tok_a = sessions.create_mfa_challenge(users.get_user(a["id"]), "local")
     tok_b = sessions.create_mfa_challenge(users.get_user(b["id"]), "local")
+    a_inside = threading.Event()
+    release = threading.Event()
+    real_slow = login_gate.slow_down
+
+    async def held_slow_down(name, seconds):
+        if (name or "").lower() == "boss7":
+            a_inside.set()
+            import anyio
+            await anyio.to_thread.run_sync(release.wait, 20)
+            return
+        await real_slow(name, seconds)
+
+    monkeypatch.setattr(login_gate, "slow_down", held_slow_down)
     if route == "api":
-        ca, cb = _api_client(api_app, "192.168.30.1"), _api_client(api_app, "192.168.31.1")
-        path, hdr = "/api/auth/mfa/verify", {}
+        app, path, hdr = api_app, "/api/auth/mfa/verify", {}
     else:
-        ca, cb = _setup_client("192.168.30.1"), _setup_client("192.168.31.1")
-        path, hdr = "/auth/mfa/verify", ORIGIN
-    slow = threading.Thread(target=lambda: ca.post(path, headers=hdr, json={"mfa_token": tok_a, "code": _wrong_code(a_secret)}))
-    slow.start()
-    time.sleep(0.25)
-    t0 = time.monotonic()
-    cb.post(path, headers=hdr, json={"mfa_token": tok_b, "code": _wrong_code(b_secret)})
-    took = time.monotonic() - t0
-    slow.join(30)
-    assert took < 0.5, took
+        page = setup_page.SetupPage(helper=_RealHelper(), hosts=lambda: {"workshop-hub"})
+        app, path, hdr = Starlette(routes=page.routes()), "/auth/mfa/verify", ORIGIN
+
+    async def main():
+        ta = asyncio.ensure_future(_asgi_post(app, "192.168.50.1", path,
+                                              {"mfa_token": tok_a, "code": _wrong_code(a_secret)}, hdr))
+        for _ in range(1000):
+            if a_inside.is_set():
+                break
+            await asyncio.sleep(0.01)
+        rb = await asyncio.wait_for(_asgi_post(app, "192.168.51.1", path,
+                                               {"mfa_token": tok_b, "code": _wrong_code(b_secret)}, hdr), 20)
+        b_done_while_a_held = a_inside.is_set() and not release.is_set()
+        release.set()
+        return rb, b_done_while_a_held, await ta
+
+    rb, b_done_while_a_held, ra = asyncio.run(main())
+    assert rb.status_code == 401
+    assert b_done_while_a_held
+    assert ra.status_code == 401

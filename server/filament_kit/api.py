@@ -467,6 +467,14 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     return None
 
 
+def _gate_full(resp: JSONResponse) -> JSONResponse:
+    """A try refused because too many already wait for its account: the wrong-secret answer, plus when to retry."""
+    from .enterprise import users as ent_users
+
+    resp.headers["Retry-After"] = str(max(1, int(math.ceil(ent_users.ADMIN_TARPIT_CAP_S))))
+    return resp
+
+
 def _call_setup_helper(req: dict) -> dict | None:
     """Call the root setup helper over setup.sock if reachable; return None in unit tests without helper."""
     sock_path = Path(os.environ.get("FK_SETUP_SOCKET", "/run/filament-kit-setup/setup.sock"))
@@ -1581,7 +1589,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                         raise enterprise.users.AuthError("Invalid username or password", reason="admin_ip_denied")
                     try:
                         with enterprise.users.account_lock(uname):
-                            user = enterprise.users.authenticate_local(uname, password, policy=pol, client=client_ip)
+                            user = enterprise.users.authenticate_local(
+                                uname, password, policy=pol, client=client_ip, tarpit=False,
+                            )
                         if user.pop("mfa_marker_current", True) is False:
                             # the MFA marker lives in /etc, which only the root helper writes: its own password check
                             # of this login writes it, as a Setup Console login does
@@ -1606,6 +1616,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     auth_method = "ldap"
                     ext, ldap_reservations = enterprise.users.authenticate_ldap_locked(
                         uname, password, ldap_cfg, bind_pw=bind_pw, ca_pem=ca_pem, policy=pol, client=client_ip,
+                        tarpit=False,
                     )
                     if ldap_cfg.get("jit_provision", True):
                         user = enterprise.users.upsert_external_user(
@@ -1700,8 +1711,15 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 out["must_change_password"] = True
             return out
 
+        from .enterprise import login_gate
         try:
-            res = await run_in_threadpool(_do_login)
+            # one try at a time per account, waited for on the event loop (no worker thread held while waiting)
+            async with login_gate.account_gate(username):
+                delay = await run_in_threadpool(lambda: enterprise.users.tarpit_seconds(name=username))
+                await login_gate.slow_down(username, delay)
+                res = await run_in_threadpool(_do_login)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password"))
         except demo.DemoError as e:
             return _err(409, e.code, e.message)
         except Exception as e:  # noqa: BLE001 - auth errors return 401
@@ -1752,13 +1770,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                     headers={"Retry-After": str(retry_after)},
                 )
             tok = mfa_token.strip()
-            # the account's lock (not the challenge lock every user needs) is held across the slow-down and the check
+            # the account's gate (async, in the route) and lock are held across the check, never the challenge lock
             pre = enterprise.sessions.peek_mfa_challenge(tok)
-            pre_user = enterprise.users.get_user_internal(pre["user_id"]) if pre is not None else None
             acct_lock = enterprise.users.account_lock(pre["username"]) if pre is not None else contextlib.nullcontext()
             with acct_lock:
-                if pre_user is not None and enterprise.rbac.is_admin_role(pre_user.get("role", "")):
-                    enterprise.users.tarpit_wait(pre_user["id"], policy=pol)
                 with enterprise.mfa._MFA_CHALLENGE_LOCK:
                     challenge = enterprise.sessions.peek_mfa_challenge(tok)
                     if challenge is None:
@@ -1870,7 +1885,18 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 out["must_change_password"] = True
             return out
 
-        res = await run_in_threadpool(_do_mfa_verify)
+        from .enterprise import login_gate
+        pre = await run_in_threadpool(enterprise.sessions.peek_mfa_challenge, mfa_token.strip())
+        try:
+            # one verification at a time per account, waited for on the event loop; the administrator slow-down is
+            # slept here, never under the challenge lock every user's verification needs
+            async with (login_gate.account_gate(pre["username"]) if pre is not None else contextlib.nullcontext()):
+                if pre is not None:
+                    delay = await run_in_threadpool(lambda: enterprise.users.tarpit_seconds(user_id=pre["user_id"]))
+                    await login_gate.slow_down(pre["username"], delay)
+                res = await run_in_threadpool(_do_mfa_verify)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_mfa_code", "invalid MFA code"))
         if isinstance(res, JSONResponse):
             return res
         return JSONResponse(res)

@@ -135,6 +135,8 @@ _DUMMY_HASH: str | None = None
 _AUTH_USER_LOCKS_MAX = 4096
 _AUTH_USER_LOCKS_GUARD = threading.Lock()
 _AUTH_USER_LOCKS: dict[str, threading.Lock] = {}
+_SLOT_LOCKS_GUARD = threading.Lock()
+_SLOT_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _auth_lock_for(clean_username: str) -> threading.Lock:
@@ -696,24 +698,41 @@ def account_lock(name: str) -> threading.Lock:
     parallel tries against one account (from any number of networks) are verified one after another. Keyed on the
     lower-cased login name; separate from `authenticate_local`'s own lock, so a caller may hold it around that call
     (or around the root helper's, which takes that lock itself when it runs in the same process)."""
-    return _auth_lock_for("slot:" + _strip_ctrl(name).strip().lower())
+    key = _strip_ctrl(name).strip().lower()
+    with _SLOT_LOCKS_GUARD:
+        lock = _SLOT_LOCKS.get(key)
+        if lock is None:
+            if len(_SLOT_LOCKS) >= _AUTH_USER_LOCKS_MAX:
+                for k in [k for k, v in _SLOT_LOCKS.items() if not v.locked()]:
+                    del _SLOT_LOCKS[k]
+            lock = threading.Lock()
+            _SLOT_LOCKS[key] = lock
+        return lock
 
 
-def tarpit_wait(key: str, *, policy: dict | None = None) -> None:
-    """Sleep an administrator's account-wide slow-down for `key` (call it holding `account_lock`, and never under a
-    lock other accounts need)."""
+def tarpit_seconds(*, name: str = "", user_id: str = "", policy: dict | None = None) -> float:
+    """The account-wide slow-down owed before the next try at an administrator account (by login name or id); 0 for
+    any other account. The caller sleeps it on the event loop inside the account's gate (`login_gate`)."""
+    clean = _strip_ctrl(name).strip().lower()
+    keys: list[str] = []
+    for u in _load_merged_users():
+        if (user_id and u["id"] == user_id) or (clean and u["username"].lower() == clean):
+            if _is_admin_role(u.get("role", "")):
+                keys.append(u["id"])
+                keys.append(lockout_key_for_name(u["username"]))
+    if not keys:
+        return 0.0
     lock_max, lock_window = _lock_limits(policy)
     path = _lockouts_path()
     try:
         with _locked_file(path, readonly=True):
             lockouts = _load_lockouts(path, writable=False)
     except OSError:
-        return
+        return 0.0
     now = time.time()
-    fails = [t for t in lockouts.get(key, []) if t > now - _horizon(lock_window, admin=True)]
-    delay = _tarpit_s(len(fails), lock_max)
-    if delay > 0:
-        time.sleep(delay)
+    horizon = _horizon(lock_window, admin=True)
+    worst = max(len([t for t in lockouts.get(k, []) if t > now - horizon]) for k in keys)
+    return _tarpit_s(worst, lock_max)
 
 
 def refund_attempt(key: str, stamp: float | None, *, clear: bool = False, client: str = "") -> None:
@@ -758,6 +777,7 @@ def authenticate_ldap_locked(
     ca_pem: str = "",
     policy: dict | None = None,
     client: str = "",
+    tarpit: bool = True,
 ) -> tuple[dict, list[tuple[str, float]]]:
     """An LDAP sign-in under the Hub's own lockout; returns `(directory entry, reservations)`.
 
@@ -777,7 +797,7 @@ def authenticate_ldap_locked(
         held: list[threading.Lock] = []
         try:
             return _authenticate_ldap_locked(
-                username, password, cfg, bind_pw, ca_pem, policy, client, merged, clean_name, held, ldap_auth,
+                username, password, cfg, bind_pw, ca_pem, policy, client, merged, clean_name, held, ldap_auth, tarpit,
             )
         finally:
             for lock in held:
@@ -785,13 +805,15 @@ def authenticate_ldap_locked(
 
 
 def _authenticate_ldap_locked(
-    username, password, cfg, bind_pw, ca_pem, policy, client, merged, clean_name, held, ldap_auth,
+    username, password, cfg, bind_pw, ca_pem, policy, client, merged, clean_name, held, ldap_auth, tarpit=True,
 ) -> tuple[dict, list[tuple[str, float]]]:
     name_admin = any(u["username"].lower() == clean_name and _is_admin_role(u.get("role", "")) for u in merged)
     name_key = lockout_key_for_name(username)
     reservations: list[tuple[str, float]] = []
     try:
-        reservations.append((name_key, reserve_attempt(name_key, admin=name_admin, policy=policy, client=client)))
+        reservations.append((name_key, reserve_attempt(
+            name_key, admin=name_admin, policy=policy, client=client, sleep=tarpit,
+        )))
     except AuthError:
         dummy_verify(password)
         raise
@@ -809,7 +831,9 @@ def _authenticate_ldap_locked(
             for u in merged
         )
         try:
-            reservations.append((dn_key, reserve_attempt(dn_key, admin=dn_admin, policy=policy, client=client)))
+            reservations.append((dn_key, reserve_attempt(
+                dn_key, admin=dn_admin, policy=policy, client=client, sleep=tarpit,
+            )))
         except AuthError:
             refund_attempt(name_key, reservations[0][1], client=client)
             dummy_verify(password)
@@ -1233,6 +1257,7 @@ def authenticate_local(
     record_lockout: bool = True,
     check_lockout: bool = True,
     client: str = "",
+    tarpit: bool = True,
 ) -> dict:
     """Authenticate a local user with constant-time dummy verification and per-user lockout.
 
@@ -1299,7 +1324,7 @@ def authenticate_local(
             if record_lockout:
                 try:
                     stamp = reserve_attempt(
-                        user_id, admin=is_admin, policy=pol, legacy_fails=legacy_fails, client=client,
+                        user_id, admin=is_admin, policy=pol, legacy_fails=legacy_fails, client=client, sleep=tarpit,
                     )
                 except AuthError:
                     fail_reason = "locked"
