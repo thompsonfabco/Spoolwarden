@@ -120,7 +120,7 @@ assert "psycopg" not in sys.modules
     proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
 
-    conninfo = f"host={pg_cluster.socket_dir} port={pg_cluster.port} user=postgres dbname=postgres"
+    conninfo = f"host={pg_cluster.connect_host} port={pg_cluster.port} user=postgres dbname=postgres"
     with psycopg.connect(conninfo) as conn:
         rows = conn.execute(
             "SELECT application_name FROM pg_stat_activity WHERE application_name LIKE 'spoolwarden-%'"
