@@ -201,7 +201,10 @@ def _ldap_on(**ldap) -> dict:
 
 
 def _ldap_user(dn: str = KIM_DN, username: str = "kim", cfg: dict | None = None) -> tuple[dict, str]:
-    ext = users.federated_external_id(ldap_auth.server_identity(cfg or LDAP_CFG), dn)
+    """A directory account as sign-in stores it: keyed on the directory plus the DN (F-120). On a tree from before
+    that fix (no server_identity) the DN alone, as sign-in stored it then, so the F-070 tests fail there for F-070."""
+    ident = getattr(ldap_auth, "server_identity", None)
+    ext = users.federated_external_id(ident(cfg or LDAP_CFG), dn) if ident else dn
     u = users.upsert_external_user("ldap", ext, username, "viewer")
     tok, _ = sessions.create_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
     return u, tok
@@ -807,6 +810,17 @@ def _oidc_sessions():
     c1, _ = sessions.create_session(users.get_user(ann["id"]), kind="client", auth_method="oidc", oidc_sid="sid-1")
     b2, _ = sessions.create_session(users.get_user(ann["id"]), kind="browser", auth_method="oidc", oidc_sid="sid-2")
     return ann, b1, c1, b2
+
+
+def test_f042_a_logout_token_for_sub_revokes_the_users_sessions(idp):
+    """The test reviewer A named: a back-channel logout token for `sub` ends that user's sessions and client tokens.
+    Before, no endpoint took it and the tokens lived until expiry."""
+    ann = users.upsert_external_user("oidc", users.federated_external_id(ISS, "sub-ann"), "ann", "viewer")
+    browser, _ = sessions.create_session(users.get_user(ann["id"]), kind="browser", auth_method="oidc")
+    client, _ = sessions.create_session(users.get_user(ann["id"]), kind="client", auth_method="oidc")
+    r = _post_logout(_client(), _logout_token(idp, sid=None))
+    assert r.status_code == 200, r.text
+    assert sessions.validate_session(browser) is None and sessions.validate_session(client) is None
 
 
 def test_f042_logout_token_for_sub_and_sid_ends_that_provider_session(idp, emitted):
