@@ -775,6 +775,10 @@ def idp(monkeypatch):
             return {"keys": [jwk]}
         raise oidc_auth.OidcError(f"unexpected fetch {url}")
     monkeypatch.setattr(oidc_auth, "_fetch_json", fetch)
+    # the policy keeps only the issuer: the keys' address comes from discovery, as against a real provider
+    monkeypatch.setattr(oidc_auth, "discover", lambda issuer_url, ca_pem="", **kw: {
+        "issuer": ISS, "authorization_endpoint": f"{ISS}/auth", "token_endpoint": f"{ISS}/token",
+        "jwks_uri": f"{ISS}/jwks"})
     return SimpleNamespace(priv=priv, jwk=jwk, fetched=fetched)
 
 
@@ -810,6 +814,7 @@ def test_f042_logout_token_for_sub_and_sid_ends_that_provider_session(idp, emitt
     r = _post_logout(_client(), _logout_token(idp))
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "no-store"
+    assert idp.fetched == [f"{ISS}/jwks"]
     assert sessions.validate_session(b1) is None and sessions.validate_session(c1) is None
     assert sessions.validate_session(b2) is not None                # another provider session of the same user
     assert ("enterprise.session_revoked",
