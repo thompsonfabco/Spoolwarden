@@ -592,8 +592,18 @@ def _as_root(monkeypatch):
     calls = []
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(os, "chown", lambda p, u, g, **kw: calls.append((os.fspath(p), u, g)), raising=False)
-    monkeypatch.setattr(os, "fchown", lambda fd, u, g: calls.append(("<open temp file>", u, g)), raising=False)
+    monkeypatch.setattr(os, "fchown", lambda fd, u, g: calls.append((_fd_name(fd), u, g)), raising=False)
     return calls
+
+
+def _fd_name(fd) -> str:
+    """What an fchown changes: a temp file (before its rename), else the file or folder the descriptor names (root now
+    hands locks and new folders over through descriptors, never by name)."""
+    try:
+        name = os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return "<open temp file>"
+    return "<open temp file>" if name.endswith(".tmp") else name
 
 
 def test_new_state_dirs_and_usage_log_go_to_the_state_owner(env, monkeypatch):
