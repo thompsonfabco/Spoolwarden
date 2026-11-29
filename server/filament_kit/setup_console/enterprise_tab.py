@@ -728,7 +728,7 @@ def routes(page) -> list[tuple]:
             "active": active,
         })
         if active is False or role is not None:
-            await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
+            await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "updated", "role": role or ""})
         page.audit(request, f"enterprise user {uid} updated")
         return {"ok": True, "user": r.get("user")}
@@ -745,7 +745,7 @@ def routes(page) -> list[tuple]:
             "user_id": uid,
             "password": password,
         })
-        await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
+        await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
         if hasattr(users, "clear_user_fails"):
             await anyio.to_thread.run_sync(users.clear_user_fails, uid)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "password_changed", "role": ""})
@@ -762,7 +762,7 @@ def routes(page) -> list[tuple]:
             "code": body.get("code", ""),
             "user_id": uid,
         })
-        await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
+        await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "deleted", "role": ""})
         page.audit(request, f"enterprise user {uid} deleted")
         return {"ok": True}
@@ -876,7 +876,7 @@ def routes(page) -> list[tuple]:
     async def sessions_list(request, body):
         if demo.is_on():
             return {"sessions": []}
-        sess_list = await anyio.to_thread.run_sync(sessions.list_sessions)
+        sess_list = await page.code_tx(request, lambda tx: sessions.list_sessions(tx=tx), write=False)
         return {"sessions": sess_list}
 
     async def sessions_revoke(request, body):
@@ -891,7 +891,7 @@ def routes(page) -> list[tuple]:
         # F-002: the root seal of that session goes first (while the caller's own session still stands), or a
         # rewritten record would regain root operations
         await page._helper({"op": "session_seals_drop", "session_ids": [sid], "code": body.get("code", "")})
-        await anyio.to_thread.run_sync(sessions.revoke_session, sid)
+        await page.code_tx(request, lambda tx: sessions.revoke_session(sid, tx=tx))
         _emit(
             "enterprise.session_revoked",
             {"type": "hub", "id": sid},
@@ -920,7 +920,7 @@ def routes(page) -> list[tuple]:
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
         r = await page._helper({"op": "enterprise_mfa_reset", "code": body.get("code", ""), "user_id": uid})
-        await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
+        await page.code_tx(request, lambda tx: sessions.revoke_user_sessions(uid, tx=tx))
         pub_user = r.get("user") or await anyio.to_thread.run_sync(users.get_user, uid)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_reset", "role": ""})
         page.audit(request, f"enterprise user {uid} MFA reset")
