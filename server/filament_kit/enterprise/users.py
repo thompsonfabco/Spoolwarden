@@ -471,6 +471,17 @@ def _active_admin_count(users: list[dict], *, exclude_id: str | None = None) -> 
     )
 
 
+def _require_admin_login_path(remaining: list[dict]) -> None:
+    """Refuse a change that would leave no active administrator able to sign in under the current policy."""
+    from .policy import admin_login_path_exists
+
+    toggles = load_policy()["toggles"]
+    if toggles.get("multiuser_login") and not toggles.get("setup_code_fallback") and not admin_login_path_exists(
+        toggles, remaining
+    ):
+        raise UserError("Cannot leave no active administrator who can sign in with an enabled method")
+
+
 def list_users() -> list[dict]:
     """Return all user accounts (without password hashes)."""
     return [_public_user(u) for u in _load_merged_users()]
@@ -598,6 +609,8 @@ def update_user(
         will_be_active_admin = new_active and new_role == "administrator"
         if was_active_admin and not will_be_active_admin and _active_admin_count(merged_for_admin, exclude_id=user_id) == 0:
             raise UserError("Cannot demote or disable the last active administrator")
+        if was_active_admin and not will_be_active_admin:
+            _require_admin_login_path([u for u in merged_for_admin if u["id"] != user_id])
         role_changed = new_role != found["role"]
         if found["active"] and not new_active:
             found["disabled_by"] = _strip_ctrl(disabled_by) or "hub"
@@ -681,6 +694,8 @@ def delete_user(user_id: str) -> None:
             merged = _read_users_file(etc_path) + ext_users
             if target["active"] and target["role"] == "administrator" and _active_admin_count(merged, exclude_id=user_id) == 0:
                 raise UserError("Cannot delete the last active administrator")
+            if target["active"] and target["role"] == "administrator":
+                _require_admin_login_path([u for u in merged if u["id"] != user_id])
             ext_users = [u for u in ext_users if u["id"] != user_id]
             _write_atomic(ext_path, _render_users_xml(ext_users), 0o640)
     else:
@@ -693,6 +708,8 @@ def delete_user(user_id: str) -> None:
                 merged = etc_users + _read_users_file(ext_path)
                 if target["active"] and target["role"] == "administrator" and _active_admin_count(merged, exclude_id=user_id) == 0:
                     raise UserError("Cannot delete the last active administrator")
+                if target["active"] and target["role"] == "administrator":
+                    _require_admin_login_path([u for u in merged if u["id"] != user_id])
                 etc_users = [u for u in etc_users if u["id"] != user_id]
                 _write_atomic(etc_path, _render_users_xml(etc_users), 0o640)
         except OSError as exc:
@@ -1023,14 +1040,11 @@ def federated_external_id(issuer: str, subject: str) -> str:
     return f"{(issuer or '').strip()}|{(subject or '').strip()}"
 
 
-def _jit_role_keeping_last_admin(found: dict, new_role: str, merged: list[dict]) -> str:
-    """The role an SSO login writes, except that it never demotes the last active administrator."""
-    if (
-        found.get("active", True)
-        and found.get("role") == "administrator"
-        and new_role != "administrator"
-        and _active_admin_count(merged, exclude_id=found["id"]) == 0
-    ):
+def _jit_role_kept_if_admin(found: dict, new_role: str) -> str:
+    """The role an SSO login writes. An admin-class role given on the Hub is kept: the IdP mapping can never grant
+    one, so it never takes one away either (only the Hub demotes an administrator). This keeps every active
+    SSO administrator a real sign-in path, which is what `policy.admin_login_path_exists` counts."""
+    if found.get("role") and _is_admin_role(found["role"]):
         return found["role"]
     return new_role
 
@@ -1113,9 +1127,7 @@ def upsert_external_user(
                 ):
                     raise UserError("Username already belongs to a different account")
                 etc_target["username"] = clean_user
-                etc_target["role"] = _jit_role_keeping_last_admin(
-                    etc_target, clean_role or etc_target["role"], etc_users + ext_users
-                )
+                etc_target["role"] = _jit_role_kept_if_admin(etc_target, clean_role or etc_target["role"])
                 if clean_display:
                     etc_target["display_name"] = clean_display
                 if clean_email:
@@ -1136,7 +1148,7 @@ def upsert_external_user(
         if target is not None:
             if not target["active"]:
                 raise AuthError("Account is disabled")
-            new_role = _jit_role_keeping_last_admin(target, clean_role or target["role"], etc_users + ext_users)
+            new_role = _jit_role_kept_if_admin(target, clean_role or target["role"])
             if new_role != target["role"] and _is_admin_role(new_role):
                 raise UserError("SSO JIT cannot provision administrator accounts")
             if clean_user.lower() != target["username"].lower() and (

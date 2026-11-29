@@ -160,6 +160,9 @@ def _sync_ldap_users(pol: dict) -> int:
                         {"type": "hub", "id": user.get("username") or user["id"]},
                         {"target": user.get("username") or user["id"], "action": "ldap_sync_admin_refused", "role": new_role},
                     )
+                elif new_role and new_role != user.get("role") and rbac.is_admin_role(user.get("role") or ""):
+                    # An admin-class role given on the Hub is only taken away on the Hub (as at SSO sign-in).
+                    log.info("Scheduled LDAP sync keeps the Hub-given role of %s", user.get("username"))
                 elif new_role and new_role != user.get("role"):
                     try:
                         users.update_user(user["id"], role=new_role)

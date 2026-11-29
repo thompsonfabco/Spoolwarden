@@ -299,9 +299,9 @@ def test_sso_login_keeps_last_admin_role():
     again = users.upsert_external_user("oidc", "https://idp.example|sub-ann", "ann", "operator")
     assert again["role"] == "administrator"
     assert users.get_user(u["id"])["role"] == "administrator"
-    # with another administrator present the IdP-mapped role applies as before
+    # with another administrator present the Hub-given admin role is still kept (only the Hub demotes)
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    assert users.upsert_external_user("oidc", "https://idp.example|sub-ann", "ann", "operator")["role"] == "operator"
+    assert users.upsert_external_user("oidc", "https://idp.example|sub-ann", "ann", "operator")["role"] == "administrator"
 
 
 # ---------------------------------------------------------------------------
@@ -784,3 +784,51 @@ def test_all_rw_role_cannot_turn_a_role_into_an_admin_class_role():
                json={"id": "newadm", "name": "New admins", "sections": {"system": "RW"}})
     assert r.status_code == 403, r.text
     assert rbac.get_role("newadm") is None
+
+
+def _sso_only_policy():
+    pol = policy.load_policy()
+    pol["toggles"].update({"multiuser_login": True, "local_accounts": False, "setup_code_fallback": False,
+                           "saml_sso": True})
+    pol["saml"]["idp_entity_id"] = "https://idp.example/metadata"
+    return pol
+
+
+def test_accepted_sso_only_policy_keeps_its_sso_admin_after_sign_in():
+    users.create_user("boss", "administrator", password=ADMIN_PW)       # local bootstrap admin
+    adm = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
+    users.update_user(adm["id"], role="administrator")
+    pol = _sso_only_policy()
+    policy.validate_policy_change(pol, users.list_users())
+    policy.save_policy(pol)
+    again = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
+    assert again["role"] == "administrator"
+    assert policy.admin_login_path_exists(policy.load_policy()["toggles"], users.list_users())
+
+
+def test_user_changes_may_not_remove_the_last_admin_login_path():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    adm = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
+    users.update_user(adm["id"], role="administrator")
+    policy.save_policy(_sso_only_policy())
+    for change in (lambda: users.update_user(adm["id"], active=False),
+                   lambda: users.update_user(adm["id"], role="viewer"),
+                   lambda: users.delete_user(adm["id"])):
+        with pytest.raises(users.UserError, match="can sign in"):
+            change()
+    assert users.get_user(adm["id"])["role"] == "administrator" and users.get_user(adm["id"])["active"] is True
+    users.update_user(users.get_by_username("boss")["id"], active=False)     # the local admin cannot sign in anyway
+
+
+def test_ldap_sync_keeps_a_hub_given_admin_role(monkeypatch):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["toggles"]["ldap_sso"] = True
+    pol["ldap"].update(_LDAP_CFG)
+    policy.save_policy(pol)
+    u = users.upsert_external_user("ldap", "uid=ola,dc=example,dc=test", "ola", "viewer")
+    users.update_user(u["id"], role="administrator")
+    monkeypatch.setattr(ldap_auth, "sync_user_status",
+                        lambda name, cfg, bind_pw="", ca_pem="", **kw: {"active": True, "role": "viewer"})
+    scheduler._sync_ldap_users(policy.load_policy())
+    assert users.get_user(u["id"])["role"] == "administrator"

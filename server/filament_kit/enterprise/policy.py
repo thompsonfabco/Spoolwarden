@@ -844,6 +844,26 @@ def get_toggles() -> dict[str, bool]:
     return {key: bool(pol["toggles"].get(key, DEFAULTS["toggles"][key])) for key in TOGGLE_KEYS}
 
 
+def admin_login_path_exists(toggles: dict, users: list[dict]) -> bool:
+    """True when some active `administrator` signs in by a method `toggles` leaves on: a local account with
+    local_accounts on, or an LDAP/SAML/OIDC account with that sign-in on (SSO logins and LDAP sync keep an admin
+    role given on the Hub, so such an account stays an administrator)."""
+    login_sources = {
+        src
+        for src, on in (
+            ("local", toggles.get("local_accounts")),
+            ("ldap", toggles.get("ldap_sso")),
+            ("saml", toggles.get("saml_sso")),
+            ("oidc", toggles.get("oidc_sso")),
+        )
+        if on
+    }
+    return any(
+        u.get("active", True) and u.get("role") == "administrator" and (u.get("source") or "local") in login_sources
+        for u in users
+    )
+
+
 def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     """Validate that a proposed policy does not lock out all administrators or disable all auth methods."""
     pol = _normalize_policy(new_policy)
@@ -864,23 +884,13 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     if not toggles["setup_code_fallback"] and not active_admins:
         raise PolicyError("Cannot disable setup_code_fallback without at least one active administrator")
 
-    if toggles["multiuser_login"] and not toggles["setup_code_fallback"]:
-        # Some active administrator must still be able to sign in by a method this policy leaves on.
-        login_sources = {
-            src
-            for src, on in (
-                ("local", toggles["local_accounts"]),
-                ("ldap", toggles["ldap_sso"]),
-                ("saml", toggles["saml_sso"]),
-                ("oidc", toggles.get("oidc_sso")),
-            )
-            if on
-        }
-        if not any((u.get("source") or "local") in login_sources for u in active_admins):
-            raise PolicyError(
-                "Cannot save a policy under which no active administrator can sign in "
-                "(turn on local_accounts or setup_code_fallback, or keep an administrator on an enabled sign-in method)"
-            )
+    if toggles["multiuser_login"] and not toggles["setup_code_fallback"] and not admin_login_path_exists(
+        toggles, active_users
+    ):
+        raise PolicyError(
+            "Cannot save a policy under which no active administrator can sign in "
+            "(turn on local_accounts or setup_code_fallback, or keep an administrator on an enabled sign-in method)"
+        )
 
     from . import rbac
 
