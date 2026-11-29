@@ -196,6 +196,9 @@ def commit_new_kek(new_path: Path) -> None:
         new_kek = _parse_kek_bytes(_read_nofollow(new_path), str(new_path))
         for name, dest, text in plain:
             _write_atomic(dest, (_encrypt_with_kek(new_kek, name, text) + "\n").encode("ascii"), 0o600)
+        from .. import perms, safe_fs
+        if perms.supported() and safe_fs.supported():
+            perms.fix(new_path, perms.key_of(path))     # root-only while it waits; master.key's entry as it becomes it
         os.replace(new_path, path)
 
 

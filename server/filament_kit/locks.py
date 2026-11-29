@@ -1,7 +1,7 @@
 """Locks shared by threads and processes (merge-ops: the `server` and `web` processes write the same inventory).
 
 `ProcessLock` = a `threading.RLock` (threads of one process) plus `fcntl.flock` on a file in the state directory
-(other processes). It is re-entrant within a thread, like the RLock it replaces: the file is locked by the
+(other processes), or on a file its `opener` opens. It is re-entrant within a thread, like the RLock it replaces: the file is locked by the
 outermost acquire only, since a second flock on a new descriptor in the same process would wait on itself.
 Where fcntl is missing (Windows dev PCs) only the in-process part works, as `profiles.builds._locked` does.
 """
@@ -25,8 +25,9 @@ _POLL = 0.05
 class ProcessLock:
     """`path` is a Path or a callable giving one (so FK_STATE is read at lock time, not import time)."""
 
-    def __init__(self, path: Path | Callable[[], Path]):
+    def __init__(self, path: Path | Callable[[], Path], opener: Callable[[Path], object] | None = None):
         self._path = path
+        self._opener = opener    # opens the lock file (default: open_lock in the state directory)
         self._rlock = threading.RLock()
         self._depth = 0          # guarded by _rlock: only the holding thread touches it
         self._fh = None
@@ -51,8 +52,11 @@ class ProcessLock:
 
     def _lock_file(self, blocking: bool, deadline: float | None) -> bool:
         path = self.path()
-        make_state_dir(path.parent)
-        fh = open_lock(path)
+        if self._opener is not None:
+            fh = self._opener(path)
+        else:
+            make_state_dir(path.parent)
+            fh = open_lock(path)
         try:
             if blocking and deadline is None:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX)

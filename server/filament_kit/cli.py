@@ -828,7 +828,8 @@ def write_key(key: str) -> Path:
         else:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
             with os.fdopen(fd, "wb") as fh:
-                os.fchmod(fh.fileno(), 0o640)
+                if not config._give_by_table(dest, fh.fileno()):     # perms.TABLE: root:filament-kit 640
+                    os.fchmod(fh.fileno(), 0o640)
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -6045,6 +6046,7 @@ def write_passphrase(text: str) -> Path:
             fh.write(hashed + "\n")
             fh.flush()
             os.fsync(fh.fileno())
+            config._give_by_table(dest, fh.fileno())     # perms.TABLE: root:filament-kit 640
         os.chmod(tmp, 0o640)          # O_CREAT's mode does not apply to a leftover tmp file
         try:
             shutil.chown(tmp, user="root", group="filament-kit")

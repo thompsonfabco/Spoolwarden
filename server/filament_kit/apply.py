@@ -719,23 +719,13 @@ def _server_setup(ex: _Exec, arg: str) -> None:
         del key
     for f in (etc / "config.json", etc / "config.xml", key_file):
         if f.exists():
-            ex.cmd(["chown", "root:filament-kit", str(f)])
-            ex.cmd(["chmod", "640", str(f)])
+            _own_by_table(ex, f)
     enterprise_dir = etc / "enterprise"
     if enterprise_dir.exists():
-        ex.cmd(["chown", "root:filament-kit", str(enterprise_dir)])
-        ex.cmd(["chmod", "750", str(enterprise_dir)])
+        _own_by_table(ex, enterprise_dir)
         for p in sorted(enterprise_dir.rglob("*")):
-            if p.is_dir():
-                ex.cmd(["chown", "root:filament-kit", str(p)])
-                ex.cmd(["chmod", "750", str(p)])
-            elif p.is_file():
-                if p.name == "csr_key.pem" and p.parent == enterprise_dir:
-                    ex.cmd(["chown", "root:root", str(p)])
-                    ex.cmd(["chmod", "600", str(p)])
-                else:
-                    ex.cmd(["chown", "root:filament-kit", str(p)])
-                    ex.cmd(["chmod", "640", str(p)])
+            if p.is_dir() or p.is_file():
+                _own_by_table(ex, p)
 
     # the setup page's code (setup_code.py): made once, shown at the end (finish) and by `setup-code`
     from . import setup_code
@@ -747,13 +737,30 @@ def _server_setup(ex: _Exec, arg: str) -> None:
         raise ApplyError("certificate not created")
     cert, key_pem = etc / "cert.pem", etc / "key.pem"
     if cert.exists():
-        ex.cmd(["chown", "root:filament-kit", str(cert), str(key_pem)])
-        ex.cmd(["chmod", "644", str(cert)])
-        ex.cmd(["chmod", "640", str(key_pem)])
+        _own_by_table(ex, cert)
+        _own_by_table(ex, key_pem)
 
     port = int(config.load()["port"])
     write_hub_dropin(ex, port)
     write_avahi(ex, port)
+
+
+def _own_by_table(ex: _Exec, path: Path) -> None:
+    """Give a settings file or folder the owner, group and mode perms.TABLE has for it (root-only files stay root's:
+    F-114), through descriptors from the settings folder (perms.fix: never a link or a hard link). A name the table does
+    not have is left as it is, and said."""
+    from . import perms
+    perm = perms.lookup(perms.key_of(path))
+    if perm is None:
+        print(f"note: {path} is not in the owner and mode table; left as it is")
+        return
+    if ex.dry:
+        print(f"would set {perm.owner}:{perm.group} {perm.mode:o} {path}")
+        return
+    try:
+        perms.fix(path)
+    except OSError as e:
+        raise ApplyError(f"cannot set the owner and mode of {path} ({e.strerror or e})") from None
 
 
 def write_hub_dropin(ex: _Exec, port: int) -> None:
