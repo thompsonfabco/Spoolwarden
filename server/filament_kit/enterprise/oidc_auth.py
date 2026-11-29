@@ -1051,9 +1051,9 @@ def process_backchannel_logout(
     """Verify an OIDC back-channel logout token, atomically claim its JTI, and revoke matching sessions.
 
     The token is verified here with the kit's own pinned key fetch (`verify_logout_token`); the JTI claim and the
-    revocation then run in one `signin` transaction. A token naming a `sid` ends that session; one naming only a
-    `sub` ends every session of the OIDC account with that subject at the configured issuer
-    (`api.session_revoke_by_subject`)."""
+    revocation then run in one `signin` transaction (`api.session_revoke_by_subject`), always bound to the configured
+    issuer: `sub` alone ends every session of that OIDC account, `sid` alone the sessions with that sid, and both
+    only that account's sessions with that sid."""
     from .store import get as get_store
     from .store.repos import federation as federation_repo
     from .store.repos import sessions as sessions_repo
@@ -1078,9 +1078,6 @@ def process_backchannel_logout(
         claimed = federation_repo.oidc_jti_claim(tx, jti_hash, until_dt)
         if not claimed:
             raise OidcError("logout token replayed")
-        if claims["sid"]:
-            revoked += sessions_repo.revoke_by_sid(tx, "oidc", claims["sid"])
-        elif claims["sub"]:
-            revoked += sessions_repo.revoke_by_subject(tx, claims["iss"], claims["sub"])
+        revoked += sessions_repo.revoke_by_subject(tx, claims["iss"], claims["sub"], claims["sid"])
 
     return {**claims, "revoked": revoked}
