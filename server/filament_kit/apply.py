@@ -39,6 +39,10 @@ SETUP_TMPFILES_TEXT = "d /run/filament-kit-setup 0750 root filament-kit -\n"
 DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"
 SPOOLMAN_DROPIN = "/etc/systemd/system/spoolman.service.d/kit.conf"
 ENTERPRISE_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"
+# I13 (F-052): every unit that reads or writes enterprise secrets loads the master key as the encrypted credential
+# (enterprise/secrets_store.py) through this drop-in; the root command line decrypts it itself (systemd-creds)
+ENTERPRISE_KEY_UNITS = ("filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service")
+ENTERPRISE_KEY_DROPIN = "/etc/systemd/system/{unit}.d/30-enterprise-master-key.conf"
 _ENTERPRISE_EGRESS_TOGGLES = ("oidc_sso", "acme_enabled", "ldap_sso", "siem_forwarding")
 # station.page_from: which addresses the station's unit admits for its page, besides station.allow
 PAGE_FROM = ("home", "subnets", "allowed")
@@ -433,6 +437,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("remote_off", remote.route_name(cfg)))
     if "enterprise" in on:
         acts.append(A("enterprise_deps"))
+        acts.append(A("enterprise_key_mode"))
     acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
 
@@ -1150,6 +1155,75 @@ def refresh_enterprise_egress(*, run: Callable[[list[str]], None] = run_checked,
     return changed
 
 
+def enterprise_key_dropin_text() -> str:
+    """The drop-in that gives a unit the master key as the encrypted credential (I13)."""
+    from .enterprise import secrets_store
+    text = ("# Written by spoolwarden modules apply: the enterprise master key as an encrypted systemd credential\n"
+            "# (sudo spoolwarden enterprise key-mode file turns it back into the key file)\n"
+            "[Service]\n"
+            f"LoadCredentialEncrypted={secrets_store.CREDENTIAL_NAME}:{secrets_store.credential_path()}\n"
+            f"Environment={secrets_store.MODE_ENV}=credential\n")
+    _check_unit_text(text)
+    return text
+
+
+def _write_enterprise_key_dropins(ex: _Exec, on: bool) -> bool:
+    """Each ENTERPRISE_KEY_UNITS drop-in written (`on`) or removed; True when one changed."""
+    changed = False
+    text = enterprise_key_dropin_text() if on else None
+    for unit in ENTERPRISE_KEY_UNITS:
+        dest = ENTERPRISE_KEY_DROPIN.format(unit=unit)
+        f = _under(ex.root, dest)
+        old = _read_text(f)
+        if text is not None and old != text:
+            ex.write(dest, text.encode("utf-8"), 0o644)
+            changed = True
+        elif text is None and old is not None and not ex.dry:
+            f.unlink()
+            changed = True
+    return changed
+
+
+def _enterprise_key_mode(ex: _Exec) -> bool:
+    """The master key where the switch puts it (I13): the credential with the units' drop-ins, or the key file
+    without them. A credential is never left without its drop-ins, and a drop-in never names a missing credential
+    (the unit would not start). A failure keeps the key where it was and says so. True when anything changed."""
+    from .enterprise import secrets_store
+    if ex.dry:
+        print("would put the enterprise master key where `enterprise key-mode` says")
+        return False
+    setting = secrets_store.key_mode_setting()
+    mode = secrets_store.effective_key_mode(setting)
+    if setting == "credential" and mode != "credential":
+        print("warning: enterprise key-mode is credential, but this host's systemd cannot load encrypted credentials "
+              f"(it needs systemd {secrets_store.CREDENTIAL_MIN_SYSTEMD} or later with systemd-creds); the key file "
+              "stays")
+    try:
+        moved = secrets_store.use_credential() if mode == "credential" else secrets_store.use_key_file()
+    except (secrets_store.SecretsError, OSError) as e:
+        print(f"warning: the enterprise master key stays where it is ({e})")
+        moved = False
+    have = os.path.lexists(secrets_store.credential_path())
+    changed = _write_enterprise_key_dropins(ex, have)
+    if moved:
+        print("Enterprise master key: " + ("an encrypted systemd credential (no key file is kept)" if have
+                                           else f"the key file {secrets_store._master_key_path()}"))
+    return moved or changed
+
+
+def refresh_enterprise_key_mode(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/")) -> bool:
+    """`enterprise key-mode` and `key-import`: the key where the switch puts it, systemd reloaded and the units that
+    hold the key restarted, so every one has the same key. True when anything changed."""
+    ex = _Exec(run, Path("."), Path(root))
+    changed = _enterprise_key_mode(ex)
+    try:
+        ex.cmd(["systemctl", "daemon-reload"])
+        ex.cmd(["systemctl", "try-restart", "filament-kit.service"])
+    except (subprocess.CalledProcessError, OSError) as e:
+        raise ApplyError(f"enterprise master key: {e}") from e
+    return changed
+
+
 def _station_pairing_owner(ex: _Exec) -> None:
     """A pairing kept across a plain uninstall (it keeps /etc/filament-kit-station, it removes the user): the
     reinstalled station user may have another uid, so hand the folder and token to the user there is now."""
@@ -1259,6 +1333,8 @@ def _step(ex: _Exec, a: Action) -> None:
             print(f"warning: the Enterprise dependency step failed ({type(e).__name__}: {e})")
     elif k == "enterprise_egress_dropin":
         _enterprise_egress_dropin(ex, arg)
+    elif k == "enterprise_key_mode":
+        _enterprise_key_mode(ex)
     elif k == "first_build":
         # Before the PC sync has uploaded the Bambu Studio presets this only prints what to do next;
         # it never stops apply.
