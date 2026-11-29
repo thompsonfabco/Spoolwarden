@@ -137,7 +137,7 @@ def _bearer(tok: str) -> dict[str, str]:
 
 
 def _audit_events(kind: str | None = None) -> list[dict]:
-    evs = events.all_events(audit=audit_read.decide({"role": "administrator"}))
+    evs = events.read(since=0, limit=1000, audit=audit_read.decide({"role": "administrator"}))["events"]
     return [e for e in evs if kind is None or e["kind"] == kind]
 
 

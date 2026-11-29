@@ -41,8 +41,11 @@ RFC6238_SHA1_VECTORS: tuple[tuple[int, int, str, str], ...] = (
 def test_rfc_secret_base32_encoding():
     assert RFC_SECRET_B32 == "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     assert mfa._decode_b32(RFC_SECRET_B32) == RFC_SECRET_BYTES
-    # Lowercase, whitespace, and trailing padding are normalized identically.
-    assert mfa._decode_b32("gezd gnbv gy3t qojq gezd gnbv gy3t qojq====") == RFC_SECRET_BYTES
+    # Lowercase and whitespace are normalized identically on the 20-byte (32-char) RFC secret.
+    assert mfa._decode_b32("gezd gnbv gy3t qojq gezd gnbv gy3t qojq") == RFC_SECRET_BYTES
+    # Valid RFC 4648 padding and unpadded forms decode identically.
+    assert mfa._decode_b32("mzxw6===") == b"foo"
+    assert mfa._decode_b32("mzxw6") == b"foo"
 
 
 @pytest.mark.parametrize("counter,expected", RFC4226_VECTORS)
