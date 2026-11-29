@@ -522,6 +522,64 @@ BANNED_NAMES = {"open", "getattr", "setattr", "delattr", "__import__", "eval", "
                 "nt", "_os", "sh", "builtins", "__builtins__"}
 
 
+# Every attribute backup.py takes from a module it imports, as it is today: a new one (bio.os, bio.ZipFile,
+# config.os, events._open, release.keep, sys.modules, logging.FileHandler, socket.socket, ...) fails until it is
+# reasoned and added here; an attribute that is itself a module (M.os, M.shutil, ...) fails whatever this says.
+ATTRIBUTES = {
+    "apply": {"_unit_files"},
+    "backup_crypt": {"WRONG_MESSAGE", "WrongPasswordOrDamaged", "encrypt_stream"},
+    # backup_io: the wrapper; each is a descriptor-anchored call, a stream helper or a re-exported class or constant
+    "bio": {"BadZip", "BytesIO", "DAMAGED", "DIRTYPE", "Element", "REGTYPE", "RESTORE_ERRORS", "SqliteError",
+            "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZipInfo", "ask_hidden", "chmod_folder",
+            "close", "copy_in", "copy_stream", "create_excl", "decrypt_file", "dup_rewound", "encrypt_file", "env",
+            "exists", "extract_member", "fchmod", "fchown", "fdopen", "fds_on", "folder_owner_mode", "fstat",
+            "id_name", "indent", "is_dir", "is_encrypted", "is_file", "is_root", "list_regular", "listdir_fd", "lstat",
+            "make_dirs", "member", "names", "open_read", "open_read_at", "open_scratch_read", "open_tar",
+            "open_trunc", "open_zip", "parse_xml", "pin_copy", "plain_chmod_chown", "plain_open_file",
+            "plain_put_spoolman_db", "plain_walk", "put_spoolman_db", "read_bytes", "read_named_file",
+            "read_nofollow", "replace", "replace_folder", "rmtree", "run", "same_folder", "scratch_dir",
+            "sha256_file", "spooled", "sqlite_ro", "sqlite_scratch", "take_note", "tar_writer", "temp_file",
+            "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
+            "xattrs_fd", "zip_writer"},
+    "config": {"GET_COMMAND", "load", "paths"},
+    "demo": {"NOT_IN_DEMO", "is_on"},
+    "event_sink": {"current_actor", "emit_stored"},
+    "events": {"EventError", "carry", "last_id"},
+    "grp": {"getgrnam"},
+    "hashlib": {"sha256"},
+    "hmac": {"compare_digest"},
+    "json": {"loads"},
+    "logging": {"getLogger"},
+    "modules": {"MODULES", "enabled"},
+    "nofollow": {"lstat_at", "open_node", "skipped"},
+    "output": {"CANCELLED"},
+    "pwd": {"getpwnam"},
+    "re": {"compile", "fullmatch", "sub"},
+    "release": {"ReleaseError", "parse_version"},
+    "safe_fs": {"Refused", "open_dir", "open_dir_at", "open_dir_of", "open_node", "owners", "reopen_dir",
+                "supported"},
+    "secrets": {"token_hex"},
+    "sessions": {"_sessions_path", "clear_seals", "revoke_all_sessions"},
+    "siem": {"audit_state", "notice_restore"},
+    "socket": {"gethostname"},
+    "stat": {"S_IMODE", "S_ISDIR", "S_ISREG"},
+    "sys": {"argv", "exit", "stderr"},
+    "time": {"localtime", "strftime", "time"},
+}
+REAL_MODULE = {"bio": "filament_kit.backup_io", "apply": "filament_kit.apply", "siem": "filament_kit.enterprise.siem",
+               "sessions": "filament_kit.enterprise.sessions"}
+DUNDERS_OK = {"__init__", "__name__"}
+
+
+def _real(alias: str):
+    import importlib
+    name = REAL_MODULE.get(alias) or (f"filament_kit.{alias}" if alias in PROJECT_IMPORTS else alias)
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        return None
+
+
 def _fs_methods() -> set[str]:
     import pathlib
     path_only = {n for n in set(dir(pathlib.Path)) - set(dir(pathlib.PurePath)) if not n.startswith("_")}
@@ -530,10 +588,26 @@ def _fs_methods() -> set[str]:
 
 
 def _violations(source: str) -> list[str]:
+    import inspect
     tree = ast.parse(source)
     fs = _fs_methods()
     bad: list[str] = []
+    aliases = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            aliases |= {a.asname or a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level:
+            aliases |= {a.asname or a.name for a in node.names}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
+            m = node.value.id
+            if node.attr not in ATTRIBUTES.get(m, set()):
+                bad.append(f"{getattr(node, 'lineno', 0)}: {m}.{node.attr} is not on the attribute list")
+            mod = _real(m)
+            if mod is not None and inspect.ismodule(getattr(mod, node.attr, None)):
+                bad.append(f"{getattr(node, 'lineno', 0)}: {m}.{node.attr} is a module")
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr not in DUNDERS_OK:
+            bad.append(f"{getattr(node, 'lineno', 0)}: .{node.attr}")
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -593,6 +667,17 @@ ATTACKS = [
     "Path(p).chmod(0o600)", "p.touch()", "p.write_bytes(b'')", "p.hardlink_to(q)", "self.tf.extract(m, p)",
     "from tempfile import mkdtemp\n    mkdtemp(dir=p)", "from . import policy\n    policy._write_atomic(p, b'', 0o644)",
     "backup_crypt.encrypt_file(a, b, pw)", "x = p.resolve().read_text()",
+    # round 3 (f-backup-R03): re-exports through a wrapper or another project module, file-taking functions of
+    # project modules, runtime lookups, and pure modules that can make a file
+    "bio.os.chmod(p, 0)", "bio.os.getxattr(p, n)", "bio.shutil.rmtree(p)", "bio.subprocess.run(a)",
+    "bio.sqlite3.connect(p)", "bio.ZipFile(p, MODE_W)", "bio.backup_crypt.encrypt_file(a, b, pw)",
+    "bio.tarfile.open(p, MODE_W)", "safe_fs.os.remove(p)", "nofollow.os.unlink(p)",
+    "config.os.remove(p)", "config.os.getxattr(p, n)", "output.shutil.copyfile(a, b)", "events.os.utime(p)",
+    "events._open(p, 0)", "events._read_bytes(p)", "release.keep(n, a, b)", "release.check_hash(p, q)",
+    "config.grant_web_read(p)",
+    "sys.modules[OS_NAME].remove(p)", "sys.modules[n].system(a)",
+    "[m for m in sys.modules.values() if hasattr(m, RM)][0].remove(p)", "print.__self__.exec(a)",
+    "logging.FileHandler(p, MODE_W)", "socket.socket(socket.AF_UNIX).bind(p)",
 ]
 
 
@@ -603,7 +688,129 @@ def test_p1_each_known_way_around_the_wrappers_fails_the_test(snippet):
 
 
 def test_p1_the_attack_list_is_the_size_the_lead_asked_for():
-    assert len(ATTACKS) >= 40
+    assert len(ATTACKS) >= 65
+
+
+def test_p1_no_attribute_on_the_list_is_a_module():
+    import inspect
+    for alias, attrs in ATTRIBUTES.items():
+        mod = _real(alias)
+        assert mod is not None, alias
+        for a in attrs:
+            assert hasattr(mod, a), f"{alias}.{a} no longer exists: drop it from ATTRIBUTES"
+            assert not inspect.ismodule(getattr(mod, a)), f"{alias}.{a}"
+
+
+# ---------------------------------------------------------------- P1 at run time: an audit hook (DECISIONS E17)
+#
+# While the real backup, nightly, verify, restore (command line and the page's job) and upload paths run, every file
+# event Python raises (open, os.*, shutil.*, sqlite3.connect, subprocess) is matched to the innermost frame of the kit
+# that made it. A file event made by backup.py itself fails, whatever its path. One made by backup_io fails when it
+# names, by an absolute path, something below a folder a service user owns (the state, web and Spoolman folders),
+# unless backup_io marked it (a descriptor-pinned SQLite open, a file the administrator named). safe_fs, nofollow and
+# the other modules are other areas' (group a) and reviewed there.
+
+import sys as _sys  # noqa: E402
+
+_AUDIT = {"on": False, "bad": [], "seen": 0, "roots": ()}
+_FILE_EVENTS = {"open", "os.remove", "os.rename", "os.chmod", "os.chown", "os.mkdir", "os.rmdir", "os.listdir",
+                "os.scandir", "os.link", "os.symlink", "os.truncate", "os.utime", "os.chflags", "os.setxattr",
+                "os.removexattr", "os.getxattr", "os.listxattr", "os.fwalk", "os.walk", "shutil.rmtree",
+                "shutil.copyfile", "shutil.copymode", "shutil.copystat", "shutil.move", "shutil.chown",
+                "shutil.copytree", "shutil.unpack_archive", "sqlite3.connect", "tempfile.mkstemp",
+                "tempfile.mkdtemp", "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.startfile"}
+_PKG = str(ROOT / "server" / "filament_kit")
+
+
+def _owner_file() -> str:
+    f = _sys._getframe(2)
+    while f is not None:
+        fn = f.f_code.co_filename
+        if fn.startswith(_PKG):
+            return os.path.relpath(fn, _PKG)
+        f = f.f_back
+    return ""
+
+
+def _path_args(args) -> list[str]:
+    out = []
+    for a in args:
+        if isinstance(a, os.PathLike):
+            a = os.fspath(a)
+        if isinstance(a, bytes):
+            a = a.decode("utf-8", "replace")
+        if isinstance(a, str):
+            if a.startswith("file:"):
+                a = a[5:].split("?", 1)[0]
+            out.append(a)
+    return out
+
+
+def _hook(event, args):
+    if not _AUDIT["on"] or event not in _FILE_EVENTS:
+        return
+    owner = _owner_file()
+    if owner == "backup.py":
+        _AUDIT["bad"].append(f"backup.py itself: {event} {args!r:.120}")
+    elif owner == "backup_io.py":
+        _AUDIT["seen"] += 1
+        from filament_kit import backup_io
+        if backup_io._MARKED[0]:
+            return
+        for p in _path_args(args):
+            if os.path.isabs(p) and any(os.path.abspath(p).startswith(r + os.sep) for r in _AUDIT["roots"]):
+                _AUDIT["bad"].append(f"backup_io by name below a service folder: {event} {p}")
+
+
+_HOOKED = []
+
+
+@pytest.fixture
+def audited(kit):
+    if not _HOOKED:
+        _sys.addaudithook(_hook)
+        _HOOKED.append(True)
+    p = config.paths()
+    _AUDIT.update(on=True, bad=[], seen=0,
+                  roots=tuple(os.path.abspath(r) for r in (p.state, p.web, backup.spoolman_db().parent)))
+    try:
+        yield _AUDIT
+    finally:
+        _AUDIT["on"] = False
+
+
+def test_p1_at_run_time_backup_nightly_verify_restore_and_upload_touch_files_only_through_the_wrappers(
+        kit, audited, tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, "_emit_event", lambda *a, **k: None)
+    (kit / "state" / "sub").mkdir()
+    (kit / "state" / "sub" / "f.json").write_text("{}\n")
+    z = backup.create()                                         # backup
+    backup.verify(z)                                            # verify
+    out = backup.backups_dir() / "2026-01-01.tar.gz"
+    out.write_bytes(b"")
+    backup.nightly_tar(out, tmp_path)                           # nightly
+    assert backup.listing() and backup.open_for_download(out.name)[0] >= 0      # listing, a nightly as a zip
+    assert backup.restore(z, yes=True, run=lambda cmd: 0) == 0  # restore from the command line
+    up = backup.uploaded()                                      # the page's upload, pinned, confirmed, restored
+    up.parent.mkdir(parents=True, exist_ok=True)
+    up.write_bytes(z.read_bytes())
+    _m, sha = backup.pin_upload()
+    backup.confirm_pending(sha)
+    job = backup.take_upload()
+    assert backup.restore(job, yes=True, run=lambda cmd: 0) == 0
+    assert audited["seen"] > 50, "the hook saw almost nothing: is it installed?"
+    assert not audited["bad"], "\n".join(audited["bad"][:40])
+
+
+def test_p1_the_audit_hook_catches_a_name_based_call(kit, audited):
+    from filament_kit import backup_io
+    (kit / "state" / "x").write_text("x")
+    code = compile("def by_name(p):\n    return open(p).read()\n", backup_io.__file__, "exec")
+    ns: dict = {}
+    exec(code, ns)                                              # a function that claims to be backup_io's
+    ns["by_name"](str(kit / "state" / "x"))
+    assert any("below a service folder" in b for b in audited["bad"]), audited["bad"]
+    audited["bad"].clear()
 
 
 # ---------------------------------------------------------------- the wrapper itself (backup_io), tested directly

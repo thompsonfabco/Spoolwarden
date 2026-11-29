@@ -51,6 +51,20 @@ DAMAGED = (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, NotIm
 # What a restore's extract may raise: the restore puts back what was there.
 RESTORE_ERRORS = (OSError, zipfile.BadZipFile, KeyError, zlib.error, EOFError, NotImplementedError)
 
+# > 0 while a wrapper acts by name on a file it has pinned by descriptor first, or one the administrator named (the
+# run-time P1 test reads it)
+_MARKED = [0]
+
+
+@contextlib.contextmanager
+def _marked() -> Iterator[None]:
+    _MARKED[0] += 1
+    try:
+        yield
+    finally:
+        _MARKED[0] -= 1
+
+
 # XML: building a manifest (no file), and parsing one from bytes with defusedxml (never a file name)
 Element, SubElement, tostring, indent = ET.Element, ET.SubElement, ET.tostring, ET.indent
 
@@ -312,7 +326,7 @@ def read_bytes(path: Path, max_bytes: int = 16 * 2**20) -> bytes:
 
 def read_named_file(path: Path, max_bytes: int = 64 * 1024) -> bytes:
     """A file the root administrator names on the command line (it may be anywhere, and a link they made)."""
-    with open(path, "rb") as fh:
+    with _marked(), open(path, "rb") as fh:
         return fh.read(max_bytes)
 
 
@@ -510,8 +524,9 @@ def sha256_file(path: Path) -> str:
 
 def copy_in(src: Path, dest: Path) -> Path:
     """The file the administrator named (`src`, anywhere) copied once into `dest` in root-only scratch (F-100)."""
-    with create_excl(dest) as out, open(src, "rb") as fh:
-        shutil.copyfileobj(fh, out, CHUNK)
+    with create_excl(dest) as out:
+        with _marked(), open(src, "rb") as fh:
+            shutil.copyfileobj(fh, out, CHUNK)
     return dest
 
 
@@ -598,7 +613,8 @@ def tar_writer(fh) -> tarfile.TarFile:
 
 def sqlite_ro(path: Path) -> sqlite3.Connection:
     """SQLite's read-only connection by name: the caller checks it holds the descriptor-pinned file open (fds_on)."""
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    with _marked():
+        return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
 
 
 def sqlite_scratch(path: Path) -> sqlite3.Connection:
