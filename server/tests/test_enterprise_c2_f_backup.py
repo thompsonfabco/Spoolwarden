@@ -608,10 +608,13 @@ def test_p1_the_attack_list_is_the_size_the_lead_asked_for():
 
 # ---------------------------------------------------------------- the wrapper itself (backup_io), tested directly
 
-from filament_kit import backup_io as bio  # noqa: E402
+@pytest.fixture
+def bio():
+    from filament_kit import backup_io
+    return backup_io
 
 
-def test_bio_reads_and_opens_refuse_a_link_and_a_hard_link(kit, tmp_path):
+def test_bio_reads_and_opens_refuse_a_link_and_a_hard_link(kit, tmp_path, bio):
     secret = tmp_path / "root-only"
     secret.write_bytes(b"root:HASH\n")
     st = kit / "state"
@@ -631,7 +634,7 @@ def test_bio_reads_and_opens_refuse_a_link_and_a_hard_link(kit, tmp_path):
     assert bio.read_bytes(st / "devices.json").startswith(b"[")
 
 
-def test_bio_never_follows_a_folder_swapped_for_a_link_below_the_state_folder(kit, tmp_path):
+def test_bio_never_follows_a_folder_swapped_for_a_link_below_the_state_folder(kit, tmp_path, bio):
     victim = tmp_path / "victim"
     victim.mkdir()
     (victim / "f").write_bytes(b"root\n")
@@ -647,7 +650,7 @@ def test_bio_never_follows_a_folder_swapped_for_a_link_below_the_state_folder(ki
     assert sorted(p.name for p in victim.iterdir()) == ["f"]
 
 
-def test_bio_writes_create_and_rename_within_one_folder(kit, tmp_path):
+def test_bio_writes_create_and_rename_within_one_folder(kit, tmp_path, bio):
     d = tmp_path / "folder"
     bio.make_dirs(d, 0o700)
     assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
@@ -668,7 +671,7 @@ def test_bio_writes_create_and_rename_within_one_folder(kit, tmp_path):
     assert [n for n, _st in bio.list_regular(d)] and "ln" not in [n for n, _st in bio.list_regular(d)]
 
 
-def test_bio_pin_copy_and_take_note(kit, tmp_path):
+def test_bio_pin_copy_and_take_note(kit, tmp_path, bio):
     src = tmp_path / "up"
     src.write_bytes(b"zipbytes")
     fd = os.open(src, os.O_RDONLY)
