@@ -577,3 +577,6 @@ def change(path, *, mode: int | None = None, uid: int = -1, gid: int = -1, base=
             os.fchown(fd, uid, gid)
     finally:
         os.close(fd)
+
+
+nofollow.mark_module(globals())         # the wrappers' marker (E16): every function here counts as anchored

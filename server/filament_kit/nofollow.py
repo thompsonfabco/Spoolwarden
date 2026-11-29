@@ -14,9 +14,12 @@ to a file of root's, so nothing here goes through a link:
 A link that is skipped is logged as a warning with its path."""
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
 import os
 import stat
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -186,3 +189,51 @@ def walk(dir_fd: int, where) -> Iterator[tuple[int, str, str]]:
             os.close(fd)
         for pfd, _base, _rest in stack:
             os.close(pfd)
+
+
+# ---- the wrappers' marker (E16): set while a function of nofollow or safe_fs runs, per thread, so the root-path tests'
+# audit hook can tell a file operation the wrappers do (anchored) from one a module does on its own by path
+
+_ACTIVE = threading.local()
+
+
+def active() -> bool:
+    """True while this thread is inside a function of nofollow or safe_fs."""
+    return getattr(_ACTIVE, "depth", 0) > 0
+
+
+def _marked(f):
+    if inspect.isgeneratorfunction(f):
+        @functools.wraps(f)
+        def gen(*a, **kw):
+            it = f(*a, **kw)
+            send = None
+            while True:
+                _ACTIVE.depth = getattr(_ACTIVE, "depth", 0) + 1
+                try:
+                    item = it.send(send)
+                except StopIteration as stop:
+                    return stop.value
+                finally:
+                    _ACTIVE.depth -= 1
+                send = yield item
+        return gen
+
+    @functools.wraps(f)
+    def run(*a, **kw):
+        _ACTIVE.depth = getattr(_ACTIVE, "depth", 0) + 1
+        try:
+            return f(*a, **kw)
+        finally:
+            _ACTIVE.depth -= 1
+    return run
+
+
+def mark_module(ns: dict) -> None:
+    """Wrap every function defined in the module `ns` (its globals) with the marker."""
+    for name, f in list(ns.items()):
+        if inspect.isfunction(f) and f.__module__ == ns["__name__"] and name not in ("active", "_marked", "mark_module"):
+            ns[name] = _marked(f)
+
+
+mark_module(globals())
