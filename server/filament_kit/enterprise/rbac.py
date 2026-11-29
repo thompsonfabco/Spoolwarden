@@ -310,6 +310,7 @@ def create_role(
             "sections": norm_sec,
             "functions": norm_fn,
         }
+        _refuse_admin_device_role(rid, role)
         custom[rid] = role
         _write_atomic(path, _render_roles_xml(custom), 0o640)
         return copy.deepcopy(role)
@@ -344,8 +345,27 @@ def update_role(
             role["sections"] = merged_sec
         if functions is not None:
             role["functions"] = _normalize_functions(functions)
+        _refuse_admin_device_role(role_id, role)
         _write_atomic(path, _render_roles_xml(custom), 0o640)
         return copy.deepcopy(role)
+
+
+def _refuse_admin_device_role(role_id: str, role: dict) -> None:
+    """F-109: a role the policy gives a device kind that may not be administrator-class
+    (policy.NO_ADMIN_DEVICE_ROLE_KEYS) cannot be made administrator-class, nor created so under an id such a kind
+    names. An unreadable policy refuses an administrator-class role (fail closed)."""
+    sec_levels, fn_overrides = role.get("sections", {}), role.get("functions", {})
+    perms = {fn: fn_overrides.get(fn, sec_levels.get(sec, NA)) for sec, fns in SECTIONS.items() for fn in fns}
+    if not is_admin_permissions(perms):
+        return
+    from . import policy
+    try:
+        devices = policy.load_policy().get("devices") or {}
+    except policy.PolicyError as exc:
+        raise RoleError(f"the enterprise policy could not be read to check device roles: {exc}") from exc
+    for key in policy.NO_ADMIN_DEVICE_ROLE_KEYS:
+        if str(devices.get(key) or "").strip().lower() == role_id:
+            raise RoleError(f"Role {role_id!r} is devices.{key}: it cannot be administrator-class")
 
 
 def delete_role(role_id: str, in_use_roles: set[str] | list[str] | tuple[str, ...] = ()) -> None:
@@ -444,7 +464,7 @@ _EXACT_OR_PREFIX_ROUTES: tuple[tuple[str, str], ...] = (
     ("/setup/api/label-reader/corrections", "recent.corrections"),
     ("/setup/api/settings", "system.settings"),
     ("/setup/api/config", "system.settings"),
-    ("/setup/api/alerts", "devices.alerts"),
+    ("/setup/api/alerts", "system.settings"),
     ("/setup/api/setup-code", "system.settings"),
     ("/setup/api/passphrase", "system.settings"),
     ("/setup/api/backups", "system.backups"),

@@ -187,9 +187,15 @@ NO_ADMIN_DEVICE_ROLE_KEYS = ("web_role", "intake_role", "station_role", "cli_rol
 
 
 def device_role_problem(devices: dict) -> str | None:
-    """Why the `devices` section may not be saved, or None: a kind of NO_ADMIN_DEVICE_ROLE_KEYS given an
-    administrator-class role. Checked by every writer of the section (validate_policy_change, `enterprise devices`)."""
+    """Why the `devices` section may not be saved, or None: a role id that does not exist, or a kind of
+    NO_ADMIN_DEVICE_ROLE_KEYS given an administrator-class role. Checked by every writer of the section
+    (validate_policy_change, `enterprise devices`); rbac.create_role/update_role keep it true afterwards, and
+    api._authed refuses at request time (F-109, E8b)."""
     from . import rbac
+    for key in DEVICE_ROLE_KEYS:
+        role = str((devices or {}).get(key) or "").strip().lower()
+        if role and rbac.get_role(role) is None:
+            return f"devices.{key} names no role {role!r}"
     for key in NO_ADMIN_DEVICE_ROLE_KEYS:
         role = str((devices or {}).get(key) or "").strip().lower()
         if role and rbac.is_admin_role(role):
@@ -1111,6 +1117,12 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
     problem = device_role_problem(pol.get("devices") or {})
     if problem:
         raise PolicyError(problem)
+
+    from . import egress                # P10: an endpoint written as this machine or a refused address class
+    for what, host in egress.endpoints(pol):
+        why = egress.host_refused(host)
+        if why:
+            raise PolicyError(f"{what}: {host!r} is {why}, which enterprise egress may not reach")
 
     if toggles["saml_sso"] and not str(pol["saml"].get("idp_entity_id") or "").strip():
         raise PolicyError("Cannot enable saml_sso without idp_entity_id (the IdP entity ID every assertion's Issuer must match)")
