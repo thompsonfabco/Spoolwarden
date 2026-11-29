@@ -756,7 +756,7 @@ def test_f080_the_real_clients_send_their_known_type():
 # ---------------------------------------------------------------------------
 
 
-EVENT = {oidc_auth.BACKCHANNEL_LOGOUT_EVENT: {}}
+EVENT = {"http://schemas.openid.net/event/backchannel-logout": {}}    # Back-Channel Logout 1.0, section 2.4
 
 
 @pytest.fixture
