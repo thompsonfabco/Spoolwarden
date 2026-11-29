@@ -64,10 +64,55 @@ const entSubTabFromHash = () => {
 };
 
 // ----- Sign-in screen (rendered when S.enterprise.login_required is true) -----
+function entAuthErrorText(err) {
+  const code = (err && err.data && (err.data.code || err.data.error)) || (err && err.message) || "";
+  if (code === "ent_db_unavailable") return SW.t("ent_db_unavailable_banner");
+  if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
+  return (err && err.message) || SW.t("ent_signin_failed");
+}
+
+function entStepUpDialog(errData) {
+  const opts = Array.isArray(errData && errData.options) ? errData.options : [];
+  const firstOpt = opts[0] || { id: "totp", ui: { prompt_key: "ent_auth_provider_totp_prompt" } };
+  const promptKey = (firstOpt.ui && firstOpt.ui.prompt_key) || "ent_auth_provider_totp_prompt";
+  const codeField = SW.field({ label: SW.t(promptKey), name: "step_up_code", mono: true });
+  return SW.ask({
+    title: SW.t("ent_auth_step_up_title"),
+    text: SW.t("ent_auth_step_up_text"),
+    fields: [codeField],
+    confirm: SW.t("ent_mfa_confirm_btn"),
+    run: async (_values, { result }) => {
+      const val = codeField._control.value.trim();
+      if (!val) return false;
+      try {
+        const provider = firstOpt.id || "totp";
+        const proof = provider === "recovery" ? { recovery_code: val } : { code: val };
+        await api("auth/step-up/verify", { provider, proof });
+        return true;
+      } catch (e) {
+        SW.result(result, "bad", entAuthErrorText(e));
+        return false;
+      }
+    },
+  });
+}
+
 function enterpriseSignInCard() {
   const box = sbox();
   const entCfg = (S && S.enterprise) || {};
   const cardBody = h("div", { class: "ent__form" });
+
+  const hash = location.hash || "";
+  const hashQueryIdx = hash.indexOf("?");
+  const locParams = new URLSearchParams(location.search || "");
+  const hashParams = hashQueryIdx >= 0 ? new URLSearchParams(hash.slice(hashQueryIdx + 1)) : new URLSearchParams();
+  const readParam = (k) => locParams.get(k) || hashParams.get(k) || "";
+  const pkceQuery = {};
+  for (const k of ["redirect_uri", "code_challenge", "code_challenge_method", "state", "client_type"]) {
+    const v = readParam(k);
+    if (v) pkceQuery[k] = v;
+  }
+  const pkceQs = new URLSearchParams(pkceQuery).toString();
 
   const postAuthJson = async (path, payload, extraHeaders = {}) => {
     const r = await fetch("/setup/api/" + path, {
@@ -78,7 +123,9 @@ function enterpriseSignInCard() {
     });
     let data = {};
     try { data = await r.json(); } catch {}
-    if (!r.ok || data.error) throw new Error(data.error || `HTTP ${r.status}`);
+    if (!r.ok || data.error) {
+      throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { data, status: r.status });
+    }
     return data;
   };
 
@@ -113,7 +160,7 @@ function enterpriseSignInCard() {
         }
         await refresh();
       } catch (err) {
-        say(box, err.message || SW.t("ent_signin_failed"), false);
+        say(box, entAuthErrorText(err), false);
       } finally {
         SW.idle(savePwBtn);
       }
@@ -127,8 +174,22 @@ function enterpriseSignInCard() {
     cardBody.replaceChildren(pwForm);
   };
 
-  const showMfaChallenge = (mfaToken, currentPassword) => {
+  const showMfaChallenge = (mfaToken, currentPassword, options = []) => {
     box.replaceChildren();
+    const opts = Array.isArray(options) ? options : [];
+    const customProvider = opts.find((o) => o && o.id && o.id !== "totp" && o.id !== "recovery") || null;
+    const providerSelect = opts.length > 1
+      ? SW.field({
+          label: SW.t("ent_mfa_confirm_code"),
+          name: "factor_provider",
+          type: "select",
+          value: opts[0].id,
+          options: opts.map((o) => ({
+            value: o.id,
+            label: (o.ui && o.ui.label_key) ? SW.t(o.ui.label_key) : o.id,
+          })),
+        })
+      : null;
     const codeField = SW.field({ label: SW.t("ent_mfa_confirm_code"), name: "mfa_code", mono: true });
     const verifyBtn = SW.btn(SW.t("ent_mfa_confirm_btn"), { cls: "btn--primary", type: "submit" });
     const mfaForm = h("form", { class: "ent__form", on: { submit: async (e) => {
@@ -137,10 +198,21 @@ function enterpriseSignInCard() {
       if (!raw) { say(box, SW.t("ent_signin_mfa_required"), false); return; }
       SW.busy(verifyBtn, SW.t("common_working"));
       try {
-        const payload = { mfa_token: mfaToken };
-        if (/^\d{6}$/.test(raw)) payload.code = raw;
-        else payload.recovery_code = raw;
-        const data = await postAuthJson("auth/mfa/verify", payload, { Accept: "application/json" });
+        let data;
+        const chosen = providerSelect ? providerSelect._control.value : (customProvider ? customProvider.id : "");
+        if (chosen && chosen !== "totp" && chosen !== "recovery") {
+          data = await postAuthJson("auth/factor/verify", {
+            pending_ref: mfaToken,
+            provider: chosen,
+            proof: { code: raw },
+            ...pkceQuery,
+          }, { Accept: "application/json" });
+        } else {
+          const payload = { mfa_token: mfaToken, ...pkceQuery };
+          if (chosen === "recovery" || !/^\d{6}$/.test(raw)) payload.recovery_code = raw;
+          else payload.code = raw;
+          data = await postAuthJson("auth/mfa/verify", payload, { Accept: "application/json" });
+        }
         // a client sign-in (PC sync, Android): the Hub's "allow this sign-in?" page issues the code, never this reply
         if (typeof data.redirect_uri === "string" && data.redirect_uri.startsWith("/auth/client-login/consent?")) {
           location.assign(data.redirect_uri);
@@ -152,12 +224,13 @@ function enterpriseSignInCard() {
         }
         await refresh();
       } catch (err) {
-        say(box, err.message || SW.t("ent_signin_failed"), false);
+        say(box, entAuthErrorText(err), false);
       } finally {
         SW.idle(verifyBtn);
       }
     } } },
       h("p", { class: "muted" }, SW.t("ent_signin_mfa_required")),
+      providerSelect,
       codeField,
       h("div", { class: "ent__actions" }, verifyBtn),
       box);
@@ -171,11 +244,13 @@ function enterpriseSignInCard() {
     ? SW.toggle({ label: SW.t("ent_toggle_ldap_sso"), checked: false })
     : null;
   const submitBtn = SW.btn(SW.t("ent_signin_submit"), { cls: "btn--primary", type: "submit" });
+  const samlHref = "/auth/saml/login" + (pkceQs ? "?" + pkceQs : "");
+  const oidcHref = "/auth/oidc/login" + (pkceQs ? "?" + pkceQs : "");
   const samlBtn = entCfg.saml_sso
-    ? SW.btn(SW.t("ent_signin_sso_saml"), { cls: "btn--ghost", run: () => { location.assign("/auth/saml/login"); } })
+    ? SW.btn(SW.t("ent_signin_sso_saml"), { cls: "btn--ghost", run: () => { location.assign(samlHref); } })
     : null;
   const oidcBtn = entCfg.oidc_sso
-    ? SW.btn(SW.t("ent_signin_sso"), { cls: "btn--ghost", run: () => { location.assign("/auth/oidc/login"); } })
+    ? SW.btn(SW.t("ent_signin_sso"), { cls: "btn--ghost", run: () => { location.assign(oidcHref); } })
     : null;
 
   const form = h("form", { class: "ent__form", on: { submit: async (e) => {
@@ -185,12 +260,16 @@ function enterpriseSignInCard() {
     if (!u || !p) { say(box, SW.t("ent_signin_error_empty"), false); return; }
     SW.busy(submitBtn, SW.t("common_working"));
     try {
-      const payload = { username: u, password: p };
+      const payload = { username: u, password: p, ...pkceQuery };
       if (ldapToggle) payload.provider = ldapToggle._control.checked ? "ldap" : "local";
       const data = await postAuthJson("auth/login", payload);
       passField._control.value = "";
-      if (data.mfa_required && data.mfa_token) {
-        showMfaChallenge(data.mfa_token, p);
+      if (typeof data.redirect_uri === "string" && data.redirect_uri.startsWith("/auth/client-login/consent?")) {
+        location.assign(data.redirect_uri);
+        return;
+      }
+      if (data.mfa_required && (data.mfa_token || data.pending_ref)) {
+        showMfaChallenge(data.mfa_token || data.pending_ref, p, data.options || []);
         return;
       }
       if (data.must_change_password) {
@@ -205,7 +284,7 @@ function enterpriseSignInCard() {
       }
       await refresh();
     } catch (err) {
-      say(box, err.message || SW.t("ent_signin_failed"), false);
+      say(box, entAuthErrorText(err), false);
     } finally {
       SW.idle(submitBtn);
     }
@@ -217,12 +296,7 @@ function enterpriseSignInCard() {
     box);
 
   cardBody.replaceChildren(form);
-  const hash = location.hash || "";
-  const hashQueryIdx = hash.indexOf("?");
-  const mfaTokenFromLoc =
-    new URLSearchParams(location.search || "").get("mfa_token")
-    || (hashQueryIdx >= 0 ? new URLSearchParams(hash.slice(hashQueryIdx + 1)).get("mfa_token") : "")
-    || "";
+  const mfaTokenFromLoc = readParam("mfa_token");
   if (mfaTokenFromLoc) {
     showMfaChallenge(mfaTokenFromLoc, "");
   }
@@ -247,6 +321,58 @@ function entNumField(labelKey, name, val, min = 0) {
   });
 }
 
+function entDatabaseCard(db) {
+  if (!db || typeof db !== "object") return null;
+  const kvRow = (key, val) => h("div", { class: "kv__row" },
+    h("dt", { class: "kv__key", textContent: SW.t(key) }),
+    h("dd", { class: "kv__value mono", textContent: val != null && val !== "" ? String(val) : "—" }));
+  const modeLabel = db.mode === "remote" ? SW.t("ent_db_panel_mode_remote") : SW.t("ent_db_panel_mode_local");
+  const statusLine = db.connected
+    ? SW.t("ent_db_check_ok", {
+        major: db.pg_major != null ? String(db.pg_major) : "—",
+        schema: db.schema_version != null ? String(db.schema_version) : "—",
+        used: db.pool_used != null ? String(db.pool_used) : "0",
+        max: db.pool_max != null ? String(db.pool_max) : "0",
+      })
+    : SW.t("ent_db_unavailable_banner");
+  let drillVal = "—";
+  if (db.last_drill && typeof db.last_drill === "object") {
+    if (db.last_drill.ok) {
+      drillVal = SW.t("ent_db_check_drill_ok", { at: entFmtTime(db.last_drill.at) });
+    } else {
+      drillVal = SW.t("ent_db_check_drill_failed", {
+        failures: String(db.last_drill.failures_in_a_row ?? 1),
+        reason: String(db.last_drill.reason || "—"),
+      });
+    }
+  } else if (typeof db.last_drill === "string" && db.last_drill) {
+    drillVal = entFmtTime(db.last_drill);
+  }
+  const banners = [];
+  if (!db.connected) {
+    banners.push(h("div", { class: "banner banner--bad banner--inline", role: "status" },
+      h("p", { class: "banner__text", textContent: SW.t("ent_db_unavailable_banner") })));
+  }
+  if (db.break_glass) {
+    banners.push(h("div", { class: "banner banner--warn banner--inline", role: "status" },
+      h("p", { class: "banner__text", textContent: SW.t("ent_db_check_break_glass") })));
+  }
+  if (db.restore_incomplete) {
+    banners.push(h("div", { class: "banner banner--bad banner--inline", role: "status" },
+      h("p", { class: "banner__text", textContent: SW.t("ent_db_check_restore_incomplete", { step: String(db.restore_incomplete) }) })));
+  }
+  return h("section", { class: "card" },
+    h("div", { class: "ent__role-head" },
+      h("h2", {}, SW.t("ent_db_panel_title")),
+      SW.status(db.connected ? "ok" : "bad", { small: true, text: modeLabel })),
+    ...banners,
+    h("p", { class: "muted", textContent: statusLine }),
+    h("dl", { class: "kv" },
+      kvRow("ent_db_panel_schema", db.schema_version != null ? String(db.schema_version) : "—"),
+      kvRow("ent_db_panel_last_drill", drillVal),
+      kvRow("ent_db_panel_spool", String(db.spool_backlog ?? 0))));
+}
+
 function entOverviewPanel(data, out) {
   const box = boxFor("ent:toggles");
   const polBox = boxFor("ent:policy");
@@ -268,10 +394,19 @@ function entOverviewPanel(data, out) {
     switches[key] = t;
     return t;
   });
+  const adminsLocalOnly = SW.toggle({
+    label: SW.t("ent_policy_admins_local_only"),
+    hint: SW.t("ent_policy_admins_local_only_help"),
+    checked: !!(toggles.admins_local_only ?? policy.admins_local_only),
+  });
+  adminsLocalOnly._control.name = "admins_local_only";
+  switches.admins_local_only = adminsLocalOnly;
+  toggleEls.push(adminsLocalOnly);
 
   const collectToggles = () => {
     const nextToggles = {};
     for (const key of ENT_TOGGLES) nextToggles[key] = !!switches[key]._control.checked;
+    nextToggles.admins_local_only = !!adminsLocalOnly._control.checked;
     return nextToggles;
   };
 
@@ -465,6 +600,7 @@ function entOverviewPanel(data, out) {
     h("section", { class: "card" },
       h("h2", {}, SW.t("ent_overview_title")),
       h("p", { class: "muted" }, SW.t("ent_overview_desc"))),
+    entDatabaseCard(data.database),
     h("section", { class: "card" },
       h("h2", {}, SW.t("ent_toggles_title")),
       h("div", { class: "ent__toggles" }, ...toggleEls),

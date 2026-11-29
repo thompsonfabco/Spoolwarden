@@ -46,6 +46,7 @@ def routes(page) -> list[tuple]:
         hide_enterprise_audit = False
         anonymous_check = False
         user = getattr(request.state, "enterprise_user", None)
+        principal = getattr(request.state, "principal", None)
         from .. import enterprise
 
         # F-016, F-076: security events only for the audit right, whatever the toggles, as on the activity feed: a
@@ -53,6 +54,8 @@ def routes(page) -> list[tuple]:
         if enterprise.is_enabled():
             if user is not None:
                 hide_enterprise_audit = not await anyio.to_thread.run_sync(audit_read.may_read, user)
+            elif principal is not None and getattr(principal, "type", None) == "setup_code":
+                hide_enterprise_audit = False
             else:
                 anonymous_check = True
 

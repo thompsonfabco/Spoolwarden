@@ -167,17 +167,32 @@ def routes(page) -> list[tuple]:
         if not isinstance(name, str) or name not in setup_helper.JOBS:
             raise Refused(400, "job must be one of: " + ", ".join(setup_helper.JOBS))
         user = getattr(request.state, "enterprise_user", None)
+        principal = getattr(request.state, "principal", None)
         if user is not None:
             from .. import enterprise
             from ..enterprise import policy, rbac
 
             if enterprise.is_enabled():
                 toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+                fn_key = _JOB_PERMISSIONS.get(name, "system.features")
                 if toggles.get("multiuser_login") and toggles.get("rbac"):
-                    fn_key = _JOB_PERMISSIONS.get(name, "system.features")
                     role = str(user.get("role") or "")
                     if not await anyio.to_thread.run_sync(rbac.allows, role, fn_key, rbac.RW):
                         raise Refused(403, "insufficient permission")
+                if toggles.get("multiuser_login") and principal is not None and getattr(principal, "type", None) == "user":
+                    from ..enterprise.auth import signin
+                    pol = await anyio.to_thread.run_sync(policy.load_policy)
+                    step_up = await anyio.to_thread.run_sync(signin.step_up_requirement, fn_key, rbac.RW, principal, pol)
+                    if step_up is not None:
+                        raise Refused(
+                            403,
+                            "step_up_required",
+                            code="step_up_required",
+                            required_aal=int(step_up.get("required_aal", 2)),
+                            max_age_s=int(step_up.get("max_age_s", 0)),
+                            pending_ref=str(step_up.get("pending_ref", "")),
+                            options=list(step_up.get("options") or []),
+                        )
         req = {"op": "job", "code": body.get("code", ""), "name": name}
         if name == "restore":           # the typed word and the hash shown, checked by the helper
             req["confirm"] = body.get("confirm")
