@@ -7,6 +7,7 @@ import errno
 import hashlib
 import hmac
 import ipaddress
+import math
 import secrets
 import threading
 import time
@@ -744,6 +745,9 @@ def reserve_attempt(
         if admin:
             tarpit = _tarpit_s(len([t for t in lockouts.get(key, []) if t > now - horizon]), lock_max)
         added = [k for k in dict.fromkeys((key, decide)) if k]
+        taken = {t for k in added for t in lockouts.get(k, [])}
+        while now in taken:   # two tries in one clock tick are two failures, and each refund finds its own stamp
+            now = math.nextafter(now, math.inf)
         for k in added:
             lockouts[k] = sorted(set(lockouts.get(k, [])) | {now})
         pruned = _prune_lockouts(lockouts, now, lock_window, lock_max)
