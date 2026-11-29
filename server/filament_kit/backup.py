@@ -60,7 +60,7 @@ UPLOAD = "restore-upload"      # in the state folder: what the setup page receiv
 EXCLUDE = {
     # the root helper's session seals never go into a backup: a restore must not bring old ones back (F-002); nor do
     # the reader's pending Wi-Fi answers (reader_flash.PENDING) or the enterprise master key, which moves to another
-    # host only by `enterprise key-export` (ruling I14)
+    # host only by `enterprise key-export` (I14)
     "etc/filament-kit": ("backup_password", "reader-setup.json", "reader-setup.xml", "enterprise/session_seals.xml",
                          "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new"),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD),

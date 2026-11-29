@@ -35,7 +35,7 @@ trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
 # through its own descriptor, and left out when it is not a regular file with one name (a hard link, whatever
 # fs.protected_hardlinks says, F-098); the names backup.EXCLUDE lists left out (data that is downloaded again,
 # half-written builds, the backup password, the session seals, the reader's Wi-Fi answers and the enterprise master
-# key, which is in no backup: `enterprise key-export` moves it, ruling I14); ACLs and extended attributes kept as GNU
+# key, which is in no backup: `enterprise key-export` moves it, I14); ACLs and extended attributes kept as GNU
 # tar's --acls --xattrs keep them (the web unit's grants, filament_kit/web_access.py).
 "$PYTHON" -I -m filament_kit.backup nightly-tar "$tmp" "$work"
 
