@@ -18,7 +18,7 @@ from starlette.requests import Request
 from starlette.testclient import TestClient
 
 from filament_kit import config, pairing, setup_helper, setup_page
-from filament_kit.enterprise import oidc_auth, policy, saml_auth, sessions, users
+from filament_kit.enterprise import oidc_auth, pending_cap, policy, saml_auth, sessions, users
 from filament_kit.setup_console import enterprise_tab
 from filament_kit.setup_page import SetupPage
 
@@ -193,7 +193,8 @@ def test_f031_client_login_shows_a_consent_page_and_issues_no_code_on_get():
                                              "state": "xyz", "client_type": "pc-sync"}, follow_redirects=False)
     fields, page = _to_consent(c, r)
     assert set(fields) == {"id"}
-    assert "pc-sync" in page.text and "9999" in page.text and "pc_user" in page.text
+    # the name comes from the server's list of known clients (F-080), with the redirect host and port
+    assert "PC sync" in page.text and "127.0.0.1" in page.text and "9999" in page.text and "pc_user" in page.text
     csp = page.headers["content-security-policy"]
     assert "form-action 'self' http://127.0.0.1:9999" in csp and "frame-ancestors 'none'" in csp
     assert page.headers["referrer-policy"] == "same-origin"
@@ -473,7 +474,10 @@ def test_f051_an_ipv6_host_counts_once_per_64():
             assert fake.get("/auth/saml/login", follow_redirects=False).status_code == 302
     owners: dict[str, str] = {}
     reqs, _ = saml_auth._parse_state_xml(saml_auth._requests_path().read_bytes(), owners)
-    assert sum(1 for o in owners.values() if o == "fd00:1::/64") == saml_auth.MAX_PENDING_PER_CLIENT
+    # each address is held to its own cap and the /64 to the larger second cap (F-086)
+    in_net = [o for o in owners.values() if o.startswith("fd00:1::")]
+    assert len(in_net) == pending_cap.MAX_PENDING_PER_NETWORK
+    assert max(in_net.count(o) for o in set(in_net)) <= saml_auth.MAX_PENDING_PER_CLIENT
     assert _client("192.168.1.77").get("/auth/saml/login", follow_redirects=False).status_code == 302
     assert saml_auth._consume_request_id(first_id, time.time()) is True
 

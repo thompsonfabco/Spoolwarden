@@ -53,6 +53,54 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+def server_identity(cfg: dict) -> str:
+    """The directory an LDAP account belongs to, `ldap:<host>` of the configured URL ("" when none is set): an
+    account is keyed on this plus its DN (`users.federated_external_id`), so another directory reusing a DN never
+    lands on it."""
+    host = (urlparse((cfg.get("url") or "").strip()).hostname or "").strip().lower().rstrip(".")
+    return f"ldap:{host}" if host else ""
+
+
+# The only search answer that says an entry is gone (RFC 4511 noSuchObject); every other non-zero code is a failure.
+_NO_SUCH_OBJECT = 32
+
+
+def _result_code(conn, returned) -> int:
+    """The directory's result code of the last operation; without a result (a stand-in connection) the return value
+    decides. ldap3 does not raise on a non-success answer (`raise_exceptions` is off), so every search is checked."""
+    res = getattr(conn, "result", None)
+    if isinstance(res, dict) and res.get("result") is not None:
+        try:
+            return int(res["result"])
+        except (TypeError, ValueError):
+            return -1
+    return 0 if returned is not False else -1
+
+
+def _search(conn, **kw) -> list:
+    """Run one search and return its entries; any answer but success (busy, unavailable, time or size limit,
+    insufficient access, a referral) raises LdapError, so a failed search never reads as "no such entry"."""
+    code = _result_code(conn, conn.search(**kw))
+    if code != 0:
+        raise LdapError(f"LDAP search failed (result {code})")
+    return list(conn.entries)
+
+
+def _entry_at_dn(ldap3, conn, dn: str, attrs: list[str]):
+    """The entry stored under `dn` (a base search), or None only when the directory answers noSuchObject."""
+    returned = conn.search(search_base=dn, search_filter="(objectClass=*)", attributes=attrs,
+                           search_scope=getattr(ldap3, "BASE", "BASE"))
+    code = _result_code(conn, returned)
+    if code == _NO_SUCH_OBJECT:
+        return None
+    if code != 0:
+        raise LdapError(f"LDAP search failed (result {code})")
+    entries = [e for e in list(conn.entries) if _normalize_dn(str(e.entry_dn or "")) == _normalize_dn(dn)]
+    if len(entries) != 1:
+        raise LdapError("LDAP base search did not return the stored entry")
+    return entries[0]
+
+
 def _build_server(ldap3, cfg: dict, ca_pem: str = ""):
     url = (cfg.get("url") or "").strip()
     if not url:
@@ -150,9 +198,9 @@ def _resolve_groups(conn, entry, user_dn: str, base_dn: str, cfg: dict) -> list[
 
     escaped_dn = _escape_filter_chars(user_dn)
     nested_filter = f"(member:1.2.840.113556.1.4.1941:={escaped_dn})"
-    conn.search(search_base=base_dn, search_filter=nested_filter, attributes=["cn", "distinguishedName"])
+    nested = _search(conn, search_base=base_dn, search_filter=nested_filter, attributes=["cn", "distinguishedName"])
     seen = set(groups)
-    for g_entry in list(conn.entries):
+    for g_entry in nested:
         for val in _entry_attr(g_entry, "distinguishedName") or _entry_attr(g_entry, "cn"):
             if val not in seen:
                 seen.add(val)
@@ -207,8 +255,7 @@ def authenticate_ldap(
             allow_insecure=allow_insecure,
         )
         try:
-            conn.search(search_base=base_dn, search_filter=search_filter, attributes=attrs)
-            entries = list(conn.entries)
+            entries = _search(conn, search_base=base_dn, search_filter=search_filter, attributes=attrs)
             if not entries:
                 log.warning("LDAP authentication failed for %r: user not found", clean_user)
                 raise LdapError("Invalid username or password")
@@ -248,9 +295,11 @@ def authenticate_ldap(
 
     display_vals = _entry_attr(entry, "displayName") or _entry_attr(entry, "cn")
     mail_vals = _entry_attr(entry, "mail")
+    from .users import federated_external_id
 
     return {
-        "external_id": user_dn,
+        "external_id": federated_external_id(server_identity(cfg), user_dn),
+        "dn": user_dn,
         "username": clean_user,
         "display_name": display_vals[0] if display_vals else clean_user,
         "email": mail_vals[0] if mail_vals else "",
@@ -323,8 +372,10 @@ def sync_user_status(
 ) -> dict | None:
     """Check if an LDAP user still exists and is enabled, returning updated profile/role or None if removed.
 
-    With `user_dn` (the DN stored at sign-in) the entry found must have that DN: a reused username that now
-    names a different directory entry counts as removed.
+    Only an authoritative answer removes an account: the directory says noSuchObject for `user_dn` (the DN stored
+    at sign-in). A search that fails (busy, unavailable, a limit, no access, a referral) raises LdapError, and so does
+    a name that finds nothing when no DN is stored; the caller keeps the account as it is. When the name finds no
+    entry, or another one (a reused username), the stored DN itself is read: the account follows its entry.
     """
     demo.stop()
     clean_user = (username or "").strip()
@@ -356,18 +407,24 @@ def sync_user_status(
             allow_insecure=allow_insecure,
         )
         try:
-            conn.search(search_base=base_dn, search_filter=search_filter, attributes=attrs)
-            entries = list(conn.entries)
-            if not entries:
-                return None
-            if len(entries) > 1:
-                raise LdapError("Ambiguous LDAP user match")
-
-            entry = entries[0]
+            entries = _search(conn, search_base=base_dn, search_filter=search_filter, attributes=attrs)
+            if user_dn:
+                mine = [e for e in entries if _normalize_dn(str(e.entry_dn or "")) == _normalize_dn(user_dn)]
+                if mine:
+                    entry = mine[0]
+                else:
+                    if entries:
+                        log.warning("LDAP sync: %r now names a different entry; reading the stored DN", clean_user)
+                    entry = _entry_at_dn(ldap3, conn, user_dn, attrs)
+                    if entry is None:
+                        return None
+            else:
+                if not entries:
+                    raise LdapError("LDAP sync: no entry found and no stored DN to check")
+                if len(entries) > 1:
+                    raise LdapError("Ambiguous LDAP user match")
+                entry = entries[0]
             found_dn = str(entry.entry_dn or "").strip()
-            if user_dn and _normalize_dn(found_dn) != _normalize_dn(user_dn):
-                log.warning("LDAP sync: %r now names a different entry; treating the stored account as removed", clean_user)
-                return None
             groups = _resolve_groups(conn, entry, found_dn, base_dn, cfg)
         finally:
             conn.unbind()
@@ -421,9 +478,9 @@ def test_connection(
                     raise LdapError("LDAP base_dn is required to search sample_user")
                 tpl = cfg.get("user_filter") or "(&(objectClass=person)(uid={username}))"
                 flt = tpl.replace("{username}", _escape_filter_chars(sample_user.strip()))
-                conn.search(search_base=base_dn, search_filter=flt, attributes=["cn"])
-                if conn.entries:
-                    sample_dn = str(conn.entries[0].entry_dn)
+                found = _search(conn, search_base=base_dn, search_filter=flt, attributes=["cn"])
+                if found:
+                    sample_dn = str(found[0].entry_dn)
             return {
                 "ok": True,
                 "url": cfg.get("url", ""),

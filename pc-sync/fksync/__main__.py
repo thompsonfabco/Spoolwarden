@@ -704,7 +704,8 @@ def _loopback_sso_login(cfg: dict, cl: client.Client, timeout: float = 120.0) ->
                 + urllib.parse.urlencode({"redirect_uri": redirect_uri,
                                           "code_challenge": challenge,
                                           "code_challenge_method": "S256",
-                                          "state": expected_state}))
+                                          "state": expected_state,
+                                          "client_type": "pc-sync"}))
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:

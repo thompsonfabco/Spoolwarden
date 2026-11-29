@@ -206,7 +206,9 @@ def test_ldap_authenticate_bind_escape_rebind_and_jit_upsert(monkeypatch):
     assert user_conn["bound"] is True
     assert user_conn["unbound"] is True
 
-    assert info["external_id"] == "uid=alice,ou=users,dc=example,dc=com"
+    # keyed on the directory plus the DN (F-120)
+    assert info["external_id"] == "ldap:ldap.example.com|uid=alice,ou=users,dc=example,dc=com"
+    assert info["dn"] == "uid=alice,ou=users,dc=example,dc=com"
     assert info["username"] == injected_user
     assert info["display_name"] == "Alice Smith"
     assert info["email"] == "alice@example.com"
@@ -855,5 +857,6 @@ def test_ldap_nested_groups_and_sync_user_status(monkeypatch):
     assert res_bob is not None
     assert res_bob["active"] is False
 
-    res_missing = ldap_auth.sync_user_status("nobody", cfg, bind_pw="svc-pw")
-    assert res_missing is None
+    # no entry for the name and no stored DN to read: not proof of removal (F-070), the caller keeps the account
+    with pytest.raises(ldap_auth.LdapError, match="no stored DN"):
+        ldap_auth.sync_user_status("nobody", cfg, bind_pw="svc-pw")

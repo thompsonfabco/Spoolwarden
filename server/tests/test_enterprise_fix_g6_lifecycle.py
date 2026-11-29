@@ -432,8 +432,14 @@ def _fake_ldap3(monkeypatch, entries):
         def unbind(self):
             return True
 
-        def search(self, search_base, search_filter, attributes=None):
+        def search(self, search_base, search_filter, attributes=None, search_scope=None):
+            if search_scope == "BASE":      # a read of one DN: the directory says noSuchObject (32) if it is gone
+                norm = ldap_auth._normalize_dn
+                self.entries = [e for e in entries if norm(e.entry_dn) == norm(search_base)]
+                self.result = {"result": 0 if self.entries else 32}
+                return bool(self.entries)
             self.entries = list(entries)
+            self.result = {"result": 0}
             return True
 
     def tls(**kw):

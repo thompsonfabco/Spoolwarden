@@ -16,7 +16,7 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from .. import config, demo
-from . import users
+from . import pending_cap, users
 from .policy import _locked_file, _read_nofollow, _write_atomic
 
 log = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ SIG_ALG_RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 REQUEST_TTL_S = 600
 CLOCK_SKEW_S = 120
 MAX_STATE_ENTRIES = 1000
-MAX_PENDING_PER_CLIENT = 20     # pending sign-ins one client address may hold; its own oldest goes first
+MAX_PENDING_PER_CLIENT = pending_cap.MAX_PENDING_PER_CLIENT
 
 
 class SamlError(Exception):
@@ -256,36 +256,19 @@ def _cap_entries(entries: dict[str, float], limit: int = MAX_STATE_ENTRIES) -> d
     return dict(kept)
 
 
-def pending_victim(aged: list[tuple[float, str, str]], client: str) -> str | None:
-    """A full pending-sign-in store must still let a new client in: the key to evict is the oldest entry of the client
-    holding the most entries (`aged` is (age, key, owner)); None when only the caller itself holds that many (the
-    caller is then refused). A flood from many addresses so costs the flooders their own entries, never a newcomer."""
-    counts: dict[str, int] = {}
-    for _, _, owner in aged:
-        counts[owner] = counts.get(owner, 0) + 1
-    if not counts:
-        return None
-    top = max(counts.values())
-    for _, key, owner in sorted(aged):
-        if counts[owner] == top and owner != client:
-            return key
-    return None
+pending_victim = pending_cap.pending_victim
 
 
 def _admit_request(reqs: dict[str, float], owners: dict[str, str], client: str) -> None:
-    """Make room for one more of `client`'s requests (expired ones are already gone): first its own oldest beyond
-    MAX_PENDING_PER_CLIENT; when the store is still full, the oldest of the biggest holder (pending_victim)."""
-    mine = sorted((v, k) for k, v in reqs.items() if owners.get(k) == client)
-    while len(mine) >= MAX_PENDING_PER_CLIENT:
-        _, oldest = mine.pop(0)
-        reqs.pop(oldest, None)
-        owners.pop(oldest, None)
-    while len(reqs) >= MAX_STATE_ENTRIES:
-        victim = pending_victim([(v, k, owners.get(k, "")) for k, v in reqs.items()], client)
-        if victim is None:
-            raise PendingLimit("too many SAML sign-ins are in progress; try again in a few minutes")
-        reqs.pop(victim, None)
-        owners.pop(victim, None)
+    """Make room for one more of `client`'s requests (expired ones are already gone), by the caps of
+    `pending_cap.drops_for`: the address first, its IPv6 /64 second, the whole store last."""
+    try:
+        drops = pending_cap.drops_for([(v, k, owners.get(k, "")) for k, v in reqs.items()], client, MAX_STATE_ENTRIES)
+    except pending_cap.Full:
+        raise PendingLimit("too many SAML sign-ins are in progress; try again in a few minutes") from None
+    for key in drops:
+        reqs.pop(key, None)
+        owners.pop(key, None)
 
 
 def _record_request_id(req_id: str, now: float, client: str = "") -> None:

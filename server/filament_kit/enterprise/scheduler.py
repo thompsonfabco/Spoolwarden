@@ -135,9 +135,15 @@ def _sync_ldap_users(pol: dict) -> int:
 
     bind_pw = users.get_secret("ldap_bind_pw") or ""
     ca_pem = users.get_secret("ca_bundle") or ""
+    server = ldap_auth.server_identity(ldap_cfg)
     synced = 0
     for user in users.list_users():
         if user.get("source") != "ldap" or not user.get("active"):
+            continue
+        # The DN stored at sign-in ("" for a SCIM-provisioned record that holds another externalId); None when the
+        # account belongs to another directory, which this one can neither confirm nor remove.
+        user_dn = users.ldap_dn(user, server)
+        if user_dn is None:
             continue
         try:
             status = ldap_auth.sync_user_status(
@@ -145,9 +151,21 @@ def _sync_ldap_users(pol: dict) -> int:
                 ldap_cfg,
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
-                # The DN stored at sign-in; a SCIM-provisioned record may hold a non-DN externalId instead.
-                user_dn=user.get("external_id") if "=" in (user.get("external_id") or "") else "",
+                user_dn=user_dn,
             )
+        except Exception as exc:  # noqa: BLE001 - a failed check keeps the account as it is
+            log.warning("Scheduled LDAP sync could not check %s (%s); account kept", user.get("username"), exc)
+            try:
+                event_sink.emit(
+                    "enterprise.user_changed",
+                    {"type": "hub", "id": user.get("username") or user["id"]},
+                    {"target": user.get("username") or user["id"], "action": "ldap_sync_failed", "role": ""},
+                    actor={"type": "hub", "name": "scheduler"},
+                )
+            except Exception:  # noqa: BLE001
+                log.warning("Could not record the failed LDAP check of %s", user.get("username"))
+            continue
+        try:
             synced += 1
             if status is None or not status.get("active", False):
                 try:

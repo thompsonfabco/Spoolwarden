@@ -39,6 +39,7 @@ Root auth routes (mounted at app root by setup_page.py via auth_routes(page)):
     GET  /auth/saml/login                     initiate SAML SSO redirect
     POST /auth/saml/acs                       SAML Assertion Consumer Service
     POST /auth/saml/logout                    SAML logout
+    POST /auth/oidc/backchannel-logout        OpenID Connect back-channel logout (the provider's signed logout_token)
 """
 from __future__ import annotations
 
@@ -59,7 +60,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 from .. import alerts_api, config, demo, event_sink, events, http_body, modules, pairing, redact
-from ..enterprise import certs, ldap_auth, login_gate, policy, rbac, saml_auth, sessions, users
+from ..enterprise import certs, ldap_auth, login_gate, pending_cap, policy, rbac, saml_auth, sessions, users
 
 log = logging.getLogger(__name__)
 
@@ -71,9 +72,13 @@ _VALID_PROVIDERS = frozenset({"local", "ldap"})
 _MAX_PEM_BYTES = 256 * 1024
 _MAX_SAML_BYTES = 512 * 1024
 _MAX_PENDING_STATES = 1000
-_MAX_PENDING_PER_CLIENT = 20     # pending SSO sign-ins one client address may hold; its own oldest goes first
+_MAX_PENDING_PER_CLIENT = pending_cap.MAX_PENDING_PER_CLIENT
 _APP_REDIRECT_URI = "spoolwarden://auth/callback"   # the Android app's PKCE callback (only with S256)
 _CLIENT_LOGIN_TTL_S = 300        # how long the "allow this sign-in" page stays valid
+# The clients the consent page names: client_type -> whether it signs in through the app link (else a loopback port).
+# Any other client_type, or a known one on the wrong kind of redirect, is shown as an unknown client: the caller never
+# chooses the words the page shows.
+_KNOWN_CLIENTS = {"pc-sync": False, "android": True}
 _CONSENT_COOKIE = "__Host-fk_consent"   # binds an "allow this sign-in" page to the browser that signed in
 _CONSENT_LOCK = threading.Lock()
 _CONSENT: dict[str, dict] = {}   # id -> one pending client sign-in waiting for the user's Allow (single use)
@@ -285,6 +290,29 @@ def _safe_redirect_uri(uri: str | None, challenge_method: str | None = None) -> 
     return parsed.netloc.lower() == f"{parsed.hostname}:{port}"
 
 
+# The LDAP settings that decide where the stored bind password is sent and how the server is checked.
+_LDAP_TARGET_FIELDS = ("url", "verify_tls", "starttls", "bind_dn")
+
+
+def _ldap_retargeted(saved: dict, changes: dict) -> bool:
+    """Whether `changes` point LDAP at another server, TLS setting or bind DN than `saved`: the stored bind password
+    then goes nowhere until it is typed again (ldap_test and ldap_save keep the same rule)."""
+    for key in _LDAP_TARGET_FIELDS:
+        new = changes.get(key)
+        if new is None:
+            continue
+        old = saved.get(key)
+        if key == "verify_tls":
+            old = bool(True if old is None else old)
+        elif key == "starttls":
+            old = bool(old)
+        else:
+            old = str(old or "").strip()
+        if new != old:
+            return True
+    return False
+
+
 def _safe_relay_state(relay_state: object) -> str:
     """Validate SAML RelayState as a strict same-origin relative path."""
     if isinstance(relay_state, str):
@@ -295,30 +323,24 @@ def _safe_relay_state(relay_state: object) -> str:
 
 
 def _pending_client(page, request: Request) -> str:
-    """Whom a pending SSO sign-in counts against: the client address (loopback is one client), an IPv6 client by
-    its /64, since one host can hold a whole /64 of addresses."""
-    key = page._client_key(request)
-    try:
-        addr = ipaddress.ip_address(key)
-    except ValueError:
-        return key
-    return str(ipaddress.ip_network(f"{addr}/64", strict=False)) if addr.version == 6 else key
+    """Whom a pending SSO sign-in counts against: the exact client address (loopback is one client); the IPv6 /64
+    is the second, larger limit `pending_cap` applies on top."""
+    return page._client_key(request)
 
 
 def _admit_pending(store: dict, client: str, now: float, exp_at: int) -> bool:
-    """Make room in a pending-SSO store for one more entry of `client` (entry[-1]): expired entries go first, then the
-    client's own oldest beyond _MAX_PENDING_PER_CLIENT; when still full, the oldest of the biggest holder
-    (saml_auth.pending_victim). False only when the caller itself is that holder. Hold the store's lock."""
+    """Make room in a pending-SSO store for one more entry of `client` (entry[-1]): expired entries go first, then
+    the caps of `pending_cap.drops_for` (the address, its IPv6 /64, the whole store). False only when the caller
+    itself would have to pay. Hold the store's lock."""
     for k in [k for k, v in store.items() if v[exp_at] <= now]:
         del store[k]
-    mine = [k for k, v in store.items() if v[-1] == client]   # insertion order: oldest first
-    while len(mine) >= _MAX_PENDING_PER_CLIENT:
-        del store[mine.pop(0)]
-    while len(store) >= _MAX_PENDING_STATES:
-        victim = saml_auth.pending_victim([(float(n), k, v[-1]) for n, (k, v) in enumerate(store.items())], client)
-        if victim is None:
-            return False
-        del store[victim]
+    aged = [(float(n), k, v[-1]) for n, (k, v) in enumerate(store.items())]   # insertion order: oldest first
+    try:
+        drops = pending_cap.drops_for(aged, client, _MAX_PENDING_STATES)
+    except pending_cap.Full:
+        return False
+    for k in drops:
+        store.pop(k, None)
     return True
 
 
@@ -416,12 +438,12 @@ async def _external_user_login(page, source: str, ext: dict, cfg: dict) -> dict:
                 email=ext.get("email", ""),
             )
         )
-    if source in ("saml", "oidc"):
+    if source in ("saml", "oidc", "ldap"):
         await anyio.to_thread.run_sync(users.migrate_federated_ids)
     existing = await anyio.to_thread.run_sync(users.get_by_username, ext["username"])
     if existing is None or not existing.get("active", True) or existing.get("source") != source:
         raise Refused(401, "Account not provisioned or disabled")
-    if existing.get("external_id") and existing.get("external_id") != ext["external_id"]:
+    if existing.get("external_id") and not users.external_id_matches(existing, source, ext["external_id"]):
         raise Refused(401, "Account not provisioned or disabled")
     return existing
 
@@ -917,6 +939,15 @@ def routes(page) -> list[tuple]:
         await _check_sso_roles_subset(request, default_role, group_map, body.get("group_rules"))
         if enabled is True and not url:
             raise Refused(400, "url is required when LDAP is enabled", field="url")
+        if bind_password is None:
+            saved_ldap = dict((await anyio.to_thread.run_sync(policy.load_policy)).get("ldap") or {})
+            changes = {"url": url, "verify_tls": verify_tls, "starttls": starttls, "bind_dn": bind_dn}
+            if _ldap_retargeted(saved_ldap, changes) and await anyio.to_thread.run_sync(users.get_secret, "ldap_bind_pw"):
+                raise Refused(
+                    400,
+                    "bind_password is required when changing the server URL, TLS settings or bind DN",
+                    field="bind_password",
+                )
         ldap_patch: dict = {}
         for k, v in (
             ("url", url), ("starttls", starttls), ("bind_dn", bind_dn),
@@ -964,10 +995,8 @@ def routes(page) -> list[tuple]:
             cfg = dict(pol.get("ldap") or {})
             # The stored bind password goes only to the stored server with the stored TLS settings and bind DN;
             # pointing the test anywhere else needs the password typed again.
-            redirected = any(
-                new is not None and new != cfg.get(key)
-                for key, new in (("url", url), ("verify_tls", verify_tls), ("starttls", starttls), ("bind_dn", bind_dn))
-            )
+            redirected = _ldap_retargeted(
+                cfg, {"url": url, "verify_tls": verify_tls, "starttls": starttls, "bind_dn": bind_dn})
             if redirected and bind_password is None:
                 raise Refused(
                     400,
@@ -2053,14 +2082,26 @@ def _auth_endpoints(page) -> list[tuple]:
         app = redirect_uri == _APP_REDIRECT_URI
         username = str(rec["user"].get("username") or "")
         esc = html.escape
+        kind = str(rec.get("client_type") or "")
+        if _KNOWN_CLIENTS.get(kind) is not app:
+            kind = ""
+        if kind == "pc-sync":
+            client_name = catalogue_text("ent_client_kind_pc_sync", "{product} PC sync")
+        elif kind == "android":
+            client_name = catalogue_text("ent_client_kind_android", "{product} Android app")
+        else:
+            client_name = catalogue_text("ent_client_kind_unknown", "an unknown client")
         if app:
-            ask = catalogue_text("ent_client_login_ask_app", "The {product} app on your phone asks to sign in as {user}.",
-                                 user=username)
+            ask = catalogue_text(
+                "ent_client_login_ask_app",
+                "An app on your phone ({client}, sign-in link {host}) asks to sign in as {user}.",
+                client=client_name, host=f"{parsed.scheme}://{parsed.netloc}", user=username,
+            )
         else:
             ask = catalogue_text(
                 "ent_client_login_ask",
-                "A program on this computer ({client}, local port {port}) asks to sign in as {user}.",
-                client=rec["client_type"], port=str(parsed.port or ""), user=username,
+                "A program on this computer ({client}, {host} port {port}) asks to sign in as {user}.",
+                client=client_name, host=str(parsed.hostname or ""), port=str(parsed.port or ""), user=username,
             )
         title = catalogue_text("ent_client_login_title", "Allow this sign-in?")
         body = (
@@ -2154,6 +2195,7 @@ def _auth_endpoints(page) -> list[tuple]:
             auth_method=str(sess.get("auth_method") or ""),
             saml_name_id=str(sess.get("saml_name_id") or ""),
             saml_session_index=str(sess.get("saml_session_index") or ""),
+            oidc_sid=str(sess.get("oidc_sid") or ""),
         )
 
     async def saml_metadata(request: Request):
@@ -2994,7 +3036,7 @@ def _auth_endpoints(page) -> list[tuple]:
         page.audit(request, f"user {username} signed in via OIDC")
         if redirect_uri and code_challenge and not mfa_enroll_needed:
             resp = _pkce_consent_reply(user, client_type, code_challenge, redirect_uri, pkce_state,
-                                       auth_method="oidc")
+                                       auth_method="oidc", oidc_sid=str(ext.get("sid") or ""))
             resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
             return resp
         raw_token, sess = await anyio.to_thread.run_sync(
@@ -3005,12 +3047,74 @@ def _auth_endpoints(page) -> list[tuple]:
                 client_ip=page._client_key(request),
                 user_agent=request.headers.get("user-agent", ""),
                 mfa_enroll_required=mfa_enroll_needed,
+                oidc_sid=str(ext.get("sid") or ""),
             )
         )
         resp = RedirectResponse(next_path, status_code=302)
         _set_session_cookie(resp, raw_token, int(sess.get("idle_s") or 28800))
         resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
         return resp
+
+    async def oidc_backchannel_logout(request: Request):
+        """OpenID Connect Back-Channel Logout 1.0: the provider POSTs a signed `logout_token` (form encoded); the
+        sessions and client tokens it names end. No cookie, no Origin: the caller is the provider's server, and the
+        token's signature, issuer, audience, age, event and one-time jti are the whole check."""
+        demo.stop()
+        no_store = {"Cache-Control": "no-store"}
+        limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "oidc_backchannel_logout")
+        if limited is not None:
+            return limited
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        if not (pol.get("toggles") or {}).get("oidc_sso"):
+            raise Refused(403, "OIDC SSO is disabled")
+        from ..enterprise import oidc_auth
+
+        def _refuse(err: Exception) -> JSONResponse:
+            ref = secrets.token_hex(6)
+            log.warning("OIDC back-channel logout refused (ref %s): %s", ref, err)
+            _emit(
+                "auth.denied",
+                {"type": "hub", "id": "oidc"},
+                {"method": "oidc", "path": request.url.path, "required": "logout_token", "ip": page._client_key(request)},
+            )
+            return JSONResponse({"error": "invalid_request", "ref": ref}, 400, headers=no_store)
+
+        try:
+            raw_form = (await http_body.read_bytes(request, MAX_BODY)).decode("utf-8")
+            form = parse_qs(raw_form, keep_blank_values=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except (UnicodeDecodeError, ValueError) as e:
+            return _refuse(e)
+        tokens = form.get("logout_token") or []
+        if len(tokens) != 1:
+            return _refuse(oidc_auth.OidcError("exactly one logout_token is required"))
+        oidc_cfg = pol.get("oidc") or {}
+        ca_pem = await anyio.to_thread.run_sync(users.get_secret, "ca_bundle") or ""
+        try:
+            claims = await anyio.to_thread.run_sync(
+                lambda: oidc_auth.verify_logout_token(tokens[0], oidc_cfg, ca_pem=ca_pem)
+            )
+        except oidc_auth.OidcError as e:
+            return _refuse(e)
+        target = None
+        if claims["sub"]:
+            ext_id = users.federated_external_id(claims["iss"], claims["sub"])
+            target = await anyio.to_thread.run_sync(lambda: users.find_external_user("oidc", ext_id))
+        revoked = 0
+        if target is not None or not claims["sub"]:
+            revoked = await anyio.to_thread.run_sync(
+                lambda: sessions.revoke_sessions_by_oidc(target["id"] if target else "", claims["sid"])
+            )
+        name = str((target or {}).get("username") or claims["sub"] or claims["sid"])
+        _emit(
+            "enterprise.session_revoked",
+            {"type": "hub", "id": name[:200]},
+            {"target": name[:200], "session_id": claims["sid"], "reason": "oidc_backchannel_logout"},
+            actor={"type": "service", "id": "oidc", "name": "OIDC provider"},
+        )
+        page.audit(request, f"OIDC back-channel logout ended {revoked} session(s) of {name[:200]}")
+        return Response(status_code=200, headers=no_store)
 
     return [
         ("/auth/login", guard_auth(login_page), "GET"),
@@ -3027,6 +3131,7 @@ def _auth_endpoints(page) -> list[tuple]:
         ("/auth/client-login/consent", guard_auth(consent_post, check_origin=True), "POST"),
         ("/auth/oidc/login", guard_auth(oidc_login), "GET"),
         ("/auth/oidc/callback", guard_auth(oidc_callback), "GET"),
+        ("/auth/oidc/backchannel-logout", guard_auth(oidc_backchannel_logout), "POST"),
         ("/auth/saml/metadata.xml", guard_auth(saml_metadata), "GET"),
         ("/auth/saml/login", guard_auth(saml_login), "GET"),
         ("/auth/saml/acs", guard_auth(saml_acs, check_origin=False), "POST"),

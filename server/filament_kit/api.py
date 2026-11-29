@@ -1744,12 +1744,14 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                             email=ext.get("email", ""),
                         )
                     else:
+                        enterprise.users.migrate_federated_ids()
                         user = enterprise.users.get_by_username(ext["username"])
                         if (
                             user is None
                             or not user.get("active", True)
                             or user.get("source") != "ldap"
-                            or (user.get("external_id") and user.get("external_id") != ext["external_id"])
+                            or (user.get("external_id")
+                                and not enterprise.users.external_id_matches(user, "ldap", ext["external_id"]))
                         ):
                             raise enterprise.users.AuthError("Account not provisioned or disabled", reason="not_provisioned")
             except demo.DemoError:

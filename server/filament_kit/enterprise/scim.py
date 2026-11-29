@@ -27,22 +27,30 @@ def authenticate_scim(auth_header: str) -> bool:
     return hmac.compare_digest(token, expected)
 
 
-def _scim_external_id(user: dict) -> str:
-    """The externalId SCIM shows: a SAML/OIDC record stored as `issuer|subject` shows the subject the IdP knows."""
-    stored = str(user.get("external_id") or "")
-    if user.get("source") in ("saml", "oidc") and "|" in stored:
-        return stored.partition("|")[2]
-    return stored
+def _issuers() -> dict[str, str]:
+    pol = policy.load_policy()
+    return {src: users.configured_issuer(src, pol) for src in ("saml", "oidc", "ldap")}
 
 
-def _to_scim_user(user: dict) -> dict:
+def _scim_external_id(user: dict, issuers: dict[str, str] | None = None) -> str:
+    """The externalId SCIM shows: a federated record stored as `issuer|subject` shows the subject the IdP knows."""
+    iss = (issuers if issuers is not None else _issuers()).get(str(user.get("source") or ""), "")
+    return users.federated_subject(user, iss)
+
+
+def _scim_visible(user: dict | None) -> bool:
+    """SCIM sees and changes only the accounts it can provision: never a local account (404, as an unknown id)."""
+    return user is not None and user.get("source") != "local"
+
+
+def _to_scim_user(user: dict, issuers: dict[str, str] | None = None) -> dict:
     email = user.get("email") or ""
     display = user.get("display_name") or ""
     role = user.get("role") or ""
     return {
         "schemas": [SCIM_USER_SCHEMA],
         "id": user["id"],
-        "externalId": _scim_external_id(user),
+        "externalId": _scim_external_id(user, issuers),
         "userName": user["username"],
         "displayName": display,
         "name": {"formatted": display},
@@ -140,27 +148,28 @@ def list_users_response(start_index: int = 1, count: int = 100, filter_expr: str
     start = max(1, int(start_index))
     limit = max(0, int(count))
     flt = _parse_scim_filter(filter_expr)
-    all_users = [u for u in users.list_users() if u.get("source") != "local"]
+    issuers = _issuers()
+    all_users = [u for u in users.list_users() if _scim_visible(u)]
     if flt is not None:
         key, value = flt
         if key == "username":
             all_users = [u for u in all_users if str(u.get("username") or "").lower() == value.lower()]
         else:
-            all_users = [u for u in all_users if _scim_external_id(u) == value]
+            all_users = [u for u in all_users if users.subject_matches(u, value, issuers.get(u.get("source", ""), ""))]
     page = all_users[start - 1 : start - 1 + limit]
     return {
         "schemas": [SCIM_LIST_SCHEMA],
         "totalResults": len(all_users),
         "startIndex": start,
         "itemsPerPage": len(page),
-        "Resources": [_to_scim_user(u) for u in page],
+        "Resources": [_to_scim_user(u, issuers) for u in page],
     }
 
 
 def get_user_response(user_id: str) -> dict | None:
     """Return a SCIM 2.0 User resource by id, or None."""
     user = users.get_user(user_id)
-    if user is None:
+    if not _scim_visible(user):
         return None
     return _to_scim_user(user)
 
@@ -170,6 +179,14 @@ def _validate_scim_role(role: str) -> None:
         raise ScimError(f"Unknown role: {role!r}")
     if rbac.is_admin_role(role):
         raise ScimError("SCIM cannot assign administrator or privileged admin/system roles")
+
+
+def _qualified(source: str, subject: str) -> str:
+    """The stored id of `subject` for a SCIM account of `source`: SAML, OIDC and LDAP ids are qualified with the
+    configured issuer by the one function sign-in uses, whatever the subject holds ("|" included)."""
+    if source in ("saml", "oidc", "ldap"):
+        return users.federated_external_id(users.configured_issuer(source), subject)
+    return subject
 
 
 def _resolve_scim_source(payload: dict, explicit_source: str | None) -> str:
@@ -205,16 +222,14 @@ def create_user_from_scim(payload: dict, source: str | None = None) -> dict:
     if not username:
         raise ScimError("SCIM userName is required")
 
-    external_id = str(payload.get("externalId") or username).strip()
+    subject = str(payload.get("externalId") or username).strip()
     display_name = _extract_display_name(payload) or ""
     email = _extract_email(payload.get("emails")) or ""
     role = _extract_role(payload) or "viewer"
     _validate_scim_role(role)
     resolved_source = _resolve_scim_source(payload, source)
-    issuer = users.configured_issuer(resolved_source)
-    if issuer and "|" not in external_id:
-        # Stored like a sign-in's id, so the record matches only an identity from the configured issuer.
-        external_id = users.federated_external_id(issuer, external_id)
+    # Stored like a sign-in's id, so the record matches only an identity from the configured issuer.
+    external_id = _qualified(resolved_source, subject)
 
     try:
         created = users.create_user(
@@ -243,10 +258,8 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
     if not isinstance(payload, dict):
         raise ScimError("SCIM payload must be a JSON object")
     existing = users.get_user(user_id)
-    if existing is None:
+    if not _scim_visible(existing):
         return None
-    if existing.get("source") == "local":
-        raise ScimError("Cannot modify local accounts via SCIM")
 
     updates: dict = {}
 
@@ -340,10 +353,8 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
 def delete_user_from_scim(user_id: str) -> bool:
     """Delete a user account and revoke all active sessions; return False if not found."""
     existing = users.get_user(user_id)
-    if existing is None:
+    if not _scim_visible(existing):
         return False
-    if existing.get("source") == "local":
-        raise ScimError("Cannot modify local accounts via SCIM")
     try:
         users.delete_user(user_id, deprovision=True)
     except users.UserError as exc:
@@ -354,7 +365,7 @@ def delete_user_from_scim(user_id: str) -> bool:
 def list_groups_response() -> dict:
     """Return a SCIM 2.0 `ListResponse` mapping RBAC roles to SCIM Group resources."""
     roles = rbac.list_roles()
-    all_users = users.list_users()
+    all_users = [u for u in users.list_users() if _scim_visible(u)]
     resources = []
     for role in roles:
         rid = role["id"]
