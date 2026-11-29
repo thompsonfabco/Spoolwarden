@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape, quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .. import config, demo
+from .. import config, demo, safe_fs
 from . import secrets_store
 from .policy import _locked_file, _read_nofollow, _write_atomic, load_policy
 
@@ -287,6 +287,8 @@ def _emit_mfa_state_unreadable(username: str) -> None:
             {"username": username, "method": "local", "ip": "", "reason": "mfa_state_unreadable"},
             actor={"type": "hub", "id": "", "name": ""},
         )
+    except safe_fs.LockWaitExpired:      # a root security write that gave up fails loudly (E9, E13)
+        raise
     except Exception:  # noqa: BLE001 - the refusal stands whatever the sink does
         pass
 
@@ -584,7 +586,7 @@ def _load_lockouts(path: Path, *, writable: bool = True) -> dict[str, list[float
     except UserError:
         if writable:
             try:
-                path.replace(path.with_name(f"{path.name}.damaged-{int(time.time())}"))
+                safe_fs.rename(path, path.with_name(f"{path.name}.damaged-{int(time.time())}"))
             except OSError:
                 pass
             try:
@@ -596,6 +598,8 @@ def _load_lockouts(path: Path, *, writable: bool = True) -> dict[str, list[float
                     {"setting": "lockouts", "state": "reset_damaged"},
                     actor={"type": "hub", "id": "", "name": ""},
                 )
+            except safe_fs.LockWaitExpired:      # a root security write that gave up fails loudly (E9, E13)
+                raise
             except Exception:  # noqa: BLE001 - the reset stands whatever the sink does
                 pass
         return {}

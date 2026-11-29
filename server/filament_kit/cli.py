@@ -26,6 +26,7 @@ from pathlib import Path
 from . import __version__
 from . import storage, storage_api
 from . import address_cli, address_texts, firstrun, getting_started, history_cli, hostaddr, hubport, alerts, alerts_api, alerts_cli, apply, config, demo, event_sink, inventory, klipper_cli, library, locations_cli, menu_ui, modules, output, pairing, qr, secret_input, spools_cli, steps, voice_cli
+from . import safe_fs
 from . import status as status_rows
 from .bridge import registry
 from .profiles import builds, lines as lines_mod
@@ -828,7 +829,8 @@ def write_key(key: str) -> Path:
         else:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
             with os.fdopen(fd, "wb") as fh:
-                os.fchmod(fh.fileno(), 0o640)
+                if not config._give_by_table(dest, fh.fileno()):     # perms.TABLE: root:filament-kit 640
+                    os.fchmod(fh.fileno(), 0o640)
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -6045,6 +6047,7 @@ def write_passphrase(text: str) -> Path:
             fh.write(hashed + "\n")
             fh.flush()
             os.fsync(fh.fileno())
+            config._give_by_table(dest, fh.fileno())     # perms.TABLE: root:filament-kit 640
         os.chmod(tmp, 0o640)          # O_CREAT's mode does not apply to a leftover tmp file
         try:
             shutil.chown(tmp, user="root", group="filament-kit")
@@ -7562,6 +7565,9 @@ def main(argv: list[str] | None = None, *, client_factory=None, manager_factory=
             return output.NEEDS_SUDO
         except demo.NotInDemo as e:
             output.error(e.message)
+            return 1
+        except safe_fs.LockWaitExpired as e:     # root gave up on a lock another process holds: never a success (E9)
+            output.error(str(e), "find the process that holds it (fuser -v), stop it, and run the command again.")
             return 1
         except KeyboardInterrupt:
             output.out("Stopped.")

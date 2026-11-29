@@ -25,7 +25,7 @@ from copy import deepcopy
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 
-from .. import config, demo, event_sink, hostaddr
+from .. import config, demo, event_sink, hostaddr, safe_fs
 from . import xmlfile
 from ..pairing import _write_atomic, open_lock
 
@@ -225,7 +225,7 @@ def _read(write: bool = True) -> dict[str, Printer]:
     f, old = state / FILE, state / OLD_FILE
     if not f.exists():
         try:
-            raw = old.read_bytes()
+            raw = safe_fs.read_bytes(old)          # as root never through a link or a second name (E16)
         except FileNotFoundError:
             return {}
         try:

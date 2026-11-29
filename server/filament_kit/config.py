@@ -243,6 +243,17 @@ def load() -> dict:
     return _merge(defaults, load_raw())
 
 
+def _give_by_table(f: Path, fd: int) -> bool:
+    """The owner (as root), group and mode perms.TABLE has for `f`, on the open temp file `fd` that becomes it; False
+    when the table has no entry (a dev machine's own folder)."""
+    from . import perms
+    key = perms.key_of(f)
+    if not perms.supported() or perms.lookup(key) is None:
+        return False
+    perms.apply(key, fd)
+    return True
+
+
 def _write(f: Path, write) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     # a name of its own (mkstemp, mode 0600 until the chmod below): two savers at once never write into one file
@@ -253,7 +264,9 @@ def _write(f: Path, write) -> None:
             write(fh)
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp, 0o640)
+            given = _give_by_table(f, fh.fileno())     # root's save keeps the Hub's group (F-075)
+        if not given:
+            os.chmod(tmp, 0o640)
         grant_web_read(tmp)
         os.replace(tmp, f)
     except BaseException:
@@ -303,14 +316,37 @@ _SAVE_LOCKS_GUARD = threading.Lock()
 _SAVE_LOCKS: dict[Path, object] = {}
 
 
+SAVE_LOCK = ".config-save.lock"     # in the settings folder: root's, shared by every saver (F-102)
+
+
+def _open_save_lock(path: Path):
+    """The settings' save lock: in the settings folder, which only root writes (the root command line, the root
+    helper and the job units all reach it; a /tmp name was anyone's to take and private to each unit), opened through
+    the folder's descriptor (never a link or a hard link) and root's alone (perms.TABLE)."""
+    from . import perms, safe_fs
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not safe_fs.supported():
+        return open(path, "a+b")
+    dfd = safe_fs.open_dir_of(path.parent)
+    try:
+        fd = safe_fs.open_file(dfd, path.name, os.O_RDWR | os.O_CREAT, 0o600, where=path)
+    finally:
+        os.close(dfd)
+    try:
+        if perms.supported() and perms.lookup(perms.key_of(path)) is not None:
+            perms.apply(perms.key_of(path), fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "r+b")
+
+
 def _save_lock(etc_dir: Path):
     from . import locks
     with _SAVE_LOCKS_GUARD:
         lock = _SAVE_LOCKS.get(etc_dir)
         if lock is None:
-            lock = locks.ProcessLock(
-                Path(tempfile.gettempdir()) / f"fk-cfg-{hashlib.sha256(str(etc_dir).encode()).hexdigest()[:16]}.lock"
-            )
+            lock = locks.ProcessLock(etc_dir / SAVE_LOCK, opener=_open_save_lock)
             _SAVE_LOCKS[etc_dir] = lock
         return lock
 

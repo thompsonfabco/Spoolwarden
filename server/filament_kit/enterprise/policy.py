@@ -229,6 +229,36 @@ def _win_lock(lk) -> None:
             time.sleep(0.005)
 
 
+def _flock(fd: int, how: int, where: Path) -> None:
+    """flock; as root bounded by safe_fs.ROOT_LOCK_WAIT_S and then safe_fs.LockWaitExpired (not an OSError: the
+    operation fails, no caller takes it for success), so a service-user process holding a lock (one handed to it by an
+    older release) cannot stall root's break-glass commands for good (F-077, E9)."""
+    safe_fs.flock(fd, how, where)
+
+
+def _give_by_table(path: Path, fd: int) -> bool:
+    """Give the open file or folder `fd` the owner (as root), group and mode perms.TABLE has for `path`; False (nothing
+    done) when the table has no entry for it."""
+    from .. import perms
+    key = perms.key_of(path)
+    if not perms.supported() or perms.lookup(key) is None:
+        return False
+    perms.apply(key, fd)
+    return True
+
+
+def _give_dir_by_table(folder: Path, dfd: int) -> bool:
+    """_give_by_table for the folder of the descriptor `dfd` (a search descriptor: reopened to read it)."""
+    from .. import perms
+    if not perms.supported() or perms.lookup(perms.key_of(folder)) is None:
+        return False
+    rfd = safe_fs.reopen_dir(dfd, folder)
+    try:
+        return _give_by_table(folder, rfd)
+    finally:
+        os.close(rfd)
+
+
 @contextlib.contextmanager
 def _locked_file(path: Path, *, readonly: bool = False):
     """Acquire an in-process RLock and an OS-level flock/msvcrt lock on `path.with_suffix('.lock')`."""
@@ -241,6 +271,11 @@ def _locked_file(path: Path, *, readonly: bool = False):
             try:
                 dfd = safe_fs.open_dir_of(lock_path.parent, create=not readonly)
                 try:
+                    if not readonly:
+                        try:
+                            _give_dir_by_table(lock_path.parent, dfd)
+                        except OSError:
+                            pass
                     if readonly:
                         fd = safe_fs.open_file(dfd, lock_path.name, os.O_RDONLY, where=lock_path)
                     else:
@@ -261,7 +296,8 @@ def _locked_file(path: Path, *, readonly: bool = False):
                 raise
             if not readonly:
                 try:
-                    _chown_kit_state(lock_path)
+                    if not _give_by_table(lock_path, fd):   # a lock in /etc stays root's (F-077), one in state/ the kit's
+                        _chown_kit_state(lock_path)
                 except OSError:
                     pass
             mode = "rb" if readonly else "r+b"
@@ -290,7 +326,7 @@ def _locked_file(path: Path, *, readonly: bool = False):
         with os.fdopen(fd, mode) as lk:
             win_locked = False
             if fcntl is not None:
-                fcntl.flock(lk.fileno(), fcntl.LOCK_SH if readonly else fcntl.LOCK_EX)
+                _flock(lk.fileno(), fcntl.LOCK_SH if readonly else fcntl.LOCK_EX, lock_path)
             elif not readonly:
                 _win_lock(lk)
                 win_locked = True
@@ -374,6 +410,8 @@ def _chown_kit_state(path: Path) -> None:
         import grp
         import pwd
 
+        if not safe_fs.below(path, config.paths().state):
+            return                  # root's own file (a lock in /etc): never the service user's (F-077)
         uid = pwd.getpwnam("filament-kit").pw_uid
         gid = grp.getgrnam("filament-kit").gr_gid
         state_ent = config.paths().state / "enterprise"
@@ -399,13 +437,21 @@ def _kit_gid() -> int | None:
 def _write_atomic_fd(dest: Path, data: bytes, mode: int) -> None:
     """POSIX `_write_atomic`: every step through the descriptor of `dest`'s folder, reached from its trusted root
     without following a link (safe_fs); the temporary file is made O_EXCL | O_NOFOLLOW and renamed within that folder,
-    never over a link or a hard-linked file (F-001)."""
+    never over a link or a hard-linked file (F-001). A file and folder perms.TABLE names get its owner, group and mode
+    (the settings folder keeps its setgid bit: F-075); `mode` is for a file the table does not name."""
+    from .. import perms
+    key = perms.key_of(dest)
+    perm = perms.lookup(key)
     dfd = safe_fs.open_dir_of(dest.parent, create=True)
     tmp_name = f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     made = False
     try:
-        gid = _kit_gid() if mode == 0o640 else None
-        if mode == 0o640:
+        gid = _kit_gid() if mode == 0o640 and perm is None else None
+        try:
+            folder_done = _give_dir_by_table(dest.parent, dfd)
+        except OSError:
+            folder_done = True
+        if mode == 0o640 and not folder_done:
             try:
                 rfd = safe_fs.reopen_dir(dfd, dest.parent)
                 try:
@@ -419,10 +465,15 @@ def _write_atomic_fd(dest: Path, data: bytes, mode: int) -> None:
                     os.close(rfd)
             except OSError:
                 pass
-        fd = safe_fs.open_file(dfd, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, where=dest.parent / tmp_name)
+        fmode = perm.mode if perm is not None else mode
+        fd = safe_fs.open_file(dfd, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, fmode,
+                               where=dest.parent / tmp_name)
         made = True
         with os.fdopen(fd, "wb") as fh:
-            os.fchmod(fh.fileno(), mode)
+            if perm is not None:
+                perms.apply(key, fh.fileno())
+            else:
+                os.fchmod(fh.fileno(), mode)
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
@@ -442,16 +493,17 @@ def _write_atomic_fd(dest: Path, data: bytes, mode: int) -> None:
         raise
     finally:
         os.close(dfd)
-    is_state_target = mode == 0o640 and dest.name in (
-        "sessions.xml",
-        "lockouts.xml",
-        "mfa_state.xml",
-        "sa_usage.xml",
-    )
-    if not is_state_target:
-        is_state_target = safe_fs.below(dest.parent, config.paths().state)
-    if is_state_target:
-        _chown_kit_state(dest)
+    if perm is None:
+        is_state_target = mode == 0o640 and dest.name in (
+            "sessions.xml",
+            "lockouts.xml",
+            "mfa_state.xml",
+            "sa_usage.xml",
+        )
+        if not is_state_target:
+            is_state_target = safe_fs.below(dest.parent, config.paths().state)
+        if is_state_target:
+            _chown_kit_state(dest)
     if dest.name in ("enterprise.xml", "roles.xml", "sessions.xml"):
         try:
             from .. import web_access

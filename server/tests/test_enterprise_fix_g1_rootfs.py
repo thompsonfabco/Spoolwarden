@@ -254,6 +254,7 @@ def test_f001_a_swap_between_the_check_and_the_open_is_refused(kit, victim, monk
 def test_f001_a_state_dir_of_another_user_is_refused(kit, monkeypatch):
     _ent(kit).mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(safe_fs, "owners", lambda user=None: frozenset({0}))      # as if the test user were a stranger
+    monkeypatch.setattr(safe_fs, "_owner_of", lambda root: frozenset(), raising=False)   # and not the state's owner
     with pytest.raises(safe_fs.Refused, match="another user"):
         sessions.revoke_all_sessions()
 
@@ -390,9 +391,9 @@ def test_f059d_the_setup_job_unit_is_hardened_without_breaking_its_root_work():
               "RestrictRealtime"):
         assert d.get(k) == "yes", k
     # a job installs packages (setuid files), writes /etc, /opt and the state folders, and runs udevadm trigger (/sys)
-    for k in ("ProtectSystem", "RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "PrivateTmp",
-              "User"):
+    for k in ("RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "PrivateTmp", "User"):
         assert k not in d, k
+    assert d["ProtectSystem"] == "full" and d["ReadWritePaths"] == "/etc /usr"       # F-107: /boot and /efi only
     assert d["ExecStart"].endswith("-m filament_kit.setup_helper job-run %i")
 
 
@@ -402,7 +403,7 @@ def test_f059d_the_backup_unit_is_hardened():
               "ProtectKernelLogs", "ProtectControlGroups", "RestrictSUIDSGID", "LockPersonality", "RestrictRealtime"):
         assert d.get(k) == "yes", k
     assert d.get("SystemCallArchitectures") == "native"
-    assert "ProtectSystem" not in d and "User" not in d
+    assert d["ProtectSystem"] == "strict" and "User" not in d                         # F-107
     assert d["ExecStart"] == "/opt/filament-kit/backup.sh"
 
 

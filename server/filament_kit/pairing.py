@@ -27,7 +27,7 @@ from pathlib import Path
 # cryptography is imported where a certificate is read or made, so the file helpers below (_write_atomic,
 # open_lock ...) import without it: the release job's library build uses them with a plain Python.
 
-from . import config, event_sink, safe_fs
+from . import config, event_sink, nofollow, safe_fs
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ def _locked():
         state = config.paths().state
         state.mkdir(parents=True, exist_ok=True)
         with open_lock(state / "pairing.lock") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            safe_fs.flock(fh.fileno(), fcntl.LOCK_EX, state / "pairing.lock")     # root: bounded (F-077, E9)
             try:
                 yield
             finally:
@@ -234,6 +234,9 @@ def _write_atomic_root(path: Path, data: bytes, mode: int, state_owned: bool) ->
             if state_owned:
                 st = os.stat(config.paths().state)
                 os.fchown(fh.fileno(), st.st_uid, st.st_gid)
+        seen = nofollow.lstat_at(path.name, dfd)
+        if seen is not None and stat.S_ISLNK(seen.st_mode):
+            os.unlink(path.name, dir_fd=dfd)        # a planted link: removed itself (never its target), then replaced
         safe_fs.replace(dfd, tmp, path.name, where=path)
         made = False
     finally:
@@ -419,20 +422,16 @@ def _read(name: str) -> list:
 
 
 def _refuse_links(paths) -> None:
-    """OSError(ELOOP) when any of `paths` is a link. Opened with O_NOFOLLOW where the system has it (the open itself
-    refuses a link: no check, then a read); the lstat is the fallback."""
+    """OSError(ELOOP) when any of `paths` is a link. Through safe_fs.lstat: nothing is opened (a name swapped for a
+    device is never opened), and as root the folder is walked from its trusted root, never through a link (P1, E16);
+    one branch for every process, so no by-path open is left to fall back to."""
     for p in paths:
         try:
-            if getattr(os, "O_NOFOLLOW", 0):
-                os.close(os.open(p, os.O_RDONLY | os.O_NOFOLLOW))
-            elif stat.S_ISLNK(os.lstat(p).st_mode):
-                raise OSError(errno.ELOOP, "a state file is a link", str(p))
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            if e.errno == errno.ELOOP:
-                raise OSError(errno.ELOOP, "a state file is a link", str(p)) from None
-            raise
+            st = safe_fs.lstat(p)
+        except safe_fs.Refused:
+            raise OSError(errno.ELOOP, "a state file is a link", str(p)) from None
+        if st is not None and stat.S_ISLNK(st.st_mode):
+            raise OSError(errno.ELOOP, "a state file is a link", str(p))
 
 
 def _write(name: str, obj: list) -> None:

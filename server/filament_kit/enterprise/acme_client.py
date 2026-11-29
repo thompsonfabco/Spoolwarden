@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.x509.oid import NameOID
 
-from .. import config
+from .. import config, safe_fs
 from . import certs, egress, policy, users
 
 _DEFAULT_TIMEOUT = 30
@@ -128,7 +128,7 @@ def ensure_account_key() -> ec.EllipticCurvePrivateKey:
             raw = None
         if raw:
             _store_account_key(raw)
-            legacy.unlink(missing_ok=True)
+            safe_fs.unlink(legacy, missing_ok=True)      # by its folder's descriptor as root (P1)
     if raw:
         key = serialization.load_pem_private_key(raw.encode("utf-8"), password=None)
         if not isinstance(key, ec.EllipticCurvePrivateKey):

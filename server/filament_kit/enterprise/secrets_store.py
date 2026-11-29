@@ -367,6 +367,9 @@ def commit_new_kek(new_path: Path) -> None:
             _write_atomic(dest, (_encrypt_with_kek(new_kek, name, text) + "\n").encode("ascii"), mode)
             if owner == "kit":          # root's rotation: the kit server must still read it (F-094)
                 _chown_kit_state(dest)
+        from .. import perms as perm_table, safe_fs
+        if perm_table.supported() and safe_fs.supported():
+            perm_table.fix(new_path, perm_table.key_of(path))   # root-only while it waits; master.key's entry as it becomes it
         os.replace(new_path, path)
 
 

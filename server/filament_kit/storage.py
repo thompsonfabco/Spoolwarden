@@ -21,7 +21,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import config, demo, locks
+from . import config, demo, locks, safe_fs
 
 log = logging.getLogger("filament_kit.storage")
 
@@ -399,8 +399,7 @@ def load() -> Storage | None:
     global _cache
     f = _file()
     try:
-        fd = os.open(f, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-                     | getattr(os, "O_BINARY", 0))
+        fd = safe_fs.open_read(f, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))   # as root through the folder (E16)
     except FileNotFoundError:
         _cache = None
         return None

@@ -17,12 +17,13 @@ own report, so the live sections (firmware, presence, nozzles, field names) are 
 from __future__ import annotations
 
 import re
+import stat
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .. import __version__, config, demo
-from ..pairing import _root_safe, _write_atomic, make_state_dir
+from .. import __version__, config, demo, safe_fs
+from ..pairing import _write_atomic, make_state_dir
 from . import hardware, layout, status
 
 FORMAT = "1"
@@ -184,7 +185,7 @@ def _hw_file_version() -> str | None:
     best = None
     for path in (hardware.BUNDLED, hardware.override_path()):
         try:
-            v = hardware.file_version(Path(path).read_bytes())
+            v = hardware.file_version(safe_fs.read_bytes(path))
         except (OSError, ValueError, TypeError):
             v = None
         if v and (best is None or tuple(v) > tuple(best)):
@@ -275,29 +276,29 @@ NEVER = ("It never holds the printer's serial, Access Code, account, addresses, 
 def saved(serial: str) -> list[dict]:
     """The reports kept for this printer, newest first: [{name, size, at}] (`at` = epoch seconds)."""
     out = []
+    d = _folder(serial)
     try:
-        entries = list(_folder(serial).iterdir())
+        names = safe_fs.listdir(d)
     except OSError:
         return out
-    for p in entries:
-        if not FILE.fullmatch(p.name) or p.is_symlink():
+    for name in names:
+        if not FILE.fullmatch(name):
             continue
         try:
-            st = p.stat()
+            st = safe_fs.lstat(d / name)
         except OSError:
             continue
-        out.append({"name": p.name, "size": st.st_size, "at": st.st_mtime})
+        if st is None or not stat.S_ISREG(st.st_mode):       # a link or anything else is not a report
+            continue
+        out.append({"name": name, "size": st.st_size, "at": st.st_mtime})
     return sorted(out, key=lambda r: _age_key(r["name"]), reverse=True)
 
 
 def read_saved(serial: str, name: str) -> bytes:
     """One kept report's bytes: only a report file's name, never through a link, at most 1 MiB. FileNotFoundError else."""
-    import os
     if not FILE.fullmatch(name or ""):
         raise FileNotFoundError(name)
-    fd = os.open(_folder(serial) / name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-    with os.fdopen(fd, "rb") as fh:
-        data = fh.read(2**20 + 1)
+    data = safe_fs.read_bytes(_folder(serial) / name, 2**20 + 1)        # never through a link (safe_fs)
     if len(data) > 2**20:
         raise FileNotFoundError(name)
     return data
@@ -310,36 +311,18 @@ def save(serial: str, data: bytes, model) -> Path:
     make_state_dir(d)
     path = d / file_name(model)
     _write_atomic(path, data, 0o644, state_owned=True)
-    if _root_safe():
-        _drop_old_as_root(d)
-        return path
-    for old in sorted(d.glob("printer-report-*.xml"), key=lambda p: _age_key(p.name))[:-KEEP]:
-        old.unlink(missing_ok=True)
+    _drop_old(d)
     return path
 
 
-def _drop_old_as_root(d: Path) -> None:
-    """Root's cleanup of the reports beyond KEEP: the folder opened without following a link (a folder swapped for one
-    after the write is refused) and each old report, a regular file there, removed by name through that descriptor."""
+def _drop_old(d: Path) -> None:
+    """The reports beyond KEEP removed. Through safe_fs: as root (`sudo spoolwarden printer report` in the service
+    user's folder) the folder is reached from the trusted state folder without following a link (one swapped in after
+    the write is refused) and each old report, a regular file there, is removed by name through its descriptor."""
     import fnmatch
-    import os
-    import stat
-
-    from .. import nofollow, safe_fs
-    dfd = safe_fs.open_dir_of(d)
-    try:
-        rfd = safe_fs.reopen_dir(dfd, d)
-        try:
-            names = [n for n in os.listdir(rfd) if fnmatch.fnmatchcase(n, "printer-report-*.xml")]
-        finally:
-            os.close(rfd)
-        for name in sorted(names, key=_age_key)[:-KEEP]:
-            st = nofollow.lstat_at(name, dfd)
-            if st is None or not stat.S_ISREG(st.st_mode):
-                continue            # a link or anything else: left as it is
-            try:
-                os.unlink(name, dir_fd=dfd)
-            except FileNotFoundError:
-                pass
-    finally:
-        os.close(dfd)
+    names = [n for n in safe_fs.listdir(d) if fnmatch.fnmatchcase(n, "printer-report-*.xml")]
+    for name in sorted(names, key=_age_key)[:-KEEP]:
+        st = safe_fs.lstat(d / name)
+        if st is None or not stat.S_ISREG(st.st_mode):
+            continue            # a link or anything else: left as it is
+        safe_fs.unlink(d / name, missing_ok=True)

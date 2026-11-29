@@ -1237,12 +1237,14 @@ def test_round12_intake_rbac_enforced_when_multiuser_on_rbac_off():
 
 
 def test_round12_locked_file_chowns_state_lock_when_root(monkeypatch):
+    from filament_kit import perms
     seen = []
-    monkeypatch.setattr(policy, "_chown_kit_state", lambda p: seen.append(p))
+    monkeypatch.setattr(perms, "apply", lambda key, fd: seen.append(key))     # the owner table decides (P2)
     target = config.paths().state / "enterprise" / "mfa_state.xml"
     with policy._locked_file(target):
         pass
-    assert target.with_suffix(".lock") in seen
+    assert "state/enterprise/mfa_state.lock" in seen
+    assert perms.get("state/enterprise/mfa_state.lock").owner == config.KIT_USER
 
 
 def test_round12_setup_state_redacts_for_non_admin_when_rbac_off_and_allowlist_paths():
