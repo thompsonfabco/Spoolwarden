@@ -152,10 +152,15 @@ def _save_gone_snapshot(gone_ids: list[str], *, tx: Any = None) -> None:
         return
     try:
         from . import store
+        from .auth import helper_client
         from .store.repos import ops as ops_repo
 
-        with store.get("service").write.task("maintenance") as wtx:
-            ops_repo.note_set(wtx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+        if helper_client.root_process():
+            with store.get("helper").write.helper() as wtx:
+                ops_repo.note_set(wtx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+        else:
+            with store.get("service").write.task("maintenance") as wtx:
+                ops_repo.note_set(wtx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
     except Exception:  # noqa: BLE001
         log.debug("Could not store LDAP sync pending snapshot note", exc_info=True)
 
@@ -164,11 +169,12 @@ def _load_gone_snapshot(*, tx: Any = None) -> set[str] | None:
     """Return the saved snapshot of `gone` user IDs from the last stopped pass, or None if none is pending."""
     try:
         from . import store
+        from .auth import helper_client
         from .store.repos import ops as ops_repo
 
         if tx is not None:
             row = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
-        elif hasattr(os, "geteuid") and os.geteuid() == 0:
+        elif helper_client.root_process():
             with store.get("helper").read.helper() as rtx:
                 row = ops_repo.note_get(rtx, LDAP_SYNC_SNAPSHOT_NOTE)
         else:
@@ -247,17 +253,16 @@ def _root() -> bool:
 
 
 def _ask_sync_helper(fields: dict, credential: dict | None) -> dict:
-    """`enterprise_ldap_sync_op` with the Hub request's credential (its code and session); none: refused here."""
+    """`enterprise_ldap_sync_op` with the Hub request's credential (its grant, code, and session); none: refused here."""
     if not credential:
         raise LdapSyncRefused("the LDAP sync pass runs as root (filament-kit-ldap-sync.timer) or from the Hub page")
     from .auth import helper_client
 
     req = dict(fields)
+    if credential.get("grant_ref"):
+        req["grant_ref"] = credential["grant_ref"]
     if credential.get("code"):
         req["code"] = credential["code"]
-        if credential.get("_asked"):
-            req["pass_continues"] = True    # the pass's code use is on record once (the helper still checks it)
-        credential["_asked"] = True
     return helper_client.call(
         "enterprise_ldap_sync_op",
         req,
@@ -511,6 +516,7 @@ def ldap_sync_apply(
                 # root holds only the helper's roles (pg_ident): the helper's direct delete, with the revocation note
                 with store.get("helper").write.helper() as wtx:
                     sessions_repo.delete_user_sessions(wtx, user_id)
+                users.revoke_device_markers(user_id)
                 return
             sessions.revoke_user_sessions(user_id)
             return
@@ -545,6 +551,7 @@ def ldap_sync_apply(
 
     for user, change in planned:
         res = results.get(change["user_id"]) or {"result": "failed", "role": ""}
+        emitted_fail = False
         try:
             if change.get("deactivate"):
                 if res.get("result") != "deactivated":
@@ -570,10 +577,12 @@ def ldap_sync_apply(
                 log.info("Scheduled LDAP sync keeps the Hub-given role of %s", user.get("username"))
             elif res.get("result") == "failed":
                 log.warning("Could not update the role of LDAP user %s; revoking sessions anyway", user.get("username"))
+                _sync_event(user, "ldap_sync_apply_failed")
+                emitted_fail = True
                 _revoke(user["id"])
         except Exception as exc:  # noqa: BLE001
             log.warning("Scheduled LDAP sync failed for %s: %s", user.get("username"), exc)
-            if tx is not None:
+            if tx is not None and not emitted_fail:
                 _sync_event(user, "ldap_sync_apply_failed")
     if spoilt:
         raise spoilt[0]

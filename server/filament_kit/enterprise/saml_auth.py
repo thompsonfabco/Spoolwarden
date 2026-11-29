@@ -512,12 +512,10 @@ def process_logout_request(saml_request_b64: str, cfg: dict) -> dict:
     if root.tag != f"{{{SAMLP_NS}}}LogoutRequest":
         raise SamlError("Expected SAML LogoutRequest element")
 
-    sp_base = (cfg.get("sp_base_url") or "").strip()
-    if sp_base:
-        _, _, slo_url = _sp_urls(cfg)
-        dest = root.attrib.get("Destination", "").strip()
-        if dest != slo_url:
-            raise SamlError("SAML LogoutRequest Destination missing or mismatch")
+    _, _, slo_url = _sp_urls(cfg)
+    dest = root.attrib.get("Destination", "").strip()
+    if dest != slo_url:
+        raise SamlError("SAML LogoutRequest Destination missing or mismatch")
 
     now = time.time()
     issue_instant = root.attrib.get("IssueInstant", "").strip()
@@ -533,10 +531,11 @@ def process_logout_request(saml_request_b64: str, cfg: dict) -> dict:
     _record_assertion_id(f"slo:{request_id}", now + REQUEST_TTL_S, now)
 
     idp_entity_id = (cfg.get("idp_entity_id") or "").strip()
-    if idp_entity_id:
-        issuer_el = root.find(f"{{{SAML_NS}}}Issuer")
-        if issuer_el is None or (issuer_el.text or "").strip() != idp_entity_id:
-            raise SamlError("SAML LogoutRequest Issuer mismatch")
+    if not idp_entity_id:
+        raise SamlError("SAML idp_entity_id is not configured")
+    issuer_el = root.find(f"{{{SAML_NS}}}Issuer")
+    if issuer_el is None or (issuer_el.text or "").strip() != idp_entity_id:
+        raise SamlError("SAML LogoutRequest Issuer mismatch")
 
     name_id_el = root.find(f"{{{SAML_NS}}}NameID")
     name_id = name_id_el.text.strip() if name_id_el is not None and name_id_el.text else ""
@@ -735,11 +734,17 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     now = time.time()
     is_response_signed = signed_el.tag == f"{{{SAMLP_NS}}}Response"
     if signed_el.tag == f"{{{SAML_NS}}}Assertion":
+        if root.tag == f"{{{SAMLP_NS}}}Response" and "Destination" in root.attrib:
+            if root.attrib.get("Destination", "").strip() != acs_url:
+                raise SamlError("SAML Response Destination mismatch")
         assertion = signed_el
     elif is_response_signed:
+        resp_dest = signed_el.attrib.get("Destination", "").strip()
+        if resp_dest != acs_url:
+            raise SamlError("SAML Response Destination missing or mismatch")
         status_code_el = signed_el.find(f"{{{SAMLP_NS}}}Status/{{{SAMLP_NS}}}StatusCode")
         status_val = status_code_el.attrib.get("Value", "").strip() if status_code_el is not None else ""
-        if status_val != "urn:oasis:names:tc:SAML:2.0:status:Success" and not status_val.endswith(":Success"):
+        if status_val != "urn:oasis:names:tc:SAML:2.0:status:Success":
             raise SamlError("SAML Response status is not Success")
         assertion = signed_el.find(f"{{{SAML_NS}}}Assertion")
         if assertion is None:

@@ -120,6 +120,7 @@ _COMMON_PASSWORDS = frozenset(
 # Multi-tier administrator lockout parameters (P9, F-067 / F-068 / F-106).
 ADMIN_BACKOFF_BASE_S = 2
 ADMIN_BACKOFF_CAP_S = 300
+ADMIN_MAX_DELAY_S = ADMIN_BACKOFF_CAP_S
 ADMIN_FAIL_HORIZON_S = 24 * 3600
 ADMIN_TARPIT_STEP_S = 0.1
 ADMIN_TARPIT_CAP_S = 3.0
@@ -157,9 +158,11 @@ class UserError(ValueError):
 class AuthError(UserError):
     """Raised on authentication or lockout failures."""
 
-    def __init__(self, message: str, *, reason: str = "auth_failed") -> None:
+    def __init__(self, message: str, *, reason: str = "auth_failed", wait_s: int | None = None) -> None:
         super().__init__(message)
         self.reason = reason
+        if wait_s is not None:
+            self.wait_s = int(wait_s)
 
 
 def _auth_lock_for(clean_username: str) -> threading.Lock:
@@ -194,7 +197,7 @@ def account_lock(name: str) -> threading.Lock:
 
 
 def _now_utc() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.fromtimestamp(time.time(), tz=dt.timezone.utc)
 
 
 def _strip_ctrl(val: str | None) -> str:
@@ -436,12 +439,16 @@ def revoke_device_markers(user_id: str, *, tx: Any = None) -> int:
     if not user_id:
         return 0
     from . import store
+    from .auth import helper_client
     from .store.repos import lockout as lockout_repo
 
     prefix = f"known:{user_id}|"
     if tx is not None:
         return lockout_repo.marker_delete_prefix(tx, prefix)
     try:
+        if helper_client.root_process():
+            with store.get("helper").write.helper() as wtx:
+                return lockout_repo.marker_delete_prefix(wtx, prefix)
         with store.get("service").write.task("maintenance") as wtx:
             return lockout_repo.marker_delete_prefix(wtx, prefix)
     except Exception:  # noqa: BLE001 - best-effort marker revocation when DB write handle is unavailable
@@ -592,6 +599,92 @@ def remember_network(user_id: str, client: str, device: str = "", *, tx: Any = N
         return _run(wtx)
 
 
+def _admin_backoff_tiers(
+    wtx: Any,
+    key: str,
+    account_key: str,
+    client: str,
+    pol: dict,
+    lock_max: int,
+    *,
+    device: str = "",
+    count_account: bool = True,
+) -> tuple[list[tuple[str, int]], bool, bool, bool]:
+    """Return `(tiers, known_here, net_known, known_lane)` for an administrator lockout check."""
+    from .store.repos import lockout as lockout_repo
+
+    verified_dev = verify_device_marker(account_key, device)
+    device_known = (
+        bool(verified_dev)
+        and lockout_repo.marker_live(wtx, _known_device_key(account_key, verified_dev)) is not None
+    )
+    addr_known = lockout_repo.marker_live(wtx, _known_addr_key(account_key, client)) is not None
+    net_known = lockout_repo.marker_live(wtx, _known_key(account_key, client)) is not None
+    known_here = device_known or addr_known
+    known_lane = _admin_known_lane(client, pol)
+
+    tiers: list[tuple[str, int]] = [(_addr_key(key, client), lock_max)]
+    if device_known:
+        tiers.append((_device_key(key, verified_dev), lock_max))
+    if not known_here:
+        tiers.append((_net_key(key, client), lock_max * ADMIN_PREFIX_FACTOR))
+    if count_account and known_lane and not (known_here or net_known):
+        tiers.append((_known_lane_key(account_key), ADMIN_KNOWN_LANE_CEILING))
+    return tiers, known_here, net_known, known_lane
+
+
+def _admin_refusal(
+    wtx: Any,
+    key: str,
+    client: str,
+    pol: dict,
+    now: dt.datetime,
+    lock_max: int,
+    *,
+    device: str = "",
+    acct: str | None = None,
+    count_account: bool = True,
+) -> int | None:
+    """Return `wait_s >= 1` if an admin attempt from `client` must be refused, else None."""
+    if not client:
+        return None
+    from .store.repos import lockout as lockout_repo
+
+    account_key = acct or key
+    tiers, known_here, net_known, known_lane = _admin_backoff_tiers(
+        wtx,
+        key,
+        account_key,
+        client,
+        pol,
+        lock_max,
+        device=device,
+        count_account=count_account,
+    )
+    for tier_key, _threshold in tiers:
+        until = lockout_repo.marker_live(wtx, "delay:" + tier_key)
+        if until is not None and until > now:
+            return max(1, int(math.ceil((until - now).total_seconds())))
+    if count_account and not (known_here or net_known) and not known_lane:
+        if lockout_repo.attempt_count(wtx, account_key, ADMIN_ACCOUNT_WINDOW_S) >= ADMIN_ACCOUNT_MAX_FAILS:
+            return ADMIN_ACCOUNT_WINDOW_S
+    return None
+
+
+def _emit_account_ceiling(wtx: Any, account_key: str, client: str, *, use_tx_event: bool) -> None:
+    subject = {"type": "user", "id": account_key}
+    data = {"reason": "account_ceiling", "username": account_key, "ip": client}
+    if use_tx_event and wtx is not None and hasattr(wtx, "event"):
+        wtx.event("auth.login_failed", subject, {"type": "hub", "id": "", "name": ""}, data)
+        return
+    try:
+        from .. import event_sink
+
+        event_sink.emit("auth.login_failed", subject, data, actor={"type": "hub", "id": "", "name": ""})
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def reserve_attempt(
     key: str,
     *,
@@ -606,9 +699,9 @@ def reserve_attempt(
 ) -> UUID | tuple[UUID, ...]:
     """Reserve a provisional authentication attempt in PostgreSQL (`auth.attempt` / `auth.attempt_counter`).
 
-    For administrators, enforces multi-tier limits (per-address, server-signed device marker E22a, per-network,
-    known-lane ceiling, and account-wide daily ceiling < 720/day for F-067). Raises `AuthError(..., reason='locked')`
-    if any tier refuses.
+    For administrators, enforces multi-tier exponential backoff (per-address, server-signed device marker,
+    per-network, known-lane ceiling) and the account-wide outside ceiling (< 720/day for F-067). Raises
+    `AuthError(..., reason='locked')` with `wait_s` if any tier refuses.
     """
     from . import store
     from .store.repos import lockout as lockout_repo
@@ -618,54 +711,91 @@ def reserve_attempt(
     horizon = _horizon(lock_window, admin=admin)
     account_key = acct or key
 
-    def _run(wtx: Any) -> tuple[UUID | tuple[UUID, ...], float]:
+    def _run(wtx: Any) -> tuple[UUID | tuple[UUID, ...], float, bool]:
         if not admin:
             res = lockout_repo.attempt_reserve(wtx, key, lock_window, lock_max)
             if res.reservation is None:
-                raise AuthError("Invalid username or password", reason="locked")
-            return res.reservation, 0.0
+                raise AuthError("Invalid username or password", reason="locked", wait_s=lock_window)
+            return res.reservation, 0.0, False
 
         if not client:
-            res = lockout_repo.attempt_reserve(wtx, key, horizon, ADMIN_ACCOUNT_MAX_FAILS)
+            res = lockout_repo.attempt_reserve(wtx, key, horizon, 10000)
             tarpit = _tarpit_s(res.recent, lock_max)
             if res.reservation is None:
-                return (), tarpit
-            return (res.reservation,), tarpit
+                return (), tarpit, False
+            return (res.reservation,), tarpit, False
 
-        verified_dev = verify_device_marker(account_key, device)
-        device_known = bool(verified_dev) and lockout_repo.marker_live(wtx, _known_device_key(account_key, verified_dev)) is not None
-        addr_known = lockout_repo.marker_live(wtx, _known_addr_key(account_key, client)) is not None
-        net_known = lockout_repo.marker_live(wtx, _known_key(account_key, client)) is not None
-        known_here = device_known or addr_known
-
-        tiers: list[tuple[str, int, int]] = [(_addr_key(key, client), horizon, lock_max)]
-        if device_known:
-            tiers.append((_device_key(key, verified_dev), horizon, lock_max))
-        elif not addr_known:
-            tiers.append((_net_key(key, client), horizon, lock_max * ADMIN_PREFIX_FACTOR))
-        if count_account and not (known_here or net_known):
-            if _admin_known_lane(client, pol):
-                tiers.append((_known_lane_key(account_key), horizon, ADMIN_KNOWN_LANE_CEILING))
-            else:
-                tiers.append((account_key, ADMIN_ACCOUNT_WINDOW_S, ADMIN_ACCOUNT_MAX_FAILS))
+        now = _now_utc()
+        tiers, known_here, net_known, known_lane = _admin_backoff_tiers(
+            wtx,
+            key,
+            account_key,
+            client,
+            pol,
+            lock_max,
+            device=device,
+            count_account=count_account,
+        )
 
         taken: list[UUID] = []
+        reserved_tiers: list[tuple[str, int, Any]] = []
         worst_recent = 0
-        for tier_key, tier_window, tier_max in tiers:
-            res = lockout_repo.attempt_reserve(wtx, tier_key, tier_window, tier_max)
-            worst_recent = max(worst_recent, res.recent)
+        for tier_key, tier_threshold in tiers:
+            until = lockout_repo.marker_live(wtx, "delay:" + tier_key)
+            if until is not None and until > now:
+                for prev in taken:
+                    lockout_repo.attempt_refund(wtx, prev, clear_key=False)
+                wait_s = max(1, int(math.ceil((until - now).total_seconds())))
+                raise AuthError("Invalid username or password", reason="locked", wait_s=wait_s)
+            res = lockout_repo.attempt_reserve(wtx, tier_key, horizon, 10000)
             if res.reservation is None:
                 for prev in taken:
                     lockout_repo.attempt_refund(wtx, prev, clear_key=False)
-                raise AuthError("Invalid username or password", reason="locked")
+                raise AuthError("Invalid username or password", reason="locked", wait_s=horizon)
             taken.append(res.reservation)
-        return tuple(taken), _tarpit_s(worst_recent, lock_max)
+            worst_recent = max(worst_recent, res.recent)
+            reserved_tiers.append((tier_key, tier_threshold, res))
 
-    if tx is not None:
-        reservation, tarpit = _run(tx)
+        ceiling_hit = False
+        if count_account and not (known_here or net_known) and not known_lane:
+            res = lockout_repo.attempt_reserve(wtx, account_key, ADMIN_ACCOUNT_WINDOW_S, ADMIN_ACCOUNT_MAX_FAILS)
+            if res.reservation is None:
+                for prev in taken:
+                    lockout_repo.attempt_refund(wtx, prev, clear_key=False)
+                raise AuthError("Invalid username or password", reason="locked", wait_s=ADMIN_ACCOUNT_WINDOW_S)
+            taken.append(res.reservation)
+            worst_recent = max(worst_recent, res.recent)
+            if res.recent == ADMIN_ACCOUNT_MAX_FAILS:
+                ceiling_hit = True
+
+        for tier_key, tier_threshold, res in reserved_tiers:
+            if res.recent >= tier_threshold:
+                delay_s = min(ADMIN_MAX_DELAY_S, 2 * (2 ** min(16, res.recent - tier_threshold)))
+                lockout_repo.marker_set(wtx, "delay:" + tier_key, now + dt.timedelta(seconds=delay_s))
+            if tier_key == _known_lane_key(account_key) and res.recent == ADMIN_KNOWN_LANE_CEILING:
+                ceiling_hit = True
+
+        if ceiling_hit and tx is not None:
+            _emit_account_ceiling(wtx, account_key, client, use_tx_event=True)
+
+        return tuple(taken), _tarpit_s(worst_recent, lock_max), ceiling_hit
+
+    if admin:
+        with account_lock(account_key):
+            if tx is not None:
+                reservation, tarpit, ceiling_hit = _run(tx)
+            else:
+                with store.get("service").write.task("signin") as wtx:
+                    reservation, tarpit, ceiling_hit = _run(wtx)
     else:
-        with store.get("service").write.task("signin") as wtx:
-            reservation, tarpit = _run(wtx)
+        if tx is not None:
+            reservation, tarpit, ceiling_hit = _run(tx)
+        else:
+            with store.get("service").write.task("signin") as wtx:
+                reservation, tarpit, ceiling_hit = _run(wtx)
+
+    if ceiling_hit and tx is None:
+        _emit_account_ceiling(None, account_key, client, use_tx_event=False)
 
     if tarpit > 0 and sleep:
         time.sleep(tarpit)
@@ -681,7 +811,6 @@ def refund_attempt(
     tx: Any = None,
 ) -> None:
     """Refund one or more provisional attempt reservations in PostgreSQL (`api.attempt_refund`)."""
-    _ = key, client
     if reservation is None:
         return
     ids = [reservation] if isinstance(reservation, UUID) else [r for r in reservation if isinstance(r, UUID)]
@@ -696,6 +825,8 @@ def refund_attempt(
             # shared network/account counters only refund this single attempt.
             clear_this = bool(clear and (len(ids) == 1 or idx == 0))
             lockout_repo.attempt_refund(wtx, res_id, clear_key=clear_this)
+        if clear and client:
+            lockout_repo.marker_delete_prefix(wtx, "delay:" + _addr_key(key, client))
 
     if tx is not None:
         _run(tx)
@@ -731,30 +862,48 @@ def login_precheck(
     client: str = "",
     policy: dict | None = None,
     device: str = "",
+    admin: bool | None = None,
     tx: Any = None,
 ) -> tuple[bool, str]:
-    """Classify the `login_gate` lane (`proven`, `known`, `unknown`) using PostgreSQL `auth.network_marker`."""
-    _ = name, device
-    pol = policy if policy is not None else load_policy(tx=tx)
-    if not client:
-        return False, "unknown"
-    if user_id:
-        from . import store
-        from .store.repos import lockout as lockout_repo
+    """Classify the `login_gate` lane (`proven`, `known`, `unknown`) and check lockout refusal using PostgreSQL."""
+    from . import store
+    from .store.repos import lockout as lockout_repo
 
-        try:
-            if tx is not None:
-                live = lockout_repo.marker_live(tx, _known_key(user_id, client))
-            else:
-                with store.get("service").write.task("signin") as wtx:
-                    live = lockout_repo.marker_live(wtx, _known_key(user_id, client))
-            if live is not None:
-                return False, "proven"
-        except Exception:  # noqa: BLE001
-            pass
-    if _admin_known_lane(client, pol):
-        return False, "known"
-    return False, "unknown"
+    pol = policy if policy is not None else load_policy(tx=tx)
+    lock_max, lock_window = _lock_limits(pol)
+    now = _now_utc()
+    clean_name = _strip_ctrl(name).strip().lower()
+
+    def _run(wtx: Any) -> tuple[bool, str]:
+        lane = "unknown"
+        if client:
+            if user_id and lockout_repo.marker_live(wtx, _known_key(user_id, client)) is not None:
+                lane = "proven"
+            elif _admin_known_lane(client, pol):
+                lane = "known"
+
+        refuse = False
+        if user_id:
+            if admin is False:
+                if lockout_repo.attempt_count(wtx, user_id, lock_window) >= lock_max:
+                    refuse = True
+            elif client:
+                if _admin_refusal(wtx, user_id, client, pol, now, lock_max, device=device) is not None:
+                    refuse = True
+        elif clean_name:
+            name_key = lockout_key_for_name(clean_name)
+            if lockout_repo.attempt_count(wtx, name_key, lock_window) >= lock_max:
+                refuse = True
+            elif client and _admin_refusal(
+                wtx, name_key, client, pol, now, lock_max, device=device, count_account=False
+            ) is not None:
+                refuse = True
+        return refuse, lane
+
+    if tx is not None:
+        return _run(tx)
+    with store.get("service").write.task("signin") as wtx:
+        return _run(wtx)
 
 
 # ---------- User Management CRUD (PostgreSQL `identity.app_user` + `identity.credential*`) ----------

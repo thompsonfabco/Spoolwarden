@@ -364,6 +364,7 @@ def revoke_user_sessions(
     if not user_id:
         return 0
     from . import store
+    from .auth import helper_client
     from .store.repos import lockout as lockout_repo
     from .store.repos import sessions as sessions_repo
 
@@ -375,6 +376,19 @@ def revoke_user_sessions(
 
     if tx is not None:
         return _run(tx)
+    if helper_client.root_process():
+        with store.get("helper").write.helper() as wtx:
+            if except_session_id is None:
+                sessions_repo.clear_seals(wtx, user_id=user_id)
+                lockout_repo.marker_delete_prefix(wtx, f"known:{user_id}|")
+            else:
+                drop_ids = [
+                    s.id for s in sessions_repo.list_sessions(wtx, user_id=user_id)
+                    if s.id != except_session_id
+                ]
+                if drop_ids:
+                    sessions_repo.clear_seals(wtx, session_ids=drop_ids)
+            return sessions_repo.delete_user_sessions(wtx, user_id, except_session_id=except_session_id)
     with store.get("service").write.task("maintenance") as wtx:
         return _run(wtx)
 

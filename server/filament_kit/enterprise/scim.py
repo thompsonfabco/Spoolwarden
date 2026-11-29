@@ -5,7 +5,7 @@ import hashlib
 import hmac
 from typing import Literal
 
-from . import ldap_auth, policy
+from . import ldap_auth, policy, service_accounts
 from .store import get as get_store
 from .store.errors import ConstraintViolation, StoreError
 from .store.repos import federation as federation_repo
@@ -401,7 +401,13 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
             if not updates:
                 return _to_scim_user(existing)
 
-            disabled_by = "scim" if updates.get("active") is False else ("" if updates.get("active") is True else None)
+            deactivated = bool(existing.active) and updates.get("active") is False
+            if deactivated:
+                disabled_by: str | None = "scim"
+            elif updates.get("active") is True:
+                disabled_by = ""
+            else:
+                disabled_by = None
             updated = users_repo.update_user(
                 tx,
                 user_id,
@@ -411,6 +417,8 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
                 active=updates.get("active"),
                 disabled_by=disabled_by,
             )
+            if deactivated:
+                service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)
     except ScimError:
         raise
     except (ConstraintViolation, StoreError, ValueError) as exc:
@@ -429,6 +437,8 @@ def delete_user_from_scim(user_id: str) -> bool:
             existing = users_repo.get_by_id(tx, user_id)
             if not _scim_visible(existing):
                 return False
+            assert existing is not None
+            service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)
             return users_repo.delete_user(tx, user_id)
     except (ConstraintViolation, StoreError, ValueError) as exc:
         raise ScimError(str(exc)) from exc

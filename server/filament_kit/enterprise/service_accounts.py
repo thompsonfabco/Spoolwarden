@@ -153,6 +153,7 @@ def disable_owned_by(user_id: str, username: str = "", *, tx: Any = None) -> lis
         return []
     from .. import event_sink
     from . import store
+    from .auth import helper_client
     from .store.repos import service_accounts as sa_repo
 
     accounts = list_service_accounts(include_inactive=False, tx=tx)
@@ -172,16 +173,16 @@ def disable_owned_by(user_id: str, username: str = "", *, tx: Any = None) -> lis
     try:
         if tx is not None:
             for acc in owned:
-                sa_repo.disable(tx, acc["id"], "owner_removed")
+                if helper_client.root_process():
+                    sa_repo.disable_as_helper(tx, acc["id"], reason="owner_removed")
+                else:
+                    sa_repo.disable(tx, acc["id"], "owner_removed")
                 disabled_ids.append(acc["id"])
         else:
-            # only root gets here without a tx (the listing above needs the helper's role or a session); root holds
-            # only the helper's roles (pg_ident), which have no api.sa_disable: the key is revoked (inactive), so no
-            # disable reason is stored with it; the event still says why
             _require_root("disabling the service accounts of a removed owner")
             with store.get("helper").write.helper() as wtx:
                 for acc in owned:
-                    sa_repo.revoke_account(wtx, acc["id"])
+                    sa_repo.disable_as_helper(wtx, acc["id"], reason="owner_removed")
                     disabled_ids.append(acc["id"])
     except Exception as exc:  # noqa: BLE001 - emit disable_failed if store write fails
         log.error("Could not record the disable of service accounts owned by %s: %s", clean_id, exc)

@@ -13,7 +13,7 @@ from .. import demo
 
 log = logging.getLogger(__name__)
 
-LDAP_SYNC_SNAPSHOT_NOTE = "ldap_sync_stopped_snapshot"
+LDAP_SYNC_SNAPSHOT_NOTE = "ldap_sync_pending_gone"
 LDAP_SYNC_SNAPSHOT_TTL_S = 3600
 
 
@@ -34,17 +34,23 @@ class StoppedSyncSnapshot:
 
 
 def get_ldap_secrets() -> tuple[str, str]:
-    """Read and decrypt `(ldap_bind_pw, ca_bundle)` via `store.write.task('directory')`."""
+    """Read and decrypt `(ldap_bind_pw, ca_bundle)` via helper read (when root) or `store.write.task('directory')`."""
     from . import secrets_store
+    from .auth import helper_client
     from .store import get as get_store
     from .store.repos import secrets as secrets_repo
 
-    st = get_store("service")
-    if st.write is None:
-        return "", ""
-    with st.write.task("directory") as tx:
-        bind_enc = secrets_repo.get_config_secret(tx, "ldap_bind_pw")
-        ca_enc = secrets_repo.get_config_secret(tx, "ca_bundle")
+    if helper_client.root_process():
+        with get_store("helper").read.helper() as tx:
+            bind_enc = secrets_repo.get_config_secret(tx, "ldap_bind_pw")
+            ca_enc = secrets_repo.get_config_secret(tx, "ca_bundle")
+    else:
+        st = get_store("service")
+        if st.write is None:
+            return "", ""
+        with st.write.task("directory") as tx:
+            bind_enc = secrets_repo.get_config_secret(tx, "ldap_bind_pw")
+            ca_enc = secrets_repo.get_config_secret(tx, "ca_bundle")
     bind_pw = secrets_store.decrypt_secret("ldap_bind_pw", bind_enc) if bind_enc else ""
     ca_pem = secrets_store.decrypt_secret("ca_bundle", ca_enc) if ca_enc else ""
     return bind_pw, ca_pem
@@ -58,6 +64,7 @@ def save_stopped_sync_snapshot(
     ttl_s: int = LDAP_SYNC_SNAPSHOT_TTL_S,
 ) -> StoppedSyncSnapshot:
     """Persist the exact stopped-pass gone-user snapshot in `ops.note` so confirm removes only those accounts."""
+    from .auth import helper_client
     from .store import get as get_store
     from .store.repos import ops as ops_repo
 
@@ -83,22 +90,33 @@ def save_stopped_sync_snapshot(
         },
         separators=(",", ":"),
     )
-    st = get_store("service")
-    if st.write is None:
-        raise LdapError("Enterprise store write handle is unavailable for LDAP sync snapshot")
-    with st.write.task("ldap_sync") as tx:
-        ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+    if helper_client.root_process():
+        st = get_store("helper")
+        if st.write is None:
+            raise LdapError("Enterprise store write handle is unavailable for LDAP sync snapshot")
+        with st.write.helper() as tx:
+            ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+    else:
+        st = get_store("service")
+        if st.write is None:
+            raise LdapError("Enterprise store write handle is unavailable for LDAP sync snapshot")
+        with st.write.task("ldap_sync") as tx:
+            ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
     return snap
 
 
 def load_stopped_sync_snapshot(*, server: str = "") -> StoppedSyncSnapshot | None:
     """Load the pending stopped-pass snapshot from `ops.note`, returning None if absent, expired, or mismatched."""
+    from .auth import helper_client
     from .store import get as get_store
     from .store.repos import ops as ops_repo
 
-    st = get_store("service")
-    with st.read.task("status") as tx:
-        note = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
+    if helper_client.root_process():
+        with get_store("helper").read.helper() as tx:
+            note = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
+    else:
+        with get_store("service").read.task("status") as tx:
+            note = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
     if note is None or not note[1]:
         return None
     try:
@@ -131,9 +149,17 @@ def load_stopped_sync_snapshot(*, server: str = "") -> StoppedSyncSnapshot | Non
 
 def clear_stopped_sync_snapshot() -> None:
     """Clear the stored stopped-pass snapshot after confirmation or a clean sync pass."""
+    from .auth import helper_client
     from .store import get as get_store
     from .store.repos import ops as ops_repo
 
+    if helper_client.root_process():
+        st = get_store("helper")
+        if st.write is None:
+            return
+        with st.write.helper() as tx:
+            ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, "")
+        return
     st = get_store("service")
     if st.write is None:
         return

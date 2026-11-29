@@ -83,7 +83,7 @@ DEFAULTS: dict = {
         "sso_client_sliding_s": 2592000,
         "sso_client_abs_s": 7776000,
         "manager_min_aal": 1,
-        "admin_min_aal": 2,
+        "admin_min_aal": 1,
     },
     "password": {
         "min_length": 12,
@@ -621,7 +621,7 @@ def _render_xml(pol: dict) -> bytes:
         f'sso_client_sliding_s={quoteattr(str(int(s["sso_client_sliding_s"])))} '
         f'sso_client_abs_s={quoteattr(str(int(s["sso_client_abs_s"])))} '
         f'manager_min_aal={quoteattr(str(int(s.get("manager_min_aal", 1))))} '
-        f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 2))))}/>'
+        f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 1))))}/>'
     )
 
     p = pol["password"]
@@ -766,7 +766,7 @@ def _extract_pg_rows(pol: dict) -> tuple[dict[str, Any], list[dict[str, Any]], l
         "sso_client_abs_s": int(pol["sessions"]["sso_client_abs_s"]),
         "max_sessions_per_user": int(pol["sessions"]["max_sessions_per_user"]),
         "manager_min_aal": int(pol["sessions"].get("manager_min_aal", 1)),
-        "admin_min_aal": int(pol["sessions"].get("admin_min_aal", 2)),
+        "admin_min_aal": int(pol["sessions"].get("admin_min_aal", 1)),
         "audit_keep_days": int(keep_days),
     }
 
@@ -830,13 +830,26 @@ def _apply_break_glass_toggles(toggles: dict[str, bool]) -> dict[str, bool]:
 def public_policy(*, read: Any = None, apply_break_glass: bool = True) -> Any:
     """Pre-sign-in policy read via `ctx.public_policy()` (version, toggles_on, admins_local_only, active_admin_exists)."""
     from . import store
+    from .store import break_glass
+    from .store.errors import StoreUnavailable
     from .store.repos import policy as policy_repo
     from .store.types import PublicPolicyRow
 
-    if read is None:
-        proc = "helper" if _is_root() else "service"
-        read = store.get(proc).read
-    row = policy_repo.public_policy(read)
+    try:
+        if read is None:
+            proc = "helper" if _is_root() else "service"
+            read = store.get(proc).read
+        row = policy_repo.public_policy(read)
+    except StoreUnavailable:
+        if apply_break_glass and break_glass.is_active():
+            overlaid = break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+            return PublicPolicyRow(
+                version=0,
+                toggles_on=frozenset(k for k, on in overlaid.items() if on),
+                admins_local_only=bool(overlaid.get("admins_local_only", False)),
+                active_admin_exists=True,
+            )
+        raise
     if not apply_break_glass:
         return row
     base_toggles = {k: (k in row.toggles_on) for k in TOGGLE_KEYS}
@@ -850,9 +863,10 @@ def public_policy(*, read: Any = None, apply_break_glass: bool = True) -> Any:
     )
 
 
-def load_policy(*, tx: Any = None, apply_break_glass: bool = True) -> dict:
-    """Load the latest enterprise policy version from PostgreSQL (`policy.document`), returning defaults if empty."""
+def load_policy(*, tx: Any = None, apply_break_glass: bool = True, allow_empty: bool = False) -> dict:
+    """Load the latest enterprise policy version from PostgreSQL (`policy.document`)."""
     from . import store
+    from .store.errors import StoreUnavailable
     from .store.repos import policy as policy_repo
 
     if tx is not None:
@@ -865,7 +879,9 @@ def load_policy(*, tx: Any = None, apply_break_glass: bool = True) -> dict:
             with store.get("service").read.task("status") as rtx:
                 rec = policy_repo.current(rtx)
 
-    if rec is None:
+    if rec is None or not rec.document:
+        if not allow_empty:
+            raise StoreUnavailable("policy document missing", reason="policy_missing")
         pol = copy.deepcopy(DEFAULTS)
     else:
         pol = _parse_xml(rec.document)
@@ -937,10 +953,23 @@ def save_policy(
 
 def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, bool]:
     """Return the current boolean feature toggles (uses `ctx.public_policy()` when `tx is None`)."""
+    from .store import break_glass
+    from .store.errors import StoreUnavailable
+
     if tx is not None:
-        pol = load_policy(tx=tx, apply_break_glass=apply_break_glass)
-        return {key: bool(pol["toggles"].get(key, DEFAULTS["toggles"][key])) for key in TOGGLE_KEYS}
-    pub = public_policy(apply_break_glass=apply_break_glass)
+        try:
+            pol = load_policy(tx=tx, apply_break_glass=apply_break_glass)
+            return {key: bool(pol["toggles"].get(key, DEFAULTS["toggles"][key])) for key in TOGGLE_KEYS}
+        except StoreUnavailable:
+            if apply_break_glass and break_glass.is_active():
+                return break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+            raise
+    try:
+        pub = public_policy(apply_break_glass=apply_break_glass)
+    except StoreUnavailable:
+        if apply_break_glass and break_glass.is_active():
+            return break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+        raise
     out = {key: (key in pub.toggles_on) for key in TOGGLE_KEYS}
     out["admins_local_only"] = bool(pub.admins_local_only)
     return out

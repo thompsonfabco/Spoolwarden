@@ -110,25 +110,55 @@ def _key(create: bool) -> bytes:
         return key
 
 
-def _seal(user_id: str, secret: str) -> str:
+def _seal(user_id: str, secret: str, credential_id: str = "") -> str:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     nonce = secrets.token_bytes(12)
-    ct = AESGCM(_key(create=True)).encrypt(nonce, secret.encode("utf-8"), f"root-mfa:{user_id}".encode("utf-8"))
-    return "rk1:" + base64.b64encode(nonce + ct).decode("ascii")
+    aad = (
+        f"sw:totp:{credential_id}:{user_id}".encode("utf-8")
+        if credential_id
+        else f"sw:totp:{user_id}".encode("utf-8")
+    )
+    ct = AESGCM(_key(create=True)).encrypt(nonce, secret.encode("utf-8"), aad)
+    return "enc:v2:" + base64.b64encode(nonce + ct).decode("ascii")
 
 
-def _open(user_id: str, blob: str) -> str:
+def _open(user_id: str, blob: str, credential_id: str = "") -> str:
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    if not isinstance(blob, str) or not blob.startswith("rk1:"):
+    if not isinstance(blob, str):
         raise RootMfaError("the stored seed is not root's")
-    try:
-        raw = base64.b64decode(blob[4:], validate=True)
-        return AESGCM(_key(create=False)).decrypt(raw[:12], raw[12:], f"root-mfa:{user_id}".encode("utf-8")).decode()
-    except (ValueError, InvalidTag, UnicodeDecodeError) as exc:
-        raise RootMfaError("the stored seed cannot be decrypted (another host's key?)") from exc
+    if blob.startswith("enc:v2:"):
+        try:
+            raw = base64.b64decode(blob[7:], validate=True)
+        except ValueError as exc:
+            raise RootMfaError("the stored seed cannot be decrypted (another host's key?)") from exc
+        if len(raw) <= 12:
+            raise RootMfaError("the stored seed is truncated")
+        nonce, ct = raw[:12], raw[12:]
+        aes = AESGCM(_key(create=False))
+        aads = []
+        if credential_id:
+            aads.append(f"sw:totp:{credential_id}:{user_id}".encode("utf-8"))
+        aads.append(f"sw:totp:{user_id}".encode("utf-8"))
+        for aad in aads:
+            try:
+                return aes.decrypt(nonce, ct, aad).decode("utf-8")
+            except (InvalidTag, UnicodeDecodeError):
+                continue
+        raise RootMfaError("the stored seed cannot be decrypted (another host's key?)")
+    if blob.startswith("rk1:"):
+        try:
+            raw = base64.b64decode(blob[4:], validate=True)
+            if len(raw) <= 12:
+                raise RootMfaError("the stored seed is truncated")
+            return AESGCM(_key(create=False)).decrypt(
+                raw[:12], raw[12:], f"root-mfa:{user_id}".encode("utf-8")
+            ).decode("utf-8")
+        except (ValueError, InvalidTag, UnicodeDecodeError) as exc:
+            raise RootMfaError("the stored seed cannot be decrypted (another host's key?)") from exc
+    raise RootMfaError("the stored seed is not root's")
 
 
 encrypt_seed = _seal
@@ -264,7 +294,7 @@ def confirm(
     if not cid or not enc:
         return False
 
-    ok, step = mfa.verify_totp(_open(user_id, enc), str(code or "").strip(), last_step=0)
+    ok, step = mfa.verify_totp(_open(user_id, enc, credential_id=cid), str(code or "").strip(), last_step=0)
     if not ok:
         return False
 
@@ -292,7 +322,9 @@ def verify(user_id: str, code: str, *, tx: Any = None) -> bool:
         row = creds_repo.get_totp_for_update(wtx, user_id)
         if row is not None:
             cred_id, seed_enc, last_step = row
-            ok, step = mfa.verify_totp(_open(user_id, seed_enc), cleaned, last_step=int(last_step))
+            ok, step = mfa.verify_totp(
+                _open(user_id, seed_enc, credential_id=cred_id), cleaned, last_step=int(last_step)
+            )
             if ok:
                 creds_repo.update_totp_step(wtx, cred_id, step)
                 return True
