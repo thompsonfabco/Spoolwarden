@@ -385,7 +385,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("remote_off", remote.route_name(cfg)))
     if "enterprise" in on:
         acts.append(A("enterprise_deps"))
-    acts.append(A("enterprise_egress_dropin", "enterprise" in on))
+    acts.append(A("enterprise_egress_dropin", "on" if "enterprise" in on else "off"))
     acts.append(A("daemon_reload"))
 
     # Phase 2: start things, Spoolman first.
@@ -990,10 +990,10 @@ def _enterprise_deps(ex: _Exec) -> None:
         os.unlink(f.name)
 
 
-def _enterprise_egress_dropin(ex: _Exec, enterprise_on: bool) -> None:
+def _enterprise_egress_dropin(ex: _Exec, enterprise_on: str | bool) -> None:
     """Write or remove the filament-kit.service outbound egress drop-in based on enterprise toggles."""
     need_egress = False
-    if enterprise_on:
+    if enterprise_on == "on" or enterprise_on is True:
         from .enterprise import policy
         toggles = policy.get_toggles()
         need_egress = any(bool(toggles.get(k)) for k in _ENTERPRISE_EGRESS_TOGGLES)
@@ -1113,7 +1113,7 @@ def _step(ex: _Exec, a: Action) -> None:
         except Exception as e:  # noqa: BLE001
             print(f"warning: the Enterprise dependency step failed ({type(e).__name__}: {e})")
     elif k == "enterprise_egress_dropin":
-        _enterprise_egress_dropin(ex, bool(arg))
+        _enterprise_egress_dropin(ex, arg)
     elif k == "first_build":
         # Before the PC sync has uploaded the Bambu Studio presets this only prints what to do next;
         # it never stops apply.
