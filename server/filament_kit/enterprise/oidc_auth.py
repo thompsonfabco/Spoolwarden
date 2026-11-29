@@ -111,8 +111,11 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
         if _is_disallowed_ip(ip, allow_private_ip=allow_private_ip):
             raise OidcError("OIDC URL cannot target loopback, link-local, private, or metadata address")
         return str(ip)
-    if egress.via_proxy():      # the proxy resolves the name and applies its own destination rules
-        return host
+    if egress.via_proxy():      # the proxy resolves the name; every address spelling is still checked here
+        try:
+            return egress.name_for_proxy(host, lambda a: _is_disallowed_ip(a, allow_private_ip=allow_private_ip))
+        except ValueError as exc:
+            raise OidcError(f"OIDC URL cannot target this host: {exc}") from None
     try:
         infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:

@@ -904,3 +904,40 @@ def test_the_skip_rule_on_windows_and_linux():
     saml = "tests/test_enterprise_sso.py::test_saml_process_acs_response_rejections"
     assert must_fail("Windows only", saml, platform="linux")
     assert not must_fail("POSIX only", saml, platform="win32")
+
+
+SHORTHAND = ["127.1", "2130706433", "0x7f000001", "0177.0.0.1", "169.254.43518", "10.1", "localhost."]
+
+
+@pytest.mark.parametrize("host", SHORTHAND)
+def test_with_a_proxy_every_address_spelling_is_still_refused(host, monkeypatch):
+    """The refuter's inputs: the proxy would resolve them (inet_aton rules) to loopback, metadata or private
+    addresses. Before: handed to the proxy as names, unchecked. Each client refuses them as it does without a proxy."""
+    _with_proxy()
+    _no_local_dns(monkeypatch)
+    with pytest.raises(oidc_auth.OidcError):
+        oidc_auth._resolve_and_pin_ip(f"https://{host}/t")
+    with pytest.raises(acme_client.AcmeError):
+        acme_client._resolve_and_pin_ip(f"https://{host}/directory")
+    with pytest.raises(siem.SiemError):
+        siem._validate_webhook_url(f"https://{host}/in")
+    if host == "10.1":      # syslog allows private collectors, with or without a proxy: the same rule, plain form
+        assert siem._validate_syslog_host(host, 6514) == siem._validate_syslog_host("10.0.0.1", 6514) == "10.0.0.1"
+    else:
+        with pytest.raises(siem.SiemError):
+            siem._validate_syslog_host(host, 6514)
+
+
+def test_the_shared_check_reads_every_address_spelling():
+    egress = _egress()
+    for spelled, plain in (("127.1", "127.0.0.1"), ("2130706433", "127.0.0.1"), ("0x7f000001", "127.0.0.1"),
+                           ("0177.0.0.1", "127.0.0.1"), ("169.254.43518", "169.254.169.254"), ("10.1", "10.0.0.1"),
+                           ("[::ffff:127.0.0.1]", "127.0.0.1"), ("::ffff:7f00:1", "127.0.0.1")):
+        assert str(egress.literal_address(spelled)) == plain, spelled
+    assert egress.literal_address("login.example.com") is None
+    allow_all = lambda ip: False  # noqa: E731
+    assert egress.name_for_proxy("Login.Example.com.", allow_all) == "login.example.com"
+    assert egress.name_for_proxy("0x08080808", allow_all) == "8.8.8.8"      # sent on in its plain form
+    for bad in ("localhost", "a.localhost", "999.1", "bad_name.example"):
+        with pytest.raises(ValueError):
+            egress.name_for_proxy(bad, allow_all)

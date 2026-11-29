@@ -142,6 +142,51 @@ def via_proxy() -> bool:
         return False
 
 
+_ADDRESS_LABEL = re.compile(r"0x[0-9a-f]*|[0-9]+", re.I)
+
+
+def literal_address(host: str):
+    """`host` as the C resolver would take it if it is an address in any spelling: dotted, short dotted (127.1, 10.1),
+    one number (2130706433), hex (0x7f000001) or octal (0177.0.0.1) parts, IPv6 with brackets or a mapped IPv4.
+    Returns the address, None for a name; raises ValueError for an all-numeric host inet_aton refuses (999.1)."""
+    h = host.strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        labels = h.split(".")
+        if not all(_ADDRESS_LABEL.fullmatch(lb) for lb in labels):
+            return None
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(h))
+        except OSError:
+            raise ValueError(f"{host!r} looks like an address but is not one") from None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip
+
+
+def name_for_proxy(host: str, disallowed) -> str:
+    """The one check before a host is handed to the egress proxy (OIDC, ACME, SIEM webhook and syslog): one trailing
+    dot dropped; localhost and *.localhost refused; any address spelling (literal_address) refused when
+    `disallowed(ip)` says so, the same rule the client applies without a proxy, and sent on in its plain form; anything
+    else must be a well-formed name. Returns what goes into CONNECT; raises ValueError with the reason."""
+    h = (host or "").strip().lower()
+    if h.endswith("."):
+        h = h[:-1]
+    if not h or h == "localhost" or h.endswith(".localhost"):
+        raise ValueError(f"{host!r} is this machine")
+    ip = literal_address(h)
+    if ip is not None:
+        if disallowed(ip):
+            raise ValueError(f"{host!r} is the address {ip}, which is not allowed")
+        return str(ip)
+    if not valid_host(h):
+        raise ValueError(f"{host!r} is not a host name or address")
+    return h
+
+
 def endpoints(pol: dict, *, discover=None, notes: list[str] | None = None) -> list[tuple[str, str]]:
     """(what, host) for every endpoint the kit service reaches for the toggles that are on: the LDAP server, the OIDC
     issuer and the endpoints its discovery document names, the ACME directory, the SIEM syslog host and webhook.

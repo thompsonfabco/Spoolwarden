@@ -131,8 +131,11 @@ def _validate_syslog_host(host: str, port: int) -> str | None:
         if _is_disallowed_syslog_ip(ip):
             raise SiemError(f"Disallowed SIEM syslog IP address: {host!r}")
         return str(ip)
-    if egress.via_proxy():      # the proxy resolves the name and applies its own destination rules
-        return low
+    if egress.via_proxy():      # the proxy resolves the name; every address spelling is still checked here
+        try:
+            return egress.name_for_proxy(low, _is_disallowed_syslog_ip)
+        except ValueError as exc:
+            raise SiemError(f"Disallowed SIEM syslog host: {exc}") from None
     try:
         infos = socket.getaddrinfo(low, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
@@ -218,8 +221,12 @@ def _validate_webhook_url(url: str, *, allow_private_ip: bool = False) -> str | 
         if _is_disallowed_webhook_ip(ip, allow_private_ip=allow_private_ip):
             raise SiemError(f"Disallowed SIEM webhook IP address: {url!r}")
         return str(ip)
-    if egress.via_proxy():      # the proxy resolves the name and applies its own destination rules
-        return host
+    if egress.via_proxy():      # the proxy resolves the name; every address spelling is still checked here
+        try:
+            return egress.name_for_proxy(
+                host, lambda a: _is_disallowed_webhook_ip(a, allow_private_ip=allow_private_ip))
+        except ValueError as exc:
+            raise SiemError(f"Disallowed SIEM webhook host: {exc}") from None
     if urllib.request.urlopen is _ORIG_URLOPEN:
         try:
             infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)

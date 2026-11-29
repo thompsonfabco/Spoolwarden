@@ -153,8 +153,12 @@ def _resolve_and_pin_ip(url: str, *, allow_private_ip: bool = False) -> str:
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        if egress.via_proxy():  # a name: the proxy resolves it and applies its own destination rules
-            return host.lower()
+        if egress.via_proxy():  # the proxy resolves the name; every address spelling is still checked here
+            try:
+                return egress.name_for_proxy(
+                    host, lambda a: _is_disallowed_acme_ip(a, allow_private_ip=allow_private_ip))
+            except ValueError as exc:
+                raise AcmeError(f"ACME URL cannot target this host: {exc}") from None
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
