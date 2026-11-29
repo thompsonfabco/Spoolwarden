@@ -201,11 +201,11 @@ def apply(path_key: str, fd: int) -> None:
 def fix(path, path_key: str | None = None) -> Perm | None:
     """Give `path` its entry through descriptors from its trusted root (safe_fs.change: never a link, a hard-linked
     file or a FIFO). `path_key`: the entry to use when it is not `path`'s own (a file about to be renamed to it). None
-    (nothing changed) when the table has no entry."""
+    (nothing changed) when the table has no entry. Nothing is changed where supported() is False (Windows)."""
     from . import safe_fs
     perm = lookup(path_key or key_of(path))
-    if perm is None:
-        return None
+    if perm is None or not supported():
+        return perm
     if _is_root():
         uid, gid = ids(perm)
         if uid != -1 or gid != -1:
