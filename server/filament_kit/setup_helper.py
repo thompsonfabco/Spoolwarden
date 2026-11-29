@@ -2207,7 +2207,7 @@ def _has_admin_code_grant(grant_ref: str) -> bool:
         return False
     ref_hash = _sha256_bytes(grant_ref)
     with _store().read.helper() as tx:
-        return _repos().ops.admin_code_grant_live(tx, ref_hash) is True
+        return _repos().sessions.code_grant_admin_level(tx, ref_hash) is True
 
 
 def _code_only_limits(op, req: dict) -> None:
