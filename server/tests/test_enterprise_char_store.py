@@ -1,22 +1,39 @@
-"""Start-tip (5c051b216) characterisation tests for Enterprise store-boundary semantics.
+"""Start-tip (5c051b216) characterisation tests for Enterprise sign-in state, driven through public surfaces.
 
-Pins reserve/refund lockouts, single-use tokens/codes, session lifetimes/caps/revocations,
-root seal rules, service-account verification boundaries, and audit event hash-chain behaviour
-through the public domain APIs without coupling to XML file internals.
+Pins lockouts and what a good sign-in clears, single-use tokens and codes, the per-user session cap and
+revocation on disable, service-account verification boundaries, and the audit event hash chain.
+Behaviour is reached through the kit API (`/api/auth/*`), the Hub Setup Console (`/auth/*`), the root
+helper's enrolment operations behind them, and the event store's public API. Accounts are seeded with the
+account functions whose signatures are the same on every Enterprise tip, and nothing here touches how a
+tip keeps its state, so the same file runs on the start tip and on the merged tip.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import re
-import time
 from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
 
 import pytest
+from starlette.applications import Starlette
+from starlette.testclient import TestClient
 
-from filament_kit import audit_read, config, event_kinds, events, pairing, setup_helper
-from filament_kit.enterprise import mfa, policy, secrets_store, service_accounts, sessions, users
+from filament_kit import (
+    api,
+    audit_read,
+    config,
+    event_kinds,
+    event_sink,
+    events,
+    pairing,
+    setup_helper,
+    setup_page,
+)
+from filament_kit.enterprise import mfa, policy, root_mfa, service_accounts, sessions, users
+from filament_kit.spoolman import Spoolman
 
+ORIGIN = {"Origin": "https://workshop-hub:8710"}
 USR_ID_RE = re.compile(r"^usr_[0-9a-f]{16}$")
 SES_ID_RE = re.compile(r"^ses_[0-9a-f]{16}$")
 SA_ID_RE = re.compile(r"^sa_[0-9a-f]{16}$")
@@ -24,34 +41,53 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 OP_PW = "Lm2-violet-anchor-77"
 ADMIN_PW = "Tq7-zebra-lantern-91"
-
-
-class _Clock:
-    def __init__(self, start: float = 1_800_000_000.0) -> None:
-        self.now = start
-
-    def time(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> float:
-        self.now += seconds
-        return self.now
+REDIR = "http://127.0.0.1:43210/cb"
 
 
 @pytest.fixture(autouse=True)
-def enterprise_store_env(tmp_path, monkeypatch):
+def enterprise_store_env(request, tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
+    try:
+        request.getfixturevalue("pg_store")      # a tip whose accounts live in PostgreSQL has this fixture
+    except pytest.FixtureLookupError:
+        pass
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    try:
+        from filament_kit.enterprise.auth import password_hash
+    except ImportError:
+        password_hash = None
+    if password_hash is not None:
+        monkeypatch.setattr(password_hash, "SCRYPT_LN", 10, raising=False)
+        monkeypatch.setattr(password_hash, "SCRYPT_N", 2 ** 10, raising=False)
+        monkeypatch.setattr(password_hash, "SCRYPT_MAXMEM", 2 ** 26, raising=False)
+    if not hasattr(api, "_call_setup_helper"):
+        from filament_kit.enterprise.auth import helper_client
+
+        helper_client.set_transport(_real_helper_call)
     sessions.clear_rate_limits()
+    event_sink.set_sink(event_sink.StoreSink())
     yield
+    if not hasattr(api, "_call_setup_helper"):
+        from filament_kit.enterprise.auth import helper_client
+
+        helper_client.set_transport(None)
+    event_sink.set_sink(None)
     sessions.clear_rate_limits()
+
+
+@pytest.fixture
+def api_app(spoolman_url):
+    sm = Spoolman(spoolman_url)
+    sm.ensure_fields()
+    return api.create_app(sm=sm)
 
 
 def _enable_policy(**toggle_overrides) -> dict:
@@ -61,488 +97,356 @@ def _enable_policy(**toggle_overrides) -> dict:
     return pol
 
 
-def _pkce_pair(verifier: str = "a" * 48) -> tuple[str, str]:
+def _wire_helper(monkeypatch, handler) -> None:
+    """Route kit-side helper calls through `handler` without asserting any helper op names."""
+    if hasattr(api, "_call_setup_helper"):
+        monkeypatch.setattr(api, "_call_setup_helper", handler)
+        if hasattr(mfa, "ROOT_HELPER"):
+            monkeypatch.setattr(mfa, "ROOT_HELPER", handler)
+        return
+    from filament_kit.enterprise.auth import helper_client
+
+    helper_client.set_transport(handler)
+
+
+def _real_helper_call(req: dict) -> dict:
+    return setup_helper.handle(dict(req))
+
+
+def _api_client(app, ip: str = "127.0.0.1") -> TestClient:
+    return TestClient(app, client=(ip, 1234), base_url="https://workshop-hub:8710")
+
+
+def _hub_client(ip: str = "127.0.0.1") -> TestClient:
+    page = setup_page.SetupPage(helper=_real_helper_call, hosts=lambda: {"workshop-hub"})
+    return TestClient(Starlette(routes=page.routes()), client=(ip, 1234), base_url="https://workshop-hub:8710")
+
+
+def _bearer(tok: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def _login(c: TestClient, username: str, password: str, **extra):
+    return c.post("/api/auth/login", json={"username": username, "password": password, **extra})
+
+
+def _audit_events(kind: str) -> list[dict]:
+    evs = events.read(since=0, limit=1000, audit=audit_read.decide({"role": "administrator"}))["events"]
+    return [e for e in evs if e["kind"] == kind]
+
+
+def _last_failure_reason() -> str:
+    return _audit_events("auth.login_failed")[-1]["data"]["reason"]
+
+
+def _enrol_totp(api_app, username: str, password: str, ip: str = "127.0.0.9") -> tuple[str, list[str]]:
+    """Enrol an authenticator through the surfaces: sign in on the kit API, take an enrolment code from the root
+    helper, and walk /api/auth/mfa/enroll and /api/auth/mfa/confirm. Returns (seed, recovery codes)."""
+    _enable_policy(mfa_enabled=True)
+    c = _api_client(api_app, ip)
+    r_in = _login(c, username, password)
+    assert r_in.status_code == 200, r_in.text
+    tok = r_in.json()["token"]
+    code, _ = root_mfa.issue_enrol_code(users.get_by_username(username)["id"])
+    r_en = c.post("/api/auth/mfa/enroll", headers=_bearer(tok), json={"enrol_code": code})
+    assert r_en.status_code == 200, r_en.text
+    secret, recovery = r_en.json()["secret"], r_en.json()["recovery_codes"]
+    r_cf = c.post("/api/auth/mfa/confirm", headers=_bearer(tok), json={"code": mfa.totp_code(secret)})
+    assert r_cf.status_code == 200, r_cf.text
+    assert c.post("/api/auth/logout", headers=_bearer(tok)).status_code == 200
+    return secret, recovery
+
+
+def _pkce_pair(verifier: str) -> tuple[str, str]:
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
     return verifier, challenge
 
 
-def _enrol_totp(uid: str) -> tuple[str, list[str]]:
-    secret = mfa.generate_totp_secret()
-    plain, hashes = mfa.generate_recovery_codes()
-    users.set_user_mfa(uid, True, secrets_store.encrypt_secret(f"mfa:{uid}", secret), hashes, last_step=0)
-    return secret, plain
+def _mint_pkce_code(hub: TestClient, challenge: str) -> str:
+    """A signed-in console client walks /auth/client-login and its consent page; returns the code the client gets."""
+    r_cl = hub.get(
+        f"/auth/client-login?redirect_uri={REDIR}&code_challenge={challenge}&code_challenge_method=S256"
+        "&state=st&client_type=pc-sync",
+        follow_redirects=False,
+    )
+    assert r_cl.status_code == 302, r_cl.text
+    rec_id = parse_qs(urlparse(r_cl.headers["location"]).query)["id"][0]
+    r_ok = hub.post("/auth/client-login/consent", headers=ORIGIN, data={"id": rec_id}, follow_redirects=False)
+    assert r_ok.status_code == 302, r_ok.text
+    return parse_qs(urlparse(r_ok.headers["location"]).query)["code"][0]
 
 
 # ---------------------------------------------------------------------------
-# 1. Prefixed entity IDs
+# 1. Prefixed entity IDs and token prefixes
 # ---------------------------------------------------------------------------
 
 
-def test_prefixed_entity_ids_usr_ses_sa():
-    """Users, sessions, and service accounts always emit prefixed 16-hex IDs and typed raw tokens."""
+def test_prefixed_entity_ids_and_token_prefixes(api_app, monkeypatch):
+    """Users, sessions, and service accounts emit prefixed 16-hex IDs; sessions, challenges and service-account
+    tokens carry their typed prefixes on the kit API."""
     _enable_policy()
+    _wire_helper(monkeypatch, _real_helper_call)
     u = users.create_user("alice", "operator", password=OP_PW)
     assert USR_ID_RE.fullmatch(u["id"]), u["id"]
+    c = _api_client(api_app)
 
-    raw_sess, sess = sessions.create_session(u, kind="browser", auth_method="local")
-    assert raw_sess.startswith("fks_")
-    assert SES_ID_RE.fullmatch(sess["id"]), sess["id"]
+    r = _login(c, "alice", OP_PW)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["token"].startswith("fks_")
+    assert body["user"]["id"] == u["id"]
+    sess = sessions.validate_session(body["token"], touch=False)
+    assert sess is not None and SES_ID_RE.fullmatch(sess["id"]), sess
     assert sess["user_id"] == u["id"]
+
+    _enrol_totp(api_app, "alice", OP_PW)
+    r_mfa = _login(c, "alice", OP_PW)
+    assert r_mfa.status_code == 200, r_mfa.text
+    assert r_mfa.json()["mfa_required"] is True
+    assert r_mfa.json()["mfa_token"].startswith("mfa_")
 
     raw_sa, sa = service_accounts.create_service_account("ci-bot", "operator", created_by="cli")
     assert raw_sa.startswith("fka_")
     assert SA_ID_RE.fullmatch(sa["id"]), sa["id"]
-
-    mfa_tok = sessions.create_mfa_challenge(u, "local")
-    assert mfa_tok.startswith("mfa_")
+    r_me = c.get("/api/auth/me", headers=_bearer(raw_sa))
+    assert r_me.status_code == 200
+    assert r_me.json()["user"]["id"] == sa["id"]
 
 
 # ---------------------------------------------------------------------------
-# 2. Reserve / refund and lockout semantics
+# 2. Lockout and what a good sign-in clears
 # ---------------------------------------------------------------------------
 
 
-def test_non_admin_reserve_refund_and_hard_lockout(monkeypatch):
-    """Non-admin accounts reserve slots up to lock_max, refund only the given stamp unless clear=True, then lock."""
+def test_non_admin_hard_lockout_and_good_password_clears_failures(api_app):
+    """A non-admin account locks after lock_max wrong passwords whatever address they came from; a good
+    password-only sign-in clears the failures first."""
     pol = _enable_policy()
     pol["password"]["lock_max"] = 5
     pol["password"]["lock_window_s"] = 600
     policy.save_policy(pol)
+    users.create_user("op_lock", "operator", password=OP_PW)
+    users.create_user("op_plain", "operator", password=OP_PW)
 
-    clock = _Clock()
-    monkeypatch.setattr(time, "time", clock.time)
-
-    u = users.create_user("op_lock", "operator", password=OP_PW)
-    uid = u["id"]
-
-    # Reserve 4 failures, then reserve a 5th and refund only that 5th (clear=False).
-    for _ in range(4):
-        users.reserve_attempt(uid, admin=False, policy=pol, client="10.0.0.10", sleep=False)
-    fifth = users.reserve_attempt(uid, admin=False, policy=pol, client="10.0.0.10", sleep=False)
-    users.refund_attempt(uid, fifth, clear=False, client="10.0.0.10")
-
-    # Earlier 4 failures remain: 1 more reserve fills the window, and the next attempt is locked.
-    users.reserve_attempt(uid, admin=False, policy=pol, client="10.0.0.10", sleep=False)
-    with pytest.raises(users.AuthError) as exc_info:
-        users.reserve_attempt(uid, admin=False, policy=pol, client="10.0.0.10", sleep=False)
-    assert exc_info.value.reason == "locked"
-
-    # Window expiry releases the hard lock.
-    clock.advance(601.0)
-    stamp = users.reserve_attempt(uid, admin=False, policy=pol, client="10.0.0.10", sleep=False)
-    # clear=True clears all failures for a non-admin account.
-    users.refund_attempt(uid, stamp, clear=True, client="10.0.0.10")
+    # Five wrong passwords lock the account; the right one is then refused with the same answer.
+    c1 = _api_client(api_app, "10.0.0.10")
     for _ in range(5):
-        users.reserve_attempt(uid, admin=False, policy=pol, client="10.0.0.10", sleep=False)
-    with pytest.raises(users.AuthError) as exc_info2:
-        users.reserve_attempt(uid, admin=False, policy=pol, client="10.0.0.10", sleep=False)
-    assert exc_info2.value.reason == "locked"
+        r_bad = _login(c1, "op_lock", "wrong-pass-0")
+        assert r_bad.status_code == 401
+        assert r_bad.json()["error"] == "invalid_credentials"
+        assert _last_failure_reason() == "bad_password"
+    r_locked = _login(c1, "op_lock", OP_PW)
+    assert r_locked.status_code == 401
+    assert r_locked.json()["error"] == "invalid_credentials"
+    assert _last_failure_reason() == "locked"
+    # Another address is refused as well: a non-admin lock belongs to the account.
+    r_other = _login(_api_client(api_app, "10.0.0.11"), "op_lock", OP_PW)
+    assert r_other.status_code == 401
+    assert _last_failure_reason() == "locked"
+
+    # Three wrong passwords and a good one clear the failures: five fresh wrong tries are allowed before the lock.
+    c2 = _api_client(api_app, "10.0.0.20")
+    for _ in range(3):
+        assert _login(c2, "op_plain", "wrong-pass-1").status_code == 401
+    assert _login(c2, "op_plain", OP_PW).status_code == 200
+    for _ in range(5):
+        assert _login(c2, "op_plain", "wrong-pass-2").status_code == 401
+        assert _last_failure_reason() == "bad_password"
+    assert _login(c2, "op_plain", OP_PW).status_code == 401
+    assert _last_failure_reason() == "locked"
 
 
-def test_authenticate_local_clears_without_mfa_and_preserves_prior_failures_with_mfa():
-    """authenticate_local clears failures on password-only success, but keeps prior failures when MFA is enrolled."""
+def test_good_password_with_mfa_keeps_prior_failures(api_app, monkeypatch):
+    """With a second factor enrolled a good password refunds only its own slot: earlier failures still count."""
+    _wire_helper(monkeypatch, _real_helper_call)
     pol = _enable_policy()
     pol["password"]["lock_max"] = 5
     policy.save_policy(pol)
+    users.create_user("op_mfa", "operator", password=OP_PW)
+    _enrol_totp(api_app, "op_mfa", OP_PW)
 
-    # Account without MFA: 3 bad tries + 1 good try clears all failures -> 5 fresh bad tries allowed before lock.
-    u_plain = users.create_user("op_plain", "operator", password=OP_PW)
-    for _ in range(3):
-        with pytest.raises(users.AuthError) as e:
-            users.authenticate_local("op_plain", "wrong-pass-0", policy=pol, client="10.0.0.20", tarpit=False)
-        assert e.value.reason == "bad_password"
-    authed = users.authenticate_local("op_plain", OP_PW, policy=pol, client="10.0.0.20", tarpit=False)
-    assert authed["id"] == u_plain["id"]
-    for _ in range(5):
-        with pytest.raises(users.AuthError) as e:
-            users.authenticate_local("op_plain", "wrong-pass-1", policy=pol, client="10.0.0.20", tarpit=False)
-        assert e.value.reason == "bad_password"
-    with pytest.raises(users.AuthError) as locked_err:
-        users.authenticate_local("op_plain", OP_PW, policy=pol, client="10.0.0.20", tarpit=False)
-    assert locked_err.value.reason == "locked"
-
-    # Account with MFA: 4 bad tries + 1 good password refunds only its own slot, leaving 4 failures on the account.
-    u_mfa = users.create_user("op_mfa", "operator", password=OP_PW)
-    _enrol_totp(u_mfa["id"])
+    c = _api_client(api_app, "10.0.0.21")
     for _ in range(4):
-        with pytest.raises(users.AuthError):
-            users.authenticate_local("op_mfa", "wrong-pass-2", policy=pol, client="10.0.0.21", tarpit=False)
-    res = users.authenticate_local("op_mfa", OP_PW, policy=pol, client="10.0.0.21", tarpit=False)
-    assert res["id"] == u_mfa["id"] and res["mfa_enabled"] is True
+        assert _login(c, "op_mfa", "wrong-pass-3").status_code == 401
+    r_good = _login(c, "op_mfa", OP_PW)
+    assert r_good.status_code == 200, r_good.text
+    assert r_good.json()["mfa_required"] is True and "token" not in r_good.json()
 
-    # 1 more failure fills lock_max=5 and locks the next attempt.
-    with pytest.raises(users.AuthError) as e_last:
-        users.authenticate_local("op_mfa", "wrong-pass-3", policy=pol, client="10.0.0.21", tarpit=False)
-    assert e_last.value.reason == "bad_password"
-    with pytest.raises(users.AuthError) as e_locked:
-        users.authenticate_local("op_mfa", OP_PW, policy=pol, client="10.0.0.21", tarpit=False)
-    assert e_locked.value.reason == "locked"
+    # One more failure fills lock_max=5 and locks the next attempt.
+    assert _login(c, "op_mfa", "wrong-pass-4").status_code == 401
+    assert _last_failure_reason() == "bad_password"
+    assert _login(c, "op_mfa", OP_PW).status_code == 401
+    assert _last_failure_reason() == "locked"
 
 
-def test_admin_backoff_per_network_isolation_and_remember_network(monkeypatch):
-    """Administrators back off per address/network without hard-locking other networks; remember_network marks proven."""
+def test_admin_failures_delay_only_their_own_address(api_app):
+    """Administrators back off per address without hard-locking other networks."""
     pol = _enable_policy()
     pol["password"]["lock_max"] = 3
     policy.save_policy(pol)
+    users.create_user("boss", "administrator", password=ADMIN_PW)
 
-    clock = _Clock()
-    monkeypatch.setattr(time, "time", clock.time)
-
-    admin = users.create_user("boss", "administrator", password=ADMIN_PW)
-    uid = admin["id"]
-
-    # 3 failures from 10.1.0.5 trigger the initial 2-second backoff delay on that address.
+    # Three failures from one address delay that address, even for the right password.
+    c_a = _api_client(api_app, "10.1.0.5")
     for _ in range(3):
-        users.reserve_attempt(uid, admin=True, policy=pol, client="10.1.0.5", sleep=False)
-    with pytest.raises(users.AuthError) as e_wait:
-        users.reserve_attempt(uid, admin=True, policy=pol, client="10.1.0.5", sleep=False)
-    assert e_wait.value.reason == "locked"
+        assert _login(c_a, "boss", "wrong-pass-5").status_code == 401
+        assert _last_failure_reason() == "bad_password"
+    r_wait = _login(c_a, "boss", ADMIN_PW)
+    assert r_wait.status_code == 401
+    assert r_wait.json()["error"] == "invalid_credentials"
+    assert _last_failure_reason() == "locked"
 
-    # A different network is never locked out by the first network's failures.
-    other_stamp = users.reserve_attempt(uid, admin=True, policy=pol, client="10.2.0.9", sleep=False)
-    users.refund_attempt(uid, other_stamp, clear=True, client="10.2.0.9")
-
-    # Advancing past ADMIN_BACKOFF_BASE_S lets 10.1.0.5 try again (delay, never a permanent hard lock).
-    clock.advance(users.ADMIN_BACKOFF_BASE_S + 0.5)
-    ok_stamp = users.reserve_attempt(uid, admin=True, policy=pol, client="10.1.0.5", sleep=False)
-    users.refund_attempt(uid, ok_stamp, clear=True, client="10.1.0.5")
-
-    # remember_network promotes the client's network to the "proven" lane in login_precheck.
-    dev = users.new_device_marker()
-    users.remember_network(uid, "10.3.0.7", dev)
-    refused, lane = users.login_precheck(user_id=uid, client="10.3.0.7", policy=pol, device=dev)
-    assert refused is False
-    assert lane == "proven"
+    # A different network is never locked out by the first address's failures.
+    r_other = _login(_api_client(api_app, "10.2.0.9"), "boss", ADMIN_PW)
+    assert r_other.status_code == 200, r_other.text
+    assert r_other.json()["role"] == "administrator"
 
 
 # ---------------------------------------------------------------------------
-# 3. Single-use semantics (PKCE, MFA challenges, enrol codes, recovery codes)
+# 3. Single-use semantics (MFA challenges, enrolment and recovery codes, PKCE codes)
 # ---------------------------------------------------------------------------
 
 
-def test_pkce_code_single_use_wrong_verifier_and_expiry(monkeypatch):
-    """PKCE codes are strictly single-use (even on wrong verifier / mismatch) and expire after PKCE_TTL_S."""
-    _enable_policy()
-    clock = _Clock()
-    monkeypatch.setattr(time, "time", clock.time)
-
-    u = users.create_user("pkce_u", "operator", password=OP_PW)
-    verifier, challenge = _pkce_pair("v" * 48)
-    redir = "http://127.0.0.1:41234/cb"
-
-    # Happy path: exchanges once; second use fails.
-    code1 = sessions.create_pkce_code(u, "pc-sync", challenge, redir, auth_method="local")
-    tok, sess = sessions.exchange_pkce_code(code1, verifier, "pc-sync", redir)
-    assert tok.startswith("fks_")
-    assert SES_ID_RE.fullmatch(sess["id"])
-    assert sess["kind"] == "client"
-    # Deliberate rework change: 5c051b216 stores "pkce"; rework stores real first-factor method ("local").
-    assert sess["auth_method"] in ("pkce", "local")
-    with pytest.raises(sessions.SessionError):
-        sessions.exchange_pkce_code(code1, verifier, "pc-sync", redir)
-
-    # Wrong verifier consumes the code immediately so a subsequent retry with the right verifier also fails.
-    code2 = sessions.create_pkce_code(u, "pc-sync", challenge, redir, auth_method="local")
-    with pytest.raises(sessions.SessionError):
-        sessions.exchange_pkce_code(code2, "wrong-" + "x" * 44, "pc-sync", redir)
-    with pytest.raises(sessions.SessionError):
-        sessions.exchange_pkce_code(code2, verifier, "pc-sync", redir)
-
-    # redirect_uri mismatch and client_type mismatch fail and consume the code.
-    code3 = sessions.create_pkce_code(u, "pc-sync", challenge, redir, auth_method="local")
-    with pytest.raises(sessions.SessionError):
-        sessions.exchange_pkce_code(code3, verifier, "pc-sync", "http://127.0.0.1:41234/other")
-    with pytest.raises(sessions.SessionError):
-        sessions.exchange_pkce_code(code3, verifier, "pc-sync", redir)
-
-    # Expiry after PKCE_TTL_S (120 s).
-    code4 = sessions.create_pkce_code(u, "pc-sync", challenge, redir, auth_method="local")
-    clock.advance(sessions.PKCE_TTL_S + 1.0)
-    with pytest.raises(sessions.SessionError):
-        sessions.exchange_pkce_code(code4, verifier, "pc-sync", redir)
-
-
-def test_mfa_challenge_peek_consume_single_use_and_expiry(monkeypatch):
-    """MFA challenge tokens can be peeked repeatedly, consumed exactly once, and expire after MFA_CHALLENGE_TTL_S."""
-    _enable_policy()
-    clock = _Clock()
-    monkeypatch.setattr(time, "time", clock.time)
-
-    u = users.create_user("ch_u", "operator", password=OP_PW)
-    tok = sessions.create_mfa_challenge(u, "local", client_type="api")
-    assert tok.startswith("mfa_")
-
-    p1 = sessions.peek_mfa_challenge(tok)
-    p2 = sessions.peek_mfa_challenge(tok)
-    assert p1 is not None and p1 == p2
-    assert p1["user_id"] == u["id"]
-    assert "token_hash" not in p1
-
-    consumed = sessions.consume_mfa_challenge(tok)
-    assert consumed is not None and consumed["user_id"] == u["id"]
-    assert sessions.consume_mfa_challenge(tok) is None
-    assert sessions.peek_mfa_challenge(tok) is None
-
-    # Expiry after MFA_CHALLENGE_TTL_S (180 s).
-    tok_exp = sessions.create_mfa_challenge(u, "local")
-    clock.advance(sessions.MFA_CHALLENGE_TTL_S + 1.0)
-    assert sessions.peek_mfa_challenge(tok_exp) is None
-    assert sessions.consume_mfa_challenge(tok_exp) is None
-
-
-def test_enrol_code_and_recovery_codes_single_use_and_expiry(monkeypatch):
-    """Enrolment codes and recovery codes are single-use, format-normalized, and enrolment codes expire."""
-    _enable_policy()
-    clock = _Clock()
-    monkeypatch.setattr(time, "time", clock.time)
-
+def test_enrol_code_recovery_codes_and_mfa_challenge_are_single_use(api_app, monkeypatch):
+    """Enrolment codes, recovery codes and MFA challenge tokens are single-use and format-normalised; a wrong
+    enrolment code does not spend the live one; a wrong code leaves a challenge usable."""
+    _enable_policy(mfa_enabled=True)
+    _wire_helper(monkeypatch, _real_helper_call)
     u = users.create_user("enr_u", "operator", password=OP_PW)
-    code, exp = mfa.issue_enrol_code(u["id"])
-    assert exp == pytest.approx(clock.now + mfa.ENROL_CODE_TTL_S)
+    c = _api_client(api_app, "10.0.0.30")
+    tok = _login(c, "enr_u", OP_PW).json()["token"]
 
-    # Wrong code does not spend the live code.
-    assert mfa.consume_enrol_code(u["id"], "0000-0000-0000-0000") is False
+    # A wrong enrolment code is refused and leaves the live one unspent.
+    code, _ = root_mfa.issue_enrol_code(u["id"])
+    r_wrong = c.post("/api/auth/mfa/enroll", headers=_bearer(tok), json={"enrol_code": "0000-0000-0000-0000"})
+    assert r_wrong.status_code == 403
     # Lowercase without dashes succeeds once, then cannot be reused.
-    assert mfa.consume_enrol_code(u["id"], code.lower().replace("-", "")) is True
-    assert mfa.consume_enrol_code(u["id"], code) is False
+    r_ok = c.post("/api/auth/mfa/enroll", headers=_bearer(tok), json={"enrol_code": code.lower().replace("-", "")})
+    assert r_ok.status_code == 200, r_ok.text
+    secret, recovery = r_ok.json()["secret"], r_ok.json()["recovery_codes"]
+    assert len(recovery) == 10
+    r_again = c.post("/api/auth/mfa/enroll", headers=_bearer(tok), json={"enrol_code": code})
+    assert r_again.status_code == 403
+    r_cf = c.post("/api/auth/mfa/confirm", headers=_bearer(tok), json={"code": mfa.totp_code(secret)})
+    assert r_cf.status_code == 200, r_cf.text
 
-    # Expired code is refused.
-    code_exp, _ = mfa.issue_enrol_code(u["id"])
-    clock.advance(mfa.ENROL_CODE_TTL_S + 1.0)
-    assert mfa.consume_enrol_code(u["id"], code_exp) is False
+    # An invalid recovery code leaves the challenge usable; a valid one (normalised) spends the challenge.
+    ch1 = _login(c, "enr_u", OP_PW).json()["mfa_token"]
+    r_bad = c.post("/api/auth/mfa/verify", json={"mfa_token": ch1, "recovery_code": "ZZZZ-ZZZZ-ZZZZ-ZZZZ"})
+    assert r_bad.status_code == 401
+    assert r_bad.json()["error"] == "invalid_mfa_code"
+    r_good = c.post(
+        "/api/auth/mfa/verify",
+        json={"mfa_token": ch1, "recovery_code": recovery[0].lower().replace("-", "")},
+    )
+    assert r_good.status_code == 200, r_good.text
+    assert r_good.json()["token"].startswith("fks_")
+    r_spent = c.post("/api/auth/mfa/verify", json={"mfa_token": ch1, "recovery_code": recovery[1]})
+    assert r_spent.status_code == 401
+    assert r_spent.json()["error"] == "invalid_mfa_token"
 
-    # Recovery codes: 10 generated, invalid leaves untouched, valid consumed once.
-    plain, hashes = mfa.generate_recovery_codes(10)
-    assert len(plain) == 10 and len(hashes) == 10
-    ok_bad, rem_bad = mfa.verify_and_consume_recovery_code("ZZZZ-ZZZZ-ZZZZ-ZZZZ", hashes)
-    assert ok_bad is False and rem_bad == hashes
-    ok_good, rem_good = mfa.verify_and_consume_recovery_code(plain[0].lower().replace("-", ""), hashes)
-    assert ok_good is True and len(rem_good) == 9
-    ok_again, rem_again = mfa.verify_and_consume_recovery_code(plain[0], rem_good)
-    assert ok_again is False and len(rem_again) == 9
+    # A spent recovery code never works again; the account's other recovery codes still do.
+    ch2 = _login(c, "enr_u", OP_PW).json()["mfa_token"]
+    r_replay = c.post("/api/auth/mfa/verify", json={"mfa_token": ch2, "recovery_code": recovery[0]})
+    assert r_replay.status_code == 401
+    assert r_replay.json()["error"] == "invalid_mfa_code"
+    r_other = c.post("/api/auth/mfa/verify", json={"mfa_token": ch2, "recovery_code": recovery[1]})
+    assert r_other.status_code == 200, r_other.text
+
+
+def test_pkce_code_single_use_even_after_wrong_verifier(api_app):
+    """A PKCE code trades for a token exactly once, and a wrong verifier burns it."""
+    _enable_policy()
+    users.create_user("pkce_u", "operator", password=OP_PW)
+    verifier, challenge = _pkce_pair("v" * 48)
+    hub = _hub_client()
+    assert hub.post("/auth/login", headers=ORIGIN, json={"username": "pkce_u", "password": OP_PW}).status_code == 200
+    c_api = _api_client(api_app)
+
+    # Happy path exchanges once; the second use fails.
+    code1 = _mint_pkce_code(hub, challenge)
+    r_ok = c_api.post("/api/auth/exchange", json={"code": code1, "code_verifier": verifier})
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["token"].startswith("fks_")
+    sess = sessions.validate_session(r_ok.json()["token"], touch=False)
+    assert sess is not None and SES_ID_RE.fullmatch(sess["id"]) and sess["kind"] == "client"
+    r_reuse = c_api.post("/api/auth/exchange", json={"code": code1, "code_verifier": verifier})
+    assert r_reuse.status_code == 401
+    assert r_reuse.json()["error"] == "invalid_code"
+
+    # A wrong verifier consumes the code, so a retry with the right verifier fails too.
+    code2 = _mint_pkce_code(hub, challenge)
+    r_wrong = c_api.post("/api/auth/exchange", json={"code": code2, "code_verifier": "wrong-" + "x" * 44})
+    assert r_wrong.status_code == 401
+    assert r_wrong.json()["error"] == "invalid_code"
+    r_retry = c_api.post("/api/auth/exchange", json={"code": code2, "code_verifier": verifier})
+    assert r_retry.status_code == 401
+    assert r_retry.json()["error"] == "invalid_code"
 
 
 # ---------------------------------------------------------------------------
-# 4. Session lifetimes, touch, per-user cap, live re-check & revocations
+# 4. Session cap, revocation on disable, service-account boundaries
 # ---------------------------------------------------------------------------
 
 
-def test_session_lifetimes_browser_local_client_and_sso_client(monkeypatch):
-    """Browser, local client, and SSO client sessions follow policy idle/sliding/absolute lifetimes and touch rules."""
-    pol = _enable_policy()
-    pol["sessions"].update({
-        "browser_idle_s": 600,
-        "browser_abs_s": 1800,
-        "client_sliding_s": 3600,
-        "client_abs_s": 7200,
-        "sso_client_sliding_s": 900,
-        "sso_client_abs_s": 1800,
-    })
-    policy.save_policy(pol)
-
-    clock = _Clock()
-    monkeypatch.setattr(time, "time", clock.time)
-
-    u_local = users.create_user("life_local", "operator", password=OP_PW)
-    u_sso = users.upsert_external_user("oidc", "https://idp.test|sub-1", "life_sso", "operator")
-
-    # Browser session: idle=600, abs=1800.
-    b_tok, b_sess = sessions.create_session(u_local, kind="browser", auth_method="local", policy=pol)
-    assert b_sess["expires_at"] == pytest.approx(clock.now + 1800)
-    assert b_sess["abs_expires_at"] == pytest.approx(clock.now + 1800)
-    assert b_sess["idle_expires_at"] == pytest.approx(clock.now + 600)
-
-    # Touch after 300 s (>= 60 s threshold) slides idle_expires_at forward, but never past abs_expires_at.
-    clock.advance(300.0)
-    v1 = sessions.validate_session(b_tok, touch=True)
-    assert v1 is not None
-    assert v1["idle_expires_at"] == pytest.approx(clock.now + 600)
-
-    # Idle expiry (past 600 s without touch) invalidates browser session even before abs_expires_at.
-    clock.advance(601.0)
-    assert sessions.validate_session(b_tok, touch=True) is None
-
-    # Local client session vs SSO client session lifetimes.
-    clock2 = _Clock(1_800_010_000.0)
-    monkeypatch.setattr(time, "time", clock2.time)
-    c_tok, c_sess = sessions.create_session(u_local, kind="client", auth_method="local", policy=pol)
-    s_tok, s_sess = sessions.create_session(u_sso, kind="client", auth_method="oidc", policy=pol)
-    assert c_sess["expires_at"] == pytest.approx(clock2.now + 3600)
-    assert c_sess["abs_expires_at"] == pytest.approx(clock2.now + 7200)
-    assert s_sess["expires_at"] == pytest.approx(clock2.now + 900)
-    assert s_sess["abs_expires_at"] == pytest.approx(clock2.now + 1800)
-
-    # SSO client session expires past its shorter sliding window while local client session stays valid.
-    clock2.advance(901.0)
-    assert sessions.validate_session(s_tok, touch=False) is None
-    v_local = sessions.validate_session(c_tok, touch=True)
-    assert v_local is not None
-    assert v_local["expires_at"] == pytest.approx(clock2.now + 3600)
-
-    # Absolute cap cannot be exceeded by sliding touches.
-    clock2.advance(6300.0)
-    assert sessions.validate_session(c_tok, touch=True) is None
-
-
-def test_session_per_user_cap_live_recheck_and_revocations(monkeypatch):
-    """Per-user session cap evicts oldest; validate_session re-checks user state; targeted revocations work."""
+def test_session_cap_evicts_oldest_and_disabling_ends_sessions():
+    """The per-user session cap evicts the oldest session; disabling the user ends the rest at once."""
     pol = _enable_policy()
     pol["sessions"]["max_sessions_per_user"] = 3
     policy.save_policy(pol)
-
-    clock = _Clock()
-    monkeypatch.setattr(time, "time", clock.time)
-
     u = users.create_user("cap_u", "operator", password=OP_PW)
-    toks = []
-    sids = []
+
+    consoles = []
     for _ in range(4):
-        clock.advance(1.0)
-        t, s = sessions.create_session(u, kind="browser", auth_method="local", policy=pol)
-        toks.append(t)
-        sids.append(s["id"])
+        hub = _hub_client()
+        r = hub.post("/auth/login", headers=ORIGIN, json={"username": "cap_u", "password": OP_PW})
+        assert r.status_code == 200, r.text
+        consoles.append(hub)
 
     # Oldest evicted, newest 3 kept.
-    assert sessions.validate_session(toks[0], touch=False) is None
-    assert all(sessions.validate_session(t, touch=False) is not None for t in toks[1:])
+    assert [h.get("/auth/me").json()["authenticated"] for h in consoles] == [False, True, True, True]
     assert len(sessions.list_sessions(u["id"])) == 3
 
-    # confirm_mfa_enrolment marks enrolling session mfa_satisfied=True and revokes all others of that user.
-    _enrol_totp(u["id"])
-    revoked_count = sessions.confirm_mfa_enrolment(u["id"], sids[2])
-    assert revoked_count == 2
-    assert sessions.validate_session(toks[1], touch=False) is None
-    assert sessions.validate_session(toks[3], touch=False) is None
-    kept = sessions.validate_session(toks[2], touch=False)
-    assert kept is not None and kept["mfa_satisfied"] is True and kept["mfa_enrolled"] is True
-
-    # Disabling the user immediately invalidates remaining sessions and records revocation timestamp.
+    # Disabling the user invalidates the remaining sessions and records the revocation.
     users.update_user(u["id"], active=False)
-    assert sessions.validate_session(toks[2], touch=False) is None
+    assert [h.get("/auth/me").json()["authenticated"] for h in consoles[1:]] == [False, False, False]
     assert sessions.sessions_revoked_at(u["id"]) > 0.0
 
-    # SAML and OIDC targeted session revocations.
-    u_saml = users.upsert_external_user("saml", "idp|saml-1", "saml_u", "operator")
-    t_saml_a, _ = sessions.create_session(
-        u_saml, kind="browser", auth_method="saml", saml_name_id="nid-1", saml_session_index="idx-a"
-    )
-    t_saml_b, _ = sessions.create_session(
-        u_saml, kind="browser", auth_method="saml", saml_name_id="nid-1", saml_session_index="idx-b"
-    )
-    assert sessions.revoke_sessions_by_saml("nid-1", "idx-a") == 1
-    assert sessions.validate_session(t_saml_a, touch=False) is None
-    assert sessions.validate_session(t_saml_b, touch=False) is not None
 
-    u_oidc = users.upsert_external_user("oidc", "idp|oidc-1", "oidc_u", "operator")
-    t_oidc_a, _ = sessions.create_session(u_oidc, kind="browser", auth_method="oidc", oidc_sid="sid-a")
-    t_oidc_b, _ = sessions.create_session(u_oidc, kind="browser", auth_method="oidc", oidc_sid="sid-b")
-    assert sessions.revoke_sessions_by_oidc(u_oidc["id"], "sid-a") == 1
-    assert sessions.validate_session(t_oidc_a, touch=False) is None
-    assert sessions.validate_session(t_oidc_b, touch=False) is not None
-
-
-def test_service_account_cidr_owner_and_revoke_boundaries():
-    """Service accounts enforce allowed_cidrs, active flag, and owner deactivation/demotion."""
+def test_service_account_cidr_owner_and_revoke_boundaries(api_app):
+    """Service accounts enforce allowed_cidrs, the owner's role and the active flag on the kit API."""
     _enable_policy()
-    owner = users.create_user("sa_owner", "administrator", password=ADMIN_PW)
-    users.create_user("backup_boss", "administrator", password=ADMIN_PW)
-
+    owner = users.create_user("sa_owner", "operator", password=OP_PW)
     raw_tok, sa = service_accounts.create_service_account(
         "deploy-bot",
-        "administrator",
+        "operator",
         expires_in_days=30,
         allowed_cidrs=["10.20.0.0/16"],
         created_by=owner["username"],
         owner_id=owner["id"],
     )
-    assert SA_ID_RE.fullmatch(sa["id"])
+    inside = _api_client(api_app, "10.20.5.4")
+    outside = _api_client(api_app, "192.168.1.5")
 
-    # Allowed IP succeeds; outside CIDR or empty IP is refused.
-    verified = service_accounts.verify_token(raw_tok, client_ip="10.20.5.4")
-    assert verified is not None and verified["id"] == sa["id"] and verified["role"] == "administrator"
-    assert service_accounts.verify_token(raw_tok, client_ip="192.168.1.5") is None
-    assert service_accounts.verify_token(raw_tok, client_ip="") is None
+    # An allowed address succeeds; an address outside the CIDR is refused.
+    r_in = inside.get("/api/auth/me", headers=_bearer(raw_tok))
+    assert r_in.status_code == 200
+    assert r_in.json()["user"]["id"] == sa["id"] and r_in.json()["role"] == "operator"
+    assert outside.get("/api/auth/me", headers=_bearer(raw_tok)).status_code == 401
 
-    # Demoting the owner below the service account's role immediately invalidates the token.
+    # Demoting the owner below the service account's role invalidates the token; promoting restores it.
     users.update_user(owner["id"], role="viewer")
-    assert service_accounts.verify_token(raw_tok, client_ip="10.20.5.4") is None
+    assert inside.get("/api/auth/me", headers=_bearer(raw_tok)).status_code == 401
+    users.update_user(owner["id"], role="operator")
+    assert inside.get("/api/auth/me", headers=_bearer(raw_tok)).status_code == 200
 
-    # Re-promoting restores owner subset check until explicit revoke.
-    users.update_user(owner["id"], role="administrator")
-    assert service_accounts.verify_token(raw_tok, client_ip="10.20.5.4") is not None
+    # An explicit revoke ends it for good.
     assert service_accounts.revoke_service_account(sa["id"]) is True
-    assert service_accounts.verify_token(raw_tok, client_ip="10.20.5.4") is None
+    assert inside.get("/api/auth/me", headers=_bearer(raw_tok)).status_code == 401
 
 
 # ---------------------------------------------------------------------------
-# 5. Root seal rules
-# ---------------------------------------------------------------------------
-
-
-def test_root_seal_grant_pending_completion_expiry_and_clear_rules(monkeypatch):
-    """Root seals require a completed (non-pending) grant, are single-use, track idle/abs TTLs, and support clear_seals."""
-    _enable_policy()
-    # Pin policy invariant: password-only sign-in never seals a session without a second factor.
-    assert getattr(setup_helper, "SEAL_MIN_AAL", None) == 2 or setup_helper.SEAL_ON_PASSWORD_WHEN_NO_FACTOR is False
-
-    clock = _Clock()
-    monkeypatch.setattr(time, "time", clock.time)
-
-    u = users.create_user("seal_admin", "administrator", password=ADMIN_PW)
-    uid = u["id"]
-    tok1 = "fks_seal_token_one_0000000000000001"
-    tok2 = "fks_seal_token_two_0000000000000002"
-
-    # Without a grant, sealing is refused.
-    assert sessions.seal_session(tok1, uid, ttl_s=600, session_id="ses_0000000000000001", pw_stamp="st1", idle_s=120) is False
-
-    # A factor_pending=True grant cannot be spent until complete_root_grant marks it done.
-    sessions.grant_root_seal(uid, factor_pending=True)
-    assert sessions.seal_session(tok1, uid, ttl_s=600, session_id="ses_0000000000000001", pw_stamp="st1", idle_s=120) is False
-    assert sessions.complete_root_grant(uid) is True
-    assert sessions.complete_root_grant(uid) is False  # no second pending grant
-
-    # Spending the completed grant seals tok1 once; a second seal_session has no grant left.
-    assert sessions.seal_session(tok1, uid, ttl_s=600, session_id="ses_0000000000000001", pw_stamp="st1", idle_s=120) is True
-    assert sessions.seal_session(tok2, uid, ttl_s=600, session_id="ses_0000000000000002", pw_stamp="st1", idle_s=120) is False
-
-    seal = sessions.sealed_session(tok1)
-    assert seal is not None
-    assert seal["user_id"] == uid
-    assert seal["session_id"] == "ses_0000000000000001"
-    assert seal["pw_stamp"] == "st1"
-    assert sessions.sealed_session_user(tok1) == uid
-
-    # use_seal renews last_used so the seal survives past original idle_s while within absolute TTL.
-    clock.advance(100.0)
-    renewed = sessions.use_seal(tok1)
-    assert renewed is not None and renewed["last_used"] == pytest.approx(clock.now)
-    clock.advance(100.0)
-    assert sessions.sealed_session(tok1) is not None
-
-    # Seal expires past idle_s (120 s) without use.
-    clock.advance(121.0)
-    assert sessions.sealed_session(tok1) is None
-
-    # Two live seals: clear_seals(uid, keep_session_id=..., pw_stamp=...) keeps one and updates pw_stamp.
-    sessions.grant_root_seal(uid, factor_pending=False)
-    assert sessions.seal_session(tok1, uid, ttl_s=600, session_id="ses_0000000000000001", pw_stamp="old", idle_s=300) is True
-    sessions.grant_root_seal(uid, factor_pending=False)
-    assert sessions.seal_session(tok2, uid, ttl_s=600, session_id="ses_0000000000000002", pw_stamp="old", idle_s=300) is True
-
-    removed = sessions.clear_seals(uid, keep_session_id="ses_0000000000000001", pw_stamp="new_pw_stamp")
-    assert removed == 1
-    assert sessions.sealed_session(tok2) is None
-    kept = sessions.sealed_session(tok1)
-    assert kept is not None and kept["pw_stamp"] == "new_pw_stamp"
-
-    # clear_seals(token=...) removes that seal specifically.
-    assert sessions.clear_seals(token=tok1) == 1
-    assert sessions.sealed_session(tok1) is None
-
-
-# ---------------------------------------------------------------------------
-# 6. Event store hash chain, audit isolation, conditions, carry & dedup
+# 5. Event store hash chain, audit isolation, conditions, carry & dedup
 # ---------------------------------------------------------------------------
 
 

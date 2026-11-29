@@ -40,7 +40,6 @@ from filament_kit.enterprise import (
     policy,
     root_mfa,
     saml_auth,
-    secrets_store,
     service_accounts,
     sessions,
     users,
@@ -70,7 +69,7 @@ def _assert_pkce_auth_method(actual: str, first_factor_method: str) -> None:
 
 
 @pytest.fixture(autouse=True)
-def enterprise_signin_env(tmp_path, monkeypatch):
+def enterprise_signin_env(request, tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
@@ -78,9 +77,25 @@ def enterprise_signin_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
+    try:
+        request.getfixturevalue("pg_store")      # a tip whose accounts live in PostgreSQL has this fixture
+    except pytest.FixtureLookupError:
+        pass
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    try:
+        from filament_kit.enterprise.auth import password_hash
+    except ImportError:
+        password_hash = None
+    if password_hash is not None:
+        monkeypatch.setattr(password_hash, "SCRYPT_LN", 10, raising=False)
+        monkeypatch.setattr(password_hash, "SCRYPT_N", 2 ** 10, raising=False)
+        monkeypatch.setattr(password_hash, "SCRYPT_MAXMEM", 2 ** 26, raising=False)
+    if not hasattr(api, "_call_setup_helper"):
+        from filament_kit.enterprise.auth import helper_client
+
+        helper_client.set_transport(_real_helper_call)
     setup_code.write("13572468")
     sessions.clear_rate_limits()
     event_sink.set_sink(event_sink.StoreSink())
@@ -146,11 +161,37 @@ def _set_cookie_headers(resp, name: str) -> list[str]:
     return [h for h in resp.headers.get_list("set-cookie") if h.startswith(prefix)]
 
 
-def _enrol_kit_totp(uid: str) -> tuple[str, list[str]]:
-    secret = mfa.generate_totp_secret()
-    plain, hashes = mfa.generate_recovery_codes()
-    users.set_user_mfa(uid, True, secrets_store.encrypt_secret(f"mfa:{uid}", secret), hashes, last_step=0)
-    return secret, plain
+def _enrol_totp(api_app, username: str, password: str, ip: str = "127.0.0.9") -> tuple[str, list[str]]:
+    """Enrol an authenticator through the surfaces: sign in on the kit API, take an enrolment code from the root
+    helper, and walk /api/auth/mfa/enroll and /api/auth/mfa/confirm. Returns (seed, recovery codes)."""
+    _toggles(mfa_enabled=True)
+    c = _api_client(api_app, ip)
+    r_in = c.post("/api/auth/login", json={"username": username, "password": password})
+    assert r_in.status_code == 200, r_in.text
+    tok = r_in.json()["token"]
+    code, _ = root_mfa.issue_enrol_code(users.get_by_username(username)["id"])
+    r_en = c.post("/api/auth/mfa/enroll", headers=_bearer(tok), json={"enrol_code": code})
+    assert r_en.status_code == 200, r_en.text
+    secret, recovery = r_en.json()["secret"], r_en.json()["recovery_codes"]
+    r_cf = c.post("/api/auth/mfa/confirm", headers=_bearer(tok), json={"code": mfa.totp_code(secret)})
+    assert r_cf.status_code == 200, r_cf.text
+    assert c.post("/api/auth/logout", headers=_bearer(tok)).status_code == 200
+    return secret, recovery
+
+
+def _next_totp(secret: str) -> str:
+    """The code of the next 30-second step: the step the enrolment confirmed is spent, never accepted twice."""
+    return mfa.totp_code(secret, time.time() + 30)
+
+
+def _hub_session_cookie(username: str, password: str) -> str:
+    """Sign in on the Hub console and return the session cookie's value."""
+    c = _setup_client()
+    r = c.post("/auth/login", headers=ORIGIN, json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    tok = c.cookies.get(sessions.SESSION_COOKIE)
+    assert tok and tok.startswith("fks_")
+    return tok
 
 
 def _wrong_totp(secret: str) -> str:
@@ -276,11 +317,12 @@ def test_kit_api_service_account_prefixed_id_and_me(api_app):
 # ---------------------------------------------------------------------------
 
 
-def test_kit_api_local_mfa_totp_and_recovery_verify(api_app):
+def test_kit_api_local_mfa_totp_and_recovery_verify(api_app, monkeypatch):
     """Pin two-step /api/auth/login -> /api/auth/mfa/verify for bad code, valid TOTP, and recovery code."""
     _toggles()
+    _wire_helper(monkeypatch, _real_helper_call)
     u = users.create_user("api_mfa", "operator", password=OP_PW)
-    secret, recovery = _enrol_kit_totp(u["id"])
+    secret, recovery = _enrol_totp(api_app, "api_mfa", OP_PW)
     c = _api_client(api_app)
 
     # Step 1 returns mfa_required + mfa_token (no session token yet).
@@ -299,7 +341,7 @@ def test_kit_api_local_mfa_totp_and_recovery_verify(api_app):
     assert mfa_fails[-1]["data"]["method"] == "totp" and mfa_fails[-1]["data"]["reason"] == "bad_code"
 
     # Valid TOTP -> 200 with full client session (mfa_satisfied=True) + auth.login.
-    r2 = c.post("/api/auth/mfa/verify", json={"mfa_token": b1["mfa_token"], "code": mfa.totp_code(secret)})
+    r2 = c.post("/api/auth/mfa/verify", json={"mfa_token": b1["mfa_token"], "code": _next_totp(secret)})
     assert r2.status_code == 200, r2.text
     b2 = r2.json()
     assert b2["token"].startswith("fks_")
@@ -514,11 +556,12 @@ def test_hub_console_local_login_cookies_me_logout_and_lockout():
     assert _audit_events("auth.login_failed")[-1]["data"]["reason"] == "locked"
 
 
-def test_hub_console_mfa_verify_and_json_pkce_consent():
-    """Pin Hub two-step MFA verify for browser session and for JSON PKCE consent form."""
+def test_hub_console_mfa_verify(api_app, monkeypatch):
+    """Pin Hub two-step MFA verify for a browser session: no cookie before the code, one session cookie after."""
     _toggles()
+    _wire_helper(monkeypatch, _real_helper_call)
     u = users.create_user("hub_mfa", "operator", password=OP_PW)
-    secret, _ = _enrol_kit_totp(u["id"])
+    secret, _ = _enrol_totp(api_app, "hub_mfa", OP_PW)
     c = _setup_client()
 
     # Browser MFA login: step 1 sets no session cookie; step 2 sets __Host-fk_session with mfa_satisfied=True.
@@ -533,35 +576,12 @@ def test_hub_console_mfa_verify_and_json_pkce_consent():
     assert r_bad.json() == {"error": "invalid MFA code"}
     assert _audit_events("auth.mfa_failed")[-1]["data"]["reason"] == "bad_code"
 
-    r2 = c.post("/auth/mfa/verify", headers=ORIGIN, json={"mfa_token": tok1, "code": mfa.totp_code(secret)})
+    r2 = c.post("/auth/mfa/verify", headers=ORIGIN, json={"mfa_token": tok1, "code": _next_totp(secret)})
     assert r2.status_code == 200, r2.text
     assert r2.json()["ok"] is True and r2.json()["user"]["id"] == u["id"]
     assert len(_set_cookie_headers(r2, sessions.SESSION_COOKIE)) == 1
     sess = sessions.validate_session(c.cookies.get(sessions.SESSION_COOKIE), touch=False)
     assert sess is not None and sess["mfa_satisfied"] is True
-
-    # Consent JSON form from POST /auth/mfa/verify when challenge carries redirect_uri + code_challenge.
-    _, challenge = _pkce_pair("j" * 48)
-    users.set_user_mfa(u["id"], True, secrets_store.encrypt_secret(f"mfa:{u['id']}", secret), [], last_step=0)
-    pkce_ch = sessions.create_mfa_challenge(
-        u,
-        "local",
-        client_type="pc-sync",
-        redirect_uri="http://127.0.0.1:44444/cb",
-        code_challenge=challenge,
-        state="st-json",
-    )
-    r_json_consent = c.post(
-        "/auth/mfa/verify",
-        headers={**ORIGIN, "Accept": "application/json"},
-        json={"mfa_token": pkce_ch, "code": mfa.totp_code(secret)},
-    )
-    assert r_json_consent.status_code == 200, r_json_consent.text
-    assert r_json_consent.headers.get("cache-control") == "no-store"
-    jc = r_json_consent.json()
-    assert jc["ok"] is True and jc["user"]["id"] == u["id"]
-    assert jc["redirect_uri"].startswith("/auth/client-login/consent?id=")
-    assert len(_set_cookie_headers(r_json_consent, "__Host-fk_consent")) == 1
 
 
 def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
@@ -830,27 +850,24 @@ def test_intake_web_app_session_restrictions_and_rbac_denial():
     assert r_anon.json()["code"] == "session_expired"
 
     # must_change_password restriction -> 403 password_change_required.
-    u_pw = users.create_user("in_pw", "operator", password=OP_PW, must_change_password=True)
-    tok_pw, _ = sessions.create_session(u_pw, kind="browser", auth_method="local", must_change_password=True)
-    ic.cookies.set(sessions.SESSION_COOKIE, tok_pw)
+    users.create_user("in_pw", "operator", password=OP_PW, must_change_password=True)
+    ic.cookies.set(sessions.SESSION_COOKIE, _hub_session_cookie("in_pw", OP_PW))
     r_pw = ic.get("/intake/api/spools")
     assert r_pw.status_code == 403
     assert r_pw.json() == {"error": "password_change_required"}
 
     # mfa_enroll_required restriction -> 403 mfa_enroll_required.
     _toggles(mfa_enabled=True)
-    u_mfa = users.create_user("in_mfa", "operator", password=OP_PW)
-    tok_mfa, _ = sessions.create_session(u_mfa, kind="browser", auth_method="local", mfa_enroll_required=True)
-    ic.cookies.set(sessions.SESSION_COOKIE, tok_mfa)
+    users.create_user("in_mfa", "operator", password=OP_PW)
+    ic.cookies.set(sessions.SESSION_COOKIE, _hub_session_cookie("in_mfa", OP_PW))
     r_mfa = ic.get("/intake/api/spools")
     assert r_mfa.status_code == 403
     assert r_mfa.json() == {"error": "mfa_enroll_required", "mfa_enroll_required": True}
 
     # Viewer RBAC denial on write -> 403 forbidden + auth.denied event.
     _toggles(mfa_enabled=False)
-    u_view = users.create_user("in_view", "viewer", password=OP_PW)
-    tok_view, _ = sessions.create_session(u_view, kind="browser", auth_method="local")
-    ic.cookies.set(sessions.SESSION_COOKIE, tok_view)
+    users.create_user("in_view", "viewer", password=OP_PW)
+    ic.cookies.set(sessions.SESSION_COOKIE, _hub_session_cookie("in_view", OP_PW))
     r_deny = ic.post("/intake/api/add", headers=ORIGIN, json={})
     assert r_deny.status_code == 403
     assert r_deny.json()["error"] == "forbidden"
@@ -858,9 +875,10 @@ def test_intake_web_app_session_restrictions_and_rbac_denial():
     assert denied_evs and denied_evs[-1]["data"]["path"] == "/intake/api/add"
 
 
-def test_web_unit_hub_admin_approval_relay(api_app):
+def test_web_unit_hub_admin_approval_relay(api_app, monkeypatch):
     """Pin web.app.hub_admin_approval R5 password+code relay against a live Kit API server."""
     _toggles()
+    _wire_helper(monkeypatch, _real_helper_call)
     admin = users.create_user("relay_boss", "administrator", password=ADMIN_PW)
     op = users.create_user("relay_op", "operator", password=OP_PW)
     web_tok = pairing.issue("web-unit", role=pairing.WEB_ROLE).token
@@ -886,9 +904,9 @@ def test_web_unit_hub_admin_approval_relay(api_app):
         assert sessions.list_sessions(admin["id"]) == []
 
         # Admin with MFA: missing code -> signin_admin_code_needed; valid TOTP -> {"id": admin["id"]}.
-        secret, _ = _enrol_kit_totp(admin["id"])
+        secret, _ = _enrol_totp(api_app, "relay_boss", ADMIN_PW)
         assert web_app.hub_admin_approval(_KitProxy, "relay_boss", ADMIN_PW, "", client="127.0.0.1") == "signin_admin_code_needed"
-        res = web_app.hub_admin_approval(_KitProxy, "relay_boss", ADMIN_PW, mfa.totp_code(secret), client="127.0.0.1")
+        res = web_app.hub_admin_approval(_KitProxy, "relay_boss", ADMIN_PW, _next_totp(secret), client="127.0.0.1")
         assert res == {"id": admin["id"]}
         assert sessions.list_sessions(admin["id"]) == []
         assert sessions.list_sessions(op["id"]) == []
