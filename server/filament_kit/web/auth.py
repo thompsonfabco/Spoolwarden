@@ -519,6 +519,38 @@ def lan_only(app: Any, lan_cidrs: Iterable[str]) -> Any:
     return wrapped
 
 
+def _is_store_unavailable(exc: BaseException) -> bool:
+    try:
+        from ..enterprise.store.errors import StoreUnavailable
+        return isinstance(exc, StoreUnavailable)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _db_unavailable_text() -> str:
+    from ..station.page import catalogue_text
+
+    cat = pages.catalogue(_shared())
+    if "ent_db_unavailable_banner" in cat:
+        return pages.text(cat, "ent_db_unavailable_banner")
+    return catalogue_text(
+        "ent_db_unavailable_banner",
+        "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+    )
+
+
+def _admins_local_only_text() -> str:
+    from ..station.page import catalogue_text
+
+    cat = pages.catalogue(_shared())
+    if "ent_auth_admins_local_only_denied" in cat:
+        return pages.text(cat, "ent_auth_admins_local_only_denied")
+    return catalogue_text(
+        "ent_auth_admins_local_only_denied",
+        "Administrator accounts must sign in with a local account.",
+    )
+
+
 def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, lan_cidrs: Iterable[str] = (),
                  lockout: Lockout, admin_required=None, admin_check=None) -> list[Route]:
     """The /login page that turns a pending /authorize request into a code. It checks the LAN itself too (with no
@@ -535,7 +567,9 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             return False
         try:
             return bool(admin_required())
-        except Exception:  # noqa: BLE001 - the policy cannot be read: ask for the administrator (fail closed)
+        except Exception as exc:  # noqa: BLE001 - DB outage -> 503; other policy errors fail closed
+            if _is_store_unavailable(exc):
+                raise
             log.warning("login: the enterprise policy cannot be read; an administrator's sign-in is asked")
             return True
 
@@ -553,7 +587,13 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
             log.debug("login refused: pending_expired")
             return _page(_say("signin_expired"), 400)
         ask = {"heading": _say("signin_heading", name=pend["client_name"])}
-        admin = await anyio.to_thread.run_sync(need_admin)
+        try:
+            admin = await anyio.to_thread.run_sync(need_admin)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                log.warning("login: Enterprise database unavailable while reading policy")
+                return _page(_db_unavailable_text(), 503, path=request.url.path)
+            raise
         intro = [_say("signin_text")] + ([_say("signin_admin_text")] if admin else [])
         if request.method == "GET":
             return _page(intro, **ask, form=_form(rid, admin=admin))
@@ -577,13 +617,23 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                     refused = await anyio.to_thread.run_sync(
                         admin_check, str(form.get("admin_username", "")).strip(), str(form.get("admin_password", "")),
                         str(form.get("admin_code", "")).strip(), request.client.host if request.client else "")
-                except Exception:  # noqa: BLE001 - no answer is no approval
+                except Exception as exc:  # noqa: BLE001 - DB outage -> 503; no answer is no approval
+                    if _is_store_unavailable(exc):
+                        lockout.release(attempt)
+                        log.warning("login: Enterprise database unavailable during administrator check")
+                        return _page(_db_unavailable_text(), 503, path=request.url.path)
                     log.exception("login: the administrator sign-in could not be checked")
                     refused = "signin_admin_unreachable"
+            if refused == "ent_db_unavailable_banner":
+                lockout.release(attempt)
+                log.warning("login: Enterprise database unavailable reported by Hub")
+                return _page(_db_unavailable_text(), 503, path=request.url.path)
             if isinstance(refused, dict):       # accepted, with the approver's account id (F-069)
                 approved_by, refused = str(refused.get("id") or ""), None
             if refused is not None:
                 log.debug("login refused: administrator sign-in (%s)", refused)
+                if refused == "ent_auth_admins_local_only_denied":
+                    return _page(intro, 403, **ask, form=_form(rid, _admins_local_only_text(), admin=True))
                 return _page(intro, 401, **ask, form=_form(rid, _say(refused), admin=True))
         lockout.release(attempt)
         store.pending.pop(rid, None)
