@@ -2413,7 +2413,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k != "user_id"
         }
-        proof = {**proof, "enterprise_session": getattr(request.state, "token", "") or ""}
+        proof = {**_sanitize_proof(proof), "enterprise_session": getattr(request.state, "token", "") or ""}
 
         def _run():
             from .enterprise.auth import signin
@@ -2476,7 +2476,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items() if k != "provider"
         }
-        proof = {**proof, "enterprise_session": getattr(request.state, "token", "") or ""}
+        proof = {**_sanitize_proof(proof), "enterprise_session": getattr(request.state, "token", "") or ""}
 
         def _run():
             from .enterprise.auth import registry, signin

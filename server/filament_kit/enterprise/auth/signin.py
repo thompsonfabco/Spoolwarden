@@ -2219,7 +2219,9 @@ def step_up_verify(
                     },
                 )
 
-        clean_proof = {k: v for k, v in proof_map.items() if k not in ("enterprise_session", "pending_ref")}
+        # the helper gets only the fields the provider declares (its UI fields), never any other client key
+        declared = frozenset(getattr(provider.ui, "fields", ()) or ()) - {"enterprise_session", "pending_ref"}
+        clean_proof = {k: v for k, v in proof_map.items() if k in declared}
         try:
             reply = helper_client.call(
                 "enterprise_factor_step_up",

@@ -978,11 +978,15 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
     assert step_up_reqs == []
 
     # Step-up verify through the helper raises AAL to 2 and refreshes auth_time
-    su = signin.step_up_verify(principal, "dummy_second", {"secret": "654321"}, _client())
+    su = signin.step_up_verify(
+        principal, "dummy_second", {"secret": "654321", "jwks_override": {"keys": []}, "_in_helper": True}, _client()
+    )
     assert su.state == "COMPLETE"
     assert su.principal is not None
     assert su.principal.assurance.aal == 2
     assert [r["op"] for r in step_up_reqs] == ["enterprise_factor_step_up"]
+    # REF-A-01: the helper receives only the fields the provider declares
+    assert step_up_reqs[0]["proof"] == {"secret": "654321"}
     assert signin.step_up_requirement("enterprise.users", 2, su.principal, {"admin_min_aal": 2, "admin_step_up_max_age_s": 900}) is None
 
 

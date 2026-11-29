@@ -220,6 +220,29 @@ def test_invariant_9_helper_accepts_registered_helper_providers_only(monkeypatch
     assert setup_helper._compute_aal_from_satisfied(("password", "inv9_kit")) == 1
 
 
+
+def test_client_proofs_merged_with_the_session_are_sanitized_first():
+    """REF-A-01: wherever a surface merges a client proof with the caller's session token, the client part went
+    through `_sanitize_proof` (no override keys, no underscore keys, no forged enterprise_session)."""
+    sites: list[str] = []
+    bad: list[str] = []
+    for rel in ("api.py", "setup_console/enterprise_tab.py"):
+        tree = ast.parse((PKG / rel).read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Dict):
+                continue
+            if not any(isinstance(k, ast.Constant) and k.value == "enterprise_session" for k in node.keys):
+                continue
+            for key, value in zip(node.keys, node.values):
+                if key is not None:
+                    continue
+                sites.append(f"{rel}:{node.lineno}")
+                if not (isinstance(value, ast.Call) and getattr(value.func, "id", "") == "_sanitize_proof"):
+                    bad.append(f"{rel}:{node.lineno} merges {ast.unparse(value)} unsanitized")
+    assert len(sites) >= 4, sites
+    assert bad == [], "\n".join(bad)
+
+
 def test_invariant_5_no_python_local_mfa_required_or_kit_map_role():
     mfa_copies: list[str] = []
     map_roles: list[str] = []
