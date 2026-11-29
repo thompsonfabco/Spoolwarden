@@ -248,7 +248,8 @@ class _Writer:
         """The walk is in the folder `rel` (its read descriptor `fd`): the zip keeps nothing more of it."""
 
     def stream(self, name: str, src, mtime: float, mode: int) -> tuple[str, int]:
-        zi = bio.ZipInfo(name, date_time=time.localtime(max(mtime, 315532800))[:6])
+        # ZIP dates start at 1980 in local time: clamp the date itself, as 1980-01-01 UTC is 1979 west of Greenwich
+        zi = bio.ZipInfo(name, date_time=max(time.localtime(max(mtime, 0))[:6], (1980, 1, 1, 0, 0, 0)))
         zi.compress_type = bio.ZIP_DEFLATED
         zi.external_attr = (0o100000 | (mode & 0o777)) << 16
         h = hashlib.sha256()
@@ -1024,8 +1025,9 @@ def _has_data() -> bool:
 
 
 # Who owns a restored file is never read from the zip (audit v0.5.0, finding 1: a zip written by a compromised service
-# user could give it the setup code). Under /etc the kit's own files keep the modes perms.TABLE gives them (B-05);
-# every other file there is root's alone, 600 (folders 700), and `modules apply` afterwards sets what a module needs.
+# user could give it the setup code). Under /etc the kit's own files keep the modes the kit gives them (the Enterprise
+# folders' files those perms.TABLE gives them, B-05); every other file there is root's alone, 600 (folders 700), and
+# `modules apply` afterwards sets what a module needs.
 # The state folders belong to their service user, as on any install; their modes come from the zip, never above 666/777.
 SERVICE_READS = {"config.json": 0o640, "config.xml": 0o640, "anthropic_key": 0o640, "web_passphrase": 0o640,
                  "github_token": 0o640,
@@ -1037,12 +1039,13 @@ STATE_OWNER = {"var/lib/filament-kit": "filament-kit", "var/lib/filament-kit-web
 
 
 def _policy(it: Item, folder: tuple[int, int, int] | None = None) -> tuple[str, str, int]:
-    """(owner, group, mode) a restored item gets here. Consults perms.TABLE first so `_own()` never
-    relaxes `acme_csr_key.pem` or `*.lock` from 0600 to 0640 or narrows `mtls_ca.pem` from 0644 (B-05).
+    """(owner, group, mode) a restored item gets here. Below the Enterprise folders perms.TABLE is consulted first so
+    `_own()` never relaxes `acme_csr_key.pem` or `*.lock` from 0600 to 0640 or narrows `mtls_ca.pem` from 0644 (B-05);
+    every other item keeps the base install's rules below (cert.pem stays root:root).
     `folder`: (uid, gid, mode) of the root folder the install in place has, kept for the root folder itself."""
     if it.kind == "root" and folder is not None:
         return str(folder[0]), str(folder[1]), folder[2] & 0o2755
-    if it.kind != "root":
+    if it.kind != "root" and (it.path == "enterprise" or it.path.startswith("enterprise/")):
         table_perm = bio.perms_lookup(it.root, it.path)
         if table_perm is not None:
             return table_perm
