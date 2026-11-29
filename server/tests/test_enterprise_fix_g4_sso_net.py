@@ -262,7 +262,8 @@ def test_f031_oidc_loopback_sign_in_needs_the_users_allow(oidc_endpoint, monkeyp
     assert r.status_code == 302
     st = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
     monkeypatch.setattr(oidc_auth, "exchange_and_verify", lambda *a, **k: {
-        "external_id": "sub-v", "username": "victim", "role": "operator", "email": "", "display_name": ""})
+        "issuer": "https://idp.example.com", "subject": "sub-v", "username": "victim", "groups": [], "email": "",
+        "display_name": ""})
     r = victim.get("/auth/oidc/callback", params={"code": "idp-code", "state": st}, follow_redirects=False)
     fields, page = _to_consent(victim, r)
     assert "4444" in page.text and "victim" in page.text
@@ -280,8 +281,8 @@ def test_f031_saml_loopback_sign_in_needs_the_users_allow(monkeypatch):
     assert r.status_code == 302
     req_id = c.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
     monkeypatch.setattr(saml_auth, "process_acs_response", lambda resp, cfg: {
-        "in_response_to": req_id, "external_id": "alice@example.com", "username": "alice", "role": "operator",
-        "email": "", "display_name": "", "session_index": ""})
+        "in_response_to": req_id, "issuer": "https://idp.example.com/entity", "subject": "alice@example.com",
+        "username": "alice", "groups": [], "email": "", "display_name": "", "session_index": ""})
     r = c.post("/auth/saml/acs", data={"SAMLResponse": base64.b64encode(b"<x/>").decode(), "RelayState": ""},
                follow_redirects=False)
     fields, _ = _to_consent(c, r)
@@ -449,15 +450,21 @@ def test_f051_one_client_only_evicts_its_own_oldest_pending_login():
     assert saml_auth._consume_request_id(ids[-1], now) is True
 
 
-def test_f051_full_store_evicts_the_biggest_holders_oldest_not_a_newcomer(oidc_endpoint):
+def test_f051_a_client_at_its_cap_is_refused_and_no_other_clients_flow_is_evicted(oidc_endpoint):
+    """Revision 5 (pending sign-ins): 20 per client and 100 per IPv6 /64, refusing rather than evicting another
+    client's flow; the 1000-entry store with eviction of the biggest holder's oldest is gone."""
     now = time.time()
+    cap = oidc_auth.MAX_PENDING_PER_CLIENT
     oidc_auth._store_flow("first", "n", "v", "r", now, "first-user")
-    for n in range(oidc_auth.MAX_STATE_ENTRIES - 1):
+    for n in range(50 * cap):
         oidc_auth._store_flow(f"s{n}", "n", "v", "r", now + n * 1e-3, f"client-{n % 50}")
-    oidc_auth._store_flow("late", "n", "v", "r", now + 5, "client-new")       # no PendingLimit: someone made room
+    with pytest.raises(oidc_auth.PendingLimit):                               # client-0 holds its 20: refused
+        oidc_auth._store_flow("over", "n", "v", "r", now + 5, "client-0")
+    oidc_auth._store_flow("late", "n", "v", "r", now + 5, "client-new")       # a newcomer still gets in
     assert oidc_auth._pop_flow("late", now) is not None
     assert oidc_auth._pop_flow("first", now) is not None
-    assert oidc_auth._pop_flow("s0", now) is None                             # the biggest holder's oldest went
+    assert oidc_auth._pop_flow("s0", now) is not None                         # the flooder's own oldest was kept
+    assert oidc_auth._pop_flow("over", now) is None
     assert saml_auth.pending_victim([(1.0, "a", "x"), (2.0, "b", "y"), (3.0, "c", "y")], "z") == "b"
     # a tie with the caller: another top holder pays; only a caller that alone holds the most is refused
     assert saml_auth.pending_victim([(1.0, "a", "y"), (2.0, "b", "x"), (3.0, "c", "x"), (4.0, "d", "y")], "y") == "b"
@@ -517,7 +524,8 @@ def test_f051_oidc_first_users_callback_still_succeeds_after_the_flood(oidc_endp
         flow = oidc_auth._pop_flow(st, time.time())      # the real single-use state the IdP reply is checked against
         if flow is None:
             raise oidc_auth.OidcError("invalid or expired OIDC state")
-        return {"external_id": "sub-1", "username": "first_user", "role": "viewer", "email": "", "display_name": ""}
+        return {"issuer": "https://idp.example.com", "subject": "sub-1", "username": "first_user", "groups": [],
+                "email": "", "display_name": ""}
     monkeypatch.setattr(oidc_auth, "exchange_and_verify", exchange)
     r = first.get("/auth/oidc/callback", params={"code": "c", "state": state}, follow_redirects=False)
     assert r.status_code == 302, r.text
