@@ -1738,7 +1738,7 @@ def _caller_actor() -> dict[str, str]:
 
 def _check(req: dict) -> dict:
     """Base install: returns {}. Enterprise ON: issues a 60 s per-request `auth.code_grant` for BOTH explicit
-    setup code AND trusted-computer token success (REVIEW-3 #9) and returns {grant_ref, admin_level, expires_at}."""
+    setup code AND trusted-computer token success and returns {grant_ref, admin_level, expires_at}."""
     if not _is_enterprise_request():
         return {}
     from .enterprise.store import errors as store_errors
@@ -3347,7 +3347,7 @@ def _enterprise_secret_set(req: dict) -> dict:
     return {}
 
 
-# D-04 / REVIEW-3 #8: A seal requires browser kind AND aal >= SEAL_MIN_AAL (replacing SEAL_ON_PASSWORD_WHEN_NO_FACTOR).
+# A seal requires browser kind AND aal >= SEAL_MIN_AAL (replacing SEAL_ON_PASSWORD_WHEN_NO_FACTOR).
 # Local password-only sign-ins produce aal=1 sessions that are never sealed; client sessions are never sealed.
 SEAL_MIN_AAL = 2
 _WRONG_LOGIN = "Invalid username or password"
@@ -3633,7 +3633,7 @@ def _merge_signin_proof(tx, ref_hash: bytes, user_id: str, provider: str, factor
     return satisfied
 
 
-# ---------- New WP-12 PostgreSQL Auth, PKCE, Step-Up, Factor & LDAP Operations (CONTRACT.md §6.2) ----------
+# ---------- PostgreSQL Auth, PKCE, Step-Up, Factor & LDAP Operations (CONTRACT.md §6.2) ----------
 
 def _enterprise_factor_begin(req: dict) -> dict:
     if not _enterprise_enabled():
@@ -3810,7 +3810,7 @@ def _enterprise_factor_verify(req: dict) -> dict:
 
 def _enterprise_session_create_local(req: dict) -> dict:
     """Mint a local session atomically via `auth.session_mint`, sealing ONLY `kind == 'browser'` at `aal >= SEAL_MIN_AAL`
-    (revision 5 §8.4, §8.5, REVIEW-3 #8)."""
+    (revision 5 §8.4, §8.5)."""
     if not _enterprise_enabled():
         raise Refused(409, "the Enterprise Feature is off")
     pending_ref = req.get("pending_ref")
@@ -3845,7 +3845,7 @@ def _enterprise_session_create_local(req: dict) -> dict:
         aal = _compute_aal_from_satisfied(proof.satisfied)
         if has_second and aal < 2:
             raise Refused(403, "second factor verification required", code="mfa_required")
-        # REVIEW-3 #8 + D-04: seal ONLY browser sessions with aal >= SEAL_MIN_AAL (never client sessions)
+        # Seal ONLY browser sessions with aal >= SEAL_MIN_AAL (never client sessions)
         should_seal = (kind == "browser" and aal >= SEAL_MIN_AAL)
         session_id, is_sealed = _repos().sessions.mint_local(
             tx,
@@ -3956,7 +3956,7 @@ def _enterprise_pkce_exchange(req: dict) -> dict:
 
 def _enterprise_factor_step_up(req: dict) -> dict:
     """Verify an additional/fresh local factor for a live session, raising assurance upward only and sealing ONLY
-    browser sessions when `aal >= SEAL_MIN_AAL` (REVIEW-3 #8, §8.4, §8.5)."""
+    browser sessions when `aal >= SEAL_MIN_AAL` (§8.4, §8.5)."""
     from .enterprise import mfa
     row = _CALLER.get("row")
     if row is None:

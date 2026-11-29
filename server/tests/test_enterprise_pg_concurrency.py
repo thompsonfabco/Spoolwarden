@@ -1,4 +1,4 @@
-"""Concurrency, cap, single-use race, and foreign-context leak tests for WP-08."""
+"""Concurrency, cap, single-use race, and foreign-context leak tests."""
 from __future__ import annotations
 
 import base64

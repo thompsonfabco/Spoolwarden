@@ -1,4 +1,4 @@
-"""Proving tests for WP-13: PostgreSQL SIEM target state, directory-task secrets, and dual-version verify_chain."""
+"""Proving tests for PostgreSQL SIEM target state, directory-task secrets, and dual-version verify_chain."""
 from __future__ import annotations
 
 import hashlib
@@ -252,7 +252,7 @@ def test_verify_chain_v1_v2_and_hash_chain_events_removed():
 
 
 def test_alerts_api_check_siem_cursor_fix_and_f065_classification():
-    """CONTRACT.md §8.3 (with Q-01 `{command}` token) and F-065 field classification."""
+    """CONTRACT.md §8.3 (with the `{command}` token) and F-065 field classification."""
     assert (
         alerts_api.MESSAGES["check_siem_cursor_fix"]
         == "Check the Enterprise database connection and permissions: sudo {command} enterprise db status"

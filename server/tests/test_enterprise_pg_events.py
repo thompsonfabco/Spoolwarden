@@ -1,4 +1,4 @@
-"""Proving tests for WP-13: PostgreSQL event store, in-DB hash chain, conditions, import/carry, and F-076."""
+"""Proving tests for the PostgreSQL event store, in-DB hash chain, conditions, import/carry, and F-076."""
 from __future__ import annotations
 
 import concurrent.futures

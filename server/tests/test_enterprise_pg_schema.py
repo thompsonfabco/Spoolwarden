@@ -379,7 +379,7 @@ def test_manifest_xml_completeness_and_security_invariants():
         for p in rp_policies
     )
 
-    # REVIEW-3 #5: sw_mint has 3 single-command policies on auth.session + SELECT/policy on 4 lookup tables
+    # sw_mint has 3 single-command policies on auth.session + SELECT/policy on 4 lookup tables
     sess = tables[("auth", "session")]
     mint_sess_cmds = {
         p.attrib["command"]

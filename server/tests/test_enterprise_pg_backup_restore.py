@@ -1,5 +1,5 @@
-"""Proving tests for WP-16: manifest-driven PG dump, 6-step crash-safe in-place restore,
-REVIEW-3 instructions 1-4, never-wider rules, disaster mode, backup password enforcement,
+"""Proving tests for manifest-driven PG dump, 6-step crash-safe in-place restore,
+the restore ordering rules, never-wider rules, disaster mode, backup password enforcement,
 exclusions, B-05, B-07, install/backup.sh retention, and F-098/F-100/F-101/F-104.
 """
 from __future__ import annotations
@@ -261,7 +261,7 @@ def test_review3_4_abandon_in_disaster_mode_keeps_restore_pending_row_closed(
     res = restore.run(None, abandon=True, target_conninfo=target_ci, live_conninfo=dead_live_ci, marker_path=marker)
     assert res.ok is True
     assert res.mode == "abandoned"
-    # REVIEW-3 #4: marker file is removed, while restore_state.restore_pending stays intact!
+    # Marker file is removed, while restore_state.restore_pending stays intact!
     assert not marker.exists()
     assert restore._has_restore_pending_row(target_ci)
 

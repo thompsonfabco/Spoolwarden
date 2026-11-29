@@ -1,4 +1,4 @@
-"""WP-09 proving tests: Domain module cutover to PostgreSQL, `admins_local_only` (§5.6(b)),
+"""Proving tests: Domain module cutover to PostgreSQL, `admins_local_only` (§5.6(b)),
 7-key device role guard (D-03), effective audit retention (§6.3), demo refusal (§16.2 Q11),
 and F-067 / F-069 / F-070 / F-082 closures."""
 from __future__ import annotations
@@ -572,7 +572,7 @@ def test_f082_egress_https_handler_filters_dns_answers(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 8. End-to-end PostgreSQL integration tests (pg_store fixture from WP-02)
+# 8. End-to-end PostgreSQL integration tests (pg_store fixture)
 # ---------------------------------------------------------------------------
 
 

@@ -1,4 +1,4 @@
-"""Proving tests for PostgreSQL context functions, per-request validity, RLS, and renderer (WP-05)."""
+"""Proving tests for PostgreSQL context functions, per-request validity, RLS, and renderer."""
 
 from __future__ import annotations
 
@@ -711,7 +711,7 @@ def test_begin_service_account_expiry_owner_subset_and_cidr(pg_role_conn):
             assert cur.fetchone() is None
 
 
-# ---------------------------------------------------------------- REVIEW-3 #7 device refusal & other openers
+# ---------------------------------------------------------------- Device refusal & other openers
 
 
 def test_device_context_cannot_reach_manager_level_review3_7(pg_role_conn):

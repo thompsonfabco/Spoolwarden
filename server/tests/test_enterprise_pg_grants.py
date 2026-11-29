@@ -1,4 +1,4 @@
-"""Proving tests for PostgreSQL grants, ownership, partition ACLs, views, and static SQL lint (WP-05)."""
+"""Proving tests for PostgreSQL grants, ownership, partition ACLs, views, and static SQL lint."""
 
 from __future__ import annotations
 
@@ -394,7 +394,7 @@ def test_sw_mint_and_sw_api_grants_and_single_command_policies(pg_role_conn):
         cur.execute("SELECT has_table_privilege('sw_mint', 'auth.session', 'INSERT')")
         assert cur.fetchone()[0] is True
 
-        # REVIEW-3 #5: sw_mint SELECT + policy on policy.document, policy.role, identity.app_user, ops.process_role
+        # sw_mint SELECT + policy on policy.document, policy.role, identity.app_user, ops.process_role
         for tbl_schema, tbl_name in (
             ("policy", "document"),
             ("policy", "role"),
@@ -480,7 +480,7 @@ def test_0002_ctx_rls_sql_lint_and_grant_before_reset_role():
     assert not re.search(r"\bDROP\s+(TABLE|SCHEMA|FUNCTION|COLUMN)\b", text, re.IGNORECASE)
     assert not re.search(r"\bRENAME\s+(TO|COLUMN)\b", text, re.IGNORECASE)
 
-    # Every GRANT EXECUTE on sw_ctx-owned functions must appear BEFORE RESET ROLE (REVIEW-3 #6)
+    # Every GRANT EXECUTE on sw_ctx-owned functions must appear BEFORE RESET ROLE
     set_idx = text.index("SET ROLE sw_ctx;")
     reset_idx = text.index("RESET ROLE;")
     assert set_idx < reset_idx

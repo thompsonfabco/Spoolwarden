@@ -1,6 +1,6 @@
 """Root administrative operations over the Enterprise PostgreSQL database.
 
-Private to WP-19 (`db_cli.py` and `cli.py`). Implements:
+Private to the enterprise CLI (`db_cli.py` and `cli.py`). Implements:
 - `db_upgrade`: live `pg_upgradecluster` major-version upgrade (rev 5 §7.6);
 - `rotate_context_key`: RFC 2104 HMAC-SHA256 pad-key rotation in `ctx.key` (§5.2);
 - `audit_export`: reading `audit.event` as root via `sw_helper_r` even when Enterprise is off (§3.4);

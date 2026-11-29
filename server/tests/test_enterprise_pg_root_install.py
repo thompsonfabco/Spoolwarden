@@ -1,4 +1,4 @@
-"""As-root proving tests for WP-14: real local PostgreSQL cluster, setgid socket, peer/ident OS users, idempotent apply, and uninstall.
+"""As-root proving tests for the real local PostgreSQL cluster, setgid socket, peer/ident OS users, idempotent apply, and uninstall.
 
 Non-root checks run everywhere; real-root tests are collected only when euid == 0 (`tools/testenv.sh --root`),
 matching `test_enterprise_c2_a_rootfs.py` so `enterprise_no_skip.py` never sees a root skip on Linux.

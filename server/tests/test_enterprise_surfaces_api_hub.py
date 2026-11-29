@@ -1,4 +1,4 @@
-"""Proving tests for WP-10: Kit API & Hub Setup Console surface adapters."""
+"""Proving tests for Kit API & Hub Setup Console surface adapters."""
 from __future__ import annotations
 
 import ast

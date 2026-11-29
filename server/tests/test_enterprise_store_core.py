@@ -1,4 +1,4 @@
-"""Tests for Enterprise PostgreSQL storage core runtime (WP-03).
+"""Tests for Enterprise PostgreSQL storage core runtime.
 
 Covers lazy psycopg import, shared frozen row types, error translation, database.xml
 parsing & remote validation delegation, pool specs, §7.7 start-up self-check,
@@ -220,7 +220,7 @@ def test_store_imports_never_load_psycopg_eagerly() -> None:
 
 
 def test_wp03_modules_ast_no_top_level_psycopg_and_literal_sql_only() -> None:
-    """Verify WP-03 modules have no top-level psycopg imports and only literal SQL executes."""
+    """Verify the store modules have no top-level psycopg imports and only literal SQL executes."""
     for filename in _WP03_MODULES:
         src_path = _STORE_DIR / filename
         tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))

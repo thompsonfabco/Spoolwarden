@@ -1,4 +1,4 @@
-"""Proving tests for WP-19: Unified Enterprise & DB CLI, db upgrade, audit export,
+"""Proving tests for the unified Enterprise & DB CLI, db upgrade, audit export,
 admins_local_only, context-key rotation, LDAP claim via PG/helper, and DB-down behaviour."""
 from __future__ import annotations
 

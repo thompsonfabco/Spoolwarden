@@ -1,4 +1,4 @@
-"""Proving tests for break-glass override and local hash-chained XML audit spools (WP-17, S11)."""
+"""Proving tests for break-glass override and local hash-chained XML audit spools (S11)."""
 from __future__ import annotations
 
 import logging

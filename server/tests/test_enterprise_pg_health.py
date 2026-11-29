@@ -1,5 +1,5 @@
 """Proving tests for Enterprise DB health checks (all 11 states), panel summary, status wiring,
-effective §6.3 retention + SIEM lag guard, and scheduled maintenance (WP-17, S11)."""
+effective §6.3 retention + SIEM lag guard, and scheduled maintenance (S11)."""
 from __future__ import annotations
 
 import hashlib

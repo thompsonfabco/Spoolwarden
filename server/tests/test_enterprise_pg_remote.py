@@ -1,4 +1,4 @@
-"""Proving tests for WP-18: Remote PostgreSQL server support (storage spec §7.5)."""
+"""Proving tests for remote PostgreSQL server support (storage spec §7.5)."""
 from __future__ import annotations
 
 import datetime as dt

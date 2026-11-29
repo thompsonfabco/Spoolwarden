@@ -1,4 +1,4 @@
-"""WP-12 proving tests: SEAL_MIN_AAL = 2, browser-only seals (REVIEW-3 #8), auth.seal_credential,
+"""Proving tests: SEAL_MIN_AAL = 2, browser-only seals, auth.seal_credential,
 step-up sealing, seal last_used_at renewal, F-064/F-084/F-090/F-113 invariants."""
 from __future__ import annotations
 
@@ -146,7 +146,7 @@ def test_browser_aal2_password_plus_recovery_is_sealed(pg_seal_env):
 
 
 def test_client_aal2_never_sealed(pg_seal_env):
-    """REVIEW-3 #8: client sessions NEVER receive auth.session_seal rows even at aal == 2."""
+    """Client sessions NEVER receive auth.session_seal rows even at aal == 2."""
     uid = _seed_user(pg_seal_env, "boss", ADMIN_PW, "administrator")
     _, secret, _ = _seed_totp(pg_seal_env, uid)
     _set_toggles(pg_seal_env, multiuser_login=True, rbac=True, local_accounts=True)
@@ -165,7 +165,7 @@ def test_client_aal2_never_sealed(pg_seal_env):
 
 
 def test_pkce_client_session_from_sealed_browser_never_sealed(pg_seal_env):
-    """REVIEW-3 #8: PKCE hand-off from a sealed browser session produces an unsealed client session."""
+    """PKCE hand-off from a sealed browser session produces an unsealed client session."""
     uid = _seed_user(pg_seal_env, "boss", ADMIN_PW, "administrator")
     _, secret, _ = _seed_totp(pg_seal_env, uid)
     browser = _mint_local("boss", ADMIN_PW, kind="browser", totp_secret=secret)
@@ -228,7 +228,7 @@ def test_step_up_browser_aal1_to_aal2_creates_seal(pg_seal_env):
 
 
 def test_step_up_client_session_never_seals(pg_seal_env):
-    """REVIEW-3 #8: stepping up a client session raises assurance/auth_time but NEVER creates a seal."""
+    """Stepping up a client session raises assurance/auth_time but NEVER creates a seal."""
     uid = _seed_user(pg_seal_env, "boss", ADMIN_PW, "administrator")
     _, secret, rec_codes = _seed_totp(pg_seal_env, uid)
     client_sess = _mint_local("boss", ADMIN_PW, kind="client", totp_secret=secret)

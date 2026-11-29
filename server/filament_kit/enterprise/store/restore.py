@@ -2,7 +2,7 @@
 
 Implements storage design revision 5 §11.1 (logical snapshot dump), §11.5 (6-step
 in-place restore with never-wider rules, disaster mode, --resume, --abandon, and
---allow-wider), and REVIEW-3 instructions 1-4:
+--allow-wider), and these restore rules:
 
 1. ``restore_state.restore_pending`` lives in a dedicated schema that is never
    dropped. Step 2 drops ``ops`` together with all other data schemas plus
@@ -1262,7 +1262,7 @@ def _ensure_restore_state_table(cur: Any) -> None:
 
 
 def _delete_migration_seeded_rows(cur: Any, toc_tables: set[tuple[str, str]]) -> None:
-    """Delete migration-seeded rows right before step 3's data-only pg_restore (REVIEW-3 #2).
+    """Delete migration-seeded rows right before step 3's data-only pg_restore.
 
     Disables user triggers on ``policy.role_grant`` and ``policy.role`` so built-in
     rows can be removed and reloaded by COPY without tripping ``role_builtin_immutable``
@@ -1322,7 +1322,7 @@ def _apply_never_wider(
     *,
     allow_wider: bool,
 ) -> tuple[list[str], list[str], list[str], bool]:
-    """Apply step 4 never-wider rules in strict REVIEW-3 #3 order:
+    """Apply step 4 never-wider rules in strict order:
 
     1. Carry the live policy document (``policy.document``, ``source_setting``,
        ``group_rule``) FIRST so ``admins_local_only`` reflects live state.
@@ -1404,7 +1404,7 @@ def _apply_never_wider(
 
     for rid, lr in sorted(live_roles.items()):
         if lr.get("builtin"):
-            # REVIEW-3 #3: never touch built-in role or built-in role_grant rows.
+            # Never touch built-in role or built-in role_grant rows.
             continue
         existing = restored_roles.get(rid)
         if existing is None:
@@ -1801,7 +1801,7 @@ def _execute_steps_2_to_5(
             # Create all partitions required by the dump's data and ranges.
             _ensure_restore_partitions(cur, toc_tables, dump_manifest)
 
-            # REVIEW-3 #2: delete migration-seeded rows so data-only pg_restore never hits duplicate keys.
+            # Delete migration-seeded rows so data-only pg_restore never hits duplicate keys.
             _delete_migration_seeded_rows(cur, toc_tables)
         conn.commit()
     except BaseException:
@@ -2053,7 +2053,7 @@ def run(
                 result_mode_override="abandoned",
             )
 
-        # REVIEW-3 #4: --abandon in disaster mode (no pre-restore dump exists):
+        # --abandon in disaster mode (no pre-restore dump exists):
         # Remove ONLY restore-pending.xml, leaving restore_state.restore_pending
         # intact so the start-up self-check keeps the store closed.
         marker.unlink(missing_ok=True)

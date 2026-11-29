@@ -1,6 +1,6 @@
 """Enterprise database, break-glass, audit export, and policy CLI subcommands.
 
-Private to WP-19. Wired into `cli.py` under `spoolwarden enterprise`:
+Private to the enterprise CLI. Wired into `cli.py` under `spoolwarden enterprise`:
 - `enterprise db {status, start, migrate, maintain, restore, drill, upgrade, rotate-context-key}`
 - `enterprise break-glass clear`
 - `enterprise audit export`

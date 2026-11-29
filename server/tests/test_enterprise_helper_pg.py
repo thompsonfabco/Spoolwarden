@@ -1,4 +1,4 @@
-"""WP-12 proving tests: root helper on PostgreSQL, universal local verification, PKCE, code grants,
+"""Proving tests: root helper on PostgreSQL, universal local verification, PKCE, code grants,
 admins_local_only refusals, B-04 subset enforcement, and Enterprise-ON vs Enterprise-OFF event paths."""
 from __future__ import annotations
 
@@ -268,7 +268,7 @@ def test_enterprise_on_spools_root_events_when_db_unreachable(pg_helper_env, mon
     assert setup_helper._REPLY_EVENTS == []
 
 
-# ---------------------------------------------------------------- Updated `check` (REVIEW-3 #9)
+# ---------------------------------------------------------------- Updated `check`
 
 
 def test_check_issues_code_grant_on_explicit_code_and_trusted_token(pg_helper_env):
@@ -284,7 +284,7 @@ def test_check_issues_code_grant_on_explicit_code_and_trusted_token(pg_helper_en
     with pg_helper_env["service"].read.setup_code(grant_hash) as (_tx, ok):
         assert ok is True
 
-    # Trusted computer token -> ALSO creates a 60 s auth.code_grant (REVIEW-3 #9)
+    # Trusted computer token -> ALSO creates a 60 s auth.code_grant
     r_add = _call("trust_add", code=CODE, name="Desk Browser", client="10.1.2.3")
     assert r_add["ok"] is True, r_add
     trust_tok = trusted.PREFIX + r_add["token"]

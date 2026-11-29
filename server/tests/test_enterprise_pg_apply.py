@@ -1,4 +1,4 @@
-"""Proving tests for WP-14: Enterprise PostgreSQL apply plan/exec, cluster provisioning, perms.TABLE, systemd units, and uninstall."""
+"""Proving tests for Enterprise PostgreSQL apply plan/exec, cluster provisioning, perms.TABLE, systemd units, and uninstall."""
 from __future__ import annotations
 
 import configparser

@@ -1,4 +1,4 @@
-"""Proving tests for WP-16: automated Enterprise PostgreSQL restore drill (store/drill.py).
+"""Proving tests for the automated Enterprise PostgreSQL restore drill (store/drill.py).
 
 Verifies that:
 - ``drill.py`` contains zero SQL of its own and calls ``restore.run(...)`` directly;

@@ -1732,7 +1732,7 @@ BEGIN
 END
 $$;
 
--- All GRANT EXECUTE statements run under SET ROLE sw_api BEFORE RESET ROLE (REVIEW-3 #6).
+-- All GRANT EXECUTE statements run under SET ROLE sw_api BEFORE RESET ROLE.
 GRANT EXECUTE ON FUNCTION policy.role_for_groups(text, text[]) TO sw_api;
 
 GRANT EXECUTE ON FUNCTION

@@ -1,4 +1,4 @@
-"""Proving tests for PostgreSQL RLS index plans and 20% median overhead budget (WP-05, §5.7 & §6.1)."""
+"""Proving tests for PostgreSQL RLS index plans and 20% median overhead budget (§5.7 & §6.1)."""
 
 from __future__ import annotations
 

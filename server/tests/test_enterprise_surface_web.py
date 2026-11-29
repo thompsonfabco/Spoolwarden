@@ -1,4 +1,4 @@
-"""Proving tests for WP-11: Web Unit & Phone Web App Surface Adapter on `sw_web_r`.
+"""Proving tests for the Web Unit & Phone Web App Surface Adapter on `sw_web_r`.
 
 Covers:
 - `web_access.py`: removal of `ENTERPRISE_ETC_FILES`, `ENTERPRISE_STATE_FILES`, and `reapply_enterprise_file_acl`

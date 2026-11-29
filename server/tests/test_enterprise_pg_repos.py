@@ -1,4 +1,4 @@
-"""Proving tests for 0003_api_core.sql and the 11 non-audit PostgreSQL repositories (WP-08)."""
+"""Proving tests for 0003_api_core.sql and the 11 non-audit PostgreSQL repositories."""
 from __future__ import annotations
 
 import ast
@@ -119,7 +119,7 @@ def test_0003_sql_static_hygiene() -> None:
             if re.search(r"\bRAISE\b", line, flags=re.IGNORECASE):
                 assert "%" not in line, f"RAISE with interpolated value forbidden: {line.strip()}"
 
-    # REVIEW-3 #6: every GRANT EXECUTE must appear BEFORE the matching RESET ROLE.
+    # Every GRANT EXECUTE must appear BEFORE the matching RESET ROLE.
     mint_block = text.split("SET ROLE sw_mint;", 1)[1].split("RESET ROLE;", 1)[0]
     assert "GRANT EXECUTE ON FUNCTION auth.session_mint" in mint_block
 
@@ -270,7 +270,7 @@ def test_session_mint_lifetimes_local_vs_federated_and_admins_local_only(pg_stor
             credential_ids=(),
         )
         assert sid_c.startswith("ses_")
-        assert sealed_c is False  # Client sessions NEVER seal even at AAL 2 (REVIEW-3 #8)
+        assert sealed_c is False  # Client sessions NEVER seal even at AAL 2
 
     # Check browser vs local client lifetimes from policy defaults.
     with helper.read.helper() as tx:

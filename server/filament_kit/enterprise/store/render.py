@@ -798,7 +798,7 @@ def _render_table_grants_and_rls(
             existing=existing_pols, additive=additive,
         )
 
-    # 5. sw_mint grants & policies (REVIEW-3 #5 + rev 5 §4.2)
+    # 5. sw_mint grants & policies (rev 5 §4.2)
     if key == ("auth", "session"):
         cur.execute(
             sql.SQL("GRANT SELECT, INSERT, DELETE ON TABLE {}.{} TO {}").format(
