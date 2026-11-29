@@ -354,11 +354,19 @@ def _save_lock(etc_dir: Path):
 def _audit_module_off(cfg: dict) -> None:
     """Switching the Enterprise module off while SIEM forwarding is on: the notice goes to the SIEM before the
     configuration is saved (afterwards nothing forwards). Every path that changes the modules saves through here."""
-    if not (paths().etc / "enterprise" / "enterprise.xml").exists():
-        return                                     # no enterprise policy: nothing can be forwarding
+    before = load()
+    if not (before.get("modules") or {}).get("enterprise"):
+        return                                     # Enterprise was already off: never open the database store
+    try:
+        from .enterprise import policy as ent_policy
+        pub = ent_policy.public_policy()
+    except Exception:  # noqa: BLE001 - no reachable enterprise policy: nothing can be forwarding
+        return
+    if "siem_forwarding" not in pub.toggles_on:
+        return
     try:
         from .enterprise import siem
-        siem.notice_module_change(load(), cfg)
+        siem.notice_module_change(before, cfg)
     except Exception:  # noqa: BLE001 - a save never fails because the notice could not be given
         import logging
         logging.getLogger("filament_kit.config").warning("SIEM notice for the module change failed", exc_info=True)

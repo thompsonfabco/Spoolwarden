@@ -32,6 +32,7 @@ NOT_IN_DEMO = "Not in the demo."
 CANNOT_TELL = "Cannot tell whether this Hub is empty: Spoolman cannot be reached. Start Spoolman, then try again."
 NO_CAMERA = "No camera in the demo."
 NOT_MOUNTABLE = say("demo_not_mountable")
+DISABLED_IN_ENTERPRISE = "Demo mode cannot be started while the Enterprise module is enabled."
 NOT_IN_DEMO_CODE = "in_demo"            # the code of a stop (409); "not_in_demo" is the leave route's: the demo is off
 SAMPLE = Path(__file__).with_name("sample.xml")
 # Whether the demo may be switched on: `start()` refuses (`NotMountable`) while this is False. Set True only when the seal test's leak lists (`server/tests/test_demo_sealed.py`)
@@ -92,6 +93,20 @@ class NotDemo(DemoError):
 
     def __init__(self):
         super().__init__("The demo is not on.")
+
+
+class DisabledInEnterprise(DemoError):
+    """`start()` while the Enterprise module is enabled (refused with 409 demo_disabled_in_enterprise)."""
+
+    code = "demo_disabled_in_enterprise"
+
+    def __init__(self):
+        super().__init__(DISABLED_IN_ENTERPRISE)
+
+
+def _enterprise_enabled() -> bool:
+    from .. import modules
+    return "enterprise" in modules.enabled(config.load())
 
 
 def folder() -> Path:
@@ -245,9 +260,12 @@ def _open_demo_lock(path: Path):
 
 
 def start(now: datetime | None = None, *, spoolman=None, registry_load=None) -> dict:
-    """Switch the demo on: only on an empty Hub (`NotEmpty` otherwise). Already on is a plain yes. `NotMountable` while `MOUNTABLE` is False. Makes the demo's
+    """Switch the demo on: only on an empty Hub (`NotEmpty` otherwise). Refused while Enterprise is enabled
+    (`DisabledInEnterprise`). Already on is a plain yes. `NotMountable` while `MOUNTABLE` is False. Makes the demo's
     folder with its inventory (the sample's) and the marker; returns `{demo: True}`."""
     with _demo_lock():
+        if _enterprise_enabled():
+            raise DisabledInEnterprise()
         if is_on():
             return {"demo": True}
         if not MOUNTABLE:                            # nothing is made or written: the seal is not complete in this version

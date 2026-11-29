@@ -1,85 +1,56 @@
 """The root helper's own second factors (F-066): the helper is the only verifier of the
-factors it relies on, with secrets the kit server cannot read.
+factors it relies on, with a root-only encryption key the kit server cannot read.
 
-- A root-only MFA key, /etc/filament-kit/root-mfa/mfa.key (root:root 600, folder 700): NOT the enterprise master key,
-  which the kit unit reads (I13). It never goes to the kit unit and never into a backup; after a restore to another
-  host root's seeds cannot be read, and those accounts enrol again (fail closed).
-- The seed store, root-mfa/store.xml (root:root 600): for each account its seed (AES-GCM under that key), recovery code
-  hashes, the last accepted step, a pending enrolment and the administrator-issued enrolment code (I11, hash only);
-  the helper's own failure counts sit beside it in root-mfa/fails.xml. Entries exist only for accounts root knows and
-  only after a root-checked step; both files are bounded (MAX_PENDING, MAX_FAIL_ACCOUNTS, MAX_FILE_BYTES).
-- Enrolment happens here: begin() makes the seed and the recovery codes and hands them out once (the kit shows the
-  QR code and keeps no copy: the known limit is that moment, when the kit sees the seed it shows); confirm() takes it
-  only with a valid code from it. A first enrolment needs the enrolment code.
-- The failure gate: a try is reserved as a failure before it is checked and refunded when it is right (so parallel
-  connections cannot each pass one delay window); past FREE_FAILS each further try waits a delay that doubles up to
-  DELAY_CAP_S after the last failure (a growing delay, as I9 has it, not a hard lock).
-
-Accounts enrolled before this store existed have no entry here: they sign in through the kit as before, and the helper
-never seals their sessions until they enrol again through it."""
+- A root-only MFA key, `/etc/filament-kit/root-mfa/mfa.key` (root:root 600, folder 700): NOT the enterprise master
+  key, which the kit unit reads (I13). It never goes to the kit unit and never into a backup; after a restore to
+  another host root's seeds cannot be read, and those accounts enrol again (fail closed).
+- All TOTP seeds, recovery hashes, enrolment codes, and helper attempt reservations live in PostgreSQL
+  (`identity.credential*`, `identity.recovery_code`, `identity.enrol_code`, `identity.helper_attempt`) via
+  `enterprise.store.repos.credentials` under `sw_helper_r` / `sw_helper_w`.
+"""
 from __future__ import annotations
 
 import base64
-import hmac
 import os
 import secrets
 import threading
 import time
-import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
-from xml.sax.saxutils import quoteattr
+from typing import Any
 
-import defusedxml.ElementTree as DET
-from defusedxml import DefusedXmlException
-
-from .. import config
-from .policy import _read_nofollow, _write_atomic
+from .. import config, pairing, perms as perm_table, safe_fs
 
 # The helper's failure gate (I15): the one place these choices live.
-FREE_FAILS = 10                 # wrong passwords or codes per account before the helper starts to slow it down
-DELAY_CAP_S = 900.0             # the longest wait between two tries of one account
+FREE_FAILS = 10                 # wrong passwords or codes per account before the helper slows it down
+DELAY_CAP_S = 900.0             # longest wait between two tries of one account
 FAIL_WINDOW_S = 3600.0          # failures older than this are forgotten
-_MAX_FAILS_KEPT = 64
 ENROL_PENDING_TTL_S = 600.0     # a begun enrolment must be confirmed within this
 ENROL_CODE_TTL_S = 15 * 60      # an administrator's enrolment code (I11)
 RECOVERY_CODES = 10
-# Bounds of the two files (F-066 round 3): entries are made only for accounts root knows, after a root-checked step
-# (the enrolment code or a factor root holds); expired ones are pruned at every write; a write that would pass the read
-# cap is refused (the file stays as it was), so the file can never grow past what it can be read back at.
-MAX_PENDING = 32                # enrolments begun and not yet confirmed, all accounts together (one per account)
-MAX_FAIL_ACCOUNTS = 2000        # accounts with failures kept (the oldest go first)
-MAX_FILE_BYTES = 2 * 1024 * 1024
 
-# Owner, group and mode of each file here (P2): this module's entry of the root file table (perms.TABLE).
+# Owner, group and mode of root's MFA key files (P2): stays a root-only file outside PG (§13.2).
 FOLDER = "root-mfa"
 PERMS = {
     FOLDER: ("root", "root", 0o700),
     f"{FOLDER}/mfa.key": ("root", "root", 0o600),
-    f"{FOLDER}/store.xml": ("root", "root", 0o600),
-    f"{FOLDER}/store.lock": ("root", "root", 0o600),
-    f"{FOLDER}/fails.xml": ("root", "root", 0o600),
 }
-# never in a backup (E11 a): the key; without it the store is unreadable, so a restore brings no seed back
-BACKUP_EXCLUDE = (f"{FOLDER}/mfa.key", f"{FOLDER}/store.lock", f"{FOLDER}/fails.xml")
+# Never in a backup (E11 a): without it the stored seeds are unreadable on another host until re-enrolment.
+BACKUP_EXCLUDE = (f"{FOLDER}/mfa.key",)
 
-_LOCK = threading.RLock()
+_KEY_LOCK = threading.RLock()
+_PENDING_META_LOCK = threading.RLock()
+# In-process map holding (credential_id, sealed_seed, recovery_hashes, expires_at) between begin() and confirm()
+# for callers that use the legacy 2-arg begin(user_id) / confirm(user_id, code) signatures.
+_PENDING_META: dict[str, tuple[str, str, list[str], float]] = {}
 
 
 class RootMfaError(Exception):
-    """The store or its key cannot be read or is damaged: the caller refuses (fail closed)."""
+    """The root MFA key or credential store cannot be read or is damaged: the caller refuses (fail closed)."""
 
 
 def _dir() -> Path:
     return config.paths().etc / FOLDER
-
-
-def _path() -> Path:
-    return _dir() / "store.xml"
-
-
-def _fails_path() -> Path:
-    """The helper's failure counts, apart from the factors: a damaged count never takes a factor with it."""
-    return _dir() / "fails.xml"
 
 
 def _key_path() -> Path:
@@ -98,62 +69,50 @@ def _ensure_dir() -> None:
         os.chmod(d, 0o700)
 
 
-class _FileLock:
-    """flock on a root-only lock file in the folder (policy._locked_file would give its lock to the service user)."""
+def _read_key_bytes(path: Path) -> bytes:
+    try:
+        return safe_fs.read_bytes(path, max_bytes=256)
+    except FileNotFoundError:
+        return b""
 
-    def __init__(self, readonly: bool):
-        self.readonly = readonly
-        self.fd: int | None = None
 
-    def __enter__(self):
-        _LOCK.acquire()
-        try:
-            _ensure_dir()
-            self.fd = os.open(_dir() / "store.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            if hasattr(os, "geteuid") and os.fstat(self.fd).st_uid != os.geteuid():
-                raise RootMfaError("the second-factor lock is not this process's own")
+def _write_key_bytes(path: Path, data: bytes) -> None:
+    _ensure_dir()
+    pairing._write_atomic(path, data, 0o600)
+    if perm_table.supported() and safe_fs.supported():
+        key = perm_table.key_of(path)
+        if perm_table.lookup(key) is not None:
             try:
-                import fcntl
-            except ImportError:  # Windows dev PCs: the thread lock only
-                fcntl = None
-            if fcntl is not None:
-                fcntl.flock(self.fd, fcntl.LOCK_SH if self.readonly else fcntl.LOCK_EX)
-        except BaseException:
-            self.__exit__(None, None, None)
-            raise
-        return self
-
-    def __exit__(self, *exc):
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
-        _LOCK.release()
-        return False
+                perm_table.fix(path, key)
+            except OSError:
+                pass
 
 
 def _key(create: bool) -> bytes:
-    """The root-only MFA key; made on first need (create) by root."""
-    try:
-        raw = _read_nofollow(_key_path(), max_bytes=256)
-    except OSError as exc:
-        raise RootMfaError(f"the MFA key cannot be read ({type(exc).__name__})") from exc
-    if raw:
+    """The root-only MFA key; made on first need (`create=True`) by root."""
+    with _KEY_LOCK:
         try:
-            key = base64.b64decode(raw.strip(), validate=True)
-        except ValueError:
-            key = b""
-        if len(key) != 32:
-            raise RootMfaError("the MFA key is damaged")
+            raw = _read_key_bytes(_key_path())
+        except OSError as exc:
+            raise RootMfaError(f"the MFA key cannot be read ({type(exc).__name__})") from exc
+        if raw:
+            try:
+                key = base64.b64decode(raw.strip(), validate=True)
+            except ValueError:
+                key = b""
+            if len(key) != 32:
+                raise RootMfaError("the MFA key is damaged")
+            return key
+        if not create:
+            raise RootMfaError("there is no MFA key")
+        key = secrets.token_bytes(32)
+        _write_key_bytes(_key_path(), base64.b64encode(key) + b"\n")
         return key
-    if not create:
-        raise RootMfaError("there is no MFA key")
-    key = secrets.token_bytes(32)
-    _write_atomic(_key_path(), base64.b64encode(key) + b"\n", 0o600)
-    return key
 
 
 def _seal(user_id: str, secret: str) -> str:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     nonce = secrets.token_bytes(12)
     ct = AESGCM(_key(create=True)).encrypt(nonce, secret.encode("utf-8"), f"root-mfa:{user_id}".encode("utf-8"))
     return "rk1:" + base64.b64encode(nonce + ct).decode("ascii")
@@ -162,6 +121,7 @@ def _seal(user_id: str, secret: str) -> str:
 def _open(user_id: str, blob: str) -> str:
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     if not isinstance(blob, str) or not blob.startswith("rk1:"):
         raise RootMfaError("the stored seed is not root's")
     try:
@@ -171,286 +131,209 @@ def _open(user_id: str, blob: str) -> str:
         raise RootMfaError("the stored seed cannot be decrypted (another host's key?)") from exc
 
 
-def _blank() -> dict:
-    return {"enrolled": False, "secret": "", "recovery": [], "last_step": 0, "fails": [], "pending": "",
-            "pending_recovery": [], "pending_until": 0.0, "code_hash": "", "code_until": 0.0}
+encrypt_seed = _seal
+decrypt_seed = _open
 
 
-def _parse(raw: bytes) -> dict[str, dict]:
-    if not raw.strip():
-        return {}
-    try:
-        root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError) as exc:
-        raise RootMfaError(f"Malformed second-factor store: {exc}") from exc
-    if root.tag != "enterprise-mfa-root":
-        raise RootMfaError("Invalid second-factor store root element")
-    out: dict[str, dict] = {}
-    try:
-        for el in root.findall("account"):
-            uid = el.attrib.get("user_id", "")
-            if not uid:
-                continue
-            a = el.attrib
-            out[uid] = {
-                "enrolled": a.get("enrolled") == "true",
-                "secret": a.get("secret", ""),
-                "recovery": [h for h in a.get("recovery", "").split(",") if h],
-                "last_step": int(a.get("last_step", "0") or 0),
-                "fails": [float(t) for t in a.get("fails", "").split(",") if t],
-                "pending": a.get("pending", ""),
-                "pending_recovery": [h for h in a.get("pending_recovery", "").split(",") if h],
-                "pending_until": float(a.get("pending_until", "0") or 0),
-                "code_hash": a.get("code_hash", ""),
-                "code_until": float(a.get("code_until", "0") or 0),
-            }
-    except ValueError as exc:
-        raise RootMfaError(f"Malformed second-factor store: {exc}") from exc
-    return out
-
-
-def _render(state: dict[str, dict]) -> bytes:
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<enterprise-mfa-root version="2">']
-    for uid in sorted(state):
-        e = state[uid]
-        lines.append(
-            f"  <account user_id={quoteattr(uid)} enrolled={quoteattr('true' if e.get('enrolled') else 'false')} "
-            f"secret={quoteattr(str(e.get('secret') or ''))} recovery={quoteattr(','.join(e.get('recovery') or []))} "
-            f"last_step={quoteattr(str(int(e.get('last_step') or 0)))} "
-            f"fails={quoteattr(','.join(repr(float(t)) for t in e.get('fails') or []))} "
-            f"pending={quoteattr(str(e.get('pending') or ''))} "
-            f"pending_recovery={quoteattr(','.join(e.get('pending_recovery') or []))} "
-            f"pending_until={quoteattr(repr(float(e.get('pending_until') or 0)))} "
-            f"code_hash={quoteattr(str(e.get('code_hash') or ''))} "
-            f"code_until={quoteattr(repr(float(e.get('code_until') or 0)))}/>")
-    lines.append("</enterprise-mfa-root>")
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-def _read(path: Path) -> dict[str, dict]:
-    try:
-        raw = _read_nofollow(path, max_bytes=MAX_FILE_BYTES + 1)
-    except OSError as exc:
-        raise RootMfaError(f"{path.name} cannot be read ({type(exc).__name__})") from exc
-    if len(raw) > MAX_FILE_BYTES:
-        raise RootMfaError(f"{path.name} is larger than it may be")
-    return _parse(raw)
-
-
-def _write(path: Path, state: dict[str, dict]) -> None:
-    data = _render(state)
-    if len(data) > MAX_FILE_BYTES:
-        raise RootMfaError(f"{path.name} would be larger than it may be; nothing was written")
-    _write_atomic(path, data, 0o600)
-
-
-def _prune(state: dict[str, dict], now: float) -> None:
-    """Expired pending enrolments and enrolment codes go; an entry left with nothing in it goes."""
-    for uid in list(state):
-        e = state[uid]
-        if e.get("pending") and float(e.get("pending_until") or 0) <= now:
-            e["pending"], e["pending_recovery"], e["pending_until"] = "", [], 0.0
-        if e.get("code_hash") and float(e.get("code_until") or 0) <= now:
-            e["code_hash"], e["code_until"] = "", 0.0
-        e["fails"] = []
-        if not (e.get("enrolled") or e.get("secret") or e.get("pending") or e.get("code_hash")):
-            del state[uid]
-
-
-def _load() -> dict[str, dict]:
-    return _read(_path())
-
-
-def _save(state: dict[str, dict]) -> None:
-    _prune(state, time.time())
-    _write(_path(), state)
-
-
-def _entry(state: dict, user_id: str) -> dict:
-    e = state.get(user_id)
-    if e is None:
-        e = state[user_id] = _blank()
-    return e
-
-
-def enrolled(user_id: str) -> bool:
-    """True when root holds an enrolled second factor for the account. Raises RootMfaError on a damaged store."""
-    with _FileLock(readonly=True):
-        e = _load().get(user_id)
-    return bool(e and e.get("enrolled") and e.get("secret"))
-
-
-def has_entry(user_id: str) -> bool:
-    """True when root holds an enrolled second factor of the account (the root-held has-a-factor decision)."""
-    return enrolled(user_id)
-
-
-def clear(user_id: str) -> None:
-    """The account's second factor is reset or disabled: root forgets the seed (the failure count stays)."""
+def enrolled(user_id: str, *, tx: Any = None) -> bool:
+    """True when the account holds an active TOTP second-factor credential in PostgreSQL."""
     if not user_id:
-        return
-    with _FileLock(readonly=False):
-        state = _load()
-        if user_id not in state:
-            return
-        state[user_id] = _blank()
-        _save(state)
+        return False
+    from . import store
+    from .store.repos import credentials as creds_repo
+
+    if tx is not None:
+        return bool(creds_repo.list_meta(tx, user_id, cred_type="totp", state="active"))
+    with store.get("helper").read.helper() as rtx:
+        return bool(creds_repo.list_meta(rtx, user_id, cred_type="totp", state="active"))
 
 
-# ---------- enrolment (E11 b, c) ----------
-
-def _hash_code(code: str) -> str:
-    import hashlib
-    from . import mfa
-    return hashlib.sha256(mfa._normalize_recovery_code(code).encode("utf-8")).hexdigest()
+def has_entry(user_id: str, *, tx: Any = None) -> bool:
+    """True when root holds an enrolled second factor for `user_id`."""
+    return enrolled(user_id, tx=tx)
 
 
-def issue_enrol_code(user_id: str) -> tuple[str, float]:
-    """An administrator's single-use enrolment code for the account (shown once; only its hash is kept here)."""
+def clear(user_id: str, *, tx: Any = None) -> int:
+    """Delete all active/pending non-password credentials for `user_id` in PostgreSQL."""
+    if not user_id:
+        return 0
+    from . import store
+    from .store.repos import credentials as creds_repo
+
+    with _PENDING_META_LOCK:
+        _PENDING_META.pop(user_id, None)
+    if tx is not None:
+        return creds_repo.clear_second_factors(tx, user_id)
+    with store.get("helper").write.helper() as wtx:
+        return creds_repo.clear_second_factors(wtx, user_id)
+
+
+def issue_enrol_code(user_id: str, *, issued_by: str = "helper", tx: Any = None) -> tuple[str, float]:
+    """Issue a single-use administrator enrolment code for `user_id` (salted hash stored in `identity.enrol_code`)."""
     if not user_id:
         raise RootMfaError("no account")
+    from . import mfa, store
+    from .store.repos import credentials as creds_repo
+
     raw = secrets.token_hex(8).upper()
     code = f"{raw[:4]}-{raw[4:8]}-{raw[8:12]}-{raw[12:]}"
-    until = time.time() + ENROL_CODE_TTL_S
-    with _FileLock(readonly=False):
-        state = _load()
-        e = _entry(state, user_id)
-        e["code_hash"], e["code_until"] = _hash_code(code), until
-        _save(state)
-    return code, until
+    code_hash = mfa._hash_recovery_code(code)
+    if tx is not None:
+        exp_dt = creds_repo.issue_enrol_code(tx, user_id, code_hash, issued_by, ttl_s=int(ENROL_CODE_TTL_S))
+    else:
+        with store.get("helper").write.helper() as wtx:
+            exp_dt = creds_repo.issue_enrol_code(wtx, user_id, code_hash, issued_by, ttl_s=int(ENROL_CODE_TTL_S))
+    return code, exp_dt.timestamp()
 
 
-def consume_enrol_code(user_id: str, code: str) -> bool:
-    if not isinstance(code, str) or not code.strip():
+def consume_enrol_code(user_id: str, code: str, *, tx: Any = None) -> bool:
+    """Consume and verify `user_id`'s single-use enrolment code from `identity.enrol_code`."""
+    if not user_id or not isinstance(code, str) or not code.strip():
         return False
-    with _FileLock(readonly=False):
-        state = _load()
-        e = state.get(user_id)
-        if not e or not e.get("code_hash") or float(e.get("code_until") or 0) <= time.time():
-            return False
-        if not hmac.compare_digest(str(e["code_hash"]), _hash_code(code)):
-            return False
-        e["code_hash"], e["code_until"] = "", 0.0
-        _save(state)
-    return True
+    from . import mfa, store
+    from .store.repos import credentials as creds_repo
+
+    if tx is not None:
+        stored_hash = creds_repo.consume_enrol_code(tx, user_id)
+    else:
+        with store.get("helper").write.helper() as wtx:
+            stored_hash = creds_repo.consume_enrol_code(wtx, user_id)
+    if not stored_hash:
+        return False
+    return mfa.verify_recovery_code_hash(code, stored_hash)
 
 
-def begin(user_id: str) -> tuple[str, list[str]]:
-    """A new seed and recovery codes for the account, kept pending here until confirm(); handed out once."""
-    from . import mfa
+def begin_credential(
+    user_id: str,
+    *,
+    name: str = "",
+    tx: Any = None,
+) -> tuple[str, str, list[str], list[str], datetime]:
+    """Create a pending TOTP credential in PostgreSQL and return
+    `(credential_id, secret_b32, recovery_plain, recovery_hashes, expires_at)`."""
+    from . import mfa, store
+    from .store.repos import credentials as creds_repo
+
     secret = mfa.generate_totp_secret()
     plain, hashes = mfa.generate_recovery_codes(RECOVERY_CODES)
-    with _FileLock(readonly=False):
-        state = _load()
-        now = time.time()
-        _prune(state, now)
-        others = sum(1 for uid, x in state.items() if uid != user_id and x.get("pending"))
-        if others >= MAX_PENDING:
-            raise RootMfaError("too many enrolments are waiting to be confirmed; try again in a few minutes")
-        e = _entry(state, user_id)
-        e["pending"], e["pending_recovery"] = _seal(user_id, secret), list(hashes)
-        e["pending_until"] = time.time() + ENROL_PENDING_TTL_S
-        _save(state)
+    seed_enc = _seal(user_id, secret)
+    if tx is not None:
+        cred_id, exp_dt = creds_repo.begin_pending_totp(
+            tx, user_id, seed_enc, name=name, ttl_s=int(ENROL_PENDING_TTL_S)
+        )
+    else:
+        with store.get("helper").write.helper() as wtx:
+            cred_id, exp_dt = creds_repo.begin_pending_totp(
+                wtx, user_id, seed_enc, name=name, ttl_s=int(ENROL_PENDING_TTL_S)
+            )
+    with _PENDING_META_LOCK:
+        _PENDING_META[user_id] = (cred_id, seed_enc, list(hashes), exp_dt.timestamp())
+    return cred_id, secret, plain, hashes, exp_dt
+
+
+def begin(user_id: str, *, name: str = "", tx: Any = None) -> tuple[str, list[str]]:
+    """Create a pending TOTP credential in PostgreSQL and return `(secret_b32, recovery_plain)`."""
+    _cred_id, secret, plain, _hashes, _exp_dt = begin_credential(user_id, name=name, tx=tx)
     return secret, plain
 
 
-def confirm(user_id: str, code: str) -> bool:
-    """A valid code from the pending seed makes it the account's factor (replacing any earlier one)."""
-    from . import mfa
-    with _FileLock(readonly=False):
-        state = _load()
-        e = state.get(user_id)
-        if not e or not e.get("pending") or float(e.get("pending_until") or 0) <= time.time():
-            return False
-        ok, step = mfa.verify_totp(_open(user_id, e["pending"]), str(code or "").strip(), last_step=0)
-        if not ok:
-            return False
-        e.update({"enrolled": True, "secret": e["pending"], "recovery": list(e.get("pending_recovery") or []),
-                  "last_step": step, "pending": "", "pending_recovery": [], "pending_until": 0.0})
-        _save(state)
+def confirm(
+    user_id: str,
+    code: str,
+    *,
+    credential_id: str | None = None,
+    seed_enc: str | None = None,
+    recovery_hashes: list[str] | None = None,
+    tx: Any = None,
+) -> bool:
+    """Verify `code` against the pending TOTP seed and promote it to active in PostgreSQL."""
+    from . import mfa, store
+    from .store.repos import credentials as creds_repo
+
+    now = time.time()
+    with _PENDING_META_LOCK:
+        cached = _PENDING_META.get(user_id)
+    if cached is not None and cached[3] <= now:
+        with _PENDING_META_LOCK:
+            _PENDING_META.pop(user_id, None)
+        cached = None
+
+    cid = credential_id or (cached[0] if cached else None)
+    enc = seed_enc or (cached[1] if cached else None)
+    hashes = list(recovery_hashes) if recovery_hashes is not None else (list(cached[2]) if cached else [])
+    if not cid or not enc:
+        return False
+
+    ok, step = mfa.verify_totp(_open(user_id, enc), str(code or "").strip(), last_step=0)
+    if not ok:
+        return False
+
+    if tx is not None:
+        creds_repo.confirm_pending_totp(tx, user_id, cid, step, hashes)
+    else:
+        with store.get("helper").write.helper() as wtx:
+            creds_repo.confirm_pending_totp(wtx, user_id, cid, step, hashes)
+
+    with _PENDING_META_LOCK:
+        _PENDING_META.pop(user_id, None)
     return True
 
 
-# ---------- checks ----------
+def verify(user_id: str, code: str, *, tx: Any = None) -> bool:
+    """Verify a TOTP code (updating `last_step`) or single-use salted recovery code in PostgreSQL."""
+    from . import mfa, store
+    from .store.repos import credentials as creds_repo
 
-def verify(user_id: str, code: str) -> bool:
-    """A TOTP code (newer than the last one root accepted: no replay) or an unused recovery code, against root's
-    seed; the step or the recovery code is spent here. False for an account root holds no factor of."""
-    from . import mfa
-    if not isinstance(code, str) or not code.strip():
+    if not user_id or not isinstance(code, str) or not code.strip():
         return False
-    with _FileLock(readonly=False):
-        state = _load()
-        e = state.get(user_id)
-        if not e or not e.get("enrolled") or not e.get("secret"):
-            return False
-        ok, step = mfa.verify_totp(_open(user_id, e["secret"]), code.strip(), last_step=int(e.get("last_step") or 0))
-        if ok:
-            e["last_step"] = step
-            _save(state)
-            return True
-        rec_ok, remaining = mfa.verify_and_consume_recovery_code(code, list(e.get("recovery") or []))
-        if rec_ok:
-            e["recovery"] = list(remaining)
-            _save(state)
-            return True
-    return False
+    cleaned = code.strip()
+
+    def _run(wtx: Any) -> bool:
+        row = creds_repo.get_totp_for_update(wtx, user_id)
+        if row is not None:
+            cred_id, seed_enc, last_step = row
+            ok, step = mfa.verify_totp(_open(user_id, seed_enc), cleaned, last_step=int(last_step))
+            if ok:
+                creds_repo.update_totp_step(wtx, cred_id, step)
+                return True
+        matched_id = creds_repo.consume_recovery_code(
+            wtx,
+            user_id,
+            lambda stored_hash: mfa.verify_recovery_code_hash(cleaned, stored_hash),
+        )
+        return matched_id is not None
+
+    if tx is not None:
+        return _run(tx)
+    with store.get("helper").write.helper() as wtx:
+        return _run(wtx)
 
 
-def _live_fails(e: dict | None, now: float) -> list[float]:
-    return [t for t in ((e or {}).get("fails") or []) if t > now - FAIL_WINDOW_S]
+def reserve(user_id: str, *, tx: Any = None) -> int | None:
+    """Reserve a helper verification attempt in PostgreSQL (`identity.helper_attempt`); returns `attempt_id` or None."""
+    if not user_id:
+        return None
+    from . import store
+    from .store.repos import credentials as creds_repo
+
+    if tx is not None:
+        attempt_id, _recent = creds_repo.helper_attempt_reserve(tx, user_id, int(FAIL_WINDOW_S), FREE_FAILS)
+        return attempt_id
+    with store.get("helper").write.helper() as wtx:
+        attempt_id, _recent = creds_repo.helper_attempt_reserve(wtx, user_id, int(FAIL_WINDOW_S), FREE_FAILS)
+        return attempt_id
 
 
-def _left(fails: list[float], now: float) -> float:
-    if len(fails) < FREE_FAILS:
-        return 0.0
-    return max(0.0, max(fails) + min(DELAY_CAP_S, 2.0 ** (len(fails) - FREE_FAILS)) - now)
+def refund(user_id: str, attempt_id: int | None, *, clear_all: bool = False, tx: Any = None) -> None:
+    """Refund a reserved helper verification attempt in PostgreSQL (`identity.helper_attempt`)."""
+    _ = user_id, clear_all
+    if attempt_id is None:
+        return
+    from . import store
+    from .store.repos import credentials as creds_repo
 
-
-def _load_fails() -> dict[str, dict]:
-    return _read(_fails_path())
-
-
-def _save_fails(state: dict[str, dict], now: float) -> None:
-    kept = {uid: {**_blank(), "fails": _live_fails(e, now)} for uid, e in state.items() if _live_fails(e, now)}
-    if len(kept) > MAX_FAIL_ACCOUNTS:
-        newest = sorted(kept, key=lambda uid: max(kept[uid]["fails"]), reverse=True)[:MAX_FAIL_ACCOUNTS]
-        kept = {uid: kept[uid] for uid in newest}
-    _write(_fails_path(), kept)
-
-
-def wait_left(user_id: str, now: float | None = None) -> float:
-    """Seconds this account must still wait before the helper checks another password or code of it (0: none)."""
-    now = time.time() if now is None else now
-    with _FileLock(readonly=True):
-        e = _load_fails().get(user_id)
-    return _left(_live_fails(e, now), now)
-
-
-def reserve(user_id: str) -> float | None:
-    """One try, counted as a failure before it is checked (refund() takes it back when it was right); None while the
-    account's delay runs. Check and count are one step under the lock, so parallel tries each count. The caller gates
-    only accounts root knows (setup_helper._helper_gate)."""
-    now = time.time()
-    with _FileLock(readonly=False):
-        state = _load_fails()
-        fails = _live_fails(state.get(user_id), now)
-        if _left(fails, now) > 0:
-            return None
-        state[user_id] = {**_blank(), "fails": (fails + [now])[-_MAX_FAILS_KEPT:]}
-        _save_fails(state, now)
-    return now
-
-
-def refund(user_id: str, stamp: float, *, clear_all: bool = False) -> None:
-    now = time.time()
-    with _FileLock(readonly=False):
-        state = _load_fails()
-        e = state.get(user_id)
-        if e is None:
-            return
-        fails = [] if clear_all else list(e.get("fails") or [])
-        if stamp in fails:
-            fails.remove(stamp)
-        e["fails"] = fails
-        _save_fails(state, now)
+    if tx is not None:
+        creds_repo.helper_attempt_refund(tx, int(attempt_id))
+        return
+    with store.get("helper").write.helper() as wtx:
+        creds_repo.helper_attempt_refund(wtx, int(attempt_id))

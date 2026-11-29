@@ -21,12 +21,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.x509.oid import NameOID
 
-from .. import config, safe_fs
-from . import certs, egress, policy, users
+from . import certs, egress, policy, secrets_store
 
 _DEFAULT_TIMEOUT = 30
 _POLL_INTERVAL = 0.5
 _MAX_POLLS = 60
+_DEFAULT_DIRECTORY_URL = policy.DEFAULTS["acme"]["directory_url"]
 
 _challenge_lock = threading.Lock()
 _challenges: dict[str, str] = {}
@@ -78,57 +78,54 @@ def _jwk_thumbprint(account_key: ec.EllipticCurvePrivateKey) -> str:
     return _b64u(hashlib.sha256(canonical).digest())
 
 
-def _fallback_account_key_path():
-    """Before F-059(c): the account key in clear here when secrets.xml could not be written. Read once, then removed."""
-    return config.paths().state / "enterprise" / "acme_account.pem"
+def _store_account_key(
+    pem: str,
+    *,
+    directory_url: str = _DEFAULT_DIRECTORY_URL,
+    account_url: str = "",
+    tx: Any = None,
+) -> None:
+    from . import store
+    from .store.repos import ops as ops_repo
 
-
-def _encrypted_account_key_path():
-    """The kit server cannot write secrets.xml (root's), so its account key waits here, encrypted with the secrets
-    master key (secrets_store, which re-encrypts it on a rotation), never in clear."""
-    from . import secrets_store
-    return secrets_store.acme_account_key_path()
-
-
-def _store_account_key(pem: str) -> None:
-    from . import secrets_store
-    try:
-        users.set_secret("acme_account_key", pem)
-        return
-    except OSError:
-        pass
     try:
         enc = secrets_store.encrypt_secret("acme_account_key", pem)
     except (secrets_store.SecretsError, OSError) as exc:
-        raise AcmeError(f"cannot store the ACME account key encrypted: {exc}") from exc
-    policy._write_atomic(_encrypted_account_key_path(), (enc + "\n").encode("ascii"), 0o600)
+        raise AcmeError(f"cannot encrypt the ACME account key: {exc}") from exc
+    dir_key = str(directory_url or _DEFAULT_DIRECTORY_URL).strip()
+    if tx is not None:
+        ops_repo.acme_account_put(tx, dir_key, str(account_url or ""), enc)
+        return
+    with store.get("service").write.task("acme") as wtx:
+        ops_repo.acme_account_put(wtx, dir_key, str(account_url or ""), enc)
 
 
-def ensure_account_key() -> ec.EllipticCurvePrivateKey:
-    """Load or generate and persist the ACME EC P-256 account key (secrets.xml, else encrypted in the state folder)."""
-    from . import secrets_store
-    raw = users.get_secret("acme_account_key")
-    if not raw:
+def ensure_account_key(
+    directory_url: str = _DEFAULT_DIRECTORY_URL,
+    *,
+    tx: Any = None,
+) -> ec.EllipticCurvePrivateKey:
+    """Load or generate and persist the ACME EC P-256 account key in PostgreSQL (`ops.acme_account`)."""
+    from . import store
+    from .store.repos import ops as ops_repo
+
+    dir_key = str(directory_url or _DEFAULT_DIRECTORY_URL).strip()
+    if tx is not None:
+        row = ops_repo.acme_account_get(tx, dir_key)
+    else:
+        with store.get("service").write.task("acme") as wtx:
+            row = ops_repo.acme_account_get(wtx, dir_key)
+
+    raw: str | None = None
+    if row is not None and row.key_enc:
+        stored = row.key_enc.strip()
+        if not stored.startswith(secrets_store.ENC_PREFIX):
+            raise AcmeError("the stored ACME account key is not encrypted")
         try:
-            stored = policy._read_nofollow(_encrypted_account_key_path()).decode("ascii", "replace").strip()
-        except OSError:
-            stored = ""
-        if stored:
-            if not stored.startswith(secrets_store.ENC_PREFIX):
-                raise AcmeError("the stored ACME account key is not encrypted")
-            try:
-                raw = secrets_store.decrypt_secret("acme_account_key", stored)
-            except (secrets_store.SecretsError, OSError) as exc:
-                raise AcmeError(f"cannot read the stored ACME account key: {exc}") from exc
-    if not raw:
-        legacy = _fallback_account_key_path()
-        try:
-            raw = legacy.read_text(encoding="utf-8")
-        except OSError:
-            raw = None
-        if raw:
-            _store_account_key(raw)
-            safe_fs.unlink(legacy, missing_ok=True)      # by its folder's descriptor as root (P1)
+            raw = secrets_store.decrypt_secret("acme_account_key", stored)
+        except (secrets_store.SecretsError, OSError) as exc:
+            raise AcmeError(f"cannot read the stored ACME account key: {exc}") from exc
+
     if raw:
         key = serialization.load_pem_private_key(raw.encode("utf-8"), password=None)
         if not isinstance(key, ec.EllipticCurvePrivateKey):
@@ -141,7 +138,7 @@ def ensure_account_key() -> ec.EllipticCurvePrivateKey:
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode("ascii")
-    _store_account_key(pem)
+    _store_account_key(pem, directory_url=dir_key, account_url="", tx=tx)
     return key
 
 
@@ -512,7 +509,7 @@ def obtain_certificate(
     if csr_pem is not None and install:
         raise AcmeError("a certificate for an outside CSR is installed by the key's owner")
 
-    effective_ca = ca_pem if ca_pem else (users.get_secret("ca_bundle") or "")
+    effective_ca = ca_pem if ca_pem else (secrets_store.get_config_secret("ca_bundle") or "")
 
     status, _, dir_body = _http_request(
         "GET",
@@ -534,7 +531,7 @@ def obtain_certificate(
         http_client=http_client,
         allow_private_ip=allow_private_ip,
     )
-    account_key = ensure_account_key()
+    account_key = ensure_account_key(directory_url)
     thumbprint = _jwk_thumbprint(account_key)
 
     acct_payload: dict[str, Any] = {"termsOfServiceAgreed": True}
@@ -555,6 +552,15 @@ def obtain_certificate(
     kid = acct_headers.get("location")
     if not kid:
         raise AcmeError("ACME newAccount response missing Location header")
+    try:
+        pem = account_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode("ascii")
+        _store_account_key(pem, directory_url=directory_url, account_url=kid)
+    except Exception:  # noqa: BLE001 - account_url update is best-effort once key is stored
+        pass
 
     identifiers = []
     for dom in clean_domains:

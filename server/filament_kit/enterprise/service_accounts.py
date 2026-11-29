@@ -1,160 +1,44 @@
-"""Enterprise API service accounts (`fka_` bearer tokens in `etc/enterprise/service_accounts.xml`)."""
+"""Enterprise API service accounts (`fka_` bearer tokens backed by PostgreSQL `identity.service_account`)."""
 from __future__ import annotations
 
-import copy
 import datetime as dt
 import hashlib
-import hmac
 import ipaddress
 import logging
 import secrets
-import xml.etree.ElementTree as ET
-from pathlib import Path
-from xml.sax.saxutils import quoteattr
+from typing import Any
 
-import defusedxml.ElementTree as DET
-from defusedxml import DefusedXmlException
-
-from .. import config, demo
 from . import rbac
-from .policy import _locked_file, _read_nofollow, _write_atomic
 
 log = logging.getLogger("filament_kit.enterprise.service_accounts")
 
+
 class ServiceAccountError(ValueError):
     """Raised on invalid service account creation or management operations."""
-
-
-def _accounts_path() -> Path:
-    return demo.where(config.paths().etc / "enterprise" / "service_accounts.xml", "enterprise/service_accounts.xml")
-
-
-def _usage_path() -> Path:
-    return demo.where(config.paths().state / "enterprise" / "sa_usage.xml", "enterprise/sa_usage.xml")
 
 
 def _now_utc() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
-def _now_iso() -> str:
-    return _now_utc().isoformat(timespec="seconds")
-
-
 def _strip_ctrl(val: str | None) -> str:
     return "".join(ch for ch in str(val or "") if ord(ch) >= 0x20)
 
 
-def _parse_iso_utc(raw: str) -> dt.datetime | None:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed
-
-
-def _public_account(acc: dict) -> dict:
-    out = copy.deepcopy(acc)
-    out.pop("token_hash", None)
-    return out
-
-
-def _parse_accounts_xml(raw: bytes) -> list[dict]:
-    if not raw.strip():
-        return []
-    try:
-        root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError) as exc:
-        raise ServiceAccountError(f"Malformed service accounts XML: {exc}") from exc
-    if root.tag != "service-accounts":
-        raise ServiceAccountError("Invalid service accounts root element")
-
-    accounts: list[dict] = []
-    for el in root.findall("account"):
-        sa_id = el.attrib.get("id", "").strip()
-        if not sa_id:
-            continue
-        cidrs = [c.text.strip() for c in el.findall("cidr") if c.text and c.text.strip()]
-        accounts.append(
-            {
-                "id": sa_id,
-                "name": el.attrib.get("name", ""),
-                "role": el.attrib.get("role", ""),
-                "token_hash": el.attrib.get("token_hash", ""),
-                "active": el.attrib.get("active", "true").lower() == "true",
-                "created_at": el.attrib.get("created_at", ""),
-                "expires_at": el.attrib.get("expires_at", ""),
-                "last_used_at": el.attrib.get("last_used_at", ""),
-                "created_by": el.attrib.get("created_by", ""),
-                "owner_id": el.attrib.get("owner_id", ""),
-                "allowed_cidrs": cidrs,
-            }
-        )
-    return accounts
-
-
-def _render_accounts_xml(accounts: list[dict]) -> bytes:
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<service-accounts version="1">']
-    for acc in accounts:
-        attrs = [
-            f'id={quoteattr(str(acc["id"]))}',
-            f'name={quoteattr(_strip_ctrl(acc["name"]))}',
-            f'role={quoteattr(_strip_ctrl(acc["role"]))}',
-            f'token_hash={quoteattr(str(acc["token_hash"]))}',
-            f'active={quoteattr("true" if acc.get("active", True) else "false")}',
-            f'created_at={quoteattr(str(acc.get("created_at", "")))}',
-            f'expires_at={quoteattr(str(acc.get("expires_at", "")))}',
-            f'last_used_at={quoteattr(str(acc.get("last_used_at", "")))}',
-            f'created_by={quoteattr(_strip_ctrl(acc.get("created_by", "")))}',
-            f'owner_id={quoteattr(_strip_ctrl(acc.get("owner_id", "")))}',
-        ]
-        cidrs = acc.get("allowed_cidrs") or []
-        if not cidrs:
-            lines.append(f'  <account {" ".join(attrs)}/>')
-        else:
-            lines.append(f'  <account {" ".join(attrs)}>')
-            for cidr in cidrs:
-                lines.append(f"    <cidr>{_strip_ctrl(cidr)}</cidr>")
-            lines.append("  </account>")
-    lines.append("</service-accounts>")
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-def _parse_usage_xml(raw: bytes) -> dict[str, str]:
-    if not raw.strip():
-        return {}
-    try:
-        root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError) as exc:
-        raise ServiceAccountError(f"Malformed service account usage XML: {exc}") from exc
-    if root.tag != "service-account-usage":
-        raise ServiceAccountError("Invalid service account usage root element")
-    usage: dict[str, str] = {}
-    for el in root.findall("usage"):
-        sa_id = el.attrib.get("id", "").strip()
-        last_used = el.attrib.get("last_used_at", "").strip()
-        if sa_id and last_used:
-            usage[sa_id] = last_used
-    return usage
-
-
-def _render_usage_xml(usage: dict[str, str]) -> bytes:
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<service-account-usage version="1">']
-    for sa_id in sorted(usage):
-        last_used = usage[sa_id]
-        if sa_id and last_used:
-            lines.append(
-                f'  <usage id={quoteattr(_strip_ctrl(sa_id))} last_used_at={quoteattr(_strip_ctrl(last_used))}/>'
-            )
-    lines.append("</service-account-usage>")
-    return ("\n".join(lines) + "\n").encode("utf-8")
+def _record_to_dict(rec: Any) -> dict:
+    return {
+        "id": rec.id,
+        "name": rec.name,
+        "role": rec.role_id,
+        "active": bool(rec.active),
+        "created_at": rec.created_at.isoformat(timespec="seconds") if rec.created_at else "",
+        "expires_at": rec.expires_at.isoformat(timespec="seconds") if rec.expires_at else "",
+        "last_used_at": rec.last_used_at.isoformat(timespec="seconds") if rec.last_used_at else "",
+        "created_by": rec.created_by or "",
+        "owner_id": rec.owner_id or "",
+        "allowed_cidrs": list(rec.allowed_cidrs or ()),
+        "disabled_reason": rec.disabled_reason or "",
+    }
 
 
 def create_service_account(
@@ -165,17 +49,22 @@ def create_service_account(
     allowed_cidrs: list[str] | None = None,
     created_by: str = "",
     owner_id: str = "",
+    tx: Any = None,
 ) -> tuple[str, dict]:
-    """Create a new service account and return `(raw_token, public_dict)`.
+    """Create a new service account in PostgreSQL and return `(raw_token, public_dict)`.
 
-    `owner_id` is the id of the user who created it: deleting or deactivating that user disables the account.
+    `owner_id` is the id of the user who created it: deleting, deactivating, or demoting that user stops the key.
     """
+    from . import store
+    from .store.errors import ConstraintViolation
+    from .store.repos import service_accounts as sa_repo
+
     clean_name = _strip_ctrl(name).strip()
     if not clean_name:
         raise ServiceAccountError("Service account name cannot be empty")
 
     clean_role = _strip_ctrl(role).strip()
-    if not clean_role or rbac.get_role(clean_role) is None:
+    if not clean_role or rbac.get_role(clean_role, tx=tx) is None:
         raise ServiceAccountError(f"Unknown role: {role!r}")
 
     if isinstance(expires_in_days, bool) or not isinstance(expires_in_days, int) or not (1 <= expires_in_days <= 3650):
@@ -193,126 +82,74 @@ def create_service_account(
         norm_cidrs.append(str(net))
 
     raw_token = f"fka_{secrets.token_urlsafe(32)}"
-    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-    now = _now_utc()
-    created_at = now.isoformat(timespec="seconds")
-    expires_at = (now + dt.timedelta(days=expires_in_days)).isoformat(timespec="seconds")
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).digest()
+    expires_at = _now_utc() + dt.timedelta(days=expires_in_days)
+    clean_owner = _strip_ctrl(owner_id).strip() or None
+    clean_created_by = _strip_ctrl(created_by).strip() or ("cli" if clean_owner is None else "")
 
-    acc = {
-        "id": f"sa_{secrets.token_hex(8)}",
-        "name": clean_name,
-        "role": clean_role,
-        "token_hash": token_hash,
-        "active": True,
-        "created_at": created_at,
-        "expires_at": expires_at,
-        "last_used_at": "",
-        "created_by": _strip_ctrl(created_by).strip(),
-        "owner_id": _strip_ctrl(owner_id).strip(),
-        "allowed_cidrs": norm_cidrs,
-    }
+    def _run(wtx: Any) -> dict:
+        try:
+            rec = sa_repo.create_account(
+                wtx,
+                name=clean_name,
+                token_hash=token_hash,
+                role_id=clean_role,
+                owner_id=clean_owner,
+                created_by=clean_created_by,
+                expires_at=expires_at,
+                allowed_cidrs=tuple(norm_cidrs),
+            )
+        except ConstraintViolation as exc:
+            raise ServiceAccountError(str(exc)) from exc
+        return _record_to_dict(rec)
 
-    path = _accounts_path()
-    with _locked_file(path):
-        accounts = _parse_accounts_xml(_read_nofollow(path))
-        accounts.append(acc)
-        _write_atomic(path, _render_accounts_xml(accounts), 0o640)
-
-    return raw_token, _public_account(acc)
-
-
-def list_service_accounts() -> list[dict]:
-    """Return all service accounts without token hashes."""
-    path = _accounts_path()
-    with _locked_file(path, readonly=True):
-        accounts = _parse_accounts_xml(_read_nofollow(path))
-    usage_path = _usage_path()
-    with _locked_file(usage_path, readonly=True):
-        usage = _parse_usage_xml(_read_nofollow(usage_path))
-    disabled = _read_disabled()
-    for acc in accounts:
-        if acc["id"] in usage:
-            acc["last_used_at"] = usage[acc["id"]]
-        if acc["id"] in disabled:
-            acc["active"] = False
-    return [_public_account(a) for a in accounts]
+    if tx is not None:
+        return raw_token, _run(tx)
+    with store.get("helper").write.helper() as wtx:
+        return raw_token, _run(wtx)
 
 
-def revoke_service_account(sa_id: str) -> bool:
-    """Deactivate a service account by id; return True if found."""
+def list_service_accounts(*, include_inactive: bool = True, tx: Any = None) -> list[dict]:
+    """Return service accounts from PostgreSQL without token hashes."""
+    from . import store
+    from .store.repos import service_accounts as sa_repo
+
+    if tx is not None:
+        rows = sa_repo.list_accounts(tx, include_inactive=include_inactive)
+    else:
+        with store.get("helper").read.helper() as rtx:
+            rows = sa_repo.list_accounts(rtx, include_inactive=include_inactive)
+    return [_record_to_dict(r) for r in rows]
+
+
+def revoke_service_account(sa_id: str, *, tx: Any = None) -> bool:
+    """Deactivate a service account by id in PostgreSQL; return True if found."""
     clean_id = (sa_id or "").strip()
     if not clean_id:
         return False
-    path = _accounts_path()
-    with _locked_file(path):
-        accounts = _parse_accounts_xml(_read_nofollow(path))
-        target = next((a for a in accounts if a["id"] == clean_id), None)
-        if target is None:
-            return False
-        target["active"] = False
-        _write_atomic(path, _render_accounts_xml(accounts), 0o640)
-    return True
+    from . import store
+    from .store.repos import service_accounts as sa_repo
+
+    if tx is not None:
+        return sa_repo.revoke_account(tx, clean_id)
+    with store.get("helper").write.helper() as wtx:
+        return sa_repo.revoke_account(wtx, clean_id)
 
 
-def _disabled_path() -> Path:
-    # Under the state folder, which the kit service can write (its /etc is read-only); the root helper writes the
-    # /etc account store instead. verify_token reads both.
-    return demo.where(config.paths().state / "enterprise" / "sa_disabled.xml", "enterprise/sa_disabled.xml")
-
-
-def _read_disabled() -> dict[str, dict]:
-    path = _disabled_path()
-    with _locked_file(path, readonly=True):
-        raw = _read_nofollow(path)
-    return _parse_disabled_xml(raw)
-
-
-def _parse_disabled_xml(raw: bytes) -> dict[str, dict]:
-    if not raw.strip():
-        return {}
-    try:
-        root = DET.fromstring(raw)
-    except (DefusedXmlException, ET.ParseError) as exc:
-        raise ServiceAccountError(f"Malformed service account disable list XML: {exc}") from exc
-    if root.tag != "service-accounts-disabled":
-        raise ServiceAccountError("Invalid service account disable list root element")
-    return {
-        el.attrib["id"]: dict(el.attrib)
-        for el in root.findall("account")
-        if el.attrib.get("id")
-    }
-
-
-def _render_disabled_xml(entries: dict[str, dict]) -> bytes:
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<service-accounts-disabled version="1">']
-    for sa_id in sorted(entries):
-        e = entries[sa_id]
-        lines.append(
-            f"  <account id={quoteattr(_strip_ctrl(sa_id))} owner_id={quoteattr(_strip_ctrl(e.get('owner_id', '')))} "
-            f"reason={quoteattr(_strip_ctrl(e.get('reason', '')))} at={quoteattr(_strip_ctrl(e.get('at', '')))}/>"
-        )
-    lines.append("</service-accounts-disabled>")
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-def disable_owned_by(user_id: str, username: str = "") -> list[str]:
-    """Disable every active service account owned by `user_id` (or, for an account made before owners were
-    recorded, created by `username`); return their ids and emit one event each.
-
-    The disable is written to both stores this process may write: the `active` flag in /etc (the root helper's)
-    and the disable list in the state folder (the kit service's). verify_token reads both, so the tokens stay
-    refused, also after the owner is re-activated (an administrator makes a new account). If neither store can be
-    written, a `disable_failed` event says so.
-    """
+def disable_owned_by(user_id: str, username: str = "", *, tx: Any = None) -> list[str]:
+    """Disable every active service account owned by `user_id` (or created by `username` without an owner_id)."""
     clean_id = (user_id or "").strip()
     clean_name = (username or "").strip().lower()
     if not clean_id:
         return []
-    path = _accounts_path()
-    with _locked_file(path, readonly=True):
-        accounts = _parse_accounts_xml(_read_nofollow(path))
+    from .. import event_sink
+    from . import store
+    from .store.repos import service_accounts as sa_repo
+
+    accounts = list_service_accounts(include_inactive=False, tx=tx)
     owned = [
-        acc for acc in accounts
+        acc
+        for acc in accounts
         if acc.get("active")
         and (
             acc.get("owner_id") == clean_id
@@ -321,117 +158,88 @@ def disable_owned_by(user_id: str, username: str = "") -> list[str]:
     ]
     if not owned:
         return []
-    try:
-        already = _read_disabled()
-    except (OSError, ServiceAccountError):
-        already = {}
-    owned = [acc for acc in owned if acc["id"] not in already]
-    if not owned:
-        return []
-    ids = {acc["id"] for acc in owned}
-    # Two stores, written independently: the root helper may write only /etc, the kit service only the state
-    # folder. verify_token reads both, so either one makes the disable stick.
-    state_ok = etc_ok = False
-    try:
-        flag_path = _disabled_path()
-        with _locked_file(flag_path):
-            entries = _parse_disabled_xml(_read_nofollow(flag_path))
-            for acc in owned:
-                entries.setdefault(acc["id"], {"owner_id": clean_id, "reason": "owner_removed", "at": _now_iso()})
-            _write_atomic(flag_path, _render_disabled_xml(entries), 0o640)
-        state_ok = True
-    except (OSError, ServiceAccountError) as exc:
-        log.info("Service account disable list not writable here (%s); using the account store", exc)
-    try:
-        with _locked_file(path):
-            accounts = _parse_accounts_xml(_read_nofollow(path))
-            for acc in accounts:
-                if acc["id"] in ids:
-                    acc["active"] = False
-            _write_atomic(path, _render_accounts_xml(accounts), 0o640)
-        etc_ok = True
-    except (OSError, ServiceAccountError) as exc:
-        log.info("Service account store not writable here (%s); using the disable list", exc)
-    from .. import event_sink
 
-    action = "disabled_owner_removed" if (state_ok or etc_ok) else "disable_failed"
-    if action == "disable_failed":
-        log.error("Could not record the disable of service accounts %s owned by %s", sorted(ids), clean_id)
+    disabled_ids: list[str] = []
+    try:
+        if tx is not None:
+            for acc in owned:
+                sa_repo.disable(tx, acc["id"], "owner_removed")
+                disabled_ids.append(acc["id"])
+        else:
+            st = store.get("service")
+            if st.write is not None:
+                with st.write.task("maintenance") as wtx:
+                    for acc in owned:
+                        sa_repo.disable(wtx, acc["id"], "owner_removed")
+                        disabled_ids.append(acc["id"])
+            else:
+                with store.get("helper").write.helper() as wtx:
+                    for acc in owned:
+                        sa_repo.revoke_account(wtx, acc["id"])
+                        disabled_ids.append(acc["id"])
+    except Exception as exc:  # noqa: BLE001 - emit disable_failed if store write fails
+        log.error("Could not record the disable of service accounts owned by %s: %s", clean_id, exc)
+        for acc in owned:
+            event_sink.emit(
+                "enterprise.service_account_changed",
+                {"type": "hub", "id": acc["id"]},
+                {"target": acc["id"], "action": "disable_failed", "role": acc.get("role", "")},
+            )
+        return []
+
     for acc in owned:
         event_sink.emit(
             "enterprise.service_account_changed",
             {"type": "hub", "id": acc["id"]},
-            {"target": acc["id"], "action": action, "role": acc.get("role", "")},
+            {"target": acc["id"], "action": "disabled_owner_removed", "role": acc.get("role", "")},
         )
-    return sorted(ids) if (state_ok or etc_ok) else []
+    return sorted(disabled_ids)
 
 
-def _owner_usable(owner_id: str, role: str = "") -> bool:
-    """True when the owning user still exists, is active and still holds every right of the key's `role` (P7: a key
-    minted by an administrator stops when that administrator is demoted); unreadable user store = not usable (fail
-    closed)."""
-    from . import rbac, users
-
+def _normalize_client_ip(client_ip: str) -> str | None:
+    text = str(client_ip or "").strip()
+    if not text:
+        return None
     try:
-        owner = users.get_user(owner_id)
-        if owner is None or owner.get("active") is not True:
-            return False
-        return not role or rbac.is_subset_of(role, str(owner.get("role") or ""))
-    except (OSError, ValueError):
-        return False
+        addr = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return str(addr)
 
 
 def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
-    """Verify a raw `fka_` token, enforce expiry/CIDR, update `last_used_at`, and return identity."""
+    """Verify a raw `fka_` token via PostgreSQL `ctx.begin_service_account` (enforcing active, non-null expiry,
+    CIDR allow-list, active owner, and owner role subset per R5-02), record last use, and return identity."""
     if not isinstance(raw_token, str) or not raw_token.startswith("fka_"):
         return None
-    digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-    now = _now_utc()
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).digest()
+    norm_ip = _normalize_client_ip(client_ip)
+    if client_ip and norm_ip is None:
+        return None
+    query_ip = norm_ip or "0.0.0.0"
 
-    path = _accounts_path()
-    with _locked_file(path, readonly=True):
-        accounts = _parse_accounts_xml(_read_nofollow(path))
-        matched = None
-        for acc in accounts:
-            stored_hash = acc.get("token_hash") or ""
-            if stored_hash and hmac.compare_digest(stored_hash, digest):
-                matched = acc
-        if matched is None:
+    from . import store
+    from .store.repos import service_accounts as sa_repo
+
+    st = store.get("service")
+    with st.read.service_account(token_hash, query_ip, consistency="fresh") as (_rtx, row):
+        if row is None:
             return None
-        if not matched.get("active"):
-            return None
-        exp = _parse_iso_utc(matched.get("expires_at", ""))
-        if exp is None or exp <= now:
-            return None
-        if matched.get("owner_id") and not _owner_usable(matched["owner_id"], str(matched.get("role") or "")):
-            return None
+        sa_id = row.service_account_id
+        role_id = row.role_id
+
+    if st.write is not None:
         try:
-            if matched["id"] in _read_disabled():
-                return None
-        except (OSError, ServiceAccountError):
-            return None  # an unreadable disable list fails closed
-
-        cidrs = matched.get("allowed_cidrs") or []
-        if cidrs:
-            if not client_ip:
-                return None
-            try:
-                addr = ipaddress.ip_address(client_ip.strip())
-                addr = getattr(addr, "ipv4_mapped", None) or addr
-            except ValueError:
-                return None
-            if not any(addr in ipaddress.ip_network(c, strict=False) for c in cidrs):
-                return None
-
-    usage_path = _usage_path()
-    with _locked_file(usage_path):
-        usage = _parse_usage_xml(_read_nofollow(usage_path))
-        usage[matched["id"]] = now.isoformat(timespec="seconds")
-        _write_atomic(usage_path, _render_usage_xml(usage), 0o600)
+            with st.write.task("signin") as wtx:
+                sa_repo.note_use(wtx, sa_id, norm_ip)
+        except Exception:  # noqa: BLE001 - best-effort usage timestamp
+            pass
 
     return {
-        "id": matched["id"],
-        "name": matched["name"],
-        "role": matched["role"],
+        "id": sa_id,
+        "name": sa_id,
+        "role": role_id,
         "type": "service",
     }

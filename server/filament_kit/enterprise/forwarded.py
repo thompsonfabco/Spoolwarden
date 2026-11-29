@@ -3,27 +3,27 @@
 Loopback always counts as the home network (lan.is_lan), so a proxy on the Hub itself that is not in
 network.trusted_proxies makes every client it forwards look local to the setup, sign-in and SCIM gates. The Hub's own
 port has nothing in front of it (__main__.py), so a request from loopback that carries X-Forwarded-For comes from such
-a proxy. setup_page._effective_client_ip notes each one here (at most once per NOTE_EVERY_S); status.rows() turns a
-note of the last SEEN_FOR_S into one warning row while loopback is still not a trusted proxy: `spoolwarden status`,
-the Hub's Overview, the apps' checks and the health history.
+a proxy. setup_page._effective_client_ip notes each one in PostgreSQL (`ops.note`, at most once per NOTE_EVERY_S);
+status.rows() turns a note of the last SEEN_FOR_S into one warning row while loopback is still not a trusted proxy:
+`spoolwarden status`, the Hub's Overview, the apps' checks and the health history.
 """
 from __future__ import annotations
 
 import ipaddress
+import os
 import time
 from datetime import datetime, timezone
-from pathlib import Path
-from xml.sax.saxutils import quoteattr
 
 from .. import config
 
+NOTE_NAME = "forwarded_loopback"
 NOTE_EVERY_S = 600              # one write per ten minutes at most, whatever the request rate
 SEEN_FOR_S = 7 * 24 * 3600      # the status row stays a week after the last such request
 _last_note = 0.0
 
 
-def _path() -> Path:
-    return config.paths().state / "enterprise" / "forwarded_loopback.xml"
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 def note(peer: str) -> None:
@@ -37,11 +37,12 @@ def note(peer: str) -> None:
         from .. import modules
         if "enterprise" not in modules.enabled(config.load()):
             return                      # module off: nothing changes (trusted_proxies is an Enterprise setting)
+        from . import store
+        from .store.repos import ops as ops_repo
+
+        with store.get("service").write.task("maintenance") as tx:
+            ops_repo.note_set(tx, NOTE_NAME, str(peer)[:45])
         _last_note = now
-        from . import policy
-        at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        policy._write_atomic(_path(), f"<forwarded_loopback at={quoteattr(at)} peer={quoteattr(str(peer)[:45])}/>\n"
-                             .encode("utf-8"), 0o640)
     except Exception:  # noqa: BLE001 - a note that cannot be written leaves the request alone
         pass
 
@@ -49,13 +50,24 @@ def note(peer: str) -> None:
 def last_seen() -> datetime | None:
     """When the last such request was noted, or None (none, or the note cannot be read)."""
     try:
-        import defusedxml.ElementTree as DET
-        from . import policy
-        raw = policy._read_nofollow(_path(), max_bytes=4096)
-        if not raw:
+        from .. import modules
+        if "enterprise" not in modules.enabled(config.load()):
             return None
-        at = DET.fromstring(raw).attrib.get("at", "")
-        return datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        from . import store
+        from .store.repos import ops as ops_repo
+
+        if _is_root():
+            with store.get("helper").read.helper() as tx:
+                row = ops_repo.note_get(tx, NOTE_NAME)
+        else:
+            with store.get("service").read.task("status") as tx:
+                row = ops_repo.note_get(tx, NOTE_NAME)
+        if row is None:
+            return None
+        updated_at = row[0]
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        return updated_at
     except Exception:  # noqa: BLE001 - unreadable: nothing to warn about from here
         return None
 

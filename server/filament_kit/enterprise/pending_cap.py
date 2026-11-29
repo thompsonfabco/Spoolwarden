@@ -1,19 +1,35 @@
-"""The caps on pending SSO sign-ins (SAML requests, OIDC flows, the PKCE bindings of both), shared by every store.
+"""The caps on pending sign-ins, SAML requests, and OIDC flows enforced by the PostgreSQL store.
 
-A pending sign-in counts against the client's exact address first (MAX_PENDING_PER_CLIENT, its own oldest goes
-first) and, for IPv6, against its /64 as a second, larger limit (MAX_PENDING_PER_NETWORK): one host can hold a whole
-/64 of addresses, but a busy neighbour on the same /64 can no longer push another address's pending login out.
+A pending sign-in counts against the client's exact address first (MAX_PENDING_PER_CLIENT) and, for IPv6, against
+its /64 as a second, larger limit (MAX_PENDING_PER_NETWORK): one host can hold a whole /64 of addresses, and the
+PostgreSQL write functions refuse new entries at the cap rather than evicting another client's live sign-in.
 """
 from __future__ import annotations
 
 import ipaddress
 
-MAX_PENDING_PER_CLIENT = 20     # pending sign-ins one client address may hold; its own oldest goes first
+MAX_PENDING_PER_CLIENT = 20     # pending sign-ins one client address may hold
 MAX_PENDING_PER_NETWORK = 100   # pending sign-ins one IPv6 /64 may hold across all its addresses
 
 
 class Full(Exception):
     """Every slot the caller could take is held by other clients' live sign-ins: refuse, never evict theirs."""
+
+
+def check_cap(client_count: int, network_count: int = 0, *, has_network: bool = False) -> None:
+    """Refuse with `Full` when a client or its IPv6 /64 has reached its pending sign-in limit."""
+    if client_count >= MAX_PENDING_PER_CLIENT:
+        raise Full("too many sign-ins from this address are in progress")
+    if has_network and network_count >= MAX_PENDING_PER_NETWORK:
+        raise Full("too many sign-ins from this network are in progress")
+
+
+def map_cap_error(exc: Exception) -> Full | None:
+    """Translate a PostgreSQL pending-cap refusal into `Full`, or return None if unrelated."""
+    msg = str(exc or "").lower()
+    if "pending" in msg and ("limit" in msg or "cap" in msg or "full" in msg or "too many" in msg):
+        return Full(str(exc))
+    return None
 
 
 def network_of(client: str) -> str:
