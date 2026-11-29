@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape, quoteattr
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from .. import config, demo
+from .. import config, demo, safe_fs
 
 try:
     import fcntl
@@ -185,7 +185,37 @@ def _locked_file(path: Path, *, readonly: bool = False):
     tlock = _thread_lock_for(path)
     with tlock:
         lock_path = path.with_suffix(".lock")
-        if readonly:
+        if safe_fs.supported():
+            # POSIX: the folder is walked from its trusted root and the lock opened through its descriptor, so a
+            # link or a hard link the service user put in state/enterprise is refused, never followed (F-001)
+            try:
+                dfd = safe_fs.open_dir_of(lock_path.parent, create=not readonly)
+                try:
+                    if readonly:
+                        fd = safe_fs.open_file(dfd, lock_path.name, os.O_RDONLY, where=lock_path)
+                    else:
+                        fd = safe_fs.open_file(dfd, lock_path.name, os.O_RDWR | os.O_CREAT, 0o600, where=lock_path)
+                finally:
+                    os.close(dfd)
+            except OSError as exc:
+                if not readonly or isinstance(exc, safe_fs.Refused):
+                    raise
+                if isinstance(exc, (FileNotFoundError, PermissionError)) or exc.errno in (
+                    errno.ENOENT,
+                    errno.EROFS,
+                    errno.EACCES,
+                    errno.EPERM,
+                ):
+                    yield
+                    return
+                raise
+            if not readonly:
+                try:
+                    _chown_kit_state(lock_path)
+                except OSError:
+                    pass
+            mode = "rb" if readonly else "r+b"
+        elif readonly:
             try:
                 fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             except OSError as exc:
@@ -223,6 +253,19 @@ def _locked_file(path: Path, *, readonly: bool = False):
 
 
 def _read_nofollow(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
+    if safe_fs.supported():
+        try:
+            dfd = safe_fs.open_dir_of(path.parent)
+        except FileNotFoundError:
+            return b""
+        try:
+            fd = safe_fs.open_file(dfd, path.name, os.O_RDONLY, where=path)
+        except FileNotFoundError:
+            return b""
+        finally:
+            os.close(dfd)
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(max_bytes)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
@@ -262,13 +305,17 @@ def _chgrp_kit(path: Path) -> None:
         import grp
 
         gid = grp.getgrnam("filament-kit").gr_gid
-        os.chown(path, -1, gid)
+        if safe_fs.supported():
+            safe_fs.change(path, gid=gid)       # through a descriptor: never a link's target (F-001)
+        else:
+            os.chown(path, -1, gid)
     except (ImportError, KeyError, PermissionError, OSError):
         pass
 
 
 def _chown_kit_state(path: Path) -> None:
-    """Best-effort chown to `filament-kit:filament-kit` when running as root on POSIX."""
+    """Best-effort chown to `filament-kit:filament-kit` when running as root on POSIX. Through descriptors from the
+    state folder down (safe_fs.change): a symlinked or hard-linked name there is refused, never followed (F-001)."""
     if os.name == "nt":
         return
     try:
@@ -279,19 +326,95 @@ def _chown_kit_state(path: Path) -> None:
 
         uid = pwd.getpwnam("filament-kit").pw_uid
         gid = grp.getgrnam("filament-kit").gr_gid
-        state_ent = (config.paths().state / "enterprise").resolve()
+        state_ent = config.paths().state / "enterprise"
         try:
-            parent_resolved = path.parent.resolve()
-            if parent_resolved == state_ent or state_ent in parent_resolved.parents:
-                os.chown(path.parent, uid, gid)
+            if safe_fs.below(path.parent, state_ent):
+                safe_fs.change(path.parent, uid=uid, gid=gid)
         except OSError:
             pass
-        os.chown(path, uid, gid)
+        safe_fs.change(path, uid=uid, gid=gid)
     except (AttributeError, ImportError, KeyError, PermissionError, OSError):
         pass
 
 
+def _kit_gid() -> int | None:
+    try:
+        import grp
+
+        return grp.getgrnam("filament-kit").gr_gid
+    except (ImportError, KeyError):
+        return None
+
+
+def _write_atomic_fd(dest: Path, data: bytes, mode: int) -> None:
+    """POSIX `_write_atomic`: every step through the descriptor of `dest`'s folder, reached from its trusted root
+    without following a link (safe_fs); the temporary file is made O_EXCL | O_NOFOLLOW and renamed within that folder,
+    never over a link or a hard-linked file (F-001)."""
+    dfd = safe_fs.open_dir_of(dest.parent, create=True)
+    tmp_name = f"{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    made = False
+    try:
+        gid = _kit_gid() if mode == 0o640 else None
+        if mode == 0o640:
+            try:
+                rfd = safe_fs.reopen_dir(dfd, dest.parent)
+                try:
+                    os.fchmod(rfd, 0o750)
+                    if gid is not None:
+                        try:
+                            os.fchown(rfd, -1, gid)
+                        except OSError:
+                            pass
+                finally:
+                    os.close(rfd)
+            except OSError:
+                pass
+        fd = safe_fs.open_file(dfd, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, where=dest.parent / tmp_name)
+        made = True
+        with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), mode)
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+            if gid is not None:
+                try:
+                    os.fchown(fh.fileno(), -1, gid)
+                except OSError:
+                    pass
+        safe_fs.replace(dfd, tmp_name, dest.name, where=dest)
+        made = False
+    except BaseException:
+        if made:
+            try:
+                os.unlink(tmp_name, dir_fd=dfd)
+            except OSError:
+                pass
+        raise
+    finally:
+        os.close(dfd)
+    is_state_target = mode == 0o640 and dest.name in (
+        "sessions.xml",
+        "lockouts.xml",
+        "mfa_state.xml",
+        "sa_usage.xml",
+    )
+    if not is_state_target:
+        is_state_target = safe_fs.below(dest.parent, config.paths().state)
+    if is_state_target:
+        _chown_kit_state(dest)
+    if dest.name in ("enterprise.xml", "roles.xml", "sessions.xml"):
+        try:
+            from .. import web_access
+
+            web_access.reapply_enterprise_file_acl(dest)
+        except Exception:
+            pass
+
+
 def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
+    if safe_fs.supported():
+        _write_atomic_fd(dest, data, mode)
+        return
     dest.parent.mkdir(parents=True, exist_ok=True)
     if os.name != "nt" and mode == 0o640:
         try:
