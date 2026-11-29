@@ -39,6 +39,9 @@ AUTH_CORE_FILES = (
     "enterprise/auth/signin.py",
     "enterprise/auth/types.py",
 )
+# Invariant 9: adding a provider changes none of these. The root helper takes its providers from the registry
+# (ruling 3), so it is a core file too.
+INVARIANT_9_CORE_FILES = AUTH_CORE_FILES + ("setup_helper.py",)
 BUILTIN_PROVIDER_IDS = frozenset({"password", "totp", "recovery", "ldap", "saml", "oidc", "webauthn"})
 RETIRED_XML_NAMES = (
     "enterprise.xml",
@@ -153,6 +156,68 @@ def test_invariant_3_zero_provider_ids_in_auth_core():
                 if literal in BUILTIN_PROVIDER_IDS:
                     violations.append(f"{rel}:{lineno} compares against provider ID {literal!r}")
     assert violations == [], "provider IDs found in auth core:\n" + "\n".join(violations)
+
+
+def test_invariant_9_core_files_hold_no_closed_provider_list():
+    """No core file (setup_helper.py included) keeps its own module-level list, set or map of provider ids: the
+    registry is the only one, so a new provider needs no core edit."""
+    violations: list[str] = []
+    for rel in INVARIANT_9_CORE_FILES:
+        path = PKG / rel
+        assert path.is_file(), f"missing core file: {rel}"
+        text = path.read_text(encoding="utf-8")
+        for dummy in ("dummy_first", "dummy_second"):
+            if dummy in text:
+                violations.append(f"{rel} mentions the test-only provider {dummy!r}")
+        tree = ast.parse(text, filename=rel)
+        for node in tree.body:
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+                continue
+            value = node.value
+            if isinstance(value, ast.Call) and value.args:
+                value = value.args[0]                       # frozenset({...}) / tuple([...])
+            if isinstance(value, ast.Dict):
+                elts = [k for k in value.keys if k is not None]
+            elif isinstance(value, (ast.Set, ast.Tuple, ast.List)):
+                elts = list(value.elts)
+            else:
+                continue
+            consts = [e.value for e in elts if isinstance(e, ast.Constant)]
+            ids = {c for c in consts if c in BUILTIN_PROVIDER_IDS}
+            # a list of provider ids only (a list of policy sections that happens to name ldap/saml/oidc is not one)
+            if len(ids) >= 2 and len(consts) == len(elts) and all(c in BUILTIN_PROVIDER_IDS for c in consts):
+                violations.append(f"{rel}:{node.lineno} keeps a closed provider list {sorted(ids)}")
+    assert violations == [], "invariant 9:\n" + "\n".join(violations)
+
+
+def test_invariant_9_helper_accepts_registered_helper_providers_only(monkeypatch):
+    """The helper resolves a provider through the registry: any provider with verifier == "helper" is accepted and
+    its kind comes from the provider; a kit-verified or unknown id is refused."""
+    from filament_kit.enterprise.auth import registry
+    from filament_kit.enterprise.auth.types import Kind
+
+    class _Prov:
+        def __init__(self, pid, verifier, kind):
+            self.id, self.verifier, self.kind = pid, verifier, kind
+
+    added = {"inv9_helper": _Prov("inv9_helper", "helper", Kind.INHERENCE),
+             "inv9_kit": _Prov("inv9_kit", "kit", Kind.POSSESSION)}
+    real_get = registry.get
+
+    def _get(pid):
+        return added[pid] if pid in added else real_get(pid)
+
+    monkeypatch.setattr(registry, "get", _get)
+    assert setup_helper._helper_provider("inv9_helper") is added["inv9_helper"]
+    assert setup_helper._provider_kind("inv9_helper") == "inherence"
+    assert setup_helper._provider_kind("password") == "knowledge"
+    for refused in ("inv9_kit", "no_such_provider"):
+        with pytest.raises(setup_helper.Refused) as exc:
+            setup_helper._helper_provider(refused)
+        assert exc.value.extra.get("code") == "provider_unknown"
+        assert setup_helper._provider_kind(refused) == ""
+    assert setup_helper._compute_aal_from_satisfied(("password", "inv9_helper")) == 2
+    assert setup_helper._compute_aal_from_satisfied(("password", "inv9_kit")) == 1
 
 
 def test_invariant_5_no_python_local_mfa_required_or_kit_map_role():
