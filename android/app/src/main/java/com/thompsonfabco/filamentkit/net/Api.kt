@@ -63,6 +63,7 @@ data class AuthSessionResult(
     val user: EnterpriseUser? = null,
     val role: String = "",
     val permissions: List<String> = emptyList(),
+    @SerialName("must_change_password") val mustChangePassword: Boolean = false,
 )
 
 /**
@@ -122,10 +123,11 @@ class Api(
         return res
     }
 
-    suspend fun exchangePkce(code: String, verifier: String): AuthSessionResult {
+    suspend fun exchangePkce(code: String, verifier: String, redirectUri: String? = null): AuthSessionResult {
         val body = buildJsonObject {
             put("code", code)
             put("code_verifier", verifier)
+            if (!redirectUri.isNullOrBlank()) put("redirect_uri", redirectUri)
         }
         val res = decode<AuthSessionResult>(call(request("api", "auth", "exchange", auth = false).post(body.toBody())))
         if (res.token.isBlank()) throw ApiError(200, ApiError.BAD_RESPONSE, "The Hub did not return a token")

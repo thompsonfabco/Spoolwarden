@@ -330,12 +330,12 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val app: AppViewModel by viewModels()
-    private val samlCallbackUri = MutableStateFlow<Uri?>(null)
+    private val authCallbackUri = MutableStateFlow<Uri?>(null)
 
-    private fun handleSamlIntent(intent: Intent?) {
+    private fun handleAuthCallbackIntent(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme == "spoolwarden" && data.host == "auth" && data.path?.startsWith("/callback") == true) {
-            samlCallbackUri.value = data
+            authCallbackUri.value = data
         }
     }
 
@@ -348,7 +348,7 @@ class MainActivity : ComponentActivity() {
         // a tapped alert notification names the place it opens; a recreated activity has used it already
         if (savedInstanceState == null) {
             app.openAlert(AlertNotifier.targetOf(intent))
-            handleSamlIntent(intent)
+            handleAuthCallbackIntent(intent)
         }
         setContent {
             val startup by app.startup.collectAsStateWithLifecycle()
@@ -371,7 +371,7 @@ class MainActivity : ComponentActivity() {
                 val topBarActions = remember { TopBarActions() }
                 LookedAppFrame(appearance, start, app.settings.lookChoice, app.settings.hubLook) { look ->
                     CompositionLocalProvider(LocalToast provides toast, LocalTopBarActions provides topBarActions) {
-                        SpoolwardenApp(app, start.paired, appearance, look, toast, topBarActions, samlCallbackUri)
+                        SpoolwardenApp(app, start.paired, appearance, look, toast, topBarActions, authCallbackUri)
                     }
                 }
             }
@@ -382,7 +382,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         app.openAlert(AlertNotifier.targetOf(intent))
-        handleSamlIntent(intent)
+        handleAuthCallbackIntent(intent)
     }
 
     override fun onResume() {
@@ -409,7 +409,7 @@ internal fun SpoolwardenApp(
     look: Look,
     toast: SwToastState,
     topBarActions: TopBarActions,
-    samlCallbackUri: MutableStateFlow<Uri?> = MutableStateFlow(null),
+    authCallbackUri: MutableStateFlow<Uri?> = MutableStateFlow(null),
 ) {
     // API 37: every LAN socket needs ACCESS_LOCAL_NETWORK. Asked once at start; the session waits for it.
     val localNetwork = rememberLocalNetworkAccess(autoRequest = true, onGranted = app.session::refresh)
@@ -565,9 +565,9 @@ internal fun SpoolwardenApp(
             if (!nav.currentDestination.inPairing()) showEnterpriseLogin = true
         }
     }
-    val pendingSamlUri by samlCallbackUri.collectAsStateWithLifecycle()
-    LaunchedEffect(pendingSamlUri) {
-        if (pendingSamlUri != null && api != null) showEnterpriseLogin = true
+    val pendingAuthCallbackUri by authCallbackUri.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingAuthCallbackUri) {
+        if (pendingAuthCallbackUri != null && api != null) showEnterpriseLogin = true
     }
 
     // Pairing or trusting worked: back to the screen pairing was opened over, else (first start) to Home; the toast says so.
@@ -1716,10 +1716,10 @@ internal fun SpoolwardenApp(
                 }
             },
         )
-        LaunchedEffect(pendingSamlUri) {
-            val uri = pendingSamlUri ?: return@LaunchedEffect
-            samlCallbackUri.value = null
-            loginVm.handleSamlCallback(uri) {
+        LaunchedEffect(pendingAuthCallbackUri) {
+            val uri = pendingAuthCallbackUri ?: return@LaunchedEffect
+            authCallbackUri.value = null
+            loginVm.handleAuthCallback(uri) {
                 showEnterpriseLogin = false
             }
         }

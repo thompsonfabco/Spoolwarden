@@ -307,6 +307,8 @@ def cmd_run(dirs: store.AppDirs, appdata: Path | None, quiet: bool,
                                      "refused", role=role)
                     return _fail(dirs, echo, f"the Hub no longer accepts this PC (unpaired?); run '{APP} pair'",
                                  "refused", role=role)
+                if e.is_db_unavailable:
+                    return _fail(dirs, echo, e.message or client.ENT_DB_UNAVAILABLE_MSG, "unavailable", role=role)
                 return _fail(dirs, echo, str(e), "server", cfg, token, role=role)
             except client.Offline as e:  # the PC is away from home, the Hub is off: try next run
                 store.log(dirs, f"warning: {e}")
@@ -651,7 +653,7 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def _loopback_sso_login(cfg: dict, cl: client.Client, timeout: float = 120.0) -> dict:
+def _loopback_browser_login(cfg: dict, cl: client.Client, timeout: float = 120.0) -> dict:
     import http.server
     import secrets
     import threading
@@ -700,7 +702,7 @@ def _loopback_sso_login(cfg: dict, cl: client.Client, timeout: float = 120.0) ->
     redirect_uri = f"http://127.0.0.1:{port}/callback"
     host = cfg["host"]
     hub_port = cfg.get("port", client.DEFAULT_PORT)
-    auth_url = (f"https://{_at(host, hub_port)}/auth/saml/login?"
+    auth_url = (f"https://{_at(host, hub_port)}/auth/client-login?"
                 + urllib.parse.urlencode({"redirect_uri": redirect_uri,
                                           "code_challenge": challenge,
                                           "code_challenge_method": "S256",
@@ -709,19 +711,25 @@ def _loopback_sso_login(cfg: dict, cl: client.Client, timeout: float = 120.0) ->
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:
-        _out(f"Opening browser for SSO sign-in: {auth_url}")
+        _out(f"Opening browser to sign in: {auth_url}")
         webbrowser.open(auth_url)
         if not done.wait(timeout):
-            raise client.ApiError(408, "timeout", "SSO sign-in timed out")
+            raise client.ApiError(408, "timeout", "Browser sign-in timed out")
     finally:
         srv.shutdown()
         srv.server_close()
     if result_box.get("error") or not result_box.get("code"):
-        raise client.ApiError(401, "sso_failed", result_box.get("error") or "no authorization code received")
+        err_code = result_box.get("error") or ""
+        if err_code == client.ENT_DB_UNAVAILABLE_CODE:
+            raise client.ApiError(503, client.ENT_DB_UNAVAILABLE_CODE, client.ENT_DB_UNAVAILABLE_MSG)
+        raise client.ApiError(401, "login_failed", err_code or "no authorization code received")
     return cl.exchange_pkce(result_box["code"], verifier)
 
 
-def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = False) -> int:
+_loopback_sso_login = _loopback_browser_login
+
+
+def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = False, browser: bool = False) -> int:
     import getpass
     dirs.ensure()
     cfg = store.load_config(dirs)
@@ -731,17 +739,25 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
     cl = client.Client(cfg, None)
     try:
         ent = cl.enterprise_info()
-    except (client.Offline, client.CertChanged, client.ApiError) as e:
+    except client.ApiError as e:
+        if e.is_db_unavailable:
+            _out(e.message or client.ENT_DB_UNAVAILABLE_MSG)
+            return 1
+        _out(f"Could not reach Hub: {e}")
+        return 1
+    except (client.Offline, client.CertChanged) as e:
         _out(f"Could not reach Hub: {e}")
         return 1
     if not ent.get("enabled"):
         _out("Enterprise authentication is not enabled on this Hub.")
         return 1
     methods = ent.get("methods") or []
-    use_sso = sso or (username is None and "saml" in methods and "local" not in methods and "ldap" not in methods)
+    use_browser = browser or sso or (
+        username is None and bool(methods) and "local" not in methods and "ldap" not in methods
+    )
     try:
-        if use_sso:
-            res = _loopback_sso_login(cfg, cl)
+        if use_browser:
+            res = _loopback_browser_login(cfg, cl)
         else:
             user = username or _ask("Username: ").strip()
             if not user:
@@ -753,6 +769,12 @@ def cmd_login(dirs: store.AppDirs, username: str | None = None, sso: bool = Fals
         _out(f"Could not reach Hub: {e}")
         return 1
     except client.ApiError as e:
+        if e.is_db_unavailable:
+            _out(e.message or client.ENT_DB_UNAVAILABLE_MSG)
+            return 1
+        if e.code == "admins_local_only":
+            _out(e.message or "Administrator accounts must sign in with a local account.")
+            return 1
         _out(f"Sign-in failed: {e}")
         return 1
     u = res.get("user") or {}
@@ -776,9 +798,10 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True, metavar="{" + cmds + "}")
     pr = sub.add_parser("pair", help="pair this PC with the Hub (paste the link from 'sudo spoolwarden pair --pc')")
     pr.add_argument("--secondary", action="store_true", help="pair this PC as a secondary (pull-only) PC")
-    lg = sub.add_parser("login", help="sign in with an Enterprise user account (local/LDAP or SSO)")
+    lg = sub.add_parser("login", help="sign in with an Enterprise user account (password or browser)")
     lg.add_argument("--username", help="username for local/LDAP sign-in")
-    lg.add_argument("--sso", action="store_true", help="sign in via browser SSO (SAML PKCE)")
+    lg.add_argument("--browser", action="store_true", help="sign in with browser (supports MFA, LDAP, SAML, and OIDC)")
+    lg.add_argument("--sso", action="store_true", help="alias for --browser")
     r = sub.add_parser("run", help="run one sync now (the scheduled task runs this every 10 minutes)")
     r.add_argument("--quiet", action="store_true", help="print nothing (the log still gets every line)")
     r.add_argument("--secondary", action="store_true", help="run in secondary (pull-only) mode")
@@ -825,7 +848,7 @@ def main(argv: list[str] | None = None) -> int:
         dirs.ensure()
         return cmd_pair(dirs, appdata, layout, secondary=args.secondary)
     if args.cmd == "login":
-        return cmd_login(dirs, username=args.username, sso=args.sso)
+        return cmd_login(dirs, username=args.username, sso=args.sso, browser=args.browser)
     if args.cmd == "run":
         return cmd_run(dirs, appdata, args.quiet, layout, secondary=args.secondary)
     if args.cmd == "watch":

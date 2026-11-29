@@ -18,6 +18,22 @@ _KIND_LABELS = {
 }
 _LABEL_TO_KIND = {v: k for k, v in _KIND_LABELS.items()}
 _BASE_TITLE = "Spoolwarden Slicer Sync — Configuration"
+BROWSER_SIGNIN_LABEL = "Sign in with browser"
+
+
+def _format_auth_error(exc: Exception) -> str:
+    from fksync import client
+    if isinstance(exc, client.ApiError):
+        if exc.is_db_unavailable:
+            return exc.message or client.ENT_DB_UNAVAILABLE_MSG
+        if exc.code == "admins_local_only":
+            return exc.message or "Administrator accounts must sign in with a local account."
+        if exc.code == "mfa_required":
+            return exc.message or "Multi-factor authentication code required."
+        if exc.code == "password_change_required":
+            return exc.message or "You must change your password before signing in."
+        return exc.message or str(exc)
+    return str(exc)
 
 
 class ConfigController:
@@ -450,24 +466,24 @@ def run_gui(controller: ConfigController) -> int:
                     res = client.Client(cfg, None).login_password(uname, pw)
                     root.after(0, lambda: _finish_auth(res))
                 except Exception as exc:  # noqa: BLE001
-                    root.after(0, lambda msg=str(exc): err_var.set(msg))
+                    root.after(0, lambda msg=_format_auth_error(exc): err_var.set(msg))
             threading.Thread(target=_work, daemon=True).start()
 
-        def _do_sso() -> None:
-            err_var.set("Opening browser for SSO...")
+        def _do_browser() -> None:
+            err_var.set("Opening browser to sign in...")
             def _work() -> None:
                 from fksync import __main__ as cli_main, client
                 try:
-                    res = cli_main._loopback_sso_login(cfg, client.Client(cfg, None))
+                    res = cli_main._loopback_browser_login(cfg, client.Client(cfg, None))
                     root.after(0, lambda: _finish_auth(res))
                 except Exception as exc:  # noqa: BLE001
-                    root.after(0, lambda msg=str(exc): err_var.set(msg))
+                    root.after(0, lambda msg=_format_auth_error(exc): err_var.set(msg))
             threading.Thread(target=_work, daemon=True).start()
 
         btns = ttk.Frame(frm)
         btns.grid(row=3, column=0, columnspan=2, sticky="e", pady=(8, 0))
         ttk.Button(btns, text="Sign In", command=_do_pw).pack(side="left", padx=(0, 6))
-        ttk.Button(btns, text="Sign in with SSO", command=_do_sso).pack(side="left", padx=(0, 6))
+        ttk.Button(btns, text=BROWSER_SIGNIN_LABEL, command=_do_browser).pack(side="left", padx=(0, 6))
         ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="left")
 
     sync_btn.configure(command=on_sync_now)

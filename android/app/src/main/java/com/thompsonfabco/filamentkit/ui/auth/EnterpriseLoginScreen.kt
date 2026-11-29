@@ -38,7 +38,7 @@ import com.thompsonfabco.filamentkit.R
 import com.thompsonfabco.filamentkit.ui.theme.SpoolwardenTheme
 
 /**
- * Sign-in screen for Enterprise Hubs: supports Local/LDAP credentials and Chrome Custom Tab SAML PKCE.
+ * Sign-in screen for Enterprise Hubs: supports direct username/password and generic Chrome Custom Tab PKCE browser hand-off.
  */
 @Composable
 fun EnterpriseLoginScreen(
@@ -59,7 +59,21 @@ fun EnterpriseLoginScreen(
 
     val methods = state.capabilities.methods
     val showPasswordForm = methods.isEmpty() || "local" in methods || "ldap" in methods
-    val showSsoButton = "saml" in methods
+    val launchBrowserSignIn = {
+        val url = viewModel.buildBrowserAuthUrl(hubBaseUrl)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            putExtras(
+                Bundle().apply {
+                    putBinder("android.support.customtabs.extra.SESSION", null)
+                },
+            )
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            viewModel.reportError(context.getString(R.string.ent_signin_failed))
+        }
+    }
 
     val space = SpoolwardenTheme.space
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
@@ -130,29 +144,26 @@ fun EnterpriseLoginScreen(
                         Text(stringResource(R.string.ent_signin_submit))
                     }
                 }
-            }
-            if (showSsoButton) {
                 Spacer(Modifier.height(space.s3))
                 OutlinedButton(
-                    onClick = {
-                        val url = viewModel.buildSamlAuthUrl(hubBaseUrl)
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                            putExtras(
-                                Bundle().apply {
-                                    putBinder("android.support.customtabs.extra.SESSION", null)
-                                },
-                            )
-                        }
-                        try {
-                            context.startActivity(intent)
-                        } catch (_: ActivityNotFoundException) {
-                            viewModel.reportError(context.getString(R.string.ent_signin_failed))
-                        }
-                    },
+                    onClick = launchBrowserSignIn,
                     enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(stringResource(R.string.ent_signin_sso))
+                    Text(stringResource(R.string.ent_auth_browser_signin_btn))
+                }
+            } else {
+                Spacer(Modifier.height(space.s4))
+                Button(
+                    onClick = launchBrowserSignIn,
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (state.busy) {
+                        CircularProgressIndicator(strokeWidth = 2.dp)
+                    } else {
+                        Text(stringResource(R.string.ent_auth_browser_signin_btn))
+                    }
                 }
             }
         }

@@ -10,7 +10,7 @@ import urllib.request
 import pytest
 
 from fksync import __main__ as cli
-from fksync import client, store
+from fksync import client, config_gui, store
 from tls_helper import TlsServer, make_cert
 
 DEVICE_TOKEN = "fk_dev_" + "d" * 32
@@ -224,9 +224,10 @@ def test_cmd_login_sso_loopback_pkce(tmp_path, monkeypatch, capsys):
             seen_exchange.update(payload)
             return 200, "application/json", {
                 "token": USER_TOKEN,
-                "user": {"username": "sso-alice"},
+                "user": {"id": "usr_0123456789abcdef", "username": "sso-alice"},
                 "role": "admin",
                 "permissions": ["presets:write"],
+                "must_change_password": False,
             }
         return 404, "application/json", {}
 
@@ -235,6 +236,7 @@ def test_cmd_login_sso_loopback_pkce(tmp_path, monkeypatch, capsys):
     def fake_open(url):
         parsed = urllib.parse.urlparse(url)
         qs = urllib.parse.parse_qs(parsed.query)
+        opened["path"] = parsed.path
         opened["qs"] = qs
         redirect_uri = qs["redirect_uri"][0]
 
@@ -242,7 +244,7 @@ def test_cmd_login_sso_loopback_pkce(tmp_path, monkeypatch, capsys):
             state = qs["state"][0]
             assert state
             with urllib.request.urlopen(
-                f"{redirect_uri}?code=saml-auth-code&state={state}"
+                f"{redirect_uri}?code=client-auth-code&state={state}"
             ) as resp:
                 resp.read()
 
@@ -258,7 +260,9 @@ def test_cmd_login_sso_loopback_pkce(tmp_path, monkeypatch, capsys):
         out = capsys.readouterr().out
         assert "Signed in as sso-alice" in out
 
-    assert seen_exchange["code"] == "saml-auth-code"
+    assert opened["path"] == "/auth/client-login"
+    assert opened["qs"]["client_type"] == ["pc-sync"]
+    assert seen_exchange["code"] == "client-auth-code"
     verifier = seen_exchange["code_verifier"]
     expected_challenge = base64.urlsafe_b64encode(
         hashlib.sha256(verifier.encode("ascii")).digest()
@@ -271,6 +275,137 @@ def test_cmd_login_sso_loopback_pkce(tmp_path, monkeypatch, capsys):
         "role": "admin",
         "permissions": ["presets:write"],
     }
+
+
+@pytest.mark.parametrize(
+    "methods,browser_flag",
+    [
+        (["oidc"], False),
+        (["local", "ldap"], True),
+    ],
+)
+def test_cmd_login_generic_client_login_for_oidc_and_local_browser(tmp_path, monkeypatch, capsys, methods, browser_flag):
+    cert, key, fp = make_cert(tmp_path / "cert")
+    seen_exchange = {}
+
+    def respond(method, path, body):
+        if path == "/api/info":
+            return 200, "application/json", {
+                "name": "fk-hub", "api": 1,
+                "enterprise": {"enabled": True, "login_required": True, "methods": methods},
+            }
+        if path == "/api/auth/exchange":
+            seen_exchange.update(json.loads(body))
+            return 200, "application/json", {
+                "token": USER_TOKEN,
+                "user": {"id": "usr_abcdef0123456789", "username": "browser-user"},
+                "role": "operator",
+                "permissions": ["presets:read"],
+                "must_change_password": False,
+            }
+        return 404, "application/json", {}
+
+    opened = {}
+
+    def fake_open(url):
+        parsed = urllib.parse.urlparse(url)
+        qs = urllib.parse.parse_qs(parsed.query)
+        opened["path"] = parsed.path
+        opened["qs"] = qs
+        redirect_uri = qs["redirect_uri"][0]
+        state = qs["state"][0]
+
+        def send_callback():
+            with urllib.request.urlopen(f"{redirect_uri}?code=pkce-generic-code&state={state}") as resp:
+                resp.read()
+
+        threading.Thread(target=send_callback, daemon=True).start()
+        return True
+
+    monkeypatch.setattr("webbrowser.open", fake_open)
+
+    with TlsServer(cert, key, respond=respond) as srv:
+        dirs = _paired_dirs(tmp_path, srv, fp)
+        rc = cli.cmd_login(dirs, browser=browser_flag)
+        assert rc == 0
+        assert "Signed in as browser-user" in capsys.readouterr().out
+
+    assert opened["path"] == "/auth/client-login"
+    assert opened["qs"]["code_challenge_method"] == ["S256"]
+    assert opened["qs"]["client_type"] == ["pc-sync"]
+    assert seen_exchange["code"] == "pkce-generic-code"
+    assert store.load_user_session(dirs)["token"] == USER_TOKEN
+
+
+def test_ent_db_unavailable_503_keeps_token_and_reports_message(tmp_path, monkeypatch, capsys):
+    cert, key, fp = make_cert(tmp_path / "cert")
+    mode = {"route": "state"}
+
+    def respond(method, path, body):
+        if mode["route"] == "info" and path == "/api/info":
+            return 503, "application/json", {"error": "ent_db_unavailable"}
+        if path == "/api/info":
+            return 200, "application/json", {
+                "name": "fk-hub", "api": 1,
+                "enterprise": {"enabled": True, "login_required": True, "methods": ["local", "oidc"]},
+            }
+        if path == "/api/sync/state":
+            return 503, "application/json", {"error": "ent_db_unavailable"}
+        if path == "/api/auth/login":
+            return 503, "application/json", {"error": "ent_db_unavailable"}
+        return 404, "application/json", {}
+
+    with TlsServer(cert, key, respond=respond) as srv:
+        dirs = _paired_dirs(tmp_path, srv, fp)
+        saved_session = {
+            "token": USER_TOKEN,
+            "username": "alice",
+            "role": "operator",
+            "permissions": ["presets:read"],
+        }
+        store.save_user_session(dirs, saved_session)
+
+        # Client surfaces 503 ent_db_unavailable with the unavailable banner message
+        cl = client.Client({"host": srv.host, "port": srv.port, "fp": fp, "ips": []}, USER_TOKEN, timeout=5)
+        with pytest.raises(client.ApiError) as ei:
+            cl.state()
+        assert ei.value.status == 503
+        assert ei.value.code == "ent_db_unavailable"
+        assert ei.value.is_db_unavailable is True
+        assert ei.value.message == client.ENT_DB_UNAVAILABLE_MSG
+
+        # cmd_run keeps the stored user session token when Hub returns 503 ent_db_unavailable
+        appdata = tmp_path / "appdata"
+        user_dir = appdata / "BambuStudio" / "user" / "12345" / "filament" / "base"
+        user_dir.mkdir(parents=True)
+        monkeypatch.setattr("fksync.studio.running", lambda: False)
+        monkeypatch.setattr("fksync.studio.orca_running", lambda: False)
+        rc_run = cli.cmd_run(dirs, appdata, quiet=False)
+        assert rc_run == 1
+        assert client.ENT_DB_UNAVAILABLE_MSG in capsys.readouterr().out
+        assert store.load_user_session(dirs) == saved_session
+
+        # cmd_login hitting 503 ent_db_unavailable on /api/auth/login keeps stored token and prints message
+        monkeypatch.setattr("getpass.getpass", lambda _prompt="": "pw123")
+        rc_pw = cli.cmd_login(dirs, username="alice")
+        assert rc_pw == 1
+        assert client.ENT_DB_UNAVAILABLE_MSG in capsys.readouterr().out
+        assert store.load_user_session(dirs) == saved_session
+
+        # cmd_login hitting 503 ent_db_unavailable on /api/info keeps stored token and prints message
+        mode["route"] = "info"
+        rc_info = cli.cmd_login(dirs, username="alice")
+        assert rc_info == 1
+        assert client.ENT_DB_UNAVAILABLE_MSG in capsys.readouterr().out
+        assert store.load_user_session(dirs) == saved_session
+
+    # Tkinter config GUI label and error formatting for 503 ent_db_unavailable & 403 admins_local_only
+    assert config_gui.BROWSER_SIGNIN_LABEL == "Sign in with browser"
+    assert config_gui._format_auth_error(client.ApiError(503, "ent_db_unavailable", "")) == client.ENT_DB_UNAVAILABLE_MSG
+    assert (
+        config_gui._format_auth_error(client.ApiError(403, "admins_local_only", ""))
+        == "Administrator accounts must sign in with a local account."
+    )
 
 
 def test_cmd_unpair_clears_user_session(tmp_path, capsys):
