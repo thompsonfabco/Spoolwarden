@@ -558,20 +558,9 @@ def _unsigned_assertion_b64(issuer: str, in_response_to: str) -> str:
 
 
 def _saml_signature_faked(monkeypatch):
-    """The signature step is not under test: signxml is replaced by a pass-through, and where lxml is not installed
-    the standard library parser stands in for it (the checks after the signature use only find/attrib/text)."""
-    try:
-        import lxml.etree  # noqa: F401
-    except ImportError:
-        import xml.etree.ElementTree as ET
-
-        fake_lxml = types.ModuleType("lxml")
-        fake_etree = types.ModuleType("lxml.etree")
-        fake_etree.XMLParser = lambda **kw: None
-        fake_etree.fromstring = lambda raw, parser=None: ET.fromstring(raw)
-        fake_lxml.etree = fake_etree
-        monkeypatch.setitem(sys.modules, "lxml", fake_lxml)
-        monkeypatch.setitem(sys.modules, "lxml.etree", fake_etree)
+    """The signature step is not under test: the signature check is a pass-through. lxml is the real one (the enterprise
+    extra: missing, the test fails, never a stand-in, F-083)."""
+    import lxml.etree  # noqa: F401
     if "signxml" not in sys.modules:
         fake = types.ModuleType("signxml")
         fake.XMLVerifier = object

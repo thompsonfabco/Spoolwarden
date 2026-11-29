@@ -628,12 +628,9 @@ def test_saml_signed_authn_request_and_idp_certs_rollover():
     certs = saml_auth._idp_certs({"idp_certs_pem": ["CERT_A", "CERT_B", "CERT_A"], "idp_cert_pem": "CERT_C"})
     assert certs == ["CERT_A", "CERT_B", "CERT_C"]
 
-    # If signxml is installed, verify process_acs_response accepts an assertion signed by secondary cert
-    try:
-        import signxml  # noqa: F401
-        import lxml.etree  # noqa: F401
-    except ImportError:
-        return
+    # process_acs_response accepts an assertion signed by the secondary cert (the enterprise extra: missing, it fails)
+    import signxml  # noqa: F401
+    import lxml.etree  # noqa: F401
     cert1, _ = _generate_self_signed_idp_keypair()
     cert2, key2 = _generate_self_signed_idp_keypair()
     rollover_cfg = {
