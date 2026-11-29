@@ -831,12 +831,12 @@ def test_round8_validate_session_permission_error_and_scim_downgrade_revoke(monk
     def _deny_get_user(_uid):
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr(users, "get_user", _deny_get_user)
-    sess = sessions.validate_session(tok)
-    assert sess is not None
-    assert sess.get("mfa_enrolled") is True
-    assert not sess.get("mfa_enroll_required")
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(users, "get_user", _deny_get_user)
+        sess = sessions.validate_session(tok)
+        assert sess is not None
+        assert sess.get("mfa_enrolled") is True
+        assert not sess.get("mfa_enroll_required")
 
     scim_uname = f"scim_bob_{uuid.uuid4().hex[:6]}"
     su = scim.create_user_from_scim({"userName": scim_uname, "roles": [{"value": "operator"}]})

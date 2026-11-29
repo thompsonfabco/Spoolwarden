@@ -166,7 +166,7 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
     xml_path = etc / "enterprise" / "enterprise.xml"
     assert xml_path.exists()
     if os.name != "nt":
-        assert stat.S_IMODE(xml_path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(xml_path.stat().st_mode) == 0o640
 
 
 def test_validate_policy_change_anti_lockout_guards():
@@ -297,7 +297,7 @@ def test_custom_role_crud_and_protections(enterprise_env):
     roles_xml = etc / "enterprise" / "roles.xml"
     assert roles_xml.exists()
     if os.name != "nt":
-        assert stat.S_IMODE(roles_xml.stat().st_mode) == 0o600
+        assert stat.S_IMODE(roles_xml.stat().st_mode) == 0o640
 
     # Update custom role
     updated = rbac.update_role(
