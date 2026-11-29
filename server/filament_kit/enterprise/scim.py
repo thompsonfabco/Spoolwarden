@@ -11,7 +11,8 @@ from .store.errors import ConstraintViolation, StoreError
 from .store.repos import federation as federation_repo
 from .store.repos import roles as roles_repo
 from .store.repos import users as users_repo
-from .store.types import Tx, UserRecord
+from .store.tx import Tx
+from .store.types import UserRecord
 
 SCIM_USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User"
 SCIM_GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group"
