@@ -228,7 +228,16 @@ fi
 if [ "$WITH_ROOT" -eq 1 ]; then
     SUDO=()
     [ "$(id -u)" -eq 0 ] || SUDO=(sudo -n env "PYTHONPATH=$PYTHONPATH" PYTHONDONTWRITEBYTECODE=1 ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"})
-    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" --basetemp="$RUN/t-root" tests/test_root_links.py
+    # The tests that need real root, in one list: test_root_links.py, and the Enterprise cases collected only in a
+    # run as root (enterprise_no_skip.py fails a root skip on Linux, so a run that is not root leaves them out)
+    ROOT_TESTS=(
+        tests/test_root_links.py
+        tests/test_enterprise_c2_a_rootfs.py::test_f062_root_written_alerts_files_keep_the_state_folders_owner
+        tests/test_enterprise_c2_a_rootfs.py::test_f062_a_folder_of_another_owner_renamed_in_as_events_is_refused
+        "tests/test_enterprise_c2_a_rootfs.py::test_p1_root_commands_and_helper_ops_touch_service_folders_only_through_the_wrappers[real-root]"
+        "tests/test_enterprise_c2_a_rootfs.py::test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers[real-root]"
+    )
+    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
 fi
 if [ "$WITH_KLIPPER" -eq 1 ]; then
     run klipper "$ROOT" bash tools/e2e/klipper.sh
