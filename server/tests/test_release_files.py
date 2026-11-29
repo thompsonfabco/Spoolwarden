@@ -1058,7 +1058,7 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
     script = script.replace("python tools/sign_release.py sign dist/SHA256SUMS", "touch dist/SHA256SUMS.sig")
     dist = tmp_path / "dist"
     dist.mkdir()
-    for f in ("spoolwarden-1.2.3.tar.gz", "filament-kit.apk", "filament-kit-sync-setup-1.2.3.exe",
+    for f in ("spoolwarden-1.2.3.tar.gz", "spoolwarden.apk", "filament-kit-sync-setup-1.2.3.exe",
               "filament-kit-sync-linux-x86_64-1.2.3.tar.gz",
               "bambu_hardware.xml", "klipper_hardware.xml", "fk-printer-pack.tar.gz") + (("library.tar.gz",) if with_library else ()):
         (dist / f).write_bytes(f.encode())
@@ -1080,6 +1080,7 @@ def test_release_workflow_sums_step_runs(tmp_path, with_library):
         assert f in files
     assert "filament-kit-sync-linux-x86_64-1.2.3.tar.gz" in listed     # the Linux PC sync is signed too
     assert "filament-kit-1.2.3.tar.gz" not in listed + files            # the tarball under the new name only
+    assert "spoolwarden.apk" in listed and "filament-kit.apk" not in listed + files     # the APK too
 
 
 # --- final review M12: get.sh on an existing install waits for no printer job, as the updater does ---------------

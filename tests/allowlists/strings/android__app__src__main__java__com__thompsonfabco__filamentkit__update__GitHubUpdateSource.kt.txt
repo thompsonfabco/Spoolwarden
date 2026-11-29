@@ -1,7 +1,7 @@
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | ${}.part | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | ${}/repos/$repo/releases/latest | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | %02x | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
-android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | (?m)^([0-9a-fA-F]{64}) [ *]filament-kit\\.apk\\s*$ | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
+android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | (?m)^([0-9a-fA-F]{64}) [ *](\\S+)\\s*$ | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | .githubusercontent.com | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | APK checksum mismatch | internal ApiError diagnostic; UpdateFailure maps to strings.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | Accept | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
@@ -34,6 +34,7 @@ android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSourc
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | objects.githubusercontent.com | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | offline | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | release-assets.githubusercontent.com | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
+android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | spoolwarden.apk | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | storage | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | tag_name | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | thompsonfabco/Spoolwarden | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
