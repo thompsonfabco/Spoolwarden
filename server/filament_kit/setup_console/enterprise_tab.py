@@ -18,6 +18,7 @@ Setup Console routes (mounted under /setup/api by setup_console/__init__.py):
     POST /enterprise/ldap                     save LDAP configuration
     POST /enterprise/ldap/test                test LDAP connection
     POST /enterprise/ldap/claim               re-key the LDAP accounts of a renamed directory host (F-120)
+    POST /enterprise/ldap/sync                run one LDAP sync pass; confirm=true applies a stopped pass (F-070)
     POST /enterprise/saml                     save SAML configuration
     POST /enterprise/saml/idp-metadata        import SAML IdP metadata
     POST /enterprise/saml/sp-key              generate SAML SP keypair
@@ -130,13 +131,14 @@ def _rate_limit_reply(page, request: Request, bucket: str, *, record: bool) -> J
 
 def _drop_consents(user_id: str, sid: str) -> int:
     """A back-channel logout also ends the client sign-ins still waiting on their consent page: those of the provider
-    session `sid` (of `user_id` when the token named one), or with no sid every one of `user_id`."""
+    session `sid` (of `user_id` when the token named one, with that user's sign-ins that carry no sid), or with no
+    sid every one of `user_id`."""
     if not sid and not user_id:
         return 0
     with _CONSENT_LOCK:
         gone = [k for k, rec in _CONSENT.items()
                 if (not user_id or str(rec["user"].get("id") or "") == user_id)
-                and (not sid or str((rec.get("pkce_kw") or {}).get("oidc_sid") or "") == sid)]
+                and (not sid or str((rec.get("pkce_kw") or {}).get("oidc_sid") or "") in ({sid, ""} if user_id else {sid}))]
         for k in gone:
             del _CONSENT[k]
     return len(gone)
@@ -1066,6 +1068,22 @@ def routes(page) -> list[tuple]:
         page.audit(request, f"enterprise LDAP accounts of {from_host} claimed for the configured directory")
         return {"ok": True, "claimed": [u["username"] for u in claimed]}
 
+    async def ldap_sync(request, body):
+        """The page's form of `spoolwarden enterprise ldap-sync [--confirm]`: one pass now; `confirm` applies the
+        removals the share guard stopped."""
+        demo.stop()
+        caller = getattr(request.state, "enterprise_user", None)
+        if caller is not None and (caller.get("role") or "").strip().lower() != "administrator":
+            raise Refused(403, "Administrator role required")
+        confirm = _bool_field(body, "confirm") is True
+        from ..enterprise import scheduler
+        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        res = await anyio.to_thread.run_sync(lambda: scheduler.ldap_sync_pass(pol, confirm=confirm))
+        _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"},
+              {"provider": "ldap", "action": f"{'sync_confirmed' if confirm else 'sync_run'}:{res['gone']}/{res['checked']}"})
+        page.audit(request, "enterprise LDAP sync " + ("confirmed" if confirm else "run"))
+        return {"ok": True, **res}
+
     async def saml_save(request, body):
         demo.stop()
         caller = getattr(request.state, "enterprise_user", None)
@@ -1764,6 +1782,7 @@ def routes(page) -> list[tuple]:
         ("/enterprise/ldap", w(ldap_save), "POST"),
         ("/enterprise/ldap/test", w(ldap_test), "POST"),
         ("/enterprise/ldap/claim", w(ldap_claim), "POST"),
+        ("/enterprise/ldap/sync", w(ldap_sync), "POST"),
         ("/enterprise/saml", w(saml_save), "POST"),
         ("/enterprise/saml/idp-metadata", w(saml_idp_metadata), "POST"),
         ("/enterprise/saml/sp-key", w(saml_sp_key), "POST"),

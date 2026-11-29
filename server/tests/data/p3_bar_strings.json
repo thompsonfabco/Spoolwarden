@@ -1,0 +1,508 @@
+{
+ "address_texts.py::clean_line": {
+  "reason": "regular expression",
+  "values": [
+   "\u001b\\[[0-?]*[ -/]*[@-~]|\u001b\\][^\u0007\u001b]*(?:\u0007|\u001b\\\\)?|\u001b[@-Z\\\\-_]"
+  ]
+ },
+ "alerts_api.py::<module>": {
+  "reason": "column titles of a command-line table",
+  "values": [
+   "Key|Alert|Events|State",
+   "Id|Time|Kind|Subject|What",
+   "Spool|Filament|Left|Location|Stock"
+  ]
+ },
+ "alerts_cli.py::add_parsers": {
+  "reason": "command-line usage text",
+  "values": [
+   "type|running-low|storage-warning",
+   "on|off|number",
+   "ID|TIME"
+  ]
+ },
+ "alerts_cli.py::cmd_list": {
+  "reason": "column title separator of a table",
+  "values": [
+   "|"
+  ]
+ },
+ "alerts_cli.py::cmd_set": {
+  "reason": "command-line usage text",
+  "values": [
+   " on|off"
+  ]
+ },
+ "alerts_cli.py::follow": {
+  "reason": "column title separator of a table",
+  "values": [
+   "|"
+  ]
+ },
+ "alerts_cli.py::run_spools": {
+  "reason": "column title separator of a table",
+  "values": [
+   "|"
+  ]
+ },
+ "alerts_cli.py::show": {
+  "reason": "column title separator of a table",
+  "values": [
+   "|"
+  ]
+ },
+ "backup.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\\d{8}-\\d{4}(-\\d+)?-v\\d+\\.\\d+\\.\\d+\\.zip(\\.enc)?"
+  ]
+ },
+ "backup.py::_who": {
+  "reason": "regular expression",
+  "values": [
+   "[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}|\\d{1,10}|"
+  ]
+ },
+ "bridge/calib3mf.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "running (?:r?'(?:[^'\\\\]|\\\\.)*'|r?\\\"(?:[^\\\"\\\\]|\\\\.)*\\\")"
+  ]
+ },
+ "bridge/calib3mf.py::gcode": {
+  "reason": "type annotation in a string",
+  "values": [
+   "Project | None"
+  ]
+ },
+ "bridge/camera.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "[A-Za-z0-9_-]{1,64}\\.(ts|m3u8)"
+  ]
+ },
+ "bridge/connection.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "verify|auth|permission|denied|developer"
+  ]
+ },
+ "bridge/hardware.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "\\s*(?:(\\d+)|(id|tray)(?![A-Za-z0-9_])|(<<|[+\\-*()]))"
+  ]
+ },
+ "bridge/klipper/hardware.py::say": {
+  "reason": "regular expression",
+  "values": [
+   "[A-Za-z]+|\\d+"
+  ]
+ },
+ "bridge/printer_report.py::_label_shape": {
+  "reason": "regular expression alternation",
+  "values": [
+   "|",
+   ")[A-Z]{1,3}[1-9]?|",
+   "|Ext-\\d{1,3})"
+  ]
+ },
+ "bridge/usage.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "\\d{4}-(?:0[1-9]|1[0-2])\\.xml"
+  ]
+ },
+ "cli.py::<module>": {
+  "reason": "command table text (Markdown, escaped bars)",
+  "values": [
+   "`printer lane-data <printer> auto\\|on\\|off`",
+   "`spools [<words>] [--sealed \\| --opened \\| --loaded \\| --low \\| --checked-out]`",
+   "`spool move <n> <location\\|auto> [-y]`",
+   "`spool label <number>... [--size 62x29\\|50x30\\|a4-63x34\\|a4-70x37\\|letter-66x25] --out <file.svg>`",
+   "`events [--since ID\\|TIME] [--kind PREFIX] [--follow]`",
+   "`pair [--slicer-sync \\| --weigh-station] [--text] [--no-wait]`",
+   "`presets updates (--line ID \\| --all)`",
+   "`presets accept-updates (--line ID \\| --all)`",
+   "`locations add <name> [--type bulk\\|containers] [--limit N] [--count N] [--takes any\\|none\\|MATERIALS] [--overflow]`",
+   "`locations move <name> (--first \\| --last \\| --before <other>)`",
+   "`alerts set <type> on\\|off`",
+   "`label-reader test <photo>... [--engine cloud\\|local]`",
+   "`catalog add <file \\| ->`",
+   "`backup password [--remove \\| --show]`",
+   "`restore <zip> \\| --uploaded [--password-file FILE] [-y]`",
+   "`update [--check \\| --rollback] [--scheduled]`",
+   "`logs [<service>] [--lines 50\\|100\\|200]`",
+   "`help [<command> \\| aliases \\| --markdown]`",
+   "`import spools\\|locations <file> [-y]`",
+   "`status --history [--days 7\\|30]`",
+   "`local-intake install [--tier auto\\|cpu\\|gpu] [--version VERSION] [--planned] [-y]`",
+   "`local-intake update [--tier auto\\|cpu\\|gpu] [--version VERSION] [--planned] [-y]`",
+   "`local-intake share-corrections [on\\|off] [--delete-waiting] [--status]`",
+   "`enterprise devices [--legacy allow\\|block] [--role KIND=ROLE]`",
+   "`enterprise setup-code-fallback on|off [-y]`",
+   "`enterprise egress [--proxy HOST:PORT \\| --no-proxy]`",
+   "modules set server\\|station\\|all-in-one [--server ADDR]",
+   "features setup hub\\|weigh-station\\|hub-with-weigh-station [--hub ADDRESS]"
+  ]
+ },
+ "cli.py::_markdown_table": {
+  "reason": "Markdown table",
+  "values": [
+   " |",
+   "| ",
+   " | "
+  ]
+ },
+ "cli.py::_rec_edit_value": {
+  "reason": "regular expression",
+  "values": [
+   "°\\s*c|c"
+  ]
+ },
+ "cli.py::_top_help": {
+  "reason": "command-line help text",
+  "values": [
+   "Every command: -h  --json  -q/--quiet  --numbered  --color auto|always|never"
+  ]
+ },
+ "cli.py::options": {
+  "reason": "command-line usage text",
+  "values": [
+   "any|none|MATERIALS"
+  ]
+ },
+ "csv_io.py::export_printer_name": {
+  "reason": "regular expression",
+  "values": [
+   "^(\\[[^]]+\\]|[^:]+):\\d+$"
+  ]
+ },
+ "enterprise/egress.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "0x[0-9a-f]*|[0-9]+"
+  ]
+ },
+ "enterprise/oidc_auth.py::_logout_jti_key": {
+  "reason": "replay-store key of a logout token, hashed at once",
+  "values": [
+   "|"
+  ]
+ },
+ "enterprise/siem.py::_cef_escape_header": {
+  "reason": "CEF header escaping",
+  "values": [
+   "|",
+   "\\|"
+  ]
+ },
+ "enterprise/siem.py::_format_payload": {
+  "reason": "CEF header fields",
+  "values": [
+   "CEF:0|ThompsonFab|Spoolwarden|1.0|",
+   "|",
+   "|5|rt="
+  ]
+ },
+ "enterprise/users.py::_is_account_key": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:"
+  ]
+ },
+ "enterprise/users.py::_is_pool_key": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:"
+  ]
+ },
+ "enterprise/users.py::_known_key": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:"
+  ]
+ },
+ "enterprise/users.py::_net": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:",
+   "|net:*"
+  ]
+ },
+ "enterprise/users.py::_net_counter_key": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:",
+   "|net:*"
+  ]
+ },
+ "enterprise/users.py::_net_key": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:"
+  ]
+ },
+ "enterprise/users.py::_overflow_key": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:*"
+  ]
+ },
+ "enterprise/users.py::_prune_lockouts": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:"
+  ]
+ },
+ "enterprise/users.py::clear_user_fails": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:"
+  ]
+ },
+ "enterprise/users.py::refund_attempt": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:*"
+  ]
+ },
+ "enterprise/users.py::remember_network": {
+  "reason": "lockout counter key (account|net:...), never an external id",
+  "values": [
+   "|net:"
+  ]
+ },
+ "firstrun.py::_main": {
+  "reason": "command-line usage text",
+  "values": [
+   "usage: python -I -m filament_kit.firstrun new [name|storage|features ...] | mark name|storage|features"
+  ]
+ },
+ "hub_view.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "[A-Za-z0-9.\\-]{1,253}|\\[[0-9A-Fa-f:.]{2,45}\\]"
+  ]
+ },
+ "hubport.py::_main": {
+  "reason": "command-line usage text",
+  "values": [
+   "usage: python -I -m filament_kit.hubport state PORT | check PORT [change] | next PORT | offer remote|plain | station-offer hub|alone"
+  ]
+ },
+ "intake.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "bundle|\\d+\\s*-?\\s*(pack|pcs|rolls|spools|colou?rs)\\b|(?<![\\d.,])([2-9]|\\d{2})([.,]\\d+)?\\s*kg"
+  ]
+ },
+ "intake.py::_cloud": {
+  "reason": "prompt table separators",
+  "values": [
+   "\n\nCatalog (id | vendor | name | material | net | tare | density | hex | line):\n",
+   "\n\nAmazon filament orders (date | order | ASIN | qty | unit price | seller | title):\n",
+   " | ",
+   " | net ",
+   " | tare ",
+   " | density ",
+   " | line "
+  ]
+ },
+ "intake.py::_orders_text": {
+  "reason": "prompt table separators",
+  "values": [
+   " | ",
+   " | qty ",
+   " | $"
+  ]
+ },
+ "inventory.py::_new_filament": {
+  "reason": "Spoolman comment separator",
+  "values": [
+   " | "
+  ]
+ },
+ "inventory.py::_write_items": {
+  "reason": "Spoolman comment separator",
+  "values": [
+   " | "
+  ]
+ },
+ "inventory.py::link_tag": {
+  "reason": "characters stripped from a comment",
+  "values": [
+   " |;."
+  ]
+ },
+ "inventory.py::open_spool": {
+  "reason": "characters stripped from a comment",
+  "values": [
+   " |;."
+  ]
+ },
+ "klipper_cli.py::pack_info": {
+  "reason": "shell pipe in a printed command",
+  "values": [
+   "\" | sha256sum -c - && tar xzf "
+  ]
+ },
+ "languages.py::strings_js": {
+  "reason": "JavaScript || operator",
+  "values": [
+   "window.SW_TEXT = Object.freeze(Object.assign({}, window.SW_TEXT || {}, "
+  ]
+ },
+ "library.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "http://(127\\.0\\.0\\.1|localhost):\\d{1,5}/.*",
+   "/[^/]+/[^/]+/releases/(?:latest/download|download/[^/]+)/[^/]+"
+  ]
+ },
+ "library.py::build_entry": {
+  "reason": "type annotation in a string",
+  "values": [
+   "Library | None"
+  ]
+ },
+ "locations_cli.py::_open_plan": {
+  "reason": "type annotation in a string",
+  "values": [
+   "_Plan | int"
+  ]
+ },
+ "profiles/builds.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "[<>:\"|?*\\x00-\\x1f\\x7f]"
+  ]
+ },
+ "profiles/generate.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "[<>:\"/\\\\|?*\\x00-\\x1f\\x7f]"
+  ]
+ },
+ "profiles/generate.py::build_all": {
+  "reason": "type annotation in a string",
+  "values": [
+   "OrcaTarget | None"
+  ]
+ },
+ "profiles/statexml.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?",
+   "-?(?:0|[1-9][0-9]*)"
+  ]
+ },
+ "profiles/values.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "^.*?\\b(PLA\\+? 2\\.0|PETG|PLA\\+?|TPU|ABS|ASA|PC|PA|CF|GF|72D|HS|Silk|Matte|Wood|Glow|Metal|Marble|Meta)(?![A-Za-z0-9+])\\s*",
+   "-(CF|GF)\\b|CF\\d|GF\\d"
+  ]
+ },
+ "reader_tokens.py::readers": {
+  "reason": "type annotation in a string",
+  "values": [
+   "TokenStore | None",
+   "SeenStore | None"
+  ]
+ },
+ "reader_tokens.py::record_seen": {
+  "reason": "type annotation in a string",
+  "values": [
+   "TokenStore | None",
+   "SeenStore | None"
+  ]
+ },
+ "reader_tokens.py::render_tokens": {
+  "reason": "comment text of a generated file",
+  "values": [
+   "<!-- Spoolwarden reader tokens: sha256 of each token (the tokens themselves are not kept). Change with: spoolwarden reader token | tokens | revoke -->"
+  ]
+ },
+ "redact.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "\\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+(?:local|localdomain|lan|home|internal|arpa|example)\\b(?::\\d{1,5})?",
+   "\\b(?:user[_-]?id|uid)\\b[=:\\s\\\"']+[^\\s&\\\"']+|\\b\\d{9,}\\b",
+   "\\b(?:authorization[=:\\s\\\"']+(?:bearer\\s+)?|bearer[=:\\s\\\"']+|(?:token|password|passwd|secret|access_code|api_?key|backup_?password|passphrase|pairing_?code|setup_?code|x-setup-code)\\s*[=:]\\s*)[^\\s&\\\"']+",
+   "\\b(?:sk-ant-[\\w-]+|gh[pousr]_\\w+|github_pat_\\w+)"
+  ]
+ },
+ "release.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)"
+  ]
+ },
+ "report.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "(?:password|passwd|secret|token|key|code|passphrase|auth|url|host|ip|allow|serial|email|user_id|uid)"
+  ]
+ },
+ "report.py::_checks_section": {
+  "reason": "report line separator",
+  "values": [
+   " | Fix: "
+  ]
+ },
+ "setup_helper.py::_pw_stamp": {
+  "reason": "password stamp of a root-held account (never an external id)",
+  "values": [
+   "|"
+  ]
+ },
+ "spoken.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "[A-Za-z]+|\\+|[-/]"
+  ]
+ },
+ "station/panel_flash.py::flash": {
+  "reason": "log line separator",
+  "values": [
+   " | "
+  ]
+ },
+ "updates.py::_restore": {
+  "reason": "shell pipe in a printed command",
+  "values": [
+   "curl -fsSL <get.sh url> | sudo bash -s -- --version "
+  ]
+ },
+ "web/intake_app.py::_app_name": {
+  "reason": "regular expression",
+  "values": [
+   "^\\s*\"app_name\":\\s*(\"(?:[^\"\\\\]|\\\\.)*\")"
+  ]
+ },
+ "web/intake_app.py::block": {
+  "reason": "regular expression",
+  "values": [
+   "^\\s*--(bg|surface):\\s*(#[0-9a-fA-F]{3,8});"
+  ]
+ },
+ "web/printers_app.py::<module>": {
+  "reason": "regular expression",
+  "values": [
+   "[A-Za-z0-9_-]{1,64}\\.(ts|m3u8)"
+  ]
+ },
+ "web/slots.py::kit_label": {
+  "reason": "regular expression",
+  "values": [
+   "(?i)EXT(?:ERNAL)?(?:[\\s_-]*(L|LEFT|R|RIGHT))?"
+  ]
+ },
+ "web/slots.py::parse_slot": {
+  "reason": "regular expression",
+  "values": [
+   "EXT(?:ERNAL)?[\\s_-]*(L|LEFT|R|RIGHT)"
+  ]
+ }
+}

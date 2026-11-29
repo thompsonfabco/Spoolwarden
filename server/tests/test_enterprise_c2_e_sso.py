@@ -319,44 +319,85 @@ def test_f070_real_ldap3_says_no_such_object_for_a_gone_dn(monkeypatch):
         ldap_auth.sync_user_status("nobody", LDAP_CFG, bind_pw="svc-pw")
 
 
-_REGEX_RECEIVER = re.compile(r"^(re|_?[A-Z][A-Z0-9_]*)$")
+_LDAP_ONLY = "enterprise/ldap_auth.py"
+_LDAP_SEARCHERS = {(_LDAP_ONLY, "_search"), (_LDAP_ONLY, "_entry_at_dn"), (_LDAP_ONLY, "lookup_only")}
+# other places where the word "search" is a string: each with its reason
+_P5_SEARCH_WORDS = {("setup_page.py", "_home_domains"): 'the "search" line of resolv.conf'}
+_LDAP_PRIVATE = {"_open_connection", "_import_ldap3", "_build_server"}
 
 
-def _p5_unchecked(trees) -> set[tuple[str, str]]:
+def _compiled_patterns(trees) -> set[str]:
+    """Names bound at module level to re.compile(...) anywhere in the package (a `.search` on one is a regex)."""
+    out = set()
+    for _rel, tree, _owner in trees:
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "compile"
+                    and getattr(node.value.func.value, "id", "") == "re"):
+                out.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return out
+
+
+def _p5_findings(trees) -> set[tuple[str, str]]:
+    """By construction (DECISIONS E20e): only ldap_auth imports ldap3 (import, from-import, importlib or __import__
+    by name) and only ldap_auth reaches its connection helpers; any `.search`/`.paged_search` attribute (called,
+    aliased or passed on) whose receiver is not `re` or a compiled pattern, and any "search"/"paged_search" string
+    (getattr), is a directory search. Returns the (module, function) places of all of them."""
+    patterns = _compiled_patterns(trees)
     found = set()
     for rel, tree, owner in trees:
         for node in ast.walk(tree):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
-                continue
-            if node.func.attr == "paged_search" or node.func.attr == "search" and not _REGEX_RECEIVER.match(
-                    node.func.value.attr if isinstance(node.func.value, ast.Attribute)
-                    else getattr(node.func.value, "id", "")):
-                found.add((rel, owner.get(node, "<module>")))
+            where = (rel, owner.get(node, "<module>"))
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
+                if any(n.split(".")[0] == "ldap3" for n in names) and rel != _LDAP_ONLY:
+                    found.add(where)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value.split(".")[0] == "ldap3" and rel != _LDAP_ONLY:
+                    found.add(where)
+                elif node.value in ("search", "paged_search") and where not in _P5_SEARCH_WORDS:
+                    found.add(where)
+            elif isinstance(node, ast.Attribute):
+                if node.attr in _LDAP_PRIVATE and rel != _LDAP_ONLY:
+                    found.add(where)
+                elif node.attr in ("search", "paged_search"):
+                    recv = node.value
+                    name = recv.attr if isinstance(recv, ast.Attribute) else getattr(recv, "id", "")
+                    if node.attr == "paged_search" or not (name == "re" or name in patterns):
+                        found.add(where)
     return found
 
 
 def test_p5_every_ldap_search_result_is_checked():
-    """Class test (P5): every directory search in the package (any `.search(` whose receiver is not the `re` module
-    or a compiled pattern constant, and any `paged_search`), positional or keyword, goes through ldap_auth._search or
-    _entry_at_dn, which read the result code; the one exception is lookup_only, a timing filler whose outcome is never
-    used."""
-    allowed = {("enterprise/ldap_auth.py", "_search"), ("enterprise/ldap_auth.py", "_entry_at_dn"),
-               ("enterprise/ldap_auth.py", "lookup_only")}
-    found = _p5_unchecked(_package_trees())
-    assert found == allowed, found ^ allowed
+    """Class test (P5): the only directory searches in the package are ldap_auth._search and _entry_at_dn, which read
+    the result code, and lookup_only, a timing filler whose outcome is never used."""
+    found = _p5_findings(_package_trees())
+    assert found == _LDAP_SEARCHERS, found ^ _LDAP_SEARCHERS
     src = (PKG / "enterprise" / "ldap_auth.py").read_text(encoding="utf-8")
     assert "conn.entries" not in src.replace("list(conn.entries)", "")
 
 
-def test_p5_the_class_test_catches_a_planted_search():
-    """The refuter's mutation: a positional conn.search in users.py; a paged search anywhere."""
-    src = 'def _s(conn):\n    conn.search("dc=x", "(uid=a)")\n    return list(conn.entries)\n\n\n' \
-          'def _p(c):\n    return c.extend.standard.paged_search("dc=x", "(uid=a)")\n\n\n' \
-          'def _r(text):\n    return re.search("x", text) or PATTERN.search(text)\n'
-    tree = ast.parse(src)
+_P5_PLANTED = (
+    'import ldap3\n'
+    'import importlib\n'
+    'def _s(conn):\n    conn.search("dc=x", "(uid=a)")\n'
+    'def _p(c):\n    return c.extend.standard.paged_search("dc=x", "(uid=a)")\n'
+    'def by_getattr(conn):\n    getattr(conn, "search")("dc=x", "(uid=a)")\n'
+    'def by_alias(conn):\n    run = conn.search\n    run("dc=x", "(uid=a)")\n'
+    'def by_upper(CONN):\n    CONN.search("dc=x", "(uid=a)")\n'
+    'def by_import():\n    return importlib.import_module("ldap3")\n'
+    'def by_private():\n    from . import ldap_auth\n    return ldap_auth._open_connection\n'
+    'def by_regex(text):\n    return re.search("x", text)\n'
+)
+
+
+def test_p5_the_class_test_catches_the_refuters_planted_searches():
+    """Rounds 1 and 2 of the refuter: a positional search, getattr, an alias, an upper-case receiver, a paged search,
+    an ldap3 import (plain and by name) and a reach into ldap_auth's helpers: each is found; a regex is not."""
+    tree = ast.parse(_P5_PLANTED)
     owner = {node: fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) for node in ast.walk(fn)}
-    assert _p5_unchecked([("enterprise/users.py", tree, owner)]) == {("enterprise/users.py", "_s"),
-                                                                       ("enterprise/users.py", "_p")}
+    got = {fn for _rel, fn in _p5_findings([("enterprise/planted.py", tree, owner)])}
+    assert got == {"<module>", "_s", "_p", "by_getattr", "by_alias", "by_upper", "by_import", "by_private"}, got
 
 
 # ---------------------------------------------------------------------------
@@ -612,91 +653,48 @@ def _package_trees():
     return out
 
 
-def _bar(node) -> bool:
-    return isinstance(node, ast.Constant) and isinstance(node.value, str) and "|" in node.value
-
-
-def _names_an_external_id(node) -> bool:
-    for sub in ast.walk(node):
-        text = (sub.value if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
-                else sub.id if isinstance(sub, ast.Name) else sub.attr if isinstance(sub, ast.Attribute) else "")
-        if re.search(r"external_id|externalId|(?<![A-Za-z])ext_id", text):
-            return True
-    return False
-
-
-# The one place external ids are built, split and compared (users.py), and every other string with "|" in the
-# package, each with the reason it is no external id. A new one fails until it goes through the one function or is
-# listed here with its reason.
+# The functions of users.py that build, split and compare `issuer|subject` ids; every other string holding "|" in the
+# package is listed with its reason in tests/data/p3_bar_strings.json ("<module>::<function>": reason, values).
 _P3_HOME = {"federated_external_id", "external_id_matches", "claimed_external_id", "_external_id_is_bare",
             "federated_subject", "ldap_dn"}
-_P3_NOT_AN_ID = {
-    ("enterprise/users.py", "_net_key"): "lockout key: account|net:<hash>",
-    ("enterprise/users.py", "_known_key"): "known-network key",
-    ("enterprise/users.py", "remember_network"): "known-network key",
-    ("enterprise/users.py", "_overflow_key"): "lockout overflow counter key",
-    ("enterprise/users.py", "_net_counter_key"): "lockout per-network counter key",
-    ("enterprise/users.py", "_net"): "lockout key filter",
-    ("enterprise/users.py", "clear_user_fails"): "lockout key split",
-    ("enterprise/users.py", "refund_attempt"): "lockout overflow key test",
-    ("enterprise/oidc_auth.py", "_logout_jti_key"): "replay-store key of a logout token (hashed)",
-    ("enterprise/siem.py", "_format_payload"): "CEF header fields",
-    ("setup_helper.py", "_pw_stamp"): "password stamp of a root-held account",
-    ("alerts_cli.py", "cmd_list"): "table column titles",
-    ("alerts_cli.py", "cmd_set"): "usage text on|off",
-    ("alerts_cli.py", "follow"): "table column titles",
-    ("alerts_cli.py", "run_spools"): "table column titles",
-    ("alerts_cli.py", "show"): "table column titles",
-    ("bridge/hardware.py", "_build"): "bit-expression grammar operator",
-    ("bridge/printer_report.py", "_label_shape"): "regular expression alternation",
-    ("cli.py", "_markdown_table"): "Markdown table",
-    ("intake.py", "_cloud"): "prompt table",
-    ("intake.py", "_orders_text"): "prompt table",
-    ("inventory.py", "_new_filament"): "Spoolman comment separator",
-    ("inventory.py", "_write_items"): "Spoolman comment separator",
-    ("klipper_cli.py", "pack_info"): "shell pipe",
-    ("languages.py", "strings_js"): "JavaScript || operator",
-    ("report.py", "_checks_section"): "report line separator",
-    ("station/panel_flash.py", "flash"): "log line separator",
-    ("updates.py", "_restore"): "shell pipe",
-}
+_P3_LIST = Path(__file__).resolve().parent / "data" / "p3_bar_strings.json"
 
 
-def _p3_strays(trees) -> list[str]:
-    stray = []
+def _bar_strings(trees):
+    """(module, function, value) of every string constant holding "|" in the package, docstrings aside."""
     for rel, tree, owner in trees:
+        docs = {node.body[0].value for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.body
+                and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
         for node in ast.walk(tree):
-            fn = owner.get(node, "<module>")
-            if (rel == "enterprise/users.py" and fn in _P3_HOME) or (rel, fn) in _P3_NOT_AN_ID:
-                continue
-            what = None
-            if isinstance(node, ast.Compare):
-                if _names_an_external_id(node) or any(
-                        isinstance(o, ast.Constant) and o.value == "|" for o in [node.left, *node.comparators]):
-                    what = "compare"
-            elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)) and (
-                    _bar(node.left) or _bar(node.right)):
-                what = "concatenation"
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in ("join", "format") and _bar(node.func.value):
-                    what = node.func.attr
-                elif (node.func.attr in ("partition", "rpartition", "split", "rsplit", "startswith", "endswith")
-                      and node.args and _bar(node.args[0])):
-                    what = "split"
-            elif isinstance(node, ast.JoinedStr) and any(_bar(v) for v in node.values):
-                what = "f-string"
-            if what:
-                stray.append(f"{rel}:{node.lineno} ({fn}) {what}")
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and "|" in node.value \
+                    and node not in docs:
+                yield rel, owner.get(node, "<module>"), node.value
+
+
+def _p3_strays(trees, listed: dict) -> list[str]:
+    stray = []
+    for rel, fn, value in _bar_strings(trees):
+        if rel == "enterprise/users.py" and fn in _P3_HOME:
+            continue
+        if value not in listed.get(f"{rel}::{fn}", {}).get("values", ()):
+            stray.append(f"{rel} ({fn}) {value[:60]!r}")
     return stray
 
 
 def test_p3_every_federated_external_id_goes_through_the_one_function():
-    """Class test (P3): in every module of the package, building a string with "|" (f-string, +, %, .join,
-    .format), splitting on it, or comparing an external id happens only in users.py's federated_external_id family
-    or at a place listed with its reason; sign-in, SCIM, migration, the LDAP sync and logout call the one function."""
+    """Class test (P3), by construction (DECISIONS E20e): a "|" separator can only be used with identifiers where a
+    string holding "|" exists, so every such string in the package (any use: +, %, join, format, f-string, find,
+    split, compare, a module constant) is either in users.py's qualifying functions or listed with its reason; the
+    list stays exact; sign-in, SCIM, migration, the claim and logout call the one function."""
     trees = _package_trees()
-    stray = _p3_strays(trees)
+    listed = json.loads(_P3_LIST.read_text(encoding="utf-8"))
+    assert all(ent["reason"].strip() for ent in listed.values())
+    stray = _p3_strays(trees, listed)
     assert not stray, "\n".join(stray)
+    present = {(f"{rel}::{fn}", value) for rel, fn, value in _bar_strings(trees)}
+    stale = [(k, v) for k, ent in listed.items() for v in ent["values"] if (k, v) not in present]
+    assert not stale, stale
     callers: dict[str, set[str]] = {}
     for rel, tree, owner in trees:
         for node in ast.walk(tree):
@@ -714,28 +712,31 @@ def test_p3_every_federated_external_id_goes_through_the_one_function():
     for needed in ("enterprise/users.py:_match_ext", "enterprise/users.py:find_external_user",
                    "setup_console/enterprise_tab.py:_external_user_login", "api.py:_do_login"):
         assert needed in matchers, (needed, matchers)
-    present = {(rel, fn) for rel, _t, owner in trees for fn in set(owner.values())}
-    assert set(_P3_NOT_AN_ID) <= present, set(_P3_NOT_AN_ID) - present      # the list stays exact
 
 
-def test_p3_the_class_test_catches_planted_strays():
-    """The refuter's mutations: an id built with +, .join and .format in scim.py and an f-string in a new module."""
-    planted = {
-        "enterprise/scim.py": 'def _a(iss, sub):\n    return iss + "|" + sub\n\n\ndef _b(iss, sub):\n'
-                              '    return "|".join((iss, sub))\n\n\ndef _c(iss, sub):\n    return "{}|{}".format(iss, sub)\n',
-        "enterprise/ref_stray.py": 'def build(iss, sub):\n    return f"{iss}|{sub}"\n',
-    }
+_P3_PLANTED = {
+    "enterprise/scim.py": 'def _a(iss, sub):\n    return iss + "|" + sub\n'
+                          'def _b(iss, sub):\n    return "|".join((iss, sub))\n'
+                          'def _c(iss, sub):\n    return "{}|{}".format(iss, sub)\n',
+    "enterprise/ref_stray.py": 'def build(iss, sub):\n    return f"{iss}|{sub}"\n',
+    "enterprise/ref_stray2.py": 'SEP = "|"\n'
+                                'def by_list_join(iss, sub):\n    return "".join([iss, "|", sub])\n'
+                                'def by_tuple_mod(iss, sub):\n    return "%s%s%s" % (iss, "|", sub)\n'
+                                'def by_find(ext):\n    return ext[ext.find("|") + 1:]\n',
+}
+
+
+def test_p3_the_class_test_catches_the_refuters_planted_strays():
+    """Rounds 1 and 2 of the refuter: +, .join, .format, an f-string in a new module, a module constant SEP = "|",
+    a list join, a tuple %-format and .find: each leaves a "|" string outside the list, so each is found."""
     trees = []
-    for rel, src in planted.items():
+    for rel, src in _P3_PLANTED.items():
         tree = ast.parse(src)
-        owner = {}
-        for fn in ast.walk(tree):
-            if isinstance(fn, ast.FunctionDef):
-                for node in ast.walk(fn):
-                    owner[node] = fn.name
+        owner = {node: fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) for node in ast.walk(fn)}
         trees.append((rel, tree, owner))
-    kinds = sorted(line.rsplit(" ", 1)[1] for line in _p3_strays(trees))
-    assert kinds == ["concatenation", "f-string", "format", "join"], kinds        # one finding per planted id
+    listed = json.loads(_P3_LIST.read_text(encoding="utf-8"))
+    found = {line.split(" (")[1].split(")")[0] for line in _p3_strays(trees, listed)}
+    assert found == {"_a", "_b", "_c", "build", "<module>", "by_list_join", "by_tuple_mod", "by_find"}, found
 
 
 # ---------------------------------------------------------------------------
@@ -1340,3 +1341,100 @@ def test_r3_the_setup_page_offers_the_claim_and_says_when_the_bind_password_went
     for key in ("ent_ldap_claim", "ent_ldap_claim_host", "ent_ldap_claim_error", "ent_ldap_claim_text",
                 "ent_ldap_claim_confirm", "ent_ldap_claimed", "ent_cert_ca_saved_ldap_pw_cleared"):
         assert key in cat, key
+
+
+# ---------------------------------------------------------------------------
+# Round 3 (e-sso-R02, DECISIONS E20): B1 one CA writer, B2 the guard counts entry-gone only, B3 sid-less sessions,
+# F-120 claim failure is visible
+# ---------------------------------------------------------------------------
+
+
+def test_r3_b1_the_generic_secret_op_never_writes_the_ca_bundle():
+    """Refuter B1: enterprise_secret_set name=ca_bundle swapped the trust and kept the bind password."""
+    _helper_ldap_configured()
+    for name in ("ca_bundle", "saml_sp_key", "saml_sp_cert", "acme_account_key"):
+        with pytest.raises(setup_helper.Refused) as exc:
+            setup_helper._enterprise_secret_set({"op": "enterprise_secret_set", "name": name, "value": _ca_pem()})
+        assert exc.value.status == 400 and "only through" in exc.value.message
+    assert not users.get_secret("ca_bundle") and users.get_secret("ldap_bind_pw") == "stored-bind-secret"
+    setup_helper._enterprise_secret_set({"op": "enterprise_secret_set", "name": "scim_token", "value": "t-123"})
+    assert users.get_secret("scim_token") == "t-123"                    # the other names still go through
+
+
+def test_r3_b2_directory_disabled_accounts_are_always_disabled(monkeypatch):
+    """Refuter B2: 2 of 4 accounts flagged disabled by the directory stopped every pass, so nobody was disabled."""
+    _ldap_on()
+    made, entries = [], []
+    for i in range(4):
+        dn = f"uid=u{i},ou=people,dc=example,dc=test"
+        made.append(_ldap_user(dn=dn, username=f"u{i}"))
+        entries.append(_Entry(dn, {"memberOf": [], **({"nsAccountLock": ["TRUE"]} if i < 2 else {})}))
+    _fake_dir(monkeypatch, entries)
+    scheduler._sync_ldap_users(policy.load_policy())
+    assert [users.get_user(u["id"])["active"] for u, _ in made] == [False, False, True, True]
+    assert sessions.validate_session(made[0][1]) is None
+
+
+def test_r3_b2_a_stopped_pass_is_applied_by_the_confirm_command(monkeypatch, emitted):
+    from filament_kit import cli
+    _ldap_on()
+    made = [_ldap_user(dn=f"uid=u{i},ou=people,dc=example,dc=test", username=f"u{i}")[0] for i in range(4)]
+    _fake_dir(monkeypatch, [])                        # every entry gone: more than the guard allows
+    res = scheduler.ldap_sync_pass(policy.load_policy())
+    assert res["stopped"] and res["gone"] == 4 and all(users.get_user(u["id"])["active"] for u in made)
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    assert cli._main(["enterprise", "ldap-sync", "--confirm", "--yes"]) == 0
+    assert not any(users.get_user(u["id"])["active"] for u in made)
+    assert ("enterprise.sso_changed", {"provider": "ldap", "action": "sync_confirmed:4/4"}) in emitted
+
+
+def test_r3_b2_the_page_applies_a_stopped_pass_for_an_administrator(monkeypatch):
+    _toggles(ldap_sso=True)
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    viewer = users.create_user("val", "viewer", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["ldap"].update(LDAP_CFG)
+    policy.save_policy(pol)
+    made = [_ldap_user(dn=f"uid=u{i},ou=people,dc=example,dc=test", username=f"u{i}")[0] for i in range(4)]
+    _fake_dir(monkeypatch, [])
+    r = _signed_in(_client(helper=_helper_call), viewer).post("/setup/api/enterprise/ldap/sync", headers=ORIGIN,
+                                                              json={"confirm": True})
+    assert r.status_code == 403
+    r = _signed_in(_client(helper=_helper_call), boss).post("/setup/api/enterprise/ldap/sync", headers=ORIGIN,
+                                                            json={})
+    assert r.status_code == 200 and r.json()["stopped"] is True
+    r = _signed_in(_client(helper=_helper_call), boss).post("/setup/api/enterprise/ldap/sync", headers=ORIGIN,
+                                                            json={"confirm": True})
+    assert r.status_code == 200 and r.json()["removed"] == 4, r.text
+    assert not any(users.get_user(u["id"])["active"] for u in made)
+    js = (PKG / "setup_static" / "setup_enterprise.js").read_text(encoding="utf-8")
+    assert 'asking(ldapBox, "enterprise/ldap/sync"' in js and "ldapClaim, ldapConfirm" in js
+
+
+def test_r3_b3_a_logout_naming_the_user_ends_sessions_stored_without_a_sid(idp):
+    """Refuter B3: a session stored without a provider sid survived a token naming the user and a sid."""
+    ann, b1, c1, b2 = _oidc_sessions()
+    nosid, _ = sessions.create_session(users.get_user(ann["id"]), kind="client", auth_method="oidc")
+    assert _post_logout(_client(), _logout_token(idp, sid="sid-unrecorded")).status_code == 200
+    assert sessions.validate_session(nosid) is None
+    assert sessions.validate_session(b1) is not None and sessions.validate_session(b2) is not None   # their sids
+
+
+def test_r3_f120_a_claim_that_cannot_write_a_store_fails_visibly(monkeypatch, emitted):
+    """DECISIONS E20d: before, an unwritable store was skipped silently."""
+    _ldap_on()
+    u, _ = _ldap_user()
+    pol = policy.load_policy()
+    pol["ldap"]["url"] = "ldaps://dc2.example.test"
+    policy.save_policy(pol)
+
+    def ro(*a, **k):
+        raise PermissionError(13, "Read-only file system")
+    monkeypatch.setattr(users, "_write_atomic", ro)
+    with pytest.raises(users.UserError, match="could not be written"):
+        users.claim_ldap_accounts("dir.example.test")
+    assert users.get_user(u["id"])["external_id"] == f"ldap:dir.example.test|{KIM_DN}"
+    from filament_kit import events
+    evs = events.read(since=0, limit=1000)["events"]
+    assert any(e["kind"] == "enterprise.sso_changed" and (e.get("data") or {}).get("action", "").startswith("claim_failed")
+               for e in evs), [e["kind"] for e in evs]

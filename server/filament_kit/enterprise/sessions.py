@@ -482,8 +482,9 @@ def revoke_sessions_by_saml(name_id: str, session_index: str = "") -> int:
 
 def revoke_sessions_by_oidc(user_id: str = "", sid: str = "") -> int:
     """Revoke what an OpenID Connect back-channel logout names: with `sid` the sessions (browser and client) and
-    pending PKCE codes of that provider session, limited to `user_id` when the token also named its subject; with
-    only `user_id` every session of that user. Returns the count of sessions removed."""
+    pending PKCE codes of that provider session, limited to `user_id` when the token also named its subject, plus
+    that user's sessions stored without any provider sid (they cannot be told apart, so they end too); with only
+    `user_id` every session of that user. Returns the count of sessions removed."""
     if not sid:
         return revoke_user_sessions(user_id) if user_id else 0
     path = _sessions_path()
@@ -491,7 +492,9 @@ def revoke_sessions_by_oidc(user_id: str = "", sid: str = "") -> int:
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
 
         def _named(rec: dict) -> bool:
-            return rec.get("oidc_sid") == sid and (not user_id or rec.get("user_id") == user_id)
+            if user_id and rec.get("user_id") != user_id:
+                return False
+            return rec.get("oidc_sid") == sid or (bool(user_id) and not rec.get("oidc_sid"))
 
         kept = [s for s in sessions if not _named(s)]
         kept_pkce = [p for p in pkce_codes if not _named(p)]

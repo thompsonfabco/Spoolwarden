@@ -1989,11 +1989,19 @@ def _enterprise_service_account_op(req: dict) -> dict:
         raise Refused(400, str(e)) from e
 
 
+# Secrets that have their own op, with the rules of that op (the CA bundle clears a stored LDAP bind password, F-071;
+# the SAML SP pair and the ACME account key are made by the helper itself): the generic op never writes them.
+_DEDICATED_SECRET_OPS = {"ca_bundle": "cert_ca_bundle", "saml_sp_key": "enterprise_saml_sp_key",
+                         "saml_sp_cert": "enterprise_saml_sp_key", "acme_account_key": "cert_acme_renew"}
+
+
 def _enterprise_secret_set(req: dict) -> dict:
     from .enterprise import users
     name = _text(req, "name", 64, word=True)
     if name not in _ENTERPRISE_SECRETS:
         raise Refused(400, f"unknown enterprise secret {name!r}", field="name")
+    if name in _DEDICATED_SECRET_OPS:
+        raise Refused(400, f"{name} is set only through the {_DEDICATED_SECRET_OPS[name]} op", field="name")
     demo.stop()
     try:
         if req.get("delete") or req.get("value") is None:

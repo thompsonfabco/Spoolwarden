@@ -6608,6 +6608,11 @@
     <string name="ent_ldap_claim_confirm">Claim accounts</string>
     <!-- 1=count -->
     <string name="ent_ldap_claimed">%1$d account(s) claimed for the configured directory.</string>
+    <string name="ent_ldap_sync_confirm">Apply a stopped directory sync</string>
+    <string name="ent_ldap_sync_confirm_text">Only after checking the directory: the sync stopped because many entries look gone. Applying it removes every account whose entry is gone, however many.</string>
+    <string name="ent_ldap_sync_confirm_btn">Apply removals</string>
+    <!-- 1=checked 2=removed -->
+    <string name="ent_ldap_sync_done">Directory sync applied: %1$s checked, %2$s removed.</string>
     <string name="ent_ldap_saved">LDAP settings saved.</string>
     <string name="ent_ldap_test_ok">Directory connection succeeded.</string>
     <!-- 1=reason -->

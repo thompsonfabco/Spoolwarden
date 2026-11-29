@@ -902,6 +902,12 @@ function entSsoPanel(data, out) {
     }, () => ({ from_host: oldHost._control.value.trim() }),
     (r) => say(ldapBox, SW.t("ent_ldap_claimed", { count: String((r && r.claimed || []).length) }), true));
   } });
+  // a pass the share guard stopped (many entries look gone): the administrator checked the directory and applies it
+  const ldapConfirm = SW.btn(SW.t("ent_ldap_sync_confirm"), { cls: "btn--ghost", run: () => {
+    asking(ldapBox, "enterprise/ldap/sync", destroy("ent_ldap_sync_confirm", "ent_ldap_sync_confirm_text",
+      "ent_ldap_sync_confirm_btn"), () => ({ confirm: true }),
+    (r) => say(ldapBox, SW.t("ent_ldap_sync_done", { checked: String(r.checked || 0), removed: String(r.removed || 0) }), true));
+  } });
   const ldapTest = SW.btn(SW.t("ent_ldap_test"), { cls: "btn--ghost", run: () => coded(ldapBox, async () => {
     working(ldapBox, SW.t("common_checking"));
     const r = await api("enterprise/ldap/test", { ...ldapPayload(), code: theCode() });
@@ -977,7 +983,7 @@ function entSsoPanel(data, out) {
       h("section", { class: "card" },
         h("h2", {}, SW.t("ent_ldap_title")),
         h("div", { class: "ent__form" }, url, starttls, bindDn, bindPw, baseDn, filter, attrGroup, defaultRole),
-        h("div", { class: "ent__actions" }, ldapSave, ldapTest, ldapClaim),
+        h("div", { class: "ent__actions" }, ldapSave, ldapTest, ldapClaim, ldapConfirm),
         ldapBox),
       h("section", { class: "card" },
         h("h2", {}, SW.t("ent_saml_title")),

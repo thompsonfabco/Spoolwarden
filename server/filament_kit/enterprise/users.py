@@ -1917,6 +1917,7 @@ def claim_ldap_accounts(old_host: str) -> list[dict]:
         raise UserError("The old host is the directory configured now")
     done: list[tuple[str, str, str]] = []
     claimed: list[dict] = []
+    unwritable: list[str] = []
     for path in (_ext_users_path(), _users_path()):
         try:
             if not any(_ldap_of(u, old) for u in _read_users_file(path)):
@@ -1932,9 +1933,15 @@ def claim_ldap_accounts(old_host: str) -> list[dict]:
                         changed = True
                 if changed:
                     _write_atomic(path, _render_users_xml(u_list), 0o640)
-        except OSError:
-            continue        # a store this process cannot write: run the command where it can (root: the CLI)
+        except OSError as exc:
+            unwritable.append(f"{path.name} ({exc.strerror or exc})")
     _log_federated_rewrites(done)
+    if unwritable:
+        from .. import event_sink
+        event_sink.emit_stored("enterprise.sso_changed", {"type": "hub", "id": "ldap"},
+                               {"provider": "ldap", "action": f"claim_failed:{len(claimed)}"})
+        raise UserError(f"{len(claimed)} account(s) claimed, but {', '.join(unwritable)} could not be written; "
+                        "run sudo spoolwarden enterprise ldap-claim on the Hub")
     return claimed
 
 

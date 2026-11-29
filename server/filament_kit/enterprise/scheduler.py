@@ -123,8 +123,10 @@ def _check_acme_renewal(pol: dict) -> bool:
         return False
 
 
-# A pass may disable at most this share of the directory accounts it checked (at least one): a directory that suddenly
-# hides most entries (the bind account lost read rights, a wrong base DN) stops the pass instead (X-e-02, F-070).
+# A pass may remove at most this share of the directory accounts it checked (at least one) for "entry gone" answers: a
+# directory that suddenly hides most entries (the bind account lost read rights, a wrong base DN) stops the removals of
+# the pass instead (X-e-02, F-070), until an administrator confirms them (`enterprise ldap-sync --confirm`, or the
+# setup page). Accounts the directory itself marks disabled are always disabled: that answer is authoritative.
 LDAP_SYNC_MAX_DISABLE_SHARE = 0.25
 
 
@@ -142,14 +144,26 @@ def _sync_event(user: dict, action: str, role: str = "") -> None:
 
 
 def _sync_ldap_users(pol: dict) -> int:
-    toggles = pol.get("toggles") or {}
+    """The scheduled pass (on while ldap_sso is on and sync_interval_s > 0); returns the count of accounts checked."""
     ldap_cfg = pol.get("ldap") or {}
     try:
         sync_interval_s = int(ldap_cfg.get("sync_interval_s") or 0)
     except (TypeError, ValueError):
         sync_interval_s = 0
-    if not (toggles.get("ldap_sso") and sync_interval_s > 0):
+    if sync_interval_s <= 0:
         return 0
+    return ldap_sync_pass(pol)["checked"]
+
+
+def ldap_sync_pass(pol: dict, *, confirm: bool = False) -> dict:
+    """One LDAP sync pass over the active directory accounts; `confirm` is an administrator's word that the removals
+    of a pass the share guard would stop are real (the leavers really left). Returns
+    {"checked", "gone", "disabled", "stopped", "removed"}: removed = accounts disabled because their entry is gone."""
+    toggles = pol.get("toggles") or {}
+    ldap_cfg = pol.get("ldap") or {}
+    out = {"checked": 0, "gone": 0, "disabled": 0, "stopped": False, "removed": 0}
+    if not toggles.get("ldap_sso"):
+        return out
 
     bind_pw = users.get_secret("ldap_bind_pw") or ""
     ca_pem = users.get_secret("ca_bundle") or ""
@@ -180,29 +194,37 @@ def _sync_ldap_users(pol: dict) -> int:
             continue
         checked.append((user, status))
 
-    leavers = [u for u, status in checked if status is None or not status.get("active", False)]
+    gone = [u for u, status in checked if status is None]
+    out.update(checked=len(checked), gone=len(gone),
+               disabled=sum(1 for _u, status in checked if status is not None and not status.get("active", False)))
     allowed = max(1, int(LDAP_SYNC_MAX_DISABLE_SHARE * len(checked)))
-    stopped = len(leavers) > allowed
+    stopped = len(gone) > allowed and not confirm
+    out["stopped"] = stopped
+    action = None
     if stopped:
-        log.warning("Scheduled LDAP sync would disable %d of %d accounts (more than %d); no account disabled",
-                    len(leavers), len(checked), allowed)
+        log.warning("LDAP sync: %d of %d entries are gone (more than %d); no account removed until confirmed",
+                    len(gone), len(checked), allowed)
+        action = f"sync_stopped:{len(gone)}/{len(checked)}"
+    elif confirm and len(gone) > allowed:
+        action = f"sync_confirmed:{len(gone)}/{len(checked)}"
+    if action:
         try:
             event_sink.emit(
                 "enterprise.sso_changed",
                 {"type": "hub", "id": "ldap"},
-                {"provider": "ldap", "action": f"sync_stopped:{len(leavers)}/{len(checked)}"},
+                {"provider": "ldap", "action": action},
                 actor={"type": "hub", "name": "scheduler"},
             )
         except Exception:  # noqa: BLE001
-            log.warning("Could not record the stopped LDAP sync pass")
+            log.warning("Could not record the LDAP sync pass event %s", action)
 
-    synced = 0
     for user, status in checked:
         try:
-            synced += 1
             if status is None or not status.get("active", False):
-                if stopped:
-                    continue            # the whole pass is in doubt: nobody is disabled, the event says so
+                if status is None and stopped:
+                    continue            # "entry gone" answers of a doubtful pass wait for the confirmation
+                if status is None:
+                    out["removed"] += 1
                 try:
                     users.update_user(user["id"], active=False, disabled_by="ldap_sync", deprovision=True)
                 except Exception as exc:  # noqa: BLE001 - the sessions are revoked whatever happened
@@ -243,7 +265,7 @@ def _sync_ldap_users(pol: dict) -> int:
                         sessions.revoke_user_sessions(user["id"])
         except Exception as exc:  # noqa: BLE001
             log.warning("Scheduled LDAP sync failed for %s: %s", user.get("username"), exc)
-    return synced
+    return out
 
 
 def run_once() -> dict:
