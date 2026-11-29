@@ -727,6 +727,8 @@ def _server_setup(ex: _Exec, arg: str) -> None:
             if p.is_dir() or p.is_file():
                 _own_by_table(ex, p)
 
+    _make_demo_lock(ex, etc)
+
     # the setup page's code (setup_code.py): made once, shown at the end (finish) and by `setup-code`
     from . import setup_code
     setup_code.ensure()
@@ -743,6 +745,18 @@ def _server_setup(ex: _Exec, arg: str) -> None:
     port = int(config.load()["port"])
     write_hub_dropin(ex, port)
     write_avahi(ex, port)
+
+
+def _make_demo_lock(ex: _Exec, etc: Path) -> None:
+    """The demo's lock in the settings folder (root:filament-kit 0640: the Hub flocks it read-only; X-a-06)."""
+    from . import demo, safe_fs
+    path = etc / demo.LOCK_FILE
+    if ex.dry:
+        print(f"would make {path}")
+        return
+    if not safe_fs.is_file(path):
+        demo._open_demo_lock(path).close()
+    _own_by_table(ex, path)
 
 
 def _own_by_table(ex: _Exec, path: Path) -> None:

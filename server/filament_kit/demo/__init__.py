@@ -14,11 +14,9 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import hashlib
 import os
 import secrets
 import stat
-import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
@@ -215,9 +213,35 @@ def real_data(spoolman=None, registry_load=None) -> str | None:
 
 def _demo_lock():
     from .. import locks
-    return locks.ProcessLock(
-        Path(tempfile.gettempdir()) / f"fk-demo-{hashlib.sha256(str(config.paths().state).encode()).hexdigest()[:16]}.lock"
-    )
+    return locks.ProcessLock(lambda: config.paths().etc / LOCK_FILE, opener=_open_demo_lock)
+
+
+LOCK_FILE = "demo.lock"      # in the settings folder: root's (perms.TABLE root:filament-kit 0640), never /tmp (X-a-06)
+
+
+def _open_demo_lock(path: Path):
+    """The demo's lock: in the settings folder, which only root writes, opened through safe_fs (never a link, a FIFO or
+    a hard-linked file). Root makes it and gives it its table entry; the kit server, which may not write there, opens
+    the one root made read-only (flock works on a read-only descriptor). `modules apply` makes it."""
+    import errno
+    from .. import config as _config
+    try:
+        fd = safe_fs.open_path(path, os.O_RDWR | os.O_CREAT, 0o640)
+    except PermissionError:
+        fd = None
+    except OSError as e:
+        if e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+        fd = None
+    if fd is None:
+        fd = safe_fs.open_path(path, os.O_RDONLY)
+    else:
+        try:
+            _config._give_by_table(path, fd)
+        except BaseException:
+            os.close(fd)
+            raise
+    return os.fdopen(fd, "rb")
 
 
 def start(now: datetime | None = None, *, spoolman=None, registry_load=None) -> dict:
