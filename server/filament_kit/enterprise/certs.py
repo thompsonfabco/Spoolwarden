@@ -95,9 +95,9 @@ def cert_info() -> dict:
         nb = now - dt.timedelta(days=30)
         na = now + dt.timedelta(days=335)
         return {
-            "subject": "CN=filament-kit-demo.local",
-            "issuer": "CN=filament-kit-demo.local",
-            "sans": ["filament-kit-demo.local", "127.0.0.1"],
+            "subject": "CN=spoolwarden-demo.local",
+            "issuer": "CN=spoolwarden-demo.local",
+            "sans": ["spoolwarden-demo.local", "127.0.0.1"],
             "not_before": nb.isoformat(),
             "not_after": na.isoformat(),
             "days_left": (na - now).days,

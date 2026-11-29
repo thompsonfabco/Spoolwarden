@@ -1,4 +1,4 @@
-"""Filament Kit Enterprise package: policy, RBAC, users, sessions, certificates, LDAP, SAML, OIDC, MFA, SIEM, SCIM, ACME, and service accounts."""
+"""Spoolwarden Enterprise package: policy, RBAC, users, sessions, certificates, LDAP, SAML, OIDC, MFA, SIEM, SCIM, ACME, and service accounts."""
 from __future__ import annotations
 
 from .. import config, modules

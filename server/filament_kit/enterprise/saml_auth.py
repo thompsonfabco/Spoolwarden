@@ -85,7 +85,7 @@ def ensure_sp_keypair() -> tuple[str, str]:
     from cryptography.x509.oid import NameOID
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Filament Kit SAML SP")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Spoolwarden SAML SP")])
     now = dt.datetime.now(dt.timezone.utc)
     cert = (
         x509.CertificateBuilder()
