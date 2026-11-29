@@ -482,6 +482,10 @@ def routes(page) -> list[tuple]:
             raise Refused(404, f"user {uid!r} not found")
         if not await anyio.to_thread.run_sync(rbac.is_subset_of, target.get("role", ""), caller.get("role", "")):
             raise Refused(403, "cannot modify a user with higher permissions than your own")
+        if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(
+            rbac.is_admin_role, target.get("role", "")
+        ):
+            raise Refused(403, "only an administrator may manage an administrator-class account")
 
     # ---------- users ----------
     async def users_list(request, body):
@@ -673,6 +677,11 @@ def routes(page) -> list[tuple]:
             cand_perms = _effective_candidate_perms(merged_sections, merged_functions)
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, cand_perms, caller.get("role", "")):
                 raise Refused(403, "cannot grant permissions exceeding your own role")
+            if caller.get("role") != "administrator" and (
+                rbac.is_admin_permissions(cand_perms)
+                or (existing is not None and await anyio.to_thread.run_sync(rbac.is_admin_role, existing["id"]))
+            ):
+                raise Refused(403, "only an administrator may create or change an administrator-class role")
         r = await page._helper({
             "op": "enterprise_role_op",
             "action": action,
@@ -696,6 +705,10 @@ def routes(page) -> list[tuple]:
                 rbac.is_subset_of, existing["id"], caller.get("role", "")
             ):
                 raise Refused(403, "cannot delete a role with higher permissions than your own")
+            if existing is not None and caller.get("role") != "administrator" and await anyio.to_thread.run_sync(
+                rbac.is_admin_role, existing["id"]
+            ):
+                raise Refused(403, "only an administrator may delete an administrator-class role")
         await page._helper({
             "op": "enterprise_role_op",
             "action": "delete",

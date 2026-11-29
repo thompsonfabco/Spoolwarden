@@ -68,6 +68,7 @@ def _helper_call(req: dict) -> dict:
         "enterprise_user_op": setup_helper._enterprise_user_op,
         "enterprise_policy_set": setup_helper._enterprise_policy_set,
         "enterprise_service_account_op": setup_helper._enterprise_service_account_op,
+        "enterprise_role_op": setup_helper._enterprise_role_op,
     }
     fn = ops.get(req.get("op"))
     if fn is None:
@@ -739,3 +740,47 @@ def test_scim_deprovision_ignores_other_changes_riding_along():
     scim.patch_user_from_scim(u["id"], {"active": False, "displayName": "renamed"})
     got = users.get_user(u["id"])
     assert got["active"] is False and got["display_name"] != "renamed"
+
+
+def _mgr_client():
+    _multiuser_on()
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    mgr = users.create_user("mgr", _all_rw_role(), password=ADMIN_PW)
+    return boss, _signed_in(_setup_client(), mgr)
+
+
+def test_all_rw_role_cannot_reset_admin_password_or_mfa_or_delete_admin():
+    boss, c = _mgr_client()
+    r = c.post(f"/setup/api/enterprise/users/{boss['id']}/password", headers=ORIGIN, json={"password": "Other-pass-long-99x"})
+    assert r.status_code == 403, r.text
+    r = c.post(f"/setup/api/enterprise/users/{boss['id']}/reset-mfa", headers=ORIGIN, json={})
+    assert r.status_code == 403, r.text
+    r = c.post(f"/setup/api/enterprise/users/{boss['id']}/delete", headers=ORIGIN, json={})
+    assert r.status_code == 403, r.text
+    assert users.verify_local_password(boss["id"], ADMIN_PW)
+    assert users.get_user(boss["id"]) is not None
+
+
+def test_helper_refuses_non_administrator_acting_on_admin_account():
+    role = _all_rw_role()
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    for action in ("set_password", "delete", "update"):
+        msg = setup_helper._enterprise_subset_violation(
+            "enterprise_user_op", {"action": action, "user_id": boss["id"]}, role, rbac, users)
+        assert msg and "administrator-class account" in msg, action
+    msg = setup_helper._enterprise_subset_violation("enterprise_mfa_reset", {"user_id": boss["id"]}, role, rbac, users)
+    assert msg and "administrator-class account" in msg
+
+
+def test_all_rw_role_cannot_turn_a_role_into_an_admin_class_role():
+    _, c = _mgr_client()
+    rbac.create_role("helpers", "Helpers", {"spools": rbac.RO}, {})
+    users.create_user("hal", "helpers", password=ADMIN_PW)
+    r = c.post("/setup/api/enterprise/roles", headers=ORIGIN,
+               json={"id": "helpers", "name": "Helpers", "sections": {"enterprise": "RW"}})
+    assert r.status_code == 403, r.text
+    assert not rbac.is_admin_role("helpers")
+    r = c.post("/setup/api/enterprise/roles", headers=ORIGIN,
+               json={"id": "newadm", "name": "New admins", "sections": {"system": "RW"}})
+    assert r.status_code == 403, r.text
+    assert rbac.get_role("newadm") is None

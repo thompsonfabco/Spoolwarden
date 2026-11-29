@@ -1286,6 +1286,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
             target = _resolve_target_user_optional(users, req)
             if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
                 return "cannot manage user whose role exceeds caller permissions"
+            if target is not None and caller_role != "administrator" and rbac.is_admin_role(target.get("role") or ""):
+                return "only an administrator may manage an administrator-class account"
             if action == "update" and req.get("role") is not None:
                 new_role = req.get("role")
                 if not isinstance(new_role, str) or not rbac.is_subset_of(new_role, caller_role):
@@ -1296,6 +1298,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
         target = _resolve_target_user_optional(users, req)
         if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
             return "cannot reset MFA for user whose role exceeds caller permissions"
+        if target is not None and caller_role != "administrator" and rbac.is_admin_role(target.get("role") or ""):
+            return "only an administrator may manage an administrator-class account"
     elif op == "enterprise_service_account_op":
         if action == "create":
             target_role = req.get("role") or "viewer"
