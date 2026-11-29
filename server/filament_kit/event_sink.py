@@ -2,7 +2,8 @@
 
 `inventory.py`, the loading code, the usage code and the watcher never call the event store themselves: they call
 `emit(...)`, which hands the event to the sink in force. In the Hub the sink is the store (`StoreSink`), in the
-command line as root also the store, and in the web unit the hand-over to the Hub (EA4 gives it with `set_sink`).
+command line as root also the store, in the web unit the hand-over to the Hub (EA4 gives it with `set_sink`), in the
+root setup helper its reply to the Hub (`ReplySink`).
 Until a sink is given nothing is written (`NullSink`): code that runs in a short-lived process or a test needs no
 event store. A sink never raises into the code that reports to it: an event that cannot be written is logged and
 dropped (a spool change must not fail because its history could not be kept).
@@ -53,6 +54,8 @@ class StoreSink(NullSink):
         self.store = store if store is not None else events.store()
 
     def write(self, kind, subject, actor=None, data=None, **kw):
+        if event_kinds.is_security(kind):
+            record_chain_start(self.store, kind)
         try:
             return self.store.write(kind, subject, actor or current_actor(), data, **kw)
         except events.EventError as e:
@@ -87,6 +90,65 @@ class StoreSink(NullSink):
             return self.store.conditions()
         except (events.EventError, OSError):
             return []
+
+
+class ReplySink(NullSink):
+    """A confined process that may not write the store (the root setup helper's unit, F-072): every event goes to
+    `hand(kind, subject, data, actor)`, which carries it back to the Hub (the helper's reply; the Hub stores it through
+    its own sink: setup_helper.store_reply_events) and leaves a journal line. One path for all of the process's
+    events: nothing it raises is written, or lost, beside it."""
+
+    def __init__(self, hand):
+        self.hand = hand
+
+    def write(self, kind, subject, actor=None, data=None, **kw):
+        try:
+            self.hand(kind, {"type": subject} if isinstance(subject, str) else dict(subject or {"type": "hub"}),
+                      {k: v for k, v in (data or {}).items() if v is not None}, actor or current_actor())
+        except Exception:  # noqa: BLE001
+            log.exception("event %s not handed over", kind)
+        return None
+
+
+CHAIN_START_NOTE = "chain-start.xml"
+_chain_kinds_seen: set = set()
+
+
+def chain_starts(store) -> dict[str, int]:
+    """{kind: the first event id from which the store hash-chains that kind} (DECISIONS E10): an unhashed event of a
+    kind below its start was written before chaining covered the kind (an older version, or before F-095 made it a
+    security kind) and is outside the chain; at or above it, a missing hash is a failure. {} when unreadable."""
+    el = store.read_note(CHAIN_START_NOTE)
+    out: dict[str, int] = {}
+    for k in (el.findall("kind") if el is not None else ()):
+        try:
+            out[str(k.get("name"))] = int(k.get("from"))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def record_chain_start(store, kind: str | None = None) -> None:
+    """Record, once per kind, where the chain of each kind of event_kinds.LATE_SECURITY_KINDS starts (the kinds that
+    were not chained before F-095; the prefixed kinds were always chained and get no start): every such kind not yet
+    in the note starts at the store's next id. Never raises."""
+    key = (str(getattr(store, "root", "")), kind)
+    if key in _chain_kinds_seen:
+        return
+    try:
+        import xml.etree.ElementTree as ET
+        have = chain_starts(store)
+        wanted = set(event_kinds.LATE_SECURITY_KINDS) | ({kind} if kind in event_kinds.LATE_SECURITY_KINDS else set())
+        missing = sorted(wanted - set(have))
+        if missing:
+            start = store.last_id() + 1
+            root = ET.Element("chain-start", version="1")
+            for name, frm in sorted({**have, **{m: start for m in missing}}.items()):
+                ET.SubElement(root, "kind", name=name, **{"from": str(frm)})
+            store.write_note(CHAIN_START_NOTE, root)
+        _chain_kinds_seen.add(key)
+    except Exception as e:  # noqa: BLE001 - recorded at the next security event
+        log.warning("the chain start of %s could not be recorded: %s", kind, e)
 
 
 _sink = NullSink()

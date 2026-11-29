@@ -5073,6 +5073,8 @@
   "check_siem_ok": "SIEM-Weiterleitung funktioniert ({waiting} Ereignisse warten)",
   "check_siem_failing": "SIEM-Weiterleitung schlägt fehl ({count} Versuche in Folge, {waiting} Ereignisse warten; sie bleiben gespeichert und werden erneut gesendet)",
   "check_siem_fix": "SIEM-Ziel unter Enterprise, SIEM-Weiterleitung prüfen",
+  "check_siem_cursor": "Die SIEM-Weiterleitung kann ihren Stand nicht speichern ({error}); er wird bis zum Neustart des Hubs im Speicher gehalten",
+  "check_siem_cursor_fix": "siem-cursor.xml im Ordner des Ereignisspeichers prüfen: es muss eine normale Datei sein, die der Hub schreiben darf",
   "check_siem_not_delivered": "SIEM-Weiterleitung: {count} Ereignisse haben das SIEM nie erreicht (siehe die siem.gap-Ereignisse)",
   "check_siem_no_tls": "SIEM-Syslog wird ohne TLS gesendet",
   "check_siem_no_tls_fix": "TLS für Syslog unter Enterprise, SIEM-Weiterleitung einschalten",

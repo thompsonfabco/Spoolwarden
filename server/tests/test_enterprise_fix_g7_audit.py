@@ -29,6 +29,15 @@ ADMIN = {"type": "user", "id": "usr_x", "name": "boss"}
 PASSWORD = "correct-horse-battery-staple-9"
 
 
+def _export_audit() -> dict:
+    """The audit decision the export's route passes (F-076: the store shows security events only with one)."""
+    from filament_kit import audit_read
+    return {"audit": audit_read.decide(None, module_on=False)} if hasattr(audit_read, "shows_security") else {}
+
+
+_EXPORT_AUDIT = _export_audit()
+
+
 @pytest.fixture(autouse=True)
 def enterprise_env(tmp_path, monkeypatch):
     for name in ("etc", "state", "opt"):
@@ -82,7 +91,7 @@ def _deliver_all() -> None:
 
 
 def _stored(kind_prefix=""):
-    return [e for e in events.read(limit=1000)["events"] if e["kind"].startswith(kind_prefix)]
+    return [e for e in events.read(limit=1000, **_EXPORT_AUDIT)["events"] if e["kind"].startswith(kind_prefix)]
 
 
 def _admin_client():
@@ -341,7 +350,7 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
             if rc == 0 or not positional:
                 break
         assert rc == 0, f"enterprise {name} failed ({rc})"
-        evs = [e for e in events.read(since=before, limit=1000)["events"] if e["kind"].startswith("enterprise.")]
+        evs = [e for e in events.read(since=before, limit=1000, **_EXPORT_AUDIT)["events"] if e["kind"].startswith("enterprise.")]
         ok = [e for e in evs if e["actor"]["type"] == "cli" and e["actor"]["name"] == "opsadmin"]
         if not ok:
             missing[name] = [e["kind"] for e in evs]
@@ -422,7 +431,7 @@ def test_f014_repeated_failures_make_the_checks_row_need_a_look(collector):
 # ---------------------------------------------------------------- F-015
 
 def _export_rows():
-    text = history_tab._export_enterprise_activity(days=30)
+    text = history_tab._export_enterprise_activity(days=30, **_EXPORT_AUDIT)
     rows = list(csv.DictReader(io.StringIO(text)))
     assert rows and "payload" in rows[0], "the export does not carry the hashed fields"
     return rows
@@ -773,7 +782,9 @@ def test_f007_r3_a_new_ca_bundle_is_announced_before_it_is_trusted(collector, tm
 
 
 def test_f007_r3_the_delivery_fields_are_one_list():
-    assert set(siem.DELIVERY_POLICY_FIELDS) >= {"syslog_host", "syslog_port", "syslog_tls", "webhook_url", "format"}
+    # section.field since F-065 (the egress proxy is a delivery field too)
+    assert set(siem.DELIVERY_POLICY_FIELDS) >= {"siem.syslog_host", "siem.syslog_port", "siem.syslog_tls",
+                                                "siem.webhook_url", "siem.format", "network.egress_proxy"}
     assert set(siem.DELIVERY_SECRETS) == {"siem_webhook_secret", "ca_bundle"}
 
 

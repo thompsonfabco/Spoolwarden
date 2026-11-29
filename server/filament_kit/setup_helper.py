@@ -1473,9 +1473,16 @@ def _admin_session(tok) -> bool:
 
 # The helper unit may not write the service user's state folder (ProtectSystem=strict), so the security events it
 # raises go back in its reply ("events") for the kit server to store and forward (store_reply_events), and each is
-# also a journal line of this root unit, which the kit server cannot remove (F-006, I4).
+# also a journal line of this root unit, which the kit server cannot remove (F-006, I4). Every event raised while it
+# answers a request takes that way (`handle` gives this process an event_sink.ReplySink, F-072); the kit server takes
+# the security kinds (event_kinds.SECURITY_KINDS: settings changes too), and logs any other.
 REPLY_EVENT_KINDS = frozenset({"auth.setup_code_used", "cert.changed"})
 _REPLY_EVENTS: list[dict] = []
+
+
+def _reply_kinds() -> frozenset:
+    from . import event_kinds
+    return REPLY_EVENT_KINDS | event_kinds.SECURITY_KINDS
 
 
 # its own level, so no log_level setting filters these lines out of the journal (the Hub's handler has none)
@@ -1490,11 +1497,15 @@ def _reply_event(kind: str, subject: dict, data: dict, actor: dict) -> None:
 
 
 def store_reply_events(reply) -> int:
-    """Kit server side: store (and so forward) the security events a helper reply carries; only REPLY_EVENT_KINDS."""
+    """Kit server side: store (and so forward) the security events a helper reply carries (_reply_kinds), once: they
+    are taken out of the reply. Anything else is logged, never stored."""
     from . import event_sink
     n = 0
-    for ev in (reply.get("events") if isinstance(reply, dict) else None) or ():
-        if not isinstance(ev, dict) or ev.get("kind") not in REPLY_EVENT_KINDS:
+    kinds = _reply_kinds()
+    for ev in (reply.pop("events", None) if isinstance(reply, dict) else None) or ():
+        if not isinstance(ev, dict) or ev.get("kind") not in kinds:
+            log.warning("setup helper reply: event %r not taken (not a security kind)",
+                        str(ev.get("kind"))[:64] if isinstance(ev, dict) else type(ev).__name__)
             continue
         subject = ev.get("subject") if isinstance(ev.get("subject"), dict) else {"type": "hub", "id": ""}
         data = {str(k): str(v) for k, v in (ev.get("data") or {}).items()} if isinstance(ev.get("data"), dict) else {}
@@ -2427,9 +2438,47 @@ def _with_events(reply: dict) -> dict:
     return reply
 
 
+def _request_actor(req) -> dict:
+    """Who a request over the socket comes from, for its events: the user of a valid enterprise session, else the
+    Hub page. A label only: what the request may do is _access's decision."""
+    tok = req.get("enterprise_session") if isinstance(req, dict) else None
+    if isinstance(tok, str) and tok.strip():
+        try:
+            from .enterprise import sessions
+            sess = sessions.validate_session(tok.strip(), touch=False)
+            if sess is not None:
+                return {"type": "user", "id": str(sess.get("user_id") or ""), "name": str(sess.get("username") or "")}
+        except Exception:  # noqa: BLE001 - the label falls back to the page
+            pass
+    return {"type": "page"}
+
+
 def handle(req) -> dict:
-    """One request -> one reply {ok, status[, error][, ...]}. Never raises; the reply never holds a value, except
-    trust_add's new token."""
+    """One request -> one reply {ok, status[, error][, ...]}. Never raises. In the helper's own process (no event sink
+    given) every event raised meanwhile goes back in the reply (event_sink.ReplySink, F-072); one the Hub page made
+    is by the session's user, looked up when the first such event is written (after the demo decision)."""
+    from . import event_sink
+    if type(event_sink.sink()) is not event_sink.NullSink:      # the command line as root, a test: its own sink
+        return _handle(req)
+    who: dict = {}
+
+    def hand(kind, subject, data, actor):
+        if actor.get("type") == "page" and not actor.get("id"):
+            if "actor" not in who:
+                who["actor"] = {"type": "page"}             # an event raised while it is looked up stays the page's
+                who["actor"] = _request_actor(req)
+            actor = who["actor"]
+        _reply_event(kind, subject, data, actor)
+
+    event_sink.set_sink(event_sink.ReplySink(hand))
+    try:
+        return _handle(req)
+    finally:
+        event_sink.set_sink(None)
+
+
+def _handle(req) -> dict:
+    """`handle`; the reply never holds a value, except trust_add's new token."""
     t0 = time.monotonic()
     _REPLY_EVENTS.clear()
     op = req.get("op") if isinstance(req, dict) else None
@@ -2458,7 +2507,8 @@ def handle(req) -> dict:
         return _with_events({"ok": False, "status": e.status, "error": e.message, **e.extra})
     except Exception:  # noqa: BLE001 - logged (without values) to the journal, a plain refusal to the page
         log.exception("setup helper: %s failed", op_label)
-        return {"ok": False, "status": 500, "error": "the setup helper failed; see: journalctl -u 'filament-kit-setup@*'"}
+        return _with_events({"ok": False, "status": 500,
+                             "error": "the setup helper failed; see: journalctl -u 'filament-kit-setup@*'"})
 
 
 # ---------- the background jobs ----------

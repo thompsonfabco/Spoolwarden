@@ -6495,6 +6495,9 @@
     <!-- 1=count 2=waiting -->
     <string name="check_siem_failing">SIEM forwarding failing (%1$d attempts in a row, %2$s events waiting; they are kept and sent again)</string>
     <string name="check_siem_fix">check the SIEM target under Enterprise, SIEM Forwarding</string>
+    <!-- 1=error -->
+    <string name="check_siem_cursor">SIEM forwarding cannot save how far it got (%1$s); the position is kept in memory until the Hub restarts</string>
+    <string name="check_siem_cursor_fix">check siem-cursor.xml in the event store folder: it must be a plain file the Hub can write</string>
     <!-- 1=count -->
     <string name="check_siem_not_delivered">SIEM forwarding: %1$d events never reached the SIEM (see the siem.gap events)</string>
     <string name="check_siem_no_tls">SIEM syslog is sent without TLS</string>

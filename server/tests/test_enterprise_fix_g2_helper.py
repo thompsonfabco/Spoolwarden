@@ -283,7 +283,8 @@ def test_f016_activity_shows_no_signin_events_to_anonymous_callers(monkeypatch):
     anon = c.get("/setup/api/activity")
     assert anon.status_code == 200, anon.text
     kinds = [e["kind"] for e in anon.json().get("events", [])]
-    assert "settings.changed" in kinds and not any(k.startswith(("auth.", "enterprise.", "cert.")) for k in kinds)
+    # settings.changed is a security kind since F-095: hidden from anonymous callers too
+    assert "settings.changed" not in kinds and not any(k.startswith(("auth.", "enterprise.", "cert.")) for k in kinds)
     assert c.get("/setup/api/activity", params={"category": "auth"}).status_code == 403
     unlocked = c.get("/setup/api/activity", headers={"X-Setup-Code": CODE})
     assert "auth.login_failed" in [e["kind"] for e in unlocked.json().get("events", [])]
@@ -804,7 +805,7 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
     assert r.status_code == 200, r.text
     journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("filament_kit.setup_helper")]
     assert any("event auth.setup_code_used" in m and "op=check" in m for m in journal), journal
-    stored = [e for e in events.store()._events_after(0, ()) if e["kind"] == "auth.setup_code_used"]
+    stored = [e for e in events.store()._events_after(0, (), audit=__import__("filament_kit.audit_read", fromlist=["x"]).decide(None, module_on=False)) if e["kind"] == "auth.setup_code_used"]
     assert stored and stored[-1]["severity"] == "bad"
     assert alerts.is_alert(stored[-1])
 
@@ -817,7 +818,8 @@ def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only
     assert r.get("ok") is True
     assert [e["kind"] for e in r.get("events", [])] == ["auth.setup_code_used"]
     assert r["events"][0]["data"]["ip"] == "10.0.0.9"
-    forged = {"events": [{"kind": "auth.login", "subject": {"type": "hub", "id": "x"}, "data": {}}]}
+    # the kit takes security kinds only (F-072: every security event the helper raises comes back this way)
+    forged = {"events": [{"kind": "spool.moved", "subject": {"type": "spool", "id": "x"}, "data": {}}]}
     assert setup_helper.store_reply_events(forged) == 0
     assert setup_helper.store_reply_events(r) == 1
 

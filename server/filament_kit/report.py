@@ -272,15 +272,22 @@ def _last_update_section() -> list[str]:
 
 
 def _events_section() -> list[str]:
+    """The newest events, security events left out (DECISIONS E10, F-076): the report is built by root for whoever
+    may download it (system.logs), so sign-ins, users and policy stay in the audit export, which needs the audit
+    right. Only their number is shown."""
     try:
-        from . import events
-        res = events.read(newest=EVENT_LIMIT)            # the newest ones, oldest of them first
+        from . import audit_read, events
+        res = events.read(newest=EVENT_LIMIT, audit=audit_read.token("hub-report"))   # newest, oldest first
         items = res.get("events") or []
     except Exception:  # noqa: BLE001
         return ["(unavailable)"]
-    if not items:
+    held = [ev for ev in items if audit_read.hidden(ev.get("kind"))]
+    items = [ev for ev in items if not audit_read.hidden(ev.get("kind"))]
+    if not items and not held:
         return ["(none)"]
     lines: list[str] = []
+    if held:
+        lines.append(f"({len(held)} security events left out: they are in the Enterprise audit export)")
     for ev in items:
         at = ev.get("at") or ""
         kind = ev.get("kind") or ""

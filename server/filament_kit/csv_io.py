@@ -299,7 +299,7 @@ def _event_text(ev: dict) -> str:
     return text or title
 
 
-def _export_activity(*, days: float = 30, exclude_prefixes: tuple[str, ...] = ()) -> str:
+def _export_activity(*, days: float = 30, exclude_prefixes: tuple[str, ...] = (), audit=None) -> str:
     try:
         days_val = float(days)
     except (TypeError, ValueError):
@@ -311,7 +311,7 @@ def _export_activity(*, days: float = 30, exclude_prefixes: tuple[str, ...] = ()
     all_events: list[dict] = []
     since_id = 0
     while True:
-        page = events.read(since=since_id, limit=1000, since_at=since_dt, activity=True)
+        page = events.read(since=since_id, limit=1000, since_at=since_dt, activity=True, audit=audit)
         batch = page.get("events") or []
         if not batch:
             break
@@ -463,8 +463,10 @@ def export_csv(
     printers_mgr: Any = None,
     st: storage.Storage | None = None,
     exclude_prefixes: tuple[str, ...] = (),
+    audit=None,
 ) -> str:
-    """Generate a UTF-8 CSV string for one of the 8 supported export sets."""
+    """Generate a UTF-8 CSV string for one of the 8 supported export sets (activity: security events only with
+    `audit`, an audit_read Decision or token)."""
     if export_set not in EXPORT_SETS:
         raise CsvError(say("csv_unknown_set", name=repr(export_set)), status=404, code="not_found")
     if export_set == "usage":
@@ -474,7 +476,7 @@ def export_csv(
     if export_set == "recent":
         return _export_recent()
     if export_set == "activity":
-        return _export_activity(days=days, exclude_prefixes=exclude_prefixes)
+        return _export_activity(days=days, exclude_prefixes=exclude_prefixes, audit=audit)
     if export_set == "printers":
         return _export_printers(printers_mgr=printers_mgr, sm=sm)
     if export_set == "lines":

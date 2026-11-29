@@ -563,6 +563,9 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
                   say("check_siem_fix"), group="Hub", key="hub.siem-forwarding")
     else:
         yield Row(OK, say("check_siem_ok", waiting=st["waiting"]), group="Hub", key="hub.siem-forwarding")
+    if st.get("cursor_error"):               # F-078: the position is only in memory
+        yield Row(FAIL, say("check_siem_cursor", error=st["cursor_error"]), say("check_siem_cursor_fix"), group="Hub",
+                  key="hub.siem-cursor")
     if st["not_delivered"]:
         yield Row(INFO, say("check_siem_not_delivered", count=st["not_delivered"]), group="Hub",
                   key="hub.siem-not-delivered")

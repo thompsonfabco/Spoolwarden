@@ -13,11 +13,9 @@ from __future__ import annotations
 
 import anyio
 
-from .. import alerts_api, config, events
+from .. import alerts_api, audit_read, config, events
 from ..spoolman import Spoolman, SpoolmanError
 
-
-_ENTERPRISE_ACTIVITY_PREFIXES = ("auth.", "enterprise.", "cert.")
 
 
 def routes(page) -> list[tuple]:
@@ -48,45 +46,30 @@ def routes(page) -> list[tuple]:
         hide_enterprise_audit = False
         anonymous_check = False
         user = getattr(request.state, "enterprise_user", None)
-        if user is not None:
-            from .. import enterprise
-            from ..enterprise import policy, rbac
+        from .. import enterprise
 
-            if enterprise.is_enabled():
-                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
-                role = str(user.get("role") or "")
-                if toggles.get("rbac"):
-                    if not await anyio.to_thread.run_sync(rbac.allows, role, "enterprise.audit", rbac.RO):
-                        hide_enterprise_audit = True
-                elif toggles.get("multiuser_login"):
-                    if (role or "").strip().lower() != "administrator":
-                        hide_enterprise_audit = True
-        else:
-            from .. import enterprise
-            from ..enterprise import policy
-
-            # F-016: with multi-user login off, a caller who has not unlocked the page sees no sign-in, Enterprise or
-            # certificate events, as on the activity feed
-            if enterprise.is_enabled():
-                toggles = await anyio.to_thread.run_sync(policy.get_toggles)
-                anonymous_check = not toggles.get("multiuser_login")
+        # F-016, F-076: security events only for the audit right, whatever the toggles, as on the activity feed: a
+        # signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code
+        if enterprise.is_enabled():
+            if user is not None:
+                hide_enterprise_audit = not await anyio.to_thread.run_sync(audit_read.may_read, user)
+            else:
+                anonymous_check = True
 
         def run() -> dict:
             return alerts_api.events_answer(since=since, since_at=since_at, wait=min(number(q, "wait", float) or 0, 5),
                                             kinds=q.get("kinds") or None, limit=number(q, "limit") or events.LIMIT_DEFAULT,
                                             alert=q.get("alert", "").lower() in ("1", "true", "yes"),
-                                            callers=[f"client:{client}"] if client else [])
+                                            callers=[f"client:{client}"] if client else [],
+                                            audit=audit_read.token("alerts-feed"))   # decided after, then stripped
         res = await anyio.to_thread.run_sync(run)
         if anonymous_check and isinstance(res, dict) and any(
-            str(ev.get("kind") or "").startswith(_ENTERPRISE_ACTIVITY_PREFIXES) for ev in res.get("events") or ()
+            audit_read.hidden((ev or {}).get("kind")) for ev in [*(res.get("events") or ()), *(res.get("conditions") or ())]
         ):
             # asked only when such an event is in the answer: this feed is polled
             hide_enterprise_audit = not await page._is_unlocked(request)
-        if hide_enterprise_audit and isinstance(res, dict) and isinstance(res.get("events"), list):
-            res["events"] = [
-                ev for ev in res["events"]
-                if not str(ev.get("kind") or "").startswith(_ENTERPRISE_ACTIVITY_PREFIXES)
-            ]
+        if hide_enterprise_audit:
+            audit_read.strip(res)
         return res
 
     async def alerts_get(request, body):

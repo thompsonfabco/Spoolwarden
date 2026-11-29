@@ -200,13 +200,19 @@ def run_events(args) -> int:
         return _unreadable(e)
 
 
+def _cli_audit():
+    """The command line reads the store files itself (F-076: a named reader of audit_read.INTERNAL_READERS)."""
+    from . import audit_read
+    return audit_read.token("cli")
+
+
 def show(since, since_at, kinds) -> int:
     if since is None and since_at is None:
-        answer = {"events": alerts_api.newest(50, kinds), "next": events.last_id()}     # the store's highest, as the API
+        answer = {"events": alerts_api.newest(50, kinds, audit=_cli_audit()), "next": events.last_id()}     # the store's highest, as the API
         answer.update(oldest=events.oldest(), gap=False, test=None,
                       conditions=[alerts_api.event_view(c) for c in events.conditions()])
     else:
-        answer = alerts_api.events_answer(since=since, since_at=since_at, kinds=kinds, limit=1000)
+        answer = alerts_api.events_answer(since=since, since_at=since_at, kinds=kinds, limit=1000, audit=_cli_audit())
         answer["test"] = None                        # a test alert is for a client, not for a command
     output.emit(answer)
     rows = answer["events"]
@@ -235,7 +241,7 @@ def follow(since, since_at, kinds) -> int:
     settings = alerts.load()
     try:
         while True:
-            got = store.read(cursor, 100, kinds, wait=events.WAIT_MAX, since_at=since_at)
+            got = store.read(cursor, 100, kinds, wait=events.WAIT_MAX, since_at=since_at, audit=_cli_audit())
             for ev in got["events"]:
                 view = alerts_api.event_view(ev, settings)
                 if output.json_mode():

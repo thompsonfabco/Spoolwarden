@@ -314,7 +314,8 @@ def cmd_export(sm_factory, *, dataset: str, out_file: str | None = None, days: i
     try:
         if dataset.startswith("spoolman-"):
             params["sm"] = sm_factory()
-        data = csv_io.export_csv(dataset, **params)
+        from . import audit_read
+        data = csv_io.export_csv(dataset, **params, audit=audit_read.token("cli"))   # root reads the files anyway
     except csv_io.CsvError as e:
         output.error(e.message)
         return output.FAILED

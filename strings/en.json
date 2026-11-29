@@ -5073,6 +5073,8 @@
   "check_siem_ok": "SIEM forwarding working ({waiting} events waiting)",
   "check_siem_failing": "SIEM forwarding failing ({count} attempts in a row, {waiting} events waiting; they are kept and sent again)",
   "check_siem_fix": "check the SIEM target under Enterprise, SIEM Forwarding",
+  "check_siem_cursor": "SIEM forwarding cannot save how far it got ({error}); the position is kept in memory until the Hub restarts",
+  "check_siem_cursor_fix": "check siem-cursor.xml in the event store folder: it must be a plain file the Hub can write",
   "check_siem_not_delivered": "SIEM forwarding: {count} events never reached the SIEM (see the siem.gap events)",
   "check_siem_no_tls": "SIEM syslog is sent without TLS",
   "check_siem_no_tls_fix": "turn on Use TLS for Syslog under Enterprise, SIEM Forwarding",

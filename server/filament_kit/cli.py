@@ -6501,7 +6501,13 @@ def _enterprise_egress(args, policy) -> int:
     proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
     if proxy is not None:
         pol = policy.load_policy()
+        before = copy.deepcopy(pol)
         pol.setdefault("network", {})["egress_proxy"] = proxy
+        try:
+            from .enterprise import siem
+            siem.notice_delivery_change(before, policy._normalize_policy(pol))   # the SIEM hears of it first (F-065)
+        except policy.PolicyError:
+            pass                                    # save_policy refuses it below: nothing changes
         try:
             saved = policy.save_policy(pol)
         except policy.PolicyError as e:
