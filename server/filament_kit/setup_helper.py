@@ -431,7 +431,7 @@ _SCHEMAS: dict[str, dict] = {
     "enterprise_oidc_logout_target": {"logout_token": _n_raw(8192), "jwks": _n_obj},
     "enterprise_sso_status": {},
     "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
-                                "changes": _n_list(_n_obj, 500), "pass_continues": _n_flag},
+                                "changes": _n_list(_n_obj, 500), "grant_ref": _n_raw(256)},
     "enterprise_sessions_revoke_all": {},
     "cert_info": {},
     "cert_renew_self": {"extra_dns": _n_list(_n_text(253), 100), "hosts": _n_list(_n_text(253), 100),
@@ -1602,17 +1602,15 @@ def _pg_role_is_subset(sub_or_perms, sup_role_id: str) -> bool:
 
 
 def _pg_load_policy(tx=None) -> dict:
-    import copy
     from .enterprise import policy
+    from .enterprise.store import errors as store_errors
     if tx is None:
         with _store().read.helper() as rtx:
             doc = _repos().policy.current(rtx)
     else:
         doc = _repos().policy.current(tx)
     if doc is None or not doc.document:
-        pol = copy.deepcopy(policy.DEFAULTS)
-        pol["toggles"]["admins_local_only"] = False
-        return pol
+        raise store_errors.StoreUnavailable("policy document missing", reason="policy_missing")
     pol = policy._parse_xml(doc.document.encode("utf-8"))
     pol.setdefault("toggles", {})["admins_local_only"] = bool(doc.admins_local_only)
     return pol
@@ -1905,6 +1903,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                     )
                 if sa is not None and not _pg_role_is_subset(sa.role_id, caller_role):
                     return "cannot revoke service account whose role exceeds caller permissions"
+                if sa is not None and caller_role != "administrator" and _pg_role_is_admin(sa.role_id):
+                    return "only an administrator may revoke an administrator-class service account"
     elif op == "enterprise_role_op":
         raw_id = req.get("id") if req.get("id") is not None else req.get("role_id")
         role_id = raw_id.strip() if isinstance(raw_id, str) else ""
@@ -1964,10 +1964,37 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                         return "cannot update role with permissions exceeding caller permissions"
                     if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
                         return "only an administrator may make a role administrator-class"
+    elif op == "session_seals_drop":
+        if req.get("all") is True:
+            if caller_role != "administrator":
+                return "only an administrator may drop all session seals"
+            return None
+        ids = req.get("session_ids")
+        if isinstance(ids, list) and ids:
+            id_set = {sid.strip() for sid in ids if isinstance(sid, str) and sid.strip()}
+            if id_set:
+                target_roles: list[str] = []
+                with _store().read.helper() as tx:
+                    sessions_map = {s.id: s for s in _repos().sessions.list_sessions(tx)}
+                    seen_uids: set[str] = set()
+                    for sid in id_set:
+                        sess = sessions_map.get(sid)
+                        if sess is not None and sess.user_id and sess.user_id not in seen_uids:
+                            seen_uids.add(sess.user_id)
+                            u = _repos().users.get_by_id(tx, sess.user_id)
+                            if u is not None and u.role_id:
+                                target_roles.append(u.role_id)
+                for target_role in target_roles:
+                    if not _pg_role_is_subset(target_role, caller_role):
+                        return "cannot drop session seal for user whose role exceeds caller permissions"
+                    if caller_role != "administrator" and _pg_role_is_admin(target_role):
+                        return "only an administrator may drop session seals for an administrator-class account"
     return None
 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
+    if op == "session_seals_drop" and req.get("all") is True:
+        return True
     if op in (
         "enterprise_sessions_revoke_all",
         "enterprise_ldap_sync_op",
@@ -2173,10 +2200,19 @@ def _emit_code_used(op, req: dict, reason: str) -> None:
     )
 
 
-def _code_use_on_record(op, req: dict) -> bool:
-    """A Hub LDAP pass asks several times (pages, batches) with one code: its use is recorded on the first request
-    only. The code is still checked on every request; the flag can only leave out a repeat of the same record."""
-    return op == "enterprise_ldap_sync_op" and req.get("pass_continues") is True
+def _has_admin_code_grant(grant_ref: str) -> bool:
+    """True when `grant_ref` names a live, unexpired `auth.code_grant` row with `admin_level = true`."""
+    if not isinstance(grant_ref, str) or not grant_ref.strip():
+        return False
+    ref_hash = _sha256_bytes(grant_ref)
+    with _store().read.helper() as tx:
+        tx.cur.execute(
+            "SELECT admin_level FROM auth.code_grant "
+            "WHERE ref_hash = %s AND expires_at > statement_timestamp()",
+            (ref_hash,),
+        )
+        row = tx.cur.fetchone()
+    return bool(row is not None and row[0] is True)
 
 
 def _code_only_limits(op, req: dict) -> None:
@@ -2363,6 +2399,7 @@ def _access(req: dict) -> None:
                         "enterprise_enrol_code_issue",
                         "enterprise_role_op",
                         "enterprise_service_account_op",
+                        "session_seals_drop",
                     ):
                         denied = _enterprise_subset_violation(op, req, row.role_id)
                 if denied is None:
@@ -2385,14 +2422,23 @@ def _access(req: dict) -> None:
                         _CALLER.clear()
                         raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
                     # a sealed session with an op that always needs it, or (fallback on) an unsealed one: the code
+                    if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
+                        if _has_admin_code_grant(req["grant_ref"]):
+                            return
+                        if not isinstance(code, str) or not code.strip():
+                            raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
                     if not isinstance(code, str) or not code.strip():
                         raise Refused(403, CONFIRM_CODE, field="code")
                     _check_code(code, req.get("client"))
-                    if not _code_use_on_record(op, req):
-                        _emit_code_used(op, req, "confirm" if row.sealed else "unsealed_session")
+                    _emit_code_used(op, req, "confirm" if row.sealed else "unsealed_session")
                     return
                 if not code or not fallback_allowed:
                     raise Refused(403, denied)
+        if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
+            if _has_admin_code_grant(req["grant_ref"]):
+                return
+            if not isinstance(code, str) or not code.strip():
+                raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
         if not fallback_allowed:
             raise Refused(401, "enterprise session required")
     elif multiuser:
@@ -2402,6 +2448,11 @@ def _access(req: dict) -> None:
             if not _admin_session(ent_tok):
                 raise Refused(401, "enterprise session required")
             confirmed = True
+    if ent_on and op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
+        if _has_admin_code_grant(req["grant_ref"]):
+            return
+        if not isinstance(code, str) or not code.strip():
+            raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
     if isinstance(code, str) and code.startswith(trusted.PREFIX):
         d = trusted.use(code[len(trusted.PREFIX):], req["client"] if isinstance(req.get("client"), str) else "?")
         if d is None:
@@ -2412,7 +2463,7 @@ def _access(req: dict) -> None:
     if ent_on:
         if not confirmed:
             _code_only_limits(op, req)
-        if multiuser and not _code_use_on_record(op, req):
+        if multiuser:
             _emit_code_used(op, req, "confirm" if confirmed else "code_only")
 
 
@@ -2583,6 +2634,29 @@ def _emit_enterprise_event(kind: str, **data: str) -> None:
     event_sink.emit_stored(kind, "hub", clean, actor=actor)
 
 
+def _caller_hides_admin_records(tx) -> bool:
+    role = _CALLER.get("role")
+    if not isinstance(role, str) or not role.strip():
+        return False
+    if role.strip().lower() == "administrator":
+        return False
+    return bool(_pg_get_toggles(tx).get("rbac"))
+
+
+def _disable_owned_service_accounts_helper(tx, user_id: str, username: str = "") -> None:
+    sa_repo = _repos().service_accounts
+    uname = username.strip().lower()
+    for sa in sa_repo.list_accounts(tx):
+        if not sa.active:
+            continue
+        if sa.owner_id == user_id:
+            sa_repo.disable_as_helper(tx, sa.id, reason="owner_removed")
+        elif not sa.owner_id and uname:
+            cb = (sa.created_by or "").strip().lower()
+            if cb == f"user:{uname}" or (cb == uname and cb != "cli"):
+                sa_repo.disable_as_helper(tx, sa.id, reason="owner_removed")
+
+
 def _enterprise_get(req: dict) -> dict:
     """Users and sessions only for a caller whose role reads them (enterprise.users, which also covers the sessions
     page), not for every role that reads the toggles (F-092)."""
@@ -2596,17 +2670,34 @@ def _enterprise_get(req: dict) -> dict:
         role_recs = _repos().roles.list_roles(tx)
         role = _CALLER.get("role")
         role_map = {r.id: r for r in role_recs}
-        if role and (pol.get("toggles") or {}).get("rbac"):
+        rbac_on = bool((pol.get("toggles") or {}).get("rbac"))
+        if role and rbac_on:
             rrec = role_map.get(role)
             people = bool(rrec is not None and int(_role_effective_perms(rrec).get("enterprise.users", 0)) >= _RO)
         else:
             people = True
-        users_out = (
-            [_user_rec_dict(u, mfa_enrolled=_pg_has_second_factor(u.id, tx=tx)) for u in _repos().users.list_users(tx)]
-            if people
-            else []
+        hide_admin = bool(
+            people and rbac_on and isinstance(role, str) and role.strip() and role.strip().lower() != "administrator"
         )
-        sessions_out = [_session_rec_dict(s) for s in _repos().sessions.list_sessions(tx)] if people else []
+        if people:
+            all_users = _repos().users.list_users(tx)
+            admin_uids = {
+                u.id for u in all_users
+                if u.admin_class or bool(role_map.get(u.role_id) and role_map[u.role_id].admin_class)
+            }
+            users_out = [
+                _user_rec_dict(u, mfa_enrolled=_pg_has_second_factor(u.id, tx=tx))
+                for u in all_users
+                if not (hide_admin and u.id in admin_uids)
+            ]
+            sessions_out = [
+                _session_rec_dict(s)
+                for s in _repos().sessions.list_sessions(tx)
+                if not (hide_admin and s.user_id in admin_uids)
+            ]
+        else:
+            users_out = []
+            sessions_out = []
     return {
         "policy": pol,
         "users": users_out,
@@ -2883,6 +2974,9 @@ def _enterprise_user_op(req: dict) -> dict:
     if action == "list":
         with _store().read.helper() as tx:
             rows = _repos().users.list_users(tx)
+            if _caller_hides_admin_records(tx):
+                admin_roles = {r.id for r in _repos().roles.list_roles(tx) if r.admin_class}
+                rows = [u for u in rows if not u.admin_class and u.role_id not in admin_roles]
             return {"users": [_user_rec_dict(u, mfa_enrolled=_pg_has_second_factor(u.id, tx=tx)) for u in rows]}
     demo.stop()
     try:
@@ -2995,6 +3089,7 @@ def _enterprise_user_op(req: dict) -> dict:
                 )
                 if active is False:
                     _repos().sessions.clear_seals(tx, user_id=uid)
+                    _disable_owned_service_accounts_helper(tx, uid, target.username)
                 tx.event(
                     "enterprise.user_changed",
                     {"type": "hub", "id": rec.id, "name": rec.username},
@@ -3014,6 +3109,7 @@ def _enterprise_user_op(req: dict) -> dict:
             ):
                 raise Refused(400, "cannot delete the last active administrator")
             with _helper_write_tx() as tx:
+                _disable_owned_service_accounts_helper(tx, uid, target.username)
                 _repos().sessions.clear_seals(tx, user_id=uid)
                 _repos().users.delete_user(tx, uid)
                 tx.event(
@@ -3232,7 +3328,11 @@ def _enterprise_service_account_op(req: dict) -> dict:
         raise Refused(400, f"unknown service account action {action!r}", field="action")
     if action == "list":
         with _store().read.helper() as tx:
-            return {"service_accounts": [_sa_rec_dict(a) for a in _repos().service_accounts.list_accounts(tx)]}
+            rows = _repos().service_accounts.list_accounts(tx)
+            if _caller_hides_admin_records(tx):
+                admin_roles = {r.id for r in _repos().roles.list_roles(tx) if r.admin_class}
+                rows = [a for a in rows if a.role_id not in admin_roles and a.role_id != "administrator"]
+            return {"service_accounts": [_sa_rec_dict(a) for a in rows]}
     demo.stop()
     try:
         if action == "create":
@@ -3262,7 +3362,8 @@ def _enterprise_service_account_op(req: dict) -> dict:
             # F-090: the owner is the caller _access resolved, never a name in the request; under multi-user login
             # an account nobody owns (made with the code alone) is refused, as it would outlive every leaver
             owner_id = _CALLER.get("user_id") or None
-            created_by = _CALLER.get("username") or "page"
+            actor_username = (_CALLER.get("username") or "").strip()
+            created_by = f"user:{actor_username}" if actor_username else (f"user:{owner_id}" if owner_id else "page")
             if not owner_id and _multiuser_on():
                 raise Refused(400, "a service account needs an owner: sign in to make one", field="owner_id")
             raw_token = "fka_" + secrets.token_urlsafe(32)
@@ -3477,37 +3578,25 @@ def _mfa_key(create: bool) -> bytes:
 
 
 def _seal_totp_seed(user_id: str, secret: str, credential_id: str = "") -> str:
-    """Encrypt a TOTP seed under the root-only MFA key (`enc:v2:`, AES-256-GCM)."""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    key = _mfa_key(create=True)
-    nonce = secrets.token_bytes(12)
-    aad = f"sw:totp:{credential_id}:{user_id}".encode("utf-8") if credential_id else f"sw:totp:{user_id}".encode("utf-8")
-    ct = AESGCM(key).encrypt(nonce, secret.encode("utf-8"), aad)
-    return "enc:v2:" + base64.b64encode(nonce + ct).decode("ascii")
+    """Encrypt a TOTP seed via `root_mfa` (`enc:v2:` + `sw:totp:` AAD)."""
+    from .enterprise import root_mfa
+    try:
+        if credential_id:
+            return root_mfa.encrypt_seed(user_id, secret, credential_id=credential_id)
+        return root_mfa.encrypt_seed(user_id, secret)
+    except root_mfa.RootMfaError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _open_totp_seed(user_id: str, seed_enc: str, credential_id: str = "") -> str:
-    """Decrypt an `enc:v2:` TOTP seed using the root-only MFA key; raises ValueError on tamper or wrong host key."""
-    from cryptography.exceptions import InvalidTag
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    if not isinstance(seed_enc, str) or not seed_enc.startswith("enc:v2:"):
-        raise ValueError("stored TOTP seed does not carry enc:v2: prefix")
-    raw = base64.b64decode(seed_enc[7:], validate=True)
-    if len(raw) <= 12:
-        raise ValueError("stored TOTP seed is truncated")
-    nonce, ct = raw[:12], raw[12:]
-    key = _mfa_key(create=False)
-    aes = AESGCM(key)
-    aads = []
-    if credential_id:
-        aads.append(f"sw:totp:{credential_id}:{user_id}".encode("utf-8"))
-    aads.append(f"sw:totp:{user_id}".encode("utf-8"))
-    for aad in aads:
-        try:
-            return aes.decrypt(nonce, ct, aad).decode("utf-8")
-        except (InvalidTag, UnicodeDecodeError):
-            continue
-    raise ValueError("stored TOTP seed cannot be decrypted (another host's key?)")
+    """Decrypt a TOTP seed via `root_mfa`; raises ValueError on tamper or wrong host key."""
+    from .enterprise import root_mfa
+    try:
+        if credential_id:
+            return root_mfa.decrypt_seed(user_id, seed_enc, credential_id=credential_id)
+        return root_mfa.decrypt_seed(user_id, seed_enc)
+    except root_mfa.RootMfaError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _derive_recovery_codes(user_id: str, credential_id: str, count: int = 10) -> list[str]:
@@ -3969,6 +4058,13 @@ def _enterprise_factor_step_up(req: dict) -> dict:
     proof = req.get("proof")
     if not isinstance(proof, dict):
         raise Refused(400, "proof must be an object", field="proof")
+    if provider == "password" and int(row.aal) >= 2:
+        raise Refused(
+            403,
+            "knowledge-only step-up cannot refresh an AAL2 session",
+            code="factor_not_applicable",
+            field="provider",
+        )
     client_ip = _inet_or_none(req.get("client_ip") or req.get("client"))
 
     attempt_id = _reserve_helper_attempt(row.user_id)
@@ -4003,7 +4099,6 @@ def _enterprise_factor_step_up(req: dict) -> dict:
                 auth_time=auth_time,
                 added_credential_ids=(factor_cred_id,),
             )
-            is_sealed = bool(is_sealed and row.kind == "browser" and new_aal >= SEAL_MIN_AAL)
             tx.event(
                 "auth.step_up",
                 {"type": "hub", "id": row.user_id, "name": row.username},
@@ -4016,7 +4111,7 @@ def _enterprise_factor_step_up(req: dict) -> dict:
             "amr": list(new_amr),
             "phishing_resistant": new_phr,
             "auth_time": float(auth_time.timestamp()),
-            "sealed": is_sealed,
+            "sealed": bool(is_sealed),
         }
 
     code = proof.get("code") or proof.get("mfa_code") or proof.get("totp") or proof.get("recovery_code")
@@ -4080,7 +4175,6 @@ def _enterprise_factor_step_up(req: dict) -> dict:
                 auth_time=auth_time,
                 added_credential_ids=tuple(dict.fromkeys(added)),
             )
-            is_sealed = bool(is_sealed and row.kind == "browser" and new_aal >= SEAL_MIN_AAL)
             tx.event(
                 "auth.step_up",
                 {"type": "hub", "id": row.user_id, "name": row.username},
@@ -4101,7 +4195,7 @@ def _enterprise_factor_step_up(req: dict) -> dict:
         "amr": list(new_amr),
         "phishing_resistant": new_phr,
         "auth_time": float(auth_time.timestamp()),
-        "sealed": is_sealed,
+        "sealed": bool(is_sealed),
     }
 
 
@@ -4298,7 +4392,7 @@ def _enterprise_factor_revoke(req: dict) -> dict:
         raise Refused(404, f"credential {cred_id!r} not found", field="credential_id")
     if target_cred.type == "password":
         raise Refused(400, "password credential cannot be revoked", code="factor_not_applicable", field="credential_id")
-    remaining_second = [c for c in active_creds if c.type != "password" and c.id != cred_id]
+    remaining_second = [c for c in active_creds if c.type not in ("password", "recovery_codes") and c.id != cred_id]
     if is_self and second_required and not remaining_second:
         raise Refused(
             409,
@@ -5144,7 +5238,7 @@ def _translate_store_error(exc: Exception) -> Refused | None:
         return Refused(503, str(exc) or "Enterprise database restore is incomplete", code="restore_incomplete")
     if isinstance(exc, mod.SchemaIncompatibleError):
         return Refused(503, str(exc) or "Enterprise database schema is incompatible", code="schema_incompatible")
-    if isinstance(exc, mod.StoreUnavailable):
+    if isinstance(exc, (mod.StoreUnavailable, mod.RoleCheckError)):
         return Refused(503, str(exc) or "Enterprise database is unavailable", code="ent_db_unavailable")
     if isinstance(exc, mod.PermissionDenied):
         return Refused(403, str(exc) or "not permitted", code="forbidden")
