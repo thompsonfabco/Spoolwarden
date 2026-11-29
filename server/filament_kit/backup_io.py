@@ -1,0 +1,757 @@
+"""The file system as backup.py reaches it: the one module the backup and restore code goes through (P1, by
+construction: backup.py imports neither os, shutil, pathlib's file methods, zipfile, tarfile, sqlite3, tempfile, io,
+an XML parser nor the builtin open; server/tests/test_enterprise_c2_f_backup.py holds it to that).
+
+Every call that names a file is anchored on a descriptor: its folder is opened with safe_fs (walked from its trusted
+root when it is below the state, web or settings folder, else opened itself without following a link), and the work
+is done relative to that descriptor (dir_fd), never through a link and never on a file with a second name. Where
+safe_fs is not supported (Windows, a dev machine) the same calls fall back to plain path operations; only the tests run
+there. The objects this module hands back (a zip, a tar, a SQLite connection, file objects) are read and written as
+streams by backup.py; their name-based methods (extract, extractall, write, add, open) are refused there by the test.
+"""
+from __future__ import annotations
+
+import contextlib
+import errno
+import getpass
+import hashlib
+import io
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import tarfile
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+from pathlib import Path
+from typing import Iterator
+
+from defusedxml import ElementTree as SafeET
+
+from . import backup_crypt, nofollow, safe_fs
+
+CHUNK = 2**20
+BINARY = getattr(os, "O_BINARY", 0)
+StatResult = os.stat_result
+BytesIO = io.BytesIO
+SqliteError = sqlite3.Error
+TarError = tarfile.TarError
+BadZip = zipfile.BadZipFile
+ZipFile = zipfile.ZipFile
+ZipInfo = zipfile.ZipInfo
+ZIP_DEFLATED = zipfile.ZIP_DEFLATED
+TarInfo = tarfile.TarInfo
+DIRTYPE, REGTYPE = tarfile.DIRTYPE, tarfile.REGTYPE
+# What a damaged or crafted zip may raise while it is read: each one is a BackupError (F-112), never a crash.
+DAMAGED = (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError,
+           ValueError, KeyError, OverflowError, OSError)
+# What a restore's extract may raise: the restore puts back what was there.
+RESTORE_ERRORS = (OSError, zipfile.BadZipFile, KeyError, zlib.error, EOFError, NotImplementedError)
+
+# > 0 while a wrapper acts by name on a file it has pinned by descriptor first, or one the administrator named (the
+# run-time P1 test reads it)
+_MARKED = [0]
+
+
+@contextlib.contextmanager
+def _marked() -> Iterator[None]:
+    _MARKED[0] += 1
+    try:
+        yield
+    finally:
+        _MARKED[0] -= 1
+
+
+# XML: building a manifest (no file), and parsing one from bytes with defusedxml (never a file name)
+Element, SubElement, tostring, indent = ET.Element, ET.SubElement, ET.tostring, ET.indent
+
+
+def parse_xml(data: bytes):
+    return SafeET.fromstring(data)
+
+
+# ---------------------------------------------------------------- the process
+
+
+def env(name: str, default: str | None = None) -> str | None:
+    return os.environ.get(name, default)
+
+
+def is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def run(cmd: list[str]) -> int:
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, check=False).returncode
+
+
+def unit_enabled(unit: str) -> str:
+    """What `systemctl is-enabled` says of `unit` ("unknown" when it cannot say)."""
+    try:
+        r = subprocess.run(["systemctl", "is-enabled", unit], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=10, check=False)
+        return (r.stdout.strip() or "unknown")[:40]
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def ask_hidden(prompt: str) -> str:
+    return getpass.getpass(prompt)
+
+
+# ---------------------------------------------------------------- owners (names, no file)
+
+
+def names(st: os.stat_result) -> tuple[str, str]:
+    try:
+        import grp
+        import pwd
+    except ImportError:                 # Windows (tests): no owners to keep
+        return "", ""
+    try:
+        owner = pwd.getpwuid(st.st_uid).pw_name
+    except KeyError:
+        owner = str(st.st_uid)
+    try:
+        group = grp.getgrgid(st.st_gid).gr_name
+    except KeyError:
+        group = str(st.st_gid)
+    return owner, group
+
+
+def id_name(ident: int, *, user: bool) -> str:
+    """The user's (or group's) name of `ident` here, else the number."""
+    try:
+        import grp
+        import pwd
+        return pwd.getpwuid(ident).pw_name if user else grp.getgrgid(ident).gr_name
+    except (ImportError, KeyError):
+        return str(ident)
+
+
+# ---------------------------------------------------------------- descriptors (no name)
+
+
+def fstat(fd: int) -> os.stat_result:
+    return os.fstat(fd)
+
+
+def close(fd: int) -> None:
+    os.close(fd)
+
+
+def fdopen(fd: int, mode: str = "rb", **kw):
+    return os.fdopen(fd, mode, **kw)
+
+
+def listdir_fd(fd: int) -> list[str]:
+    return os.listdir(fd)
+
+
+def fchmod(fd: int, mode: int) -> None:
+    os.fchmod(fd, mode)
+
+
+def fchown(fd: int, uid: int, gid: int) -> None:
+    os.fchown(fd, uid, gid)
+
+
+def dup_rewound(fd: int) -> int:
+    """A second descriptor of the open file `fd`, at its start."""
+    out = os.dup(fd)
+    os.lseek(out, 0, os.SEEK_SET)
+    return out
+
+
+def write_all(fh, data) -> None:
+    """`data` into the open file object `fh`, flushed and synced."""
+    fh.write(data)
+    fh.flush()
+    if hasattr(fh, "fileno"):
+        try:
+            os.fsync(fh.fileno())
+        except (OSError, ValueError, io.UnsupportedOperation):
+            pass
+
+
+def copy_stream(src, dst, *, hasher=None, limit: int | None = None) -> int:
+    """`src` into `dst` (file objects), chunk by chunk; the bytes copied. `hasher` sees every chunk."""
+    n = 0
+    while chunk := src.read(CHUNK):
+        n += len(chunk)
+        if hasher is not None:
+            hasher.update(chunk)
+        dst.write(chunk)
+        if limit is not None and n > limit:
+            break
+    return n
+
+
+def xattrs_fd(fd: int) -> list[tuple[str, bytes]]:
+    """(name, value) of every extended attribute of the open file `fd` (nothing where the system has none)."""
+    if not hasattr(os, "listxattr"):
+        return []
+    try:
+        listed = os.listxattr(fd)
+    except OSError:
+        return []
+    out = []
+    for n in listed:
+        try:
+            out.append((n, os.getxattr(fd, n)))
+        except OSError:
+            continue
+    return out
+
+
+def fds_on(st: os.stat_result) -> set[str] | None:
+    """This process's descriptors (Linux) open on the file `st` saw, None where /proc does not say. By the file, not
+    the number: a number freed (the listing's own) may be the next one SQLite gets."""
+    try:
+        listed = os.listdir("/proc/self/fd")
+    except OSError:
+        return None
+    out = set()
+    for n in listed:
+        try:
+            got = os.fstat(int(n))
+        except (OSError, ValueError):
+            continue
+        if (got.st_dev, got.st_ino) == (st.st_dev, st.st_ino):
+            out.add(n)
+    return out
+
+
+def open_read_at(dir_fd: int, name: str, where) -> int:
+    """safe_fs.open_file for reading: a regular file with one name in `dir_fd`, never through a link."""
+    return safe_fs.open_file(dir_fd, name, os.O_RDONLY, where=where)
+
+
+def unlink_at(dir_fd: int, name: str) -> None:
+    os.unlink(name, dir_fd=dir_fd)
+
+
+# ---------------------------------------------------------------- names, anchored on their folder's descriptor
+
+
+@contextlib.contextmanager
+def _folder(path: Path, *, create: bool = False) -> Iterator[int | None]:
+    """The descriptor of the folder `path` is in (safe_fs.open_dir_of: from its trusted root, no link followed);
+    None where safe_fs is not supported (then the caller uses the plain path)."""
+    if not safe_fs.supported():
+        if create:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        yield None
+        return
+    dfd = safe_fs.open_dir_of(Path(path).parent, create=create)
+    try:
+        yield dfd
+    finally:
+        os.close(dfd)
+
+
+def lstat(path: Path) -> os.stat_result | None:
+    """What lstat sees at `path`, through its folder's descriptor (None when nothing is there, or its folder is not)."""
+    if not safe_fs.supported():
+        try:
+            return os.lstat(path)
+        except FileNotFoundError:
+            return None
+    try:
+        dfd = safe_fs.open_dir_of(Path(path).parent)
+    except FileNotFoundError:
+        return None
+    try:
+        return nofollow.lstat_at(Path(path).name, dfd)
+    finally:
+        os.close(dfd)
+
+
+def exists(path: Path) -> bool:
+    return lstat(path) is not None
+
+
+def is_file(path: Path) -> bool:
+    st = lstat(path)
+    return st is not None and stat.S_ISREG(st.st_mode)
+
+
+def is_dir(path: Path) -> bool:
+    st = lstat(path)
+    return st is not None and stat.S_ISDIR(st.st_mode)
+
+
+def folder_owner_mode(path: Path) -> tuple[int, int, int] | None:
+    """(uid, gid, mode) of the folder `path` itself, never through a link (None when it is not a folder here)."""
+    st = lstat(path)
+    if st is None or not stat.S_ISDIR(st.st_mode):
+        return None
+    return st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+
+
+def make_dirs(path: Path, mode: int = 0o777) -> None:
+    """The folder `path` and the missing ones on its way (safe_fs.open_dir_of with create: each part walked without
+    following a link)."""
+    if not safe_fs.supported():
+        Path(path).mkdir(mode=mode, parents=True, exist_ok=True)
+        return
+    made = lstat(path) is None
+    os.close(safe_fs.open_dir_of(path, create=True))
+    if made and mode != 0o777:          # a folder this call made gets `mode` (mkdir's own is cut by the umask)
+        safe_fs.change(path, mode=mode)
+
+
+def chmod_folder(path: Path, mode: int) -> None:
+    """The mode of the folder `path`, through its own descriptor (safe_fs.change)."""
+    if safe_fs.supported():
+        safe_fs.change(path, mode=mode)
+    else:
+        os.chmod(path, mode)
+
+
+def read_bytes(path: Path, max_bytes: int = 16 * 2**20) -> bytes:
+    """The file `path` (FileNotFoundError when it is not there), a regular file with one name, through its folder's
+    descriptor."""
+    with _folder(path) as dfd:
+        if dfd is None:
+            with open(path, "rb") as fh:
+                return fh.read(max_bytes)
+        fd = open_read_at(dfd, Path(path).name, path)
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read(max_bytes)
+
+
+def read_named_file(path: Path, max_bytes: int = 64 * 1024) -> bytes:
+    """A file the root administrator names on the command line (it may be anywhere, and a link they made)."""
+    with _marked(), open(path, "rb") as fh:
+        return fh.read(max_bytes)
+
+
+def open_read(path: Path) -> int:
+    """A read descriptor of the regular file `path`, through its folder's descriptor."""
+    with _folder(path) as dfd:
+        if dfd is None:
+            return os.open(path, os.O_RDONLY | BINARY)
+        return open_read_at(dfd, Path(path).name, path)
+
+
+def open_scratch_read(path: Path):
+    """A file object reading `path` (a file this process made in its own scratch folder)."""
+    return os.fdopen(open_read(path), "rb")
+
+
+def create_excl(path: Path, mode: int = 0o600):
+    """A new file `path` (O_CREAT | O_EXCL, never through a link), as a binary file object for writing."""
+    with _folder(path) as dfd:
+        if dfd is None:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | BINARY, mode)
+        else:
+            fd = safe_fs.open_file(dfd, Path(path).name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, where=path)
+    return os.fdopen(fd, "wb")
+
+
+def open_trunc(path: Path):
+    """The existing regular file `path` emptied and opened for writing (the nightly's mktemp file)."""
+    with _folder(path) as dfd:
+        if dfd is None:
+            fd = os.open(path, os.O_WRONLY | os.O_TRUNC | BINARY)
+        else:
+            fd = safe_fs.open_file(dfd, Path(path).name, os.O_WRONLY, where=path)
+            os.ftruncate(fd, 0)
+    return os.fdopen(fd, "wb")
+
+
+def write_file(path: Path, data: bytes, mode: int = 0o600, *, owner_root: bool = False) -> None:
+    """`path` holds exactly `data` (mode `mode`; owned by root when `owner_root` and this is root): written to a new
+    temporary name and renamed within the same folder descriptor."""
+    path = Path(path)
+    tmp = path.name + ".tmp"
+    with _folder(path, create=True) as dfd:
+        if dfd is None:
+            p = path.with_name(tmp)
+            try:
+                p.write_bytes(data)
+                os.replace(p, path)
+            except BaseException:
+                p.unlink(missing_ok=True)
+                raise
+            return
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        fd = safe_fs.open_file(dfd, tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, where=path.with_name(tmp))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                os.fchmod(fh.fileno(), mode)
+                if owner_root and is_root():
+                    os.fchown(fh.fileno(), 0, 0)
+                write_all(fh, data)
+            safe_fs.replace(dfd, tmp, path.name, where=path)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+            raise
+
+
+def unlink(path: Path) -> bool:
+    """The name `path` removed (a link is removed, never followed); True when there was one."""
+    try:
+        with _folder(path) as dfd:
+            if dfd is None:
+                existed = os.path.lexists(path)
+                Path(path).unlink(missing_ok=True)
+                return existed
+            os.unlink(Path(path).name, dir_fd=dfd)
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def replace(src: Path, dst: Path) -> None:
+    """Rename `src` to `dst`, both in one folder, through that folder's descriptor (never over a link or a hard-linked
+    file)."""
+    src, dst = Path(src), Path(dst)
+    if os.path.abspath(src.parent) != os.path.abspath(dst.parent):
+        raise OSError(errno.EXDEV, "a rename between two folders", str(dst))
+    with _folder(dst) as dfd:
+        if dfd is None:
+            os.replace(src, dst)
+            return
+        safe_fs.replace(dfd, src.name, dst.name, where=dst)
+
+
+def replace_folder(src: Path, dst: Path) -> None:
+    """A root folder's swap (`.fk-restore-new` / `.fk-restore-old` beside it, in root's /var/lib or /etc): renamed
+    within the parent's descriptor."""
+    src, dst = Path(src), Path(dst)
+    if not safe_fs.supported():
+        os.replace(src, dst)
+        return
+    dfd = safe_fs.open_dir(dst.parent)
+    try:
+        os.replace(src.name, dst.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def rmtree(path: Path) -> None:
+    """A folder tree removed, errors ignored. shutil.rmtree walks by descriptor on Linux and never follows a link
+    (shutil.rmtree.avoids_symlink_attacks)."""
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def same_folder(a: Path, b: Path) -> bool:
+    return os.path.abspath(a) == os.path.abspath(b)
+
+
+def list_regular(folder: Path) -> list[tuple[str, os.stat_result]]:
+    """(name, lstat) of each regular file in `folder` (no links, nothing below it), through its descriptor."""
+    if not safe_fs.supported():
+        try:
+            listed = os.listdir(folder)
+        except OSError:
+            return []
+        out = []
+        for n in listed:
+            st = os.lstat(Path(folder) / n)
+            if stat.S_ISREG(st.st_mode):
+                out.append((n, st))
+        return out
+    try:
+        dfd = safe_fs.open_dir(folder)
+    except OSError:
+        return []
+    try:
+        rfd = safe_fs.reopen_dir(dfd, folder)
+        try:
+            listed = os.listdir(rfd)
+        finally:
+            os.close(rfd)
+        out = []
+        for n in listed:
+            st = nofollow.lstat_at(n, dfd)
+            if st is not None and stat.S_ISREG(st.st_mode):
+                out.append((n, st))
+        return out
+    finally:
+        os.close(dfd)
+
+
+def take_note(folder: Path, name: str, max_bytes: int) -> bytes | None:
+    """The small file `name` in the root-only `folder`, read and removed through the folder's descriptor (None when
+    there is none, or it is a link or has a second name)."""
+    if not safe_fs.supported():
+        p = Path(folder) / name
+        try:
+            data = p.read_bytes()
+        except OSError:
+            return None
+        p.unlink(missing_ok=True)
+        return data
+    try:
+        dfd = safe_fs.open_dir(folder)
+    except OSError:
+        return None
+    try:
+        try:
+            fd = open_read_at(dfd, name, Path(folder) / name)
+        except OSError:
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(max_bytes)
+        try:
+            os.unlink(name, dir_fd=dfd)
+        except OSError:
+            pass
+        return data
+    finally:
+        os.close(dfd)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with os.fdopen(open_read(path), "rb") as fh:
+        while chunk := fh.read(CHUNK):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def copy_in(src: Path, dest: Path) -> Path:
+    """The file the administrator named (`src`, anywhere) copied once into `dest` in root-only scratch (F-100)."""
+    with create_excl(dest) as out:
+        with _marked(), open(src, "rb") as fh:
+            shutil.copyfileobj(fh, out, CHUNK)
+    return dest
+
+
+def pin_copy(fd: int, dest: Path) -> str:
+    """The open upload `fd` (a regular file) copied into `dest` in the root-only backups folder, renamed in place;
+    the sha256 of what was copied."""
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise ValueError("the upload is not a plain file")
+    tmp = Path(dest).with_name(Path(dest).name + ".tmp")
+    unlink(tmp)
+    h = hashlib.sha256()
+    try:
+        with create_excl(tmp) as w:
+            while chunk := os.read(fd, CHUNK):
+                h.update(chunk)
+                w.write(chunk)
+        replace(tmp, dest)
+    finally:
+        unlink(tmp)
+    return h.hexdigest()
+
+
+@contextlib.contextmanager
+def scratch_dir(parent: Path | None, prefix: str) -> Iterator[Path]:
+    """A new root-only (0700) folder in `parent` (mkdtemp), removed afterwards."""
+    with tempfile.TemporaryDirectory(dir=parent, prefix=prefix) as d:
+        yield Path(d)
+
+
+def temp_file(parent: Path | None):
+    """An anonymous temporary file in `parent`."""
+    return tempfile.TemporaryFile(dir=parent)
+
+
+def spooled(parent: Path):
+    return tempfile.SpooledTemporaryFile(max_size=8 * CHUNK, dir=parent)
+
+
+# ---------------------------------------------------------------- archives and databases (streams after opening)
+
+
+class _OwnedZip(zipfile.ZipFile):
+    """A zip read from a descriptor this module opened: closing the zip closes it."""
+
+    def __init__(self, fh):
+        self._owned = fh
+        try:
+            super().__init__(fh)
+        except BaseException:
+            fh.close()
+            raise
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            self._owned.close()
+
+
+def open_zip(path: Path) -> zipfile.ZipFile:
+    """A zip in root-only scratch or the backups folder, for reading members."""
+    return _OwnedZip(os.fdopen(open_read(path), "rb"))
+
+
+def zip_writer(fh) -> zipfile.ZipFile:
+    return zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED, allowZip64=True)
+
+
+def member(zf: zipfile.ZipFile, name, mode: str = "r", **kw):
+    """The member `name` of the open zip `zf` as a stream (never a file name)."""
+    return zf.open(name, mode, **kw)
+
+
+@contextlib.contextmanager
+def open_tar(path: Path) -> Iterator[tarfile.TarFile]:
+    """A nightly tar.gz in the backups folder or root-only scratch, for reading members."""
+    with os.fdopen(open_read(path), "rb") as fh, tarfile.open(fileobj=fh, mode="r:gz") as tf:
+        yield tf
+
+
+def tar_writer(fh) -> tarfile.TarFile:
+    return tarfile.open(fileobj=fh, mode="w:gz", format=tarfile.PAX_FORMAT)
+
+
+def sqlite_ro(path: Path) -> sqlite3.Connection:
+    """SQLite's read-only connection by name: the caller checks it holds the descriptor-pinned file open (fds_on)."""
+    with _marked():
+        return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+
+def sqlite_scratch(path: Path) -> sqlite3.Connection:
+    """A new database in root-only scratch (the online copy's target)."""
+    return sqlite3.connect(path)
+
+
+def encrypt_file(src: Path, dst: Path, password: str) -> None:
+    backup_crypt.encrypt_file(src, dst, password)
+
+
+def decrypt_file(src: Path, dst: Path, password: str) -> None:
+    backup_crypt.decrypt_file(src, dst, password)
+
+
+def is_encrypted(path: Path) -> bool:
+    try:
+        with os.fdopen(open_read(path), "rb") as fh:
+            return fh.read(len(backup_crypt.MAGIC)) == backup_crypt.MAGIC
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------- the Spoolman database and the restore
+
+
+def put_spoolman_db(zf: zipfile.ZipFile, db_target: Path, mode: int, *, new_suffix: str, old_suffix: str,
+                    token: str) -> Path | None:
+    """The backup's Spoolman database in place of `db_target`; the earlier one's new name (None when there was none).
+    Spoolman's user owns the folder, so every step goes through the folder's descriptor: the new file is made with
+    O_CREAT | O_EXCL | O_NOFOLLOW under a random name, given its mode and owner through its own descriptor, and renamed
+    within the folder, so a link that user put there is never written through (F-017)."""
+    dfd = safe_fs.open_dir(db_target.parent)
+    tmp = f"{db_target.name}{new_suffix}.{token}"
+    made = False
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | safe_fs.NOFOLLOW | safe_fs.CLOEXEC, 0o600,
+                     dir_fd=dfd)
+        made = True
+        with os.fdopen(fd, "wb") as fh, zf.open("spoolman/spoolman.db") as src:
+            shutil.copyfileobj(src, fh, CHUNK)
+            fh.flush()
+            os.fchmod(fh.fileno(), mode)
+            if is_root():
+                st = os.fstat(dfd)
+                os.fchown(fh.fileno(), st.st_uid, st.st_gid)
+        db_old = None
+        if nofollow.lstat_at(db_target.name, dfd) is not None:
+            db_old = db_target.with_name(db_target.name + old_suffix)
+            os.replace(db_target.name, db_old.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        try:
+            os.replace(tmp, db_target.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except BaseException:
+            if db_old is not None:      # the caller's rollback does not know of it yet: put it back here
+                os.replace(db_old.name, db_target.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            raise
+        made = False
+        return db_old
+    finally:
+        if made:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+        os.close(dfd)
+
+
+def plain_put_spoolman_db(zf: zipfile.ZipFile, db_target: Path, mode: int, *, new_suffix: str,
+                          old_suffix: str) -> Path | None:
+    """Windows (tests): the same by name."""
+    db_target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = db_target.with_name(db_target.name + new_suffix)
+    with open(tmp, "wb") as fh, zf.open("spoolman/spoolman.db") as src:
+        shutil.copyfileobj(src, fh, CHUNK)
+    db_old = None
+    if db_target.exists():
+        db_old = db_target.with_name(db_target.name + old_suffix)
+        os.replace(db_target, db_old)
+    os.replace(tmp, db_target)
+    os.chmod(db_target, mode)
+    return db_old
+
+
+def plain_chmod_chown(path: Path, mode: int, ids: tuple[int, int] | None) -> None:
+    """Windows (tests): mode and owner by name."""
+    os.chmod(path, mode)
+    if ids is not None:
+        os.chown(path, *ids, follow_symlinks=False)
+
+
+def extract_member(zf: zipfile.ZipFile, member_name: str, dst: Path) -> None:
+    """The member `member_name` written to the new file `dst` (in the restore's own new folder)."""
+    with create_excl(dst) as out, zf.open(member_name) as src:
+        shutil.copyfileobj(src, out, CHUNK)
+
+
+def plain_walk(base: Path, skip) -> Iterator[tuple[str, str, os.stat_result]]:
+    """Windows (tests): ("root" | "dir" | "file", path below `base`, lstat) of the root folder `base` and what is in
+    it, by os.walk without following a link; `skip(rel)` leaves a folder or file out (and a folder's contents)."""
+    try:
+        st = os.lstat(base)
+    except FileNotFoundError:
+        return
+    if not os.path.isdir(base) or os.path.islink(base):
+        return
+    yield "root", "", st
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        rel_dir = Path(dirpath).relative_to(base).as_posix()
+        rel_dir = "" if rel_dir == "." else rel_dir
+        keep = []
+        for d in sorted(dirnames):
+            rel = f"{rel_dir}/{d}" if rel_dir else d
+            full = Path(dirpath) / d
+            if os.path.islink(full) or skip(rel):
+                continue
+            yield "dir", rel, os.lstat(full)
+            keep.append(d)
+        dirnames[:] = keep
+        for f in sorted(filenames):
+            rel = f"{rel_dir}/{f}" if rel_dir else f
+            full = Path(dirpath) / f
+            if skip(rel) or not os.path.isfile(full) or os.path.islink(full):
+                continue
+            yield "file", rel, os.lstat(full)
+
+
+def plain_open_file(path: Path):
+    return os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | BINARY), "rb")
+
+
+def read_nofollow(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
+    """The enterprise store's own reader (enterprise/policy.py, safe_fs-based): b"" when the file is not there."""
+    from .enterprise import policy
+    return policy._read_nofollow(path, max_bytes=max_bytes)
+
+
+def write_atomic(path: Path, data: bytes, mode: int) -> None:
+    """The enterprise store's own writer (enterprise/policy.py: by descriptor, the owner and mode it gives)."""
+    from .enterprise import policy
+    policy._write_atomic(path, data, mode)

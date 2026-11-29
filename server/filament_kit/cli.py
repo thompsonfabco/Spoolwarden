@@ -6161,6 +6161,103 @@ def _enterprise_devices(args) -> int:
     return 0
 
 
+def _enterprise_key(args, sub: str) -> int:
+    """`enterprise key-export --out FILE`, `key-import FILE` and `key-mode [auto|credential|file]` (root): the master
+    key is in no backup (I14), so it moves to another host wrapped under a passphrase; where it is kept here (the
+    systemd credential or the key file, I13) the switch decides. Every key-mode change and every key-import attempt
+    is an audit event, whatever happens after it (written in a finally: a failed restart after the key moved is
+    still recorded)."""
+    from .enterprise import secrets_store
+    if sub == "key-mode":
+        mode = getattr(args, "mode", None)
+        if mode is not None:
+            failed = ""
+            try:
+                secrets_store.set_key_mode_setting(mode)
+                apply.refresh_enterprise_key_mode()
+            except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
+                failed = str(e) or type(e).__name__
+                _err_line(failed)
+                return 1
+            finally:
+                _enterprise_audit("enterprise.policy_changed", {"setting": "master_key_mode", "state": mode,
+                                                                "changes": f"failed: {failed}" if failed else None})
+        setting = secrets_store.key_mode_setting()
+        held = "credential" if secrets_store.credential_configured() else "file"
+        output.emit({"key_mode": setting, "key_held_in": held})
+        output.out(f"Key mode: {setting}")
+        output.result("The enterprise master key is " + ("an encrypted systemd credential." if held == "credential"
+                                                         else f"the key file {secrets_store._master_key_path()}."))
+        return 0
+    if sub == "key-export":
+        dest = Path(args.out)
+        pw = _ask_new_password("Passphrase for the key file: ")
+        if isinstance(pw, int):
+            return pw
+        try:
+            blob = secrets_store.export_wrapped(pw)
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_BINARY", 0), 0o600)       # never over a file or through a link
+        except FileExistsError:
+            _err_line(f"{dest} exists; nothing was written")
+            return 1
+        except (secrets_store.SecretsError, OSError) as e:
+            _err_line(f"{e}; nothing was written")
+            return 1
+        with os.fdopen(fd, "wb") as fh:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fh.fileno(), 0o600)
+            fh.write(blob)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": "exported"})
+        output.emit({"exported": str(dest)})
+        output.result(f"Master key written to {dest} (root only, wrapped under the passphrase). Keep it and the "
+                      "passphrase apart, off this Hub.")
+        return 0
+    state, why = "import_refused", ""
+    try:
+        try:
+            with open(args.file, "rb") as fh:
+                blob = fh.read(secrets_store.EXPORT_MAX_BYTES + 1)
+        except OSError as e:
+            why = f"{args.file}: {e.strerror or e}"
+            _err_line(f"{why}; nothing was changed")
+            return 1
+        try:
+            pw = secret_input.ask("Passphrase of the key file: ")
+        except EOFError:
+            why = "no passphrase"
+            return _input_ended()
+        try:
+            kek = secrets_store.unwrap_export(blob, pw)
+        except secrets_store.SecretsError as e:
+            why = str(e)
+            _err_line(why)
+            return 1
+        stop = _confirm("Replace this Hub's enterprise master key with the one in the file? Secrets encrypted with "
+                        "the current key cannot be read afterwards.", "replacing the master key",
+                        yes=getattr(args, "yes", False))
+        if stop is not None:
+            state = "import_cancelled"
+            return stop
+        try:
+            state = "import_failed"
+            held = secrets_store.install_kek(kek)
+            state = "imported"              # the key is replaced: recorded whatever the restart does
+            apply.refresh_enterprise_key_mode()
+        except (secrets_store.SecretsError, apply.ApplyError, OSError) as e:
+            why = str(e) or type(e).__name__
+            _err_line(why)
+            return 1
+        output.emit({"imported": True, "key_held_in": held})
+        output.result("Master key imported; the Hub service was restarted with it.")
+        return 0
+    finally:
+        _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": state,
+                                                        "changes": f"failed: {why}" if why else None})
+
+
 def cmd_enterprise(args) -> int:
     """Root decisions read and write the real places only: a demo marker the service user plants must not move them
     to the demo's folder."""
@@ -6169,7 +6266,7 @@ def cmd_enterprise(args) -> int:
 
 
 def _cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
+    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, key-export, key-import, key-mode, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
@@ -6335,6 +6432,9 @@ def _cmd_enterprise(args) -> int:
         output.emit({"rotated": True, "secrets_count": count})
         output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
         return 0
+
+    if sub in ("key-export", "key-import", "key-mode"):
+        return _enterprise_key(args, sub)
 
     if sub == "clear-allowlist":
         stop = _confirm("Clear the enterprise admin IP allowlist?", "clearing the admin allowlist", yes=getattr(args, "yes", False))
@@ -7229,6 +7329,12 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   "Issue a local user's single-use MFA enrolment code (root)", '(none)'),
  ('`enterprise rotate-master-key [-y]`',
   'Rotate the enterprise secrets master key (root)', '(none)'),
+ ('`enterprise key-export --out FILE`',
+  'Write the enterprise master key wrapped under a passphrase you choose, for another host (root)', '(none)'),
+ ('`enterprise key-import FILE [-y]`',
+  "Make the master key in a key-export file this Hub's (root)", '(none)'),
+ ('`enterprise key-mode [auto\\|credential\\|file]`',
+  'Show or choose where the master key is kept: an encrypted systemd credential or the key file (root)', '(none)'),
  ('`enterprise clear-allowlist [-y]`',
   'Clear the enterprise admin IP allowlist (root)', '(none)'),
  ('`enterprise devices [--legacy allow\\|block] [--role KIND=ROLE]`',
@@ -7915,6 +8021,14 @@ def _build_parser():
     ent_ec.add_argument("username", help="username who will enrol an authenticator")
     ent_rk = entsub.add_parser("rotate-master-key", help="rotate the enterprise secrets master key (root)")
     _add_yes(ent_rk)
+    ent_kx = entsub.add_parser("key-export", help="write the master key wrapped under a passphrase you choose (root)")
+    ent_kx.add_argument("--out", required=True, metavar="FILE", help="the file to write (never an existing one)")
+    ent_ki = entsub.add_parser("key-import", help="make the master key in a key-export file this Hub's (root)")
+    ent_ki.add_argument("file", help="the file key-export wrote")
+    _add_yes(ent_ki)
+    ent_km = entsub.add_parser("key-mode", help="show or choose where the master key is kept (root)")
+    ent_km.add_argument("mode", nargs="?", choices=("auto", "credential", "file"),
+                        help="auto (the credential where systemd supports it), credential or file")
     ent_ca_al = entsub.add_parser("clear-allowlist", help="clear the enterprise admin IP allowlist (root)")
     _add_yes(ent_ca_al)
     ent_dev = entsub.add_parser("devices", help="show or set how paired devices sign in under multi-user login "

@@ -3,22 +3,37 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import logging
 import os
+import re
 import secrets
+import shutil
+import subprocess
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .. import config, demo
-from .policy import _locked_file, _read_nofollow, _write_atomic
+from .policy import _chown_kit_state, _locked_file, _read_nofollow, _write_atomic
 
 log = logging.getLogger("filament_kit.enterprise.secrets_store")
 
 ENC_PREFIX = "enc:v1:"
 _NONCE_LEN = 12
 _KEY_LEN = 32
+
+# I13 (F-052): where systemd loads encrypted credentials (systemd 250 and later, with systemd-creds), the master key
+# is an encrypted systemd credential that every unit reading or writing secrets loads (apply writes their drop-ins,
+# the root command line decrypts it with systemd-creds), and no key file is kept; elsewhere the key file stays. The
+# switch (`sudo spoolwarden enterprise key-mode auto|credential|file`, root only) chooses; KEY_MODE_DEFAULT is the one
+# place of the default.
+KEY_MODES = ("auto", "credential", "file")
+KEY_MODE_DEFAULT = "auto"
+CREDENTIAL_NAME = "enterprise_master_key"
+CREDENTIAL_MIN_SYSTEMD = 250
+MODE_ENV = "SPOOLWARDEN_KEY_MODE"      # "credential" in every unit the drop-in gives the credential to
 
 
 class SecretsError(ValueError):
@@ -29,14 +44,26 @@ def _master_key_path() -> Path:
     return demo.where(config.paths().etc / "enterprise" / "master.key", "enterprise/master.key")
 
 
+def credential_path() -> Path:
+    """The encrypted credential (systemd-creds, bound to this host): root only, outside every backup and restore."""
+    return Path(os.environ.get("FK_CREDSTORE", "/etc/credstore.encrypted")) / "spoolwarden-enterprise-master-key"
+
+
+def _key_mode_path() -> Path:
+    """The switch: written by root only (the command line), read by root (apply, the command line)."""
+    return config.paths().etc / "enterprise" / "key_mode"      # never the demo's folder
+
+
 def acme_account_key_path() -> Path:
     """The kit server's ACME account key, encrypted with the master key (acme_client: secrets.xml is root's)."""
     return config.paths().state / "enterprise" / "acme_account.key"
 
 
-# Blobs kept outside secrets.xml and the MFA state but encrypted with the master key: (key name, path). A rotation
-# re-encrypts each of them before the new key replaces the old one (commit_new_kek), so none is stranded (F-059(c)).
-ENCRYPTED_FILES = (("acme_account_key", acme_account_key_path),)
+# Blobs kept outside secrets.xml and the MFA state but encrypted with the master key: (key name, path, mode, owner).
+# A rotation re-encrypts each of them before the new key replaces the old one (commit_new_kek), so none is stranded
+# (F-059(c)), and writes each with the mode and owner named here: "kit" is the kit server's user, which reads the ACME
+# account key (F-094; this entry is the place of that choice until the owner and mode table replaces it).
+ENCRYPTED_FILES = (("acme_account_key", acme_account_key_path, 0o600, "kit"),)
 
 
 def _new_master_key_path() -> Path:
@@ -50,6 +77,146 @@ def _check_rotatable() -> None:
     cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
     if cred_dir and (Path(cred_dir) / "enterprise_master_key").is_file():
         raise SecretsError("Cannot rotate master key while systemd credential enterprise_master_key is active")
+    if credential_configured():         # a rotation writes master.key.new: never a key file in credential mode (I13)
+        raise SecretsError("Cannot rotate master key while it is a systemd credential "
+                           "(sudo spoolwarden enterprise key-mode file, rotate, then key-mode auto)")
+
+
+def _credential_dir_path() -> Path | None:
+    """The credential a unit loaded (LoadCredentialEncrypted=), None when this process has none."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir:
+        cred_path = Path(cred_dir) / CREDENTIAL_NAME
+        if cred_path.is_file():
+            return cred_path
+    return None
+
+
+def credential_configured() -> bool:
+    """A credential holds the master key on this host: this unit loaded it, its drop-in says it does, or the encrypted
+    credential apply made is there (root sees it; the kit's user cannot, but every kit unit has the drop-in). Then no
+    process reads or makes a key file (fail closed, I13)."""
+    if os.environ.get(MODE_ENV, "").strip() == "credential" or _credential_dir_path() is not None:
+        return True
+    return os.path.lexists(credential_path())
+
+
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def _systemd_creds(args: list[str], data: bytes | None = None) -> bytes:
+    """Run `systemd-creds <args>` (root), `data` on its input; its output. SecretsError when it fails."""
+    exe = shutil.which("systemd-creds")
+    if not exe:
+        raise SecretsError("systemd-creds is not installed")
+    try:
+        r = subprocess.run([exe, *args], input=data if data is not None else b"", capture_output=True, timeout=60,
+                           check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SecretsError(f"systemd-creds could not run ({type(exc).__name__})") from exc
+    if r.returncode != 0:
+        why = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise SecretsError(f"systemd-creds {args[0]} failed ({why[-1][:200] if why else r.returncode})")
+    return r.stdout
+
+
+def credentials_supported() -> bool:
+    """This host's systemd loads encrypted credentials: systemd-creds exists and systemd is 250 or later."""
+    if os.name == "nt" or not shutil.which("systemd-creds") or not shutil.which("systemctl"):
+        return False
+    try:
+        r = subprocess.run(["systemctl", "--version"], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    m = re.match(r"systemd (\d+)", r.stdout or "")
+    return bool(m) and int(m.group(1)) >= CREDENTIAL_MIN_SYSTEMD
+
+
+def key_mode_setting() -> str:
+    """The switch as root last set it (KEY_MODE_DEFAULT when it never did, or the file is not one of KEY_MODES)."""
+    try:
+        text = _read_nofollow(_key_mode_path(), max_bytes=64).decode("ascii", "replace").strip().lower()
+    except OSError:
+        return KEY_MODE_DEFAULT
+    return text if text in KEY_MODES else KEY_MODE_DEFAULT
+
+
+def set_key_mode_setting(mode: str) -> None:
+    """Root command line only: the directory is root's, so the kit server cannot write this file."""
+    if mode not in KEY_MODES:
+        raise SecretsError(f"key mode must be one of {', '.join(KEY_MODES)}")
+    _write_atomic(_key_mode_path(), (mode + "\n").encode("ascii"), 0o600)
+
+
+def effective_key_mode(setting: str | None = None, supported: bool | None = None) -> str:
+    """"credential" or "file" for the switch `setting` on this host (credential needs systemd's support)."""
+    setting = key_mode_setting() if setting is None else setting
+    if setting == "file":
+        return "file"
+    return "credential" if (credentials_supported() if supported is None else supported) else "file"
+
+
+def _decrypt_credential() -> bytes:
+    if not _is_root():
+        raise SecretsError("The enterprise master key is a systemd credential here and this process was not given "
+                           "it; no key file is read or made in its place")
+    return _systemd_creds(["decrypt", f"--name={CREDENTIAL_NAME}", str(credential_path()), "-"])
+
+
+def _write_credential(kek: bytes) -> None:
+    """The key as the encrypted credential (root only, 0600), checked to decrypt to the same key before it is kept."""
+    blob = _systemd_creds(["encrypt", f"--name={CREDENTIAL_NAME}", "-", "-"], base64.b64encode(kek) + b"\n")
+    _write_atomic(credential_path(), blob, 0o600)
+    if _parse_kek_bytes(_decrypt_credential(), str(credential_path())) != kek:
+        raise SecretsError("The new systemd credential does not decrypt to the master key")
+
+
+def _remove_key_files() -> None:
+    path = _master_key_path()
+    with _locked_file(path):
+        for p in (path, _new_master_key_path()):
+            try:
+                p.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def use_credential() -> bool:
+    """Root (apply): keep the master key in the encrypted credential and no key file. The key file's key moves into
+    it (a new key when there is neither); with both there, they must be the same key (SecretsError otherwise: nothing
+    is removed). True when something changed."""
+    path = _master_key_path()
+    with _locked_file(path, readonly=True):
+        raw = _read_nofollow(path)
+    file_kek = _parse_kek_bytes(raw, str(path)) if raw.strip() else None
+    if os.path.lexists(credential_path()):
+        cred_kek = _parse_kek_bytes(_decrypt_credential(), str(credential_path()))
+        if file_kek is not None and file_kek != cred_kek:
+            raise SecretsError(f"{path} and the systemd credential hold different master keys; nothing was changed "
+                               "(remove the one that does not open the stored secrets)")
+        if file_kek is None and not os.path.lexists(_new_master_key_path()):
+            return False
+    else:
+        _write_credential(file_kek if file_kek is not None else secrets.token_bytes(_KEY_LEN))
+    _remove_key_files()
+    return True
+
+
+def use_key_file() -> bool:
+    """Root (apply): back to the key file (root:filament-kit 0640: the kit reads it), the credential's key written to
+    it, then the credential removed. True when something changed."""
+    if not os.path.lexists(credential_path()):
+        return False
+    kek = _parse_kek_bytes(_decrypt_credential(), str(credential_path()))
+    path = _master_key_path()
+    with _locked_file(path):
+        raw = _read_nofollow(path)
+        if raw.strip() and _parse_kek_bytes(raw, str(path)) != kek:
+            raise SecretsError(f"{path} and the systemd credential hold different master keys; nothing was changed")
+        _write_atomic(path, base64.b64encode(kek) + b"\n", 0o640)
+    os.unlink(credential_path())
+    return True
 
 
 def _parse_kek_text(raw_text: str, source: str) -> bytes:
@@ -89,11 +256,11 @@ def _load_or_create_kek(*, create: bool = True) -> bytes:
     if env_key:
         return _parse_kek_text(env_key, "SPOOLWARDEN_SECRETS_KEY")
 
-    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
-    if cred_dir:
-        cred_path = Path(cred_dir) / "enterprise_master_key"
-        if cred_path.is_file():
-            return _parse_kek_bytes(cred_path.read_bytes(), str(cred_path))
+    cred_path = _credential_dir_path()
+    if cred_path is not None:
+        return _parse_kek_bytes(cred_path.read_bytes(), str(cred_path))
+    if credential_configured():         # never the key file, never a new one beside the credential (I13)
+        return _parse_kek_bytes(_decrypt_credential(), str(credential_path()))
 
     path = _master_key_path()
     with _locked_file(path, readonly=True):
@@ -172,7 +339,7 @@ def prepare_new_kek() -> tuple[bytes, Path]:
 def _read_encrypted_files() -> list[tuple[str, Path, str]]:
     """(name, path, plaintext) of every ENCRYPTED_FILES blob the current master key opens."""
     out = []
-    for name, where in ENCRYPTED_FILES:
+    for name, where, _mode, _owner in ENCRYPTED_FILES:
         dest = where()
         try:
             stored = _read_nofollow(dest).decode("ascii", "replace").strip()
@@ -194,8 +361,12 @@ def commit_new_kek(new_path: Path) -> None:
     plain = _read_encrypted_files()
     with _locked_file(path):
         new_kek = _parse_kek_bytes(_read_nofollow(new_path), str(new_path))
+        perms = {name: (mode, owner) for name, _where, mode, owner in ENCRYPTED_FILES}
         for name, dest, text in plain:
-            _write_atomic(dest, (_encrypt_with_kek(new_kek, name, text) + "\n").encode("ascii"), 0o600)
+            mode, owner = perms[name]
+            _write_atomic(dest, (_encrypt_with_kek(new_kek, name, text) + "\n").encode("ascii"), mode)
+            if owner == "kit":          # root's rotation: the kit server must still read it (F-094)
+                _chown_kit_state(dest)
         os.replace(new_path, path)
 
 
@@ -206,3 +377,65 @@ def rotate_master_key(secrets_dict: dict[str, str]) -> dict[str, str]:
     new_kek, new_path = prepare_new_kek()
     commit_new_kek(new_path)
     return {k: _encrypt_with_kek(new_kek, k, pt) for k, pt in plaintext_map.items()}
+
+
+# I14 (F-053): the master key is in no backup; `sudo spoolwarden enterprise key-export --out FILE` writes it wrapped
+# under a passphrase the administrator chooses (scrypt and AES-256-GCM, the backups' own format, backup_crypt, with a
+# higher scrypt cost: the file is small and read rarely) and `key-import FILE` puts it in place on another host.
+EXPORT_HEADER = b"spoolwarden-enterprise-master-key 1\n"
+EXPORT_N_LOG2 = 17                     # scrypt N = 2^17 (128 MiB); a backup uses 2^15
+EXPORT_MIN_PASSPHRASE = 12
+EXPORT_MAX_BYTES = 64 * 1024
+
+
+def export_wrapped(passphrase: str) -> bytes:
+    """The master key in use here, wrapped under `passphrase` (never made: SecretsError when there is none)."""
+    from .. import backup_crypt
+    if not isinstance(passphrase, str) or len(passphrase) < EXPORT_MIN_PASSPHRASE:
+        raise SecretsError(f"The passphrase must be at least {EXPORT_MIN_PASSPHRASE} characters")
+    kek = _load_or_create_kek(create=False)
+    out = io.BytesIO()
+    backup_crypt.encrypt_stream(io.BytesIO(EXPORT_HEADER + base64.b64encode(kek) + b"\n"), out, passphrase,
+                                n_log2=EXPORT_N_LOG2)
+    return out.getvalue()
+
+
+def unwrap_export(blob: bytes, passphrase: str) -> bytes:
+    """The master key in a key-export file; SecretsError for a wrong passphrase, a damaged or a foreign file."""
+    from .. import backup_crypt
+    if len(blob) > EXPORT_MAX_BYTES:
+        raise SecretsError("This is not a Spoolwarden master key file")
+    plain = io.BytesIO()
+    try:
+        backup_crypt.decrypt_stream(io.BytesIO(blob), plain, passphrase)
+    except backup_crypt.WrongPasswordOrDamaged as exc:
+        raise SecretsError("Wrong passphrase, or the key file is damaged; nothing was changed") from exc
+    data = plain.getvalue()
+    if not data.startswith(EXPORT_HEADER):
+        raise SecretsError("This is not a Spoolwarden master key file")
+    return _parse_kek_text(data[len(EXPORT_HEADER):].decode("ascii", "replace"), "the key file")
+
+
+def install_kek(kek: bytes) -> str:
+    """Root (key-import): `kek` becomes this host's master key where the key is kept here, the credential in
+    credential mode, else the key file (root:filament-kit 0640); which one, "credential" or "file"."""
+    _check_rotatable_env()
+    if len(kek) != _KEY_LEN:
+        raise SecretsError("Invalid 32-byte master key")
+    if credential_configured():
+        _write_credential(kek)
+        _remove_key_files()
+        return "credential"
+    path = _master_key_path()
+    with _locked_file(path):
+        _write_atomic(path, base64.b64encode(kek) + b"\n", 0o640)
+        try:
+            _new_master_key_path().unlink()
+        except FileNotFoundError:
+            pass
+    return "file"
+
+
+def _check_rotatable_env() -> None:
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip():
+        raise SecretsError("Cannot replace the master key while SPOOLWARDEN_SECRETS_KEY is set")

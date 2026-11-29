@@ -7,7 +7,6 @@ set -euo pipefail
 umask 077
 
 DEST=/var/backups/filament-kit
-SPOOLMAN_DB=/var/lib/spoolman/spoolman.db
 PYTHON=/opt/filament-kit/venv/bin/python
 
 mkdir -p "$DEST"
@@ -27,67 +26,18 @@ on_err() {
 trap 'on_err' ERR
 trap 'rm -rf "$work"' EXIT
 
-if [ -f "$SPOOLMAN_DB" ]; then
-    # sqlite3 online backup: safe while Spoolman is writing.
-    "$PYTHON" -I - "$SPOOLMAN_DB" "$work/spoolman.db" <<'EOF'
-import sqlite3
-import sys
-
-src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
-dst = sqlite3.connect(sys.argv[2])
-with dst:
-    src.backup(dst)
-dst.close()
-src.close()
-EOF
-else
-    echo "note: $SPOOLMAN_DB not found, backing up settings and state only" >&2
-fi
-
-paths=()
-for p in etc/filament-kit var/lib/filament-kit var/lib/filament-kit-web; do
-    if [ -e "/$p" ]; then
-        paths+=("$p")
-    fi
-done
-
 base="$DEST/$(date +%F).tar.gz"
 tmp=$(mktemp "$DEST/.nightly-XXXXXXXX.tar.gz.tmp")
 trap 'rm -f -- "$tmp" "$tmp.enc"; rm -rf -- "$work"' EXIT
-# Skipped: data that is downloaded again (the uploaded Bambu system presets, earlier library versions),
-# half-written builds, and the backup password itself.
-# --acls/--xattrs: the web unit's grants (filament_kit/web_access.py) come back with a restore
-tar_excludes=(
-    --exclude='etc/filament-kit/backup_password'
-    --exclude='etc/filament-kit/enterprise/session_seals.xml'
-    --exclude='etc/filament-kit/enterprise/session_seals.lock'
-    --exclude='var/lib/filament-kit/profiles/live/system'
-    --exclude='var/lib/filament-kit/library/versions'
-    --exclude='var/lib/filament-kit/profiles/builds/*.tmp'
-)
-if [ ! -s /etc/filament-kit/backup_password ]; then
-    tar_excludes+=(--exclude='etc/filament-kit/enterprise/master.key')
-fi
-# tar (no -h/--dereference) walks folder by folder with openat(O_NOFOLLOW) and stores a link as a link, so a name the
-# service users swap for a link is never read through. A hard link is a file, though: where the kernel lets a user
-# hard-link a file it does not own (fs.protected_hardlinks off), root would copy that file into the backup, so files
-# with a second name in the service users' folders are left out then.
-if [ "$(cat /proc/sys/fs/protected_hardlinks 2>/dev/null)" != 1 ]; then
-    hardlinked="$work/hardlinked.txt"
-    for p in var/lib/filament-kit var/lib/filament-kit-web; do
-        if [ -d "/$p" ]; then
-            # best effort: a file that vanishes during the scan makes find exit 1, which must not stop the backup
-            { find "/$p" -type f -links +1 -printf '%P\n' 2>/dev/null || true; } | sed "s|^|$p/|" >> "$hardlinked"
-        fi
-    done
-    if [ -s "$hardlinked" ]; then
-        echo "warning: fs.protected_hardlinks is off: $(wc -l < "$hardlinked") hard-linked file(s) left out" >&2
-        tar_excludes+=(--no-wildcards --exclude-from="$hardlinked" --wildcards)
-    fi
-fi
-tar -czf "$tmp" --acls --xattrs \
-    "${tar_excludes[@]}" \
-    -C "$work" . -C / "${paths[@]}"
+# One walk writes the archive (filament_kit/backup.py nightly-tar, the walk its zip uses), never a list of names that
+# find makes and tar reads later: the Spoolman database by an online copy, opened by descriptor and refused when it is
+# a link or another user's file (F-101); every folder entered below its parent without following a link; a file read
+# through its own descriptor, and left out when it is not a regular file with one name (a hard link, whatever
+# fs.protected_hardlinks says, F-098); the names backup.EXCLUDE lists left out (data that is downloaded again,
+# half-written builds, the backup password, the session seals, the reader's Wi-Fi answers and the enterprise master
+# key, which is in no backup: `enterprise key-export` moves it, I14); ACLs and extended attributes kept as GNU
+# tar's --acls --xattrs keep them (the web unit's grants, filament_kit/web_access.py).
+"$PYTHON" -I -m filament_kit.backup nightly-tar "$tmp" "$work"
 
 rc=0
 "$PYTHON" -I -m filament_kit.backup encrypt "$tmp" "$tmp.enc" || rc=$?
@@ -97,12 +47,7 @@ if [ "$rc" -eq 0 ]; then
     mv -f "$tmp.enc" "$out"
     encrypted=true
 elif [ "$rc" -eq 2 ]; then
-    if [ -s /etc/filament-kit/backup_password ]; then
-        tar -czf "$tmp" --acls --xattrs \
-            "${tar_excludes[@]}" \
-            --exclude='etc/filament-kit/enterprise/master.key' \
-            -C "$work" . -C / "${paths[@]}"
-    fi
+    # no backup password: the archive stays plain, and it never held the master key (F-097)
     out="$base"
     mv -f "$tmp" "$out"
     encrypted=false

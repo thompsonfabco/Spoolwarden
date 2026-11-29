@@ -290,3 +290,48 @@ def change(path, *, mode: int | None = None, uid: int = -1, gid: int = -1, base=
             os.fchown(fd, uid, gid)
     finally:
         os.close(fd)
+
+
+# ---------------------------------------------------------------- read-side primitives for the backup and restore
+# (group f's block, DECISIONS E2: change() could be built on open_node at the merge)
+
+def open_node(path, *, base=None, allowed: frozenset[int] | None = None) -> int:
+    """A read descriptor of the file or folder `path`, reached as change() reaches it (the folders on its way walked
+    from `base`, default its trusted root, without following a link; a folder checked like them; a file a regular
+    file with one name): for fchmod, fchown or fstat through it. Refused otherwise; FileNotFoundError when missing.
+    The caller closes it."""
+    path = _abs(path)
+    if base is None:
+        start, parts, default_allowed = split(path)
+        if not parts and not any(_abs(r) == path for r, _user in _roots()):     # a file outside the trusted roots
+            start, parts, default_allowed = split(path.parent)
+            parts = (*parts, path.name)
+        allowed = default_allowed if allowed is None else allowed
+    else:
+        start = _abs(base)
+        parts = path.relative_to(start).parts
+    if not parts:
+        dfd = _open_base(start)
+        try:
+            return reopen_dir(dfd, start)
+        finally:
+            os.close(dfd)
+    dfd = open_dir(start, *parts[:-1], allowed=allowed)
+    try:
+        seen = nofollow.lstat_at(parts[-1], dfd)
+        if seen is None:
+            raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
+        if not stat.S_ISDIR(seen.st_mode):
+            return open_file(dfd, parts[-1], os.O_RDONLY, where=path)
+        _step("change", path)
+        try:
+            sub = os.open(parts[-1], _WALK, dir_fd=dfd)
+        except OSError as e:
+            raise _refuse(path, f"a link or not a folder ({e.strerror})", e.errno or errno.ELOOP) from None
+        try:
+            _check_dir(sub, path, allowed, seen)
+            return reopen_dir(sub, path)
+        finally:
+            os.close(sub)
+    finally:
+        os.close(dfd)

@@ -587,57 +587,37 @@ def test_x04_root_report_cleanup_still_keeps_the_last_ones(kit, monkeypatch):
     assert len(kept) == printer_report.KEEP and kept[0] == "printer-report-unknown-20200103-000000.xml"
 
 
-def _nightly_tar_commands() -> tuple[str, list[str]]:
-    """backup.sh and each of its tar commands, continuation lines joined."""
+def test_x05_the_nightly_is_written_by_the_kits_own_walk():
+    """The nightly once made a list of hard-linked names with find and gave it to tar later (line-based, and racy:
+    F-098); now one descriptor walk writes it (backup.nightly_tar), so backup.sh runs neither find nor tar on the
+    service users' folders."""
     text = (ROOT / "install" / "backup.sh").read_text(encoding="utf-8")
-    cmds, cur = [], None
-    for ln in text.splitlines():
-        ln = ln.strip()
-        if cur is None and ln.startswith("tar "):
-            cur = ln
-        elif cur is not None:
-            cur += " " + ln
-        if cur is not None and not cur.endswith("\\"):
-            cmds.append(cur)
-            cur = None
-    return text, cmds
+    lines = [ln.strip() for ln in text.splitlines() if not ln.strip().startswith("#")]
+    assert any(ln.startswith('"$PYTHON" -I -m filament_kit.backup nightly-tar "$tmp" "$work"') for ln in lines)
+    assert not any(ln.startswith("tar ") or "--exclude" in ln or "-links +1" in ln for ln in lines), lines
 
 
-def test_x05_the_nightly_tar_never_follows_links_and_leaves_hard_links_out_when_the_kernel_allows_them():
-    text, cmds = _nightly_tar_commands()
-    assert len(cmds) == 2
-    for cmd in cmds:
-        assert cmd.startswith("tar -czf ") and "-C / " in cmd, cmd
-        words = cmd.split()
-        for flag in ("-h", "--dereference", "--hard-dereference", "-T", "--files-from", "--no-recursion", "-L"):
-            assert flag not in words and not any(w.startswith(flag + "=") for w in words), (flag, cmd)
-    assert "/proc/sys/fs/protected_hardlinks" in text and "-links +1" in text
-    assert '--no-wildcards --exclude-from="$hardlinked" --wildcards' in text
-
-
-@pytest.mark.skipif(shutil.which("tar") is None, reason="GNU tar")
-def test_x05_the_hard_link_exclusion_shape_works_with_gnu_tar(tmp_path):
-    import subprocess
+@pytest.mark.skipif(not hasattr(os, "link"), reason="hard links")
+def test_x05_the_nightly_leaves_hard_links_and_links_out(kit, tmp_path):
     import tarfile
-    root = tmp_path / "root"
-    st = root / "var" / "lib" / "filament-kit"
+    st = kit / "state"
     (st / "profiles" / "builds").mkdir(parents=True)
-    (st / "devices.json").write_text("[]\n")
     (st / "profiles" / "builds" / "b1.tmp").write_text("half\n")
     (tmp_path / "shadow").write_text("root:HASH\n")
     os.link(tmp_path / "shadow", st / "we[ird]*name.json")
+    os.link(tmp_path / "shadow", st / "new\nline.json")
     (st / "link").symlink_to(tmp_path, target_is_directory=True)
-    lst = tmp_path / "hardlinked.txt"
-    lst.write_text("var/lib/filament-kit/we[ird]*name.json\n")
     out = tmp_path / "o.tar.gz"
-    subprocess.run(["tar", "-czf", str(out), "--exclude=var/lib/filament-kit/profiles/builds/*.tmp", "--no-wildcards",
-                    f"--exclude-from={lst}", "--wildcards", "-C", str(root), "var/lib/filament-kit"], check=True)
+    out.write_bytes(b"")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    backup.nightly_tar(out, scratch)
     with tarfile.open(out) as tf:
         members = {m.name: m for m in tf.getmembers()}
-    assert "var/lib/filament-kit/devices.json" in members
-    assert "var/lib/filament-kit/we[ird]*name.json" not in members
-    assert "var/lib/filament-kit/profiles/builds/b1.tmp" not in members
-    assert members["var/lib/filament-kit/link"].issym() and not any(n.endswith("/shadow") for n in members)
+        data = b"".join(tf.extractfile(m).read() for m in members.values() if m.isfile())
+    assert "var/lib/filament-kit/devices.json" in members and "spoolman.db" in members
+    assert not any("we[ird]" in n or "line.json" in n or n.endswith("/link") or "b1.tmp" in n for n in members)
+    assert b"root:HASH" not in data
 
 
 # ---------------------------------------------------------------- rework 03: X-01 depth, X-g1-05 find
@@ -666,15 +646,15 @@ def test_x01_the_backup_walk_takes_1500_nested_folders(kit):
     assert backup.restore(z, yes=True, run=_apply_plants(lambda: None)) == 0
 
 
-def test_x05_the_hard_link_scan_never_stops_the_nightly_when_a_file_vanishes():
-    import re
-    import subprocess
-    text = (ROOT / "install" / "backup.sh").read_text(encoding="utf-8")
-    line = next(ln.strip() for ln in text.splitlines() if "-links +1" in ln)
-    assert re.fullmatch(r"\{ find .* 2>/dev/null \|\| true; \} \| sed .*", line), line
-    script = f'set -euo pipefail\np=var/lib/does-not-exist-here\nhardlinked=/dev/null\n{line}\necho survived\n'
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
-    assert r.returncode == 0 and r.stdout.strip() == "survived", (r.returncode, r.stdout, r.stderr)
+def test_x05_the_nightly_goes_on_without_spoolman_or_the_web_folder(kit, tmp_path):
+    import tarfile
+    (kit / "spoolman" / "spoolman.db").unlink()
+    out = tmp_path / "o.tar.gz"
+    out.write_bytes(b"")
+    backup.nightly_tar(out, tmp_path)
+    with tarfile.open(out) as tf:
+        names = tf.getnames()
+    assert "var/lib/filament-kit/devices.json" in names and "spoolman.db" not in names
 
 
 # ---------------------------------------------------------------- rework 04: X-01 path limit and descriptor limit

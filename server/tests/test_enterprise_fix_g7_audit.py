@@ -312,11 +312,16 @@ def _enterprise_subcommands():
     return action.choices
 
 
-def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch):
+def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     monkeypatch.setattr(cli, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
+    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setenv("SUDO_USER", "opsadmin")
     users.create_user("alice_g7", "viewer", password=PASSWORD)
+    # key-export writes the file key-import (parsed after it) reads
+    key_file = str(tmp_path / "hub.key")
+    forms = {**CHANGING_FORM, "key-export": ["--out", key_file]}
+    files = {"key-import": key_file}
     commands = _enterprise_subcommands()
     assert READ_ONLY <= set(commands)
     missing = {}
@@ -325,12 +330,13 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
             continue
         positional = [a for a in parser._actions if not a.option_strings and a.dest != "help"]
         flags = ["--yes"] if any("--yes" in a.option_strings for a in parser._actions) else []
-        flags += CHANGING_FORM.get(name, [])
+        flags += forms.get(name, [])
         before = events.last_id()
         rc = None
         for who in ("alice_g7", f"new_{name.replace('-', '_')}"):
             # a positional with fixed choices (setup-code-fallback on|off) takes its first choice
-            argv = ["enterprise", name] + [a.choices[0] if a.choices else who for a in positional] + flags
+            argv = (["enterprise", name] + [a.choices[0] if a.choices else files.get(name, who) for a in positional]
+                    + flags)
             rc = cli._main(argv)
             if rc == 0 or not positional:
                 break
