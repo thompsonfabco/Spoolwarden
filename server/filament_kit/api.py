@@ -631,8 +631,9 @@ def _authed(fn):
             caller = await run_in_threadpool(_device_caller, device, scope)
             if caller is not None:
                 from . import enterprise
-                if (caller["kind"] in _LEGACY_KINDS and caller["role"] not in enterprise.rbac.DEVICE_ROLES
-                        and await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"])):
+                # an administrator-class role meets the admin allow-list whoever holds it (F-081): no device kind
+                # and no device role is exempt (the built-in device roles hold nothing administrator-class, I17)
+                if await run_in_threadpool(enterprise.rbac.is_admin_role, caller["role"]):
                     denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
                     if denied_ip is not None:
                         return denied_ip
