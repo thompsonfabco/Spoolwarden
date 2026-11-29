@@ -641,6 +641,7 @@ def begin(
         username = str(proof_or_init.get("username") or "").strip()
         account: AccountRef | None = None
         reservation: Any = None
+        reserved_for = ""
         admin_delay_s = 0
         delay_key = ""
 
@@ -712,6 +713,7 @@ def begin(
                 return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
 
             if account is not None or username:
+                reserved_for = account.id if account is not None else ""
                 allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                     tx,
                     account=account,
@@ -873,7 +875,13 @@ def begin(
                 return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
             account, sf_flag = resolved
 
+            if reservation is not None and reserved_for != account.id:
+                # the attempt was counted on a name, not on this account: it succeeded, so give that back and count
+                # it on the account the factor resolved to (its lock, its tiers, its delay)
+                _refund_attempt(tx, reservation, clear_key=False)
+                reservation = None
             if reservation is None:
+                reserved_for = account.id
                 allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                     tx,
                     account=account,
@@ -1085,6 +1093,7 @@ def continue_step(
         st = _store()
         account: AccountRef | None = None
         reservation: Any = None
+        reserved_for = ""
         admin_delay_s = 0
         delay_key = ""
 
@@ -1103,6 +1112,7 @@ def continue_step(
                 if "first" not in provider.roles:
                     return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
+            proof_username = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
             if pend.user_id:
                 found = _lookup_account(tx, user_id=pend.user_id)
                 if found is None:
@@ -1112,6 +1122,35 @@ def continue_step(
                 if not account.active:
                     pending_mod.take(tx, pend.ref)
                     return SignInOutcome(state="REFUSED", error_code="account_disabled", http_status=401)
+            elif proof_username and provider.kind != Kind.FEDERATED:
+                # a pending sign-in begun without a proof names no account: resolve it from the proof exactly as
+                # `begin` does, so its lockout key, administrator tiers, delay and allow-list all apply before verify
+                found = _lookup_account(tx, username=proof_username)
+                if found is not None:
+                    cand_acct = found[0]
+                    if provider.verifier == "helper" and cand_acct.source != "local":
+                        cand_acct = None
+                    elif provider.verifier == "kit" and cand_acct.source == "local":
+                        cand_acct = None
+                    account = cand_acct
+                if account is not None and not account.active:
+                    password_hash.dummy_verify()
+                    pending_mod.take(tx, pend.ref)
+                    _emit_tx_event(
+                        tx,
+                        provider.events.fail_kind,
+                        {"type": "hub", "id": account.username},
+                        {"type": "hub", "id": "", "name": ""},
+                        {
+                            "username": account.username,
+                            "provider": provider.id,
+                            "ip": client.client_ip,
+                            "surface": client.surface,
+                            "reason": "account_disabled",
+                        },
+                    )
+                    return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
+            if account is not None:
                 if _admins_local_only_enabled(pol) and account.source != "local" and account.admin_class:
                     pending_mod.take(tx, pend.ref)
                     return SignInOutcome(state="REFUSED", error_code="admins_local_only", http_status=403)
@@ -1154,8 +1193,8 @@ def continue_step(
                     http_status=200,
                 )
 
-            proof_username = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
             if account is not None or proof_username:
+                reserved_for = account.id if account is not None else ""
                 allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                     tx,
                     account=account,
@@ -1287,7 +1326,13 @@ def continue_step(
                 return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
             account, sf_flag = resolved
 
+            if reservation is not None and reserved_for != account.id:
+                # the attempt was counted on a name, not on this account: it succeeded, so give that back and count
+                # it on the account the factor resolved to (its lock, its tiers, its delay)
+                _refund_attempt(tx, reservation, clear_key=False)
+                reservation = None
             if reservation is None:
+                reserved_for = account.id
                 allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                     tx,
                     account=account,

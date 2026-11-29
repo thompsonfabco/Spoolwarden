@@ -1032,3 +1032,48 @@ def test_begin_identify_picks_the_knowledge_provider_from_the_account(isolated_r
     for name in ("dir", "nobody", "loc"):
         signin.begin_identify({"username": name, "password": "x"}, _client("client", "api"))
     assert picked == ["dummy_first", "dummy_first", "dummy_first"]
+
+
+def test_continue_step_resolves_a_proof_named_account_before_reserving_and_verifying(isolated_registry, monkeypatch: pytest.MonkeyPatch):
+    """REF-A-03: a sign-in begun without a proof (no account yet) and continued with a username must count on the
+    account's own lockout key and run the administrator allow-list before the factor is verified."""
+    h = _InMemoryHarness()
+    h.policy["network"] = {"admin_allowlist": ["10.0.0.0/8"]}
+    h.add_user(
+        _FakeUserRec(
+            id="usr_0000000000000021", username="plain", display_name="Plain", email="plain@example.test",
+            source="local", issuer=None, subject=None, role_id="operator", admin_class=False, active=True,
+        ),
+    )
+    h.add_user(
+        _FakeUserRec(
+            id="usr_0000000000000022", username="boss", display_name="Boss", email="boss@example.test",
+            source="local", issuer=None, subject=None, role_id="administrator", admin_class=True, active=True,
+        ),
+    )
+    h.install(monkeypatch)
+    p1 = _DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}), credential_type="dummy_first_cred", expected_secret="good")
+    isolated_registry.register(p1)
+    verified: list[str] = []
+    real_verify = p1.verify
+
+    def _counting_verify(pending, account, proof, policy, client):
+        verified.append(str(proof.get("username")))
+        return real_verify(pending, account, proof, policy, client)
+
+    p1.verify = _counting_verify  # type: ignore[method-assign]
+
+    # an ordinary account: the attempt counts on acct:<id>, never only on the name
+    ch = signin.begin("dummy_first", {"init_only": True}, _client())
+    assert ch.state == "CHALLENGE"
+    bad = signin.continue_step(ch.pending_ref, "dummy_first", {"username": "plain", "secret": "bad"}, _client())
+    assert bad.state == "REFUSED"
+    assert h.attempts.get("acct:usr_0000000000000021"), h.attempts
+
+    # an administrator outside the allow-list: refused before the factor is verified, and the pending is gone
+    ch2 = signin.begin("dummy_first", {"init_only": True}, _client(ip="192.0.2.50"))
+    out = signin.continue_step(ch2.pending_ref, "dummy_first", {"username": "boss", "secret": "good"}, _client(ip="192.0.2.50"))
+    assert (out.state, out.error_code, out.http_status) == ("REFUSED", "invalid_credentials", 401)
+    assert "boss" not in verified
+    again = signin.continue_step(ch2.pending_ref, "dummy_first", {"username": "boss", "secret": "good"}, _client(ip="192.0.2.50"))
+    assert again.error_code == "invalid_pending_ref"
