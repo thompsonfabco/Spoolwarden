@@ -57,7 +57,7 @@ def _restart_service() -> None:
     try:
         subprocess.run(["systemctl", "restart", "filament-kit"], check=False, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
-        output.note(f"could not restart filament-kit: {e}")
+        output.note(f"could not restart Spoolwarden: {e}")
 
 
 def _default_client(key: str):
@@ -5549,7 +5549,7 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False) -> int:
                         "removing Spoolwarden and deleting everything it keeps", yes=yes, word="purge")
     else:
         stop = _confirm("Remove Spoolwarden from this machine? Its data stays unless you add --purge.",
-                        "removing filament-kit", yes=yes)
+                        "removing Spoolwarden", yes=yes)
     if stop is not None:
         return stop
     ver, tarball = kept
@@ -5577,7 +5577,7 @@ def cmd_uninstall(purge: bool, run=None, yes: bool = False) -> int:
     if rc != 0:
         output.out_lines(output.status_row("failed", f"The removal stopped: {last.rstrip('.') or f'exit code {rc}'}."))
         return rc if run is not None else output.FAILED
-    output.out("filament-kit is removed from this machine.")
+    output.out("Spoolwarden is removed from this machine.")
     return 0
 
 

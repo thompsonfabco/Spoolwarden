@@ -1179,14 +1179,14 @@ def _wait_for_server(port: int) -> None:
     wait. With none (the updater, the setup page's jobs, a provisioning script) nobody does: ApplyError, so an update
     whose server does not start fails and the updater puts the earlier version back."""
     tty = _tty()
-    print("\n==> Waiting for filament-kit to start")
+    print("\n==> Waiting for Spoolwarden to start")
     seconds = SERVER_WAIT_TERMINAL if tty else SERVER_WAIT_NO_TERMINAL
     for _ in range(seconds):
         if _https_local_ok(f"https://127.0.0.1:{port}/api/info"):
             return
         time.sleep(1)
     if not tty:
-        raise ApplyError(f"filament-kit did not answer on port {port} within {seconds} s; "
+        raise ApplyError(f"Spoolwarden did not answer on port {port} within {seconds} s; "
                          "see: journalctl -u filament-kit")
 
 

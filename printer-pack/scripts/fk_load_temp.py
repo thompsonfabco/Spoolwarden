@@ -2,7 +2,7 @@
 """Spoolwarden printer pack: post a spool's load temperature back to Klipper as _FK_SPOOL_TEMP ID= TEMP=.
 
 Started in the background by fk_load_temp.sh (RUN_SHELL_COMMAND CMD=fk_load_temp from _FK_LOAD_LOOKUP), so Klipper
-never waits on the network. The temperature is, in order: the filament's filament-kit `nozzle_range` extra field (its
+never waits on the network. The temperature is, in order: the filament's Spoolwarden `nozzle_range` extra field (its
 middle), Spoolman's `settings_extruder_temp`, a material default (PLA 220, PETG/PCTG/TPU 235, ABS/ASA 250), else 0
 (unknown: the load macro asks). Python 3.9+, standard library only.
 

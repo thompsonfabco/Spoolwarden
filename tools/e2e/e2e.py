@@ -499,7 +499,7 @@ class E2E:
         r = rel.get_sh(["--repo", OWNER_REPO, "--modules", "spoolman,server,printers,web",
                         "--set", f"web.public_url={PUBLIC_URL}"], "get-install")
         run.check(sc, f"get.sh installs {self.v1} (spoolman,server,printers,web, no terminal)",
-                  r.returncode == 0 and f"verified filament-kit {self.v1}" in r.stderr, r.stdout[-1500:] + r.stderr)
+                  r.returncode == 0 and f"verified Spoolwarden {self.v1}" in r.stderr, r.stdout[-1500:] + r.stderr)
         if r.returncode:
             raise Fail("install failed; see the log")
         self.installed = True

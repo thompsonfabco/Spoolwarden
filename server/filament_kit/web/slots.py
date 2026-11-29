@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 DEVICE_NAME = "web (MCP)"
 INTAKE_DEVICE = "phone web app (this server)"     # the kit server's own /intake page (api._intake_web_app)
-CLI_DEVICE = "command line (this server)"         # `filament-kit printer map|report` asking the running server
+CLI_DEVICE = "command line (this server)"         # `spoolwarden printer map|report` asking the running server
 UNPAIRED = (f"the Hub no longer accepts this web unit (the device '{DEVICE_NAME}' was unpaired); "
             "pair it again: sudo spoolwarden modules apply")
 NOT_PAIRED = "this web unit is not paired with the Hub yet; pair it: sudo spoolwarden modules apply"

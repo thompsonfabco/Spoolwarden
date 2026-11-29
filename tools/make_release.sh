@@ -148,7 +148,7 @@ cp server/filament_kit/bridge/klipper/klipper_hardware.xml "$dist/klipper_hardwa
 echo "built $dist/klipper_hardware.xml"
 
 # ---------- Klipper printer pack ----------
-# fk-printer-pack.tar.gz unpacks to fk-printer-pack/ on a printer (`filament-kit klipper pack` prints the command);
+# fk-printer-pack.tar.gz unpacks to fk-printer-pack/ on a printer (`spoolwarden klipper pack` prints the command);
 # run with sh, so no file needs an exec bit.
 tar -czf "$dist/fk-printer-pack.tar.gz" --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w'     --exclude=tests --exclude=__pycache__ --transform='s,^printer-pack,fk-printer-pack,' printer-pack
 echo "built $dist/fk-printer-pack.tar.gz"

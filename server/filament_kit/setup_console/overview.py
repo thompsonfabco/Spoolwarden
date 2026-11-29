@@ -1,4 +1,4 @@
-"""The Overview tab: `filament-kit status` as rows.
+"""The Overview tab: `spoolwarden status` as rows.
 
     GET  overview           the rows with addresses and serials taken out
     POST overview {code}    the rows whole, and the station's pairing from the root helper (the service user can't read it)

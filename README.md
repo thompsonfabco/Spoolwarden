@@ -144,7 +144,7 @@ A Tag Reader is a small ESP32-C3 box next to the printer: tap a spool's tag, tur
 there. It talks to the `web` Feature: make its token with `sudo spoolwarden tag-reader new-token --name printer-1`. For
 no-toolchain setup, run `sudo spoolwarden tag-reader setup` or use **Flash a device** on the Hub page (see
 [reader/README.md](reader/README.md)); its API and firmware build are in [reader/README.md](reader/README.md), and its
-parts and wiring in the [hardware guide](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices/printer-station).
+parts and wiring in the [hardware guide](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices/printer-station).
 
 ## Home Assistant
 

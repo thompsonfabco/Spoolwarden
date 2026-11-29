@@ -1,4 +1,4 @@
-"""Record a Klipper printer's Moonraker answers for filament-kit (read only: GET requests only, no gcode).
+"""Record a Klipper printer's Moonraker answers for Spoolwarden (read only: GET requests only, no gcode).
 
 Use it to fill in a printer model in klipper_hardware.xml (e.g. the Sovol M1D when it arrives) or to make test
 fixtures. It writes into --out:
@@ -87,7 +87,7 @@ def main(argv=None) -> int:
                     help="keep the host name, addresses, webcam URLs and user paths (default: replace them)")
     a = ap.parse_args(argv)
     base = f"http://{a.host}:{a.port}"
-    headers = {"Accept": "application/json", "User-Agent": "filament-kit capture"}
+    headers = {"Accept": "application/json", "User-Agent": "spoolwarden capture"}
     if os.environ.get("FK_MOONRAKER_KEY"):
         headers["X-Api-Key"] = os.environ["FK_MOONRAKER_KEY"]
 

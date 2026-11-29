@@ -89,7 +89,7 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff"}
 HOME_ONLY = "the setup page only answers the home network"
 BAD_HOST = "Open the setup page by the server's own name or address"
-NEED_CODE = "this change needs the setup code (shown when the kit was installed; at the server: sudo filament-kit setup-code)"
+NEED_CODE = "this change needs the setup code (shown when the kit was installed; at the server: sudo spoolwarden setup-code)"
 MAX_BODY = 16 * 1024
 CHECK_GAP = 3.0                 # seconds between two key checks / printer tests (they reach the network)
 KINDS = {"phone": "", "pc": "pc", "station": "station", "home-assistant": "home-assistant"}

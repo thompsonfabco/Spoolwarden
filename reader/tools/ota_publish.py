@@ -12,7 +12,7 @@ The signing key (ECDSA P-256) lives on the PC that builds (default
 ~/.filament-kit/reader-ota-key.pem) and never leaves it; the reader receives the matching
 public key over USB via `spoolwarden reader setup --ota-pubkey`. The built OTA image is
 settings-free (src/secrets.h must not be present during build/publish). The upload goes
-over ssh/scp to --host, into --remote-dir, which the filament-kit server serves as
+over ssh/scp to --host, into --remote-dir, which the Spoolwarden server serves as
 <READER_BASE>/fw/ behind the reader token (installed mode 0640, not world-readable).
 
 The live check uses --base-url and the READER_TOKEN environment variable (or READER_BASE
@@ -180,7 +180,7 @@ def remote_install_cmd(stage, remote_dir, owner, group, sudo=True):
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--host", help="ssh host of the filament-kit server (required unless --dry-run)")
+    ap.add_argument("--host", help="ssh host of the Spoolwarden server (required unless --dry-run)")
     ap.add_argument("--base-url", help="READER_BASE for the live check (default: from src/secrets.h)")
     ap.add_argument("--remote-dir", default=DEFAULT_REMOTE_DIR,
                     help=f"directory served as <READER_BASE>/fw/ (default {DEFAULT_REMOTE_DIR})")

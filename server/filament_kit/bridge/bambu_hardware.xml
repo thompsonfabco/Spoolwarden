@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Bambu printer hardware facts for filament-kit (read by bridge/hardware.py).
+  Bambu printer hardware facts for Spoolwarden (read by bridge/hardware.py).
 
   An override at /etc/filament-kit/bambu_hardware.xml wins per element: a <model> by code, an <ams-type>,
   <scheme> or <layout> by key, a speech <word> by text. The server rereads both files when they change; a bad

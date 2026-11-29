@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The filament-kit release key: make it, put its public half in the code, sign SHA256SUMS.
+"""The Spoolwarden release key: make it, put its public half in the code, sign SHA256SUMS.
 
   keygen --out PATH      make an ed25519 key pair; the private key goes to PATH (mode 0600, never overwritten),
                          only the public key is printed. Keep PATH off the repo; add its contents as the GitHub

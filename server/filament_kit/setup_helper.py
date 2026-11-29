@@ -98,9 +98,9 @@ log = logging.getLogger(__name__)
 MAX_REQUEST = 16 * 1024
 READ_TIMEOUT = 5.0
 JOB_PREFIX = "filament-kit-setup-job@"              # one instance per job: filament-kit-setup-job@update.service
-UPDATE_UNIT = "filament-kit-update.service"         # the timer's update; `sudo filament-kit update` at a terminal has no unit
+UPDATE_UNIT = "filament-kit-update.service"         # the timer's update; `sudo spoolwarden update` at a terminal has no unit
 ACTIVE = ("activating", "active", "deactivating", "reloading")      # a oneshot is "activating" while it runs
-# The closed list of jobs: the `filament-kit` arguments each one runs.
+# The closed list of jobs: the `spoolwarden` arguments each one runs.
 # The page asked the owner first, so the jobs that ask at a terminal say yes: there is no terminal here.
 JOBS = {"apply": ("modules", "apply", "--no-pair"), "update": ("update", "--yes"),
         "rollback": ("update", "--rollback", "--yes"),
@@ -130,8 +130,8 @@ WRONG = "wrong setup code"
 TRUST_GONE = "this computer is no longer trusted: type the setup code"
 TRUST_OFF = "trusted computers are turned off (Devices)"
 LOCKED = ("too many wrong setup codes: wait 10 minutes (longer after many from everywhere), or make a new code "
-          "at the Hub, which also lifts the lock: sudo filament-kit setup-code --new")
-NO_CODE = "no setup code is set on this Hub yet; make one at the Hub: sudo filament-kit setup-code"
+          "at the Hub, which also lifts the lock: sudo spoolwarden setup-code --new")
+NO_CODE = "no setup code is set on this Hub yet; make one at the Hub: sudo spoolwarden setup-code"
 APPLYING = "the last change is still being applied; wait until it has finished"
 BUSY = {"apply": APPLYING, "update": "an update is running; wait until it has finished",
         "rollback": "a rollback is running; wait until it has finished",
@@ -172,13 +172,17 @@ def job_unit(name: str) -> str:
     return f"{JOB_PREFIX}{name}.service"
 
 
+HEADER_WORDS = ("spoolwarden", "filament-kit")      # the first is written; a log from before the rename starts with the second
+
+
 def header(name: str) -> str:
-    return "==> filament-kit " + " ".join(JOBS[name])
+    return f"==> {HEADER_WORDS[0]} " + " ".join(JOBS[name])
 
 
 def job_name_of(first_line: str) -> str | None:
     """Which job a log's first line names."""
-    return next((n for n in JOBS if header(n) == first_line.strip()), None)
+    line = first_line.strip()
+    return next((n for n in JOBS if any(line == f"==> {w} " + " ".join(JOBS[n]) for w in HEADER_WORDS)), None)
 
 
 def _no_systemd() -> bool:
@@ -336,7 +340,7 @@ def _start_job(name: str, why: str = "", checked: bool = False) -> None:
                        timeout=60, check=False)
     if r.returncode != 0:
         log.error("setup helper: cannot start %s: %s", unit, r.stderr.strip())
-        raise Refused(500, why or f"the job did not start; at the Hub: sudo filament-kit {' '.join(JOBS[name])}")
+        raise Refused(500, why or f"the job did not start; at the Hub: sudo spoolwarden {' '.join(JOBS[name])}")
 
 
 def _start_apply(checked: bool = False) -> None:

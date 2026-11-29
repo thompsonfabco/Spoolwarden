@@ -1,4 +1,4 @@
-"""Signed releases: find, download, verify and unpack a filament-kit release (spec R sections 2.2 and 2.5).
+"""Signed releases: find, download, verify and unpack a Spoolwarden release (spec R sections 2.2 and 2.5).
 
 Standard library only, no package imports: get.sh carries this file verbatim (between its FK_RELEASE_PY lines,
 kept in step by `tools/sign_release.py sync-get`) and runs it with the system python3 before anything is
@@ -225,7 +225,7 @@ def verify_sums(sums: bytes, sig_text: bytes, pubkey_b64: str | None = None) -> 
         sig = b""
     if len(sig) != 64 or not ed25519_verify(key, sums, sig):
         raise ReleaseError(f"the signature {SIG} does not match {SUMS}: this release was not signed with the "
-                           "filament-kit release key (or was changed); nothing was installed")
+                           "Spoolwarden release key (or was changed); nothing was installed")
     return parse_sums(sums)
 
 
@@ -300,7 +300,7 @@ class Fetcher:
         self.timeout = timeout
 
     def request(self, url: str, accept: str) -> urllib.request.Request:
-        req = urllib.request.Request(url, headers={"User-Agent": "filament-kit-get", "Accept": accept})
+        req = urllib.request.Request(url, headers={"User-Agent": "spoolwarden-get", "Accept": accept})
         if self._token and _host_ok_for_token(url):
             req.add_unredirected_header("Authorization", f"Bearer {self._token}")
         return req
@@ -486,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     except ReleaseError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    print(f"verified filament-kit {ver}", file=sys.stderr)
+    print(f"verified Spoolwarden {ver}", file=sys.stderr)
     print(root)
     return 0
 

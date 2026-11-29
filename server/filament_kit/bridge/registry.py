@@ -264,7 +264,7 @@ def _read(write: bool = True) -> dict[str, Printer]:
         return printers                           # the same Bambu printers (no hash recorded yet, or rewritten)
     merged = {s: p for s, p in printers.items() if p.family == "klipper"}
     merged.update({s: p for s, p in bambu.items() if s not in merged})
-    log.warning("printer registry: %s was changed by another program (an older filament-kit after a rollback?); "
+    log.warning("printer registry: %s was changed by another program (an older Spoolwarden after a rollback?); "
                 "its Bambu printers replace those in %s", OLD_FILE, FILE)
     if not write:
         return merged

@@ -14,7 +14,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
-/** A filament-kit server announced on this network. [host] is a resolved address. */
+/** A Spoolwarden server announced on this network. [host] is a resolved address. */
 data class DiscoveredServer(val name: String, val host: String, val port: Int)
 
 /** Finds servers advertising `_filamentkit._tcp` with NsdManager. Collecting [servers] runs the browse; cancelling stops it. */

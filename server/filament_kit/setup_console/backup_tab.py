@@ -91,7 +91,7 @@ def routes(page) -> list[tuple]:
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_UPLOAD:
             raise Refused(413, "the backup is larger than the page takes; copy it to the Hub and run: "
-                               "sudo filament-kit restore <file>")
+                               "sudo spoolwarden restore <file>")
         await anyio.to_thread.run_sync(lambda: shutil.rmtree(dest.parent, ignore_errors=True))
         await anyio.to_thread.run_sync(lambda: dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True))
         part = dest.with_name("backup.zip.part")
@@ -103,7 +103,7 @@ def routes(page) -> list[tuple]:
                     n += len(chunk)
                     if n > MAX_UPLOAD:
                         raise Refused(413, "the backup is larger than the page takes; copy it to the Hub and run: "
-                                           "sudo filament-kit restore <file>")
+                                           "sudo spoolwarden restore <file>")
                     await anyio.to_thread.run_sync(fh.write, chunk)
             os.replace(part, dest)
             r = await page._helper({"op": "restore_pin", "code": body["code"]})

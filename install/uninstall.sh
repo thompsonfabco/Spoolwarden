@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remove filament-kit, its Spoolman and its station. Run as root: sudo ./uninstall.sh
+# Remove Spoolwarden, its Spoolman and its station. Run as root: sudo ./uninstall.sh
 # Keeps settings (/etc/filament-kit), data (/var/lib/filament-kit,
 # /var/lib/spoolman) and backups (/var/backups/filament-kit) unless --purge.
 set -euo pipefail

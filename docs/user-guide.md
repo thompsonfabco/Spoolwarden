@@ -1254,7 +1254,7 @@ the `station` Feature, on the Hub computer (Hub with Weigh Station) or on a seco
   Module V3 in I2C mode, firmware 11), or both. With both, the same tag seen by the two within 2 seconds counts as
   one tap; a quick second tap of the same tag on the same reader inside those 2 seconds is merged as well.
 - Optional: the **button panel** (Hold and Discard buttons, lamps, an OLED, a buzzer and a speaker, on an ESP32-C3 Super Mini). How
-  to build it: the [Weigh Station display guide](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices/intake-panel). What the Weigh Station does with it:
+  to build it: the [Weigh Station display guide](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices/intake-panel). What the Weigh Station does with it:
   [station/PANEL.md](../station/PANEL.md).
 - Optional, with the panel: **the panel over Wi-Fi** instead of the USB cable (panel firmware 14 or later). It is off
   until you turn it on: plug the panel into the Weigh Station's computer by USB once and run
@@ -1265,12 +1265,12 @@ the `station` Feature, on the Hub computer (Hub with Weigh Station) or on a seco
 - Optional: a speaker (USB or the computer's headphone socket) for the scan beep when there is no panel.
 - Optional, with the panel: a **BME280** sensor for room temperature and humidity, a small speaker on the panel
   (it says things like "1042 grams. Hold yellow to save.") and a **USB webcam** that takes a picture of the spool when you press
-  Hold. How to build them is in the [hardware guides](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices); the Weigh Station's side is in
+  Hold. How to build them is in the [hardware guides](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices); the Weigh Station's side is in
   [station/PANEL.md](../station/PANEL.md). The Weigh Station installs `espeak-ng` and `ffmpeg` for
   the speech and the picture, and its user joins the `video` group to read the camera.
 
 Build guides, wiring diagrams and enclosures for the Weigh Station's devices are kept in the
-[`filament-kit-hardware`](https://github.com/thompsonfabco/filament-kit-hardware) repository.
+[`Spoolwarden-Hardware`](https://github.com/thompsonfabco/Spoolwarden-Hardware) repository.
 [station/PANEL.md](../station/PANEL.md) keeps the panel's behaviour, serial protocol and speech format. This guide keeps the list of supported devices above, and the Hub flashes a C3 panel
 itself when it runs other firmware than the one it carries.
 
@@ -1319,7 +1319,7 @@ hand: `sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid
   `sudo spoolwarden weigh-station flash-display`: it stops the Weigh Station, lists the C3 ports that give no answer, asks before
   flashing each one, checks the display answers afterwards and restarts the Weigh Station.
 - **Buttons and lamps the other way round (v0.4.0).** If your panel's yellow and red buttons and lamps are wired the
-  opposite way to the C3 pin table in the [Weigh Station display hardware guide](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices/intake-panel) (the button you press for yellow acts as red, and the lamps are
+  opposite way to the C3 pin table in the [Weigh Station display hardware guide](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices/intake-panel) (the button you press for yellow acts as red, and the lamps are
   swapped too), set `"panel_swap": true` under `"station"` in `/etc/filament-kit/config.json`, then run
   `sudo spoolwarden features apply`. The default is `false`. This needs firmware 9 or later. A C3 panel already runs
   firmware 10 or later. An ESP8266 panel on older firmware has to be reflashed by hand, because the Weigh Station never reflashes

@@ -7,8 +7,8 @@ import androidx.core.content.ContextCompat
 
 /** Shown wherever a LAN connection failed because the app may not use the local network (API 37+). */
 const val LOCAL_NETWORK_MESSAGE =
-    "filament-kit is not allowed to use the local network, so it can't reach your server. " +
-        "Allow \"Local network\" access for filament-kit, then try again."
+    "Spoolwarden is not allowed to use the local network, so it can't reach your server. " +
+        "Allow \"Local network\" access for Spoolwarden, then try again."
 
 /**
  * The API 37 `ACCESS_LOCAL_NETWORK` runtime permission. It governs every LAN socket the app opens (API calls, the

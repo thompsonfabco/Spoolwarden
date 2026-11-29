@@ -5,7 +5,7 @@ import org.junit.Test
 
 class SmokeTest {
     @Test
-    fun applicationIdIsFilamentKit() {
+    fun applicationIdIsSpoolwarden() {
         assertEquals("com.thompsonfabco.filamentkit", BuildConfig.APPLICATION_ID)
     }
 }

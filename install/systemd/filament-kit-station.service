@@ -21,7 +21,7 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
-# Answers only the addresses in the drop-in written by `filament-kit modules apply`
+# Answers only the addresses in the drop-in written by `spoolwarden modules apply`
 # (filament-kit-station.service.d/kit.conf: IPAddressAllow= and STATION_ALLOW).
 IPAddressDeny=any
 

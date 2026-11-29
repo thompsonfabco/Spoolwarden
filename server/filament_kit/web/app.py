@@ -12,7 +12,7 @@
 The whole app is wrapped in `auth.lan_only`, so /authorize, /login, /intake and /reader answer the LAN only. Wrong
 passphrases at /login count in its Lockout. State: `FK_STATE/web/oauth.xml` (oauth.json of an
 older release is read once); the passphrase hash
-`FK_ETC/web_passphrase` (set with `filament-kit web passphrase`).
+`FK_ETC/web_passphrase` (set with `spoolwarden web passphrase`).
 """
 from __future__ import annotations
 

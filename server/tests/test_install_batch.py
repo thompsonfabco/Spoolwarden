@@ -329,7 +329,7 @@ def test_modules_apply_exits_1_when_the_server_stays_silent(finish_env, monkeypa
     monkeypatch.setattr(apply, "execute", lambda actions, step=None: None)
 
     def silent(cfg, pairing=True):
-        raise apply.ApplyError("filament-kit did not answer on port 8710 within 120 s; see: journalctl -u filament-kit")
+        raise apply.ApplyError("Spoolwarden did not answer on port 8710 within 120 s; see: journalctl -u filament-kit")
     monkeypatch.setattr(apply, "finish", silent)
     assert cli.cmd_modules_apply() == 1
     assert "did not answer" in capsys.readouterr().err

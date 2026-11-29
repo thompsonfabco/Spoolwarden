@@ -1,4 +1,4 @@
-"""HTTPS client for the filament-kit sync API, pinned to the Hub's certificate.
+"""HTTPS client for the Spoolwarden sync API, pinned to the Hub's certificate.
 
 The Hub uses a self-signed certificate. Its SHA-256 fingerprint (of the DER leaf, lowercase hex,
 the Hub's `pairing.fingerprint` and the Android app's pin) is stored in the sync config at pairing.

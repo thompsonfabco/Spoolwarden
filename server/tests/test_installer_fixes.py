@@ -218,7 +218,7 @@ def test_uninstall_with_the_running_versions_copy_says_nothing_extra(tmp_path, f
     _kept(tmp_path, "1.2.0")
     assert cli.cmd_uninstall(purge=False, yes=True, run=lambda cmd: 0) == 0
     seen = capsys.readouterr()
-    assert seen.out == "filament-kit is removed from this machine.\n" and seen.err == ""
+    assert seen.out == "Spoolwarden is removed from this machine.\n" and seen.err == ""
 
 
 def test_uninstall_without_a_kept_release_says_how_to_get_one(tmp_path, fake_release, capsys):

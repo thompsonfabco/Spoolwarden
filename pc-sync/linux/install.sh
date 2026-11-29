@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the filament-kit PC sync for this user, no root:
+# Installs the Spoolwarden PC sync for this user, no root:
 #   ~/.local/opt/filament-kit-sync/     the program (replaced as a whole on an update)
 #   ~/.local/bin/filament-kit-sync      a symlink to it
 #   filament-kit-sync.timer             a systemd user timer: `filament-kit-sync run --quiet` every 10 minutes

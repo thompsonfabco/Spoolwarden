@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Klipper/Moonraker printer facts for filament-kit (how to edit it: docs/klipper.md).
+  Klipper/Moonraker printer facts for Spoolwarden (how to edit it: docs/klipper.md).
 
   Edit freely in an override at /etc/filament-kit/klipper_hardware.xml (same layout; give its root a version above
   this file's, e.g. 1.1, or it is ignored). The override wins per element: a <system> or <model> by key, a speech
@@ -8,7 +8,7 @@
 
   filament systems (adapter = the code that reads the printer):
     single       Moonraker's one active spool (SET_ACTIVE_SPOOL / CLEAR_ACTIVE_SPOOL)
-    toolchanger  one spool per tool, kept by the filament-kit printer pack's _FK_TOOL_SPOOLS macro
+    toolchanger  one spool per tool, kept by the Spoolwarden printer pack's _FK_TOOL_SPOOLS macro
     afc          AFC-Klipper-Add-On (Box Turtle ...): AFC_lane objects
     happyhare    Happy Hare: the mmu object's gate arrays
     lanedata     Moonraker's lane_data database namespace (read only)

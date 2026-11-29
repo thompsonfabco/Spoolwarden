@@ -489,7 +489,7 @@ def test_uninstall_ends_with_one_sentence_or_a_failed_row_naming_the_last_line(c
     monkeypatch.setattr(updates, "current_version", lambda: "1.2.0")
     monkeypatch.setattr(release, "extract", lambda tarball, ver, work: kept)
     monkeypatch.setattr(cli, "_run_removal", lambda cmd, stdin_file: (0, "done"))
-    assert run(capsys, ["uninstall", "--yes"])[:2] == (0, "filament-kit is removed from this machine.\n")
+    assert run(capsys, ["uninstall", "--yes"])[:2] == (0, "Spoolwarden is removed from this machine.\n")
     monkeypatch.setattr(cli, "_run_removal", lambda cmd, stdin_file: (1, "cannot stop the service."))
     rc, out, _ = run(capsys, ["uninstall", "--yes"])
     assert rc == 1 and "The removal stopped: cannot stop the service." in out and "failed" in out
