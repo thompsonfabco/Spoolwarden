@@ -6219,8 +6219,7 @@ def cmd_enterprise(args) -> int:
         pol = policy.load_policy()
         pol["toggles"]["local_accounts"] = True
         policy.save_policy(pol)
-        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
-                        {"setting": "local_accounts", "state": "on"})
+        _enterprise_audit("enterprise.policy_changed", {"setting": "local_accounts", "state": "on"})
         output.emit({"local_accounts": True})
         output.result("Local account sign-in is on again.")
         return 0
@@ -6285,7 +6284,6 @@ def _enterprise_egress(args, policy) -> int:
     """`enterprise egress [--proxy HOST:PORT | --no-proxy]`: set the egress proxy (network.egress_proxy), then rewrite
     the kit service's egress drop-in from the policy and the endpoints' current addresses (apply.refresh_enterprise_egress),
     restarting the service when it changed."""
-    from . import event_sink
     proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
     if proxy is not None:
         pol = policy.load_policy()
@@ -6295,14 +6293,15 @@ def _enterprise_egress(args, policy) -> int:
         except policy.PolicyError as e:
             _err_line(f"{e}; nothing was changed")
             return 1
-        event_sink.emit("enterprise.policy_changed", {"type": "hub", "id": "network"},
-                        {"setting": "egress_proxy", "state": "set" if saved["network"]["egress_proxy"] else "cleared"},
-                        actor={"type": "cli"})
+        _enterprise_audit("enterprise.policy_changed",
+                          {"setting": "egress_proxy", "state": "set" if saved["network"]["egress_proxy"] else "cleared"})
     try:
         changed = apply.refresh_enterprise_egress()
     except apply.ApplyError as e:
         _err_line(str(e))
         return 1
+    if proxy is None:                   # the drop-in was rewritten from the policy alone: that is a change too
+        _enterprise_audit("enterprise.policy_changed", {"setting": "egress", "state": "rewritten" if changed else "unchanged"})
     current = policy.load_policy()["network"].get("egress_proxy") or ""
     output.emit({"egress_proxy": current, "changed": changed})
     output.result(f"Enterprise egress {'rewritten' if changed else 'unchanged'}"
