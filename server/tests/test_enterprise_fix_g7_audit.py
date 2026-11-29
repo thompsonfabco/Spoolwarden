@@ -300,6 +300,8 @@ def test_f024_every_literal_security_emit_in_the_tree_passes_the_store_schema(tm
 # ---------------------------------------------------------------- F-046
 
 READ_ONLY = {"status"}
+# `devices` only shows its settings without options; the state-changing form is the one that must leave an event
+CHANGING_FORM = {"devices": ["--legacy", "block"]}
 
 
 def _enterprise_subcommands():
@@ -322,6 +324,7 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
             continue
         positional = [a for a in parser._actions if not a.option_strings and a.dest != "help"]
         flags = ["--yes"] if any("--yes" in a.option_strings for a in parser._actions) else []
+        flags += CHANGING_FORM.get(name, [])
         before = events.last_id()
         rc = None
         for who in ("alice_g7", f"new_{name.replace('-', '_')}"):

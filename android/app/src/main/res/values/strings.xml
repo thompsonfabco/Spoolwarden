@@ -6426,6 +6426,7 @@
     <string name="event_text_humidity_ok">Humidity is %1$s %% (under %2$s %%).</string>
     <string name="alerts_type_humidity">High humidity</string>
     <string name="alerts_type_setup_code">Setup code used in place of a sign-in</string>
+    <string name="alerts_type_admin_login_lost">No administrator can sign in any more</string>
     <string name="analytics_cost_title">Cost and waste</string>
     <!-- 1=cost 2=waste 3=percent -->
     <string name="analytics_cost_summary">Estimated filament cost: %1$s. Unfinished prints: %2$s (%3$s%%).</string>
@@ -6479,6 +6480,8 @@
     <string name="event_auth_setup_code_used">The setup code was used in place of a sign-in (%1$s).</string>
     <!-- 1=state -->
     <string name="event_enterprise_setup_code_fallback">The setup code fallback was turned %1$s at the Hub.</string>
+    <!-- 1=target 2=reason -->
+    <string name="event_enterprise_admin_login_lost">Removing %1$s left no administrator able to sign in (%2$s).</string>
     <!-- 1=count 2=reason -->
     <string name="event_siem_gap">%1$d events were not sent to the SIEM (%2$s).</string>
     <!-- 1=head_id -->

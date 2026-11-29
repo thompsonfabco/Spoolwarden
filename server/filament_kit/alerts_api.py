@@ -165,6 +165,7 @@ MESSAGES = {
     "event_cert_changed": "Certificate was {action}.",
     "event_auth_setup_code_used": "The setup code was used in place of a sign-in ({op}).",
     "event_enterprise_setup_code_fallback": "The setup code fallback was turned {state} at the Hub.",
+    "event_enterprise_admin_login_lost": "Removing {target} left no administrator able to sign in ({reason}).",
     "event_siem_gap": "{count} events were not sent to the SIEM ({reason}).",
     "event_siem_anchor": "Audit chain anchor sent to the SIEM (event {head_id}).",
     "event_audit_rejected": "A security event was refused by the event store: {kind}.",
@@ -240,6 +241,7 @@ MESSAGES = {
     "alerts_type_device_down_hint": "A Weigh Station or a printer stopped answering.",
     "alerts_type_humidity": "High humidity",
     "alerts_type_setup_code": "Setup code used in place of a sign-in",
+    "alerts_type_admin_login_lost": "No administrator can sign in any more",
     # refusals of a change to the alert settings (the Hub page, the command line)
     "alerts_error_body": "Send the alert settings as named values.",
     "alerts_error_unknown": "{field} is not an alert setting.",
@@ -595,6 +597,10 @@ def words(ev: dict) -> tuple[str, str]:
         return say("event_auth_setup_code_used", op=op), ", ".join(p for p in (op, reason, ip) if p)
     if kind == "enterprise.setup_code_fallback":
         return say("event_enterprise_setup_code_fallback", state=_d(ev, "state")), ""
+    if kind == "enterprise.admin_login_lost":
+        target, reason = _d(ev, "target"), _d(ev, "reason")
+        return (say("event_enterprise_admin_login_lost", target=target, reason=reason),
+                ", ".join(p for p in (target, reason) if p))
     if kind == "cert.changed":
         action, subject = _d(ev, "action"), _d(ev, "subject")
         expires = _d(ev, "expires")

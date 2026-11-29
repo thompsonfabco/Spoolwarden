@@ -21,11 +21,11 @@ def test_defaults_are_the_ruled_ones():
     s = alerts.load()
     assert s["types"] == {"runout": True, "paused": True, "failed": True, "printer_error": True, "finished": False,
                           "storage": True, "running_low": True, "device_down": False, "humidity": True,
-                          "setup_code": True}
+                          "setup_code": True, "admin_login_lost": True}
     assert (s["running_low_g"], s["last_spool_only"]) == (150, False)
     assert (s["storage_warn_percent"], s["storage_bad_percent"]) == (85, 95)
     assert list(s["types"]) == ["runout", "paused", "failed", "printer_error", "finished", "storage", "running_low",
-                                "device_down", "humidity", "setup_code"]
+                                "device_down", "humidity", "setup_code", "admin_login_lost"]
     assert alerts.problem() is None
 
 
@@ -166,3 +166,15 @@ def test_keep_days_setting_in_config():
     for bad in (29, 3651, "400", 40.5, True, None, 0, -5):
         assert config.keep_days({"events": {"keep_days": bad}}) == 400
     assert config.keep_days({"events": "x"}) == 400
+
+
+def test_losing_the_last_admin_login_is_an_alert_type_on_by_default():
+    from filament_kit import alerts_api
+    assert alerts.type_of("enterprise.admin_login_lost") == "admin_login_lost"
+    assert alerts.load()["types"]["admin_login_lost"] is True
+    ev = {"id": 1, "at": "2026-11-29T01:00:00Z", "kind": "enterprise.admin_login_lost", "severity": "bad",
+          "subject": {"type": "hub", "id": "adm", "name": ""}, "actor": {"type": "hub", "id": "", "name": ""},
+          "data": {"target": "adm", "reason": "scim"}, "condition": None}
+    assert alerts.is_alert(ev)
+    assert alerts_api.words(ev)[0] == "Removing adm left no administrator able to sign in (scim)."
+    assert any(t["key"] == "admin_login_lost" and t["on"] for t in alerts_api.alerts_view()["types"])
