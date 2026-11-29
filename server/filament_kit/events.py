@@ -849,6 +849,18 @@ class EventStore:
         except (OSError, EventError) as e:      # the event is written; the month files still hold the head
             log.warning("event %s is written but %s was not updated (%s)", ev["id"], CHAIN_FILE, e)
 
+    def _put_chain_head_raw(self, head_id: int, head_hash: str) -> None:
+        """Write `chain-head.xml` atomically with `head_id` and `head_hash` (used on disable carry)."""
+        if not _HEX64.match(str(head_hash or "")):
+            raise EventError("chain head hash must be 64 lowercase hex characters")
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._ensure_root() as d:
+                d.refuse_link(CHAIN_FILE)
+                with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+                    el = ET.Element("chain", {"version": VERSION, "id": str(int(head_id)), "hash": str(head_hash)})
+                    self._atomic(self.root / CHAIN_FILE, _dump(el) + b"\n", d)
+
     def chain_head(self) -> dict:
         """{"id", "hash"} of the newest chained event (id 0 and the zero hash when there is none): what an anchor
         sends to the SIEM."""
@@ -1119,10 +1131,306 @@ class EventStore:
                         d.sync()
         return gone
 
+# ---------------------------------------------------------------- PostgreSQL event store (Enterprise ON)
+
+_pg_cond = threading.Condition()
+
+
+def _use_pg() -> bool:
+    """True when the Enterprise module is enabled (and demo mode is off), dispatching `events.store()` to PG."""
+    if demo.is_on():
+        return False
+    try:
+        from . import modules
+        return "enterprise" in modules.enabled(config.load())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _fmt_pg_at(dt: datetime) -> str:
+    utc = dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    if utc.microsecond:
+        return utc.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _record_to_event_dict(rec) -> dict:
+    ev: dict = {
+        "id": int(rec.id),
+        "at": _fmt_pg_at(rec.at),
+        "kind": rec.kind,
+        "severity": rec.severity,
+        "subject": {"type": rec.subject_type, "id": rec.subject_id, "name": rec.subject_name},
+        "actor": {"type": rec.actor_type, "id": rec.actor_id, "name": rec.actor_name},
+        "data": dict(rec.values),
+        "condition": {"key": rec.condition_key, "state": rec.condition_state} if rec.condition_key else None,
+    }
+    if rec.undo_of is not None:
+        ev["undo_of"] = int(rec.undo_of)
+    if rec.hash is not None:
+        ev["prev_hash"] = rec.prev_hash.hex() if rec.prev_hash is not None else ZERO_HASH
+        ev["entry_hash"] = rec.hash.hex()
+        ev["chain_version"] = int(rec.chain_version)
+    return ev
+
+
+def _condition_record_to_dict(rec) -> dict:
+    return {
+        "id": int(rec.event_id),
+        "at": _fmt_pg_at(rec.event_at),
+        "kind": rec.event_kind,
+        "severity": rec.event_severity,
+        "subject": {"type": rec.subject_type, "id": rec.subject_id, "name": rec.subject_name},
+        "actor": {"type": rec.actor_type, "id": rec.actor_id, "name": rec.actor_name},
+        "data": dict(rec.values),
+        "condition": {"key": rec.key, "state": rec.state},
+    }
+
+
+class PgEventStore:
+    """PostgreSQL-backed event store used when Enterprise is enabled; mirrors EventStore's API."""
+
+    @property
+    def root(self) -> Path:
+        return config.paths().state / "events"
+
+    @staticmethod
+    def _store():
+        from .enterprise import store as ent_store
+        return ent_store.get("helper" if _is_root() else "service")
+
+    @staticmethod
+    def _open_read(st, *, auditor: bool, consistency: str = "lagging"):
+        if _is_root():
+            return st.read.helper()
+        return st.read.task("siem" if auditor else "status", consistency=consistency)
+
+    @staticmethod
+    def _open_write(st):
+        if _is_root():
+            return st.write.helper()
+        return st.write.task("maintenance")
+
+    def _prepare(self, kind, subject, actor, data, severity, key, now, undo_of=None) -> dict:
+        return EventStore._prepare(EventStore(), kind, subject, actor, data, severity, key, now, undo_of)
+
+    def _pg_commit(self, ev: dict) -> dict:
+        from . import iso_time
+        from .enterprise.store import audit_spool
+        from .enterprise.store.errors import StoreUnavailable
+        from .enterprise.store.repos import events as events_repo
+
+        at_dt = iso_time.parse_utc(ev["at"]) or datetime.now(timezone.utc).replace(microsecond=0)
+        sub = ev["subject"]
+        act = ev["actor"]
+        cond = ev.get("condition")
+        cond_tuple = (cond["key"], cond["state"]) if cond else None
+        try:
+            st = self._store()
+            with self._open_write(st) as tx:
+                event_id = events_repo.append_via_api(
+                    tx,
+                    at=at_dt,
+                    kind=ev["kind"],
+                    severity=ev["severity"],
+                    subject=(sub["type"], sub["id"], sub["name"]),
+                    actor=(act["type"], act["id"], act["name"]),
+                    condition=cond_tuple,
+                    undo_of=ev.get("undo_of"),
+                    data=ev["data"],
+                )
+        except StoreUnavailable:
+            try:
+                audit_spool.spool_event(
+                    kind=ev["kind"],
+                    severity=ev["severity"],
+                    subject=dict(sub),
+                    actor=dict(act),
+                    data=dict(ev["data"]),
+                    condition=cond_tuple,
+                    undo_of=ev.get("undo_of"),
+                    at=at_dt,
+                    source="root" if _is_root() else "service",
+                )
+            except Exception as exc:  # noqa: BLE001 - best-effort spool fallback
+                log.error("event %s could not be spooled while DB unavailable: %s", ev["kind"], exc)
+            raise
+
+        ev["id"] = int(event_id) if event_id is not None else 0
+        if ev["id"] > 0 and event_kinds.is_security(ev["kind"]):
+            try:
+                with self._open_read(st, auditor=True, consistency="fresh") as rtx:
+                    rec = events_repo.get_by_id(rtx, ev["id"])
+                if rec is not None and rec.hash is not None:
+                    ev["prev_hash"] = rec.prev_hash.hex() if rec.prev_hash is not None else ZERO_HASH
+                    ev["entry_hash"] = rec.hash.hex()
+                    ev["chain_version"] = int(rec.chain_version)
+                    events_repo.write_db_high_note(ev["id"], chain_id=ev["id"], chain_hash_hex=ev["entry_hash"])
+            except Exception:  # noqa: BLE001 - event is already committed
+                pass
+        with _pg_cond:
+            _pg_cond.notify_all()
+        return ev
+
+    def write(self, kind: str, subject, actor, data: dict | None = None, *, severity: str | None = None,
+              key: str | None = None, now: datetime | None = None, undo_of: int | None = None) -> dict:
+        ev = self._prepare(kind, subject, actor, data, severity, key, now, undo_of)
+        return self._pg_commit(ev)
+
+    def write_many(self, items: list[dict]) -> list[int]:
+        evs = []
+        for i, it in enumerate(items):
+            try:
+                evs.append(self._prepare(it["kind"], it.get("subject"), it.get("actor"), it.get("data"),
+                                         it.get("severity"), it.get("key"), it.get("now"), it.get("undo_of")))
+            except EventError as e:
+                raise EventError(f"event {i + 1} of {len(items)}: {e}") from None
+        held: dict[tuple, int] = {}
+        if evs:
+            for old in self._events_after(0, (), min(e["at"] for e in evs), audit=_bookkeeping()):
+                held.setdefault(_same(old), old["id"])
+        ids = []
+        for ev in evs:
+            known = held.get(_same(ev))
+            ids.append(known if known is not None else self._pg_commit(ev)["id"])
+        return ids
+
+    def chain_head(self) -> dict:
+        from .enterprise.store.repos import events as events_repo
+
+        st = self._store()
+        with self._open_read(st, auditor=True, consistency="fresh") as tx:
+            head = events_repo.chain_head(tx)
+        return {"id": head.chain_id, "hash": head.chain_hash.hex()}
+
+    def last_id(self) -> int:
+        from .enterprise.store.repos import events as events_repo
+
+        st = self._store()
+        with self._open_read(st, auditor=True, consistency="fresh") as tx:
+            return events_repo.chain_head(tx).last_id
+
+    def oldest(self) -> int:
+        from .enterprise.store.repos import events as events_repo
+
+        st = self._store()
+        with self._open_read(st, auditor=True, consistency="fresh") as tx:
+            return events_repo.oldest_id(tx)
+
+    def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None, *,
+                      audit=None) -> list[dict]:
+        from . import audit_read
+        from .enterprise.store.repos import events as events_repo
+
+        shows = audit_read.shows_security(audit)
+        sql_kinds = kinds if all(k.endswith(".") or k in event_kinds.KINDS for k in kinds) else ()
+        out: list[dict] = []
+        cursor = max(int(since or 0), 0)
+        st = self._store()
+        with self._open_read(st, auditor=shows, consistency="lagging") as tx:
+            while True:
+                batch = events_repo.read(tx, since_id=cursor, kinds=sql_kinds, limit=LIMIT_MAX, order="asc")
+                if not batch:
+                    break
+                cursor = batch[-1].id
+                visible = audit_read.filter_records(batch, audit)
+                for rec in visible:
+                    ev = _record_to_event_dict(rec)
+                    if since_at and ev["at"] < since_at:
+                        continue
+                    if kinds and not ev["kind"].startswith(kinds):
+                        continue
+                    out.append(ev)
+                if len(batch) < LIMIT_MAX:
+                    break
+        return out
+
+    def all_events(self, since_at: datetime | str | None = None, *, audit=None) -> list[dict]:
+        return self._events_after(0, (), _iso(since_at), audit=audit)
+
+    def get(self, event_id: int, *, audit=None) -> dict | None:
+        from . import audit_read, undo
+        from .enterprise.store.repos import events as events_repo
+
+        try:
+            eid = int(event_id)
+        except (TypeError, ValueError):
+            return None
+        shows = audit_read.shows_security(audit)
+        st = self._store()
+        with self._open_read(st, auditor=shows, consistency="fresh") as tx:
+            rec = events_repo.get_by_id(tx, eid)
+        if rec is None:
+            return None
+        if not shows and audit_read.is_hidden_record(rec):
+            return None
+        ev = _record_to_event_dict(rec)
+        all_evs = self._events_after(0, (), audit=audit)
+        return undo.enrich([ev], all_evs=all_evs)[0]
+
+    def read(self, since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *,
+             since_at: datetime | str | None = None, activity: bool = False,
+             subject: str | None = None, actor: str | None = None,
+             include_undo: bool = False, newest: int | None = None, audit=None) -> dict:
+        since = max(int(since or 0), 0)
+        limit = min(max(int(limit or LIMIT_DEFAULT), 1), LIMIT_MAX)
+        newest = None if newest in (None, "") else min(max(int(newest), 1), LIMIT_MAX)
+        at_text = _iso(since_at)
+        if isinstance(kinds, str):
+            kinds = kinds.split(",")
+        prefixes = tuple(p.strip() for p in (kinds or ()) if p and p.strip())
+        deadline = time.monotonic() + min(max(float(wait or 0), 0.0), WAIT_MAX)
+        seen = None
+        while True:
+            top = self.last_id()
+            if seen is None or top > seen:
+                seen = top
+                found = self._events_after(since, prefixes, at_text, audit=audit)
+                if activity or subject or actor:
+                    found = [e for e in found if EventStore._matches(e, activity, subject, actor)]
+                cut = newest is None and len(found) > limit
+                evs = copy.deepcopy(found[-newest:] if newest is not None else found[:limit])
+                if evs:
+                    if activity or include_undo:
+                        from . import undo
+                        all_evs = self._events_after(0, (), audit=audit)
+                        evs = undo.enrich(evs, all_evs=all_evs)
+                    return {"events": evs, "next": evs[-1]["id"] if cut else max(evs[-1]["id"], top),
+                            "oldest": self.oldest()}
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return {"events": [], "next": self.last_id(), "oldest": self.oldest()}
+            with _pg_cond:
+                _pg_cond.wait(min(POLL, left))
+
+    def conditions(self) -> list[dict]:
+        from .enterprise.store.repos import events as events_repo
+
+        st = self._store()
+        with self._open_read(st, auditor=True, consistency="lagging") as tx:
+            recs = events_repo.conditions(tx)
+        return [_condition_record_to_dict(r) for r in recs]
+
+    def is_raised(self, key: str) -> bool:
+        return key in {e["condition"]["key"] for e in self.conditions()}
+
+    def read_note(self, name: str) -> ET.Element | None:
+        return EventStore().read_note(name)
+
+    def write_note(self, name: str, el: ET.Element) -> None:
+        EventStore().write_note(name, el)
+
+    def carry(self, high: int) -> None:
+        EventStore().carry(high)
+
+    def prune(self, keep_days: int = KEEP_DAYS, now: datetime | None = None) -> list[str]:
+        return []
+
+
 # ---------------------------------------------------------------- the Hub's own store
 
-def store() -> EventStore:
-    return EventStore()
+def store() -> EventStore | PgEventStore:
+    return PgEventStore() if _use_pg() else EventStore()
 
 
 def write(kind: str, subject, actor, data: dict | None = None, **kw) -> dict:

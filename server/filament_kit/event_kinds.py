@@ -123,6 +123,19 @@ def _kinds() -> dict[str, Kind]:
     add("siem.gap", "warn", ("count", "first", "last", "reason", "kind"),
         choices=(("reason", ("pruned", "backlog", "cursor_lost", "quarantined")),))
     add("siem.anchor", "info", ("head_id", "head_hash"))
+    add("auth.factor_enrolled", "info", ("username", "method", "provider", "credential_id", "name"))
+    add("auth.factor_revoked", "info", ("username", "method", "provider", "credential_id", "target", "reason"))
+    add("auth.step_up", ("info", "warn"), ("username", "method", "provider", "aal", "ip", "surface", "reason"))
+    add("audit.pruned", "info", ("partition", "below_id", "anchor_hash", "removed", "keep_days"))
+    add("audit.restored", "info", ("restore_id", "mode", "dump_sha256", "removed_accounts", "role_changes", "allow_wider"))
+    add("audit.spool_broken", ("bad", "warn"), ("source", "file", "reason", "count"))
+    add("audit.chain_merge", ("warn", "info"),
+        ("db_head_id", "db_head_hash", "file_base_id", "file_base_hash", "file_head_id", "file_head_hash", "imported"))
+    add("enterprise.db_state", ("info", "warn", "bad", "ok"), ("state", "reason", "check", "major", "schema", "detail"))
+    add("enterprise.db_drill", ("ok", "warn", "bad"), ("ok", "duration_s", "failures", "reason", "removed"))
+    add("enterprise.db_upgraded", ("ok", "info"), ("from_major", "to_major", "cluster", "dropped_old"))
+    add("enterprise.break_glass", ("bad", "warn", "info"), ("action", "state", "reason", "actor"))
+    add("enterprise.context_key_rotated", "info", ("actor", "reason"))
     return out
 
 
@@ -141,12 +154,16 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "catalog.changed",
     "record.changed",
     "auth.login", "auth.login_failed", "auth.logout", "auth.denied", "auth.mfa_enrolled", "auth.mfa_failed",
+    "auth.factor_enrolled", "auth.factor_revoked", "auth.step_up",
     "enterprise.user_changed", "enterprise.policy_changed", "enterprise.role_changed",
     "enterprise.session_revoked", "enterprise.sso_changed", "enterprise.service_account_changed",
     "cert.changed", "cert.expiring",
     "auth.setup_code_used", "enterprise.setup_code_fallback",
     "enterprise.admin_login_lost",
     "enterprise.audit_rejected", "siem.gap", "siem.anchor",
+    "audit.pruned", "audit.restored", "audit.spool_broken", "audit.chain_merge",
+    "enterprise.db_state", "enterprise.db_drill", "enterprise.db_upgraded",
+    "enterprise.break_glass", "enterprise.context_key_rotated",
 })
 
 # Security kinds: always stored and forwarded, whatever the activity-audit switch says (only the other kinds follow
@@ -155,7 +172,7 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
 # NON_SECURITY_KINDS (test_enterprise_c2_d_audit fails on a kind in neither): sign-ins, users, roles, policy,
 # sessions, SSO, certificates and the audit trail (the prefixes), and what hands out a credential or rewinds or
 # changes the Hub's state: pairing and removing a device, a restore, a settings change (F-095).
-SECURITY_PREFIXES: tuple[str, ...] = ("auth.", "enterprise.", "cert.", "siem.")
+SECURITY_PREFIXES: tuple[str, ...] = ("auth.", "enterprise.", "cert.", "siem.", "audit.")
 SECURITY_KINDS: frozenset[str] = frozenset(
     {n for n in KINDS if n.startswith(SECURITY_PREFIXES)}
     | {"device.paired", "device.removed", "hub.restored", "settings.changed"})

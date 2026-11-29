@@ -173,7 +173,7 @@ MESSAGES = {
     "check_siem_failing": "SIEM forwarding failing ({count} attempts in a row, {waiting} events waiting; they are kept and sent again)",
     "check_siem_fix": "check the SIEM target under Enterprise, SIEM Forwarding",
     "check_siem_cursor": "SIEM forwarding cannot save how far it got ({error}); the position is kept in memory until the Hub restarts",
-    "check_siem_cursor_fix": "check siem-cursor.xml in the event store folder: it must be a plain file the Hub can write",
+    "check_siem_cursor_fix": "Check the Enterprise database connection and permissions: sudo {command} enterprise db status",
     "check_siem_not_delivered": "SIEM forwarding: {count} events never reached the SIEM (see the siem.gap events)",
     "check_siem_no_tls": "SIEM syslog is sent without TLS",
     "check_siem_no_tls_fix": "turn on Use TLS for Syslog under Enterprise, SIEM Forwarding",
@@ -354,10 +354,10 @@ def number(v) -> str:
 
 def when(at: str) -> str:
     """An event's time in the Hub's own clock: `14:02` today, `17 Nov 14:02` another day."""
-    try:
-        t = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).astimezone()
-    except (TypeError, ValueError):
+    parsed = iso_time.parse_utc(at)
+    if parsed is None:
         return str(at)
+    t = parsed.astimezone()
     today = datetime.now(t.tzinfo).date()
     return t.strftime("%H:%M") if t.date() == today else f"{t.day} {t.strftime('%b %H:%M')}"
 
@@ -620,6 +620,61 @@ def words(ev: dict) -> tuple[str, str]:
         return say("event_siem_anchor", head_id=_d(ev, "head_id")), _d(ev, "head_hash")
     if kind == "enterprise.audit_rejected":
         return say("event_audit_rejected", kind=_d(ev, "rejected")), _d(ev, "error")
+    if kind == "auth.factor_enrolled":
+        username = _d(ev, "username") or _actor_name(ev)
+        provider = _d(ev, "provider") or _d(ev, "method")
+        title = f"Factor enrolled for {username}" if username else "Factor enrolled"
+        return title, ", ".join(p for p in (username, provider, _d(ev, "name")) if p)
+    if kind == "auth.factor_revoked":
+        username = _d(ev, "username") or _d(ev, "target") or _actor_name(ev)
+        provider = _d(ev, "provider") or _d(ev, "method")
+        title = f"Factor revoked for {username}" if username else "Factor revoked"
+        return title, ", ".join(p for p in (username, provider, _d(ev, "reason")) if p)
+    if kind == "auth.step_up":
+        username = _d(ev, "username") or _actor_name(ev)
+        provider = _d(ev, "provider") or _d(ev, "method")
+        title = f"Step-up verification for {username}" if username else "Step-up verification"
+        return title, ", ".join(p for p in (username, provider, _d(ev, "surface"), _d(ev, "ip")) if p)
+    if kind == "audit.pruned":
+        part = _d(ev, "partition")
+        return (f"Audit partition pruned: {part}" if part else "Audit partition pruned"), ", ".join(
+            p for p in (part, _d(ev, "below_id"), _d(ev, "removed")) if p
+        )
+    if kind == "audit.restored":
+        mode = _d(ev, "mode")
+        return (f"Enterprise database restored ({mode})" if mode else "Enterprise database restored"), ", ".join(
+            p for p in (_d(ev, "restore_id"), mode) if p
+        )
+    if kind == "audit.spool_broken":
+        src = _d(ev, "source")
+        return (f"Audit spool chain broken ({src})" if src else "Audit spool chain broken"), ", ".join(
+            p for p in (src, _d(ev, "file"), _d(ev, "reason")) if p
+        )
+    if kind == "audit.chain_merge":
+        return "Audit hash chain merged", ", ".join(
+            p for p in (_d(ev, "db_head_id"), _d(ev, "file_head_id"), _d(ev, "imported")) if p
+        )
+    if kind == "enterprise.db_state":
+        state = _d(ev, "state")
+        return (f"Enterprise database state: {state}" if state else "Enterprise database state changed"), ", ".join(
+            p for p in (state, _d(ev, "check"), _d(ev, "reason"), _d(ev, "detail")) if p
+        )
+    if kind == "enterprise.db_drill":
+        ok = _d(ev, "ok")
+        title = "Enterprise restore drill passed" if ok in ("true", "1", "yes") else "Enterprise restore drill failed"
+        return title, ", ".join(p for p in (_d(ev, "duration_s"), _d(ev, "reason")) if p)
+    if kind == "enterprise.db_upgraded":
+        to_m = _d(ev, "to_major")
+        return (f"Enterprise database upgraded to PostgreSQL {to_m}" if to_m else "Enterprise database upgraded"), ", ".join(
+            p for p in (_d(ev, "from_major"), to_m, _d(ev, "cluster")) if p
+        )
+    if kind == "enterprise.break_glass":
+        action = _d(ev, "action") or _d(ev, "state")
+        return (f"Enterprise break-glass {action}" if action else "Enterprise break-glass changed"), ", ".join(
+            p for p in (action, _d(ev, "reason"), _d(ev, "actor")) if p
+        )
+    if kind == "enterprise.context_key_rotated":
+        return "Enterprise context key rotated", ", ".join(p for p in (_d(ev, "actor"), _d(ev, "reason")) if p)
     return kind, ""
 
 

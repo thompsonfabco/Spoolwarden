@@ -28,9 +28,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from .. import audit_read, demo, event_kinds, event_sink, events
+from .. import audit_read, demo, event_kinds, event_sink, events, iso_time
 from . import egress, policy, users
 
 log = logging.getLogger("filament_kit.enterprise.siem")
@@ -91,18 +91,125 @@ def _int(v, default: int | None = 0) -> int | None:
         return default
 
 
+def _active_targets(cfg: dict | None = None) -> tuple[str, ...]:
+    if cfg is None:
+        try:
+            cfg = dict((policy.load_policy().get("siem") or {}))
+        except Exception:  # noqa: BLE001
+            cfg = {}
+    targets = []
+    if cfg.get("syslog_host"):
+        targets.append("syslog")
+    if cfg.get("webhook_url"):
+        targets.append("webhook")
+    return tuple(targets) if targets else ("syslog",)
+
+
+def _empty_cursor() -> dict:
+    return {
+        "last": None,
+        "failures": 0,
+        "gaps": 0,
+        "error": "",
+        "anchored": 0,
+        "anchored_at": None,
+        "anchor_event": 0,
+        "retry_at": None,
+        "stuck": 0,
+        "stuck_n": 0,
+    }
+
+
 def _load_cursor() -> dict:
-    if _mem_cursor is not None:             # the note could not be written: the position held in memory is newer
+    if _mem_cursor is not None:             # the cursor could not be saved: the position held in memory is newer
         return dict(_mem_cursor)
+    if events._use_pg():
+        from . import store as ent_store
+        from .store.repos import siem as siem_repo
+
+        targets = _active_targets()
+        try:
+            st = ent_store.get("helper" if _is_root() else "service")
+            read_ctx = st.read.helper() if _is_root() else st.read.task("siem", consistency="fresh")
+            rows = []
+            with read_ctx as tx:
+                for target in targets:
+                    rec = siem_repo.get_target(tx, target)
+                    if rec is not None:
+                        rows.append(rec)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("SIEM cursor could not be read from database: %s", exc)
+            return _empty_cursor()
+        if not rows:
+            return _empty_cursor()
+        # Use the most conservative (lowest) last_id across active targets so no target skips events.
+        primary = min(rows, key=lambda r: r.last_id)
+        anchored_at = max((r.anchored_at for r in rows if r.anchored_at is not None), default=None)
+        anchor_event = max((int(r.anchor_event_id or 0) for r in rows), default=0)
+        retry_at = max((r.retry_at for r in rows if r.retry_at is not None), default=None)
+        return {
+            "last": int(primary.last_id),
+            "failures": max(int(r.failures) for r in rows),
+            "gaps": max(int(r.gaps) for r in rows),
+            "error": primary.last_error,
+            "anchored": anchor_event,
+            "anchored_at": anchored_at,
+            "anchor_event": anchor_event,
+            "retry_at": retry_at,
+            "stuck": int(primary.stuck_id or 0),
+            "stuck_n": int(primary.stuck_n),
+        }
     el = events.store().read_note(CURSOR_NOTE)
     a = el.attrib if el is not None else {}
     return {"last": _int(a.get("last"), None), "failures": _int(a.get("failures")), "gaps": _int(a.get("gaps")),
-            "error": a.get("error", ""), "anchored": _int(a.get("anchored")), "anchor_event": _int(a.get("anchor-event")),
+            "error": a.get("error", ""), "anchored": _int(a.get("anchored")), "anchored_at": None,
+            "anchor_event": _int(a.get("anchor-event")), "retry_at": None,
             "stuck": _int(a.get("stuck")), "stuck_n": _int(a.get("stuck-n"))}
 
 
 def _save_cursor(st: dict) -> None:
     global _mem_cursor, _cursor_error
+    if events._use_pg():
+        from . import store as ent_store
+        from .store.repos import siem as siem_repo
+
+        targets = _active_targets()
+        err_text = _strip_crlf(st.get("error") or "")[:300]
+        anc_at = st.get("anchored_at")
+        if isinstance(anc_at, str):
+            anc_at = iso_time.parse_utc(anc_at)
+        ret_at = st.get("retry_at")
+        if isinstance(ret_at, str):
+            ret_at = iso_time.parse_utc(ret_at)
+        anc_ev = _int(st.get("anchor_event"), None)
+        if anc_ev == 0:
+            anc_ev = None
+        stuck_id = _int(st.get("stuck"), None)
+        if stuck_id == 0:
+            stuck_id = None
+        try:
+            db = ent_store.get("service")
+            with db.write.task("siem") as tx:
+                for target in targets:
+                    siem_repo.update_target(
+                        tx,
+                        target,
+                        last_id=int(st.get("last") or 0),
+                        failures=int(st.get("failures") or 0),
+                        gaps=int(st.get("gaps") or 0),
+                        anchored_at=anc_at,
+                        anchor_event_id=anc_ev,
+                        retry_at=ret_at,
+                        stuck_id=stuck_id,
+                        stuck_n=int(st.get("stuck_n") or 0),
+                        last_error=err_text,
+                    )
+            _mem_cursor, _cursor_error = None, ""
+        except Exception as e:  # noqa: BLE001 - F-078: keep cursor in memory and flag Checks row until DB returns
+            if not _cursor_error:
+                log.error("SIEM cursor cannot be saved to database (%s): the position is kept in memory until it can", e)
+            _mem_cursor, _cursor_error = dict(st), str(e)[:200]
+        return
     attrs = {"version": "1", "last": str(st["last"] or 0), "failures": str(st["failures"]), "gaps": str(st["gaps"]),
              "anchored": str(st["anchored"]), "anchor-event": str(st["anchor_event"]),
              "stuck": str(st.get("stuck") or 0), "stuck-n": str(st.get("stuck_n") or 0)}
@@ -115,6 +222,26 @@ def _save_cursor(st: dict) -> None:
         if not _cursor_error:
             log.error("SIEM cursor %s cannot be saved (%s): the position is kept in memory until it can", CURSOR_NOTE, e)
         _mem_cursor, _cursor_error = dict(st), str(e)[:200]
+
+
+def _get_config_secret(name: str) -> str:
+    """Read an encrypted Enterprise config secret (via `store.write.task('directory')` on PG, Plan Review 2 change 3)."""
+    if events._use_pg():
+        from . import secrets_store
+        from . import store as ent_store
+        from .store.repos import secrets as secrets_repo
+
+        st = ent_store.get("helper" if _is_root() else "service")
+        if _is_root():
+            with st.read.helper() as tx:
+                enc = secrets_repo.get_config_secret(tx, name)
+        else:
+            with st.write.task("directory") as tx:
+                enc = secrets_repo.get_config_secret(tx, name)
+        if not enc:
+            return ""
+        return secrets_store.decrypt_secret(name, enc)
+    return users.get_secret(name) or ""
 
 
 def _strip_crlf(value: str) -> str:
@@ -170,7 +297,7 @@ def _format_syslog(event: dict, fmt: str) -> str:
 
 
 def _ssl_context() -> ssl.SSLContext:
-    ca_bundle = users.get_secret("ca_bundle")
+    ca_bundle = _get_config_secret("ca_bundle")
     if ca_bundle:
         return ssl.create_default_context(cadata=ca_bundle)
     return ssl.create_default_context()
@@ -385,7 +512,7 @@ def _send_webhook(event: dict, cfg: dict) -> None:
     pinned_ip = _validate_webhook_url(url, allow_private_ip=allow_private_ip)
     body = json.dumps(event, separators=(",", ":"), default=str).encode("utf-8")
     headers = {"Content-Type": "application/json"}
-    secret = users.get_secret("siem_webhook_secret")
+    secret = _get_config_secret("siem_webhook_secret")
     if secret:
         sig = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
         headers["X-Spoolwarden-Signature"] = f"sha256={sig}"
@@ -543,7 +670,9 @@ def _pump(upto: int | None = None) -> bool:
                     if verdict == "down":
                         st["failures"] += 1
                         st["error"] = str(exc)
-                        _retry_at = time.monotonic() + min(_RETRY_MAX_S, _RETRY_BASE_S * (2 ** min(st["failures"] - 1, 16)))
+                        pause_s = min(_RETRY_MAX_S, _RETRY_BASE_S * (2 ** min(st["failures"] - 1, 16)))
+                        _retry_at = time.monotonic() + pause_s
+                        st["retry_at"] = datetime.now(timezone.utc) + timedelta(seconds=pause_s)
                         _save_cursor(st)
                         log.warning("SIEM delivery of event %s failed (attempt %d), kept for a retry: %s",
                                     ev.get("id"), st["failures"], exc)
@@ -551,11 +680,12 @@ def _pump(upto: int | None = None) -> bool:
                 st["last"] = ev["id"]
                 if st["failures"]:
                     log.warning("SIEM delivery works again after %d failed attempts", st["failures"])
-                st["failures"], st["error"], st["stuck"], st["stuck_n"] = 0, "", 0, 0
+                st["failures"], st["error"], st["stuck"], st["stuck_n"], st["retry_at"] = 0, "", 0, 0, None
             if skipped is None:                     # a skip still running is saved with its gap report
                 _save_cursor(st)
         report_skipped()
         _retry_at = 0.0
+        st["retry_at"] = None
         _save_cursor(st)
         return st["last"] >= (upto if upto is not None else top)
 
@@ -575,7 +705,9 @@ def _maybe_anchor() -> None:
                                 {"head_id": head["id"], "head_hash": head["hash"]}, actor=event_sink.HUB)
     with _PUMP_LOCK:
         st = _load_cursor()
-        st["anchored"], st["anchor_event"] = head["id"], (ev or {}).get("id", 0)
+        st["anchored"] = head["id"]
+        st["anchored_at"] = datetime.now(timezone.utc)
+        st["anchor_event"] = (ev or {}).get("id", 0)
         _save_cursor(st)
 
 
@@ -884,7 +1016,7 @@ NON_DELIVERY_POLICY_FIELDS = (
     "toggles.multiuser_login", "toggles.setup_code_fallback", "toggles.rbac", "toggles.local_accounts",
     "toggles.ldap_sso", "toggles.saml_sso", "toggles.cert_management", "toggles.allow_legacy_device_tokens",
     "toggles.mfa_enabled", "toggles.mfa_require_admins", "toggles.mfa_require_all_local", "toggles.oidc_sso",
-    "toggles.scim_enabled", "toggles.acme_enabled", "toggles.mtls_enabled",
+    "toggles.scim_enabled", "toggles.acme_enabled", "toggles.mtls_enabled", "toggles.admins_local_only",
     "network.trusted_proxies", "network.admin_allowlist")
 DELIVERY_SECRETS = ("siem_webhook_secret", "ca_bundle")
 
@@ -1057,16 +1189,198 @@ def export_cells(ev: dict) -> dict:
             "details": _csv_safe(text or title)}
 
 
+def _f_v2(text: str | None) -> str:
+    """Byte-length-prefixed field encoding matching PostgreSQL `audit._f`."""
+    s = "" if text is None else str(text)
+    return f"{len(s.encode('utf-8'))}:{s}"
+
+
+def _at_v2(at_val) -> str:
+    if isinstance(at_val, datetime):
+        dt = at_val.astimezone(timezone.utc) if at_val.tzinfo else at_val.replace(tzinfo=timezone.utc)
+    else:
+        dt = iso_time.parse_utc(str(at_val or ""))
+        if dt is None:
+            raise ValueError(f"invalid event timestamp: {at_val!r}")
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def payload_v2(ev: dict) -> bytes:
+    """Byte-exact Python mirror of PostgreSQL `audit.payload_v2`."""
+    sub = ev.get("subject") or {}
+    act = ev.get("actor") or {}
+    cond = ev.get("condition")
+    cond_key = cond.get("key") if isinstance(cond, dict) else None
+    cond_state = cond.get("state") if isinstance(cond, dict) else None
+    undo_of = ev.get("undo_of")
+    undo_txt = None if undo_of is None else str(int(undo_of))
+    data = ev.get("data") or {}
+    items = sorted(((str(k), "" if v is None else str(v)) for k, v in data.items()), key=lambda kv: kv[0])
+    parts = [
+        "sw-event-v2|",
+        _f_v2(str(int(ev["id"]))),
+        _f_v2(_at_v2(ev["at"])),
+        _f_v2(str(ev["kind"])),
+        _f_v2(str(ev["severity"])),
+        _f_v2(str(sub.get("type") or "")),
+        _f_v2(str(sub.get("id") or "")),
+        _f_v2(str(sub.get("name") or "")),
+        _f_v2(str(act.get("type") or "")),
+        _f_v2(str(act.get("id") or "")),
+        _f_v2(str(act.get("name") or "")),
+        _f_v2(cond_key),
+        _f_v2(cond_state),
+        _f_v2(undo_txt),
+        _f_v2(str(len(items))),
+    ]
+    for k, v in items:
+        parts.append(_f_v2(k))
+        parts.append(_f_v2(v))
+    return "".join(parts).encode("utf-8")
+
+
+def chain_hash_v2(prev_hash: str | bytes, payload: bytes) -> str:
+    """Compute PostgreSQL `sha256(prev_hash_bytes || payload_v2)` as 64 lowercase hex characters."""
+    prev_bytes = bytes.fromhex(prev_hash) if isinstance(prev_hash, str) else bytes(prev_hash)
+    if len(prev_bytes) != 32:
+        raise ValueError("prev_hash must be 32 bytes (64 hex chars)")
+    return hashlib.sha256(prev_bytes + payload).hexdigest()
+
+
+def _parse_payload_v2_body(raw: bytes | str) -> dict | None:
+    """Decode `sw-event-v2|...` bytes back into an event body dict, or None if malformed."""
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    if not text.startswith("sw-event-v2|"):
+        return None
+    buf = text[len("sw-event-v2|"):].encode("utf-8")
+    pos = 0
+
+    def take() -> str | None:
+        nonlocal pos
+        colon = buf.find(b":", pos)
+        if colon < 0:
+            return None
+        try:
+            n = int(buf[pos:colon].decode("ascii"))
+        except ValueError:
+            return None
+        start = colon + 1
+        end = start + n
+        if n < 0 or end > len(buf):
+            return None
+        pos = end
+        return buf[start:end].decode("utf-8")
+
+    fields = [take() for _ in range(14)]
+    if any(f is None for f in fields):
+        return None
+    (eid_s, at_s, kind, sev, stype, sid, sname, atype, aid, aname, ckey, cstate, undo_s, count_s) = fields
+    try:
+        eid = int(eid_s)
+        count = int(count_s)
+    except ValueError:
+        return None
+    data: dict[str, str] = {}
+    for _ in range(count):
+        k, v = take(), take()
+        if k is None or v is None:
+            return None
+        data[k] = v
+    if pos != len(buf):
+        return None
+    # Normalize whole-second microsecond timestamps for export_cells parity
+    at_norm = at_s[:-8] + "Z" if at_s.endswith(".000000Z") else at_s
+    body: dict = {
+        "id": eid,
+        "at": at_norm,
+        "kind": kind,
+        "severity": sev,
+        "subject": {"type": stype, "id": sid, "name": sname},
+        "actor": {"type": atype, "id": aid, "name": aname},
+        "data": data,
+        "condition": {"key": ckey, "state": cstate} if ckey else None,
+    }
+    if undo_s:
+        try:
+            body["undo_of"] = int(undo_s)
+        except ValueError:
+            return None
+    return body
+
+
+def _verify_one_row(r: dict) -> tuple[bool, dict | None]:
+    """Verify one chained row (v1 JSON or v2 PG/export); returns `(ok, parsed_event_body)`."""
+    entry_hash = r.get("entry_hash")
+    prev_hash = r.get("prev_hash", "")
+    if not entry_hash or not isinstance(prev_hash, str):
+        return False, None
+    try:
+        ver_raw = r.get("chain_version")
+        chain_ver = int(ver_raw) if ver_raw not in (None, "") else None
+    except (TypeError, ValueError):
+        return False, None
+
+    if "payload" in r:
+        pay = r["payload"]
+        if isinstance(pay, (bytes, bytearray)) or (isinstance(pay, str) and pay.startswith("sw-event-v2|")):
+            pay_bytes = bytes(pay) if isinstance(pay, (bytes, bytearray)) else pay.encode("utf-8")
+            try:
+                if chain_hash_v2(prev_hash, pay_bytes) != entry_hash:
+                    return False, None
+            except ValueError:
+                return False, None
+            body = _parse_payload_v2_body(pay_bytes)
+            if body is None or body.get("id") != int(r["id"]):
+                return False, None
+        else:
+            if not isinstance(pay, str):
+                return False, None
+            try:
+                body = json.loads(pay)
+            except (TypeError, ValueError):
+                return False, None
+            if not isinstance(body, dict) or body.get("id") != int(r["id"]):
+                return False, None
+            if chain_ver == 2:
+                try:
+                    if chain_hash_v2(prev_hash, payload_v2(body)) != entry_hash:
+                        return False, None
+                except ValueError:
+                    return False, None
+            else:
+                if events.chain_hash(prev_hash, pay) != entry_hash:
+                    return False, None
+        shown = {k: v for k, v in r.items() if k not in (*CHAIN_COLUMNS, "chain_version")}
+        if set(shown) - set(EXPORT_COLUMNS):
+            return False, None                      # a column the hash does not cover
+        expected = export_cells(body)
+        if any(str(v) != (str(int(r["id"])) if k == "id" else expected[k]) for k, v in shown.items()):
+            return False, None
+        return True, body
+
+    # Direct event dict form (read from PostgreSQL or file store without separate export payload column)
+    if not {"id", "at", "kind", "severity", "subject", "actor", "data"} <= set(r):
+        return False, None
+    if chain_ver == 2:
+        try:
+            if chain_hash_v2(prev_hash, payload_v2(r)) != entry_hash:
+                return False, None
+        except ValueError:
+            return False, None
+    else:
+        if events.chain_hash(prev_hash, events.chain_payload(r)) != entry_hash:
+            return False, None
+    return True, r
+
+
 def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
-    """Check exported (or forwarded) chained events: each row's `entry_hash` is the hash of its `prev_hash` and its
-    `payload` (events.chain_payload), each row chains to the row before it (by id), and every anchor (`head_id`,
-    `head_hash`, as a `siem.anchor` event sent them) matches its row. An anchor at or above the first row whose row is
-    missing, or above the last row (the chain ends before it), fails: a deleted anchored event is tampering. Rendered
-    column a row carries must be the one `export_cells` builds from its payload (an edit to any shown column fails),
-    and a row may carry no other column. A row the export marks outside the chain (prev_hash OUTSIDE_CHAIN, no hash:
-    written before chaining covered its kind, DECISIONS E10) is left out of the check, never counted as chained, and
-    only for a kind of event_kinds.LATE_SECURITY_KINDS (a kind that was always chained is never outside it); an anchor
-    on a left-out row fails. False on any mismatch."""
+    """Check exported or stored chained events across chain_version 1 (file store), chain_version 2 (PostgreSQL
+    `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges.
+
+    Every row's `entry_hash` must match its `prev_hash` and payload, every row must link to the preceding chained row
+    (or open a branch closed by a verified `audit.chain_merge` committing both heads), every anchor (`head_id`,
+    `head_hash`) in range must match its row, and any exported shown columns must match `export_cells(body)` with no
+    uncovered columns. False on any mismatch."""
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
     if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
         return False                                # an always-chained kind with its hash taken off
@@ -1077,27 +1391,63 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
                   key=lambda r: int(r["id"]))
     if not rows:
         return not anchors
-    by_id = {}
-    prev = None
+
+    verified_bodies: dict[int, dict] = {}
+    merges: list[tuple[int, dict, dict]] = []       # (merge_id, row, body)
     for r in rows:
-        if not r.get("entry_hash"):
+        ok, body = _verify_one_row(r)
+        if not ok or body is None:
             return False
-        if events.chain_hash(r.get("prev_hash", ""), r.get("payload", "")) != r["entry_hash"]:
-            return False
-        body = json.loads(r["payload"])
-        if body.get("id") != int(r["id"]):
-            return False
-        shown = {k: v for k, v in r.items() if k not in CHAIN_COLUMNS}
-        if set(shown) - set(EXPORT_COLUMNS):
-            return False                            # a column the hash does not cover
-        expected = export_cells(body)
-        if any(str(v) != (str(int(r["id"])) if k == "id" else expected[k]) for k, v in shown.items()):
-            return False
-        if prev is not None and r.get("prev_hash") != prev["entry_hash"]:
-            return False
-        by_id[int(r["id"])] = r
+        rid = int(r["id"])
+        verified_bodies[rid] = body
+        if body.get("kind") == "audit.chain_merge":
+            merges.append((rid, r, body))
+
+    by_id: dict[int, dict] = {}
+    seen_hashes: dict[str, int] = {events.ZERO_HASH: 0}
+    first = int(rows[0]["id"])
+    prev = None
+    pending_merge: tuple[int, dict, dict] | None = None
+    consumed_merges: set[int] = set()
+
+    for r in rows:
+        rid = int(r["id"])
+        r_prev = r.get("prev_hash", "")
+        if prev is not None:
+            if r_prev != prev["entry_hash"]:
+                # Only valid if opening a file branch closed by a subsequent verified audit.chain_merge event.
+                if pending_merge is not None:
+                    return False
+                matched = None
+                for m_id, m_row, m_body in merges:
+                    if m_id <= rid or m_id in consumed_merges:
+                        continue
+                    m_data = m_body.get("data") or {}
+                    if (
+                        m_data.get("db_head_hash") == prev["entry_hash"]
+                        and m_data.get("file_base_hash") == r_prev
+                    ):
+                        base_id = _int(m_data.get("file_base_id"), 0) or 0
+                        if r_prev in seen_hashes or (base_id > 0 and base_id < first):
+                            matched = (m_id, m_row, m_body)
+                            break
+                if matched is None:
+                    return False
+                pending_merge = matched
+                consumed_merges.add(matched[0])
+        if pending_merge is not None and rid == pending_merge[0]:
+            m_data = pending_merge[2].get("data") or {}
+            if prev is None or r_prev != prev["entry_hash"] or m_data.get("file_head_hash") != prev["entry_hash"]:
+                return False
+            pending_merge = None
+        by_id[rid] = r
+        seen_hashes[r["entry_hash"]] = rid
         prev = r
-    first, last = int(rows[0]["id"]), int(rows[-1]["id"])
+
+    if pending_merge is not None:
+        return False
+
+    last = int(rows[-1]["id"])
     for a in anchors or []:
         head = _int(a.get("head_id"), -1)
         if head < first:
@@ -1108,20 +1458,3 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
         if row is None or row["entry_hash"] != a.get("head_hash"):
             return False
     return True
-
-
-def hash_chain_events(events: list[dict]) -> list[dict]:
-    """Return copies of `events` annotated with `prev_hash` and `entry_hash` SHA-256 chain."""
-    prev_hash = "0" * 64
-    chained: list[dict] = []
-    for ev in events:
-        item = dict(ev)
-        item.pop("prev_hash", None)
-        item.pop("entry_hash", None)
-        canonical = json.dumps(item, sort_keys=True, separators=(",", ":"), default=str)
-        entry_hash = hashlib.sha256((canonical + prev_hash).encode("utf-8")).hexdigest()
-        item["prev_hash"] = prev_hash
-        item["entry_hash"] = entry_hash
-        chained.append(item)
-        prev_hash = entry_hash
-    return chained
