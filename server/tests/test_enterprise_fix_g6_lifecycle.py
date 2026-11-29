@@ -17,6 +17,7 @@ import time
 import types
 from types import SimpleNamespace
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -766,6 +767,7 @@ def test_service_account_create_route_records_owner():
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     assert setup_helper.handle({"op": "enterprise_auth_local", "username": "boss", "password": ADMIN_PW,
                                 "client": "loopback"}).get("ok")
+    enterprise_seal.second_step(boss["id"])          # I15: and the second factor root holds
     c = _setup_client(helper=setup_helper.handle)
     tok, _ = sessions.create_session(users.get_user(boss["id"]), kind="browser", auth_method="local")
     setup_helper.handle({"op": "session_seal", "token": tok})

@@ -16,6 +16,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import zlib
 
+import enterprise_seal
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -648,6 +649,7 @@ def test_round2_c2_setup_helper_accepts_enterprise_session():
     # F-002: only a session the helper sealed after checking the password counts (sessions.sealed_session_user)
     assert setup_helper.handle({"op": "enterprise_auth_local", "username": "helper_admin",
                                 "password": "helper-password-123"})["ok"]
+    enterprise_seal.second_step(u["id"])             # I15: and the second factor root holds
     tok, _ = sessions.create_session(u, kind="browser", auth_method="local")
     assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
 
@@ -1161,6 +1163,7 @@ def test_round11_saml_idp_cert_rotation_replaces_and_clears_idp_certs_pem():
     # F-002: a root operation takes only a session the helper sealed after checking the password
     assert setup_helper.handle({"op": "enterprise_auth_local", "username": "admin_saml_r11",
                                 "password": "correct-horse-battery-1"})["ok"]
+    enterprise_seal.second_step(u_admin["id"])       # I15: and the second factor root holds
     tok_admin, _ = sessions.create_session(u_admin, kind="browser", auth_method="local")
     assert setup_helper.handle({"op": "session_seal", "token": tok_admin})["ok"]
     sc = _make_real_helper_setup_client()

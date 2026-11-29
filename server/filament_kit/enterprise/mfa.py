@@ -209,13 +209,43 @@ def reset_user_mfa_state(user_id: str) -> None:
         _write_atomic(state_path, _render_mfa_state_xml(state), 0o640)
 
 
+# The kit store's mark of a factor only the root helper holds (E11 b): no seed here, every check is the helper's op
+# enterprise_auth_mfa (its own lockout and replay refusal).
+ROOT_SEED = "root:v1"
+# How the kit reaches the root helper: None = its socket (tests set a callable that takes the request dict).
+ROOT_HELPER = None
+
+
+def ask_root_helper(req: dict) -> dict | None:
+    """One request to the root helper; None when there is no helper here (a dev PC, tests without one)."""
+    if ROOT_HELPER is not None:
+        return ROOT_HELPER(dict(req))
+    import os
+    sock = os.environ.get("FK_SETUP_SOCKET", "/run/filament-kit-setup/setup.sock")
+    if not os.path.exists(sock):
+        return None
+    from ..setup_page import HelperClient
+    try:
+        return HelperClient(sock)(dict(req))
+    except OSError:
+        return None
+
+
+def _root_verify(user_id: str, code: str) -> bool:
+    reply = ask_root_helper({"op": "enterprise_auth_mfa", "user_id": user_id, "mfa_code": str(code or "")})
+    return bool(reply and reply.get("ok"))
+
+
 def verify_user_mfa(user_id: str, code: str) -> bool:
-    """Verify a TOTP or recovery code for `user_id`, updating replay/recovery state in `mfa_state.xml`."""
+    """Verify a TOTP or recovery code for `user_id`, updating replay/recovery state in `mfa_state.xml`. A factor the
+    root helper holds (ROOT_SEED) is checked by the helper alone."""
     u = users.get_user_internal(user_id)
     if u is None or u.get("active") is not True:
         return False
     if not u.get("mfa_enabled") or not u.get("mfa_secret_enc"):
         return False
+    if u.get("mfa_secret_enc") == ROOT_SEED:
+        return _root_verify(user_id, code)
 
     try:
         secret_b32 = secrets_store.decrypt_secret(f"mfa:{user_id}", u["mfa_secret_enc"])

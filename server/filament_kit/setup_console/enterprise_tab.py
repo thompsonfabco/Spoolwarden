@@ -857,6 +857,8 @@ def routes(page) -> list[tuple]:
         demo.stop()
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
+        # the root helper forgets its own copy of the factor first (I15)
+        await page._helper({"op": "enterprise_mfa_reset", "code": body.get("code", ""), "user_id": uid})
         try:
             pub_user = await anyio.to_thread.run_sync(
                 lambda: users.set_user_mfa(uid, False, "", [], 0)
@@ -880,10 +882,14 @@ def routes(page) -> list[tuple]:
         uid = _valid_id(request.path_params.get("user_id", ""), "user_id")
         await _check_target_user_subset(request, uid)
         from ..enterprise import mfa
-        try:
-            code, expires_at = await anyio.to_thread.run_sync(mfa.issue_enrol_code, uid)
-        except (users.UserError, ValueError, KeyError) as e:
-            raise Refused(400, str(e)) from e
+        # issued and kept by the root helper, which checks it at enrolment (I11, E11 c)
+        r = await page._helper({"op": "enterprise_mfa_enrol_code", "code": body.get("code", ""), "user_id": uid})
+        code, expires_at = r.get("enrol_code"), r.get("expires_at")
+        if not code:                    # no root helper here (a dev PC): the kit's own code, for its own enrolment
+            try:
+                code, expires_at = await anyio.to_thread.run_sync(mfa.issue_enrol_code, uid)
+            except (users.UserError, ValueError, KeyError) as e:
+                raise Refused(400, str(e)) from e
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "mfa_enrol_code_issued", "role": ""})
         page.audit(request, f"enterprise user {uid} MFA enrolment code issued")
         return {"ok": True, "enrol_code": code, "expires_at": int(expires_at), "ttl_s": mfa.ENROL_CODE_TTL_S}
@@ -2507,6 +2513,19 @@ def _auth_endpoints(page) -> list[tuple]:
         if (internal_user.get("source") or "local") != "local":
             raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         from ..enterprise import mfa
+        # E11 b: the root helper makes the seed, checks the enrolment code or the current code, and keeps the seed;
+        # the kit shows it this once and keeps no copy
+        got = await page._helper({"op": "enterprise_mfa_enrol_begin", "user_id": sess["user_id"],
+                                  "enterprise_session": token,
+                                  "enrol_code": _str_field(body, "enrol_code", max_len=64) or "",
+                                  "current_code": _str_field(body, "current_code", max_len=64) or ""})
+        if got.get("secret") and got.get("uri"):
+            return JSONResponse(
+                {"ok": True, "secret": got["secret"], "uri": got["uri"], "qr_svg": mfa.qr_svg(got["uri"]),
+                 "recovery_codes": got.get("recovery_codes") or []},
+                headers={"Cache-Control": "no-store"},
+            )
+        # no root helper here (a dev PC): the kit's own enrolment, which the root helper never seals (E11 e)
         if not internal_user.get("mfa_enabled") and mfa.FIRST_ENROL_NEEDS_CODE:
             # a first enrolment needs the administrator's single-use code: the password alone binds nothing
             limited = await anyio.to_thread.run_sync(_check_rate_limit, page, request, "mfa_enroll")
@@ -2588,7 +2607,22 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         pending = await anyio.to_thread.run_sync(mfa.get_enroll_pending, sess["user_id"])
         if not pending:
-            raise Refused(400, "no pending MFA enrollment; call /auth/mfa/enroll first")
+            # the root helper's enrolment (E11 b): it checks the code against the seed it keeps
+            done = await page._helper({"op": "enterprise_mfa_enrol_confirm", "user_id": sess["user_id"], "code": code,
+                                       "enterprise_session": token})
+            if done.get("enrolled") is not True:
+                raise Refused(400, "no pending MFA enrollment; call /auth/mfa/enroll first")
+            await anyio.to_thread.run_sync(
+                lambda: users.set_user_mfa(sess["user_id"], True, mfa.ROOT_SEED, [], 0)
+            )
+            await anyio.to_thread.run_sync(sessions.clear_mfa_enroll_required, sess["user_id"])
+            await anyio.to_thread.run_sync(
+                lambda: sessions.sync_user_sessions(sess["user_id"], mfa_enrolled=True)
+            )
+            _emit("auth.mfa_enrolled", {"type": "hub", "id": sess["username"]},
+                  {"username": sess["username"], "method": "totp"})
+            page.audit(request, f"user {sess['username']} enrolled in MFA")
+            return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
         secret, recovery_hashes = pending[0], pending[1]
         ok, step = await anyio.to_thread.run_sync(lambda: mfa.verify_totp(secret, code, last_step=0))
         if not ok:
@@ -2774,15 +2808,6 @@ def _auth_endpoints(page) -> list[tuple]:
                 json_extra = {"ok": True, "user": pub_user, **({"must_change_password": True} if must_change else {})}
             return _pkce_consent_reply(pub_user, client_type, code_challenge, redirect_uri, pkce_state, json_extra)
 
-        if (challenge.get("auth_method") or "local") == "local":
-            # I15: the root helper checks the same code against its own copy before this sign-in's session may be
-            # sealed; refused, the sign-in still works here but reaches no root operation
-            try:
-                await page._helper({"op": "enterprise_auth_mfa", "user_id": pub_user["id"],
-                                    "mfa_code": code_or_recovery})
-            except Refused as e:
-                log.warning("setup helper did not confirm the second factor of user %s (%s)", pub_user["id"],
-                            e.status)
         raw_token, sess = await anyio.to_thread.run_sync(
             lambda: sessions.create_session(
                 pub_user,

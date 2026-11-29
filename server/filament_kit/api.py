@@ -2072,6 +2072,18 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 return _err(401, "unauthorized", "authentication required")
             if (internal_user.get("source") or "local") != "local":
                 return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
+            # E11 b: the root helper makes and keeps the seed and checks the enrolment or current code
+            got = _call_setup_helper({"op": "enterprise_mfa_enrol_begin",
+                                      "enterprise_session": getattr(request.state, "token", "") or "",
+                                      "user_id": user["id"], "enrol_code": enrol_code, "current_code": current_code})
+            if got is not None:
+                if not got.get("ok"):
+                    return _err(int(got.get("status") or 400), str(got.get("code") or "mfa_enroll_failed"),
+                                str(got.get("error") or "MFA enrolment failed"))
+                if got.get("secret") and got.get("uri"):
+                    return {"ok": True, "secret": got["secret"], "uri": got["uri"],
+                            "qr_svg": enterprise.mfa.qr_svg(got["uri"]), "recovery_codes": got.get("recovery_codes") or []}
+            # no root helper here (a dev PC): the kit's own enrolment, which the root helper never seals (E11 e)
             if not internal_user.get("mfa_enabled") and enterprise.mfa.FIRST_ENROL_NEEDS_CODE:
                 # a first enrolment needs the administrator's single-use code: the password alone binds nothing
                 pol = enterprise.policy.load_policy()
@@ -2187,7 +2199,30 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
             pending = enterprise.mfa.get_enroll_pending(user["id"])
             if not pending:
-                raise BadRequest("no pending MFA enrollment; call /api/auth/mfa/enroll first", "code")
+                # the root helper's enrolment (E11 b): it checks the code against the seed it keeps
+                done = _call_setup_helper({"op": "enterprise_mfa_enrol_confirm",
+                                           "enterprise_session": getattr(request.state, "token", "") or "",
+                                           "user_id": user["id"], "code": code.strip()})
+                if done is None or not done.get("ok") or done.get("enrolled") is not True:
+                    if done is not None and not done.get("ok") and done.get("status") != 400:
+                        return _err(int(done.get("status") or 400), "mfa_enroll_failed",
+                                    str(done.get("error") or "MFA enrolment failed"))
+                    if done is not None and not done.get("ok"):
+                        return _err(400, "invalid_mfa_code", "invalid TOTP verification code")
+                    raise BadRequest("no pending MFA enrollment; call /api/auth/mfa/enroll first", "code")
+                enterprise.users.set_user_mfa(user["id"], True, enterprise.mfa.ROOT_SEED, [], 0)
+                enterprise.sessions.clear_mfa_enroll_required(user["id"])
+                enterprise.sessions.sync_user_sessions(user["id"], mfa_enrolled=True)
+                try:
+                    event_sink.emit(
+                        "auth.mfa_enrolled",
+                        {"type": "hub", "id": user["username"]},
+                        {"username": user["username"], "method": "totp"},
+                        actor={"type": "user", "id": user["id"], "name": user["username"]},
+                    )
+                except Exception:
+                    pass
+                return {"ok": True}
             secret, recovery_hashes = pending
             ok, step = enterprise.mfa.verify_totp(secret, code.strip(), last_step=0)
             if not ok:

@@ -14,6 +14,7 @@ import hmac
 import re
 import sys
 
+import enterprise_seal
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -75,6 +76,7 @@ def _sealed(username: str, password: str) -> str:
     r = setup_helper.handle({"op": "enterprise_auth_local", "username": username, "password": password,
                              "client": "loopback"})
     assert r.get("ok"), r
+    enterprise_seal.second_step(users.get_by_username(username)["id"])      # I15: and the factor root holds
     tok, _ = sessions.create_session(users.get_by_username(username), kind="browser", auth_method="local")
     setup_helper.handle({"op": "session_seal", "token": tok})
     return tok
@@ -737,7 +739,8 @@ def test_n1b_a_page_revoke_all_ends_root_access_even_when_the_records_are_writte
     tok = _sealed("boss", ADMIN_PW)
     tok_chief = _sealed("chief", "Kx9-quartz-meadow-2026")
     saved = sessions._sessions_path().read_bytes()
-    r = _admin_page(tok_chief).post("/setup/api/enterprise/sessions/revoke-all", json={}, headers=ORIGIN)
+    # dropping every seal needs the setup code too (F-113, cycle 2)
+    r = _admin_page(tok_chief).post("/setup/api/enterprise/sessions/revoke-all", json={"code": CODE}, headers=ORIGIN)
     assert r.status_code == 200, r.text
     sessions._sessions_path().write_bytes(saved)
     for t in (tok, tok_chief):
@@ -759,8 +762,9 @@ def test_n1c_a_seal_is_bound_to_its_session_record():
     assert r.get("ok") is False, r
 
 
-def test_n1d_dropping_seals_takes_no_code_from_an_unsealed_session():
-    """session_seals_drop only takes away: an SSO administrator's live session may run it without the code."""
+def test_n1d_dropping_every_seal_takes_no_unsealed_session():
+    """Cycle 2 (F-113): an unsealed record (an SSO session, or one the service user wrote) never drops every seal;
+    that needs the code with a sealed session, or the root command line. Cycle 1 let it through without the code."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     now = "2026-11-29T00:00:00Z"
@@ -774,6 +778,11 @@ def test_n1d_dropping_seals_takes_no_code_from_an_unsealed_session():
     sso_tok, _ = sessions.create_session(ext, kind="browser", auth_method="oidc")
     tok = _sealed("boss", ADMIN_PW)
     r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": sso_tok})
+    assert r.get("ok") is False, r
+    r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": sso_tok, "code": CODE})
+    assert r.get("ok") is False and r["status"] == 401, r
+    assert sessions.sealed_session(tok) is not None
+    r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": tok, "code": CODE})
     assert r.get("ok") is True, r
     assert sessions.sealed_session(tok) is None
     anon = setup_helper.handle({"op": "session_seals_drop", "all": True, "code": CODE})

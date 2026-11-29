@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import enterprise_seal
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -534,6 +535,7 @@ def test_f058_saml_save_stores_group_rules():
     # F-002: a root operation takes only a session the helper sealed after checking the password
     assert setup_helper.handle({"op": "enterprise_auth_local", "username": "saml_admin",
                                 "password": "correct-horse-battery-1"})["ok"]
+    enterprise_seal.second_step(admin["id"])         # I15: and the second factor root holds
     tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
     assert setup_helper.handle({"op": "session_seal", "token": tok})["ok"]
     c = _client()

@@ -397,6 +397,9 @@ _SCHEMAS: dict[str, dict] = {
                            "recovery_hashes": _n_list(_n_raw(256), 64), "last_step": _n_int,
                            "current_code": _n_raw(64), "password": _n_raw(1024)},
     "enterprise_mfa_reset": dict(_USER_REF),
+    "enterprise_mfa_enrol_begin": {"user_id": _n_text(128), "enrol_code": _n_raw(64), "current_code": _n_raw(64)},
+    "enterprise_mfa_enrol_confirm": {"user_id": _n_text(128), "code": _n_raw(32)},
+    "enterprise_mfa_enrol_code": dict(_USER_REF),
     "enterprise_service_account_op": {"action": _n_choice("list", "create", "revoke"), "name": _n_text(128),
                                       "role": _n_role, "expires_in_days": _n_int, "expires_days": _n_int,
                                       "allowed_cidrs": _n_list(_n_text(64), 64),
@@ -582,7 +585,9 @@ def _start_job(name: str, why: str = "", checked: bool = False) -> None:
         failed, err = True, type(e).__name__
     if failed:
         log.error("setup helper: cannot start %s: %s", unit, err)
-        raise Refused(500, why or f"the job did not start; at the Hub: sudo spoolwarden {' '.join(JOBS[name])}")
+        text = why or f"the job did not start; at the Hub: sudo spoolwarden {' '.join(JOBS[name])}"
+        _incomplete(f"{name}: {text}")
+        raise Refused(500, text)
 
 
 def _start_apply(checked: bool = False) -> None:
@@ -942,8 +947,14 @@ def _restart_kit() -> None:
             subprocess.run(["systemctl", "restart", "--no-block", "filament-kit.service"], stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=30, check=False)
         except (subprocess.TimeoutExpired, OSError) as e:
-            _SECURITY_LOG.warning("setup helper: the change is saved, but the Hub did not restart (%s); at the Hub: "
-                                  "sudo systemctl restart filament-kit", type(e).__name__)
+            _incomplete(f"the change is saved, but the Hub did not restart ({type(e).__name__}); at the Hub: "
+                        "sudo systemctl restart filament-kit")
+
+
+def _incomplete(text: str) -> None:
+    """A saved change whose next step (the apply, a job, the restart) did not go through (F-121): a stored event (the
+    helper's reply carries it to the Hub's store, check.failed raises the Hub's alert) and a journal line."""
+    _reply_event("check.failed", {"type": "hub", "id": "setup_helper"}, {"text": text[:300]}, {"type": "page"})
 
 
 SHARE_KEY = "label_reader.share_corrections"
@@ -1453,13 +1464,12 @@ _BREAK_GLASS_OPS = frozenset({
 # one place that choice lives.
 _CODE_ALWAYS_OPS = frozenset({"backup_password_set", "backup_password_remove", "backup_open"})
 _CODE_ALWAYS_JOBS = frozenset({"backup", "restore"})
-# ops that only take something away (a seal): any live session the role allows, sealed or not, without the code
-_NO_CONFIRM_OPS = frozenset({"session_seals_drop"})
 # ops outside the permission map and the break-glass list that take the code (or, under multi-user login with the
 # fallback off, an administrator's sealed session with it), like the break-glass ops
 _CODE_OUTSIDE_MAP_OPS = frozenset({"check", "trust_list", "trust_rename"})
 # ops whose own credential _access checks: the session itself (its seal, its MFA) or, for seals, the code
-_SELF_OPS = frozenset({"session_unseal", "session_seals_forget", "enterprise_mfa_set"})
+_SELF_OPS = frozenset({"session_unseal", "session_seals_forget", "enterprise_mfa_set", "enterprise_mfa_enrol_begin",
+                       "enterprise_mfa_enrol_confirm"})
 # jobs that need system.features (the map's "job" entry) rather than a permission of their own
 _FEATURE_JOBS = frozenset({"apply", "check", "library_rollback", "local_intake_plan", "local_intake_remove",
                            "local_intake_share", "corrections_send", "reader_setup", "port_change"})
@@ -1510,6 +1520,7 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "local_intake_token_set": ("devices.paired", _RW),
     "local_intake_token_remove": ("devices.paired", _RW),
     "session_seals_drop": ("enterprise.users", _RW),
+    "enterprise_mfa_enrol_code": ("enterprise.users", _RW),
 }
 _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "backup": ("system.backups", _RW),
@@ -1555,7 +1566,7 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str, rbac, use
                     return "cannot assign role exceeding caller permissions"
                 if rbac.is_admin_role(new_role) and caller_role != "administrator":
                     return "only an administrator may assign an administrator-class role"
-    elif op == "enterprise_mfa_reset":
+    elif op in ("enterprise_mfa_reset", "enterprise_mfa_enrol_code"):
         target = _resolve_target_user_optional(users, req)
         if target is not None and not rbac.is_subset_of(target.get("role") or "", caller_role):
             return "cannot reset MFA for user whose role exceeds caller permissions"
@@ -1739,7 +1750,7 @@ _CALLER: dict = {}
 # The helper unit may not write the service user's state folder (ProtectSystem=strict), so the security events it
 # raises go back in its reply ("events") for the kit server to store and forward (store_reply_events), and each is
 # also a journal line of this root unit, which the kit server cannot remove (F-006, I4).
-REPLY_EVENT_KINDS = frozenset({"auth.setup_code_used", "cert.changed"})
+REPLY_EVENT_KINDS = frozenset({"auth.setup_code_used", "cert.changed", "check.failed"})
 _REPLY_EVENTS: list[dict] = []
 
 
@@ -1782,9 +1793,13 @@ def _code_only_limits(op, req: dict) -> None:
     from .enterprise import users
     if op == "enterprise_mfa_set":
         raise Refused(401, "enterprise session required")
+    if op in ("enterprise_mfa_enrol_begin", "enterprise_mfa_enrol_confirm", "enterprise_mfa_enrol_code"):
+        raise Refused(401, "enterprise session required")
     if op == "enterprise_mfa_reset" or (op == "enterprise_user_op" and req.get("action") == "set_password"):
         target = _resolve_target_user_optional(users, req)
-        if target is not None and target.get("mfa_enabled"):
+        # "has a second factor" from root-held state only (A4): root's account marker or root's own factor store,
+        # never the kit's merged view
+        if target is not None and _root_has_factor(target.get("id")):
             raise Refused(403, "the setup code cannot reset the second factor or the password of an account that "
                                "has one; sign in as an administrator, or at the Hub: sudo spoolwarden enterprise "
                                "reset-mfa / reset-password")
@@ -1840,9 +1855,11 @@ def _access(req: dict) -> None:
         if multiuser:
             _emit_code_used(op, req, "code_only")
         return
-    if op == "enterprise_mfa_set":
+    if op in ("enterprise_mfa_set", "enterprise_mfa_enrol_begin", "enterprise_mfa_enrol_confirm"):
         from .enterprise import sessions, users
-        if multiuser:
+        # self-service: the account's own live session (the handler checks it is the account's); enrolment through
+        # the helper takes it with or without multi-user login, and never the code alone
+        if multiuser or op != "enterprise_mfa_set":
             if isinstance(ent_tok, str) and ent_tok.strip():
                 sess = sessions.validate_session(ent_tok.strip(), touch=False)
                 if sess is not None:
@@ -1854,7 +1871,9 @@ def _access(req: dict) -> None:
         from .enterprise import policy, rbac, sessions, users
         rbac_on = bool(toggles.get("rbac"))
         fallback_allowed = policy.setup_code_fallback_effective(toggles)
-        code_always = op in _CODE_ALWAYS_OPS or (op == "job" and req.get("name") in _CODE_ALWAYS_JOBS)
+        # F-113: dropping every seal needs the code (or the root command line), whatever session comes with it
+        code_always = (op in _CODE_ALWAYS_OPS or (op == "job" and req.get("name") in _CODE_ALWAYS_JOBS)
+                       or (op == "session_seals_drop" and req.get("all") is True))
         if isinstance(ent_tok, str) and ent_tok.strip():
             tok = ent_tok.strip()
             sess = sessions.validate_session(tok, touch=False)
@@ -1893,10 +1912,12 @@ def _access(req: dict) -> None:
                         ):
                             denied = _enterprise_subset_violation(op, req, u["role"], rbac, users)
                     if denied is None:
+                        # the session id only from the seal (root-held), never from the kit's record (F-090)
                         _CALLER.update(user_id=str(u.get("id") or sess.get("user_id") or ""),
                                        username=str(u.get("username") or ""), role=str(u.get("role") or ""),
-                                       session_id=str(sess.get("id") or ""), sealed=root_u is not None)
-                        if (root_u is not None or op in _NO_CONFIRM_OPS) and not code_always:
+                                       session_id=str(sess.get("id") or "") if root_u is not None else "",
+                                       sealed=root_u is not None)
+                        if root_u is not None and not code_always:
                             return
                         if root_u is None and not fallback_allowed:
                             # F-084: with the fallback off the code does not make an unsealed record a login
@@ -2101,28 +2122,27 @@ def _enterprise_user_op(req: dict) -> dict:
             pw = req.get("password")
             if pw is not None and not isinstance(pw, str):
                 raise Refused(400, "password must be a string", field="password")
+            source = req.get("source") or "local"
+            external_id = req.get("external_id") or ""
+            if external_id and source in ("saml", "oidc"):
+                # X-e-R1: a federated id is stored only as the one qualifying function makes it (issuer|subject)
+                issuer = users.configured_issuer(source)
+                if not issuer:
+                    raise Refused(400, f"no {source} issuer is configured for external_id", field="external_id")
+                external_id = users.federated_external_id(issuer, external_id)
+            active = req.get("active") if "active" in req else req.get("enabled")
+            # F-121: an account asked for as disabled is made disabled, in the same one write
             res = users.create_user(
                 username,
                 req.get("role") or "viewer",
                 password=pw,
                 display_name=req.get("display_name") or "",
                 email=req.get("email") or "",
-                source=req.get("source") or "local",
-                external_id=req.get("external_id") or "",
+                source=source,
+                external_id=external_id,
                 must_change_password=req.get("must_change_password") is True,
+                active=active is not False,
             )
-            active = req.get("active") if "active" in req else req.get("enabled")
-            if active is False:
-                try:
-                    res = users.update_user(res["id"], active=False)
-                    _clear_user_seals(res["id"])
-                except BaseException:
-                    # F-121: an account asked for as disabled is never left behind active
-                    try:
-                        users.delete_user(res["id"])
-                    except (users.UserError, OSError):
-                        log.error("setup helper: a new account could not be disabled or removed again")
-                    raise
             return {"user": _strip_hash(res)}
         uid = _resolve_enterprise_user_id(users, req)
         if action == "update":
@@ -2334,10 +2354,10 @@ def _enterprise_secret_set(req: dict) -> dict:
     return {}
 
 
-# I15 (F-066): an account with a second factor (root's copy, root's account record, or the policy demanding one) is
-# sealed only after this helper has checked that factor itself (enterprise_auth_mfa). An account with none, and none
-# required, is sealed on its password. False makes every seal wait for a factor root holds. The one place of the choice.
-SEAL_ON_PASSWORD_WHEN_NO_FACTOR = True
+# I15 (F-066, E11 f): no seal without a second factor this helper checked itself (enterprise_auth_mfa), against its
+# own store (root_mfa). True would seal an account with no factor, and none required, on its password alone. The one
+# place of the choice.
+SEAL_ON_PASSWORD_WHEN_NO_FACTOR = False
 _WRONG_LOGIN = "Invalid username or password"
 
 
@@ -2348,30 +2368,40 @@ def _root_user_by_name(username: str) -> dict | None:
                  if str(u.get("username") or "").lower() == clean), None) if clean else None
 
 
-def _needs_second_factor(root_u: dict) -> bool:
-    """From root-held state only: root's copy of the factor, the marker in root's account record, root's policy."""
-    from .enterprise import policy, root_mfa, sessions
-    if not SEAL_ON_PASSWORD_WHEN_NO_FACTOR or root_u.get("mfa_enabled"):
+def _root_has_factor(uid) -> bool:
+    """Has this account a second factor, from root-held state only (E11 d): the marker in root's account record or
+    root's own factor store. A store that cannot be read counts as yes (fail closed)."""
+    from .enterprise import root_mfa
+    root_u = _root_user(uid)
+    if root_u is not None and root_u.get("mfa_enabled"):
         return True
     try:
-        if root_mfa.has_entry(root_u["id"]):
-            return True
+        return bool(uid) and root_mfa.has_entry(uid)
     except (OSError, root_mfa.RootMfaError):
-        _SECURITY_LOG.warning("setup helper: root's copy of the second factors cannot be read; seals wait for it")
+        _SECURITY_LOG.warning("setup helper: root's second-factor store cannot be read; it counts as enrolled")
+        return True
+
+
+def _needs_second_factor(root_u: dict) -> bool:
+    """From root-held state only: root's factor store, the marker in root's account record, root's policy."""
+    from .enterprise import policy, sessions
+    if not SEAL_ON_PASSWORD_WHEN_NO_FACTOR or _root_has_factor(root_u["id"]):
         return True
     return sessions.local_mfa_required(policy.get_toggles(), root_u)
 
 
-def _helper_gate(uid: str) -> None:
-    """The helper's own failure delay for this account (root_mfa.FREE_FAILS): refused like a wrong try."""
+def _helper_gate(uid: str) -> float:
+    """The helper's own failure delay for this account (root_mfa.FREE_FAILS): one try, reserved as a failure before
+    it is checked (refund it when right); refused like a wrong try while the delay runs."""
     from .enterprise import root_mfa
     try:
-        left = root_mfa.wait_left(uid)
+        stamp = root_mfa.reserve(uid)
     except (OSError, root_mfa.RootMfaError):
-        left = root_mfa.DELAY_CAP_S
-    if left > 0:
-        _SECURITY_LOG.warning("setup helper: sign-in try for account %s refused: %.0f s of its delay left", uid, left)
+        stamp = None
+    if stamp is None:
+        _SECURITY_LOG.warning("setup helper: sign-in try for account %s refused while its delay runs", uid)
         raise Refused(401, _WRONG_LOGIN)
+    return stamp
 
 
 def _enterprise_auth_local(req: dict) -> dict:
@@ -2384,9 +2414,10 @@ def _enterprise_auth_local(req: dict) -> dict:
     if not isinstance(pw, str) or not pw:
         raise Refused(400, "password is required", field="password")
     root_u = _root_user_by_name(username)
+    stamp = None
     if root_u is not None:
         try:
-            _helper_gate(root_u["id"])
+            stamp = _helper_gate(root_u["id"])
         except Refused:
             users.dummy_verify(pw)
             raise
@@ -2395,19 +2426,21 @@ def _enterprise_auth_local(req: dict) -> dict:
         # the helper keeps its own count as well (I15), which a caller that skips the kit's cannot get around
         user = users.authenticate_local(username, pw, record_lockout=False, check_lockout=False)
     except users.AuthError as e:
-        if root_u is not None and getattr(e, "reason", "") == "bad_password":
-            root_mfa.record_failure(root_u["id"])
+        if root_u is not None and stamp is not None and getattr(e, "reason", "") != "bad_password":
+            root_mfa.refund(root_u["id"], stamp)        # only a wrong password counts
         raise Refused(401, str(e)) from e
     except users.UserError as e:
+        if root_u is not None and stamp is not None:
+            root_mfa.refund(root_u["id"], stamp)
         raise Refused(400, str(e)) from e
     root_u = _root_user(user.get("id"))
     if root_u is not None:
         # the password of an account root wrote was checked here: one session may be sealed for it (F-002), once
-        # the helper has also checked its second factor, when it has one (I15)
+        # the helper has also checked its second factor (I15)
         from .enterprise import sessions
         pending = _needs_second_factor(root_u)
-        if not pending:
-            root_mfa.clear_failures(root_u["id"])
+        if stamp is not None:
+            root_mfa.refund(root_u["id"], stamp, clear_all=not pending)
         try:
             sessions.grant_root_seal(user["id"], factor_pending=pending)
         except (OSError, sessions.SessionError):
@@ -2415,11 +2448,16 @@ def _enterprise_auth_local(req: dict) -> dict:
     return {"user": _strip_hash(user)}
 
 
+_NO_ROOT_FACTOR = ("the Hub holds no second factor for this account: enrol the authenticator again to reach root "
+                   "operations")
+
+
 def _enterprise_auth_mfa(req: dict) -> dict:
-    """The kit server's second sign-in step: the code the user typed, checked here against root's own copy of the
-    account's second factor (I15). Right, it completes the grant the password check left; wrong, it counts against
+    """Every check of a second factor the helper holds (E11 b): the kit's sign-in step, the console's, and the code
+    a re-enrolment or a disable asks for. Checked against root's own store, with the helper's failure delay and
+    replay refusal. Right, it also completes a grant the password check left ("sealable"); wrong, it counts against
     the account like a wrong password. An account root holds no factor for (enrolled before root kept one) is
-    refused: its sessions stay unsealed until it enrols its authenticator again."""
+    refused: its sessions stay unsealed until it enrols again through the helper."""
     from .enterprise import root_mfa, sessions
     uid = _text(req, "user_id", 128, word=True)
     code = req.get("mfa_code")
@@ -2427,23 +2465,108 @@ def _enterprise_auth_mfa(req: dict) -> dict:
         raise Refused(400, "mfa_code is required", field="mfa_code")
     if _root_user(uid) is None:
         raise Refused(401, "invalid MFA code")
-    _helper_gate(uid)
+    try:
+        if not root_mfa.enrolled(uid):
+            raise Refused(409, _NO_ROOT_FACTOR)
+    except root_mfa.RootMfaError:
+        raise Refused(409, _NO_ROOT_FACTOR) from None
+    if not _root_factor_ok(uid, code):
+        raise Refused(401, "invalid MFA code")
+    return {"sealable": sessions.complete_root_grant(uid)}
+
+
+def _root_factor_ok(uid: str, code: str) -> bool:
+    """One gated check of `code` against root's factor of the account; a refused or failed check is False."""
+    from .enterprise import root_mfa
+    try:
+        stamp = _helper_gate(uid)
+    except Refused:
+        return False
     try:
         ok = root_mfa.verify(uid, code)
     except (OSError, root_mfa.RootMfaError) as e:
         _SECURITY_LOG.warning("setup helper: second factor of account %s not checked (%s)", uid, e)
-        raise Refused(409, "the Hub holds no usable second factor for this account: enrol the authenticator again "
-                           "to reach root operations") from None
-    if not ok:
-        if not root_mfa.enrolled(uid):
-            raise Refused(409, "the Hub holds no second factor for this account: enrol the authenticator again "
-                               "to reach root operations")
-        root_mfa.record_failure(uid)
-        raise Refused(401, "invalid MFA code")
-    root_mfa.clear_failures(uid)
-    if not sessions.complete_root_grant(uid):
-        raise Refused(409, "no password check is waiting for this code")
-    return {}
+        root_mfa.refund(uid, stamp)
+        raise Refused(409, _NO_ROOT_FACTOR) from None
+    if ok:
+        root_mfa.refund(uid, stamp, clear_all=True)
+    return ok
+
+
+def _self_session(req: dict, uid: str) -> dict:
+    """The caller's own live session of the account `uid` (the self-service MFA ops), or Refused."""
+    from .enterprise import sessions
+    tok = req.get("enterprise_session")
+    sess = sessions.validate_session(tok.strip(), touch=False) if isinstance(tok, str) and tok.strip() else None
+    if sess is None or sess.get("user_id") != uid:
+        raise Refused(403, "valid enterprise session required for MFA update")
+    return sess
+
+
+def _enterprise_mfa_enrol_begin(req: dict) -> dict:
+    """An authenticator enrolled through the helper (E11 b, c): the helper makes the seed and the recovery codes,
+    keeps them root-only, and hands them out this once (the kit shows the QR code and keeps no copy). A first
+    enrolment needs the administrator's single-use enrolment code (I11), checked here; replacing a factor root holds
+    needs a valid code from it, checked here too."""
+    from .enterprise import mfa, root_mfa, users
+    uid = _text(req, "user_id", 128, word=True)
+    _self_session(req, uid)
+    root_u = _root_user(uid)
+    if root_u is None or root_u.get("active") is not True or (root_u.get("source") or "local") != "local":
+        raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
+    try:
+        held = root_mfa.enrolled(uid)
+    except root_mfa.RootMfaError:
+        held = False                    # an unreadable store (another host's key): enrol again, with a code
+    if held:
+        if not _root_factor_ok(uid, str(req.get("current_code") or "")):
+            raise Refused(403, "current MFA code is required to re-enroll", field="current_code")
+    elif mfa.FIRST_ENROL_NEEDS_CODE:
+        try:
+            stamp = _helper_gate(uid)
+        except Refused:
+            raise Refused(429, "account is temporarily locked due to failed attempts") from None
+        if not root_mfa.consume_enrol_code(uid, str(req.get("enrol_code") or "")):
+            raise Refused(403, "invalid or expired enrolment code", field="enrol_code")
+        root_mfa.refund(uid, stamp)
+    demo.stop()
+    secret, recovery = root_mfa.begin(uid)
+    return {"secret": secret, "uri": mfa.provisioning_uri(secret, str(root_u.get("username") or "")),
+            "recovery_codes": recovery}
+
+
+def _enterprise_mfa_enrol_confirm(req: dict) -> dict:
+    """The code from the new authenticator: root's pending seed becomes the account's factor, and root's account
+    record carries the marker."""
+    from .enterprise import root_mfa, users
+    uid = _text(req, "user_id", 128, word=True)
+    _self_session(req, uid)
+    code = req.get("code")
+    if not isinstance(code, str) or not code.strip():
+        raise Refused(400, "code is required", field="code")
+    try:
+        stamp = _helper_gate(uid)
+    except Refused:
+        raise Refused(429, "account is temporarily locked due to failed attempts") from None
+    demo.stop()
+    if not root_mfa.confirm(uid, code):
+        raise Refused(400, "invalid TOTP verification code", field="code")
+    root_mfa.refund(uid, stamp)
+    if not users.set_mfa_marker(uid, True):
+        log.warning("setup helper: the MFA marker of account %s was not written", uid)
+    _clear_user_seals(uid)              # sessions sealed under the earlier factor end with it
+    return {"enrolled": True}
+
+
+def _enterprise_mfa_enrol_code(req: dict) -> dict:
+    """An administrator's single-use enrolment code for a local account (I11), kept as a hash in root's store."""
+    from .enterprise import root_mfa, users
+    uid = _resolve_enterprise_user_id(users, req)
+    root_u = _root_user(uid)
+    if root_u is None or (root_u.get("source") or "local") != "local":
+        raise Refused(400, "MFA of an SSO account is handled by its identity provider", field="user_id")
+    code, until = root_mfa.issue_enrol_code(uid)
+    return {"enrol_code": code, "expires_at": int(until), "ttl_s": root_mfa.ENROL_CODE_TTL_S}
 
 
 def _session_seal(req: dict) -> dict:
@@ -2526,9 +2649,12 @@ def _enterprise_change_password(req: dict) -> dict:
     new_pw = req.get("new_password") if req.get("new_password") is not None else req.get("password")
     if not isinstance(new_pw, str) or not new_pw:
         raise Refused(400, "new_password is required", field="new_password")
-    # F-090: only the session that asks may be kept, never one the request names
+    # F-090: only the session that asks may be kept, and its id comes from the helper's own seal of that token
+    # (root-held), never from the kit's record or the request
     asked = req.get("keep_session_id")
-    keep_session_id = asked if sess is not None and isinstance(asked, str) and asked == sess.get("id") else None
+    own = sessions.sealed_session(ent_tok.strip()) if sess is not None else None
+    own_id = str((own or {}).get("session_id") or "")
+    keep_session_id = asked if own_id and isinstance(asked, str) and hmac.compare_digest(asked, own_id) else None
     demo.stop()
     if not users.verify_local_password(uid, current_pw):
         raise Refused(401, "current password is incorrect", field="current_password")
@@ -2852,6 +2978,8 @@ def _enterprise_saml_sp_key(req: dict) -> dict:
 
 
 def _enterprise_mfa_set(req: dict) -> dict:
+    """Turning a second factor off. Turning one on is enrolment through the helper (enterprise_mfa_enrol_begin): a
+    seed the kit made is never taken (E11 b; the reviewer's A1, A2, A5)."""
     from .enterprise import mfa, policy, rbac, sessions, users
     uid = _resolve_enterprise_user_id(users, req)
     ent_tok = req.get("enterprise_session")
@@ -2865,8 +2993,11 @@ def _enterprise_mfa_set(req: dict) -> dict:
             raise Refused(401, "enterprise session required")
         _check_code(req.get("code"), req.get("client"))
     enabled = req.get("enabled") is True
+    if enabled:
+        raise Refused(403, "an authenticator is enrolled on the Hub page (the Hub makes and keeps its seed)",
+                      code="enrol_through_helper")
     if not enabled:
-        target_user = users.get_user(uid)
+        target_user = _root_user(uid) or users.get_user(uid)
         if target_user is None:
             raise Refused(404, "user not found")
         toggles = policy.get_toggles()
@@ -2882,7 +3013,8 @@ def _enterprise_mfa_set(req: dict) -> dict:
         has_pw = isinstance(password, str) and bool(password)
         if not has_code and not has_pw:
             raise Refused(400, "current_code or password is required to disable MFA")
-        if has_code and not mfa.verify_user_mfa(uid, current_code.strip()):
+        if has_code and not (_root_factor_ok(uid, current_code.strip()) if _root_has_factor(uid)
+                             else mfa.verify_user_mfa(uid, current_code.strip())):
             raise Refused(401, "invalid MFA code", field="current_code")
         if has_pw and not users.verify_local_password(uid, password):
             raise Refused(401, "password is incorrect", field="password")
@@ -2891,16 +3023,9 @@ def _enterprise_mfa_set(req: dict) -> dict:
     last_step = req.get("last_step") or 0
     if not isinstance(secret_enc, str) or not isinstance(recovery_hashes, list) or isinstance(last_step, bool) or not isinstance(last_step, int):
         raise Refused(400, "invalid MFA parameters")
-    if enabled and not secret_enc.startswith("enc:v1:"):
-        raise Refused(400, "MFA secret must be encrypted")
-    # I15: a second factor root already holds is replaced or removed only from a session this helper sealed for the
-    # account (its password and that factor checked here); a first one is kept as root's copy as it is enrolled
-    from .enterprise import root_mfa
-    try:
-        held = root_mfa.has_entry(uid)
-    except (OSError, root_mfa.RootMfaError):
-        held = True
-    if held:
+    # I15: a second factor root already holds is removed only from a session this helper sealed for the account
+    # (its password and that factor checked here)
+    if _root_has_factor(uid):
         sealed = (_sealed_root_user(ent_tok.strip(), sess)
                   if isinstance(ent_tok, str) and ent_tok.strip() and sess is not None else None)
         if sealed is None or sealed.get("id") != uid:
@@ -2908,13 +3033,10 @@ def _enterprise_mfa_set(req: dict) -> dict:
                           field="enterprise_session")
     demo.stop()
     try:
-        user = users.set_user_mfa(uid, enabled, secret_enc, recovery_hashes, last_step)
+        user = users.set_user_mfa(uid, False, secret_enc, recovery_hashes, last_step)
     except (users.UserError, ValueError, KeyError) as e:
         raise Refused(400, str(e)) from e
-    if enabled:
-        root_mfa.enrol(uid, secret_enc, [str(h) for h in recovery_hashes], last_step)
-    else:
-        _root_mfa_clear(uid)
+    _root_mfa_clear(uid)
     return {"user": _strip_hash(user)}
 
 
@@ -2961,6 +3083,9 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_user_op": _enterprise_user_op, "enterprise_role_op": _enterprise_role_op,
        "enterprise_secret_set": _enterprise_secret_set, "enterprise_auth_local": _enterprise_auth_local,
        "enterprise_auth_mfa": _enterprise_auth_mfa,
+       "enterprise_mfa_enrol_begin": _enterprise_mfa_enrol_begin,
+       "enterprise_mfa_enrol_confirm": _enterprise_mfa_enrol_confirm,
+       "enterprise_mfa_enrol_code": _enterprise_mfa_enrol_code,
        "enterprise_saml_sp_key": _enterprise_saml_sp_key,
        "enterprise_change_password": _enterprise_change_password,
        "enterprise_mfa_set": _enterprise_mfa_set,
