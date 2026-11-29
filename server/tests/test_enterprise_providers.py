@@ -125,7 +125,7 @@ def test_all_six_builtin_providers_registered_with_exact_ui_keys_and_events():
         assert ev.login_kind == "auth.login"
         assert ev.fail_kind == "auth.login_failed"
 
-    # Verifier boundaries and credential types (R10: federated/LDAP own no local credentials).
+    # Verifier boundaries and credential types (federated/LDAP own no local credentials).
     assert registry.get("password").verifier == "helper"
     assert registry.get("totp").verifier == "helper"
     assert registry.get("recovery").verifier == "helper"

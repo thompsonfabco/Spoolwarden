@@ -22,7 +22,6 @@ from filament_kit.enterprise.auth.types import (
     EventSpec,
     FactorResult,
     Kind,
-    PendingSignIn,
     Principal,
     UiDescriptor,
 )

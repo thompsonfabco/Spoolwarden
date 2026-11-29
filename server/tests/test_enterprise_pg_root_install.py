@@ -6,6 +6,7 @@ matching `test_enterprise_c2_a_rootfs.py` so `enterprise_no_skip.py` never sees 
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -90,9 +91,33 @@ if AS_ROOT:
 
     @pytest.mark.real_system_paths("verifies real local PostgreSQL cluster, setgid socket, peer/ident auth, and idempotency")
     def test_root_real_cluster_setgid_socket_peer_ident_and_idempotent_reapply(tmp_path, monkeypatch):
+        missing: list[str] = []
+        try:
+            pwd.getpwnam("postgres")
+        except KeyError:
+            missing.append("OS user 'postgres'")
+        for tool in ("pg_createcluster", "pg_lsclusters", "psql"):
+            if shutil.which(tool) is None:
+                missing.append(f"binary '{tool}'")
+        if not cluster.installed_majors():
+            missing.append("PostgreSQL 16-18 binaries under /usr/lib/postgresql/*/bin")
+        if missing:
+            pytest.fail(
+                "Missing PostgreSQL 16-18 prerequisites ("
+                + ", ".join(missing)
+                + "); install apt packages: "
+                + ", ".join(cluster.PG_APT_PACKAGES)
+            )
+
         created_users: list[str] = []
         created_cluster_major: int | None = None
         existing = cluster.cluster_info()
+        had_tmpfiles = cluster.TMPFILES_PATH.exists()
+        try:
+            grp.getgrnam(cluster.DB_GROUP)
+            had_db_group = True
+        except KeyError:
+            had_db_group = False
         db_xml = tmp_path / "database.xml"
 
         try:
@@ -182,3 +207,10 @@ if AS_ROOT:
                 )
             for u in created_users:
                 subprocess.run(["userdel", u], check=False, stdin=subprocess.DEVNULL)
+            if not had_tmpfiles:
+                try:
+                    cluster.TMPFILES_PATH.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if not had_db_group:
+                subprocess.run(["groupdel", cluster.DB_GROUP], check=False, stdin=subprocess.DEVNULL)

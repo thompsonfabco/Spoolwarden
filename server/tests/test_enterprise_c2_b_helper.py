@@ -1030,7 +1030,7 @@ def test_r1_xe_external_id_of_a_federated_account_is_qualified():
 
 
 def test_r3_non_local_account_gets_no_credential_entry(pg_role_conn):
-    """D-01 / R10: non-local (LDAP/SAML/OIDC) accounts cannot enrol or hold any local second factor."""
+    """Non-local (LDAP/SAML/OIDC) accounts cannot enrol or hold any local second factor."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     ext = users.upsert_external_user("ldap", "ldap:dir.example.test|uid=x", "ldap-kit", "viewer")

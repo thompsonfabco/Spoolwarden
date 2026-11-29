@@ -70,7 +70,10 @@ def test_audit_kind_matches_event_kinds_exactly(pg_role_conn):
 
 
 def test_0004_function_ownership_grants_and_partitions(pg_role_conn):
-    """Verify sw_api ownership, explicit EXECUTE grants, absence of api.condition_set, and ops.partition_ensure."""
+    """Verify sw_api ownership, explicit EXECUTE grants, absence of api.condition_set and ops.partition_ensure,
+    and render.ensure_partitions creating current + 3 months ahead with manifest-driven ACLs."""
+    from filament_kit.enterprise.store import render
+
     with pg_role_conn("sw_owner") as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -84,6 +87,7 @@ def test_0004_function_ownership_grants_and_partitions(pg_role_conn):
             found = {(ns, fn): owner for ns, fn, owner in cur.fetchall()}
 
             assert ("api", "condition_set") not in found
+            assert ("ops", "partition_ensure") not in found
             for key in (
                 ("audit", "_f"),
                 ("audit", "payload_v2"),
@@ -92,7 +96,6 @@ def test_0004_function_ownership_grants_and_partitions(pg_role_conn):
                 ("api", "siem_target_update"),
             ):
                 assert found.get(key) == "sw_api", (key, found)
-            assert found.get(("ops", "partition_ensure")) == "sw_owner"
 
             # Verify PUBLIC has zero execute on sw_api audit functions
             for sig in (
@@ -101,22 +104,26 @@ def test_0004_function_ownership_grants_and_partitions(pg_role_conn):
                 "api.kind_security(text[])",
                 "api.event_append(timestamptz,text,text,text[],text[],text[],bigint,text[],text[],uuid)",
                 "api.siem_target_update(text,bigint,integer,integer,timestamptz,bigint,timestamptz,bigint,integer,text,bigint)",
-                "ops.partition_ensure()",
             ):
                 cur.execute("SELECT has_function_privilege('public', %s, 'EXECUTE')", (sig,))
                 assert cur.fetchone()[0] is False, sig
 
-            # Verify ops.partition_ensure creates current + next 2 monthly partitions with owner/backup-only ACLs
-            cur.execute("SELECT ops.partition_ensure()")
-            now_utc = datetime.now(timezone.utc)
-            expected_months = []
-            for offset in range(3):
-                m0 = (now_utc.month - 1) + offset
-                y = now_utc.year + m0 // 12
-                m = (m0 % 12) + 1
-                expected_months.append(f"y{y:04d}m{m:02d}")
+        # Verify render.ensure_partitions creates current + 3 months ahead with manifest-driven ACLs
+        render.ensure_partitions(conn)
+        conn.commit()
+        now_utc = datetime.now(timezone.utc)
+        expected_months = []
+        for offset in range(4):
+            m0 = (now_utc.month - 1) + offset
+            y = now_utc.year + m0 // 12
+            m = (m0 % 12) + 1
+            expected_months.append(f"y{y:04d}m{m:02d}")
 
-            for schema_name, parent in (("audit", "event"), ("identity", "service_account_use")):
+        with conn.cursor() as cur:
+            for schema_name, parent, allowed_grantees in (
+                ("audit", "event", ("sw_owner", "sw_backup")),
+                ("identity", "service_account_use", ("sw_owner",)),
+            ):
                 for suffix in expected_months:
                     part = f"{parent}_{suffix}"
                     cur.execute(
@@ -131,7 +138,7 @@ def test_0004_function_ownership_grants_and_partitions(pg_role_conn):
                     acl = row[0] or []
                     for entry in acl:
                         grantee = entry.split("=", 1)[0]
-                        assert grantee in ("sw_owner", "sw_backup"), (schema_name, part, acl)
+                        assert grantee in allowed_grantees, (schema_name, part, acl)
 
 
 def test_event_append_gapless_parallel_chain(pg_store):

@@ -13,12 +13,14 @@ from filament_kit.enterprise import policy
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch):
-    for name in ("etc", "state", "opt"):
+def enterprise_env(tmp_path, monkeypatch, pg_store):
+    for name in ("state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    pairing.make_cert("workshop-hub", ["127.0.0.1"], tmp_path / "etc")
+    etc = config.paths().etc
+    etc.mkdir(parents=True, exist_ok=True)
+    pairing.make_cert("workshop-hub", ["127.0.0.1"], etc)
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
 
 

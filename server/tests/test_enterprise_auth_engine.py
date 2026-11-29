@@ -917,7 +917,7 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
     assert meta.id == "cr_enrolled_1"
     assert ("usr_0000000000000009", "ses_carol000000001") in h.revoked_user_calls
 
-    # Non-local principal refused enrolment (R10 / Ruling 1)
+    # Non-local principal refused local second-factor enrolment
     fed_principal = Principal(
         type="user",
         id="usr_fed1",

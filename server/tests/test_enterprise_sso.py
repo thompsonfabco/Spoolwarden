@@ -220,36 +220,57 @@ def test_ldap_authenticate_bind_escape_rebind_and_jit_upsert(pg_env, monkeypatch
     assert user_conn["unbound"] is True
 
     # keyed on the directory plus the DN (F-120)
-    assert info["external_id"] == "ldap:ldap.example.com|uid=alice,ou=users,dc=example,dc=com"
+    assert info["issuer"] == "ldap:ldap.example.com"
+    assert info["subject"] == "uid=alice,ou=users,dc=example,dc=com"
     assert info["dn"] == "uid=alice,ou=users,dc=example,dc=com"
     assert info["username"] == injected_user
     assert info["display_name"] == "Alice Smith"
     assert info["email"] == "alice@example.com"
     assert "cn=PrintAdmins,ou=groups,dc=example,dc=com" in info.get("groups", [])
+    assert users.federated_role_for_groups(
+        {**cfg, "group_map": {"cn=printadmins,ou=groups,dc=example,dc=com": "operator"}},
+        info["groups"],
+    ) == "operator"
 
-    # JIT user upsert creates and updates external user in PostgreSQL
+    # JIT user upsert creates and updates external user in PostgreSQL via policy group mapping
+    pol = policy.load_policy()
+    pol["toggles"]["ldap_sso"] = True
+    pol["ldap"].update(
+        url=cfg["url"],
+        group_map={"cn=printadmins,ou=groups,dc=example,dc=com": "operator"},
+        default_role="viewer",
+    )
+    policy.save_policy(pol)
+
     created = users.upsert_external_user(
         "ldap",
-        info["external_id"],
+        "",
         info["username"],
-        "administrator",
         display_name=info["display_name"],
         email=info["email"],
+        issuer=info["issuer"],
+        subject=info["subject"],
+        groups=info["groups"],
     )
     assert created["source"] == "ldap"
-    assert created["role"] == "administrator"
-    assert created["external_id"] == info["external_id"]
+    assert created["role"] == "operator"
+    assert created["issuer"] == info["issuer"]
+    assert created["subject"] == info["subject"]
 
+    pol["ldap"]["group_map"] = {}
+    policy.save_policy(pol)
     updated = users.upsert_external_user(
         "ldap",
-        info["external_id"],
+        "",
         info["username"],
-        "operator",
         display_name=info["display_name"],
         email=info["email"],
+        issuer=info["issuer"],
+        subject=info["subject"],
+        groups=info["groups"],
     )
     assert updated["id"] == created["id"]
-    assert updated["role"] == "operator"
+    assert updated["role"] == "viewer"
 
 
 def test_ldap_starttls_and_bad_credentials(monkeypatch):
@@ -508,12 +529,14 @@ def test_saml_process_acs_response_success_and_replay_rejection(pg_env):
     )
 
     info = saml_auth.process_acs_response(resp_b64, cfg)
-    assert info["external_id"] == "https://idp.example.com/metadata|ext-alice-123"
+    assert info["issuer"] == "https://idp.example.com/metadata"
+    assert info["subject"] == "ext-alice-123"
     assert info["name_id"] == "ext-alice-123"
     assert info["username"] == "alice"
     assert info["display_name"] == "Alice SAML"
     assert info["email"] == "alice@example.com"
     assert info["groups"] == ["FleetAdmins"]
+    assert users.federated_role_for_groups(cfg, info["groups"]) == "administrator"
     assert info["session_index"] == ""
     assert info["in_response_to"] == req_id
 
@@ -858,7 +881,8 @@ def test_ldap_nested_groups_and_sync_user_status(monkeypatch):
     res_alice = ldap_auth.sync_user_status("alice", cfg, bind_pw="svc-pw")
     assert res_alice is not None
     assert res_alice["active"] is True
-    assert res_alice["role"] == "administrator"
+    assert "cn=nested-admins,ou=groups,dc=example,dc=com" in res_alice["groups"]
+    assert users.federated_role_for_groups(cfg, res_alice["groups"]) == "administrator"
     assert res_alice["display_name"] == "Alice"
     assert res_alice["email"] == "alice@example.com"
     assert any("1.2.840.113556.1.4.1941" in f for f in search_calls)

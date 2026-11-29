@@ -19,11 +19,13 @@ from filament_kit.enterprise import acme_client, certs
 
 @pytest.fixture(autouse=True)
 def enterprise_env(tmp_path, monkeypatch):
-    for name in ("etc", "state", "opt"):
+    for name in ("state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
-    pairing.make_cert("workshop-hub", ["127.0.0.1"], tmp_path / "etc")
+    etc = config.paths().etc
+    etc.mkdir(parents=True, exist_ok=True)
+    pairing.make_cert("workshop-hub", ["127.0.0.1"], etc)
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     yield tmp_path
 
@@ -93,7 +95,7 @@ def test_challenge_store_and_http_route():
 # ---------------------------------------------------------------------------
 
 
-def test_obtain_certificate_installs_real_ec_cert_via_cert_upload(monkeypatch):
+def test_obtain_certificate_installs_real_ec_cert_via_cert_upload(monkeypatch, pg_store):
     monkeypatch.setattr(acme_client, "_POLL_INTERVAL", 0.0)
     ca_key, ca_cert = _make_ca()
     issued_chain_pem: bytes | None = None

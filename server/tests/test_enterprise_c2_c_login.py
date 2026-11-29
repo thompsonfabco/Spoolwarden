@@ -1232,7 +1232,8 @@ def _ldap_admin(monkeypatch) -> tuple[dict, dict]:
             before_bind(DN)
         if password != LDAP_PW:
             raise ldap_auth.LdapError("Invalid username or password")
-        return {"external_id": DN, "username": "lalice", "role": "operator", "display_name": "", "email": ""}
+        return {"issuer": "ldap:dir.example.test", "subject": DN, "username": "lalice", "groups": [],
+                "display_name": "", "email": ""}
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", fake)
     return users.get_user(admin["id"]), policy.load_policy()
 
@@ -1321,8 +1322,7 @@ def test_f068_a_known_device_on_a_new_address_in_its_network_is_not_kept_out(mon
     pol = _toggles()
     clock = _Clock()
     monkeypatch.setattr(users, "time", clock)
-    device = users.new_device_marker()
-    users.remember_network(admin["id"], known, device)
+    device = users.remember_network(admin["id"], known, users.new_device_marker())
     start, admin_in, attacker_tries = clock.now, 0, 0
     for step in range(0, 86400, 30):
         clock.now = start + step

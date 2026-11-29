@@ -405,6 +405,7 @@ def test_conninfo_remote_delegates_all_refusals_to_remote_module(
     fake_remote = pytypes.ModuleType("filament_kit.enterprise.store.remote")
     fake_remote.validate_remote_config = fake_validate  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.remote", fake_remote)
+    monkeypatch.setattr(store_pkg, "remote", fake_remote, raising=False)
 
     # Refusals propagate from remote.validate_remote_config.
     with pytest.raises(RoleCheckError, match="verify-full"):
@@ -759,6 +760,7 @@ def test_tx_event_validation_sanitization_and_commit_rules(monkeypatch: pytest.M
 
     fake_spool.spool_event = _record_spool  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.audit_spool", fake_spool)
+    monkeypatch.setattr(store_pkg, "audit_spool", fake_spool, raising=False)
 
     # 1. Validation: reject 'raises'/'clears', reject naive datetime, truncate & strip bad chars.
     cur_val = _FakeCursor(lambda s, p: [])
@@ -1031,6 +1033,7 @@ def test_live_tx_event_queue_and_lock_timeout_rules(
 
     fake_spool.spool_event = _record_spool  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.audit_spool", fake_spool)
+    monkeypatch.setattr(store_pkg, "audit_spool", fake_spool, raising=False)
 
     try:
         svc = store_pkg.get("service")

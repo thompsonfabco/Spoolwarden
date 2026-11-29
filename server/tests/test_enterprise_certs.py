@@ -9,17 +9,16 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from filament_kit import demo, pairing
+from filament_kit import config, demo, pairing
 from filament_kit.enterprise import certs, users
 
 
 @pytest.fixture
 def cert_env(tmp_path, monkeypatch):
-    etc_dir = tmp_path / "etc"
-    state_dir = tmp_path / "state"
+    etc_dir = config.paths().etc
     etc_dir.mkdir(parents=True, exist_ok=True)
+    state_dir = tmp_path / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("FK_ETC", str(etc_dir))
     monkeypatch.setenv("FK_STATE", str(state_dir))
     pairing.make_cert("workshop-hub", ["127.0.0.1"], etc_dir)
     return etc_dir, state_dir
@@ -200,7 +199,7 @@ def test_cert_upload_rejections_preserve_existing_cert_and_bak(cert_env):
     assert not (etc_dir / "cert.pem.bak").exists()
 
 
-def test_cert_ca_bundle_validates_stores_and_deletes(cert_env):
+def test_cert_ca_bundle_validates_stores_and_deletes(pg_store, cert_env):
     _, ca_cert = _make_ca()
     ca_pem = ca_cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
 

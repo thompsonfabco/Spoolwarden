@@ -269,7 +269,7 @@ def test_db_dependent_commands_refuse_clearly_when_db_down(monkeypatch, capsys, 
 
     rc, _out, err = _run_cli(monkeypatch, capsys, argv)
     assert rc == 1
-    assert db_cli.DB_UNAVAILABLE_MSG in err
+    assert db_cli.DB_UNAVAILABLE_MSG in " ".join(err.split())
 
 
 def test_key_import_refuses_when_enterprise_db_down(monkeypatch, capsys, tmp_path):
@@ -284,7 +284,7 @@ def test_key_import_refuses_when_enterprise_db_down(monkeypatch, capsys, tmp_pat
 
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "key-import", str(tmp_path / "k.exp"), "--yes"])
     assert rc == 1
-    assert db_cli.DB_UNAVAILABLE_MSG in err
+    assert db_cli.DB_UNAVAILABLE_MSG in " ".join(err.split())
 
 
 def test_restore_pending_error_gives_resume_or_abandon_message(monkeypatch, capsys):
@@ -293,7 +293,7 @@ def test_restore_pending_error_gives_resume_or_abandon_message(monkeypatch, caps
     monkeypatch.setattr(policy, "load_policy", lambda: (_ for _ in ()).throw(RestorePendingError("step=loaded")))
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "enable-local-accounts", "--yes"])
     assert rc == 1
-    assert db_cli.RESTORE_INCOMPLETE_MSG in err
+    assert db_cli.RESTORE_INCOMPLETE_MSG in " ".join(err.split())
 
 
 def test_setup_code_fallback_works_with_db_down_and_spools(monkeypatch, capsys):

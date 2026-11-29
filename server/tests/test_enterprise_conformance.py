@@ -261,7 +261,7 @@ def test_provider_audit_event_schema_and_pg_kind_conformance(env, pg_role_conn, 
 
 
 # ---------------------------------------------------------------------------
-# 2. Policy & account-source applicability (incl. R10 no local 2FA for non-local)
+# 2. Policy & account-source applicability (no local 2FA for non-local accounts)
 # ---------------------------------------------------------------------------
 
 
@@ -272,7 +272,7 @@ def test_provider_applicability_respects_policy_and_r10(env, provider_id):
     pol = policy.load_policy()
     ctx = _client_ctx()
 
-    # Non-local accounts must NEVER be offered local second factors (R10)
+    # Non-local accounts must NEVER be offered local second factors
     if "second" in p.roles and p.credential_type is not None:
         for ext_src in ("ldap", "saml", "oidc", "scim"):
             assert p.applicable(_sample_account(ext_src, frozenset()), pol, ctx) is False

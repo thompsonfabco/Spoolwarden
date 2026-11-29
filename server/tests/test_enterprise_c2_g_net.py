@@ -29,9 +29,10 @@ from starlette.testclient import TestClient
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from filament_kit import apply, cli, config, event_sink, hub_view, modules, pairing, status
+from filament_kit import apply, cli, config, event_sink, hub_view, modules, pairing, setup_helper, status
 from filament_kit.api import create_app
-from filament_kit.enterprise import egress, policy, rbac, users
+from filament_kit.enterprise import egress, policy, rbac, sessions, users
+from filament_kit.enterprise.auth import helper_client
 from filament_kit.setup_page import SetupPage
 from filament_kit.spoolman import Spoolman
 
@@ -79,7 +80,7 @@ def _record_connects(monkeypatch):
     return seen
 
 
-def test_a_proxy_name_that_resolves_to_a_metadata_address_gets_no_connection(monkeypatch):
+def test_a_proxy_name_that_resolves_to_a_metadata_address_gets_no_connection(monkeypatch, pg_store):
     """A proxy given by name: the DNS answer is filtered too, so a name pointed at 169.254.169.254 reaches nothing."""
     policy.save_policy(_pol(network={"egress_proxy": "proxy.corp:3128"}))
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: [
@@ -91,7 +92,7 @@ def test_a_proxy_name_that_resolves_to_a_metadata_address_gets_no_connection(mon
     assert seen == [] and "169.254.169.254" in str(e.value), (seen, e.value)
 
 
-def test_a_proxy_name_connects_to_its_first_allowed_address(monkeypatch):
+def test_a_proxy_name_connects_to_its_first_allowed_address(monkeypatch, pg_store):
     policy.save_policy(_pol(network={"egress_proxy": "proxy.corp:3128"}))
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
@@ -161,7 +162,7 @@ def test_the_drop_in_is_refreshed_hourly_by_a_root_timer_of_the_enterprise_modul
     assert "filament-kit-egress.timer" in units_line and "filament-kit-egress.service" in units_line
 
 
-def test_a_change_of_the_allowed_addresses_is_an_audit_event(tmp_path, monkeypatch):
+def test_a_change_of_the_allowed_addresses_is_an_audit_event(tmp_path, monkeypatch, pg_store):
     events = []
     monkeypatch.setattr(event_sink, "emit_stored", lambda kind, subject, data=None, **k: events.append((kind, data)))
     policy.save_policy(_pol(toggles={"ldap_sso": True}, ldap={"url": "ldaps://dc.corp.example"}))
@@ -205,9 +206,12 @@ THIRD_PARTY = {
     "certifi": "the CA bundle's file path (data only, no connection)",
     "PIL": "images", "anthropic": "network: the Claude label reader", "anyio": "threads and locks (its connect_*"
     " functions are refused in the Enterprise module)", "cryptography": "crypto", "defusedxml": "XML parsing",
-    "importlib_metadata": "vendored segno's version lookup", "ldap3": "network: LDAP, through egress.ldap_*",
+    "importlib_metadata": "vendored segno's version lookup", "jwt": "OIDC ID token verification (PyJWT)",
+    "ldap3": "network: LDAP, through egress.ldap_*",
     "lxml": "XML", "mcp": "network: the connector (web unit)", "mcp_types": "the connector's types", "nfc": "the NFC "
     "reader (USB)", "packaging": "version numbers", "paho": "network: printers' MQTT", "piper": "speech",
+    "psycopg": "PostgreSQL driver for the Enterprise store",
+    "psycopg_pool": "PostgreSQL connection pool for the Enterprise store",
     "pydantic": "the connector's models", "pywebpush": "network: web push", "segno": "QR codes", "serial": "USB "
     "serial", "signxml": "SAML signatures", "starlette": "the Hub's web framework", "uvicorn": "network: serving",
     "websockets": "network: Moonraker", "zeroconf": "network: Klipper discovery",
@@ -603,7 +607,7 @@ def _drive(call, host):
 
 
 @pytest.mark.parametrize("path", PATHS)
-def test_every_enterprise_outbound_path_connects_only_through_the_wrapper(path, connects):
+def test_every_enterprise_outbound_path_connects_only_through_the_wrapper(path, connects, pg_store):
     """E19: driven against a name answering a public address (93.184.215.14; the hook stops the connect), each path tries exactly that address, from inside
     egress.py (or ldap3 for LDAP); against a name answering each refused address, and that address as a literal, it
     tries nothing."""
@@ -670,7 +674,7 @@ def test_a_name_in_direct_mode_connects_to_its_allowed_answer_only(monkeypatch):
     assert seen == [("203.0.113.9", 443)]
 
 
-def test_a_failed_oidc_discovery_keeps_the_discovered_endpoints(tmp_path, monkeypatch):
+def test_a_failed_oidc_discovery_keeps_the_discovered_endpoints(tmp_path, monkeypatch, pg_store):
     """The refuter's N3: with jwks_uri on another host, an hourly run whose discovery timed out rewrote the drop-in
     without that host, restarted the kit and logged "changed" (E8d: keep the last addresses, say lookup_failed)."""
     events = []
@@ -767,7 +771,7 @@ def _egress_writer(tmp_path, monkeypatch):
     return ex, events, tmp_path / apply.ENTERPRISE_EGRESS_DROPIN.lstrip("/")
 
 
-def test_the_order_of_the_answers_is_no_change(tmp_path, monkeypatch):
+def test_the_order_of_the_answers_is_no_change(tmp_path, monkeypatch, pg_store):
     """The refuter: answers [a, b], [b, a], [a, b] rewrote the drop-in, restarted the kit and logged an event 3 times."""
     ex, events, _ = _egress_writer(tmp_path, monkeypatch)
     changed = []
@@ -776,7 +780,7 @@ def test_the_order_of_the_answers_is_no_change(tmp_path, monkeypatch):
     assert changed == [True, False, False] and len(events) == 1, (changed, events)
 
 
-def test_a_failed_lookup_keeps_the_last_drop_in_and_says_so(tmp_path, monkeypatch):
+def test_a_failed_lookup_keeps_the_last_drop_in_and_says_so(tmp_path, monkeypatch, pg_store):
     """The refuter: one `Temporary failure in name resolution` deleted the drop-in, restarted the kit and logged
     "removed": the timer turned a DNS blip into an outage."""
     ex, events, dropin = _egress_writer(tmp_path, monkeypatch)
@@ -814,7 +818,7 @@ def _rows(cfg):
     return [r for r in status.collect(cfg) if r.key == "hub.proxy-untrusted"]
 
 
-def test_loopback_requests_carrying_x_forwarded_for_raise_a_status_row(owned, note_reset):  # noqa: F811
+def test_loopback_requests_carrying_x_forwarded_for_raise_a_status_row(owned, note_reset, pg_store):  # noqa: F811
     """Reviewer A: loopback always counts as the home network, so a same-host proxy left out of trusted_proxies makes
     every client local to the setup, sign-in and SCIM gates; nothing said so."""
     cfg = _ent_on()
@@ -831,7 +835,7 @@ def test_loopback_requests_carrying_x_forwarded_for_raise_a_status_row(owned, no
     assert not _rows(cfg)                                 # trusted now: the walk uses the forwarded address
 
 
-def test_no_row_without_x_forwarded_for_for_the_web_units_hop_or_with_the_module_off(owned, note_reset):  # noqa: F811
+def test_no_row_without_x_forwarded_for_for_the_web_units_hop_or_with_the_module_off(owned, note_reset, pg_store):  # noqa: F811
     cfg = _ent_on()
     SetupPage._effective_client_ip(_request("127.0.0.1"))
     SetupPage._effective_client_ip(_request("127.0.0.1", x_forwarded_for="203.0.113.50",
@@ -869,13 +873,19 @@ def test_no_device_role_is_administrator_class():
 
 
 @pytest.fixture
-def sm(spoolman_url, monkeypatch):
+def sm(spoolman_url, monkeypatch, pg_store):
     monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     pairing.make_cert("fkhost", [], config.paths().etc)
-    s = Spoolman(spoolman_url)
-    s.ensure_fields()
-    return s
+    sessions.clear_rate_limits()
+    helper_client.set_transport(setup_helper.handle)
+    try:
+        s = Spoolman(spoolman_url)
+        s.ensure_fields()
+        yield s
+    finally:
+        helper_client.set_transport(None)
+        sessions.clear_rate_limits()
 
 
 def _device(name: str = "", **kw) -> str:
@@ -910,7 +920,7 @@ def test_an_administrator_class_device_role_meets_the_admin_allow_list_for_every
 
 @pytest.mark.parametrize("key", ["legacy_role", "web_role", "intake_role", "station_role", "cli_role", "ha_role",
                                  "reader_role"])
-def test_device_role_settings_refuse_an_administrator_class_role(key):
+def test_device_role_settings_refuse_an_administrator_class_role(key, pg_store):
     """Reviewer A: devices.web_role=administrator was accepted (only the id's pattern was checked). The kinds are
     policy.NO_ADMIN_DEVICE_ROLE_KEYS."""
     admins = [{"id": "u1", "username": "boss", "role": "administrator", "active": True}]
@@ -920,11 +930,11 @@ def test_device_role_settings_refuse_an_administrator_class_role(key):
         with pytest.raises(policy.PolicyError, match=f"devices.{key}"):
             policy.validate_policy_change(pol, admins)
     policy.validate_policy_change(_pol(devices={key: "viewer"}), admins)
-    # all seven device kinds are covered (design D-03 / section 16.2 #16), legacy_role included
+    # all seven device kinds are covered (legacy_role included)
     assert tuple(policy.NO_ADMIN_DEVICE_ROLE_KEYS) == tuple(policy.DEVICE_ROLE_KEYS) and len(policy.DEVICE_ROLE_KEYS) == 7
 
 
-def test_the_command_line_refuses_an_administrator_class_device_role(monkeypatch, capsys):
+def test_the_command_line_refuses_an_administrator_class_device_role(monkeypatch, capsys, pg_store):
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     ap, _ = cli._build_parser()
     assert cli._enterprise_devices(ap.parse_args(["enterprise", "devices", "--role", "web=administrator"])) == 1
@@ -989,7 +999,7 @@ def test_a_custom_user_role_with_devices_alerts_cannot_switch_the_security_alert
     assert c.patch("/api/alerts", headers=h, json={"types": {"finished": True}}).status_code == 200
 
 
-def test_a_device_role_cannot_be_made_administrator_class_afterwards():
+def test_a_device_role_cannot_be_made_administrator_class_afterwards(pg_store):
     """The refuter's R4: cli_role=helper, then `update_role` added devices.paired RW: no refusal (E8b)."""
     rbac.create_role("helper", "Helper", {}, {"spools.inventory": rbac.RO})
     policy.save_policy(_pol(devices={"cli_role": "helper"}))
@@ -999,7 +1009,7 @@ def test_a_device_role_cannot_be_made_administrator_class_afterwards():
     rbac.update_role("helper", functions={"spools.inventory": rbac.RW})        # a non-admin change stays allowed
 
 
-def test_an_unknown_device_role_is_refused_and_cannot_be_created_admin_class_later():
+def test_an_unknown_device_role_is_refused_and_cannot_be_created_admin_class_later(pg_store):
     """The refuter's R5: web_role="future" (no such role) was accepted; creating `future` with system.settings RW
     afterwards left an administrator-class web role."""
     admins = [{"id": "u1", "username": "boss", "role": "administrator", "active": True}]

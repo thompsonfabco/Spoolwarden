@@ -342,13 +342,15 @@ def test_ldap_sync_route_checks_outside_the_transaction_then_applies_under_the_g
     seen: dict[str, object] = {}
     checked = [({"id": UID, "username": "dora"}, None)]
 
-    def fake_check(pol):
+    def fake_check(pol, *, credential=None):
         seen["opens_during_check"] = list(env.store.setup_code_opens())
+        seen["check_credential"] = credential
         return checked
 
-    def fake_apply(pol, got, *, confirm=False, expected_gone=None, tx=None):
+    def fake_apply(pol, got, *, confirm=False, expected_gone=None, tx=None, credential=None):
         seen["checked"] = got
         seen["tx"] = tx
+        seen["apply_credential"] = credential
         return {"checked": 1, "gone": 1, "disabled": 0, "stopped": False, "removed": 1, "gone_ids": [UID]}
 
     monkeypatch.setattr(scheduler, "ldap_sync_check", fake_check)
@@ -359,6 +361,8 @@ def test_ldap_sync_route_checks_outside_the_transaction_then_applies_under_the_g
     assert seen["opens_during_check"] == []               # no transaction open while the directory is asked
     assert seen["checked"] is checked
     assert seen["tx"] is env.store.write_txs()[0]
+    assert isinstance(seen["check_credential"], dict) and seen["check_credential"].get("code") == CODE
+    assert seen["apply_credential"] == seen["check_credential"]
     # the grant is checked (read) after the directory phase, then the one write transaction opens
     assert [o[0] for o in env.store.setup_code_opens()] == ["read", "write"]
 
@@ -366,7 +370,7 @@ def test_ldap_sync_route_checks_outside_the_transaction_then_applies_under_the_g
 def test_ldap_sync_route_refuses_when_the_grant_lapsed_during_the_checks(env, monkeypatch):
     applied: list[object] = []
 
-    def fake_check(pol):
+    def fake_check(pol, *, credential=None):
         env.store.valid = set()                           # the 60 s ran out while the directory answered
         return []
 
@@ -381,26 +385,45 @@ def test_ldap_sync_route_refuses_when_the_grant_lapsed_during_the_checks(env, mo
 
 
 def _ldap_user(uid: str, name: str, role: str = "viewer") -> dict:
-    return {"id": uid, "username": name, "source": "ldap", "active": True, "role": role}
+    return {
+        "id": uid,
+        "username": name,
+        "source": "ldap",
+        "issuer": "ldap:dc.example.test",
+        "subject": f"uid={name},dc=example,dc=test",
+        "active": True,
+        "role": role,
+    }
 
 
 POL = {"toggles": {"ldap_sso": True}, "ldap": {}}
 
 
 def test_ldap_sync_apply_writes_in_the_given_tx(env, monkeypatch):
+    from filament_kit.enterprise.auth import helper_client
+
+    dora = _ldap_user(UID, "dora")
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    monkeypatch.setattr(scheduler.users, "get_user", lambda uid, **kw: dora if uid == UID else None)
     monkeypatch.setattr(scheduler.users, "update_user", lambda *a, **kw: None)
     tx = SimpleNamespace(kind="setup_code", read_only=False)
-    res = scheduler.ldap_sync_apply(POL, [(_ldap_user(UID, "dora"), None)], tx=tx)
+    res = scheduler.ldap_sync_apply(POL, [(dora, None)], tx=tx)
     assert res["removed"] == 1
     names = {c[0] for c in env.db if c[1] is tx}
     assert {"note_set", "revocation_note", "marker_delete_prefix", "revoke_user"} <= names
     assert env.store.other_handles() == []
 
 
-def test_ldap_sync_apply_records_a_user_error_and_goes_on(env, monkeypatch):
+def test_ldap_sync_apply_records_a_user_error_and_goes_on(env, monkeypatch, caplog):
+    from filament_kit.enterprise.auth import helper_client
+
     a = _ldap_user("usr_aaaa", "anna")
     b = _ldap_user("usr_bbbb", "bert")
+    by_id = {"usr_aaaa": a, "usr_bbbb": b}
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    monkeypatch.setattr(scheduler.users, "get_user", lambda uid, **kw: by_id.get(uid))
     monkeypatch.setattr(scheduler.users, "update_user", lambda *x, **kw: None)
+    monkeypatch.setattr(scheduler.rbac, "get_role", lambda role, **kw: {"id": role})
 
     def is_admin_role(role):
         if role == "boom":
@@ -409,19 +432,28 @@ def test_ldap_sync_apply_records_a_user_error_and_goes_on(env, monkeypatch):
 
     monkeypatch.setattr(scheduler.rbac, "is_admin_role", is_admin_role)
     tx = SimpleNamespace(kind="setup_code", read_only=False)
-    checked = [(a, {"active": True, "role": "boom"}), (b, None)]
-    res = scheduler.ldap_sync_apply(POL, checked, tx=tx)
+    pol = {"toggles": {"ldap_sso": True}, "ldap": {"group_map": {"boom-grp": "boom"}}}
+    checked = [(a, {"active": True, "groups": ["boom-grp"]}), (b, None)]
+    res = scheduler.ldap_sync_apply(pol, checked, tx=tx)
     assert res["removed"] == 1
-    failed = [e for e in env.events if e[0] == "enterprise.user_changed"
+    assert "usr_aaaa" in caplog.text and "role lookup failed" in caplog.text
+    failed = [e[1]["id"] for e in env.events if e[0] == "enterprise.user_changed"
               and (e[2] or {}).get("action") == "ldap_sync_apply_failed"]
-    assert [e[1]["id"] for e in failed] == ["anna"]
-    assert [c[2] for c in env.db if c[0] == "revoke_user" and c[1] is tx] == [("usr_bbbb",)]
+    assert failed == ["anna"]
+    # apply_ldap_changes catches per-user role errors and returns result='failed', so ldap_sync_apply
+    # revokes that user's sessions as well (fail-safe) and continues processing bert (usr_bbbb).
+    assert [c[2] for c in env.db if c[0] == "revoke_user" and c[1] is tx] == [("usr_aaaa",), ("usr_bbbb",)]
 
 
 def test_ldap_sync_apply_after_a_database_error_goes_on_and_raises_at_the_end(env, monkeypatch):
+    from filament_kit.enterprise.auth import helper_client
+
     a = _ldap_user("usr_aaaa", "anna")
     b = _ldap_user("usr_bbbb", "bert")
+    by_id = {"usr_aaaa": a, "usr_bbbb": b}
     updated: list[str] = []
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    monkeypatch.setattr(scheduler.users, "get_user", lambda uid, **kw: by_id.get(uid))
     monkeypatch.setattr(scheduler.users, "update_user", lambda uid, **kw: updated.append(uid))
     env.revoke_raises = PermissionDenied("not permitted")
     env.raise_on = {"revocation_note"}                    # the first in-tx revocation fails; the note_set before it works

@@ -134,7 +134,7 @@ def test_inactive_account_refused():
 
 @pytest.mark.parametrize("source", ["ldap", "saml", "oidc", "scim"])
 def test_non_local_sources_never_require_or_offer_local_second_factors(source: str):
-    """R10: non-local accounts always have min_factors=1 and never get local 2FA or enrol_factor."""
+    """Non-local accounts always have min_factors=1 and never get local 2FA or enrol_factor."""
     acct = _account(source=source, admin_class=False, credential_types=frozenset({"token_p"}))
     req = policy_eval.requirements(acct, {}, _client(), second_factor_required_flag=True, registered_providers=_providers())
     assert req.min_factors == 1

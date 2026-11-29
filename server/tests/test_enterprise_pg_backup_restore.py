@@ -529,7 +529,7 @@ def test_b05_policy_matches_perms_table_for_enterprise_files():
 
 
 def test_b07_from_daily_reads_config_xml_only_host(kit_env, tmp_path):
-    xml_cfg = statexml.dumps({"modules": {"spoolman": True, "server": True, "web": True}}, "config")
+    xml_cfg = statexml.dumps("config", {"modules": {"spoolman": True, "server": True, "web": True}})
     tar_path = tmp_path / "2026-11-29.tar.gz"
     with tarfile.open(tar_path, "w:gz") as tf:
         ti = tarfile.TarInfo("etc/filament-kit/config.xml")

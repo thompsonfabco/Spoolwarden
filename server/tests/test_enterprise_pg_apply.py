@@ -173,6 +173,7 @@ def test_execute_enterprise_db_on_local_provisions_migrates_imports_and_writes_d
     migrated: list[tuple] = []
     bootstrapped: list[int] = []
 
+    monkeypatch.setattr(cluster, "distro_default_major", lambda **kw: 16)
     monkeypatch.setattr(cluster, "run_bootstrap", lambda port, **kw: bootstrapped.append(port))
     monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: migrated.append(kw) or (4, 12))
 
@@ -231,9 +232,12 @@ def test_execute_enterprise_db_on_remote_writes_remote_dropins(tmp_path, monkeyp
             "[Service]\nPrivateNetwork=no\nIPAddressDeny=any\nIPAddressAllow=10.20.0.15/32\n"
         ),
     }
+    import filament_kit.enterprise.store as ent_store
+
     seen_cfg: list[dict] = []
     fake_remote_mod = SimpleNamespace(render_remote_dropins=lambda cfg: seen_cfg.append(cfg) or fake_dropins)
     monkeypatch.setitem(sys.modules, "filament_kit.enterprise.store.remote", fake_remote_mod)
+    monkeypatch.setattr(ent_store, "remote", fake_remote_mod, raising=False)
     monkeypatch.setattr(cluster, "migrate_and_import_events", lambda **kw: (4, 0))
 
     runner = FakeRunner()

@@ -667,6 +667,8 @@ def _etc_and_state_names() -> dict[str, list[str]]:
 # Names the code builds in those folders that the table needs no entry for, with the reason
 NOT_WRITTEN = {
     "etc/filament-kit-station": "the weigh station's own folder beside the settings folder (root:station 0750)",
+    "etc/enterprise/session_seals.xml": "unlinked only by backup_io.remove_legacy_enterprise_sessions, never written",
+    "state/enterprise/sessions.xml": "unlinked only by backup_io.remove_legacy_enterprise_sessions, never written",
 }
 
 

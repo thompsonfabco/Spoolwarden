@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, config, events, pairing, setup_code, setup_helper
+from filament_kit import apply, config, event_sink, events, pairing, setup_code, setup_helper
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 
@@ -42,14 +42,15 @@ def test_module_off_subprocess_never_imports_psycopg_or_connects_to_pg(tmp_path)
     script = r"""
 import json, sys
 from starlette.testclient import TestClient
-from filament_kit import api, config, events, modules
+from filament_kit import api, config, events, modules, pairing
 
 config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
 assert "enterprise" not in modules.enabled(config.load())
 
+tok = pairing.redeem_code(pairing.issue("test-hub").code)
 app = api.create_app()
 c = TestClient(app)
-r_hub = c.get("/api/hub")
+r_hub = c.get("/api/hub", headers={"Authorization": f"Bearer {tok}"})
 r_info = c.get("/api/info")
 ev = events.write("hub.started", {"type": "hub"}, {"type": "hub"})
 read_back = events.read()
@@ -107,10 +108,11 @@ def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cl
     script = r"""
 import sys
 from starlette.testclient import TestClient
-from filament_kit import api, config, events
+from filament_kit import api, config, events, pairing
 config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
+tok = pairing.redeem_code(pairing.issue("test-hub").code)
 c = TestClient(api.create_app())
-assert c.get("/api/hub").status_code == 200
+assert c.get("/api/hub", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
 assert c.get("/api/info").json()["enterprise"]["enabled"] is False
 events.write("hub.started", {"type": "hub"}, {"type": "hub"})
 assert "psycopg" not in sys.modules
@@ -133,7 +135,7 @@ def test_module_off_apply_plan_has_zero_pg_actions_packages_or_units(tmp_path, m
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False, "server": True, "spoolman": True}})
+    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True}})
 
     actions = apply.plan(config.load())
     kinds = {a.kind for a in actions}
@@ -159,12 +161,22 @@ def test_module_off_store_reply_events_remains_intact(tmp_path, monkeypatch):
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
     setup_code.write("13572468")
     setup_helper._REPLY_EVENTS.clear()
+    event_sink.set_sink(None)
 
-    reply = setup_helper.handle({"op": "check", "code": "13572468", "client": "loopback"})
+    reply = setup_helper.handle({
+        "op": "key_set",
+        "code": "13572468",
+        "client": "loopback",
+        "key": "sk-ant-test-12345678",
+    })
     assert reply.get("ok") is True
     assert reply.get("events"), "Enterprise-OFF helper reply must still carry base-install reply events"
 
-    setup_helper.store_reply_events(reply)
+    event_sink.set_sink(event_sink.StoreSink())
+    try:
+        setup_helper.store_reply_events(reply)
+    finally:
+        event_sink.set_sink(None)
     stored = events.read()["events"]
-    assert any(ev["kind"] == "auth.setup_code_used" for ev in stored), stored
+    assert any(ev["kind"] == "settings.changed" for ev in stored), stored
     assert list((tmp_path / "state" / "events").glob("????-??.xml"))

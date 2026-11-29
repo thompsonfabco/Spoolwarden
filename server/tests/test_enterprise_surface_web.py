@@ -34,7 +34,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, event_sink, modules, web_access
+from filament_kit import config, event_sink, modules, storage, web_access
 from filament_kit.enterprise import store as ent_store
 from filament_kit.enterprise.sessions import SESSION_COOKIE
 from filament_kit.enterprise.store import break_glass
@@ -145,12 +145,15 @@ class _FakeTools:
         return self._cfg
 
     def storage_list(self):
-        loc = SimpleNamespace(name="Rack 1", fill="any", type="shelf", limit=None)
-        return SimpleNamespace(
-            locations=[loc],
-            sealed_location=lambda: loc,
-            choosable=lambda: ["Rack 1"],
-        )
+        return storage.Storage([
+            storage.Location(
+                name="Rack 1",
+                fill=storage.ANY,
+                overflow=True,
+                default_overflow=True,
+                sealed=True,
+            )
+        ])
 
     def find_spools(self, *a, **kw):
         return {"matches": 0, "spools": []}
@@ -311,8 +314,8 @@ def test_web_app_enterprise_login_required_uses_sw_web_r_and_respects_break_glas
         web_app.enterprise_login_required()
 
     # Module off returns False without touching store
-    seen_procs.clear()
     config.save({"modules": {"server": True, "web": True}})
+    seen_procs.clear()
     assert web_app.enterprise_login_required() is False
     assert seen_procs == []
 

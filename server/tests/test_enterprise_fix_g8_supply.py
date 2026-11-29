@@ -25,7 +25,7 @@ from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
 from filament_kit import apply, cli, config, event_sink, events, health, hub_view, setup_helper, status, watch
-from filament_kit.enterprise import acme_client, oidc_auth, policy, saml_auth, siem
+from filament_kit.enterprise import acme_client, oidc_auth, policy, saml_auth, siem, users
 
 ROOT = Path(__file__).resolve().parents[2]
 REQS = ROOT / "server" / "filament_kit" / "enterprise-requirements.txt"
@@ -226,29 +226,32 @@ def _req(cfg) -> str:
     return saml_auth.build_authn_request(cfg)[1]
 
 
-def test_saml_a_valid_assertion_signature_is_accepted(idp):
+def test_saml_a_valid_assertion_signature_is_accepted(idp, pg_store):
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed = _signed(_assertion(rid, "ext-alice", "a1", groups=("admins",)), idp, "a1")
     info = saml_auth.process_acs_response(_b64(_response(rid, signed)), cfg)
-    assert info["external_id"] == f"{IDP}|ext-alice" and info["role"] == "administrator"
+    assert info["issuer"] == IDP and info["subject"] == "ext-alice"
+    assert info["groups"] == ["admins"]
+    assert users.federated_role_for_groups(cfg, info["groups"]) == "administrator"
 
 
-def test_saml_a_valid_response_signature_is_accepted(idp):
+def test_saml_a_valid_response_signature_is_accepted(idp, pg_store):
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed = _signed(_response(rid, _assertion(rid, "ext-bob", "a2")), idp, "resp_1")
-    assert saml_auth.process_acs_response(_b64(signed), cfg)["external_id"] == f"{IDP}|ext-bob"
+    info = saml_auth.process_acs_response(_b64(signed), cfg)
+    assert info["issuer"] == IDP and info["subject"] == "ext-bob"
 
 
-def test_saml_an_unsigned_response_is_refused(idp):
+def test_saml_an_unsigned_response_is_refused(idp, pg_store):
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     with pytest.raises(saml_auth.SamlError, match="signature"):
         saml_auth.process_acs_response(_b64(_response(rid, _assertion(rid, "ext-alice", "a3"))), cfg)
 
 
-def test_saml_a_signature_of_another_key_is_refused(idp):
+def test_saml_a_signature_of_another_key_is_refused(idp, pg_store):
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed = _signed(_assertion(rid, "ext-alice", "a4"), _keypair(), "a4")
@@ -256,7 +259,7 @@ def test_saml_a_signature_of_another_key_is_refused(idp):
         saml_auth.process_acs_response(_b64(_response(rid, signed)), cfg)
 
 
-def test_saml_a_changed_signed_assertion_is_refused(idp):
+def test_saml_a_changed_signed_assertion_is_refused(idp, pg_store):
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed = _signed(_assertion(rid, "ext-alice", "a5"), idp, "a5").replace("ext-alice", "ext-mallory")
@@ -265,7 +268,7 @@ def test_saml_a_changed_signed_assertion_is_refused(idp):
 
 
 @pytest.mark.parametrize("alg,digest", [("rsa-sha1", "sha1"), ("rsa-sha256", "sha1"), ("rsa-sha1", "sha256")])
-def test_saml_a_sha1_signature_or_digest_is_refused(idp, alg, digest):
+def test_saml_a_sha1_signature_or_digest_is_refused(idp, alg, digest, pg_store):
     """A genuine signature by the IdP's own key, made with SHA-1: weak, so refused."""
     cfg = _cfg(idp[0])
     rid = _req(cfg)
@@ -287,7 +290,7 @@ def _with_signature_method(signed: str, algorithm: str, value: bytes | None) -> 
 
 
 @pytest.mark.parametrize("algorithm", ["http://www.w3.org/2001/04/xmldsig-more#hmac-sha256", "none", ""])
-def test_saml_an_hmac_or_no_algorithm_is_refused(idp, algorithm):
+def test_saml_an_hmac_or_no_algorithm_is_refused(idp, algorithm, pg_store):
     """HMAC keyed with the IdP's public certificate (key confusion), an unknown "none" and an empty algorithm."""
     cfg = _cfg(idp[0])
     rid = _req(cfg)
@@ -306,7 +309,7 @@ def _refused_as_wrapped(b64: str, cfg: dict) -> None:
         saml_auth.process_acs_response(b64, cfg)
 
 
-def test_saml_wrapping_a_duplicated_assertion_is_refused(idp):
+def test_saml_wrapping_a_duplicated_assertion_is_refused(idp, pg_store):
     cfg = _cfg(idp[0])
     for evil_first in (True, False):
         rid = _req(cfg)
@@ -316,7 +319,7 @@ def test_saml_wrapping_a_duplicated_assertion_is_refused(idp):
         _refused_as_wrapped(_b64(_response(rid, evil + signed if evil_first else signed + evil)), cfg)
 
 
-def test_saml_wrapping_a_moved_assertion_is_refused(idp):
+def test_saml_wrapping_a_moved_assertion_is_refused(idp, pg_store):
     """The signed assertion moved into samlp:Extensions, an unsigned one where the SP looks."""
     cfg = _cfg(idp[0])
     rid = _req(cfg)
@@ -325,7 +328,7 @@ def test_saml_wrapping_a_moved_assertion_is_refused(idp):
     _refused_as_wrapped(_b64(_response(rid, evil, extensions=signed)), cfg)
 
 
-def test_saml_wrapping_an_assertion_with_the_signed_id_is_refused(idp):
+def test_saml_wrapping_an_assertion_with_the_signed_id_is_refused(idp, pg_store):
     """An unsigned assertion carrying the signed one's ID, before it."""
     cfg = _cfg(idp[0])
     rid = _req(cfg)
@@ -334,7 +337,7 @@ def test_saml_wrapping_an_assertion_with_the_signed_id_is_refused(idp):
     _refused_as_wrapped(_b64(_response(rid, evil + signed)), cfg)
 
 
-def test_saml_wrapping_a_signed_response_inside_an_unsigned_one_is_refused(idp):
+def test_saml_wrapping_a_signed_response_inside_an_unsigned_one_is_refused(idp, pg_store):
     cfg = _cfg(idp[0])
     rid = _req(cfg)
     signed_resp = _signed(_response(rid, _assertion(rid, "ext-alice", "a11")), idp, "resp_1")
@@ -344,7 +347,7 @@ def test_saml_wrapping_a_signed_response_inside_an_unsigned_one_is_refused(idp):
     _refused_as_wrapped(_b64(outer), cfg)
 
 
-def test_saml_an_encrypted_and_a_plain_assertion_together_are_refused(idp):
+def test_saml_an_encrypted_and_a_plain_assertion_together_are_refused(idp, pg_store):
     """Counted before anything is decrypted: an EncryptedAssertion next to a signed plain one."""
     cfg = _cfg(idp[0])
     rid = _req(cfg)
@@ -390,9 +393,11 @@ def test_ldap_service_bind_search_and_user_bind_with_the_real_library(real_ldap)
     from filament_kit.enterprise import ldap_auth
     info = ldap_auth.authenticate_ldap("alice", "alice-pw", dict(LDAP_CFG), bind_pw="svc-pw")
     # keyed on the directory plus the DN (F-120)
-    assert info["external_id"] == "ldap:dc.corp.example|uid=alice,ou=people,dc=corp,dc=example"
+    assert info["issuer"] == "ldap:dc.corp.example" and info["subject"] == "uid=alice,ou=people,dc=corp,dc=example"
     assert info["dn"] == "uid=alice,ou=people,dc=corp,dc=example"
-    assert info["role"] == "administrator" and info["email"] == "alice@corp.example"
+    assert info["groups"] == ["cn=admins,dc=corp,dc=example"]
+    assert users.federated_role_for_groups(LDAP_CFG, info["groups"]) == "administrator"
+    assert info["email"] == "alice@corp.example"
     assert [c.user for c in real_ldap] == ["cn=svc,dc=corp,dc=example", "uid=alice,ou=people,dc=corp,dc=example"]
 
 
@@ -655,7 +660,7 @@ def _no_dns(host):
     raise AssertionError(f"a name lookup for {host}")
 
 
-def test_ldap_on_with_host_10_1_2_3_allows_10_1_2_3_and_never_any(tmp_path, monkeypatch):
+def test_ldap_on_with_host_10_1_2_3_allows_10_1_2_3_and_never_any(tmp_path, monkeypatch, pg_store):
     """The reviewer's case through the apply step itself: before, the drop-in said IPAddressAllow=any."""
     policy.save_policy(_pol(toggles={"ldap_sso": True}, ldap={"url": "ldaps://10.1.2.3:636"}))
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
@@ -705,7 +710,7 @@ def test_with_an_egress_proxy_only_the_proxy_and_ldap_are_allowed():
     assert re.search(r"^IPAddressAllow=(.*)$", text, re.M)[1].split() == ["10.1.2.3", "192.0.2.10"] and not notes
 
 
-def test_the_egress_proxy_is_a_policy_field_checked_and_kept():
+def test_the_egress_proxy_is_a_policy_field_checked_and_kept(pg_store):
     egress = _egress()
     saved = policy.save_policy(_pol(network={"egress_proxy": "proxy.corp:3128"}))
     assert saved["network"]["egress_proxy"] == "proxy.corp:3128"
@@ -717,7 +722,7 @@ def test_the_egress_proxy_is_a_policy_field_checked_and_kept():
     assert egress.parse_proxy("[2001:db8::5]:8080") == ("2001:db8::5", 8080)
 
 
-def test_a_saved_change_of_the_endpoints_starts_the_apply_that_rewrites_the_drop_in(env):  # noqa: F811
+def test_a_saved_change_of_the_endpoints_starts_the_apply_that_rewrites_the_drop_in(env, pg_store):  # noqa: F811
     applied = env
     setup_helper._enterprise_policy_set({"toggles": {"ldap_sso": True}, "ldap": {"url": "ldaps://10.1.2.3"}})
     assert applied == [True]
@@ -762,7 +767,7 @@ def test_a_proxy_that_refuses_connect_is_a_failed_connection():
         egress.create_connection(("203.0.113.7", 443), 5, proxy=("127.0.0.1", px.port))
 
 
-def test_create_connection_reads_the_saved_proxy(monkeypatch):
+def test_create_connection_reads_the_saved_proxy(monkeypatch, pg_store):
     egress = _egress()
     px = _Proxy()
     policy.save_policy(_pol(network={"egress_proxy": f"{PROXY_IP}:{px.port}"}))
@@ -772,7 +777,7 @@ def test_create_connection_reads_the_saved_proxy(monkeypatch):
 
 
 @pytest.mark.parametrize("module", [oidc_auth, acme_client, siem])
-def test_the_https_clients_connect_through_egress(module, monkeypatch):
+def test_the_https_clients_connect_through_egress(module, monkeypatch, pg_store):
     egress = _egress()
     seen = []
 
@@ -787,7 +792,7 @@ def test_the_https_clients_connect_through_egress(module, monkeypatch):
     assert seen == [("198.51.100.7", 443)]
 
 
-def test_siem_syslog_connects_through_egress(monkeypatch):
+def test_siem_syslog_connects_through_egress(monkeypatch, pg_store):
     egress = _egress()
     seen = []
 
@@ -835,7 +840,7 @@ def _proxy_is_local(monkeypatch, port: int) -> None:
     monkeypatch.setattr(socket, "create_connection", connect)
 
 
-def test_with_a_proxy_the_clients_leave_names_to_it(monkeypatch):
+def test_with_a_proxy_the_clients_leave_names_to_it(monkeypatch, pg_store):
     """Before: every client resolved the name itself first (failing without outside DNS) and sent the proxy an IP."""
     _with_proxy()
     _no_local_dns(monkeypatch)
@@ -845,7 +850,7 @@ def test_with_a_proxy_the_clients_leave_names_to_it(monkeypatch):
     assert siem._validate_webhook_url("https://hook.example.io/in") == "hook.example.io"
 
 
-def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch):
+def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch, pg_store):
     _with_proxy()
     _no_local_dns(monkeypatch)
     with pytest.raises(oidc_auth.OidcError):
@@ -856,7 +861,7 @@ def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch):
         siem._validate_webhook_url("https://localhost/in")
 
 
-def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch):
+def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch, pg_store):
     px = _Proxy()
     _with_proxy(px.port)
     _proxy_is_local(monkeypatch, px.port)
@@ -936,7 +941,7 @@ SHORTHAND = ["127.1", "2130706433", "0x7f000001", "0177.0.0.1", "169.254.43518",
 
 
 @pytest.mark.parametrize("host", SHORTHAND)
-def test_with_a_proxy_every_address_spelling_is_still_refused(host, monkeypatch):
+def test_with_a_proxy_every_address_spelling_is_still_refused(host, monkeypatch, pg_store):
     """The refuter's inputs: the proxy would resolve them (inet_aton rules) to loopback, metadata or private
     addresses. Before: handed to the proxy as names, unchecked. Each client refuses them as it does without a proxy."""
     _with_proxy()
@@ -993,7 +998,7 @@ def _all_clients_refuse(host: str) -> None:
 
 @pytest.mark.parametrize("proxied", [True, False])
 @pytest.mark.parametrize("host", ["localhost..", "127.0.0.1..", "LOCALHOST...", "a..example.com"])
-def test_trailing_and_empty_dots_are_refused_by_the_clients_own_error(host, proxied, monkeypatch):
+def test_trailing_and_empty_dots_are_refused_by_the_clients_own_error(host, proxied, monkeypatch, pg_store):
     """Before: one trailing dot was dropped, so `localhost..` reached the proxy as `localhost.` (its own loopback);
     without a proxy the name lookup raised UnicodeError instead of the client's error."""
     if proxied:
@@ -1004,7 +1009,7 @@ def test_trailing_and_empty_dots_are_refused_by_the_clients_own_error(host, prox
 
 @pytest.mark.parametrize("proxied", [True, False])
 @pytest.mark.parametrize("host", EMBEDDED)
-def test_ipv6_carrying_a_private_or_loopback_ipv4_is_refused(host, proxied, monkeypatch):
+def test_ipv6_carrying_a_private_or_loopback_ipv4_is_refused(host, proxied, monkeypatch, pg_store):
     """IPv4-compatible, NAT64, 6to4, Teredo and mapped forms whose embedded IPv4 is loopback, private or link-local;
     before, the compatible, NAT64, 6to4 and Teredo forms were accepted by all four clients in both modes."""
     if proxied:

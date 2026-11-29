@@ -107,13 +107,18 @@ def _pol(**over) -> dict:
 
 
 def _enable_enterprise_cfg(monkeypatch, tmp_path, *, enabled: bool = True, keep_days: int = 400) -> None:
-    etc = tmp_path / "etc"
+    etc = config.paths().etc
     state = tmp_path / "state"
+    backups = tmp_path / "backups"
+    opt = tmp_path / "opt"
     web = tmp_path / "web"
-    etc.mkdir(parents=True, exist_ok=True)
-    state.mkdir(parents=True, exist_ok=True)
-    web.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(config, "paths", lambda: config.Paths(etc=etc, state=state, web=web))
+    for d in (etc, state, backups, opt, web):
+        d.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        config,
+        "paths",
+        lambda: config.Paths(etc=etc, state=state, backups=backups, opt=opt, web=web),
+    )
     cfg = config._merge(
         config.DEFAULTS,
         {"modules": {"enterprise": enabled}, "events": {"keep_days": keep_days}},
@@ -502,6 +507,7 @@ def test_rate_limit_in_memory_buckets():
 
 def test_f070_ldap_sync_snapshot_confirm_refuses_additional_missing_users(monkeypatch):
     from filament_kit.enterprise import ldap_auth
+    from filament_kit.enterprise.auth import helper_client
 
     pol = _pol(toggles={"ldap_sso": True}, ldap={"url": "ldaps://dc.example.test", "sync_interval_s": 3600})
     user_list = [
@@ -512,8 +518,10 @@ def test_f070_ldap_sync_snapshot_confirm_refuses_additional_missing_users(monkey
     disabled_calls: list[str] = []
     snapshot_store: dict[str, set[str] | None] = {"ids": None}
 
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
     monkeypatch.setattr(secrets_store, "get_config_secret", lambda name, **kw: "")
     monkeypatch.setattr(users, "list_users", lambda **kw: list(user_list))
+    monkeypatch.setattr(users, "get_user", lambda uid, **kw: next((u for u in user_list if u["id"] == uid), None))
     monkeypatch.setattr(users, "update_user", lambda uid, **kw: disabled_calls.append(uid))
     monkeypatch.setattr(sessions, "revoke_user_sessions", lambda uid, **kw: 0)
     monkeypatch.setattr(scheduler, "_save_gone_snapshot", lambda ids: snapshot_store.__setitem__("ids", set(ids) if ids else None))

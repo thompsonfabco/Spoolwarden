@@ -381,7 +381,7 @@ def test_pg_run_maintenance_retention_siem_guard_cleanup_analyze_and_drill(
 ) -> None:
     """Prove full run_maintenance() against PostgreSQL:
     - drains root spool;
-    - ensures future partitions via ops.partition_ensure();
+    - ensures future partitions via render.ensure_partitions();
     - enforces effective §6.3 audit_keep_days (>= 365) and SIEM lag guard;
     - drops old partition in one tx (prune_log + chain_head anchor + DETACH + DROP + audit.pruned);
     - keeps recent (< 365 days) partitions;
