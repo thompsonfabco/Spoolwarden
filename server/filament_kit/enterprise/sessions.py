@@ -105,6 +105,7 @@ def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict], list[dict]]
                 "sliding_s": int(el.attrib.get("sliding_s", str(DEFAULTS["sessions"]["client_sliding_s"]))),
                 "saml_name_id": el.attrib.get("saml_name_id", ""),
                 "saml_session_index": el.attrib.get("saml_session_index", ""),
+                "oidc_sid": el.attrib.get("oidc_sid", ""),
                 "must_change_password": _parse_bool_attr(el.attrib.get("must_change_password", "0")),
                 "mfa_enrolled": _parse_bool_attr(el.attrib.get("mfa_enrolled", "0")),
                 "mfa_enroll_required": _parse_bool_attr(el.attrib.get("mfa_enroll_required", "false")),
@@ -126,6 +127,7 @@ def _parse_sessions_xml(raw: bytes) -> tuple[list[dict], list[dict], list[dict]]
                 "auth_method": el.attrib.get("auth_method", ""),
                 "saml_name_id": el.attrib.get("saml_name_id", ""),
                 "saml_session_index": el.attrib.get("saml_session_index", ""),
+                "oidc_sid": el.attrib.get("oidc_sid", ""),
             }
         )
 
@@ -176,6 +178,7 @@ def _render_sessions_xml(
             f"sliding_s={quoteattr(str(int(s['sliding_s'])))} "
             f"saml_name_id={quoteattr(_strip_ctrl(s.get('saml_name_id', '')))} "
             f"saml_session_index={quoteattr(_strip_ctrl(s.get('saml_session_index', '')))} "
+            f"oidc_sid={quoteattr(_strip_ctrl(s.get('oidc_sid', '')))} "
             f"must_change_password={quoteattr('1' if s.get('must_change_password') else '0')} "
             f"mfa_enrolled={quoteattr('1' if s.get('mfa_enrolled') else '0')} "
             f"mfa_enroll_required={quoteattr('true' if s.get('mfa_enroll_required') else 'false')}/>"
@@ -193,7 +196,8 @@ def _render_sessions_xml(
             f"expires_at={quoteattr(repr(float(p['expires_at'])))} "
             f"auth_method={quoteattr(_strip_ctrl(p.get('auth_method', '')))} "
             f"saml_name_id={quoteattr(_strip_ctrl(p.get('saml_name_id', '')))} "
-            f"saml_session_index={quoteattr(_strip_ctrl(p.get('saml_session_index', '')))}/>"
+            f"saml_session_index={quoteattr(_strip_ctrl(p.get('saml_session_index', '')))} "
+            f"oidc_sid={quoteattr(_strip_ctrl(p.get('oidc_sid', '')))}/>"
         )
     for c in mfa_challenges:
         lines.append(
@@ -223,6 +227,7 @@ def create_session(
     *,
     saml_name_id: str = "",
     saml_session_index: str = "",
+    oidc_sid: str = "",
     must_change_password: bool | None = None,
     mfa_enrolled: bool | None = None,
     mfa_enroll_required: bool = False,
@@ -231,7 +236,8 @@ def create_session(
     """Create a new browser or client session and return `(raw_token, session_dict)`.
 
     A client session of an SSO sign-in (`auth_method` saml/oidc/ldap, or `sso_lifetime=True`) takes the policy's
-    `sso_client_sliding_s`/`sso_client_abs_s` lifetimes.
+    `sso_client_sliding_s`/`sso_client_abs_s` lifetimes. `oidc_sid` is the OpenID provider's session id (the ID
+    token's `sid`), so a back-channel logout for that session ends this one (`revoke_sessions_by_oidc`).
     """
     if kind not in ("browser", "client"):
         raise SessionError(f"Invalid session kind: {kind!r}")
@@ -281,6 +287,7 @@ def create_session(
         "sliding_s": sliding_s,
         "saml_name_id": _strip_ctrl(saml_name_id),
         "saml_session_index": _strip_ctrl(saml_session_index),
+        "oidc_sid": _strip_ctrl(oidc_sid),
         "must_change_password": must_chg,
         "mfa_enrolled": mfa_enr,
         "mfa_enroll_required": bool(mfa_enroll_required),
@@ -473,6 +480,31 @@ def revoke_sessions_by_saml(name_id: str, session_index: str = "") -> int:
     return len(gone)
 
 
+def revoke_sessions_by_oidc(user_id: str = "", sid: str = "") -> int:
+    """Revoke what an OpenID Connect back-channel logout names: with `sid` the sessions (browser and client) and
+    pending PKCE codes of that provider session, limited to `user_id` when the token also named its subject, plus
+    that user's sessions stored without any provider sid (they cannot be told apart, so they end too); with only
+    `user_id` every session of that user. Returns the count of sessions removed."""
+    if not sid:
+        return revoke_user_sessions(user_id) if user_id else 0
+    path = _sessions_path()
+    with _locked_file(path):
+        sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
+
+        def _named(rec: dict) -> bool:
+            if user_id and rec.get("user_id") != user_id:
+                return False
+            return rec.get("oidc_sid") == sid or (bool(user_id) and not rec.get("oidc_sid"))
+
+        kept = [s for s in sessions if not _named(s)]
+        kept_pkce = [p for p in pkce_codes if not _named(p)]
+        gone = [s["id"] for s in sessions if _named(s)]
+        if gone or len(kept_pkce) != len(pkce_codes):
+            _write_atomic(path, _render_sessions_xml(kept, kept_pkce, mfa_challenges), 0o640)
+    _forget_seals(gone)
+    return len(gone)
+
+
 def clear_must_change_password(user_id: str) -> None:
     """Clear `must_change_password` on all active sessions for `user_id`."""
     path = _sessions_path()
@@ -572,11 +604,13 @@ def create_pkce_code(
     auth_method: str = "",
     saml_name_id: str = "",
     saml_session_index: str = "",
+    oidc_sid: str = "",
 ) -> str:
     """Create a 120-second single-use PKCE authorization code bound to `code_challenge` (S256).
 
     `auth_method` is how the user signed in; with a SAML sign-in the NameID and SessionIndex are carried into the
-    client session the code is exchanged for, so SAML single logout also ends it.
+    client session the code is exchanged for, so SAML single logout also ends it; with an OIDC sign-in the provider's
+    session id (`oidc_sid`) is carried the same way, for back-channel logout.
     """
     if not code_challenge or not isinstance(code_challenge, str):
         raise SessionError("code_challenge is required")
@@ -597,6 +631,7 @@ def create_pkce_code(
         "auth_method": _strip_ctrl(auth_method),
         "saml_name_id": _strip_ctrl(saml_name_id),
         "saml_session_index": _strip_ctrl(saml_session_index),
+        "oidc_sid": _strip_ctrl(oidc_sid),
     }
 
     path = _sessions_path()
@@ -678,6 +713,7 @@ def exchange_pkce_code(
         mfa_enrolled=bool(u.get("mfa_enabled", False)),
         saml_name_id=matched.get("saml_name_id", ""),
         saml_session_index=matched.get("saml_session_index", ""),
+        oidc_sid=matched.get("oidc_sid", ""),
         sso_lifetime=matched.get("auth_method", "") in _SSO_AUTH_METHODS or u.get("source", "local") != "local",
     )
 
@@ -770,9 +806,10 @@ def consume_mfa_challenge(token: str) -> dict | None:
     return out
 
 
-# Starting an SSO sign-in guesses nothing (its pending store is capped per /64 on its own), so those buckets count
-# each address; every bucket that guards a secret counts an IPv6 client by its /64.
-_PER_ADDRESS_BUCKETS = frozenset({"saml_login", "oidc_login"})
+# Starting an SSO sign-in guesses nothing (its pending store is capped per /64 on its own), and a back-channel logout
+# carries a provider-signed token (only refused tokens are counted), so those buckets count each address; every bucket
+# that guards a secret counts an IPv6 client by its /64.
+_PER_ADDRESS_BUCKETS = frozenset({"saml_login", "oidc_login", "oidc_backchannel_logout"})
 
 
 def _rate_limit_client(ip: str, bucket: str = "") -> str:
@@ -821,6 +858,20 @@ def check_ip_rate_limit(ip: str, bucket: str, max_hits: int, window_s: int) -> i
                 for k in oldest_keys:
                     del _RATE_LIMIT_BUCKETS[k]
         return 0
+
+
+def peek_ip_rate_limit(ip: str, bucket: str, max_hits: int, window_s: int) -> int:
+    """Like `check_ip_rate_limit` but records nothing: the retry-after seconds when the bucket is already full, else 0.
+    For a route that counts only its failures (it records each one with `check_ip_rate_limit`)."""
+    if max_hits <= 0 or window_s <= 0:
+        return max(1, int(window_s or 1))
+    now = time.monotonic()
+    key = (str(bucket), _rate_limit_client(ip, str(bucket)))
+    with _RATE_LIMIT_LOCK:
+        live = [t for t in _RATE_LIMIT_BUCKETS.get(key, ()) if t > now - window_s]
+    if len(live) >= max_hits:
+        return max(1, int(math.ceil(live[0] + window_s - now)))
+    return 0
 
 
 def clear_rate_limits() -> None:

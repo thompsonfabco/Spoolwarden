@@ -891,6 +891,23 @@ function entSsoPanel(data, out) {
   const ldapSave = SW.btn(SW.t("ent_ldap_save"), { cls: "btn--primary", run: () => {
     change(ldapBox, "enterprise/ldap", ldapPayload(), () => say(ldapBox, SW.t("ent_ldap_saved"), true), [bindPw._control]);
   } });
+  // the LDAP server was renamed: its accounts are re-keyed to the directory configured now (F-120)
+  const ldapClaim = SW.btn(SW.t("ent_ldap_claim"), { cls: "btn--ghost", run: () => {
+    const oldHost = entryField({ label: SW.t("ent_ldap_claim_host"), name: "from_host", mono: true }, "ent_ldap_claim_error");
+    asking(ldapBox, "enterprise/ldap/claim", {
+      title: SW.t("ent_ldap_claim"),
+      text: SW.t("ent_ldap_claim_text"),
+      fields: [oldHost],
+      confirm: SW.t("ent_ldap_claim_confirm"),
+    }, () => ({ from_host: oldHost._control.value.trim() }),
+    (r) => say(ldapBox, SW.t("ent_ldap_claimed", { count: String((r && r.claimed || []).length) }), true));
+  } });
+  // a pass the share guard stopped (many entries look gone): the administrator checked the directory and applies it
+  const ldapConfirm = SW.btn(SW.t("ent_ldap_sync_confirm"), { cls: "btn--ghost", run: () => {
+    asking(ldapBox, "enterprise/ldap/sync", destroy("ent_ldap_sync_confirm", "ent_ldap_sync_confirm_text",
+      "ent_ldap_sync_confirm_btn"), () => ({ confirm: true }),
+    (r) => say(ldapBox, SW.t("ent_ldap_sync_done", { checked: String(r.checked || 0), removed: String(r.removed || 0) }), true));
+  } });
   const ldapTest = SW.btn(SW.t("ent_ldap_test"), { cls: "btn--ghost", run: () => coded(ldapBox, async () => {
     working(ldapBox, SW.t("common_checking"));
     const r = await api("enterprise/ldap/test", { ...ldapPayload(), code: theCode() });
@@ -966,7 +983,7 @@ function entSsoPanel(data, out) {
       h("section", { class: "card" },
         h("h2", {}, SW.t("ent_ldap_title")),
         h("div", { class: "ent__form" }, url, starttls, bindDn, bindPw, baseDn, filter, attrGroup, defaultRole),
-        h("div", { class: "ent__actions" }, ldapSave, ldapTest),
+        h("div", { class: "ent__actions" }, ldapSave, ldapTest, ldapClaim, ldapConfirm),
         ldapBox),
       h("section", { class: "card" },
         h("h2", {}, SW.t("ent_saml_title")),
@@ -1039,7 +1056,8 @@ function entCertsPanel(data, out) {
   const caStatus = data.ca_installed ? pill(true, SW.t("ent_user_active"), SW.t("ent_user_disabled")) : null;
   const caPem = SW.field({ label: SW.t("ent_cert_ca_pem"), name: "ca_pem", type: "textarea", mono: true, value: "" });
   const caBtn = SW.btn(SW.t("ent_cert_ca_save"), { cls: "btn--primary", run: () => {
-    change(caBox, "enterprise/certs/ca", { ca_pem: caPem._control.value }, () => say(caBox, SW.t("ent_cert_ca_saved"), true));
+    change(caBox, "enterprise/certs/ca", { ca_pem: caPem._control.value }, (r) => say(caBox,
+      r && r.ldap_bind_password_cleared ? SW.t("ent_cert_ca_saved_ldap_pw_cleared") : SW.t("ent_cert_ca_saved"), true));
   } });
 
   // ACME Auto-Renewal

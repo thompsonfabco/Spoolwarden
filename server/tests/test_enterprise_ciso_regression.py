@@ -363,10 +363,10 @@ def test_c3_saml_padding_oracle_uniform_error(monkeypatch):
 
 def test_c4_scim_protects_local_accounts_and_blocks_admin_assignment():
     local_u = users.create_user("local_bob", "operator", password="local-password-123")
-    with pytest.raises(scim.ScimError, match="local"):
-        scim.patch_user_from_scim(local_u["id"], {"active": False})
-    with pytest.raises(scim.ScimError, match="local"):
-        scim.delete_user_from_scim(local_u["id"])
+    # a local account is not found through SCIM at all, the same answer as an unknown id (F-085)
+    assert scim.patch_user_from_scim(local_u["id"], {"active": False}) is None
+    assert scim.delete_user_from_scim(local_u["id"]) is False
+    assert users.get_user(local_u["id"])["active"] is True
 
     with pytest.raises(scim.ScimError, match="administrator"):
         scim.create_user_from_scim(

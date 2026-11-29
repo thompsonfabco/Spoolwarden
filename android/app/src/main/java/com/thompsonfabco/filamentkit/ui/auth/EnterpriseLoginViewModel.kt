@@ -125,6 +125,7 @@ class EnterpriseLoginViewModel(
             .appendQueryParameter("code_challenge", challenge)
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("state", state)
+            .appendQueryParameter("client_type", "android")
             .build()
             .toString()
     }

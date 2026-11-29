@@ -251,6 +251,7 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
         "email": "alice@example.com",
         "role": "administrator",
         "groups": ["hub-ops", "hub-admins"],
+        "sid": "",          # the ID token's provider session id, for back-channel logout (F-042); none sent here
     }
     sent_form = urllib.parse.parse_qs(recorded[0]["data"].decode("utf-8"))
     assert sent_form["grant_type"] == ["authorization_code"]

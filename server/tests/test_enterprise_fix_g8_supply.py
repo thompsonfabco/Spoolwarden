@@ -389,7 +389,9 @@ def real_ldap(monkeypatch):
 def test_ldap_service_bind_search_and_user_bind_with_the_real_library(real_ldap):
     from filament_kit.enterprise import ldap_auth
     info = ldap_auth.authenticate_ldap("alice", "alice-pw", dict(LDAP_CFG), bind_pw="svc-pw")
-    assert info["external_id"] == "uid=alice,ou=people,dc=corp,dc=example"
+    # keyed on the directory plus the DN (F-120)
+    assert info["external_id"] == "ldap:dc.corp.example|uid=alice,ou=people,dc=corp,dc=example"
+    assert info["dn"] == "uid=alice,ou=people,dc=corp,dc=example"
     assert info["role"] == "administrator" and info["email"] == "alice@corp.example"
     assert [c.user for c in real_ldap] == ["cn=svc,dc=corp,dc=example", "uid=alice,ou=people,dc=corp,dc=example"]
 

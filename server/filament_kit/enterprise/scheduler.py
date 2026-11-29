@@ -123,21 +123,62 @@ def _check_acme_renewal(pol: dict) -> bool:
         return False
 
 
+# A pass may remove at most this share of the directory accounts it checked (at least one) for "entry gone" answers: a
+# directory that suddenly hides most entries (the bind account lost read rights, a wrong base DN) stops the removals of
+# the pass instead (X-e-02, F-070), until an administrator confirms them (`enterprise ldap-sync --confirm`, or the
+# setup page). Accounts the directory itself marks disabled are always disabled: that answer is authoritative.
+LDAP_SYNC_MAX_DISABLE_SHARE = 0.25
+
+
+def _sync_event(user: dict, action: str, role: str = "") -> None:
+    """One enterprise.user_changed event of the sync; never raises."""
+    try:
+        event_sink.emit(
+            "enterprise.user_changed",
+            {"type": "hub", "id": user.get("username") or user["id"]},
+            {"target": user.get("username") or user["id"], "action": action, "role": role},
+            actor={"type": "hub", "name": "scheduler"},
+        )
+    except Exception:  # noqa: BLE001
+        log.warning("Could not record the LDAP sync event %s of %s", action, user.get("username"))
+
+
 def _sync_ldap_users(pol: dict) -> int:
-    toggles = pol.get("toggles") or {}
+    """The scheduled pass (on while ldap_sso is on and sync_interval_s > 0); returns the count of accounts checked."""
     ldap_cfg = pol.get("ldap") or {}
     try:
         sync_interval_s = int(ldap_cfg.get("sync_interval_s") or 0)
     except (TypeError, ValueError):
         sync_interval_s = 0
-    if not (toggles.get("ldap_sso") and sync_interval_s > 0):
+    if sync_interval_s <= 0:
         return 0
+    return ldap_sync_pass(pol)["checked"]
+
+
+def ldap_sync_pass(pol: dict, *, confirm: bool = False) -> dict:
+    """One LDAP sync pass over the active directory accounts; `confirm` is an administrator's word that the removals
+    of a pass the share guard would stop are real (the leavers really left). Returns
+    {"checked", "gone", "disabled", "stopped", "removed"}: removed = accounts disabled because their entry is gone."""
+    toggles = pol.get("toggles") or {}
+    ldap_cfg = pol.get("ldap") or {}
+    out = {"checked": 0, "gone": 0, "disabled": 0, "stopped": False, "removed": 0}
+    if not toggles.get("ldap_sso"):
+        return out
 
     bind_pw = users.get_secret("ldap_bind_pw") or ""
     ca_pem = users.get_secret("ca_bundle") or ""
-    synced = 0
+    server = ldap_auth.server_identity(ldap_cfg)
+    checked: list[tuple[dict, dict | None]] = []
     for user in users.list_users():
         if user.get("source") != "ldap" or not user.get("active"):
+            continue
+        # The DN stored at sign-in ("" for a SCIM-provisioned record that holds another externalId); None when the
+        # account belongs to another directory, which this one can neither confirm nor remove: said every pass, so
+        # a renamed server is seen (claim the accounts with `enterprise ldap-claim`).
+        user_dn = users.ldap_dn(user, server)
+        if user_dn is None:
+            log.warning("Scheduled LDAP sync: %s belongs to another directory; not checked", user.get("username"))
+            _sync_event(user, "ldap_sync_other_directory")
             continue
         try:
             status = ldap_auth.sync_user_status(
@@ -145,11 +186,45 @@ def _sync_ldap_users(pol: dict) -> int:
                 ldap_cfg,
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
-                # The DN stored at sign-in; a SCIM-provisioned record may hold a non-DN externalId instead.
-                user_dn=user.get("external_id") if "=" in (user.get("external_id") or "") else "",
+                user_dn=user_dn,
             )
-            synced += 1
+        except Exception as exc:  # noqa: BLE001 - a failed check keeps the account as it is
+            log.warning("Scheduled LDAP sync could not check %s (%s); account kept", user.get("username"), exc)
+            _sync_event(user, "ldap_sync_failed")
+            continue
+        checked.append((user, status))
+
+    gone = [u for u, status in checked if status is None]
+    out.update(checked=len(checked), gone=len(gone),
+               disabled=sum(1 for _u, status in checked if status is not None and not status.get("active", False)))
+    allowed = max(1, int(LDAP_SYNC_MAX_DISABLE_SHARE * len(checked)))
+    stopped = len(gone) > allowed and not confirm
+    out["stopped"] = stopped
+    action = None
+    if stopped:
+        log.warning("LDAP sync: %d of %d entries are gone (more than %d); no account removed until confirmed",
+                    len(gone), len(checked), allowed)
+        action = f"sync_stopped:{len(gone)}/{len(checked)}"
+    elif confirm and len(gone) > allowed:
+        action = f"sync_confirmed:{len(gone)}/{len(checked)}"
+    if action:
+        try:
+            event_sink.emit(
+                "enterprise.sso_changed",
+                {"type": "hub", "id": "ldap"},
+                {"provider": "ldap", "action": action},
+                actor={"type": "hub", "name": "scheduler"},
+            )
+        except Exception:  # noqa: BLE001
+            log.warning("Could not record the LDAP sync pass event %s", action)
+
+    for user, status in checked:
+        try:
             if status is None or not status.get("active", False):
+                if status is None and stopped:
+                    continue            # "entry gone" answers of a doubtful pass wait for the confirmation
+                if status is None:
+                    out["removed"] += 1
                 try:
                     users.update_user(user["id"], active=False, disabled_by="ldap_sync", deprovision=True)
                 except Exception as exc:  # noqa: BLE001 - the sessions are revoked whatever happened
@@ -190,7 +265,7 @@ def _sync_ldap_users(pol: dict) -> int:
                         sessions.revoke_user_sessions(user["id"])
         except Exception as exc:  # noqa: BLE001
             log.warning("Scheduled LDAP sync failed for %s: %s", user.get("username"), exc)
-    return synced
+    return out
 
 
 def run_once() -> dict:

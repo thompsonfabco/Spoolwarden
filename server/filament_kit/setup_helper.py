@@ -2090,6 +2090,7 @@ def _enterprise_policy_set(req: dict) -> dict:
     cur = policy.load_policy()
     mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
     new_pol = siem.merged_policy(cur, updates)
+    fresh_bind_pw = _ldap_fresh_bind_password(req, cur, new_pol)
     try:
         siem.check_target(new_pol.get("siem") or {})
         policy.validate_policy_change(new_pol, users.list_users())
@@ -2098,12 +2099,32 @@ def _enterprise_policy_set(req: dict) -> dict:
         _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="refused",
                                changes=str(e)[:300])            # an attempted change is recorded too
         raise Refused(400, str(e)) from e
+    if fresh_bind_pw:
+        users.set_secret("ldap_bind_pw", fresh_bind_pw)
     if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
     _apply_for_egress(cur, saved)
     _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="saved",
                            changes=siem.policy_changes(cur, saved) or None)
     return {"policy": saved}
+
+
+def _ldap_fresh_bind_password(req: dict, cur: dict, new_pol: dict) -> str:
+    """F-071 at the root boundary: a change that re-targets LDAP (url, TLS settings, StartTLS, bind DN; read from the
+    merged policy, `ldap_auth.retargets`) while a bind password is stored needs a fresh one in `ldap_bind_password`,
+    whoever sends it. Returns the fresh password to store with the change ("" when none is given)."""
+    from .enterprise import ldap_auth, users
+    fresh = req.get("ldap_bind_password")
+    if fresh is not None and (not isinstance(fresh, str) or not fresh or len(fresh) > 512):
+        raise Refused(400, "ldap_bind_password must be a non-empty string", field="ldap_bind_password")
+    new_ldap = new_pol.get("ldap") or {}
+    changes = {k: new_ldap.get(k) for k in ldap_auth.TARGET_FIELDS}
+    if not fresh and ldap_auth.retargets(cur.get("ldap") or {}, changes) and users.get_secret("ldap_bind_pw"):
+        _emit_enterprise_event("enterprise.policy_changed", setting="ldap", state="refused",
+                               changes="LDAP re-target without a fresh bind password")
+        raise Refused(400, "ldap_bind_password is required when changing the LDAP server URL, TLS settings or bind DN",
+                      field="ldap_bind_password")
+    return fresh or ""
 
 
 def _resolve_enterprise_user_id(users_mod, req: dict) -> str:
@@ -2345,12 +2366,20 @@ def _multiuser_on() -> bool:
     return bool(policy.get_toggles().get("multiuser_login"))
 
 
+# Secrets that have their own op, with the rules of that op (the CA bundle clears a stored LDAP bind password, F-071;
+# the SAML SP pair and the ACME account key are made by the helper itself): the generic op never writes them.
+_DEDICATED_SECRET_OPS = {"ca_bundle": "cert_ca_bundle", "saml_sp_key": "enterprise_saml_sp_key",
+                         "saml_sp_cert": "enterprise_saml_sp_key", "acme_account_key": "cert_acme_renew"}
+
+
 def _enterprise_secret_set(req: dict) -> dict:
     """Secrets that are not certificate material (the schema refuses those, F-088); deleted only on delete: true."""
     from .enterprise import users
     name = _text(req, "name", 64, word=True)
     if name not in _ENTERPRISE_SECRETS or name in _CERT_SECRETS:
         raise Refused(400, f"unknown enterprise secret {name!r}", field="name")
+    if name in _DEDICATED_SECRET_OPS:
+        raise Refused(400, f"{name} is set only through the {_DEDICATED_SECRET_OPS[name]} op", field="name")
     demo.stop()
     try:
         if req.get("delete") is True:
@@ -2803,10 +2832,14 @@ def _cert_upload(req: dict) -> dict:
 
 
 def _cert_ca_bundle(req: dict) -> dict:
-    from .enterprise import certs
+    from .enterprise import certs, users
     if req.get("delete") is not True and req.get("bundle") is None:
         raise Refused(400, "bundle must be PEM text (or delete: true)", field="bundle")
     demo.stop()
+    fresh = req.get("ldap_bind_password")
+    if fresh is not None and (not isinstance(fresh, str) or not fresh or len(fresh) > 512):
+        raise Refused(400, "ldap_bind_password must be a non-empty string", field="ldap_bind_password")
+    before = users.get_secret("ca_bundle") or ""
     try:
         if req.get("delete") is True:
             certs.cert_ca_bundle(None)
@@ -2817,8 +2850,19 @@ def _cert_ca_bundle(req: dict) -> dict:
             certs.cert_ca_bundle(bundle)
     except (certs.CertError, ValueError) as e:
         raise Refused(400, str(e)) from e
+    out: dict = {}
+    if (users.get_secret("ca_bundle") or "") != before and users.get_secret("ldap_bind_pw"):
+        # F-071: the trust the LDAP server is checked against changed, a re-target: the stored bind password is not
+        # sent under the new trust. A fresh one given with the change replaces it, else it is removed (type it again).
+        if fresh:
+            users.set_secret("ldap_bind_pw", fresh)
+        else:
+            users.delete_secret("ldap_bind_pw")
+            out["ldap_bind_password_cleared"] = True
+            _emit_enterprise_event("enterprise.policy_changed", setting="ldap", state="bind_password_cleared",
+                                   changes="the CA bundle changed")
     _restart_kit()
-    return {}
+    return out
 
 
 def _cert_acme_renew(req: dict) -> dict:

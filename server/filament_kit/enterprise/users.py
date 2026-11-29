@@ -1010,7 +1010,7 @@ def _authenticate_ldap_locked(
             held.append(dn_lock)
         dn_admin = any(
             u.get("source") == "ldap"
-            and lockout_key_for_dn(u.get("external_id") or "") == dn_key
+            and lockout_key_for_dn(federated_subject(u)) == dn_key
             and _is_admin_role(u.get("role", ""))
             for u in merged
         )
@@ -1704,7 +1704,7 @@ def clear_user_fails(user_id: str | None = None) -> int:
             # a directory account is also counted under the name it signs in with and under its entry
             alias_keys.append(lockout_key_for_name(found.get("username") or ""))
             if found.get("external_id"):
-                alias_keys.append(lockout_key_for_dn(found["external_id"]))
+                alias_keys.append(lockout_key_for_dn(federated_subject(found)))
     with _locked_file(lockouts_path):
         lockouts = _load_lockouts(lockouts_path)
         if user_id is None:
@@ -1740,20 +1740,97 @@ def clear_user_fails(user_id: str | None = None) -> int:
 
 
 def federated_external_id(issuer: str, subject: str) -> str:
-    """The stored external id of a SAML or OIDC account: `issuer|subject` (entityID|NameID, iss|sub)."""
+    """The stored external id of a federated account: `issuer|subject` (SAML entityID|NameID, OIDC iss|sub, LDAP
+    `ldap:<host>`|DN). The one place an id is qualified: sign-in, SCIM and the migration all call it, and a subject
+    that itself holds "|" (Auth0's `auth0|...`) is qualified like any other. An empty issuer (SCIM while none is
+    configured) gives `|subject`: a record no sign-in matches until `migrate_federated_ids` claims it."""
     return f"{(issuer or '').strip()}|{(subject or '').strip()}"
 
 
-_FEDERATED_SOURCES = ("saml", "oidc")
+def external_id_matches(user: dict, source: str, external_id: str) -> bool:
+    """Whether `user` is the account of the federated identity `external_id` (as `federated_external_id` built it):
+    the one comparison sign-in, SCIM, the LDAP sync and back-channel logout make."""
+    want = claimed_external_id(source, external_id)
+    return bool(want) and user.get("source") == source and user.get("external_id") == want
+
+
+def claimed_external_id(source: str, external_id: str) -> str:
+    """`external_id` as the store keys it: an LDAP DN given without its directory belongs to the directory configured
+    now, as `migrate_federated_ids` reads a bare record; every other id is taken as given."""
+    probe = {"source": source, "external_id": external_id}
+    if source == "ldap" and _external_id_is_bare(probe):
+        server = configured_issuer("ldap")
+        if server:
+            return federated_external_id(server, federated_subject(probe))
+    return external_id
+
+
+def _external_id_is_bare(user: dict) -> bool:
+    """A federated record not yet claimed by an issuer: `|subject`; or, from before every id was qualified, a SAML/OIDC
+    subject with no "|" at all or an LDAP DN with no "|" ahead of its first "="."""
+    stored = str(user.get("external_id") or "")
+    if not stored or user.get("source") not in _FEDERATED_SOURCES:
+        return False
+    if stored.startswith("|"):
+        return True
+    if user.get("source") == "ldap":
+        return "|" not in stored.split("=", 1)[0]
+    return "|" not in stored
+
+
+def federated_subject(user: dict, issuer: str | None = None) -> str:
+    """The subject the identity provider knows for `user` (what SCIM shows as externalId, the DN of an LDAP account):
+    the stored id without its issuer. With `issuer` (the configured one, which may itself hold "|") its prefix is
+    taken off; otherwise, or for an id qualified under another issuer, everything after the first "|" is kept."""
+    stored = str(user.get("external_id") or "")
+    if user.get("source") not in _FEDERATED_SOURCES:
+        return stored
+    if _external_id_is_bare(user):
+        return stored[1:] if stored.startswith("|") else stored
+    iss = issuer or ""
+    if iss and stored.startswith(f"{iss}|"):
+        return stored[len(iss) + 1:]
+    return stored.partition("|")[2]
+
+
+def find_external_user(source: str, external_id: str) -> dict | None:
+    """The account of the federated identity `external_id` (as `federated_external_id` built it), or None."""
+    return next((u for u in list_users() if external_id_matches(u, source, external_id)), None)
+
+
+def subject_matches(user: dict, subject: str, issuer: str | None = None) -> bool:
+    """Whether `user` holds the identity-provider subject `subject` (SCIM's `externalId eq` filter): the same
+    issuer-stripping as `federated_subject`, so a subject with "|" matches as it is shown."""
+    return bool(subject) and federated_subject(user, issuer) == subject
+
+
+def ldap_dn(user: dict, server: str) -> str | None:
+    """The DN to check for an LDAP account in the directory `server` (`ldap_auth.server_identity`): "" when the
+    record holds no DN (a SCIM id), None when the account belongs to another directory."""
+    stored = str(user.get("external_id") or "")
+    if _external_id_is_bare(user):
+        subject = federated_subject(user)
+    elif server and stored.startswith(f"{server}|"):
+        subject = stored[len(server) + 1:]
+    else:
+        return None
+    return subject if "=" in subject else ""
+
+
+_FEDERATED_SOURCES = ("saml", "oidc", "ldap")
 
 
 def configured_issuer(source: str, pol: dict | None = None) -> str:
-    """The issuer the policy names for a federated source: SAML idp_entity_id, OIDC issuer_url ("" if none)."""
+    """The issuer the policy names for a federated source: SAML idp_entity_id, OIDC issuer_url, LDAP the directory's
+    `ldap:<host>` ("" if none)."""
     pol = pol if pol is not None else load_policy()
     if source == "saml":
         return str((pol.get("saml") or {}).get("idp_entity_id") or "").strip()
     if source == "oidc":
         return str((pol.get("oidc") or {}).get("issuer_url") or "").strip().rstrip("/")
+    if source == "ldap":
+        from .ldap_auth import server_identity
+        return server_identity(pol.get("ldap") or {})
     return ""
 
 
@@ -1762,15 +1839,14 @@ def _federated_ids_log_path() -> Path:
 
 
 def _has_bare_federated(u_list: list[dict], issuers: dict[str, str]) -> bool:
-    return any(
-        issuers.get(u.get("source", "")) and u.get("external_id") and "|" not in u["external_id"] for u in u_list
-    )
+    return any(issuers.get(u.get("source", "")) and _external_id_is_bare(u) for u in u_list)
 
 
 def migrate_federated_ids() -> int:
-    """Rewrite SAML/OIDC records that hold a bare subject to `issuer|subject` under the issuer configured now.
+    """Rewrite SAML/OIDC/LDAP records that hold a bare subject to `issuer|subject` under the issuer configured now.
 
-    Bare ids come from before accounts were keyed on the issuer, or from SCIM while no issuer was configured. Each
+    Bare ids come from before accounts were keyed on the issuer (LDAP: on the directory), or from SCIM while no
+    issuer was configured (`|subject`). A subject holding "|" is bare or not by the same rule everywhere. Each
     rewrite is recorded in `state/enterprise/federated_ids.xml`. It runs before every policy change
     (validate_policy_change), on each scheduler pass and before an SSO sign-in, so a bare record is claimed by the
     issuer configured before any switch; afterwards only the exact `issuer|subject` matches. Returns the count.
@@ -1789,8 +1865,8 @@ def migrate_federated_ids() -> int:
                 changed = False
                 for u in u_list:
                     iss = issuers.get(u.get("source", ""), "")
-                    if iss and u.get("external_id") and "|" not in u["external_id"]:
-                        u["external_id"] = federated_external_id(iss, u["external_id"])
+                    if iss and _external_id_is_bare(u):
+                        u["external_id"] = federated_external_id(iss, federated_subject(u))
                         done.append((u["id"], u["source"], iss))
                         changed = True
                 if changed:
@@ -1798,25 +1874,82 @@ def migrate_federated_ids() -> int:
         except OSError:
             # A store this process cannot write is rewritten by the other one (root helper or kit service).
             continue
-    if done:
-        log_path = _federated_ids_log_path()
-        try:
-            with _locked_file(log_path):
-                raw = _read_nofollow(log_path)
-                lines = raw.decode("utf-8").splitlines() if raw.strip() else []
-                body = [ln for ln in lines if ln.strip().startswith("<migrated ")]
-                now = _now_iso()
-                body.extend(
-                    f"  <migrated user_id={quoteattr(uid)} source={quoteattr(src)} "
-                    f"issuer={quoteattr(_strip_ctrl(iss))} at={quoteattr(now)}/>"
-                    for uid, src, iss in done
-                )
-                out = ['<?xml version="1.0" encoding="utf-8"?>', '<federated-id-migrations version="1">', *body,
-                       "</federated-id-migrations>"]
-                _write_atomic(log_path, ("\n".join(out) + "\n").encode("utf-8"), 0o640)
-        except OSError:
-            pass
+    _log_federated_rewrites(done)
     return len(done)
+
+
+def _log_federated_rewrites(done: list[tuple[str, str, str]]) -> None:
+    """Append (user id, source, issuer) rewrites to `state/enterprise/federated_ids.xml`."""
+    if not done:
+        return
+    log_path = _federated_ids_log_path()
+    try:
+        with _locked_file(log_path):
+            raw = _read_nofollow(log_path)
+            lines = raw.decode("utf-8").splitlines() if raw.strip() else []
+            body = [ln for ln in lines if ln.strip().startswith("<migrated ")]
+            now = _now_iso()
+            body.extend(
+                f"  <migrated user_id={quoteattr(uid)} source={quoteattr(src)} "
+                f"issuer={quoteattr(_strip_ctrl(iss))} at={quoteattr(now)}/>"
+                for uid, src, iss in done
+            )
+            out = ['<?xml version="1.0" encoding="utf-8"?>', '<federated-id-migrations version="1">', *body,
+                   "</federated-id-migrations>"]
+            _write_atomic(log_path, ("\n".join(out) + "\n").encode("utf-8"), 0o640)
+    except OSError:
+        pass
+
+
+def claim_ldap_accounts(old_host: str) -> list[dict]:
+    """An administrator's word that the directory once reached as `old_host` (a host name or an ldap(s):// URL) is the
+    one configured now (a domain controller renamed, F-120): its LDAP accounts are re-keyed to the configured
+    directory, so sync and sign-in find them again. Each rewrite is recorded in federated_ids.xml. Returns the
+    accounts claimed (public). Raises UserError when no directory is configured or the two are the same."""
+    from .ldap_auth import server_identity
+    raw = (old_host or "").strip()
+    old = server_identity({"url": raw if "://" in raw else f"ldap://{raw}"})
+    new = configured_issuer("ldap")
+    if not old:
+        raise UserError("Name the old directory host")
+    if not new:
+        raise UserError("No LDAP server is configured")
+    if old == new:
+        raise UserError("The old host is the directory configured now")
+    done: list[tuple[str, str, str]] = []
+    claimed: list[dict] = []
+    unwritable: list[str] = []
+    for path in (_ext_users_path(), _users_path()):
+        try:
+            if not any(_ldap_of(u, old) for u in _read_users_file(path)):
+                continue
+            with _locked_file(path):
+                u_list = _parse_users_xml(_read_nofollow(path))
+                changed = False
+                for u in u_list:
+                    if _ldap_of(u, old):
+                        u["external_id"] = federated_external_id(new, federated_subject(u, old))
+                        done.append((u["id"], "ldap", new))
+                        claimed.append(_public_user(u))
+                        changed = True
+                if changed:
+                    _write_atomic(path, _render_users_xml(u_list), 0o640)
+        except OSError as exc:
+            unwritable.append(f"{path.name} ({exc.strerror or exc})")
+    _log_federated_rewrites(done)
+    if unwritable:
+        from .. import event_sink
+        event_sink.emit_stored("enterprise.sso_changed", {"type": "hub", "id": "ldap"},
+                               {"provider": "ldap", "action": f"claim_failed:{len(claimed)}"})
+        raise UserError(f"{len(claimed)} account(s) claimed, but {', '.join(unwritable)} could not be written; "
+                        "run sudo spoolwarden enterprise ldap-claim on the Hub")
+    return claimed
+
+
+def _ldap_of(user: dict, server: str) -> bool:
+    """Whether `user` is an LDAP account keyed on the directory `server` (`ldap_auth.server_identity`)."""
+    return not _external_id_is_bare(user) and external_id_matches(
+        user, "ldap", federated_external_id(server, federated_subject(user, server)))
 
 
 def _jit_role_kept_if_admin(found: dict, new_role: str) -> str:
@@ -1838,8 +1971,9 @@ def upsert_external_user(
 ) -> dict:
     """Create or update a JIT-provisioned external (LDAP/SAML/OIDC) user.
 
-    SAML and OIDC pass `external_id` as `issuer|subject` (`federated_external_id`) and match only that: records
-    stored with a bare subject are rewritten under the issuer configured at the time by `migrate_federated_ids`.
+    SAML, OIDC and LDAP pass `external_id` as `issuer|subject` (`federated_external_id`; LDAP's issuer is the
+    directory) and match only that (`external_id_matches`): records stored with a bare subject are rewritten under
+    the issuer configured at the time by `migrate_federated_ids`.
     """
     if source not in ("ldap", "saml", "oidc"):
         raise UserError(f"Invalid external source: {source!r}")
@@ -1848,7 +1982,7 @@ def upsert_external_user(
         raise UserError("Username cannot be empty")
     if len(clean_user) > MAX_USERNAME_LEN:
         raise UserError(f"Username must be at most {MAX_USERNAME_LEN} characters")
-    clean_ext_id = _strip_ctrl(external_id)
+    clean_ext_id = claimed_external_id(source, _strip_ctrl(external_id))
     clean_role = _strip_ctrl(role).strip()
     if clean_role and _is_admin_role(clean_role):
         raise UserError("SSO JIT cannot provision administrator accounts")
@@ -1859,10 +1993,7 @@ def upsert_external_user(
 
     def _match_ext(u_list: list[dict]) -> dict | None:
         if clean_ext_id:
-            return next(
-                (u for u in u_list if u["source"] == source and u["external_id"] == clean_ext_id),
-                None,
-            )
+            return next((u for u in u_list if external_id_matches(u, source, clean_ext_id)), None)
         return next(
             (
                 u

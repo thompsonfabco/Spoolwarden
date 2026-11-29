@@ -6266,7 +6266,7 @@ def cmd_enterprise(args) -> int:
 
 
 def _cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, key-export, key-import, key-mode, clear-allowlist, revoke-all-sessions, setup-code-fallback."""
+    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, key-export, key-import, key-mode, clear-allowlist, revoke-all-sessions, setup-code-fallback, egress, ldap-sync, ldap-claim."""
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
@@ -6482,6 +6482,44 @@ def _cmd_enterprise(args) -> int:
 
     if sub == "egress":
         return _enterprise_egress(args, policy)
+
+    if sub == "ldap-sync":
+        from .enterprise import scheduler
+        confirm = bool(getattr(args, "confirm", False))
+        if confirm:
+            stop = _confirm("Apply the removals of the LDAP sync even if many directory entries look gone?",
+                            "confirming the LDAP sync", yes=getattr(args, "yes", False))
+            if stop is not None:
+                return stop
+        res = scheduler.ldap_sync_pass(policy.load_policy(), confirm=confirm)
+        _enterprise_audit("enterprise.sso_changed", {"provider": "ldap",
+                                                     "action": f"{'sync_confirmed' if confirm else 'sync_run'}:"
+                                                               f"{res['gone']}/{res['checked']}"})
+        output.emit(res)
+        if res["stopped"]:
+            output.result(f"LDAP sync: {res['gone']} of {res['checked']} entries are gone, more than the guard allows; "
+                          "nobody was removed. Check the directory, then run with --confirm.")
+        else:
+            output.result(f"LDAP sync: {res['checked']} checked, {res['removed']} removed, {res['disabled']} disabled "
+                          "by the directory.")
+        return 0
+
+    if sub == "ldap-claim":
+        stop = _confirm(f"Re-key the LDAP accounts of {args.old_host} to the directory configured now?",
+                        "claiming the LDAP accounts", yes=getattr(args, "yes", False))
+        if stop is not None:
+            return stop
+        try:
+            claimed = users.claim_ldap_accounts(args.old_host)
+        except users.UserError as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        _enterprise_audit("enterprise.sso_changed", {"provider": "ldap", "action": f"claimed:{len(claimed)}"})
+        for u in claimed:
+            _enterprise_audit("enterprise.user_changed", {"target": u["username"], "action": "ldap_claimed", "role": ""})
+        output.emit({"claimed": [u["username"] for u in claimed]})
+        output.result(f"Claimed {len(claimed)} LDAP account(s) for the configured directory.")
+        return 0
 
     return output.USAGE
 
@@ -7356,6 +7394,12 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   'Let the setup code stand in for a login once an admin exists (break-glass), or stop it (root)', '(none)'),
  ('`enterprise egress [--proxy HOST:PORT \\| --no-proxy]`',
   'Rewrite the kit service outbound allow-list from the enterprise endpoints, or set or clear its egress proxy (root)',
+  '(none)'),
+ ('`enterprise ldap-sync [--confirm] [-y]`',
+  'Run one LDAP sync pass now; --confirm applies the removals of a pass the share guard stopped (root)',
+  '(none)'),
+ ('`enterprise ldap-claim <old-host> [-y]`',
+  'The LDAP server was renamed: re-key the accounts of its old host to the directory configured now (root)',
   '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),
@@ -8054,6 +8098,15 @@ def _build_parser():
                                 help="let the setup code stand in for a login once an admin exists, or stop it (root)")
     ent_scf.add_argument("state", choices=("on", "off"), help="on (break-glass) or off")
     _add_yes(ent_scf)
+    ent_ls = entsub.add_parser("ldap-sync", help="run one LDAP sync pass now; --confirm applies removals the share "
+                                                 "guard stopped (root)")
+    ent_ls.add_argument("--confirm", action="store_true", help="the directory is right: remove the accounts whose "
+                                                              "entries are gone, however many")
+    _add_yes(ent_ls)
+    ent_lc = entsub.add_parser("ldap-claim", help="the LDAP server was renamed: re-key the accounts of its old host "
+                                                  "to the directory configured now (root)")
+    ent_lc.add_argument("old_host", help="the old directory host name or ldap(s):// URL")
+    _add_yes(ent_lc)
     ent_eg = entsub.add_parser("egress", help="rewrite the kit service's outbound allow-list from the enterprise "
                                               "endpoints, or set its egress proxy (root)")
     ent_eg_p = ent_eg.add_mutually_exclusive_group()

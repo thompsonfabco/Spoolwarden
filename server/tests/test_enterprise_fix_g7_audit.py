@@ -333,6 +333,9 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
     key_file = str(tmp_path / "hub.key")
     forms = {**CHANGING_FORM, "key-export": ["--out", key_file]}
     files = {"key-import": key_file}
+    pol = policy.load_policy()          # ldap-claim re-keys accounts to the configured directory: one must be set
+    pol["ldap"]["url"] = "ldaps://dir.example.test"
+    policy.save_policy(pol)
     commands = _enterprise_subcommands()
     assert READ_ONLY <= set(commands)
     missing = {}

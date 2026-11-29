@@ -10,6 +10,7 @@ import json
 import secrets
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -22,14 +23,19 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from .. import config, demo
-from . import egress
+from . import egress, pending_cap
 from .policy import _locked_file, _read_nofollow, _write_atomic
 
 STATE_TTL_S = 600
 CLOCK_SKEW_S = 120
 MAX_STATE_ENTRIES = 1000
-MAX_PENDING_PER_CLIENT = 20     # pending sign-ins one client address may hold; its own oldest goes first
+MAX_PENDING_PER_CLIENT = pending_cap.MAX_PENDING_PER_CLIENT
 SUPPORTED_ALGS = frozenset({"RS256", "ES256", "PS256"})
+# OpenID Connect Back-Channel Logout 1.0: the event a logout token must carry, how old its `iat` may be, and how many
+# seen token ids (jti) the replay store holds; a store full of live ids refuses further tokens, never drops a live one.
+BACKCHANNEL_LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+LOGOUT_TOKEN_MAX_AGE_S = 600
+MAX_LOGOUT_JTI = 1000
 _BLOCKED_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("169.254.0.0/16"),
@@ -326,6 +332,10 @@ def _fetch_json(
     return parsed
 
 
+def _logout_jti_path() -> Path:
+    return demo.where(config.paths().state / "enterprise" / "oidc_logout_jti.xml", "enterprise/oidc_logout_jti.xml")
+
+
 def _parse_states_xml(raw: bytes) -> dict[str, dict]:
     if not raw.strip():
         return {}
@@ -372,34 +382,19 @@ def _cap_states(states: dict[str, dict], limit: int = MAX_STATE_ENTRIES) -> dict
     return dict(kept)
 
 
-def pending_victim(aged: list[tuple[float, str, str]], client: str) -> str | None:
-    """A full pending-sign-in store must still let a new client in: the key to evict is the oldest entry of the client
-    holding the most entries (`aged` is (age, key, owner)); None when only the caller itself holds that many (the
-    caller is then refused). A flood from many addresses so costs the flooders their own entries, never a newcomer."""
-    counts: dict[str, int] = {}
-    for _, _, owner in aged:
-        counts[owner] = counts.get(owner, 0) + 1
-    if not counts:
-        return None
-    top = max(counts.values())
-    for _, key, owner in sorted(aged):
-        if counts[owner] == top and owner != client:
-            return key
-    return None
+pending_victim = pending_cap.pending_victim
 
 
 def _admit_flow(states: dict[str, dict], client: str) -> None:
-    """Make room for one more of `client`'s flows (expired ones are already gone): first its own oldest beyond
-    MAX_PENDING_PER_CLIENT; when the store is still full, the oldest of the biggest holder (pending_victim)."""
-    mine = sorted((float(v.get("expires_at", 0.0)), k) for k, v in states.items() if v.get("client") == client)
-    while len(mine) >= MAX_PENDING_PER_CLIENT:
-        states.pop(mine.pop(0)[1], None)
-    while len(states) >= MAX_STATE_ENTRIES:
-        victim = pending_victim(
-            [(float(v.get("expires_at", 0.0)), k, str(v.get("client") or "")) for k, v in states.items()], client)
-        if victim is None:
-            raise PendingLimit("too many OIDC sign-ins are in progress; try again in a few minutes")
-        states.pop(victim, None)
+    """Make room for one more of `client`'s flows (expired ones are already gone), by the caps of
+    `pending_cap.drops_for`: the address first, its IPv6 /64 second, the whole store last."""
+    aged = [(float(v.get("expires_at", 0.0)), k, str(v.get("client") or "")) for k, v in states.items()]
+    try:
+        drops = pending_cap.drops_for(aged, client, MAX_STATE_ENTRIES)
+    except pending_cap.Full:
+        raise PendingLimit("too many OIDC sign-ins are in progress; try again in a few minutes") from None
+    for key in drops:
+        states.pop(key, None)
 
 
 def _store_flow(state: str, nonce: str, code_verifier: str, redirect_uri: str, now: float, client: str = "") -> None:
@@ -722,6 +717,8 @@ def exchange_and_verify(
     tok_nonce = str(claims.get("nonce") or "")
     if not hmac.compare_digest(tok_nonce, flow["nonce"]):
         raise OidcError("ID token nonce mismatch")
+    sid = claims.get("sid")
+    sid = sid.strip() if isinstance(sid, str) else ""
 
     sub = str(claims.get("sub") or "").strip()
     if not sub:
@@ -751,4 +748,193 @@ def exchange_and_verify(
         "email": email,
         "role": role,
         "groups": groups,
+        "sid": sid[:256],
     }
+
+
+def _parse_jti_xml(raw: bytes) -> dict[str, float]:
+    if not raw.strip():
+        return {}
+    try:
+        root = DET.fromstring(raw)
+    except (DefusedXmlException, ET.ParseError) as exc:
+        raise OidcError(f"Malformed OIDC logout replay XML: {exc}") from exc
+    seen: dict[str, float] = {}
+    for el in root.findall("jti"):
+        key = el.attrib.get("key", "")
+        if key:
+            try:
+                seen[key] = float(el.attrib.get("until", "0"))
+            except ValueError:
+                raise OidcError("Malformed OIDC logout replay XML: bad expiry") from None
+    return seen
+
+
+def _render_jti_xml(seen: dict[str, float]) -> bytes:
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<oidc-logout-jti version="1">']
+    for key, until in sorted(seen.items()):
+        lines.append(f"  <jti key={quoteattr(key)} until={quoteattr(repr(float(until)))}/>")
+    lines.append("</oidc-logout-jti>")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _logout_jti_key(iss: str, jti: str) -> str:
+    return hashlib.sha256(f"{iss}|{jti}".encode("utf-8")).hexdigest()
+
+
+def _live_logout_jti(now: float) -> dict[str, float]:
+    path = _logout_jti_path()
+    with _locked_file(path, readonly=True):
+        return {k: v for k, v in _parse_jti_xml(_read_nofollow(path)).items() if now < v}
+
+
+def remember_logout_jti(claims: dict, now: float | None = None) -> None:
+    """Record a verified logout token's id once its sessions are revoked (a failed revoke leaves it unrecorded, so the
+    provider's retry is not a replay). A second use or a store full of live ids raises OidcError; so does an
+    unreadable store."""
+    now = time.time() if now is None else now
+    key = _logout_jti_key(claims["iss"], claims["jti"])
+    path = _logout_jti_path()
+    with _locked_file(path):
+        seen = {k: v for k, v in _parse_jti_xml(_read_nofollow(path)).items() if now < v}
+        if key in seen:
+            raise OidcError("logout token replayed")
+        if len(seen) >= MAX_LOGOUT_JTI:
+            raise OidcError("too many recent logout tokens; replay store is full")
+        seen[key] = float(claims["until"])
+        _write_atomic(path, _render_jti_xml(seen), 0o600)
+
+
+# The provider's discovery document and keys, kept so an anonymous POST costs no outbound call: keys are fetched again
+# after JWKS_CACHE_S, or at most once per JWKS_REFETCH_MIN_S when a token names a key id the cache lacks.
+DISCOVERY_CACHE_S = 3600
+JWKS_CACHE_S = 300
+JWKS_REFETCH_MIN_S = 60
+_LOGOUT_KEY_LOCK = threading.Lock()
+_LOGOUT_KEY_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def _cached_fetch(kind: str, url: str, max_age: float, fetch, now: float, *, refresh: bool = False) -> dict:
+    with _LOGOUT_KEY_LOCK:
+        hit = _LOGOUT_KEY_CACHE.get((kind, url))
+        if hit is not None and now - hit[0] < max_age and not (refresh and now - hit[0] >= JWKS_REFETCH_MIN_S):
+            return hit[1]
+    doc = fetch()
+    with _LOGOUT_KEY_LOCK:
+        _LOGOUT_KEY_CACHE[(kind, url)] = (now, doc)
+    return doc
+
+
+def _check_logout_claims(claims: dict, client_id: str, expected_issuer: str, now: float) -> dict:
+    iss = str(claims.get("iss") or "").strip().rstrip("/")
+    if expected_issuer and iss != expected_issuer:
+        raise OidcError(f"OIDC logout issuer mismatch: {iss!r} != {expected_issuer!r}")
+    aud = claims.get("aud")
+    if not ((isinstance(aud, str) and aud == client_id) or (isinstance(aud, list) and client_id in aud)):
+        raise OidcError("OIDC logout audience mismatch")
+    iat = claims.get("iat")
+    if not isinstance(iat, (int, float)) or isinstance(iat, bool):
+        raise OidcError("logout token missing numeric iat claim")
+    if float(iat) > now + CLOCK_SKEW_S:
+        raise OidcError("logout token iat is in the future")
+    if float(iat) < now - LOGOUT_TOKEN_MAX_AGE_S - CLOCK_SKEW_S:
+        raise OidcError("logout token is too old")
+    exp = claims.get("exp")
+    if exp is not None:
+        if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+            raise OidcError("logout token exp is not a number")
+        if now - CLOCK_SKEW_S >= float(exp):
+            raise OidcError("logout token is expired")
+    events = claims.get("events")
+    if not isinstance(events, dict) or not isinstance(events.get(BACKCHANNEL_LOGOUT_EVENT), dict):
+        raise OidcError("logout token carries no back-channel logout event")
+    if "nonce" in claims:
+        raise OidcError("logout token must not carry a nonce")
+    sub = claims.get("sub")
+    sid = claims.get("sid")
+    sub = sub.strip() if isinstance(sub, str) else ""
+    sid = sid.strip() if isinstance(sid, str) else ""
+    if not sub and not sid:
+        raise OidcError("logout token names neither sid nor sub")
+    jti = claims.get("jti")
+    if not isinstance(jti, str) or not jti.strip():
+        raise OidcError("logout token missing jti claim")
+    return {"iss": iss, "sub": sub, "sid": sid[:256], "jti": jti.strip(),
+            "until": float(iat) + LOGOUT_TOKEN_MAX_AGE_S + 2 * CLOCK_SKEW_S}
+
+
+def verify_logout_token(
+    logout_token: str,
+    cfg: dict,
+    ca_pem: str = "",
+    *,
+    opener=None,
+    jwks_override: dict | None = None,
+    now: float | None = None,
+) -> dict:
+    """Validate an OpenID Connect Back-Channel Logout 1.0 logout token; return `{"iss", "sub", "sid", "jti", "until"}`.
+
+    Everything that needs no network is checked first, on the token as sent: its shape, `typ`, the algorithm (in
+    SUPPORTED_ALGS), `iss` (the configured issuer), `aud` (our client_id), `iat` (at most LOGOUT_TOKEN_MAX_AGE_S old,
+    not in the future), `exp` (when present), `events` (the back-channel logout event), `sid` or `sub`, no `nonce`,
+    a `jti` not seen before and room in the replay store. Only then are the provider's keys looked up (cached) and
+    the signature checked. The jti is recorded by `remember_logout_jti` after the revoke. Any failure raises OidcError.
+    """
+    if not isinstance(logout_token, str) or not logout_token.strip():
+        raise OidcError("logout_token is required")
+    token = logout_token.strip()
+    client_id = str(cfg.get("client_id") or "").strip()
+    if not client_id:
+        raise OidcError("OIDC client_id is not configured")
+    now = time.time() if now is None else now
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise OidcError("Malformed logout token")
+    try:
+        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+        unverified = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+    except OidcError:
+        raise
+    except Exception as exc:
+        raise OidcError(f"Malformed logout token: {exc}") from exc
+    if not isinstance(header, dict) or not isinstance(unverified, dict):
+        raise OidcError("Malformed logout token")
+    typ = str(header.get("typ") or "").strip().lower()
+    if typ and typ not in ("logout+jwt", "application/logout+jwt", "jwt"):
+        raise OidcError(f"Unexpected logout token type: {typ!r}")
+    if header.get("alg") not in SUPPORTED_ALGS:
+        raise OidcError(f"Unsupported logout token signing algorithm: {header.get('alg')!r}")
+    configured_issuer = str(cfg.get("issuer_url") or "").strip().rstrip("/")
+    first = _check_logout_claims(unverified, client_id, configured_issuer, now)
+    live = _live_logout_jti(now)
+    if _logout_jti_key(first["iss"], first["jti"]) in live:
+        raise OidcError("logout token replayed")
+    if len(live) >= MAX_LOGOUT_JTI:
+        raise OidcError("too many recent logout tokens; replay store is full")
+
+    allow_private_ip = bool(cfg.get("allow_private_ip", False))
+    expected_issuer = configured_issuer
+    jwks_uri = str(cfg.get("jwks_uri") or "").strip()
+    if jwks_override is None and not jwks_uri:
+        issuer_url = str(cfg.get("issuer_url") or "")
+        disc = _cached_fetch("disc", issuer_url, DISCOVERY_CACHE_S, lambda: discover(
+            issuer_url, ca_pem=ca_pem, opener=opener, allow_private_ip=allow_private_ip), now)
+        jwks_uri = str(disc["jwks_uri"])
+        if not expected_issuer and disc.get("issuer"):
+            expected_issuer = str(disc["issuer"]).strip().rstrip("/")
+    if not expected_issuer:
+        raise OidcError("OIDC issuer is not configured")
+
+    def _keys(refresh: bool = False) -> dict:
+        if jwks_override is not None:
+            return jwks_override
+        return _cached_fetch("jwks", jwks_uri, JWKS_CACHE_S, lambda: _fetch_json(
+            jwks_uri, ca_pem=ca_pem, opener=opener, allow_private_ip=allow_private_ip), now, refresh=refresh)
+
+    try:
+        _, claims = _verify_jwt_signature(token, _keys())
+    except OidcError as exc:
+        if "No matching JWK" not in str(exc) or jwks_override is not None:
+            raise
+        _, claims = _verify_jwt_signature(token, _keys(refresh=True))      # the provider may have rolled its key
+    return _check_logout_claims(claims, client_id, expected_issuer, now)
