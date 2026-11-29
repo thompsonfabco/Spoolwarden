@@ -92,7 +92,7 @@ def _multiuser_on():
 
 def _signed_in(client: TestClient, user: dict, **kw) -> TestClient:
     tok, _ = sessions.create_session(users.get_user(user["id"]), kind="browser", auth_method=kw.pop("auth_method", "local"), **kw)
-    client.cookies.set("fk_session", tok)
+    client.cookies.set(sessions.SESSION_COOKIE, tok)      # the __Host- name the page reads (F-044)
     return client
 
 
