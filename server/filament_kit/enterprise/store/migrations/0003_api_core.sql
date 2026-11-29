@@ -578,6 +578,48 @@ BEGIN
 END
 $$;
 
+-- OIDC back-channel logout: the kit verified the logout token with its pinned JWKS; this ends the sessions of the
+-- account the token names. Only source = 'oidc' accounts of the current policy's OIDC issuer.
+CREATE FUNCTION api.session_revoke_by_subject(p_issuer text, p_subject text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_iss text;
+  v_rows integer;
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_issuer IS NULL OR p_issuer = '' OR p_subject IS NULL OR p_subject = '' THEN
+    RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT rtrim(ss.issuer, '/') INTO v_iss
+    FROM policy.source_setting ss
+   WHERE ss.source = 'oidc'
+     AND ss.version = (SELECT max(d.version) FROM policy.document d);
+  IF v_iss IS NULL OR v_iss = '' OR rtrim(p_issuer, '/') <> v_iss THEN
+    RETURN 0;
+  END IF;
+
+  DELETE FROM auth.session s
+   WHERE s.user_id IN (
+     SELECT u.id
+       FROM identity.app_user u
+      WHERE u.source = 'oidc'
+        AND u.issuer IN (v_iss, v_iss || '/')
+        AND u.subject = p_subject
+   );
+
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  RETURN v_rows;
+END
+$$;
+
 CREATE FUNCTION api.revocation_note(p_subject text)
 RETURNS timestamptz
 LANGUAGE plpgsql
@@ -695,7 +737,7 @@ BEGIN
       FROM auth.signin_pending sp
      WHERE sp.client_ip = p_client_ip AND sp.expires_at > v_now;
     IF v_cnt >= 20 THEN
-      RAISE EXCEPTION 'too many pending sign-ins for client' USING ERRCODE = '54000';
+      RAISE EXCEPTION 'too many pending sign-ins for client' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -704,7 +746,7 @@ BEGIN
       FROM auth.signin_pending sp
      WHERE sp.network = v_net AND sp.expires_at > v_now;
     IF v_cnt >= 100 THEN
-      RAISE EXCEPTION 'too many pending sign-ins for network' USING ERRCODE = '54000';
+      RAISE EXCEPTION 'too many pending sign-ins for network' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -1118,7 +1160,7 @@ BEGIN
       FROM federation.saml_request sr
      WHERE sr.client = v_cli AND sr.expires_at > v_now;
     IF v_cnt >= 20 THEN
-      RAISE EXCEPTION 'too many pending saml requests for client' USING ERRCODE = '54000';
+      RAISE EXCEPTION 'too many pending saml requests for client' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -1127,7 +1169,7 @@ BEGIN
       FROM federation.saml_request sr
      WHERE sr.network = v_net AND sr.expires_at > v_now;
     IF v_cnt >= 100 THEN
-      RAISE EXCEPTION 'too many pending saml requests for network' USING ERRCODE = '54000';
+      RAISE EXCEPTION 'too many pending saml requests for network' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -1242,7 +1284,7 @@ BEGIN
       FROM federation.oidc_flow f
      WHERE f.client = v_cli AND f.expires_at > v_now;
     IF v_cnt >= 20 THEN
-      RAISE EXCEPTION 'too many pending oidc flows for client' USING ERRCODE = '54000';
+      RAISE EXCEPTION 'too many pending oidc flows for client' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -1251,7 +1293,7 @@ BEGIN
       FROM federation.oidc_flow f
      WHERE f.network = v_net AND f.expires_at > v_now;
     IF v_cnt >= 100 THEN
-      RAISE EXCEPTION 'too many pending oidc flows for network' USING ERRCODE = '54000';
+      RAISE EXCEPTION 'too many pending oidc flows for network' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -1336,15 +1378,10 @@ CREATE FUNCTION api.signin_account_lookup(
 RETURNS TABLE (
   id text,
   username text,
-  display_name text,
-  email text,
   source text,
-  issuer text,
-  subject text,
+  active boolean,
   role_id text,
   admin_class boolean,
-  active boolean,
-  must_change_password boolean,
   credential_types text[],
   second_factor_required boolean
 )
@@ -1357,41 +1394,25 @@ BEGIN
     RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
   END IF;
 
-  IF p_user_id IS NULL AND p_username IS NULL THEN
+  -- Exactly one key, matched exactly (the id, or the username's unique lower-case key): at most one row, never a list.
+  IF (p_user_id IS NULL) = (p_username IS NULL) OR coalesce(p_user_id, p_username) = '' THEN
     RETURN;
   END IF;
 
-  IF p_user_id IS NOT NULL THEN
-    RETURN QUERY
-      SELECT u.id, u.username, u.display_name, u.email, u.source,
-             u.issuer, u.subject, u.role_id, r.admin_class, u.active,
-             u.must_change_password,
-             coalesce((
-               SELECT array_agg(DISTINCT c.type ORDER BY c.type)
-                 FROM identity.credential c
-                WHERE c.user_id = u.id
-                  AND c.state = 'active'
-             ), ARRAY[]::text[]),
-             auth.second_factor_required(u.id)
-        FROM identity.app_user u
-        JOIN policy.role r ON r.id = u.role_id
-       WHERE u.id = p_user_id;
-  ELSE
-    RETURN QUERY
-      SELECT u.id, u.username, u.display_name, u.email, u.source,
-             u.issuer, u.subject, u.role_id, r.admin_class, u.active,
-             u.must_change_password,
-             coalesce((
-               SELECT array_agg(DISTINCT c.type ORDER BY c.type)
-                 FROM identity.credential c
-                WHERE c.user_id = u.id
-                  AND c.state = 'active'
-             ), ARRAY[]::text[]),
-             auth.second_factor_required(u.id)
-        FROM identity.app_user u
-        JOIN policy.role r ON r.id = u.role_id
-       WHERE lower(u.username) = lower(p_username);
-  END IF;
+  RETURN QUERY
+    SELECT u.id, u.username, u.source, u.active, u.role_id, r.admin_class,
+           coalesce((
+             SELECT array_agg(DISTINCT c.type ORDER BY c.type)
+               FROM identity.credential c
+              WHERE c.user_id = u.id
+                AND c.state = 'active'
+           ), ARRAY[]::text[]),
+           auth.second_factor_required(u.id)
+      FROM identity.app_user u
+      JOIN policy.role r ON r.id = u.role_id
+     WHERE (p_user_id IS NOT NULL AND u.id = p_user_id)
+        OR (p_username IS NOT NULL AND u.username_key = lower(p_username))
+     LIMIT 1;
 END
 $$;
 
@@ -1697,7 +1718,7 @@ BEGIN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
-  IF p_name IS NULL OR p_name !~ '^[a-z_]{1,40}$' OR length(coalesce(p_value, '')) > 65536 THEN
+  IF p_name IS NULL OR p_name !~ '^[a-z_]{1,40}$' OR length(coalesce(p_value, '')) > 200 THEN
     RAISE EXCEPTION 'bad note arguments' USING ERRCODE = '22023';
   END IF;
 
@@ -1706,6 +1727,90 @@ BEGIN
   ON CONFLICT (name) DO UPDATE
      SET at = EXCLUDED.at,
          value = EXCLUDED.value;
+END
+$$;
+
+-- -------------------------------------------------------------------------
+-- LDAP sync: the stopped pass's gone-entry snapshot (ops.ldap_sync_snapshot), task ldap_sync only
+-- -------------------------------------------------------------------------
+
+CREATE FUNCTION api.ldap_snapshot_put(
+  p_pass_id text,
+  p_server text,
+  p_checked_count integer,
+  p_gone_user_ids text[],
+  p_ttl_s integer
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := statement_timestamp();
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'ldap_sync' THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_pass_id IS NULL OR p_checked_count IS NULL OR p_gone_user_ids IS NULL
+     OR p_ttl_s IS NULL OR p_ttl_s NOT BETWEEN 60 AND 86400 THEN
+    RAISE EXCEPTION 'bad ldap snapshot arguments' USING ERRCODE = '22023';
+  END IF;
+
+  INSERT INTO ops.ldap_sync_snapshot (
+    singleton, pass_id, server, checked_count, gone_user_ids, taken_at, expires_at
+  ) VALUES (
+    true, p_pass_id, coalesce(p_server, ''), p_checked_count, p_gone_user_ids,
+    v_now, v_now + make_interval(secs => p_ttl_s)
+  )
+  ON CONFLICT (singleton) DO UPDATE SET
+    pass_id = EXCLUDED.pass_id,
+    server = EXCLUDED.server,
+    checked_count = EXCLUDED.checked_count,
+    gone_user_ids = EXCLUDED.gone_user_ids,
+    taken_at = EXCLUDED.taken_at,
+    expires_at = EXCLUDED.expires_at;
+END
+$$;
+
+CREATE FUNCTION api.ldap_snapshot_get()
+RETURNS TABLE (
+  pass_id text,
+  server text,
+  checked_count integer,
+  gone_user_ids text[],
+  taken_at timestamptz,
+  expires_at timestamptz
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'ldap_sync' THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN QUERY
+    SELECT x.pass_id, x.server, x.checked_count, x.gone_user_ids, x.taken_at, x.expires_at
+      FROM ops.ldap_sync_snapshot x
+     WHERE x.singleton
+       AND x.expires_at > statement_timestamp();
+END
+$$;
+
+CREATE FUNCTION api.ldap_snapshot_clear()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'ldap_sync' THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+
+  DELETE FROM ops.ldap_sync_snapshot x WHERE x.singleton;
 END
 $$;
 
@@ -1851,6 +1956,7 @@ GRANT EXECUTE ON FUNCTION
   api.session_revoke(text),
   api.session_revoke_user(text, text),
   api.session_revoke_by_sid(text, text, text),
+  api.session_revoke_by_subject(text, text),
   api.revocation_note(text),
   api.revoked_at(text),
   api.pending_put(bytea, text, text, text, inet, text, text, text, text, text[], boolean, text[], integer),
@@ -1878,7 +1984,10 @@ GRANT EXECUTE ON FUNCTION
   api.config_secret_get(text),
   api.acme_account_get(text),
   api.acme_account_put(text, text, text, bigint),
-  api.note_set(text, text)
+  api.note_set(text, text),
+  api.ldap_snapshot_put(text, text, integer, text[], integer),
+  api.ldap_snapshot_get(),
+  api.ldap_snapshot_clear()
 TO sw_service_w;
 
 REVOKE ALL ON FUNCTION api.signin_account_lookup(text, text) FROM PUBLIC;

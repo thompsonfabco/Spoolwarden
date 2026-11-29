@@ -168,7 +168,9 @@ def test_explain_index_plans_below_security_barrier(pg_role_conn):
     # Verify Q1, Q6, Q20 direct indexed lookups as sw_owner
     with owner.transaction():
         with owner.cursor() as cur:
-            cur.execute("SET LOCAL enable_seqscan = on")
+            # The named indexes must be usable for these lookups; on a 50-row table the planner may rightly
+            # prefer a one-page sequential scan, so it is asked for the index path.
+            cur.execute("SET LOCAL enable_seqscan = off")
             plan_q1 = _explain_json(cur, "SELECT id FROM auth.session WHERE token_hash = %s", (data["member_tok"],))
             nodes_q1 = _collect_plan_nodes(plan_q1["Plan"])
             assert any(n.get("Index Name") == "session_token_hash_uq" for n in nodes_q1)
@@ -281,10 +283,11 @@ def test_rls_overhead_within_20_percent_median_on_hottest_reads(pg_role_conn):
             (500,),
         ),
         (
-            "v_admin.event_feed",
+            # Revision 5 section 5.4: events have self and auditor views only; an administrator reads them there.
+            "v_auditor.event_feed_as_admin",
             data["admin_tok"],
             "SELECT id, kind, severity, actor_user_id FROM audit.event WHERE id > %s ORDER BY id LIMIT 500",
-            "SELECT id, kind, severity, actor_user_id FROM v_admin.event WHERE id > %s ORDER BY id LIMIT 500",
+            "SELECT id, kind, severity, actor_user_id FROM v_auditor.event WHERE id > %s ORDER BY id LIMIT 500",
             (500,),
         ),
         (

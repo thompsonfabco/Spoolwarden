@@ -103,7 +103,8 @@ class KitApi:
         its state folder); by default the web unit's."""
         cfg = config.load()
         self._file, self._device, self._role = token_file, device, role
-        self.base = (base_url or f"https://127.0.0.1:{cfg['port']}").rstrip("/")
+        port = cfg.get("port", config.DEFAULTS["port"])     # a settings file without one runs on the default port
+        self.base = (base_url or f"https://127.0.0.1:{port}").rstrip("/")
         self._context = context
         self._lock = threading.Lock()
         self._refused = False

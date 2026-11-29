@@ -120,12 +120,10 @@ def enterprise_login_required() -> bool:
 
     Uses `sw_web_r` (`ctx.public_policy()`, zero write role, zero `api.*` calls). Lets `StoreUnavailable` /
     `RestorePendingError` propagate so `/login` returns HTTP 503 `ent_db_unavailable` and OAuth fails closed.
+    Break-glass never turns login off here: the web unit does not read that switch (revision 5 §10.1, §10.2).
     """
     from .. import modules
     if "enterprise" not in modules.enabled(config.load()):
-        return False
-    from ..enterprise.store import break_glass
-    if break_glass.is_active():
         return False
     from ..enterprise import store
     row = store.get("web").read.public_policy()

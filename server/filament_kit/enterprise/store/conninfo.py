@@ -254,11 +254,13 @@ def parse_database_xml(xml_text: str) -> DatabaseConfig:
         socket_dir = (server_el.attrib.get("socket_dir") or "/run/spoolwarden-db").strip()
         if not socket_dir:
             raise RoleCheckError("database.xml local socket_dir must not be empty", check="socket_dir")
+        local_host = (server_el.attrib.get("host") or "").strip()
         raw_cfg: dict[str, Any] = {
             "mode": "local",
             "cluster": cluster,
             "major": major,
             "socket_dir": socket_dir,
+            "host": local_host,
             "port": port,
             "dbname": dbname,
             "roles": dict(roles),
@@ -272,6 +274,7 @@ def parse_database_xml(xml_text: str) -> DatabaseConfig:
             cluster=cluster,
             major=major,
             socket_dir=socket_dir,
+            host=local_host,
             prepare_threshold=prepare_threshold,
             raw=raw_cfg,
         )
@@ -374,6 +377,19 @@ def resolve_prepare_threshold(
     return cfg.prepare_threshold
 
 
+def _local_host(cfg: DatabaseConfig) -> str:
+    """Return the libpq host for a local-mode cluster: the Unix socket directory, or TCP loopback.
+
+    An explicit ``host`` wins. Where the socket directory is not an absolute POSIX path (Windows has no
+    Unix socket directory), libpq must never see it as a host, so the connection goes over 127.0.0.1.
+    """
+    if cfg.host:
+        return cfg.host
+    if not cfg.socket_dir.startswith("/"):
+        return "127.0.0.1"
+    return cfg.socket_dir
+
+
 def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
     """Build libpq keyword parameters for the given login role key."""
     if role_key not in LOGIN_ROLE_KEYS:
@@ -382,7 +398,7 @@ def build_conninfo_params(cfg: DatabaseConfig, role_key: str) -> dict[str, str]:
 
     if cfg.mode == "local":
         return {
-            "host": cfg.socket_dir,
+            "host": _local_host(cfg),
             "port": str(cfg.port),
             "dbname": cfg.dbname,
             "user": user,

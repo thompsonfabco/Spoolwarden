@@ -133,10 +133,72 @@ def append_version(
     reason: str,
 ) -> int:
     """Append a new immutable policy document version and its derived tables in one tx. Handle: HW."""
+    return _insert_version(
+        tx.cur,
+        document=document,
+        document_sha256=document_sha256,
+        typed_cols=typed_cols,
+        source_settings=source_settings,
+        group_rules=group_rules,
+        device_roles=device_roles,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        actor_name=actor_name,
+        reason=reason,
+    )
+
+
+def ensure_installer_version(cur: Any) -> int | None:
+    """Write the installer's first policy version (today's defaults) when policy.document is empty. Role: sw_owner.
+
+    The document, its typed copies and its derived rows come from the same code as `policy.save_policy`, so the
+    first version is exactly what saving the default policy would store. Returns the version, or None if one existed.
+    """
+    import hashlib
+
+    from ... import policy as policy_mod
+
+    cur.execute("LOCK TABLE policy.document IN SHARE ROW EXCLUSIVE MODE")
+    cur.execute("SELECT EXISTS (SELECT 1 FROM policy.document)")
+    row = cur.fetchone()
+    if row and row[0]:
+        return None
+    pol = policy_mod._normalize_policy(None)
+    doc_bytes = policy_mod._render_xml(pol)
+    typed_cols, source_settings, group_rules, device_roles = policy_mod._extract_pg_rows(pol)
+    return _insert_version(
+        cur,
+        document=doc_bytes.decode("utf-8"),
+        document_sha256=hashlib.sha256(doc_bytes).digest(),
+        typed_cols=typed_cols,
+        source_settings=source_settings,
+        group_rules=group_rules,
+        device_roles=device_roles,  # type: ignore[arg-type]
+        actor_type="installer",
+        actor_id="",
+        actor_name="installer",
+        reason="installer: default policy",
+    )
+
+
+def _insert_version(
+    cur: Any,
+    *,
+    document: str,
+    document_sha256: bytes,
+    typed_cols: dict[str, Any],
+    source_settings: list[dict[str, Any]],
+    group_rules: list[dict[str, Any]],
+    device_roles: dict[DeviceKind, str],
+    actor_type: Literal["user", "cli", "installer", "restore"],
+    actor_id: str,
+    actor_name: str,
+    reason: str,
+) -> int:
     sha = _require_hash32(document_sha256, "document_sha256")
     toggles_on = list(typed_cols["toggles_on"])
 
-    tx.cur.execute(
+    cur.execute(
         "INSERT INTO policy.document ("
         "  actor_type, actor_id, actor_name, reason, document, document_sha256, "
         "  toggles_on, admins_local_only, password_max_age_days, "
@@ -172,10 +234,10 @@ def append_version(
             int(typed_cols.get("audit_keep_days", 400)),
         ),
     )
-    version = int(tx.cur.fetchone()[0])
+    version = int(cur.fetchone()[0])
 
     for ss in source_settings:
-        tx.cur.execute(
+        cur.execute(
             "INSERT INTO policy.source_setting (version, source, issuer, jit, default_role) "
             "VALUES (%s, %s, %s, %s, %s)",
             (
@@ -188,7 +250,7 @@ def append_version(
         )
 
     for gr in group_rules:
-        tx.cur.execute(
+        cur.execute(
             "INSERT INTO policy.group_rule (version, source, kind, ord, group_exact, role_id) "
             "VALUES (%s, %s, %s, %s, %s, %s)",
             (
@@ -202,7 +264,7 @@ def append_version(
         )
 
     for dev_kind, role_id in sorted(device_roles.items()):
-        tx.cur.execute(
+        cur.execute(
             "INSERT INTO policy.device_role (version, kind, role_id) VALUES (%s, %s, %s)",
             (version, str(dev_kind), str(role_id)),
         )

@@ -196,6 +196,20 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def pg_data_root(slug: str, fallback: Path) -> Path:
+    """Folder to hold a throwaway cluster's data directory.
+
+    On Windows initdb's restricted token cannot enter pytest's private basetemp, so the folder is made under
+    %TEMP% (inheriting its ACLs); the caller removes it. Elsewhere ``fallback`` is returned unchanged.
+    """
+    if not sys.platform.startswith("win"):
+        return fallback
+    slug = re.sub(r"[^A-Za-z0-9_-]", "", slug)[:12] or "w"
+    root = Path(tempfile.gettempdir()) / f"fkpg-{slug}-{secrets.token_hex(6)}"
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
 def _run_pg_cmd(
     cmd: list[str],
     *,
@@ -501,8 +515,7 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
     own_data_root: Path | None = None
     if is_windows:
         # Inherit %TEMP% ACLs so initdb's restricted token can enter data_root and create pgdata.
-        data_root = Path(tempfile.gettempdir()) / f"fkpg-{worker_slug}-{secrets.token_hex(6)}"
-        os.makedirs(data_root, exist_ok=True)
+        data_root = pg_data_root(worker_slug, Path(tempfile.gettempdir()))
         own_data_root = data_root
         socket_dir = data_root
     else:
@@ -793,7 +806,9 @@ def pg_role_conn(pg_cluster: PgCluster, pg_db: str) -> Iterator[Callable[..., An
             raise ValueError(f"unknown Enterprise PostgreSQL role: {role_name!r}")
         target_db = dbname or pg_db
         if role_name in NOLOGIN_ROLES:
-            conn = psycopg.connect(pg_cluster.conninfo(dbname=target_db, user="sw_owner"), autocommit=True)
+            # sw_owner allows two connections (bootstrap.sql), so the NOLOGIN roles are reached by SET ROLE from
+            # the superuser; privilege checks use the set role, not the session user.
+            conn = psycopg.connect(pg_cluster.conninfo(dbname=target_db, user="postgres"), autocommit=True)
             try:
                 conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role_name)))
                 conn.autocommit = autocommit

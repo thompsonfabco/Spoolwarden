@@ -25,7 +25,7 @@ from defusedxml import ElementTree as SafeET
 from ... import config
 from . import restore
 from .errors import StoreError
-from .types import DrillResult
+from .types import DrillResult, RestoreResult
 
 log = logging.getLogger(__name__)
 
@@ -82,12 +82,13 @@ def _postgres_uid_gid() -> tuple[int, int] | None:
         return None
 
 
-def _run_pg_cmd(argv: list[str], *, as_postgres: bool, label: str) -> None:
+def _run_pg_cmd(argv: list[str], *, as_postgres: bool, label: str, input_text: str | None = None) -> None:
     cmd = ["runuser", "-u", "postgres", "--", *argv] if as_postgres else argv
+    stdin_kw: dict = {"input": input_text} if input_text is not None else {"stdin": subprocess.DEVNULL}
     try:
         res = subprocess.run(
             cmd,
-            stdin=subprocess.DEVNULL,
+            **stdin_kw,
             capture_output=True,
             text=True,
             timeout=_PG_CMD_TIMEOUT_S,
@@ -209,6 +210,7 @@ def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, Path, int, bool
         label="pg_ctl start",
     )
 
+    # fed on stdin: postgres never has to read a file below the folder the kit was installed from
     _run_pg_cmd(
         [
             str(psql_bin),
@@ -218,10 +220,11 @@ def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, Path, int, bool
             "-d", "postgres",
             "-X",
             "-v", "ON_ERROR_STOP=1",
-            "-f", str(bootstrap_sql),
+            "-f", "-",
         ],
         as_postgres=as_postgres,
         label="bootstrap",
+        input_text=bootstrap_sql.read_text(encoding="utf-8"),
     )
     return pgdata, sock_dir, port, as_postgres
 
@@ -249,6 +252,34 @@ def _stop_throwaway_cluster(pgdata: Path, *, as_postgres: bool) -> None:
 
 def run_drill(*, dump_path: Path | None = None) -> DrillResult:
     """Run an end-to-end restore drill on a throwaway cluster via ``restore.run(...)``."""
+    return _drill(dump_path)[0]
+
+
+def never_wider_preview(dump_path: Path) -> tuple[DrillResult, tuple[str, ...]]:
+    """The drill on `dump_path` and the rows the never-wider rules removed in it: what `enterprise db restore
+    --allow-wider` may bring back (revision 5 §11.5). The drill is recorded as any other. A failed drill gives no
+    list (the caller refuses then)."""
+    result, restored = _drill(dump_path)
+    if not result.ok or restored is None:
+        return result, ()
+    rows: list[str] = []
+    for item in restored.removed_accounts:
+        if item.startswith("disabled:"):
+            rows.append(f"account {item[len('disabled:'):]} (disabled since the backup)")
+        else:
+            rows.append(f"account {item} (deleted since the backup)")
+    for item in restored.role_changes:
+        if "->" in item and not item.startswith("role_"):
+            rows.append(f"account role {item} (changed since the backup)")
+    for item in restored.kept_live_keys:
+        if item.startswith("removed_sa:"):
+            rows.append(f"service account {item[len('removed_sa:'):]} (deleted since the backup)")
+    for tbl, cnt in sorted(result.removed_by_never_wider.items()):
+        rows.append(f"{tbl}: {cnt} row(s)")
+    return result, tuple(rows)
+
+
+def _drill(dump_path: Path | None) -> tuple[DrillResult, RestoreResult | None]:
     started = time.monotonic()
     now = _utc_now()
     prev = last_result()
@@ -261,6 +292,7 @@ def run_drill(*, dump_path: Path | None = None) -> DrillResult:
     pgdata: Path | None = None
     as_postgres = False
     removed_by_never_wider: dict[str, int] = {}
+    restored: RestoreResult | None = None
     live_conninfo: str | None = None
     try:
         live_conninfo = restore.default_live_conninfo("backup")
@@ -300,6 +332,7 @@ def run_drill(*, dump_path: Path | None = None) -> DrillResult:
         )
         if not res.ok:
             raise StoreError(f"drill restore did not succeed: {res.details}")
+        restored = res
 
         removed_by_never_wider = restore.verify_drill_counts(target_conninfo, manifest, res)
         restore.verify_drill_audit_chain(target_conninfo)
@@ -340,4 +373,4 @@ def run_drill(*, dump_path: Path | None = None) -> DrillResult:
         removed_by_never_wider=result.removed_by_never_wider,
         reason=result.reason,
     )
-    return result
+    return result, restored

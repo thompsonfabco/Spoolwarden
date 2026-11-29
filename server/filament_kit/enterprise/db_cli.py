@@ -348,10 +348,29 @@ def _cmd_db_restore(
         err_line(f"{dump_path}: no such file")
         return 1
 
+    wider_rows: tuple[str, ...] | None = None
     if abandon:
         question = "Abandon the interrupted Enterprise database restore and roll back to the pre-restore state?"
         doing = "abandoning the Enterprise database restore"
     elif allow_wider:
+        # what would widen, listed before the question (revision 5 §11.5): the drill on the same dump applies the
+        # never-wider rules to the live state; the rows they remove there are the ones --allow-wider may bring back
+        from .store import drill
+
+        if dump_path is None:
+            output.error("--allow-wider needs the database dump file, to list what would come back.",
+                         "see: spoolwarden enterprise db restore -h")
+            return output.USAGE
+        preview, wider_rows = drill.never_wider_preview(dump_path)
+        if not preview.ok:
+            err_line(f"the --allow-wider preview drill failed ({preview.reason}); nothing was changed")
+            return 1
+        if wider_rows:
+            output.out("With --allow-wider these may come back (the never-wider rules would remove them):")
+            for row in wider_rows:
+                output.out(f"  {row}")
+        else:
+            output.out("With --allow-wider nothing comes back that the never-wider rules would remove.")
         question = (
             "Restore the Enterprise database WITH --allow-wider? Accounts, credentials and service accounts "
             "deleted or revoked since the backup may return (live policy and roles are still carried)."
@@ -391,6 +410,7 @@ def _cmd_db_restore(
             "kept_live_keys": list(res.kept_live_keys),
             "policy_carried": bool(res.policy_carried),
             "details": res.details,
+            **({"allow_wider_preview": list(wider_rows)} if wider_rows is not None else {}),
         }
     )
     if not res.ok:
@@ -611,6 +631,7 @@ def _cmd_policy_set(
     err_line: Callable[[str], None],
 ) -> int:
     from . import policy, users
+    from .auth import helper_client
     from .store import get as get_store
     from .store.errors import ConstraintViolation, StoreError
 
@@ -628,6 +649,7 @@ def _cmd_policy_set(
         if stop is not None:
             return stop
         try:
+            helper_client.require_root("setting the Enterprise policy")     # the helper's role is root's only
             with get_store("helper").write.helper() as tx:
                 pol = policy.load_policy(tx=tx)
                 was = bool(pol.get("toggles", {}).get("admins_local_only", pol.get("admins_local_only", False)))

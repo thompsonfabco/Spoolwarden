@@ -119,7 +119,6 @@ def _write_atomic_xml(path: Path, payload: bytes) -> None:
         _apply_file_perms(fd, path)
         os.close(fd)
         fd = -1
-        config.grant_web_read(tmp)
         if safe_fs.supported():
             safe_fs.rename(tmp, path)
             safe_fs.fsync_dir(parent)

@@ -70,7 +70,7 @@ def test_internal_ctx_functions_never_granted_and_no_public_execute(pg_role_conn
             " WHERE n.nspname NOT LIKE 'pg_%%' "
             "   AND n.nspname <> 'information_schema' "
             "   AND EXISTS ( "
-            "     SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, ARRAY[]::aclitem[])) ax "
+            "     SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) ax "
             "      WHERE ax.grantee = 0 AND ax.privilege_type = 'EXECUTE' "
             "   )"
         )

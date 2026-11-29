@@ -588,13 +588,14 @@ class IntakeApp:
 
     def _public_policy(self):
         """Read `ctx.public_policy()` via this unit's read handle (`sw_web_r` or `sw_service_r`).
-        Returns None when the Enterprise module is off or break-glass override is active; propagates
-        `StoreUnavailable` / `RestorePendingError` so callers answer HTTP 503 `ent_db_unavailable`."""
+        Returns None when the Enterprise module is off, or in the kit service when break-glass is active (the web
+        unit never reads that switch: revision 5 §10.2); propagates `StoreUnavailable` / `RestorePendingError` so
+        callers answer HTTP 503 `ent_db_unavailable` (§10.1)."""
         cfg = self.tools.cfg()
         if "enterprise" not in modules.enabled(cfg):
             return None
         from ..enterprise.store import break_glass
-        if break_glass.is_active():
+        if self._store_process != "web" and break_glass.is_active():
             return None
         from ..enterprise import store
         return store.get(self._store_process).read.public_policy()

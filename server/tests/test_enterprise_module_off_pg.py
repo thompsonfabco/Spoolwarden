@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import apply, config, event_sink, events, pairing, setup_code, setup_helper
+from filament_kit import apply, audit_read, config, event_sink, events, pairing, setup_code, setup_helper
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 
@@ -120,7 +120,7 @@ assert "psycopg" not in sys.modules
     proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
 
-    conninfo = f"host={pg_cluster.socket_dir} port={pg_cluster.port} user=postgres dbname=postgres"
+    conninfo = f"host={pg_cluster.connect_host} port={pg_cluster.port} user=postgres dbname=postgres"
     with psycopg.connect(conninfo) as conn:
         rows = conn.execute(
             "SELECT application_name FROM pg_stat_activity WHERE application_name LIKE 'spoolwarden-%'"
@@ -177,6 +177,7 @@ def test_module_off_store_reply_events_remains_intact(tmp_path, monkeypatch):
         setup_helper.store_reply_events(reply)
     finally:
         event_sink.set_sink(None)
-    stored = events.read()["events"]
+    # a store read hides security events unless it carries a decision; with the module off nothing is hidden
+    stored = events.read(audit=audit_read.decide(None, module_on=False))["events"]
     assert any(ev["kind"] == "settings.changed" for ev in stored), stored
     assert list((tmp_path / "state" / "events").glob("????-??.xml"))

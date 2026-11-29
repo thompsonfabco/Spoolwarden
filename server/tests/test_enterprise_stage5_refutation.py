@@ -30,7 +30,8 @@ from filament_kit.enterprise.auth.providers import (
     recovery as recovery_provider,
     totp as totp_provider,
 )
-from filament_kit.enterprise.auth.types import AccountRef, ClientContext, CredentialMeta, PendingSignIn
+from filament_kit.enterprise.auth.pending import PendingSignIn
+from filament_kit.enterprise.auth.types import AccountRef, ClientContext, CredentialMeta
 from filament_kit.enterprise.store import break_glass, render
 from filament_kit.enterprise.store.errors import (
     RestorePendingError,

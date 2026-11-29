@@ -289,6 +289,7 @@ def test_f016_every_enterprise_get_route_refuses_anonymous_callers():
 
 
 def test_f016_activity_shows_no_signin_events_to_anonymous_callers(monkeypatch):
+    policy.save_policy(policy._normalize_policy({}))     # module on, no saved policy: 503 (fail closed)
     monkeypatch.setattr(event_sink, "_sink", events.store())
     events.write("auth.login_failed", {"type": "hub", "id": "bob"}, {"type": "hub"},
                  {"username": "bob", "method": "local", "ip": "10.0.0.7", "reason": "bad_credentials"})
@@ -645,6 +646,7 @@ def test_i4_setup_code_use_is_an_alert_type_on_by_default():
 
 
 def test_a9_events_feed_hides_signin_events_from_anonymous_callers(monkeypatch):
+    policy.save_policy(policy._normalize_policy({}))     # module on, no saved policy: 503 (fail closed)
     monkeypatch.setattr(event_sink, "_sink", events.store())
     events.write("auth.login_failed", {"type": "hub", "id": "bob"}, {"type": "hub"},
                  {"username": "bob", "method": "local", "ip": "10.0.0.7", "reason": "bad_credentials"})

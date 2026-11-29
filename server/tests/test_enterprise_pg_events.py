@@ -122,7 +122,8 @@ def test_0004_function_ownership_grants_and_partitions(pg_role_conn):
         with conn.cursor() as cur:
             for schema_name, parent, allowed_grantees in (
                 ("audit", "event", ("sw_owner", "sw_backup")),
-                ("identity", "service_account_use", ("sw_owner",)),
+                # backup="data" (revision 5 section 11.1 keeps service-account data): owner and backup only
+                ("identity", "service_account_use", ("sw_owner", "sw_backup")),
             ):
                 for suffix in expected_months:
                     part = f"{parent}_{suffix}"

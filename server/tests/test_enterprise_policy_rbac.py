@@ -46,6 +46,7 @@ def test_default_policy_toggles(enterprise_env):
         "scim_enabled": False,
         "acme_enabled": False,
         "mtls_enabled": False,
+        "admins_local_only": False,      # a toggle (and a policy.document column) since the PostgreSQL store
     }
     assert policy.DEFAULTS["toggles"] == expected_toggles
     loaded = policy.load_policy()
@@ -74,6 +75,7 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "scim_enabled": True,
             "acme_enabled": True,
             "mtls_enabled": False,
+            "admins_local_only": False,
         },
         "sessions": {
             "browser_idle_s": 3600,

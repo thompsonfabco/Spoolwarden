@@ -6,11 +6,14 @@ import os
 import re
 import socket
 import subprocess
+import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import fk_pg
 from filament_kit.enterprise.store import remote
 from filament_kit.enterprise.store.errors import RoleCheckError
 
@@ -675,11 +678,16 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
     from psycopg import sql
 
     bin_dir = Path(pg_cluster.bin_dir)
-    data_dir = tmp_path / "pgdata"
+    is_windows = sys.platform.startswith("win")
+    data_root = fk_pg.pg_data_root("tls", tmp_path)
+    data_dir = data_root / "pgdata"
     sock_dir = tmp_path / "sock"
     sock_dir.mkdir(mode=0o700)
     os.chmod(sock_dir, 0o700)
-    log_file = tmp_path / "pg.log"
+    # Windows has no Unix socket directory: the superuser connects over loopback TCP there
+    admin_host = "127.0.0.1" if is_windows else str(sock_dir)
+    admin_hba = "host all postgres 127.0.0.1/32 trust\n" if is_windows else "local all postgres trust\n"
+    log_file = data_root / "pg.log"
     tcp_port = _free_tcp_port()
     server_dns = "pg.remote.test"
 
@@ -705,8 +713,8 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
     conf_extra = (
         f"listen_addresses = '127.0.0.1'\n"
         f"port = {tcp_port}\n"
-        f"unix_socket_directories = '{sock_dir}'\n"
-        f"max_connections = 60\n"
+        + ("" if is_windows else f"unix_socket_directories = '{sock_dir}'\n")
+        + f"max_connections = 60\n"
         f"reserved_connections = 4\n"
         f"password_encryption = 'scram-sha-256'\n"
         f"ssl = on\n"
@@ -735,8 +743,8 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
     hba_cert_line = _extract_hostssl_line(dba_sql)
 
     (data_dir / "pg_hba.conf").write_text(
-        "local all postgres trust\n"
-        f"{hba_cert_line}\n"
+        admin_hba
+        + f"{hba_cert_line}\n"
         "host all all 0.0.0.0/0 reject\n"
         "host all all ::/0 reject\n",
         encoding="utf-8",
@@ -759,7 +767,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
                 str(bin_dir / "psql"),
                 "-X",
                 "-v", "ON_ERROR_STOP=1",
-                "-h", str(sock_dir),
+                "-h", admin_host,
                 "-p", str(tcp_port),
                 "-U", "postgres",
                 "-d", "postgres",
@@ -826,7 +834,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
 
         # 3. Verify pg_use_reserved_connections WITH INHERIT TRUE on helper_w and owner.
         with psycopg.connect(
-            host=str(sock_dir),
+            host=admin_host,
             port=tcp_port,
             dbname="postgres",
             user="postgres",
@@ -887,7 +895,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
 
         # 5. Verify live violation detected when a runtime role is granted another configured role.
         with psycopg.connect(
-            host=str(sock_dir),
+            host=admin_host,
             port=tcp_port,
             dbname="postgres",
             user="postgres",
@@ -938,7 +946,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
         hba_scram_line = _extract_hostssl_line(scram_sql)
         scram_pass = "test-scram-passphrase-2026"
         with psycopg.connect(
-            host=str(sock_dir),
+            host=admin_host,
             port=tcp_port,
             dbname="postgres",
             user="postgres",
@@ -954,8 +962,8 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
                 )
 
         (data_dir / "pg_hba.conf").write_text(
-            "local all postgres trust\n"
-            f"{hba_scram_line}\n"
+            admin_hba
+            + f"{hba_scram_line}\n"
             "host all all 0.0.0.0/0 reject\n"
             "host all all ::/0 reject\n",
             encoding="utf-8",
@@ -1004,7 +1012,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
                 str(bin_dir / "psql"),
                 "-X",
                 "-v", "ON_ERROR_STOP=1",
-                "-h", str(sock_dir),
+                "-h", admin_host,
                 "-p", str(tcp_port),
                 "-U", "postgres",
                 "-d", "postgres",
@@ -1017,7 +1025,7 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
         )
 
         with psycopg.connect(
-            host=str(sock_dir),
+            host=admin_host,
             port=tcp_port,
             dbname="postgres",
             user="postgres",
@@ -1039,3 +1047,5 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
             text=True,
             timeout=30,
         )
+        if data_root != tmp_path:
+            shutil.rmtree(data_root, ignore_errors=True)

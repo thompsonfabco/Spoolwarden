@@ -60,14 +60,10 @@ def enterprise_store_env(request, tmp_path, monkeypatch):
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
-    try:
-        from filament_kit.enterprise.auth import password_hash
-    except ImportError:
-        password_hash = None
-    if password_hash is not None:
-        monkeypatch.setattr(password_hash, "SCRYPT_LN", 10, raising=False)
-        monkeypatch.setattr(password_hash, "SCRYPT_N", 2 ** 10, raising=False)
-        monkeypatch.setattr(password_hash, "SCRYPT_MAXMEM", 2 ** 26, raising=False)
+    from filament_kit.enterprise.auth import password_hash
+    monkeypatch.setattr(password_hash, "SCRYPT_LN", 10, raising=False)
+    monkeypatch.setattr(password_hash, "SCRYPT_N", 2 ** 10, raising=False)
+    monkeypatch.setattr(password_hash, "SCRYPT_MAXMEM", 2 ** 26, raising=False)
     if not hasattr(api, "_call_setup_helper"):
         from filament_kit.enterprise.auth import helper_client
 

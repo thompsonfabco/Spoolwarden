@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 import logging
 import secrets
 import ssl
@@ -63,13 +62,14 @@ def save_stopped_sync_snapshot(
     *,
     ttl_s: int = LDAP_SYNC_SNAPSHOT_TTL_S,
 ) -> StoppedSyncSnapshot:
-    """Persist the exact stopped-pass gone-user snapshot in `ops.note` so confirm removes only those accounts."""
+    """Persist the exact stopped-pass gone-user snapshot in `ops.ldap_sync_snapshot` so confirm removes only those
+    accounts."""
     from .auth import helper_client
     from .store import get as get_store
     from .store.repos import ops as ops_repo
 
     now = dt.datetime.now(dt.timezone.utc)
-    expires = now + dt.timedelta(seconds=max(60, int(ttl_s)))
+    ttl = max(60, int(ttl_s))
     unique_ids = tuple(dict.fromkeys(str(uid).strip() for uid in gone_user_ids if str(uid).strip()))
     snap = StoppedSyncSnapshot(
         snapshot_id=f"lsnap_{secrets.token_hex(12)}",
@@ -77,70 +77,55 @@ def save_stopped_sync_snapshot(
         checked_count=max(0, int(checked_count)),
         gone_user_ids=unique_ids,
         created_at=now,
-        expires_at=expires,
-    )
-    payload = json.dumps(
-        {
-            "snapshot_id": snap.snapshot_id,
-            "server": snap.server,
-            "checked_count": snap.checked_count,
-            "gone_user_ids": list(snap.gone_user_ids),
-            "created_at": snap.created_at.isoformat(),
-            "expires_at": snap.expires_at.isoformat(),
-        },
-        separators=(",", ":"),
+        expires_at=now + dt.timedelta(seconds=ttl),
     )
     if helper_client.root_process():
         st = get_store("helper")
         if st.write is None:
             raise LdapError("Enterprise store write handle is unavailable for LDAP sync snapshot")
         with st.write.helper() as tx:
-            ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+            ops_repo.ldap_snapshot_put(
+                tx, pass_id=snap.snapshot_id, server=snap.server, checked_count=snap.checked_count,
+                gone_user_ids=snap.gone_user_ids, ttl_s=ttl,
+            )
     else:
         st = get_store("service")
         if st.write is None:
             raise LdapError("Enterprise store write handle is unavailable for LDAP sync snapshot")
         with st.write.task("ldap_sync") as tx:
-            ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, payload)
+            ops_repo.ldap_snapshot_put(
+                tx, pass_id=snap.snapshot_id, server=snap.server, checked_count=snap.checked_count,
+                gone_user_ids=snap.gone_user_ids, ttl_s=ttl,
+            )
     return snap
 
 
 def load_stopped_sync_snapshot(*, server: str = "") -> StoppedSyncSnapshot | None:
-    """Load the pending stopped-pass snapshot from `ops.note`, returning None if absent, expired, or mismatched."""
+    """Load the pending stopped-pass snapshot, returning None if absent, expired, or for another server."""
     from .auth import helper_client
     from .store import get as get_store
     from .store.repos import ops as ops_repo
 
     if helper_client.root_process():
         with get_store("helper").read.helper() as tx:
-            note = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
+            row = ops_repo.ldap_snapshot_get(tx)
     else:
-        with get_store("service").read.task("status") as tx:
-            note = ops_repo.note_get(tx, LDAP_SYNC_SNAPSHOT_NOTE)
-    if note is None or not note[1]:
-        return None
-    try:
-        raw = json.loads(note[1])
-        if not isinstance(raw, dict):
+        st = get_store("service")
+        if st.write is None:
             return None
-        created = dt.datetime.fromisoformat(str(raw["created_at"]))
-        expires = dt.datetime.fromisoformat(str(raw["expires_at"]))
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=dt.timezone.utc)
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=dt.timezone.utc)
-        snap = StoppedSyncSnapshot(
-            snapshot_id=str(raw["snapshot_id"]),
-            server=str(raw.get("server") or ""),
-            checked_count=int(raw.get("checked_count") or 0),
-            gone_user_ids=tuple(str(x) for x in (raw.get("gone_user_ids") or []) if str(x).strip()),
-            created_at=created,
-            expires_at=expires,
-        )
-    except (ValueError, KeyError, TypeError):
+        with st.write.task("ldap_sync") as tx:
+            row = ops_repo.ldap_snapshot_get(tx)
+    if row is None:
         return None
-    now = dt.datetime.now(dt.timezone.utc)
-    if expires <= now:
+    snap = StoppedSyncSnapshot(
+        snapshot_id=row.pass_id,
+        server=row.server,
+        checked_count=row.checked_count,
+        gone_user_ids=tuple(x for x in row.gone_user_ids if x.strip()),
+        created_at=row.taken_at,
+        expires_at=row.expires_at,
+    )
+    if snap.expires_at <= dt.datetime.now(dt.timezone.utc):
         return None
     if server and snap.server and snap.server != server.strip():
         return None
@@ -158,13 +143,13 @@ def clear_stopped_sync_snapshot() -> None:
         if st.write is None:
             return
         with st.write.helper() as tx:
-            ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, "")
+            ops_repo.ldap_snapshot_clear(tx)
         return
     st = get_store("service")
     if st.write is None:
         return
     with st.write.task("ldap_sync") as tx:
-        ops_repo.note_set(tx, LDAP_SYNC_SNAPSHOT_NOTE, "")
+        ops_repo.ldap_snapshot_clear(tx)
 
 
 def confirm_targets(
