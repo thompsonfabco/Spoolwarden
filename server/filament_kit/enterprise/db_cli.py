@@ -1,0 +1,715 @@
+"""Enterprise database, break-glass, audit export, and policy CLI subcommands.
+
+Private to WP-19. Wired into `cli.py` under `spoolwarden enterprise`:
+- `enterprise db {status, start, migrate, maintain, restore, drill, upgrade, rotate-context-key}`
+- `enterprise break-glass clear`
+- `enterprise audit export`
+- `enterprise policy set admins_local_only on|off`
+
+Contains zero SQL and zero `psycopg` imports; delegates all DB operations to `enterprise.store.*`.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from .. import output
+
+DB_UNAVAILABLE_MSG = (
+    "the Enterprise database is unavailable; restore it first (sudo spoolwarden enterprise db status)"
+)
+RESTORE_INCOMPLETE_MSG = (
+    "a restore has not finished: sudo spoolwarden enterprise db restore --resume (or --abandon)"
+)
+
+
+def _cli_actor_name() -> str:
+    uid = str(getattr(os, "getuid", lambda: "")())
+    return os.environ.get("SUDO_USER") or uid or "root"
+
+
+def _cli_actor_dict() -> dict[str, str]:
+    uid = str(getattr(os, "getuid", lambda: "")())
+    who = os.environ.get("SUDO_USER") or uid
+    return {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
+
+
+def _iso_or_none(dt: Any) -> str | None:
+    if dt is None:
+        return None
+    if isinstance(dt, datetime):
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(dt)
+
+
+def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
+    """Attach `db`, `break-glass`, `audit`, and `policy` subparsers under `spoolwarden enterprise`."""
+    ent_db = entsub.add_parser("db", help="manage the Enterprise PostgreSQL database (root)")
+    dbsub = ent_db.add_subparsers(dest="db_cmd", required=True)
+
+    dbsub.add_parser("status", help="show Enterprise database health, cluster state, spool backlog and last drill (root)")
+    dbsub.add_parser("start", help="start the local Enterprise PostgreSQL cluster (root)")
+
+    db_mig = dbsub.add_parser("migrate", help="apply pending Enterprise database schema migrations (root)")
+    db_mig.add_argument("--to", dest="to_version", type=int, default=None, metavar="N",
+                        help="migrate up to schema version N")
+    db_mig.add_argument("--no-render", action="store_true",
+                        help="skip manifest rendering and RLS gate (used during restore)")
+
+    db_mnt = dbsub.add_parser("maintain", help="drain audit spools, prune old partitions and run database maintenance (root)")
+    db_mnt.add_argument("--drill", action="store_true", help="also run the restore verification drill")
+
+    db_res = dbsub.add_parser("restore", help="restore the Enterprise database from a dump file (root)")
+    db_res.add_argument("dump", nargs="?", default=None,
+                        help="path to the database dump file (omit with --resume or --abandon)")
+    db_res.add_argument("--allow-wider", action="store_true",
+                        help="skip never-wider account, credential and service-account rules (policy and roles stay carried)")
+    db_res_grp = db_res.add_mutually_exclusive_group()
+    db_res_grp.add_argument("--resume", action="store_true",
+                            help="resume an interrupted restore from its last safe step")
+    db_res_grp.add_argument("--abandon", action="store_true",
+                            help="abandon an interrupted restore and roll back to the pre-restore state")
+    add_yes(db_res)
+
+    db_dr = dbsub.add_parser("drill", help="run a restore verification drill into a throwaway cluster (root)")
+    db_dr.add_argument("--dump", default=None, metavar="FILE", help="dump file to drill (default: latest backup dump)")
+
+    db_up = dbsub.add_parser("upgrade", help="upgrade the local Enterprise PostgreSQL cluster to a newer major version (root)")
+    db_up.add_argument("--drop-old", action="store_true",
+                       help="drop the old stopped PostgreSQL cluster after verifying the upgraded cluster")
+    db_up.add_argument("--target-major", type=int, default=None, metavar="N",
+                       help="target PostgreSQL major version (default: highest installed supported major)")
+    add_yes(db_up)
+
+    db_rk = dbsub.add_parser("rotate-context-key",
+                             help="rotate the HMAC key protecting per-transaction database security contexts (root)")
+    add_yes(db_rk)
+
+    ent_bg = entsub.add_parser("break-glass", help="manage the Enterprise break-glass override (root)")
+    bgsub = ent_bg.add_subparsers(dest="break_glass_cmd", required=True)
+    bg_cl = bgsub.add_parser("clear", help="clear the break-glass override and resume normal login enforcement (root)")
+    add_yes(bg_cl)
+
+    ent_au = entsub.add_parser("audit", help="export the Enterprise PostgreSQL audit trail (root)")
+    ausub = ent_au.add_subparsers(dest="audit_cmd", required=True)
+    au_ex = ausub.add_parser("export",
+                             help="export audit.event from PostgreSQL as root, even when Enterprise is off (root)")
+    au_ex.add_argument("--out", default=None, metavar="FILE",
+                       help="write the export to FILE (0600, root only); default writes to standard output")
+    au_ex.add_argument("--format", dest="fmt", choices=("jsonl", "csv", "json"), default=None,
+                       help="output format: jsonl (default), csv or json")
+    au_ex.add_argument("--since", type=int, default=0, metavar="ID", help="export events with id greater than ID")
+    au_ex.add_argument("--until", type=int, default=None, metavar="ID", help="export events up to and including ID")
+    au_ex.add_argument("--kind", default=None, metavar="PREFIX", help="filter to kinds starting with PREFIX")
+    au_ex.add_argument("--security-only", action="store_true", help="export security events only")
+    au_ex.add_argument("--limit", type=int, default=None, metavar="N", help="maximum number of events to export")
+
+    ent_pol = entsub.add_parser("policy", help="change Enterprise policy settings (root)")
+    polsub = ent_pol.add_subparsers(dest="policy_cmd", required=True)
+    pol_set = polsub.add_parser("set", help="set an Enterprise policy option (root)")
+    pol_set.add_argument("setting", choices=("admins_local_only",), help="policy setting name")
+    pol_set.add_argument("value", choices=("on", "off"), help="new value: on or off")
+    add_yes(pol_set)
+
+
+def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> int:
+    from .store.errors import RestorePendingError, StoreUnavailable
+
+    if isinstance(exc, RestorePendingError):
+        output.emit({"ok": False, "error": "restore_incomplete", "message": RESTORE_INCOMPLETE_MSG})
+        err_line(RESTORE_INCOMPLETE_MSG)
+        return 1
+    if isinstance(exc, StoreUnavailable):
+        output.emit({"ok": False, "error": "ent_db_unavailable", "message": DB_UNAVAILABLE_MSG})
+        err_line(DB_UNAVAILABLE_MSG)
+        return 1
+    msg = str(exc) or type(exc).__name__
+    output.emit({"ok": False, "error": msg})
+    err_line(msg)
+    return 1
+
+
+def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
+    from .store import audit_spool, break_glass, cluster, health
+    from .store.errors import RestorePendingError, StoreError
+
+    row: dict[str, Any]
+    summary: dict[str, Any]
+    try:
+        row = dict(health.status_row())
+    except RestorePendingError:
+        row = {
+            "state": "fail",
+            "text": "An Enterprise database restore did not finish",
+            "fix": "Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)",
+            "key": "hub.enterprise-db",
+        }
+    except (StoreError, OSError) as exc:
+        row = {
+            "state": "fail",
+            "text": f"Enterprise database unreachable: {exc}",
+            "fix": "Start the database cluster: sudo spoolwarden enterprise db start",
+            "key": "hub.enterprise-db",
+        }
+
+    try:
+        summary = dict(health.db_panel_summary())
+    except (StoreError, OSError):
+        summary = {"connected": False}
+
+    try:
+        cinfo = cluster.cluster_info()
+    except (StoreError, OSError):
+        cinfo = None
+
+    try:
+        bg_active = bool(break_glass.is_active())
+    except OSError:
+        bg_active = bool(summary.get("break_glass", False))
+
+    try:
+        backlog = int(audit_spool.backlog_count(source="all"))
+    except OSError:
+        backlog = int(summary.get("spool_backlog", 0) or 0)
+
+    cluster_doc: dict[str, Any] | None = None
+    if cinfo is not None:
+        cluster_doc = {
+            "major": cinfo.major,
+            "name": cinfo.name,
+            "socket_dir": str(cinfo.socket_dir),
+            "port": cinfo.port,
+            "data_dir": str(cinfo.data_dir),
+            "running": bool(cinfo.running),
+            "installed_by_kit": bool(cinfo.installed_by_kit),
+        }
+
+    doc = {
+        "ok": row.get("state") != "fail",
+        "status": row,
+        "summary": summary,
+        "cluster": cluster_doc,
+        "break_glass": bg_active,
+        "spool_backlog": backlog,
+    }
+    output.emit(doc)
+
+    state_word = {"ok": "OK", "warn": "needs a look", "fail": "failed", "info": "note"}.get(
+        str(row.get("state") or "info"), "note"
+    )
+    output.out_lines(output.status_row(state_word, str(row.get("text") or ""), str(row.get("fix") or "")))
+    mode = summary.get("mode") or ("local" if cinfo is not None else "unknown")
+    output.out(f"Mode: {mode}")
+    if summary.get("pg_major") is not None:
+        output.out(f"PostgreSQL: {summary['pg_major']}")
+    if summary.get("schema_version") is not None:
+        output.out(f"Schema version: {summary['schema_version']}")
+    if cinfo is not None:
+        output.out(
+            f"Local cluster: {cinfo.name} (PostgreSQL {cinfo.major}, port {cinfo.port}, "
+            f"{'running' if cinfo.running else 'stopped'})"
+        )
+    output.out(f"Break-glass override: {'active' if bg_active else 'off'}")
+    output.out(f"Audit spool backlog: {backlog}")
+    if summary.get("restore_incomplete"):
+        output.out("Restore: incomplete (run sudo spoolwarden enterprise db restore --resume or --abandon)")
+    if summary.get("last_drill"):
+        output.out(f"Last restore drill: {summary['last_drill']}")
+
+    return 1 if row.get("state") == "fail" else 0
+
+
+def _cmd_db_start(*, err_line: Callable[[str], None], audit_fn: Callable[[str, dict], None]) -> int:
+    from .store import admin_ops, cluster
+    from .store.errors import StoreError
+
+    cfg = admin_ops.read_database_config()
+    if cfg is not None and cfg["mode"] == "remote":
+        err_line("Remote PostgreSQL servers cannot be started from this Hub; start the remote server on its host.")
+        return 1
+    try:
+        cluster.start_cluster()
+    except (StoreError, OSError, RuntimeError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+    info = cluster.cluster_info()
+    audit_fn("enterprise.db_state", {"action": "started", "cluster": info.name if info else "spoolwarden"})
+    output.emit(
+        {
+            "ok": True,
+            "started": True,
+            "cluster": info.name if info else "spoolwarden",
+            "major": info.major if info else None,
+        }
+    )
+    output.result("Enterprise PostgreSQL cluster started.")
+    return 0
+
+
+def _cmd_db_migrate(args: Any, *, err_line: Callable[[str], None], audit_fn: Callable[[str, dict], None]) -> int:
+    from .store import admin_ops
+    from .store.errors import StoreError
+
+    to_ver = getattr(args, "to_version", None)
+    no_render = bool(getattr(args, "no_render", False))
+    try:
+        version = admin_ops.run_db_migrate(
+            to_version=to_ver,
+            render=not no_render,
+            pre_dump=not no_render,
+        )
+    except (StoreError, admin_ops.AdminOpError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    audit_fn(
+        "enterprise.db_state",
+        {"action": "migrated", "version": str(version), "rendered": "false" if no_render else "true"},
+    )
+    output.emit({"ok": True, "migrated": True, "schema_version": version, "rendered": not no_render})
+    output.result(f"Enterprise database schema is at version {version}.")
+    return 0
+
+
+def _cmd_db_maintain(args: Any, *, err_line: Callable[[str], None]) -> int:
+    from .store import health
+    from .store.errors import StoreError
+
+    include_drill = bool(getattr(args, "drill", False))
+    try:
+        rep = health.run_maintenance(include_drill=include_drill)
+    except (StoreError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    drill_doc = None
+    if rep.drill is not None:
+        drill_doc = {
+            "ok": bool(rep.drill.ok),
+            "at": _iso_or_none(rep.drill.at),
+            "duration_s": float(rep.drill.duration_s),
+            "failures_in_a_row": int(rep.drill.failures_in_a_row),
+            "removed_by_never_wider": dict(rep.drill.removed_by_never_wider),
+            "reason": rep.drill.reason,
+        }
+    ok = rep.drill is None or bool(rep.drill.ok)
+    output.emit(
+        {
+            "ok": ok,
+            "spool_drained": int(rep.spool_drained),
+            "spool_broken": int(rep.spool_broken),
+            "partitions_dropped": list(rep.partitions_dropped),
+            "flows_cleaned": int(rep.flows_cleaned),
+            "bloat_percent": float(rep.bloat_percent),
+            "disk_percent": float(rep.disk_percent),
+            "analyzed": bool(rep.analyzed),
+            "drill": drill_doc,
+        }
+    )
+    output.result(
+        f"Maintenance complete: drained {rep.spool_drained} spooled event(s), "
+        f"dropped {len(rep.partitions_dropped)} partition(s), cleaned {rep.flows_cleaned} expired flow(s), "
+        f"bloat {rep.bloat_percent:.1f}%, disk {rep.disk_percent:.1f}%."
+    )
+    if rep.spool_broken:
+        output.note(f"{rep.spool_broken} spooled event(s) had a broken local chain (recorded as audit.spool_broken).")
+    if rep.drill is not None and not rep.drill.ok:
+        err_line(f"restore drill failed: {rep.drill.reason or 'unknown error'}")
+        return 1
+    return 0
+
+
+def _cmd_db_restore(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+) -> int:
+    from .store import restore
+    from .store.errors import StoreError
+
+    dump_arg = getattr(args, "dump", None)
+    allow_wider = bool(getattr(args, "allow_wider", False))
+    resume = bool(getattr(args, "resume", False))
+    abandon = bool(getattr(args, "abandon", False))
+    yes = bool(getattr(args, "yes", False))
+
+    if allow_wider and abandon:
+        output.error("--allow-wider cannot be combined with --abandon.",
+                     "use --abandon alone to roll back an interrupted restore.")
+        return output.USAGE
+    if not resume and not abandon and not dump_arg:
+        output.error("give a database dump file, or pass --resume or --abandon.",
+                     "see: spoolwarden enterprise db restore -h")
+        return output.USAGE
+
+    dump_path = Path(dump_arg) if dump_arg else None
+    if dump_path is not None and not resume and not abandon and not dump_path.is_file():
+        err_line(f"{dump_path}: no such file")
+        return 1
+
+    if abandon:
+        question = "Abandon the interrupted Enterprise database restore and roll back to the pre-restore state?"
+        doing = "abandoning the Enterprise database restore"
+    elif allow_wider:
+        question = (
+            "Restore the Enterprise database WITH --allow-wider? Accounts, credentials and service accounts "
+            "deleted or revoked since the backup may return (live policy and roles are still carried)."
+        )
+        doing = "restoring the Enterprise database with --allow-wider"
+    elif resume:
+        question = "Resume the interrupted Enterprise database restore?"
+        doing = "resuming the Enterprise database restore"
+    else:
+        question = (
+            f"Restore the Enterprise database from {dump_path}? "
+            "All active sessions will end and never-wider rules will apply."
+        )
+        doing = "restoring the Enterprise database"
+
+    stop = confirm(question, doing, yes=yes)
+    if stop is not None:
+        return stop
+
+    try:
+        res = restore.run(
+            dump_path,
+            allow_wider=allow_wider,
+            resume=resume,
+            abandon=abandon,
+        )
+    except (StoreError, ValueError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    output.emit(
+        {
+            "ok": bool(res.ok),
+            "mode": res.mode,
+            "restore_id": res.restore_id,
+            "removed_accounts": list(res.removed_accounts),
+            "role_changes": list(res.role_changes),
+            "kept_live_keys": list(res.kept_live_keys),
+            "policy_carried": bool(res.policy_carried),
+            "details": res.details,
+        }
+    )
+    if not res.ok:
+        err_line(res.details or "Enterprise database restore failed")
+        return 1
+    output.result(res.details or f"Enterprise database restore complete (mode: {res.mode}, id: {res.restore_id}).")
+    if res.removed_accounts:
+        output.out(f"Removed accounts (never-wider): {', '.join(res.removed_accounts)}")
+    if res.role_changes:
+        output.out(f"Role changes (never-wider): {', '.join(res.role_changes)}")
+    if res.kept_live_keys:
+        output.out(f"Keys kept from live state: {', '.join(res.kept_live_keys)}")
+    if res.policy_carried:
+        output.out("Live Enterprise policy carried forward.")
+    return 0
+
+
+def _cmd_db_drill(args: Any, *, err_line: Callable[[str], None]) -> int:
+    from .store import drill
+    from .store.errors import StoreError
+
+    dump_arg = getattr(args, "dump", None)
+    dump_path = Path(dump_arg) if dump_arg else None
+    if dump_path is not None and not dump_path.is_file():
+        err_line(f"{dump_path}: no such file")
+        return 1
+    try:
+        res = drill.run_drill(dump_path=dump_path)
+    except (StoreError, ValueError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    output.emit(
+        {
+            "ok": bool(res.ok),
+            "at": _iso_or_none(res.at),
+            "duration_s": float(res.duration_s),
+            "failures_in_a_row": int(res.failures_in_a_row),
+            "removed_by_never_wider": dict(res.removed_by_never_wider),
+            "reason": res.reason,
+        }
+    )
+    if not res.ok:
+        err_line(f"Enterprise restore drill failed ({res.failures_in_a_row} in a row): {res.reason}")
+        return 1
+    output.result(f"Enterprise restore drill passed in {res.duration_s:.1f}s.")
+    if res.removed_by_never_wider:
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(res.removed_by_never_wider.items()))
+        output.out(f"Never-wider removals simulated: {summary}")
+    return 0
+
+
+def _cmd_db_upgrade(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+) -> int:
+    from .store import admin_ops
+    from .store.errors import StoreError
+
+    drop_old = bool(getattr(args, "drop_old", False))
+    target_major = getattr(args, "target_major", None)
+    yes = bool(getattr(args, "yes", False))
+
+    if drop_old:
+        question = (
+            "Upgrade the local Enterprise PostgreSQL cluster (if needed) and drop the old stopped cluster?"
+        )
+        doing = "upgrading the Enterprise PostgreSQL cluster and dropping the old cluster"
+    else:
+        question = (
+            "Stop Spoolwarden services, take a pre-upgrade dump, and upgrade the local Enterprise PostgreSQL cluster?"
+        )
+        doing = "upgrading the Enterprise PostgreSQL cluster"
+
+    stop = confirm(question, doing, yes=yes)
+    if stop is not None:
+        return stop
+
+    try:
+        res = admin_ops.db_upgrade(
+            target_major=target_major,
+            drop_old=drop_old,
+            say=output.out,
+            actor=_cli_actor_dict(),
+        )
+    except (admin_ops.AdminOpError, StoreError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    output.emit(
+        {
+            "ok": bool(res.ok),
+            "old_major": res.old_major,
+            "new_major": res.new_major,
+            "cluster_name": res.cluster_name,
+            "dump_path": str(res.dump_path) if res.dump_path else None,
+            "dropped_old": bool(res.dropped_old),
+            "details": res.details,
+        }
+    )
+    output.result(res.details)
+    return 0 if res.ok else 1
+
+
+def _cmd_db_rotate_context_key(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+) -> int:
+    from .store import admin_ops
+    from .store.errors import StoreError
+
+    stop = confirm(
+        "Rotate the Enterprise database context HMAC key? Running transactions finish cleanly; new transactions use the new key.",
+        "rotating the database context key",
+        yes=bool(getattr(args, "yes", False)),
+    )
+    if stop is not None:
+        return stop
+
+    try:
+        res = admin_ops.rotate_context_key(actor=_cli_actor_dict())
+    except (admin_ops.AdminOpError, StoreError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    output.emit({"ok": True, **res})
+    output.result("Enterprise database context key rotated.")
+    return 0
+
+
+def _cmd_break_glass_clear(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+    audit_fn: Callable[[str, dict], None],
+) -> int:
+    from .store import break_glass
+
+    stop = confirm(
+        "Clear the Enterprise break-glass override and resume normal login enforcement?",
+        "clearing the break-glass override",
+        yes=bool(getattr(args, "yes", False)),
+    )
+    if stop is not None:
+        return stop
+
+    who = _cli_actor_name()
+    try:
+        cleared = bool(break_glass.clear(actor=who))
+    except OSError as exc:
+        err_line(f"could not clear break-glass override: {exc}")
+        return 1
+
+    audit_fn("enterprise.break_glass", {"action": "cleared", "was_active": "true" if cleared else "false"})
+    output.emit({"ok": True, "cleared": cleared, "break_glass": False})
+    output.result(
+        "Enterprise break-glass override cleared."
+        if cleared
+        else "Enterprise break-glass override was not active."
+    )
+    return 0
+
+
+def _cmd_audit_export(args: Any, *, err_line: Callable[[str], None]) -> int:
+    from .store import admin_ops
+    from .store.errors import StoreError
+
+    out_arg = getattr(args, "out", None)
+    out_path = Path(out_arg) if out_arg and out_arg != "-" else None
+    fmt = getattr(args, "fmt", None)
+    if fmt is None:
+        if out_path is not None and out_path.suffix.lower() == ".csv":
+            fmt = "csv"
+        elif out_path is not None and out_path.suffix.lower() == ".json":
+            fmt = "json"
+        else:
+            fmt = "jsonl"
+
+    try:
+        res = admin_ops.audit_export(
+            out_path=out_path,
+            fmt=fmt,
+            since_id=int(getattr(args, "since", 0) or 0),
+            until_id=getattr(args, "until", None),
+            kind_prefix=getattr(args, "kind", None),
+            security_only=bool(getattr(args, "security_only", False)),
+            limit=getattr(args, "limit", None),
+        )
+    except (admin_ops.AdminOpError, StoreError, ValueError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    if res.out_path is not None:
+        output.emit(
+            {
+                "ok": True,
+                "count": res.count,
+                "format": res.format,
+                "out": str(res.out_path),
+                "chain_head": res.chain_head,
+            }
+        )
+        output.result(f"Exported {res.count} audit event(s) to {res.out_path} ({res.format}).")
+        return 0
+
+    if output.json_mode():
+        output.emit({"ok": True, "count": res.count, "events": res.events, "chain_head": res.chain_head})
+        return 0
+
+    sys.stdout.write(res.text)
+    sys.stdout.flush()
+    return 0
+
+
+def _cmd_policy_set(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+    audit_fn: Callable[[str, dict], None],
+) -> int:
+    from . import policy, users
+    from .store.errors import ConstraintViolation, StoreError
+
+    setting = args.setting
+    want = args.value == "on"
+    yes = bool(getattr(args, "yes", False))
+
+    if setting == "admins_local_only":
+        question = (
+            "Require all Enterprise administrators to be local accounts? Federated accounts holding admin roles are blocked."
+            if want
+            else "Allow federated (LDAP, SAML, OIDC) accounts to hold Enterprise administrator roles again?"
+        )
+        stop = confirm(question, f"setting {setting} {args.value}", yes=yes)
+        if stop is not None:
+            return stop
+        try:
+            pol = policy.load_policy()
+            was = bool(pol.get("toggles", {}).get("admins_local_only", pol.get("admins_local_only", False)))
+            pol.setdefault("toggles", {})["admins_local_only"] = want
+            if "admins_local_only" in pol:
+                pol["admins_local_only"] = want
+            user_list = users.list_users()
+            policy.validate_policy_change(pol, user_list)
+            policy.save_policy(pol)
+        except (policy.PolicyError, ConstraintViolation, ValueError) as exc:
+            err_line(f"{exc}; nothing was changed")
+            return 1
+        except StoreError as exc:
+            return _handle_store_error(exc, err_line=err_line)
+
+        audit_fn(
+            "enterprise.policy_changed",
+            {
+                "setting": "admins_local_only",
+                "state": "on" if want else "off",
+                "changes": f"toggles.admins_local_only: {str(was).lower()} -> {str(want).lower()}",
+            },
+        )
+        output.emit({"ok": True, "setting": "admins_local_only", "value": want})
+        output.result(
+            "Enterprise policy updated: administrators must be local accounts."
+            if want
+            else "Enterprise policy updated: federated accounts may hold administrator roles."
+        )
+        return 0
+
+    return output.USAGE
+
+
+def dispatch(
+    args: Any,
+    *,
+    is_root: Callable[[], bool],
+    sudo_command: Callable[[str], str],
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+    audit_fn: Callable[[str, dict], None],
+) -> int:
+    """Dispatch `enterprise {db, break-glass, audit, policy}` subcommands."""
+    sub = args.enterprise_cmd
+    if not is_root():
+        return output.need_sudo(sudo_command(f"sudo spoolwarden enterprise {sub}"))
+
+    if sub == "db":
+        db_cmd = args.db_cmd
+        if db_cmd == "status":
+            return _cmd_db_status(err_line=err_line)
+        if db_cmd == "start":
+            return _cmd_db_start(err_line=err_line, audit_fn=audit_fn)
+        if db_cmd == "migrate":
+            return _cmd_db_migrate(args, err_line=err_line, audit_fn=audit_fn)
+        if db_cmd == "maintain":
+            return _cmd_db_maintain(args, err_line=err_line)
+        if db_cmd == "restore":
+            return _cmd_db_restore(args, confirm=confirm, err_line=err_line)
+        if db_cmd == "drill":
+            return _cmd_db_drill(args, err_line=err_line)
+        if db_cmd == "upgrade":
+            return _cmd_db_upgrade(args, confirm=confirm, err_line=err_line)
+        if db_cmd == "rotate-context-key":
+            return _cmd_db_rotate_context_key(args, confirm=confirm, err_line=err_line)
+        return output.USAGE
+
+    if sub == "break-glass":
+        if args.break_glass_cmd == "clear":
+            return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line, audit_fn=audit_fn)
+        return output.USAGE
+
+    if sub == "audit":
+        if args.audit_cmd == "export":
+            return _cmd_audit_export(args, err_line=err_line)
+        return output.USAGE
+
+    if sub == "policy":
+        if args.policy_cmd == "set":
+            return _cmd_policy_set(args, confirm=confirm, err_line=err_line, audit_fn=audit_fn)
+        return output.USAGE
+
+    return output.USAGE

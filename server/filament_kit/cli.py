@@ -6106,12 +6106,44 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
 def _enterprise_audit(kind: str, data: dict) -> None:
     """The audit event of a state-changing `enterprise` command (break-glass: it bypasses the Hub page): an
     `enterprise.*` kind, actor the command line with the user who ran it (sudo's caller, else the uid). Written to the
-    event store (the command line as root writes it), so it is kept and the Hub forwards it to the SIEM."""
+    event store (the command line as root writes it), so it is kept and the Hub forwards it to the SIEM. When the
+    Enterprise database is unreachable, falls back to the root audit spool."""
     uid = str(getattr(os, "getuid", lambda: "")())
     who = os.environ.get("SUDO_USER") or uid
     actor = {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
-    event_sink.emit_stored(kind, {"type": "hub", "id": "enterprise"}, {k: v for k, v in data.items() if v is not None},
-                           actor=actor)
+    clean = {k: v for k, v in data.items() if v is not None}
+    try:
+        event_sink.emit_stored(kind, {"type": "hub", "id": "enterprise"}, clean, actor=actor)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            from .enterprise.store.errors import StoreError
+        except ImportError:
+            raise exc from None
+        if not isinstance(exc, StoreError):
+            raise
+        from .enterprise.store import audit_spool
+        audit_spool.spool_event(
+            kind=kind,
+            severity="warning" if kind == "enterprise.break_glass" else "info",
+            subject={"type": "hub", "id": "enterprise", "name": "Enterprise"},
+            actor=actor,
+            data=clean,
+            source="root",
+        )
+
+
+def _enterprise_db_unavailable(exc: Exception) -> int:
+    """Emit the §10.2 Enterprise database-unavailable refusal and return non-zero."""
+    from .enterprise import db_cli
+    from .enterprise.store.errors import RestorePendingError
+
+    if isinstance(exc, RestorePendingError):
+        output.emit({"ok": False, "error": "restore_incomplete", "message": db_cli.RESTORE_INCOMPLETE_MSG})
+        _err_line(db_cli.RESTORE_INCOMPLETE_MSG)
+        return 1
+    output.emit({"ok": False, "error": "ent_db_unavailable", "message": db_cli.DB_UNAVAILABLE_MSG})
+    _err_line(db_cli.DB_UNAVAILABLE_MSG)
+    return 1
 
 
 _DEVICE_ROLE_KINDS = (("legacy", "legacy_role"), ("web", "web_role"), ("intake", "intake_role"),
@@ -6219,6 +6251,16 @@ def _enterprise_key(args, sub: str) -> int:
                       "passphrase apart, off this Hub.")
         return 0
     state, why = "import_refused", ""
+    if "enterprise" in modules.enabled(config.load()) and (config.paths().etc / "enterprise" / "database.xml").exists():
+        from .enterprise.store import get as get_store
+        from .enterprise.store.errors import StoreUnavailable
+        try:
+            st = get_store("helper")
+            h = st.health()
+            if isinstance(h, dict) and h.get("ok") is False:
+                raise StoreUnavailable(str(h.get("error") or "Enterprise database unavailable"))
+        except StoreUnavailable as e:
+            return _enterprise_db_unavailable(e)
     try:
         try:
             with open(args.file, "rb") as fh:
@@ -6269,15 +6311,38 @@ def cmd_enterprise(args) -> int:
 
 
 def _cmd_enterprise(args) -> int:
-    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, key-export, key-import, key-mode, clear-allowlist, revoke-all-sessions, setup-code-fallback, egress, ldap-sync, ldap-claim."""
+    """`spoolwarden enterprise` subcommands: status, devices, create-admin, reset-password, reset-mfa, mfa-enrol-code, disable-login, emergency-unlock, enable-local-accounts, rotate-master-key, key-export, key-import, key-mode, clear-allowlist, revoke-all-sessions, setup-code-fallback, egress, ldap-sync, ldap-claim, db, break-glass, audit, policy."""
+    sub = args.enterprise_cmd
+    if sub in ("db", "break-glass", "audit", "policy"):
+        from .enterprise import db_cli
+        return db_cli.dispatch(
+            args,
+            is_root=_is_root,
+            sudo_command=_sudo_command,
+            confirm=_confirm,
+            err_line=_err_line,
+            audit_fn=_enterprise_audit,
+        )
+
+    try:
+        return _cmd_enterprise_core(args)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            from .enterprise.store.errors import StoreUnavailable
+        except ImportError:
+            raise exc from None
+        if isinstance(exc, StoreUnavailable):
+            return _enterprise_db_unavailable(exc)
+        raise
+
+
+def _cmd_enterprise_core(args) -> int:
     from .enterprise import policy, sessions, users
 
     sub = args.enterprise_cmd
     if sub == "devices":
         return _enterprise_devices(args)
     if sub == "status":
-        if _is_root():
-            users.migrate_mfa_markers()   # one-time: accounts enrolled before the account record carried the marker
         on = "enterprise" in modules.enabled(config.load())
         pol = policy.load_policy()
         user_list = users.list_users()
@@ -6340,14 +6405,33 @@ def _cmd_enterprise(args) -> int:
         stop = _confirm("Disable login requirement for the Hub?", "disabling enterprise login", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
-        pol = policy.load_policy()
-        was = bool(pol["toggles"].get("multiuser_login"))
-        pol["toggles"]["multiuser_login"] = False
-        policy.save_policy(pol)
-        _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "disabled",
-                                                        "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
-        output.emit({"multiuser_login": False})
-        output.result("Enterprise login requirement disabled.")
+        from .enterprise.store import break_glass
+        from .enterprise.store.errors import StoreUnavailable
+
+        uid = str(getattr(os, "getuid", lambda: "")())
+        who = os.environ.get("SUDO_USER") or uid or "root"
+        break_glass.set_login_off(reason="disable_login", actor=who)
+        db_reachable = True
+        was = False
+        try:
+            pol = policy.load_policy()
+            was = bool(pol["toggles"].get("multiuser_login"))
+            pol["toggles"]["multiuser_login"] = False
+            policy.save_policy(pol)
+        except StoreUnavailable:
+            db_reachable = False
+            output.note("Enterprise database is unreachable; break-glass file written to pause login enforcement.")
+        _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "disable_login",
+                                                     "db_reachable": "true" if db_reachable else "false"})
+        if db_reachable:
+            _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "disabled",
+                                                            "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
+        output.emit({"multiuser_login": False, "break_glass": True, "db_reachable": db_reachable})
+        output.result(
+            "Enterprise login requirement disabled."
+            if db_reachable
+            else "Enterprise login enforcement paused via break-glass (database unreachable)."
+        )
         return 0
 
     if sub == "emergency-unlock":
@@ -6355,25 +6439,45 @@ def _cmd_enterprise(args) -> int:
                         "emergency unlock", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
-        pol = policy.load_policy()
-        was = bool(pol["toggles"].get("multiuser_login"))
-        pol["toggles"]["multiuser_login"] = False
-        policy.save_policy(pol)
-        _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "emergency_unlock",
-                                                        "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
-        if hasattr(sessions, "revoke_all_sessions"):
-            sessions.revoke_all_sessions()
-        else:
-            for sess in sessions.list_sessions():
-                sessions.revoke_session(sess["id"])
-        sessions.clear_seals()
-        if hasattr(users, "clear_user_fails"):
-            users.clear_user_fails()
-        if hasattr(sessions, "clear_rate_limits"):
-            sessions.clear_rate_limits()
-        _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
-        output.emit({"unlocked": True})
-        output.result("Emergency unlock complete.")
+        from .enterprise.store import break_glass
+        from .enterprise.store.errors import StoreUnavailable
+
+        uid = str(getattr(os, "getuid", lambda: "")())
+        who = os.environ.get("SUDO_USER") or uid or "root"
+        break_glass.set_login_off(reason="emergency_unlock", actor=who)
+        db_reachable = True
+        was = False
+        try:
+            pol = policy.load_policy()
+            was = bool(pol["toggles"].get("multiuser_login"))
+            pol["toggles"]["multiuser_login"] = False
+            policy.save_policy(pol)
+            if hasattr(sessions, "revoke_all_sessions"):
+                sessions.revoke_all_sessions()
+            else:
+                for sess in sessions.list_sessions():
+                    sessions.revoke_session(sess["id"])
+            sessions.clear_seals()
+            if hasattr(users, "clear_user_fails"):
+                users.clear_user_fails()
+            if hasattr(sessions, "clear_rate_limits"):
+                sessions.clear_rate_limits()
+        except StoreUnavailable:
+            db_reachable = False
+            output.note("Enterprise database is unreachable; break-glass file written. Sessions and lockout counters "
+                        "were not cleared in the database.")
+        _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "emergency_unlock",
+                                                     "db_reachable": "true" if db_reachable else "false"})
+        if db_reachable:
+            _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "emergency_unlock",
+                                                            "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
+            _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
+        output.emit({"unlocked": True, "break_glass": True, "db_reachable": db_reachable})
+        output.result(
+            "Emergency unlock complete."
+            if db_reachable
+            else "Emergency unlock complete (break-glass active; database unreachable)."
+        )
         return 0
 
     if sub == "enable-local-accounts":
@@ -6512,15 +6616,17 @@ def _cmd_enterprise(args) -> int:
                         "claiming the LDAP accounts", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
+        from .enterprise.store import admin_ops
+
+        uid = str(getattr(os, "getuid", lambda: "")())
+        who = os.environ.get("SUDO_USER") or uid
+        actor = {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
         try:
-            claimed = users.claim_ldap_accounts(args.old_host)
-        except users.UserError as e:
+            claimed = admin_ops.claim_ldap_accounts(args.old_host, actor=actor)
+        except (admin_ops.AdminOpError, users.UserError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
-        _enterprise_audit("enterprise.sso_changed", {"provider": "ldap", "action": f"claimed:{len(claimed)}"})
-        for u in claimed:
-            _enterprise_audit("enterprise.user_changed", {"target": u["username"], "action": "ldap_claimed", "role": ""})
-        output.emit({"claimed": [u["username"] for u in claimed]})
+        output.emit({"claimed": [u["username"] for u in claimed], "claimed_ids": [u["id"] for u in claimed]})
         output.result(f"Claimed {len(claimed)} LDAP account(s) for the configured directory.")
         return 0
 
@@ -7403,6 +7509,39 @@ _COMMAND_TABLE = [('`status`', 'Checks everything and prints one row per check',
   '(none)'),
  ('`enterprise ldap-claim <old-host> [-y]`',
   'The LDAP server was renamed: re-key the accounts of its old host to the directory configured now (root)',
+  '(none)'),
+ ('`enterprise db status`',
+  'Show Enterprise database health, cluster state, audit spool backlog and last restore drill (root)',
+  '(none)'),
+ ('`enterprise db start`',
+  'Start the local Enterprise PostgreSQL cluster (root)',
+  '(none)'),
+ ('`enterprise db migrate [--to N] [--no-render]`',
+  'Apply pending Enterprise database schema migrations (root)',
+  '(none)'),
+ ('`enterprise db maintain [--drill]`',
+  'Drain audit spools, prune old audit partitions and run database maintenance (root)',
+  '(none)'),
+ ('`enterprise db restore [<dump>] [--allow-wider] [--resume] [--abandon] [-y]`',
+  'Restore the Enterprise database from a dump file, or resume or abandon an interrupted restore (root)',
+  '(none)'),
+ ('`enterprise db drill [--dump FILE]`',
+  'Run an Enterprise restore verification drill into a throwaway cluster (root)',
+  '(none)'),
+ ('`enterprise db upgrade [--drop-old] [--target-major N] [-y]`',
+  'Upgrade the local Enterprise PostgreSQL cluster to a newer major version (root)',
+  '(none)'),
+ ('`enterprise db rotate-context-key [-y]`',
+  'Rotate the HMAC key protecting per-transaction Enterprise database security contexts (root)',
+  '(none)'),
+ ('`enterprise break-glass clear [-y]`',
+  'Clear the Enterprise break-glass override and resume normal login enforcement (root)',
+  '(none)'),
+ ('`enterprise audit export [--out FILE] [--format FORMAT] [--since ID] [--until ID] [--kind PREFIX] [--security-only] [--limit N]`',
+  'Export audit.event from PostgreSQL as root, even when Enterprise is off (root)',
+  '(none)'),
+ ('`enterprise policy set admins_local_only <on or off> [-y]`',
+  'Require Enterprise administrators to be local accounts, or allow federated administrator accounts (root)',
   '(none)')]
 
 _ALIASES = [('pair --pc', 'pair --slicer-sync'),
@@ -8121,6 +8260,8 @@ def _build_parser():
     ent_eg_p.add_argument("--no-proxy", action="store_true", help="connect to the endpoints directly again")
     ent_eg_p.add_argument("--scheduled", action="store_true", help="the hourly timer's run (filament-kit-egress.timer): "
                                                                    "rewrite only when an address changed")
+    from .enterprise import db_cli
+    db_cli.add_parsers(entsub, add_yes=_add_yes)
     return ap, sub
 
 
