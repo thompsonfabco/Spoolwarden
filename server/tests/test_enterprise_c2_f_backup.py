@@ -26,7 +26,9 @@ import enterprise_seal
 import pytest
 
 from filament_kit import apply, backup, backup_crypt, cli, config, safe_fs
-from filament_kit.enterprise import secrets_store, users
+from filament_kit.enterprise import acme_client, secrets_store, users
+from filament_kit.enterprise.store import get as get_store
+from filament_kit.enterprise.store.repos import ops as ops_repos
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "enterprise/master.key"
@@ -287,27 +289,23 @@ def test_f053_key_import_in_credential_mode_writes_the_credential_not_a_file(kit
 # ---------------------------------------------------------------- F-094: the ACME account key after a rotation
 
 
-@posix_files
-def test_f094_a_root_rotation_gives_the_acme_account_key_to_the_kit(kit, monkeypatch):
-    secrets_store.encrypt_secret("probe", "x")
-    acme = secrets_store.acme_account_key_path()
-    acme.parent.mkdir(parents=True, exist_ok=True)
-    acme.write_text(secrets_store.encrypt_secret("acme_account_key", "PEM") + "\n", encoding="ascii")
-    import grp
-    import pwd
-    kit_ids = (os.getuid(), os.getgid())
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(pwd, "getpwnam", lambda n: types.SimpleNamespace(pw_uid=kit_ids[0]))
-    monkeypatch.setattr(grp, "getgrnam", lambda n: types.SimpleNamespace(gr_gid=kit_ids[1]))
-    owned = []
-    real_fchown = os.fchown
-    monkeypatch.setattr(os, "fchown", lambda fd, u, g: (owned.append((os.fstat(fd).st_ino, u, g)),
-                                                        real_fchown(fd, u, g))[1])
-    secrets_store.rotate_master_key({})
-    st = os.stat(acme)
-    assert (st.st_ino, *kit_ids) in owned, "root's rotation left the ACME account key root's"
-    assert stat.S_IMODE(st.st_mode) == 0o600
-    assert dict((n, (m, o)) for n, _w, m, o in secrets_store.ENCRYPTED_FILES)["acme_account_key"] == (0o600, "kit")
+def _acme_key_enc() -> str:
+    """The stored ACME account key of the default directory, as the database holds it (`ops.acme_account`)."""
+    with get_store("service").write.task("acme") as tx:
+        row = ops_repos.acme_account_get(tx, acme_client._DEFAULT_DIRECTORY_URL)
+    return row.key_enc if row is not None else ""
+
+
+def test_f094_a_root_rotation_keeps_the_acme_account_key_readable_by_the_kit(kit):
+    """The ACME account key is a database row, not a file: root's rotation re-encrypts it under the new master key in
+    the same transaction as every configuration secret, so the kit server reads it on after the rotation."""
+    k1 = acme_client.ensure_account_key()
+    before = _acme_key_enc()
+    assert before.startswith(secrets_store.ENC_PREFIX)
+    secrets_store.rotate_all_secrets()
+    assert _acme_key_enc() != before
+    k2 = acme_client.ensure_account_key()
+    assert k1.private_numbers().private_value == k2.private_numbers().private_value
 
 
 # ---------------------------------------------------------------- F-098: the nightly's hard-link exclusion

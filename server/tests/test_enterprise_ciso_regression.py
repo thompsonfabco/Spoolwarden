@@ -850,7 +850,15 @@ def test_round8_mfa_disable_single_verification():
         json={"code": rec_codes[0], "password": "correct-horse-battery-1"},
     )
     assert r.status_code == 200
-    assert users.get_user_internal(u["id"])["mfa_enabled"] is False
+    assert users.get_user(u["id"])["mfa_enabled"] is False
+
+
+def _pending_totp(user_id: str):
+    """The user's unexpired pending authenticator, or None (`identity.credential` in state 'pending')."""
+    from filament_kit.enterprise.store import get as get_store
+    from filament_kit.enterprise.store.repos import credentials as cred_repos
+    with get_store("helper").write.helper() as tx:
+        return cred_repos.get_pending_totp(tx, user_id)
 
 
 def test_round8_mfa_confirm_clears_pending_after_five_failures(spoolman_url):
@@ -870,7 +878,7 @@ def test_round8_mfa_confirm_clears_pending_after_five_failures(spoolman_url):
         assert r_bad.status_code == 400
         assert r_bad.json()["error"] == "invalid_mfa_code"
 
-    assert mfa.get_enroll_pending(u["id"]) is None
+    assert _pending_totp(u["id"]) is None
     r_after = ac.post("/api/auth/mfa/confirm", headers=hdr, json={"code": bad_code})
     assert r_after.status_code == 400
 
@@ -949,7 +957,7 @@ def test_round9_setup_mfa_confirm_invalidates_pending_after_five_failures():
         r_bad = sc.post("/setup/api/auth/mfa/confirm", headers=hdr, json={"code": bad_code})
         assert r_bad.status_code == 400
 
-    assert mfa.get_enroll_pending(u["id"]) is None
+    assert _pending_totp(u["id"]) is None
     assert sc.post("/setup/api/auth/mfa/confirm", headers=hdr, json={"code": bad_code}).status_code == 400
 
 
