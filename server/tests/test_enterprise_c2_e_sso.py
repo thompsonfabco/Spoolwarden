@@ -332,6 +332,9 @@ _LDAP_ONLY = "enterprise/ldap_auth.py"
 _LDAP_SEARCHERS = {(_LDAP_ONLY, "_search"), (_LDAP_ONLY, "_entry_at_dn"), (_LDAP_ONLY, "lookup_only")}
 # other places where the word "search" is a string: each with its reason
 _P5_SEARCH_WORDS = {("setup_page.py", "_home_domains"): 'the "search" line of resolv.conf'}
+# places where `.search` is called on a compiled regex that a loop hands out (the receiver is no module-level name)
+_P5_REGEX_LOOPS = {("enterprise/store/migrate.py", "lint_migration_sql"):
+                   "`pattern.search` over the migration lint's tables of compiled regexes"}
 _LDAP_PRIVATE = {"_open_connection", "_import_ldap3", "_build_server"}
 
 
@@ -373,7 +376,8 @@ def _p5_findings(trees) -> set[tuple[str, str]]:
                     recv = node.value
                     name = recv.attr if isinstance(recv, ast.Attribute) else getattr(recv, "id", "")
                     if node.attr == "paged_search" or not (name == "re" or name in patterns):
-                        found.add(where)
+                        if where not in _P5_REGEX_LOOPS:
+                            found.add(where)
     return found
 
 
@@ -417,7 +421,7 @@ def test_p5_the_class_test_catches_the_refuters_planted_searches():
 def test_f120_sign_in_id_names_the_directory(monkeypatch):
     _fake_dir(monkeypatch, [_Entry(KIM_DN, {"memberOf": []})])
     info = ldap_auth.authenticate_ldap("kim", "pw", LDAP_CFG)
-    assert info["external_id"] == f"ldap:dir.example.test|{KIM_DN}" and info["dn"] == KIM_DN
+    assert (info["issuer"], info["subject"]) == ("ldap:dir.example.test", KIM_DN) and info["dn"] == KIM_DN
 
 
 def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory():
@@ -619,7 +623,8 @@ def test_f087_scim_and_sign_in_agree_on_a_subject_with_a_bar():
     created = scim.create_user_from_scim({"userName": "ann", "externalId": "auth0|x", "source": "oidc"})
     assert users.get_user(created["id"])["external_id"] == f"{ISS}|auth0|x"
     ext = _oidc_sign_in(priv, jwk, "auth0|x", "ann")
-    got = users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext["role"])
+    got = users.upsert_external_user("oidc", "", ext["username"], issuer=ext["issuer"], subject=ext["subject"],
+                                     groups=ext["groups"])
     assert got["id"] == created["id"]
     assert created["externalId"] == "auth0|x"
     res = scim.list_users_response(filter_expr='externalId eq "auth0|x"')
@@ -633,7 +638,9 @@ def test_f087_scim_record_made_before_the_issuer_is_claimed_later():
     assert scim.get_user_response(created["id"])["externalId"] == "auth0|y"
     assert users.get_user(created["id"])["external_id"] == f"{ISS}|auth0|y"
     ext = _oidc_sign_in(priv, jwk, "auth0|y", "bo")
-    assert users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext.get("role", "viewer"))["id"] == created["id"]
+    got = users.upsert_external_user("oidc", "", ext["username"], issuer=ext["issuer"], subject=ext["subject"],
+                                     groups=ext["groups"])
+    assert got["id"] == created["id"]
 
 
 def test_f087_a_scim_client_cannot_pick_the_issuer():
@@ -664,7 +671,7 @@ def _package_trees():
 # The functions of users.py that build, split and compare `issuer|subject` ids; every other string holding "|" in the
 # package is listed with its reason in tests/data/p3_bar_strings.json ("<module>::<function>": reason, values).
 _P3_HOME = {"federated_external_id", "external_id_matches", "claimed_external_id", "_external_id_is_bare",
-            "federated_subject", "ldap_dn"}
+            "federated_subject", "ldap_dn", "_split_issuer_subject"}
 _P3_LIST = Path(__file__).resolve().parent / "data" / "p3_bar_strings.json"
 
 
@@ -1002,8 +1009,8 @@ def test_f042_exchange_returns_the_id_token_sid():
 
 
 def test_f042_id_token_sid_reaches_the_browser_session(idp, monkeypatch):
-    ext = {"external_id": users.federated_external_id(ISS, "sub-ann"), "username": "ann", "role": "viewer",
-           "email": "", "display_name": "", "groups": [], "sid": "sid-7"}
+    ext = {"issuer": ISS, "subject": "sub-ann", "username": "ann", "email": "", "display_name": "", "groups": [],
+           "sid": "sid-7"}
     monkeypatch.setattr(oidc_auth, "build_auth_url", lambda cfg, redirect_uri, **kw: (
         f"{ISS}/auth?state=st-1", {"state": "st-1", "nonce": "n"}))
     monkeypatch.setattr(oidc_auth, "exchange_and_verify", lambda *a, **k: dict(ext))
@@ -1139,8 +1146,8 @@ def test_r2_f042_a3_a_pending_consent_dies_with_the_logout(idp):
 
 
 def test_r2_f042_a3_consent_from_the_oidc_callback_is_dropped_too(idp, monkeypatch):
-    ext = {"external_id": users.federated_external_id(ISS, "sub-ann"), "username": "ann", "role": "viewer",
-           "email": "", "display_name": "", "groups": [], "sid": "sid-5"}
+    ext = {"issuer": ISS, "subject": "sub-ann", "username": "ann", "email": "", "display_name": "", "groups": [],
+           "sid": "sid-5"}
     monkeypatch.setattr(oidc_auth, "build_auth_url", lambda cfg, redirect_uri, **kw: (
         f"{ISS}/auth?state=st-5", {"state": "st-5", "nonce": "n"}))
     monkeypatch.setattr(oidc_auth, "exchange_and_verify", lambda *a, **k: dict(ext))

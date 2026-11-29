@@ -608,7 +608,7 @@ def test_saml_matching_issuer_keys_account_on_entity_id(monkeypatch):
            "idp_entity_id": "https://idp.example/metadata"}
     _, req_id = saml_auth.build_authn_request(cfg)
     info = saml_auth.process_acs_response(_unsigned_assertion_b64("https://idp.example/metadata", req_id), cfg)
-    assert info["external_id"] == "https://idp.example/metadata|nid-x"
+    assert info["issuer"] == "https://idp.example/metadata" and info["subject"] == "nid-x"
     assert info["name_id"] == "nid-x"
 
 
@@ -649,9 +649,9 @@ def _oidc_login(cfg: dict, priv, jwk: dict, sub: str, username: str) -> dict:
 
     opener = SimpleNamespace(open=lambda req, timeout=10.0: _Resp({"id_token": id_token}))
     ext = oidc_auth.exchange_and_verify("code-1", meta["state"], cfg, opener=opener, jwks_override={"keys": [jwk]})
-    # an older sign-in path also offered a bare-subject match; pass it on where the provider still returns it
-    extra = {"legacy_external_id": ext["legacy_external_id"]} if "legacy_external_id" in ext else {}
-    return users.upsert_external_user("oidc", ext["external_id"], ext["username"], ext["role"], **extra)
+    # the provider names the account by issuer and subject; the role comes from the policy's group rules
+    return users.upsert_external_user("oidc", "", ext["username"], issuer=ext["issuer"], subject=ext["subject"],
+                                      groups=ext["groups"])
 
 
 def _rsa_jwk():

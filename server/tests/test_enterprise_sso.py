@@ -452,6 +452,7 @@ def _build_signed_saml_response_b64(
     not_on_or_after_offset_s: int = 300,
     groups: list[str] | None = None,
     tamper_after_sign: bool = False,
+    destination: str | None = None,
 ) -> str:
     from lxml import etree  # the enterprise extra: missing, the test fails (never skips)
     import signxml
@@ -468,7 +469,7 @@ def _build_signed_saml_response_b64(
     xml_str = (
         f'<samlp:Response xmlns:samlp="{saml_auth.SAMLP_NS}" xmlns:saml="{saml_auth.SAML_NS}" '
         f'ID="resp_1" Version="2.0" IssueInstant="{issue_instant}" '
-        f'Destination="{recipient}" InResponseTo="{in_response_to}">'
+        f'Destination="{destination if destination is not None else recipient}" InResponseTo="{in_response_to}">'
         f'<saml:Issuer>https://idp.example.com/metadata</saml:Issuer>'
         f'<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>'
         f'<saml:Assertion ID="assert_1" Version="2.0" IssueInstant="{issue_instant}">'
@@ -582,7 +583,20 @@ def test_saml_process_acs_response_rejections(pg_env):
     with pytest.raises(saml_auth.SamlError, match="Audience"):
         saml_auth.process_acs_response(wrong_aud_b64, cfg)
 
-    # Wrong Recipient
+    # Wrong Destination on the signed Response (the Response is checked before the assertion's Recipient)
+    _, req_dest = saml_auth.build_authn_request(cfg)
+    wrong_dest_b64 = _build_signed_saml_response_b64(
+        idp_cert_pem=idp_cert_pem,
+        idp_key_pem=idp_key_pem,
+        in_response_to=req_dest,
+        recipient="https://hub.example.com/auth/saml/acs",
+        audience="https://hub.example.com/auth/saml/metadata.xml",
+        destination="https://evil.example.com/acs",
+    )
+    with pytest.raises(saml_auth.SamlError, match="Destination"):
+        saml_auth.process_acs_response(wrong_dest_b64, cfg)
+
+    # Wrong Recipient (the Response's Destination is right, so the assertion's Recipient is what is refused)
     _, req_rec = saml_auth.build_authn_request(cfg)
     wrong_rec_b64 = _build_signed_saml_response_b64(
         idp_cert_pem=idp_cert_pem,
@@ -590,6 +604,7 @@ def test_saml_process_acs_response_rejections(pg_env):
         in_response_to=req_rec,
         recipient="https://evil.example.com/acs",
         audience="https://hub.example.com/auth/saml/metadata.xml",
+        destination="https://hub.example.com/auth/saml/acs",
     )
     with pytest.raises(saml_auth.SamlError, match="Recipient"):
         saml_auth.process_acs_response(wrong_rec_b64, cfg)
