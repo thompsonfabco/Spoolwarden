@@ -17,6 +17,7 @@ try:
 except ImportError:  # Windows: tests only
     fcntl = None
 
+from . import safe_fs
 from .pairing import make_state_dir, open_lock
 
 _POLL = 0.05
@@ -59,7 +60,7 @@ class ProcessLock:
             fh = open_lock(path)
         try:
             if blocking and deadline is None:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                safe_fs.flock(fh.fileno(), fcntl.LOCK_EX, path)     # root: bounded, then it fails (F-077, E9)
             else:
                 while True:
                     try:

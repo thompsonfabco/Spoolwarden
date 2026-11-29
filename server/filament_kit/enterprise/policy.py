@@ -208,25 +208,11 @@ def _win_lock(lk) -> None:
             time.sleep(0.005)
 
 
-ROOT_LOCK_WAIT_S = 60.0      # how long root waits for a lock another process holds before it gives up (F-077)
-
-
 def _flock(fd: int, how: int, where: Path) -> None:
-    """flock; as root bounded by ROOT_LOCK_WAIT_S (TimeoutError after it), so a process of the service user that holds
-    a lock (one handed to it by an older release) cannot stall root's break-glass commands for good (F-077)."""
-    if getattr(os, "geteuid", lambda: -1)() != 0:
-        fcntl.flock(fd, how)
-        return
-    deadline = time.monotonic() + ROOT_LOCK_WAIT_S
-    while True:
-        try:
-            fcntl.flock(fd, how | fcntl.LOCK_NB)
-            return
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                raise TimeoutError(errno.ETIMEDOUT, f"another process holds {where} for over "
-                                   f"{int(ROOT_LOCK_WAIT_S)} s", str(where)) from None
-            time.sleep(0.05)
+    """flock; as root bounded by safe_fs.ROOT_LOCK_WAIT_S and then safe_fs.LockWaitExpired (not an OSError: the
+    operation fails, no caller takes it for success), so a service-user process holding a lock (one handed to it by an
+    older release) cannot stall root's break-glass commands for good (F-077, E9)."""
+    safe_fs.flock(fd, how, where)
 
 
 def _give_by_table(path: Path, fd: int) -> bool:

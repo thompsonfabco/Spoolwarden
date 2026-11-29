@@ -53,7 +53,7 @@ def _locked():
         state = config.paths().state
         state.mkdir(parents=True, exist_ok=True)
         with open_lock(state / "pairing.lock") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            safe_fs.flock(fh.fileno(), fcntl.LOCK_EX, state / "pairing.lock")     # root: bounded (F-077, E9)
             try:
                 yield
             finally:
