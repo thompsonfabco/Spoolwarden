@@ -91,6 +91,7 @@ def _parse_accounts_xml(raw: bytes) -> list[dict]:
                 "expires_at": el.attrib.get("expires_at", ""),
                 "last_used_at": el.attrib.get("last_used_at", ""),
                 "created_by": el.attrib.get("created_by", ""),
+                "owner_id": el.attrib.get("owner_id", ""),
                 "allowed_cidrs": cidrs,
             }
         )
@@ -110,6 +111,7 @@ def _render_accounts_xml(accounts: list[dict]) -> bytes:
             f'expires_at={quoteattr(str(acc.get("expires_at", "")))}',
             f'last_used_at={quoteattr(str(acc.get("last_used_at", "")))}',
             f'created_by={quoteattr(_strip_ctrl(acc.get("created_by", "")))}',
+            f'owner_id={quoteattr(_strip_ctrl(acc.get("owner_id", "")))}',
         ]
         cidrs = acc.get("allowed_cidrs") or []
         if not cidrs:
@@ -160,8 +162,12 @@ def create_service_account(
     expires_in_days: int = 90,
     allowed_cidrs: list[str] | None = None,
     created_by: str = "",
+    owner_id: str = "",
 ) -> tuple[str, dict]:
-    """Create a new service account and return `(raw_token, public_dict)`."""
+    """Create a new service account and return `(raw_token, public_dict)`.
+
+    `owner_id` is the id of the user who created it: deleting or deactivating that user disables the account.
+    """
     clean_name = _strip_ctrl(name).strip()
     if not clean_name:
         raise ServiceAccountError("Service account name cannot be empty")
@@ -200,6 +206,7 @@ def create_service_account(
         "expires_at": expires_at,
         "last_used_at": "",
         "created_by": _strip_ctrl(created_by).strip(),
+        "owner_id": _strip_ctrl(owner_id).strip(),
         "allowed_cidrs": norm_cidrs,
     }
 
@@ -242,6 +249,43 @@ def revoke_service_account(sa_id: str) -> bool:
     return True
 
 
+def disable_owned_by(user_id: str) -> list[str]:
+    """Deactivate every active service account owned by `user_id`; return their ids and emit one event each."""
+    clean_id = (user_id or "").strip()
+    if not clean_id:
+        return []
+    path = _accounts_path()
+    disabled: list[dict] = []
+    with _locked_file(path):
+        accounts = _parse_accounts_xml(_read_nofollow(path))
+        for acc in accounts:
+            if acc.get("owner_id") == clean_id and acc.get("active"):
+                acc["active"] = False
+                disabled.append(acc)
+        if disabled:
+            _write_atomic(path, _render_accounts_xml(accounts), 0o640)
+    from .. import event_sink
+
+    for acc in disabled:
+        event_sink.emit(
+            "enterprise.service_account_changed",
+            {"type": "hub", "id": acc["id"]},
+            {"target": acc["id"], "action": "disabled_owner_removed", "role": acc.get("role", "")},
+        )
+    return [acc["id"] for acc in disabled]
+
+
+def _owner_usable(owner_id: str) -> bool:
+    """True when the owning user still exists and is active; unreadable user store = not usable (fail closed)."""
+    from . import users
+
+    try:
+        owner = users.get_user(owner_id)
+    except (OSError, ValueError):
+        return False
+    return owner is not None and owner.get("active") is True
+
+
 def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
     """Verify a raw `fka_` token, enforce expiry/CIDR, update `last_used_at`, and return identity."""
     if not isinstance(raw_token, str) or not raw_token.startswith("fka_"):
@@ -263,6 +307,8 @@ def verify_token(raw_token: str, *, client_ip: str = "") -> dict | None:
             return None
         exp = _parse_iso_utc(matched.get("expires_at", ""))
         if exp is None or exp <= now:
+            return None
+        if matched.get("owner_id") and not _owner_usable(matched["owner_id"]):
             return None
 
         cidrs = matched.get("allowed_cidrs") or []

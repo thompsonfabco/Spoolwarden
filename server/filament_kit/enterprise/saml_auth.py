@@ -691,12 +691,13 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         raise SamlError("SAML Assertion missing")
 
     idp_entity_id = (cfg.get("idp_entity_id") or "").strip()
-    if idp_entity_id:
-        issuer_el = assertion.find(f"{{{SAML_NS}}}Issuer")
-        if issuer_el is None and is_response_signed:
-            issuer_el = signed_el.find(f"{{{SAML_NS}}}Issuer")
-        if issuer_el is None or (issuer_el.text or "").strip() != idp_entity_id:
-            raise SamlError("SAML Issuer mismatch")
+    if not idp_entity_id:
+        raise SamlError("SAML idp_entity_id is not configured")
+    issuer_el = assertion.find(f"{{{SAML_NS}}}Issuer")
+    if issuer_el is None and is_response_signed:
+        issuer_el = signed_el.find(f"{{{SAML_NS}}}Issuer")
+    if issuer_el is None or (issuer_el.text or "").strip() != idp_entity_id:
+        raise SamlError("SAML Issuer mismatch")
 
     subject = assertion.find(f"{{{SAML_NS}}}Subject")
     if subject is None:
@@ -781,7 +782,10 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     username = (attrs.get("uid") or attrs.get("username") or [name_id])[0]
 
     return {
-        "external_id": name_id,
+        "external_id": users.federated_external_id(idp_entity_id, name_id),
+        # Records stored before accounts were keyed on entityID|NameID; the Issuer was checked just above.
+        "legacy_external_id": name_id,
+        "name_id": name_id,
         "username": username,
         "display_name": display_name,
         "email": email,

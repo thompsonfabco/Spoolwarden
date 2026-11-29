@@ -329,12 +329,15 @@ async def _external_user_login(page, source: str, ext: dict, cfg: dict) -> dict:
                 ext["role"],
                 display_name=ext.get("display_name", ""),
                 email=ext.get("email", ""),
+                legacy_external_id=str(ext.get("legacy_external_id") or ""),
             )
         )
     existing = await anyio.to_thread.run_sync(users.get_by_username, ext["username"])
     if existing is None or not existing.get("active", True) or existing.get("source") != source:
         raise Refused(401, "Account not provisioned or disabled")
-    if existing.get("external_id") and existing.get("external_id") != ext["external_id"]:
+    stored_ext = existing.get("external_id") or ""
+    legacy_ext = str(ext.get("legacy_external_id") or "")
+    if stored_ext and stored_ext != ext["external_id"] and not (legacy_ext and "|" not in stored_ext and stored_ext == legacy_ext):
         raise Refused(401, "Account not provisioned or disabled")
     return existing
 
@@ -497,6 +500,8 @@ def routes(page) -> list[tuple]:
             target_role = role or "viewer"
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, target_role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
+            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, target_role):
+                raise Refused(403, "only an administrator may assign an administrator-class role")
         email = _str_field(body, "email", max_len=256)
         active = _bool_field(body, "active")
         if active is None:
@@ -527,6 +532,8 @@ def routes(page) -> list[tuple]:
         if caller is not None and role is not None:
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
+            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, role):
+                raise Refused(403, "only an administrator may assign an administrator-class role")
         email = _str_field(body, "email", max_len=256)
         active = _bool_field(body, "active")
         if active is None:
@@ -833,6 +840,18 @@ def routes(page) -> list[tuple]:
         def _run_test():
             pol = policy.load_policy()
             cfg = dict(pol.get("ldap") or {})
+            # The stored bind password goes only to the stored server with the stored TLS settings and bind DN;
+            # pointing the test anywhere else needs the password typed again.
+            redirected = any(
+                new is not None and new != cfg.get(key)
+                for key, new in (("url", url), ("verify_tls", verify_tls), ("starttls", starttls), ("bind_dn", bind_dn))
+            )
+            if redirected and bind_password is None:
+                raise Refused(
+                    400,
+                    "bind_password is required when testing a server URL, TLS setting or bind DN other than the saved ones",
+                    field="bind_password",
+                )
             if url is not None:
                 cfg["url"] = url
             if starttls is not None:
@@ -851,8 +870,14 @@ def routes(page) -> list[tuple]:
 
         try:
             details = await anyio.to_thread.run_sync(_run_test)
-        except ldap_auth.LdapError as e:
+        except (ldap_auth.LdapError, Refused) as e:
+            _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"}, {"provider": "ldap", "action": "test_failed"})
+            page.audit(request, "enterprise LDAP connection test failed")
+            if isinstance(e, Refused):
+                raise
             raise Refused(400, str(e)) from e
+        _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"}, {"provider": "ldap", "action": "tested"})
+        page.audit(request, "enterprise LDAP connection tested")
         return {"ok": True, "reachable": True, "details": details}
 
     async def saml_save(request, body):
@@ -886,6 +911,8 @@ def routes(page) -> list[tuple]:
         await _check_sso_roles_subset(request, default_role, group_map, body.get("group_rules"))
         if enabled is True and not idp_sso_url:
             raise Refused(400, "idp_sso_url is required when SAML is enabled", field="idp_sso_url")
+        if enabled is True and not idp_entity_id:
+            raise Refused(400, "idp_entity_id is required when SAML is enabled", field="idp_entity_id")
         for url_field, url_val in (("idp_sso_url", idp_sso_url), ("idp_slo_url", idp_slo_url)):
             if url_val:
                 try:
@@ -1245,6 +1272,7 @@ def routes(page) -> list[tuple]:
             "name": name,
             "role": role,
             "created_by": caller.get("username", "") if caller else "",
+            "owner_id": caller.get("id", "") if caller else "",
         }
         if expires_days is not None:
             req["expires_in_days"] = expires_days
@@ -1813,6 +1841,9 @@ def _auth_endpoints(page) -> list[tuple]:
                     client_type,
                     code_challenge.strip(),
                     redirect_uri.strip(),
+                    auth_method=str(sess.get("auth_method") or ""),
+                    saml_name_id=str(sess.get("saml_name_id") or ""),
+                    saml_session_index=str(sess.get("saml_session_index") or ""),
                 )
             )
         except sessions.SessionError as e:
@@ -2028,7 +2059,15 @@ def _auth_endpoints(page) -> list[tuple]:
             redirect_uri, code_challenge, state, client_type = pkce_entry
             try:
                 pkce_code = await anyio.to_thread.run_sync(
-                    lambda: sessions.create_pkce_code(user, client_type, code_challenge, redirect_uri)
+                    lambda: sessions.create_pkce_code(
+                        user,
+                        client_type,
+                        code_challenge,
+                        redirect_uri,
+                        auth_method="saml",
+                        saml_name_id=str(ext.get("name_id") or ""),
+                        saml_session_index=str(ext.get("session_index") or ""),
+                    )
                 )
             except sessions.SessionError as e:
                 raise Refused(400, str(e)) from e
@@ -2046,7 +2085,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 client_ip=page._client_key(request),
                 user_agent=request.headers.get("user-agent", ""),
                 mfa_enroll_required=mfa_enroll_needed,
-                saml_name_id=str(ext.get("external_id") or ""),
+                saml_name_id=str(ext.get("name_id") or ""),
                 saml_session_index=str(ext.get("session_index") or ""),
             )
         )
@@ -2604,7 +2643,7 @@ def _auth_endpoints(page) -> list[tuple]:
         page.audit(request, f"user {username} signed in via OIDC")
         if redirect_uri and code_challenge and not mfa_enroll_needed:
             pkce_code = await anyio.to_thread.run_sync(
-                lambda: sessions.create_pkce_code(user, client_type, code_challenge, redirect_uri)
+                lambda: sessions.create_pkce_code(user, client_type, code_challenge, redirect_uri, auth_method="oidc")
             )
             sep = "&" if "?" in redirect_uri else "?"
             params = urlencode({"code": pkce_code, **({"state": pkce_state} if pkce_state else {})})
@@ -2711,7 +2750,21 @@ def auth_routes(page) -> list[Route]:
                 q = request.query_params
                 start = _int_field(q.get("startIndex"), "startIndex", minimum=1) or 1
                 count = _int_field(q.get("count"), "count", minimum=1) or 100
-                res = await anyio.to_thread.run_sync(lambda: scim.list_users_response(start_index=start, count=count))
+                flt = q.get("filter")
+                try:
+                    res = await anyio.to_thread.run_sync(
+                        lambda: scim.list_users_response(start_index=start, count=count, filter_expr=flt)
+                    )
+                except scim.ScimError as e:
+                    return JSONResponse(
+                        {
+                            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+                            "scimType": "invalidFilter",
+                            "detail": str(e),
+                            "status": "400",
+                        },
+                        400,
+                    )
                 return JSONResponse(res, status_code=200)
             try:
                 body = await http_body.read_json_object(request, MAX_BODY, allow_empty=False)

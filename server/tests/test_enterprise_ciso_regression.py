@@ -1177,6 +1177,7 @@ def test_round11_saml_idp_cert_rotation_replaces_and_clears_idp_certs_pem():
     new_cert = "-----BEGIN CERTIFICATE-----\nNEW_CERT_DATA\n-----END CERTIFICATE-----"
     pol["saml"]["idp_cert_pem"] = old_cert
     pol["saml"]["idp_certs_pem"] = [old_cert]
+    pol["saml"]["idp_entity_id"] = "https://idp.example.com/metadata"
     policy.save_policy(pol)
 
     u_admin = users.create_user("admin_saml_r11", "administrator", password="correct-horse-battery-1")

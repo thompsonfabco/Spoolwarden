@@ -637,7 +637,20 @@ def update_user(
             # setup_helper runs with ProtectSystem=strict where /var/lib/filament-kit is read-only;
             # enterprise_tab.py in filament-kit.service handles session revocation.
             pass
+    if active is not None and not new_active:
+        _disable_owned_service_accounts(user_id)
     return _public_user(target)
+
+
+def _disable_owned_service_accounts(user_id: str) -> None:
+    """Disable the service accounts `user_id` created; tokens of a gone or inactive owner are refused
+    at verification anyway, so a read-only store here is not fatal."""
+    from . import service_accounts
+
+    try:
+        service_accounts.disable_owned_by(user_id)
+    except (OSError, service_accounts.ServiceAccountError):
+        pass
 
 
 def delete_user(user_id: str) -> None:
@@ -683,6 +696,7 @@ def delete_user(user_id: str) -> None:
         # setup_helper runs with ProtectSystem=strict where /var/lib/filament-kit is read-only;
         # enterprise_tab.py in filament-kit.service handles session revocation.
         pass
+    _disable_owned_service_accounts(user_id)
 
 
 def set_password(
@@ -993,6 +1007,23 @@ def clear_user_fails(user_id: str | None = None) -> int:
     return len(cleared_ids)
 
 
+def federated_external_id(issuer: str, subject: str) -> str:
+    """The stored external id of a SAML or OIDC account: `issuer|subject` (entityID|NameID, iss|sub)."""
+    return f"{(issuer or '').strip()}|{(subject or '').strip()}"
+
+
+def _jit_role_keeping_last_admin(found: dict, new_role: str, merged: list[dict]) -> str:
+    """The role an SSO login writes, except that it never demotes the last active administrator."""
+    if (
+        found.get("active", True)
+        and found.get("role") == "administrator"
+        and new_role != "administrator"
+        and _active_admin_count(merged, exclude_id=found["id"]) == 0
+    ):
+        return found["role"]
+    return new_role
+
+
 def upsert_external_user(
     source: str,
     external_id: str,
@@ -1000,8 +1031,15 @@ def upsert_external_user(
     role: str,
     display_name: str = "",
     email: str = "",
+    *,
+    legacy_external_id: str = "",
 ) -> dict:
-    """Create or update a JIT-provisioned external (LDAP/SAML/OIDC) user."""
+    """Create or update a JIT-provisioned external (LDAP/SAML/OIDC) user.
+
+    SAML and OIDC pass `external_id` as `issuer|subject` (`federated_external_id`). A record stored before that
+    change holds the bare subject; the caller passes it as `legacy_external_id` only when the asserting issuer is
+    the configured one, and the record is upgraded to the full id on that match.
+    """
     if source not in ("ldap", "saml", "oidc"):
         raise UserError(f"Invalid external source: {source!r}")
     clean_user = _strip_ctrl(username).strip()
@@ -1013,13 +1051,24 @@ def upsert_external_user(
         raise UserError("SSO JIT cannot provision administrator accounts")
     clean_display = _strip_ctrl(display_name)
     clean_email = _strip_ctrl(email)
+    clean_legacy_id = _strip_ctrl(legacy_external_id)
+    if clean_legacy_id == clean_ext_id or "|" in clean_legacy_id:
+        clean_legacy_id = ""
 
     def _match_ext(u_list: list[dict]) -> dict | None:
         if clean_ext_id:
-            return next(
+            found = next(
                 (u for u in u_list if u["source"] == source and u["external_id"] == clean_ext_id),
                 None,
             )
+            if found is None and clean_legacy_id:
+                found = next(
+                    (u for u in u_list if u["source"] == source and u["external_id"] == clean_legacy_id),
+                    None,
+                )
+                if found is not None:
+                    found["external_id"] = clean_ext_id
+            return found
         return next(
             (
                 u
@@ -1053,7 +1102,9 @@ def upsert_external_user(
                 ):
                     raise UserError("Username already belongs to a different account")
                 etc_target["username"] = clean_user
-                etc_target["role"] = clean_role or etc_target["role"]
+                etc_target["role"] = _jit_role_keeping_last_admin(
+                    etc_target, clean_role or etc_target["role"], etc_users + ext_users
+                )
                 if clean_display:
                     etc_target["display_name"] = clean_display
                 if clean_email:
@@ -1074,8 +1125,8 @@ def upsert_external_user(
         if target is not None:
             if not target["active"]:
                 raise AuthError("Account is disabled")
-            new_role = clean_role or target["role"]
-            if _is_admin_role(new_role):
+            new_role = _jit_role_keeping_last_admin(target, clean_role or target["role"], etc_users + ext_users)
+            if new_role != target["role"] and _is_admin_role(new_role):
                 raise UserError("SSO JIT cannot provision administrator accounts")
             if clean_user.lower() != target["username"].lower() and (
                 any(u["id"] != target["id"] and u["username"].lower() == clean_user.lower() for u in ext_users)

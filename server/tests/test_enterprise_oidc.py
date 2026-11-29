@@ -245,7 +245,8 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
         jwks_override=jwks,
     )
     assert res == {
-        "external_id": "sub-alice",
+        "external_id": f"{cfg['issuer_url']}|sub-alice",
+        "legacy_external_id": "sub-alice",
         "username": "alice",
         "display_name": "Alice Admin",
         "email": "alice@example.com",
@@ -293,7 +294,7 @@ def test_exchange_and_verify_rs256_and_es256_and_group_rules():
         opener=opener_ec,
         jwks_override=jwks,
     )
-    assert res_ec["external_id"] == "sub-bob"
+    assert res_ec["external_id"] == f"{cfg['issuer_url']}|sub-bob"
     assert res_ec["role"] == "operator"
 
 

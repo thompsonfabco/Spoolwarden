@@ -51,6 +51,10 @@ TOGGLE_KEYS = (
     "mtls_enabled",
 )
 
+# LDAP sync runs by default once LDAP is configured (the scheduler pass checks every user
+# whenever ldap_sso is on and this is above 0). One place to change the default.
+DEFAULT_LDAP_SYNC_INTERVAL_S = 3600
+
 DEFAULTS: dict = {
     "toggles": {
         "multiuser_login": False,
@@ -77,6 +81,9 @@ DEFAULTS: dict = {
         "client_sliding_s": 2592000,
         "client_abs_s": 7776000,
         "max_sessions_per_user": 10,
+        # Client tokens issued to SAML/OIDC/LDAP sign-ins; defaults equal client_sliding_s/client_abs_s.
+        "sso_client_sliding_s": 2592000,
+        "sso_client_abs_s": 7776000,
     },
     "password": {
         "min_length": 12,
@@ -98,7 +105,7 @@ DEFAULTS: dict = {
         "group_map": {},
         "group_rules": [],
         "nested_groups": False,
-        "sync_interval_s": 0,
+        "sync_interval_s": DEFAULT_LDAP_SYNC_INTERVAL_S,
         "default_role": "viewer",
         "jit_provision": True,
         "verify_tls": True,
@@ -688,7 +695,9 @@ def _render_xml(pol: dict) -> bytes:
         f'browser_abs_s={quoteattr(str(int(s["browser_abs_s"])))} '
         f'client_sliding_s={quoteattr(str(int(s["client_sliding_s"])))} '
         f'client_abs_s={quoteattr(str(int(s["client_abs_s"])))} '
-        f'max_sessions_per_user={quoteattr(str(int(s["max_sessions_per_user"])))}/>'
+        f'max_sessions_per_user={quoteattr(str(int(s["max_sessions_per_user"])))} '
+        f'sso_client_sliding_s={quoteattr(str(int(s["sso_client_sliding_s"])))} '
+        f'sso_client_abs_s={quoteattr(str(int(s["sso_client_abs_s"])))}/>'
     )
 
     p = pol["password"]
@@ -854,6 +863,38 @@ def validate_policy_change(new_policy: dict, active_users: list[dict]) -> None:
 
     if not toggles["setup_code_fallback"] and not active_admins:
         raise PolicyError("Cannot disable setup_code_fallback without at least one active administrator")
+
+    if toggles["multiuser_login"] and not toggles["setup_code_fallback"]:
+        # Some active administrator must still be able to sign in by a method this policy leaves on.
+        login_sources = {
+            src
+            for src, on in (
+                ("local", toggles["local_accounts"]),
+                ("ldap", toggles["ldap_sso"]),
+                ("saml", toggles["saml_sso"]),
+                ("oidc", toggles.get("oidc_sso")),
+            )
+            if on
+        }
+        if not any((u.get("source") or "local") in login_sources for u in active_admins):
+            raise PolicyError(
+                "Cannot save a policy under which no active administrator can sign in "
+                "(turn on local_accounts or setup_code_fallback, or keep an administrator on an enabled sign-in method)"
+            )
+
+    from . import rbac
+
+    for sec in ("ldap", "saml", "oidc"):
+        sec_cfg = pol[sec]
+        mapped = [sec_cfg.get("default_role") or ""]
+        mapped.extend(str(v) for v in (sec_cfg.get("group_map") or {}).values())
+        mapped.extend(str(r.get("role") or "") for r in (sec_cfg.get("group_rules") or []) if isinstance(r, dict))
+        for role_id in mapped:
+            if role_id.strip() and rbac.is_admin_role(role_id.strip()):
+                raise PolicyError(f"{sec} cannot map directory or SSO users to the administrator-class role {role_id.strip()!r}")
+
+    if toggles["saml_sso"] and not str(pol["saml"].get("idp_entity_id") or "").strip():
+        raise PolicyError("Cannot enable saml_sso without idp_entity_id (the IdP entity ID every assertion's Issuer must match)")
 
     if toggles.get("mtls_enabled") and not demo.is_on():
         if not (config.paths().etc / "enterprise" / "mtls_ca.pem").is_file():

@@ -27,6 +27,14 @@ def authenticate_scim(auth_header: str) -> bool:
     return hmac.compare_digest(token, expected)
 
 
+def _scim_external_id(user: dict) -> str:
+    """The externalId SCIM shows: a SAML/OIDC record stored as `issuer|subject` shows the subject the IdP knows."""
+    stored = str(user.get("external_id") or "")
+    if user.get("source") in ("saml", "oidc") and "|" in stored:
+        return stored.partition("|")[2]
+    return stored
+
+
 def _to_scim_user(user: dict) -> dict:
     email = user.get("email") or ""
     display = user.get("display_name") or ""
@@ -34,7 +42,7 @@ def _to_scim_user(user: dict) -> dict:
     return {
         "schemas": [SCIM_USER_SCHEMA],
         "id": user["id"],
-        "externalId": user.get("external_id") or "",
+        "externalId": _scim_external_id(user),
         "userName": user["username"],
         "displayName": display,
         "name": {"formatted": display},
@@ -107,11 +115,38 @@ def _extract_role(payload: dict) -> str | None:
     return None
 
 
-def list_users_response(start_index: int = 1, count: int = 100) -> dict:
-    """Return a SCIM 2.0 `ListResponse` of users."""
+_SCIM_FILTER_ATTRS = {"username": "username", "externalid": "external_id"}
+
+
+def _parse_scim_filter(raw: str | None) -> tuple[str, str] | None:
+    """Parse `userName eq "x"` or `externalId eq "x"`; raise `ScimError` (invalidFilter) for anything else."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    parts = text.split(None, 2)
+    if len(parts) != 3 or parts[1].lower() != "eq" or parts[0].lower() not in _SCIM_FILTER_ATTRS:
+        raise ScimError("invalidFilter: only userName eq and externalId eq are supported")
+    value = parts[2].strip()
+    if len(value) < 2 or not (value.startswith('"') and value.endswith('"')):
+        raise ScimError("invalidFilter: the filter value must be a quoted string")
+    value = value[1:-1]
+    if '"' in value.replace('\\"', ""):
+        raise ScimError("invalidFilter: only one comparison is supported")
+    return _SCIM_FILTER_ATTRS[parts[0].lower()], value.replace('\\"', '"')
+
+
+def list_users_response(start_index: int = 1, count: int = 100, filter_expr: str | None = None) -> dict:
+    """Return a SCIM 2.0 `ListResponse` of SCIM-managed (non-local) users, optionally filtered."""
     start = max(1, int(start_index))
     limit = max(0, int(count))
-    all_users = users.list_users()
+    flt = _parse_scim_filter(filter_expr)
+    all_users = [u for u in users.list_users() if u.get("source") != "local"]
+    if flt is not None:
+        key, value = flt
+        if key == "username":
+            all_users = [u for u in all_users if str(u.get("username") or "").lower() == value.lower()]
+        else:
+            all_users = [u for u in all_users if _scim_external_id(u) == value]
     page = all_users[start - 1 : start - 1 + limit]
     return {
         "schemas": [SCIM_LIST_SCHEMA],
@@ -208,7 +243,8 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
         return None
     if existing.get("source") == "local":
         raise ScimError("Cannot modify local accounts via SCIM")
-    _validate_scim_role(existing.get("role", ""))
+    # The current role is not checked: deprovisioning (active=false) must work whatever role the user holds;
+    # only a role being assigned is validated below.
 
     updates: dict = {}
 
@@ -297,7 +333,6 @@ def delete_user_from_scim(user_id: str) -> bool:
         return False
     if existing.get("source") == "local":
         raise ScimError("Cannot modify local accounts via SCIM")
-    _validate_scim_role(existing.get("role", ""))
     try:
         users.delete_user(user_id)
     except users.UserError as exc:

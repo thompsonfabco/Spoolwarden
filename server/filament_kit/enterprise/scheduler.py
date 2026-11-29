@@ -11,7 +11,7 @@ import threading
 from datetime import datetime, timezone
 
 from .. import demo, event_sink
-from . import acme_client, certs, ldap_auth, policy, secrets_store, sessions, users
+from . import acme_client, certs, ldap_auth, policy, rbac, secrets_store, sessions, users
 
 log = logging.getLogger("filament_kit.enterprise.scheduler")
 
@@ -136,6 +136,8 @@ def _sync_ldap_users(pol: dict) -> int:
                 ldap_cfg,
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
+                # The DN stored at sign-in; a SCIM-provisioned record may hold a non-DN externalId instead.
+                user_dn=user.get("external_id") if "=" in (user.get("external_id") or "") else "",
             )
             synced += 1
             if status is None or not status.get("active", False):
@@ -146,7 +148,19 @@ def _sync_ldap_users(pol: dict) -> int:
                 sessions.revoke_user_sessions(user["id"])
             else:
                 new_role = status.get("role")
-                if new_role and new_role != user.get("role"):
+                if new_role and new_role != user.get("role") and rbac.is_admin_role(new_role):
+                    # A directory group never grants an admin-class role; the current role is kept.
+                    log.warning(
+                        "Scheduled LDAP sync refused admin-class role %s for %s; role kept",
+                        new_role,
+                        user.get("username"),
+                    )
+                    event_sink.emit(
+                        "enterprise.user_changed",
+                        {"type": "hub", "id": user.get("username") or user["id"]},
+                        {"target": user.get("username") or user["id"], "action": "ldap_sync_admin_refused", "role": new_role},
+                    )
+                elif new_role and new_role != user.get("role"):
                     try:
                         users.update_user(user["id"], role=new_role)
                     except OSError as exc:
