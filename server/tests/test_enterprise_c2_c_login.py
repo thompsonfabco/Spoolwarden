@@ -257,6 +257,7 @@ NOT_CREDENTIALS = {
     "bridge/klipper/manual.py:start": "a printer job id",
     "bridge/manual.py:start": "a printer job id",
     "demo/__init__.py:start": "a temporary file name",
+    "enterprise/scheduler.py:_save_gone_snapshot": "an LDAP gone-snapshot pass id (a row key; it grants nothing)",
     "enterprise/ldap_auth.py:save_stopped_sync_snapshot": "an LDAP stopped-pass snapshot row id (confirm only checks "
                                                           "it names the reviewed pass; it grants nothing)",
     "enterprise/mfa.py:_hash_recovery_code": "a salt",
