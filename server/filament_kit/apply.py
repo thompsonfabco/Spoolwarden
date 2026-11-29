@@ -1083,11 +1083,14 @@ def _oidc_discover(pol: dict) -> Callable[[str], dict]:
 
 
 def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
-                           discover: Callable[[str], dict] | None = None) -> tuple[str | None, list[str]]:
+                           discover: Callable[[str], dict] | None = None, keep: list[str] | None = None,
+                           failed: list[str] | None = None) -> tuple[str | None, list[str]]:
     """The egress drop-in for `pol` and the notes about it: (None, notes) when no drop-in is needed. It allows the
     resolved addresses of the configured endpoints (enterprise/egress.py), or with network.egress_proxy set only the
     proxy's (and LDAP's: ldap3 cannot use the proxy); never every address. A name that does not resolve gets no
-    address and a note."""
+    address and a note, and is added to `failed`; then the addresses of `keep` (the drop-in as it is) stay allowed
+    beside the new ones, so a DNS failure never takes away egress that worked (F-096). The list is sorted: the order
+    a resolver answers in is no change."""
     from .enterprise import egress
     toggles = pol.get("toggles") or {}
     if not any(bool(toggles.get(k)) for k in _ENTERPRISE_EGRESS_TOGGLES):
@@ -1123,8 +1126,13 @@ def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = d
         if not good:
             notes.append(f"{what} {host} could not be resolved ({why}): the kit service cannot reach it; fix the "
                          "name, then: sudo spoolwarden enterprise egress")
+            if failed is not None:
+                failed.append(f"{what} {host}")
         addrs += good
-    addrs = _uniq(addrs)
+    if failed and keep:
+        notes.append("a name did not resolve: the addresses allowed before stay allowed until it does")
+        addrs += [a for a in keep if _egress_ip(a) is not None and egress.refused_address(_egress_ip(a)) is None]
+    addrs = sorted(_uniq(addrs), key=lambda a: (_egress_ip(a).version, int(_egress_ip(a))))
     if not addrs:
         return None, notes
     # only parsed addresses and fixed words reach the unit file: no host name from a policy or a discovery document
@@ -1140,6 +1148,13 @@ def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = d
 _UNIT_LINE = re.compile(r"[\x20-\x7e]*")
 
 
+def _egress_ip(text: str):
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
 def _check_unit_text(text: str) -> None:
     """A drop-in apply writes holds printable ASCII lines only (no NUL, CR or other control character a value could
     smuggle a directive with); anything else is refused."""
@@ -1153,6 +1168,9 @@ def _write_enterprise_egress(ex: _Exec, enterprise_on: bool, *, resolve: Callabl
     """Write or remove the egress drop-in; True when the file changed. An unreadable policy removes it (fail closed:
     the unit's own rules stay)."""
     text: str | None = None
+    f = _under(ex.root, ENTERPRISE_EGRESS_DROPIN)
+    old = _read_text(f)
+    failed: list[str] = []
     if enterprise_on:
         from .enterprise import policy
         try:
@@ -1162,14 +1180,15 @@ def _write_enterprise_egress(ex: _Exec, enterprise_on: bool, *, resolve: Callabl
             pol = None
         if pol is not None:
             text, notes = enterprise_egress_text(pol, resolve=resolve,
-                                                 discover=_oidc_discover(pol) if discover and not ex.dry else None)
+                                                 discover=_oidc_discover(pol) if discover and not ex.dry else None,
+                                                 keep=egress_allowed(old), failed=failed)
             for n in notes:
                 print(f"warning: {n}")
-    f = _under(ex.root, ENTERPRISE_EGRESS_DROPIN)
-    old = _read_text(f)
+            if failed and not ex.dry:
+                _egress_lookup_event(failed, old)
     if text is not None:
-        if old == text:
-            return False
+        if old == text or (old is not None and set(egress_allowed(old)) == set(egress_allowed(text))):
+            return False                # the same addresses (in any order): nothing to rewrite or restart
         ex.write(ENTERPRISE_EGRESS_DROPIN, text.encode("utf-8"), 0o644)
         if not ex.dry:
             _egress_addresses_event(old, text)
@@ -1191,12 +1210,21 @@ def _egress_addresses_event(old: str | None, new: str | None) -> None:
     """An audit event when the addresses the kit service may reach change (at apply, `enterprise egress` and its
     hourly timer, filament-kit-egress.timer): an endpoint that moved, or a DNS answer that changed."""
     before, after = egress_allowed(old), egress_allowed(new)
-    if before == after:
+    if set(before) == set(after):
         return
     from . import event_sink
     event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
                            {"setting": "egress_addresses", "state": "changed" if after else "removed",
                             "changes": f"IPAddressAllow: {' '.join(before) or 'none'} -> {' '.join(after) or 'none'}"})
+
+
+def _egress_lookup_event(failed: list[str], old: str | None) -> None:
+    """An audit event when an endpoint's name did not resolve: its last addresses stay allowed (F-096)."""
+    from . import event_sink
+    event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                           {"setting": "egress_addresses", "state": "lookup_failed",
+                            "changes": f"{', '.join(failed)[:200]} did not resolve; still allowed: "
+                                       f"{' '.join(egress_allowed(old)) or 'none'}"})
 
 
 def _enterprise_egress_dropin(ex: _Exec, enterprise_on: str | bool) -> None:
