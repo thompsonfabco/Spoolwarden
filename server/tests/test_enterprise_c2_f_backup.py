@@ -487,252 +487,198 @@ def test_restore_sets_modes_and_owners_through_perms_apply(kit, monkeypatch):
     assert "var/lib/filament-kit/devices.json" in seen
 
 
-# ---------------------------------------------------------------- P1 class: path-based file operations in backup.py
+# ---------------------------------------------------------------- P1 class, by construction (DECISIONS E12)
+#
+# backup.py reaches the file system only through backup_io (descriptor-anchored, tested directly below), safe_fs and
+# nofollow. The test fails on any other way in: a module import or from-import that is not on the short list below, a
+# use of a banned name (os, shutil, zipfile, tarfile, sqlite3, tempfile, io, subprocess, the XML parsers, the builtin
+# open, getattr, __import__, importlib, eval, ...), a call of a method that touches a file by name (every method
+# pathlib.Path has beyond PurePath, computed from pathlib itself, and the archive / XML ones) on anything but the
+# wrappers, or a use of a project module's file-taking function.
 
-R_BACKUPS = "the backups folder (or root-only scratch in it, mkdtemp 0700): root's, no service user names anything there"
-R_ETC = "/etc/filament-kit: root's; no service user can make or swap a name in it"
-R_WIN = "only where safe_fs.supported() is False (Windows, a dev machine); POSIX takes the descriptor branch"
-R_MEMBER = "a member of an open zip, not a file name"
-R_FD = "a file object or descriptor, not a name"
-R_CLI = "a path the root administrator names on the command line (copied once into root-only scratch: F-100)"
-R_SWAP = "a root folder's swap names (.fk-restore-new/.fk-restore-old) in /var/lib or /etc, root's parents"
-R_RMTREE = "shutil.rmtree: on Linux it walks by descriptor and never follows a link (rmtree.avoids_symlink_attacks)"
-R_SPOOL = ("a name in Spoolman's folder (in root's /var/lib): unlink and rename act on the name, never through a "
-           "link; the new database itself is written by descriptor (_put_spoolman_db)")
-R_SQLITE = "SQLite opens by name; the file it holds open is checked against the descriptor-pinned one (F-101)"
-R_PROC = "/proc/self/fd: this process's own descriptors"
-R_STR = "str.replace on a file name: no file operation"
-R_DEST = "the folder `backup create` writes to: the backups folder or one root names; O_EXCL, never through a link"
-R_ROOTDIR = "a root folder itself (its parent is root's), for the owner and mode the restored one keeps"
-
-ALLOWED = {
-    ("_TarWriter.__init__", "tarfile.open"): (1, R_FD),
-    ("_TarWriter._add", "tempfile.SpooledTemporaryFile"): (1, R_BACKUPS),
-    ("_Writer.__init__", "zipfile.ZipFile"): (1, R_FD),
-    ("_Writer.stream", "self.zf.open"): (1, R_MEMBER),
-    ("_copy_in", "open"): (1, R_CLI),
-    ("_copy_in", "os.open"): (1, R_BACKUPS),
-    ("_extract", "d.mkdir"): (1, R_SWAP),
-    ("_extract", "dst.parent.mkdir"): (1, R_SWAP),
-    ("_extract", "os.open"): (1, R_SWAP),
-    ("_extract", "zf.open"): (1, R_MEMBER),
-    ("_has_data", "(config.paths().etc / 'config.json').exists"): (1, R_ETC),
-    ("_open_encrypted_for_restore", "Path(password_file).read_text"): (1, R_CLI),
-    ("_open_encrypted_for_restore", "backup_crypt.decrypt_file"): (2, R_BACKUPS),
-    ("_pax_attrs", "os.getxattr"): (1, R_FD),
-    ("_pax_attrs", "os.listxattr"): (1, R_FD),
-    ("_take_job_password", "(folder / name).read_bytes"): (1, R_WIN),
-    ("_take_job_password", "(folder / name).unlink"): (1, R_WIN),
-    ("_fds_on", "os.listdir"): (1, R_PROC),
-    ("_open_upload", "os.open"): (1, R_WIN),
-    ("_own", "os.chmod"): (1, R_WIN),
-    ("_own", "os.chown"): (1, R_WIN),
-    ("_password_bytes", "password_path().read_bytes"): (1, R_ETC),
-    ("_put_password_file", "dest.parent.mkdir"): (1, R_ETC),
-    ("_put_password_file", "os.chown"): (1, R_ETC),
-    ("_put_password_file", "os.open"): (1, R_ETC),
-    ("_put_password_file", "os.replace"): (1, R_ETC),
-    ("_put_password_file", "tmp.unlink"): (1, R_ETC),
-    ("_put_password_file", "tmp.write_bytes"): (1, R_WIN),
-    ("_put_spoolman_db", "zf.open"): (1, R_MEMBER),
-    ("_revoke_sessions", "path.exists"): (1, R_WIN),
-    ("_revoke_sessions", "path.is_symlink"): (1, R_WIN),
-    ("_revoke_sessions", "path.unlink"): (1, R_WIN),
-    ("_scratch_parent", "folder.is_dir"): (1, R_BACKUPS),
-    ("_sha256", "open"): (1, R_BACKUPS),
-    ("_spoolman_copy", "db.is_file"): (1, R_WIN),
-    ("_spoolman_copy", "open"): (1, R_BACKUPS),
-    ("_spoolman_copy", "os.stat"): (1, R_WIN),
-    ("_spoolman_copy", "sqlite3.connect"): (1, R_BACKUPS),
-    ("_spoolman_own", "os.chmod"): (1, R_WIN),
-    ("_spoolman_own", "os.chown"): (1, R_WIN),
-    ("_spoolman_own", "os.stat"): (1, R_WIN),
-    ("_sqlite_pinned", "sqlite3.connect"): (1, R_SQLITE),
-    ("_verify", "zf.open"): (1, R_MEMBER),
-    ("_verify", "zipfile.ZipFile"): (1, R_BACKUPS),
-    ("_walk", "os.lstat"): (3, R_WIN),
-    ("_walk", "os.open"): (1, R_WIN),
-    ("_walk", "os.path.isdir"): (1, R_WIN),
-    ("_walk", "os.path.isfile"): (1, R_WIN),
-    ("_walk", "os.path.islink"): (3, R_WIN),
-    ("_walk", "os.walk"): (1, R_WIN),
-    ("_walk_one", "os.listdir"): (1, R_FD),
-    ("_write_pending_password", "os.open"): (1, R_BACKUPS),
-    ("_write_pending_password", "os.replace"): (1, R_BACKUPS),
-    ("_write_pending_password", "tmp.unlink"): (1, R_BACKUPS),
-    ("confirm_pending", "os.open"): (1, R_BACKUPS),
-    ("confirm_pending", "p.is_file"): (1, R_BACKUPS),
-    ("create", "backup_crypt.encrypt_file"): (1, R_BACKUPS),
-    ("create", "dest.mkdir"): (1, R_DEST),
-    ("create", "name.replace"): (1, R_STR),
-    ("create", "os.chmod"): (1, R_BACKUPS),
-    ("create", "os.open"): (1, R_BACKUPS),
-    ("create", "os.replace"): (1, R_DEST),
-    ("create", "out.exists"): (1, R_DEST),
-    ("create", "out.stat"): (1, R_DEST),
-    ("create", "part.unlink"): (1, R_DEST),
-    ("create", "tempfile.TemporaryDirectory"): (1, R_DEST),
-    ("forget_pending", "(backups_dir() / name).unlink"): (1, R_BACKUPS),
-    ("from_daily", "os.stat"): (1, R_BACKUPS),
-    ("from_daily", "tarfile.open"): (1, R_BACKUPS),
-    ("listing", "os.listdir"): (1, R_BACKUPS),
-    ("listing", "p.is_file"): (1, R_BACKUPS),
-    ("listing", "p.is_symlink"): (1, R_BACKUPS),
-    ("listing", "p.stat"): (2, R_BACKUPS),
-    ("nightly_encrypt", "backup_crypt.encrypt_file"): (1, R_BACKUPS),
-    ("nightly_encrypt", "password_path().read_text"): (1, R_ETC),
-    ("nightly_tar", "os.open"): (1, R_BACKUPS),
-    ("open_for_download", "backup_crypt.decrypt_file"): (1, R_BACKUPS),
-    ("open_for_download", "open"): (2, R_BACKUPS),
-    ("open_for_download", "os.open"): (1, R_BACKUPS),
-    ("open_for_download", "tempfile.TemporaryDirectory"): (1, R_BACKUPS),
-    ("open_for_download", "tempfile.TemporaryFile"): (1, R_BACKUPS),
-    ("pin_upload", "(dest / CONFIRMED).unlink"): (1, R_BACKUPS),
-    ("pin_upload", "(dest / PENDING_PASSWORD).unlink"): (1, R_BACKUPS),
-    ("pin_upload", "backup_crypt.decrypt_file"): (1, R_BACKUPS),
-    ("pin_upload", "backup_crypt.is_encrypted"): (1, R_BACKUPS),
-    ("pin_upload", "dest.mkdir"): (1, R_BACKUPS),
-    ("pin_upload", "os.open"): (1, R_BACKUPS),
-    ("pin_upload", "os.replace"): (1, R_BACKUPS),
-    ("pin_upload", "tempfile.TemporaryDirectory"): (1, R_BACKUPS),
-    ("pin_upload", "tmp.unlink"): (2, R_BACKUPS),
-    ("read_password", "p.read_text"): (1, R_ETC),
-    ("remove_password", "p.exists"): (1, R_ETC),
-    ("remove_password", "p.unlink"): (1, R_ETC),
-    ("restore", "(config.paths().etc / n).unlink"): (1, R_ETC),
-    ("restore", "backup_crypt.is_encrypted"): (1, R_BACKUPS),
-    ("restore", "db_old.unlink"): (1, R_SPOOL),
-    ("restore", "db_target.exists"): (1, R_WIN),
-    ("restore", "db_target.parent.mkdir"): (2, R_SPOOL),
-    ("restore", "open"): (1, R_WIN),
-    ("restore", "os.replace"): (6, R_SWAP + "; " + R_SPOOL),
-    ("restore", "os.stat"): (1, R_ROOTDIR),
-    ("restore", "shutil.rmtree"): (4, R_RMTREE),
-    ("restore", "target.exists"): (1, R_ROOTDIR),
-    ("restore", "tempfile.TemporaryDirectory"): (1, R_BACKUPS),
-    ("restore", "zf.open"): (1, R_MEMBER),
-    ("restore", "zipfile.ZipFile"): (1, R_BACKUPS),
-    ("take_pending_password", "p.read_text"): (1, R_BACKUPS),
-    ("take_pending_password", "p.unlink"): (1, R_BACKUPS),
-    ("take_upload", "c.read_text"): (1, R_BACKUPS),
-    ("take_upload", "c.unlink"): (1, R_BACKUPS),
-    ("take_upload", "os.replace"): (2, R_BACKUPS),
-    ("take_upload", "p.is_file"): (1, R_BACKUPS),
-    ("take_upload", "pw_src.is_file"): (1, R_BACKUPS),
-    ("unlock_pending", "backup_crypt.decrypt_file"): (1, R_BACKUPS),
-    ("unlock_pending", "backup_crypt.is_encrypted"): (1, R_BACKUPS),
-    ("unlock_pending", "p.is_file"): (1, R_BACKUPS),
-    ("unlock_pending", "tempfile.TemporaryDirectory"): (1, R_BACKUPS),
+# module -> why it is safe: none of these opens, changes or lists a file by a name it is given
+PURE_IMPORTS = {
+    "__future__": "annotations only",
+    "hashlib": "hashes bytes", "hmac": "compares digests", "logging": "the module's logger (its handlers are set "
+    "elsewhere)", "re": "patterns", "secrets": "random tokens", "socket": "gethostname only", "stat": "mode bits",
+    "sys": "argv, exit and stderr of the __main__ entry", "time": "clocks", "dataclasses": "records",
+    "typing": "annotations", "json": "parses bytes already read", "grp": "the group database by id",
+    "pwd": "the user database by id",
 }
-
-# Every call is a candidate unless it is known to take no file name: os.* except the descriptor-only calls (and the
-# dir_fd forms, dir_fd=None counting as a name); os.path.* except the pure string functions; shutil.* except
-# copyfileobj; every tempfile/zipfile/tarfile/sqlite3 module call and backup_crypt's file calls; the methods of an
-# open zip or tar except those that read or write members by stream; and the pathlib methods that touch a file.
-_FD_ONLY_OS = {"fstat", "fchmod", "fchown", "close", "read", "write", "lseek", "fsync", "fdatasync", "dup", "dup2",
-               "fdopen", "set_blocking", "get_blocking", "getuid", "geteuid", "getgid", "getegid", "getpid",
-               "urandom", "strerror", "fspath", "isatty", "ftruncate", "fstatvfs", "cpu_count", "get_terminal_size"}
-_DIR_FD_OK = {"open", "stat", "lstat", "unlink", "remove", "mkdir", "rmdir", "replace", "rename", "chmod", "chown",
-              "link", "symlink", "readlink", "utime", "access", "mkfifo", "mknod", "scandir", "listdir"}
-_PURE_OS_PATH = {"join", "basename", "dirname", "split", "splitext", "normpath", "abspath", "relpath", "commonpath",
-                 "commonprefix", "isabs", "normcase", "splitdrive"}
-_PURE_SHUTIL = {"copyfileobj"}
-_MODULES = {"tempfile", "zipfile", "tarfile", "sqlite3", "glob"}
-_MODULE_PURE = {"TarInfo", "ZipInfo"}          # objects, no file
-_CRYPT_STREAMS = {"encrypt_stream", "decrypt_stream", "WrongPasswordOrDamaged"}
-_ARCHIVE = re.compile(r"(?:self\.)?(?:zf|tf|zipf|tarf|archive|\w+_zf|\w+_tf)")
-_ARCHIVE_SAFE = {"read", "writestr", "addfile", "getinfo", "getmember", "getmembers", "getnames", "infolist",
-                 "namelist", "close", "extractfile", "testzip", "setpassword"}
-_PATH_METHODS = {"read_text", "read_bytes", "write_text", "write_bytes", "unlink", "mkdir", "chmod", "lchmod",
-                 "exists", "is_file", "is_dir", "is_symlink", "is_fifo", "is_socket", "is_mount", "stat", "lstat",
-                 "open", "rename", "replace", "rmdir", "touch", "iterdir", "glob", "rglob", "walk", "owner", "group",
-                 "readlink", "symlink_to", "hardlink_to", "link_to", "copy", "copy_into", "move", "move_into",
-                 "resolve", "samefile", "chown"}
+PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by name"}
+# relative imports (module-level and in functions): the project's modules backup.py may name
+PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
+                   "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "sessions"}
+WRAPPERS = {"bio", "safe_fs", "nofollow"}
+# project modules with file-taking functions: only these attributes
+RESTRICTED = {"backup_crypt": {"encrypt_stream", "decrypt_stream", "WrongPasswordOrDamaged", "WRONG_MESSAGE"},
+              "apply": {"_unit_files"},
+              "sessions": {"clear_seals", "_sessions_path", "revoke_all_sessions"},
+              "siem": {"audit_state", "notice_restore"}}
+BANNED_NAMES = {"open", "getattr", "setattr", "delattr", "__import__", "eval", "exec", "compile", "globals", "vars",
+                "locals", "breakpoint", "importlib", "os", "shutil", "pathlib", "zipfile", "tarfile",
+                "sqlite3", "tempfile", "io", "subprocess", "ET", "SafeET", "xml", "defusedxml", "lxml", "filecmp",
+                "glob", "fnmatch", "getpass", "zlib", "gzip", "bz2", "lzma", "fcntl", "mmap", "ctypes", "posix",
+                "nt", "_os", "sh", "builtins", "__builtins__"}
 
 
-def _uses_dir_fd(node: ast.Call) -> bool:
-    return any(k.arg in ("dir_fd", "src_dir_fd") and not (isinstance(k.value, ast.Constant) and k.value.value is None)
-               for k in node.keywords)
+def _fs_methods() -> set[str]:
+    import pathlib
+    path_only = {n for n in set(dir(pathlib.Path)) - set(dir(pathlib.PurePath)) if not n.startswith("_")}
+    return path_only | {"extract", "extractall", "add", "write", "writelines", "parse", "iterparse", "makefile",
+                        "chown", "link", "truncate", "unpack_archive", "copytree", "rmtree", "mkdtemp", "mkstemp"}
 
 
-def _is_path_op(node: ast.Call) -> bool:
-    f = node.func
-    if isinstance(f, ast.Name):
-        return f.id == "open"
-    if not isinstance(f, ast.Attribute):
-        return False
-    base = ast.unparse(f.value)
-    if base == "os":
-        if f.attr in _FD_ONLY_OS:
-            return False
-        return not (f.attr in _DIR_FD_OK and _uses_dir_fd(node))
-    if base == "os.path":
-        return f.attr not in _PURE_OS_PATH
-    if base == "shutil":
-        return f.attr not in _PURE_SHUTIL
-    if base in _MODULES:
-        return f.attr not in _MODULE_PURE
-    if base == "backup_crypt":
-        return f.attr not in _CRYPT_STREAMS
-    if base in ("safe_fs", "nofollow", "os.environ"):
-        return False
-    if _ARCHIVE.fullmatch(base):
-        return f.attr not in _ARCHIVE_SAFE
-    return f.attr in _PATH_METHODS
+def _violations(source: str) -> list[str]:
+    tree = ast.parse(source)
+    fs = _fs_methods()
+    bad: list[str] = []
+    for node in ast.walk(tree):
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name not in PURE_IMPORTS or a.asname:
+                    bad.append(f"{line}: import {a.name}" + (f" as {a.asname}" if a.asname else ""))
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if node.level == 0:
+                allowed = PATHLIB_NAMES if mod == "pathlib" else ({"*"} if mod in PURE_IMPORTS else set())
+                for a in node.names:
+                    if not ("*" in allowed and a.name != "*") and a.name not in allowed:
+                        bad.append(f"{line}: from {mod} import {a.name}")
+            else:
+                for a in node.names:
+                    name = a.asname or a.name
+                    if a.name not in PROJECT_IMPORTS or (a.asname and not (a.name == "backup_io" and name == "bio")):
+                        bad.append(f"{line}: from {'.' * node.level}{mod} import {a.name} as {name}")
+        elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
+            bad.append(f"{line}: name {node.id}")
+        elif isinstance(node, ast.Attribute):
+            root = node.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            base = root.id if isinstance(root, ast.Name) else ""
+            if base in RESTRICTED and isinstance(node.value, ast.Name) and node.attr not in RESTRICTED[base]:
+                bad.append(f"{line}: {base}.{node.attr}")
+            if node.attr in fs and base not in WRAPPERS:
+                bad.append(f"{line}: .{node.attr} on {ast.unparse(node.value)}")
+            if node.attr in ("__dict__", "__builtins__", "__globals__", "__import__"):
+                bad.append(f"{line}: .{node.attr}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in (
+                "os", "shutil", "subprocess", "importlib", "builtins"):
+            bad.append(f"{line}: the string {node.value!r}")
+    return bad
 
 
-def _path_ops(tree: ast.AST) -> collections.Counter:
-    """(function, call) of every call in the module that may act on a file by its name."""
-    found: collections.Counter = collections.Counter()
-
-    class Walk(ast.NodeVisitor):
-        def __init__(self):
-            self.stack: list[str] = []
-
-        def _scope(self, node):
-            self.stack.append(node.name)
-            self.generic_visit(node)
-            self.stack.pop()
-
-        visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _scope
-
-        def visit_Call(self, node):
-            if _is_path_op(node):
-                found[(".".join(self.stack) or "<module>", ast.unparse(node.func))] += 1
-            self.generic_visit(node)
-
-    Walk().visit(tree)
-    return found
+BACKUP_SRC = ROOT / "server" / "filament_kit" / "backup.py"
 
 
-def test_p1_every_path_based_file_operation_in_backup_py_is_on_the_reasoned_allow_list():
-    """Pattern P1 as a class: root's operations on names below a folder a service user owns go through a safe_fs
-    descriptor. Every call in backup.py that acts on a file by its name is listed here with why it is safe; a new one,
-    or one more of a listed kind in the same function, fails until it is handled or reasoned."""
-    found = _path_ops(ast.parse((ROOT / "server" / "filament_kit" / "backup.py").read_text(encoding="utf-8")))
-    new = {k: n for k, n in found.items() if ALLOWED.get(k, (0, ""))[0] < n}
-    gone = {k: v[0] for k, v in ALLOWED.items() if found.get(k, 0) < v[0]}
-    assert not new, f"path-based file operations not on the allow-list: {new}"
-    assert not gone, f"allow-list entries no longer in backup.py (remove them): {gone}"
-    assert all(reason for _n, reason in ALLOWED.values())
+def test_p1_backup_py_reaches_files_only_through_its_wrappers():
+    bad = _violations(BACKUP_SRC.read_text(encoding="utf-8"))
+    assert not bad, "backup.py reaches the file system around backup_io / safe_fs:\n" + "\n".join(bad)
 
 
-def test_p1_the_walker_catches_a_new_path_operation():
-    tree = ast.parse("def restore():\n    open('/var/lib/filament-kit/x')\n    os.chmod(p, 0o600)\n"
-                     "    os.open(n, 0, dir_fd=d)\n    os.fstat(fd)\n    shutil.copyfileobj(a, b)\n")
-    assert _path_ops(tree) == collections.Counter({("restore", "open"): 1, ("restore", "os.chmod"): 1})
-
-
-@pytest.mark.parametrize("call", [
+# The refuter's calls (both review rounds) and more: each one, put in backup.py, must fail the test above.
+ATTACKS = [
+    # round 1
     "zf.extractall(p)", "zf.extract(n, p)", "zf.write(p)", "tf.add(p)", "tf.extractall(p)", "shutil.chown(p, u)",
     "shutil.copymode(a, b)", "shutil.unpack_archive(a, b)", "os.getxattr(p, 'x')", "os.setxattr(p, 'x', b'')",
     "os.open(p, 0, dir_fd=None)", "os.renames(a, b)", "os.path.getmtime(p)", "os.mkfifo(p)", "os.removedirs(p)",
-    "shutil.copy(a, b)", "shutil.move(a, b)", "self.tf.extract(m, p)", "zipfile.ZipFile(p).extractall(d)",
-    "tarfile.open(p).extractall(d)", "Path(p).chmod(0o600)", "p.touch()", "p.write_bytes(b'')", "p.hardlink_to(q)",
-])
-def test_p1_the_walker_sees_every_kind_of_name_based_call(call):
-    """The refuter's calls (review round 1, A2) and more: each one, added to backup.py, would fail the allow-list test."""
-    assert _path_ops(ast.parse(f"def restore():\n    {call}\n")), call
+    # round 2
+    "z.extractall(p)", "src_zip.extractall(p)", "arc.extract(n, p)", "t.add(p)", "from os import chmod\n    chmod(p, 0)",
+    "import shutil as sh\n    sh.rmtree(p)", "import os as _os\n    _os.getxattr(p, n)", "ET.parse(p)", "SafeET.parse(p)",
+    "tree.write(p)", "import filecmp\n    filecmp.cmp(p, q)", "subprocess.run([CHMOD, p])", "getattr(os, NAME)(p, 0)",
+    # more
+    "open(p, 'w')", "__import__('os').chmod(p, 0)", "importlib.import_module('shutil').rmtree(p)",
+    "Path(p).chmod(0o600)", "p.touch()", "p.write_bytes(b'')", "p.hardlink_to(q)", "self.tf.extract(m, p)",
+    "from tempfile import mkdtemp\n    mkdtemp(dir=p)", "from . import policy\n    policy._write_atomic(p, b'', 0o644)",
+    "backup_crypt.encrypt_file(a, b, pw)", "x = p.resolve().read_text()",
+]
+
+
+@pytest.mark.parametrize("snippet", ATTACKS)
+def test_p1_each_known_way_around_the_wrappers_fails_the_test(snippet):
+    src = BACKUP_SRC.read_text(encoding="utf-8") + f"\n\ndef _attack(p, q, n, a, b, u, pw):\n    {snippet}\n"
+    assert _violations(src), snippet
+
+
+def test_p1_the_attack_list_is_the_size_the_lead_asked_for():
+    assert len(ATTACKS) >= 40
+
+
+# ---------------------------------------------------------------- the wrapper itself (backup_io), tested directly
+
+from filament_kit import backup_io as bio  # noqa: E402
+
+
+def test_bio_reads_and_opens_refuse_a_link_and_a_hard_link(kit, tmp_path):
+    secret = tmp_path / "root-only"
+    secret.write_bytes(b"root:HASH\n")
+    st = kit / "state"
+    (st / "linked").symlink_to(secret)
+    os.link(secret, st / "hard")
+    for name in ("linked", "hard"):
+        with pytest.raises(OSError):
+            bio.read_bytes(st / name)
+        with pytest.raises(OSError):
+            bio.open_read(st / name)
+        with pytest.raises(OSError):
+            bio.open_zip(st / name)
+        with pytest.raises(OSError):
+            with bio.open_tar(st / name):
+                pass
+        assert bio.take_note(st, name, 100) is None and secret.exists()
+    assert bio.read_bytes(st / "devices.json").startswith(b"[")
+
+
+def test_bio_never_follows_a_folder_swapped_for_a_link_below_the_state_folder(kit, tmp_path):
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "f").write_bytes(b"root\n")
+    (kit / "state" / "sub").symlink_to(victim, target_is_directory=True)
+    with pytest.raises(OSError):
+        bio.read_bytes(kit / "state" / "sub" / "f")
+    with pytest.raises(OSError):
+        bio.write_file(kit / "state" / "sub" / "g", b"x")
+    with pytest.raises(OSError):
+        bio.create_excl(kit / "state" / "sub" / "h")
+    with pytest.raises(OSError):
+        bio.unlink(kit / "state" / "sub" / "f")
+    assert sorted(p.name for p in victim.iterdir()) == ["f"]
+
+
+def test_bio_writes_create_and_rename_within_one_folder(kit, tmp_path):
+    d = tmp_path / "folder"
+    bio.make_dirs(d, 0o700)
+    assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+    bio.write_file(d / "a", b"one", 0o600)
+    assert (d / "a").read_bytes() == b"one" and stat.S_IMODE(os.stat(d / "a").st_mode) == 0o600
+    with pytest.raises(FileExistsError):
+        bio.create_excl(d / "a")
+    (d / "target").write_bytes(b"keep")
+    (d / "ln").symlink_to(d / "target")
+    assert bio.unlink(d / "ln") and (d / "target").read_bytes() == b"keep"
+    with pytest.raises(OSError):
+        bio.replace(d / "a", tmp_path / "elsewhere")
+    bio.replace(d / "a", d / "b")
+    assert (d / "b").read_bytes() == b"one" and not bio.exists(d / "a")
+    os.link(d / "target", d / "hard")
+    with pytest.raises(OSError):
+        bio.replace(d / "b", d / "hard")            # never over a hard-linked file
+    assert [n for n, _st in bio.list_regular(d)] and "ln" not in [n for n, _st in bio.list_regular(d)]
+
+
+def test_bio_pin_copy_and_take_note(kit, tmp_path):
+    src = tmp_path / "up"
+    src.write_bytes(b"zipbytes")
+    fd = os.open(src, os.O_RDONLY)
+    try:
+        sha = bio.pin_copy(fd, tmp_path / "pinned")
+    finally:
+        os.close(fd)
+    assert sha == hashlib.sha256(b"zipbytes").hexdigest() and (tmp_path / "pinned").read_bytes() == b"zipbytes"
+    (tmp_path / "note").write_bytes(b"pw")
+    assert bio.take_note(tmp_path, "note", 10) == b"pw" and not (tmp_path / "note").exists()
 
 
 # ---------------------------------------------------------------- round 2 (review findings A1, A3, A4)

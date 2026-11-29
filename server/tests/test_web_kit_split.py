@@ -412,8 +412,8 @@ def test_backup_keeps_the_acls(monkeypatch):
                (0x20, 0, 0xFFFFFFFF))
     blob = (2).to_bytes(4, "little") + b"".join(t.to_bytes(2, "little") + bytes([p, 0]) + i.to_bytes(4, "little")
                                                 for t, p, i in entries)
-    monkeypatch.setattr(backup.os, "listxattr", lambda fd: ["system.posix_acl_access", "user.grant"], raising=False)
-    monkeypatch.setattr(backup.os, "getxattr", lambda fd, n: blob if n.startswith("system.") else b"v", raising=False)
+    monkeypatch.setattr(os, "listxattr", lambda fd: ["system.posix_acl_access", "user.grant"], raising=False)
+    monkeypatch.setattr(os, "getxattr", lambda fd, n: blob if n.startswith("system.") else b"v", raising=False)
     got = backup._pax_attrs(0, False)
     acl = got["SCHILY.acl.access"]
     assert acl.startswith("user::rw-,user:") and acl.endswith(":r--,group::r--,mask::r--,other::---"), acl
