@@ -195,7 +195,7 @@ def test_f031_client_login_shows_a_consent_page_and_issues_no_code_on_get():
     fields, page = _to_consent(c, r)
     assert set(fields) == {"id"}
     # the name comes from the server's list of known clients (F-080), with the redirect host and port
-    assert "PC sync" in page.text and "127.0.0.1" in page.text and "9999" in page.text and "pc_user" in page.text
+    assert "desktop sync" in page.text and "127.0.0.1" in page.text and "9999" in page.text and "pc_user" in page.text
     csp = page.headers["content-security-policy"]
     assert "form-action 'self' http://127.0.0.1:9999" in csp and "frame-ancestors 'none'" in csp
     assert page.headers["referrer-policy"] == "same-origin"
