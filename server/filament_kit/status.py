@@ -450,6 +450,8 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from storage_rows(api_up)
         yield from alerts_rows(cfg)
         yield from siem_rows(cfg)
+    if "enterprise" in on:
+        yield from enterprise_db_rows(cfg)
 
     station_url = (cfg.get("station") or {}).get("url")
     if station_url:
@@ -571,6 +573,26 @@ def siem_rows(cfg: dict | None = None) -> Iterator[Row]:
                   key="hub.siem-not-delivered")
     if "syslog_without_tls" in st["warnings"]:
         yield Row(FAIL, say("check_siem_no_tls"), say("check_siem_no_tls_fix"), group="Hub", key="hub.siem-tls")
+
+
+def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
+    """With the Enterprise module on: the PostgreSQL store's Checks row (`hub.enterprise-db`), filed under Hub.
+    Nothing is imported or yielded while the Enterprise module is off."""
+    cfg = cfg if cfg is not None else config.load()
+    if "enterprise" not in modules.enabled(cfg):
+        return
+    try:
+        from .enterprise.store import health
+        row = health.status_row()
+    except Exception as e:  # noqa: BLE001 - a status view never fails because one row could not be built
+        yield Row(FAIL, f"Enterprise database status could not be read ({e.__class__.__name__}: {e})",
+                  "Check the database service: sudo spoolwarden enterprise db status",
+                  group="Hub", key="hub.enterprise-db")
+        return
+    raw_state = str(row.get("state") or "fail")
+    state = OK if raw_state == "ok" else INFO if raw_state == "info" else FAIL
+    yield Row(state, str(row.get("text") or ""), str(row.get("fix") or ""),
+              group="Hub", key=str(row.get("key") or "hub.enterprise-db"))
 
 
 def _oauth_state(old: Path) -> dict:
