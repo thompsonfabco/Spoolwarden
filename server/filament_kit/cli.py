@@ -6103,14 +6103,29 @@ def _ask_new_password(prompt: str = "New password: ") -> str | int:
     return first
 
 
+def _cli_enterprise_actor() -> dict[str, str]:
+    uid = str(getattr(os, "getuid", lambda: "")())
+    who = os.environ.get("SUDO_USER") or uid
+    return {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
+
+
+def _queue_enterprise_event(tx, kind: str, data: dict) -> None:
+    clean = {k: v for k, v in data.items() if v is not None}
+    tx.event(
+        kind,
+        {"type": "hub", "id": "enterprise", "name": "Enterprise"},
+        _cli_enterprise_actor(),
+        clean,
+        has_state_change=True,
+    )
+
+
 def _enterprise_audit(kind: str, data: dict) -> None:
     """The audit event of a state-changing `enterprise` command (break-glass: it bypasses the Hub page): an
     `enterprise.*` kind, actor the command line with the user who ran it (sudo's caller, else the uid). Written to the
     event store (the command line as root writes it), so it is kept and the Hub forwards it to the SIEM. When the
     Enterprise database is unreachable, falls back to the root audit spool."""
-    uid = str(getattr(os, "getuid", lambda: "")())
-    who = os.environ.get("SUDO_USER") or uid
-    actor = {"type": "cli", "id": os.environ.get("SUDO_UID") or uid, "name": who}
+    actor = _cli_enterprise_actor()
     clean = {k: v for k, v in data.items() if v is not None}
     try:
         event_sink.emit_stored(kind, {"type": "hub", "id": "enterprise"}, clean, actor=actor)
@@ -6155,9 +6170,10 @@ def _enterprise_devices(args) -> int:
     multi-user sign-in or RBAC is on (policy toggle allow_legacy_device_tokens and section `devices`). Without
     options it shows them; a change needs root."""
     from .enterprise import policy, rbac
+    from .enterprise.store import get as get_store
     legacy, changes = getattr(args, "legacy", None), list(getattr(args, "role", None) or [])
-    pol = policy.load_policy()
     if legacy is None and not changes:
+        pol = policy.load_policy()
         allowed = bool(pol["toggles"].get("allow_legacy_device_tokens"))
         roles = pol.get("devices") or {}
         output.emit({"allow_legacy_device_tokens": allowed, "devices": roles})
@@ -6168,28 +6184,33 @@ def _enterprise_devices(args) -> int:
     if not _is_root():
         return output.need_sudo(_sudo_command("sudo spoolwarden enterprise devices"))
     keys = dict(_DEVICE_ROLE_KINDS)
+    parsed_changes: list[tuple[str, str]] = []
     for item in changes:
         kind, sep, role = item.partition("=")
         kind, role = kind.strip(), role.strip()
         if not sep or kind not in keys or not role:
             _err_line(f"--role takes KIND=ROLE, KIND one of {', '.join(keys)}; nothing was changed")
             return output.USAGE
-        if rbac.get_role(role) is None:
-            _err_line(f"There is no role {role!r}; nothing was changed")
-            return 1
-        pol.setdefault("devices", {})[keys[kind]] = role
-    problem = policy.device_role_problem(pol.get("devices") or {})
-    if problem:
-        _err_line(f"{problem}; nothing was changed")
-        return 1
-    if legacy is not None:
-        pol["toggles"]["allow_legacy_device_tokens"] = legacy == "allow"
+        parsed_changes.append((kind, role))
     try:
-        saved = policy.save_policy(pol)
+        with get_store("helper").write.helper() as tx:
+            pol = policy.load_policy(tx=tx)
+            for kind, role in parsed_changes:
+                if rbac.get_role(role, tx=tx) is None:
+                    _err_line(f"There is no role {role!r}; nothing was changed")
+                    return 1
+                pol.setdefault("devices", {})[keys[kind]] = role
+            problem = policy.device_role_problem(pol.get("devices") or {}, tx=tx)
+            if problem:
+                _err_line(f"{problem}; nothing was changed")
+                return 1
+            if legacy is not None:
+                pol["toggles"]["allow_legacy_device_tokens"] = legacy == "allow"
+            saved = policy.save_policy(pol, tx=tx)
+            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "devices", "state": "updated"})
     except policy.PolicyError as e:
         _err_line(f"{e}; nothing was changed")
         return 1
-    _enterprise_audit("enterprise.policy_changed", {"setting": "devices", "state": "updated"})
     output.emit({"allow_legacy_device_tokens": saved["toggles"]["allow_legacy_device_tokens"],
                  "devices": saved["devices"]})
     output.result("Device sign-in settings saved.")
@@ -6257,7 +6278,7 @@ def _enterprise_key(args, sub: str) -> int:
         try:
             st = get_store("helper")
             h = st.health()
-            if isinstance(h, dict) and h.get("ok") is False:
+            if isinstance(h, dict) and not h.get("connected"):
                 raise StoreUnavailable(str(h.get("error") or "Enterprise database unavailable"))
         except StoreUnavailable as e:
             return _enterprise_db_unavailable(e)
@@ -6363,18 +6384,24 @@ def _cmd_enterprise_core(args) -> int:
         pw = _ask_new_password("Admin password: ")
         if isinstance(pw, int):
             return pw
+        from .enterprise.store import get as get_store
         try:
-            user = users.create_user(
-                args.username,
-                "administrator",
-                password=pw,
-                display_name=getattr(args, "display_name", None) or args.username,
-            )
+            with get_store("helper").write.helper() as tx:
+                user = users.create_user(
+                    args.username,
+                    "administrator",
+                    password=pw,
+                    display_name=getattr(args, "display_name", None) or args.username,
+                    tx=tx,
+                )
+                _queue_enterprise_event(
+                    tx,
+                    "enterprise.user_changed",
+                    {"target": args.username, "action": "created", "role": "administrator"},
+                )
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
-        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "created",
-                                                      "role": "administrator"})
         output.emit({"username": args.username, "role": "administrator", "user": user})
         output.result(f"Admin user {args.username!r} created.")
         output.out("Enrolling an authenticator (MFA) needs a one-time code from:")
@@ -6389,14 +6416,22 @@ def _cmd_enterprise_core(args) -> int:
         pw = _ask_new_password("New password: ")
         if isinstance(pw, int):
             return pw
+        from .enterprise.store import get as get_store
+        from .enterprise.store.repos import sessions as sessions_repo
         try:
-            min_len = int(policy.load_policy()["password"].get("min_length", 12))
-            users.set_password(target["id"], pw, min_length=min_len)
+            with get_store("helper").write.helper() as tx:
+                min_len = int(policy.load_policy(tx=tx)["password"].get("min_length", 12))
+                users.set_password(target["id"], pw, min_length=min_len, tx=tx)
+                sessions.clear_seals(target["id"], tx=tx)
+                sessions_repo.delete_user_sessions(tx, target["id"])
+                _queue_enterprise_event(
+                    tx,
+                    "enterprise.user_changed",
+                    {"target": args.username, "action": "password_reset"},
+                )
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
-        sessions.clear_seals(target["id"])
-        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "password_reset"})
         output.emit({"username": args.username, "reset": True})
         output.result(f"Password updated for {args.username!r}.")
         return 0
@@ -6414,7 +6449,7 @@ def _cmd_enterprise_core(args) -> int:
         db_reachable = True
         was = False
         try:
-            pol = policy.load_policy()
+            pol = policy.load_policy(apply_break_glass=False)
             was = bool(pol["toggles"].get("multiuser_login"))
             pol["toggles"]["multiuser_login"] = False
             policy.save_policy(pol)
@@ -6448,7 +6483,7 @@ def _cmd_enterprise_core(args) -> int:
         db_reachable = True
         was = False
         try:
-            pol = policy.load_policy()
+            pol = policy.load_policy(apply_break_glass=False)
             was = bool(pol["toggles"].get("multiuser_login"))
             pol["toggles"]["multiuser_login"] = False
             policy.save_policy(pol)
@@ -6485,10 +6520,12 @@ def _cmd_enterprise_core(args) -> int:
                         "turning local accounts on", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
-        pol = policy.load_policy()
-        pol["toggles"]["local_accounts"] = True
-        policy.save_policy(pol)
-        _enterprise_audit("enterprise.policy_changed", {"setting": "local_accounts", "state": "on"})
+        from .enterprise.store import get as get_store
+        with get_store("helper").write.helper() as tx:
+            pol = policy.load_policy(tx=tx)
+            pol["toggles"]["local_accounts"] = True
+            policy.save_policy(pol, tx=tx)
+            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "local_accounts", "state": "on"})
         output.emit({"local_accounts": True})
         output.result("Local account sign-in is on again.")
         return 0
@@ -6499,14 +6536,17 @@ def _cmd_enterprise_core(args) -> int:
             _err_line(f"User {args.username!r} not found; nothing was changed")
             return 1
         from .enterprise import root_mfa
+        from .enterprise.store import get as get_store
+        from .enterprise.store.repos import sessions as sessions_repo
         try:
-            root_mfa.clear(target["id"])
+            with get_store("helper").write.helper() as tx:
+                root_mfa.clear(target["id"], tx=tx)
+                sessions.clear_seals(target["id"], tx=tx)
+                sessions_repo.delete_user_sessions(tx, target["id"])
+                _queue_enterprise_event(tx, "enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
         except (users.UserError, ValueError, KeyError, OSError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
-        sessions.revoke_user_sessions(target["id"])
-        sessions.clear_seals(target["id"])
-        _enterprise_audit("enterprise.user_changed", {"target": args.username, "action": "mfa_reset"})
         output.emit({"username": args.username, "mfa_reset": True})
         output.result(f"MFA reset for {args.username!r}.")
         return 0
@@ -6538,8 +6578,10 @@ def _cmd_enterprise_core(args) -> int:
         stop = _confirm("Rotate the enterprise secrets master key?", "rotating the master key", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
-        count = users.rotate_secrets_master_key()
-        _enterprise_audit("enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
+        from .enterprise.store import get as get_store
+        with get_store("helper").write.helper() as tx:
+            count = users.rotate_secrets_master_key(tx=tx)
+            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
         output.emit({"rotated": True, "secrets_count": count})
         output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
         return 0
@@ -6551,12 +6593,21 @@ def _cmd_enterprise_core(args) -> int:
         stop = _confirm("Clear the enterprise admin IP allowlist?", "clearing the admin allowlist", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
-        pol = policy.load_policy()
-        was = list(pol.setdefault("network", {}).get("admin_allowlist") or [])
-        pol["network"]["admin_allowlist"] = []
-        policy.save_policy(pol)
-        _enterprise_audit("enterprise.policy_changed", {"setting": "admin_allowlist", "state": "cleared",
-                                                        "changes": f"network.admin_allowlist: {json.dumps(was)} -> []"})
+        from .enterprise.store import get as get_store
+        with get_store("helper").write.helper() as tx:
+            pol = policy.load_policy(tx=tx)
+            was = list(pol.setdefault("network", {}).get("admin_allowlist") or [])
+            pol["network"]["admin_allowlist"] = []
+            policy.save_policy(pol, tx=tx)
+            _queue_enterprise_event(
+                tx,
+                "enterprise.policy_changed",
+                {
+                    "setting": "admin_allowlist",
+                    "state": "cleared",
+                    "changes": f"network.admin_allowlist: {json.dumps(was)} -> []",
+                },
+            )
         output.emit({"admin_allowlist": []})
         output.result("Enterprise admin IP allowlist cleared.")
         return 0
@@ -6579,9 +6630,11 @@ def _cmd_enterprise_core(args) -> int:
         stop = _confirm("Revoke all active enterprise sessions?", "revoking all sessions", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
-        count = sessions.revoke_all_sessions()
-        sessions.clear_seals()
-        _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "cli"})
+        from .enterprise.store import get as get_store
+        with get_store("helper").write.helper() as tx:
+            count = sessions.revoke_all_sessions(tx=tx)
+            sessions.clear_seals(tx=tx)
+            _queue_enterprise_event(tx, "enterprise.session_revoked", {"target": "all", "reason": "cli"})
         output.emit({"revoked": count})
         output.result(f"Revoked {count} active session(s).")
         return 0

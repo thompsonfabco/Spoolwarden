@@ -557,12 +557,17 @@ def validate_remote_config(
 
 
 def _cred_dir(server: Mapping[str, Any]) -> str:
-    raw = server.get("cred_dir", DEFAULT_CRED_DIR)
+    raw = server.get("credentials_dir")
+    if raw is None or raw == "":
+        if "cred_dir" in server:
+            raw = server["cred_dir"]
+        else:
+            raw = DEFAULT_CRED_DIR
     if not isinstance(raw, str) or not raw.strip():
-        raise RoleCheckError(f"remote database cred_dir must be a non-empty path, got {raw!r}")
+        raise RoleCheckError(f"remote database credentials_dir/cred_dir must be a non-empty path, got {raw!r}")
     path = raw.strip().rstrip("/")
     if not path.startswith("/") or ":" in path or any(ch.isspace() for ch in path) or _has_control_chars(path):
-        raise RoleCheckError(f"remote database cred_dir contains invalid characters: {raw!r}")
+        raise RoleCheckError(f"remote database credentials_dir/cred_dir contains invalid characters: {raw!r}")
     return path
 
 

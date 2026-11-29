@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import xml.etree.ElementTree as ET
@@ -118,7 +119,28 @@ class ClusterError(RuntimeError):
 
 
 def _under(root: Path, path: Path | str) -> Path:
-    return Path(root) / str(path).lstrip("/")
+    return Path(root) / Path(path).as_posix().lstrip("/\\")
+
+
+def _require_local_pg_prereqs() -> None:
+    """Verify postgres user and PostgreSQL tools exist before mutating host groups or tmpfiles."""
+    try:
+        import pwd
+
+        pwd.getpwnam("postgres")
+    except (ImportError, KeyError) as exc:
+        raise ClusterError(
+            "system user 'postgres' is missing; install required packages: "
+            "postgresql-common, postgresql-16 (or postgresql-18), "
+            "postgresql-client-16 (or postgresql-client-18), libpq5"
+        ) from exc
+    missing = [tool for tool in ("pg_createcluster", "pg_lsclusters", "psql") if shutil.which(tool) is None]
+    if missing:
+        raise ClusterError(
+            f"missing PostgreSQL tool(s) {', '.join(missing)}; install required packages: "
+            "postgresql-common, postgresql-16 (or postgresql-18), "
+            "postgresql-client-16 (or postgresql-client-18), libpq5"
+        )
 
 
 def _default_run(cmd: list[str], *, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
@@ -298,6 +320,7 @@ def write_local_database_xml(
                 except OSError:
                     pass
                 raise
+            config.grant_web_read(target.parent / tmp_name)
             safe_fs.replace(dfd, tmp_name, target.name, where=target)
         finally:
             os.close(dfd)
@@ -309,6 +332,7 @@ def write_local_database_xml(
             os.chmod(tmp, 0o640)
         except OSError:
             pass
+        config.grant_web_read(tmp)
         os.replace(tmp, target)
     return True
 
@@ -564,6 +588,8 @@ def _emit_drift_event(drifted: list[str]) -> None:
 
 def ensure_socket_group_and_dir(*, root: Path = Path("/"), run: Callable[..., Any] | None = None) -> bool:
     """Ensure system group `spoolwarden-db` and setgid /run/spoolwarden-db (2750 postgres:spoolwarden-db) exist (§7.1, §7.2#3)."""
+    if run is None:
+        _require_local_pg_prereqs()
     changed = False
     try:
         res = _call_run(run, ["getent", "group", DB_GROUP], check=False, capture=True)
@@ -790,6 +816,8 @@ def provision_local_cluster(
     db_xml_path: Path | None = None,
 ) -> tuple[ClusterInfo, bool]:
     """Idempotent local cluster provisioning (§7.2 steps 1-6 + database.xml). Returns (ClusterInfo, changed)."""
+    if run is None:
+        _require_local_pg_prereqs()
     changed = False
     ensure_socket_group_and_dir(root=root, run=run)
 
@@ -865,19 +893,19 @@ def _owner_connect_kwargs(db_cfg: dict[str, Any] | None = None) -> dict[str, Any
     if mode == "local":
         return {
             "host": cfg.get("socket_dir", SOCKET_DIR.as_posix()),
-            "port": int(cfg.get("port", 5432)),
+            "port": int(cfg.get("port") or 5433),
             "dbname": dbname,
             "user": owner_role,
             "application_name": "spoolwarden-apply",
             "connect_timeout": 5,
         }
-    # Remote mode: delegate conninfo building to store.conninfo when present.
+    # Remote mode: delegate conninfo building to store.conninfo.
     from . import conninfo
-    build = getattr(conninfo, "connect_kwargs", None) or getattr(conninfo, "conninfo_for", None)
-    if callable(build):
-        out = build("owner", cfg)
-        return out if isinstance(out, dict) else {"conninfo": out}
-    raise ClusterError("remote owner connection parameters could not be built")
+
+    loaded = conninfo.load_config()
+    params = conninfo.build_conninfo_params(loaded, "owner")
+    kwargs = conninfo.build_connect_kwargs(loaded, "owner")
+    return {**params, **kwargs}
 
 
 def migrate_and_import_events(
@@ -902,7 +930,7 @@ def migrate_and_import_events(
         st = get_store("helper")
         try:
             health = st.health()
-            if isinstance(health, dict) and health.get("ok") is False:
+            if isinstance(health, dict) and not health.get("connected"):
                 raise ClusterError(str(health.get("error") or "Enterprise database self-check failed"))
         finally:
             st.close()
@@ -915,6 +943,11 @@ def carry_events_to_files(
     events_dir: Path | None = None,
 ) -> int:
     """Carry the highest event id back to the file store when Enterprise is disabled (§3.4, §15.2)."""
+    if db_cfg is None and not database_xml_path().is_file() and cluster_info() is None:
+        from ... import events
+
+        return events.EventStore(events_dir).last_id()
+
     from . import event_import
 
     conn = None

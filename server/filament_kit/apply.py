@@ -592,8 +592,8 @@ def _https_local_ok(url: str) -> bool:
         return False
 
 
-def _under(root: Path, path: str) -> Path:
-    return root / path.lstrip("/")
+def _under(root: Path, path: str | Path) -> Path:
+    return root / Path(path).as_posix().lstrip("/\\")
 
 
 class _Exec:
@@ -1431,6 +1431,24 @@ def _enterprise_db_prep(ex: _Exec) -> None:
         raise ApplyError(str(e)) from e
 
 
+def _regrant_web_access() -> None:
+    """Re-grant web_access ACLs when the web user exists (e.g. after database.xml is written)."""
+    try:
+        import pwd
+
+        web = pwd.getpwnam(config.WEB_USER)
+    except (ImportError, KeyError):
+        return
+    from . import web_access
+
+    state = config.paths().state
+    try:
+        kit_uid = os.stat(state).st_uid if state.exists() else (config.uid_of(config.KIT_USER) or 0)
+    except OSError:
+        kit_uid = config.uid_of(config.KIT_USER) or 0
+    web_access.grant(web.pw_uid, kit_uid)
+
+
 def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], list[str]] = default_resolve) -> None:
     """Provision/migrate/import Enterprise PostgreSQL on enable, or carry events, stop cluster & clean drop-ins on disable."""
     from .enterprise.store import cluster
@@ -1442,8 +1460,10 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         return
 
     if not on:
-        cluster.carry_events_to_files()
+        has_db_xml = cluster.database_xml_path().is_file()
         info = cluster.cluster_info(root=ex.root, run=ex._run)
+        if has_db_xml or info is not None:
+            cluster.carry_events_to_files()
         if info is not None:
             ex.ok(["systemctl", "disable", "--now", cluster.cluster_unit(info.major)])
         _write_enterprise_key_dropins(ex, False)
@@ -1464,6 +1484,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             remote_dropins = store_remote.render_remote_dropins(eff_cfg)
             cluster.migrate_and_import_events(db_cfg=eff_cfg)
             _write_enterprise_db_dropins(ex, on=True, local=False, remote_dropins=remote_dropins)
+            _regrant_web_access()
             return
 
         info, _changed = cluster.provision_local_cluster(
@@ -1474,6 +1495,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         )
         cluster.migrate_and_import_events()
         _write_enterprise_db_dropins(ex, on=True, major=info.major, local=True)
+        _regrant_web_access()
     except ApplyError:
         raise
     except RuntimeError as e:

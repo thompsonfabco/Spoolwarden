@@ -527,7 +527,6 @@ def _cmd_break_glass_clear(
     *,
     confirm: Callable[..., int | None],
     err_line: Callable[[str], None],
-    audit_fn: Callable[[str, dict], None],
 ) -> int:
     from .store import break_glass
 
@@ -546,7 +545,6 @@ def _cmd_break_glass_clear(
         err_line(f"could not clear break-glass override: {exc}")
         return 1
 
-    audit_fn("enterprise.break_glass", {"action": "cleared", "was_active": "true" if cleared else "false"})
     output.emit({"ok": True, "cleared": cleared, "break_glass": False})
     output.result(
         "Enterprise break-glass override cleared."
@@ -611,9 +609,9 @@ def _cmd_policy_set(
     *,
     confirm: Callable[..., int | None],
     err_line: Callable[[str], None],
-    audit_fn: Callable[[str, dict], None],
 ) -> int:
     from . import policy, users
+    from .store import get as get_store
     from .store.errors import ConstraintViolation, StoreError
 
     setting = args.setting
@@ -630,28 +628,32 @@ def _cmd_policy_set(
         if stop is not None:
             return stop
         try:
-            pol = policy.load_policy()
-            was = bool(pol.get("toggles", {}).get("admins_local_only", pol.get("admins_local_only", False)))
-            pol.setdefault("toggles", {})["admins_local_only"] = want
-            if "admins_local_only" in pol:
-                pol["admins_local_only"] = want
-            user_list = users.list_users()
-            policy.validate_policy_change(pol, user_list)
-            policy.save_policy(pol)
+            with get_store("helper").write.helper() as tx:
+                pol = policy.load_policy(tx=tx)
+                was = bool(pol.get("toggles", {}).get("admins_local_only", pol.get("admins_local_only", False)))
+                pol.setdefault("toggles", {})["admins_local_only"] = want
+                if "admins_local_only" in pol:
+                    pol["admins_local_only"] = want
+                user_list = users.list_users(tx=tx)
+                policy.validate_policy_change(pol, user_list, tx=tx)
+                policy.save_policy(pol, tx=tx)
+                tx.event(
+                    "enterprise.policy_changed",
+                    {"type": "hub", "id": "enterprise", "name": "Enterprise"},
+                    _cli_actor_dict(),
+                    {
+                        "setting": "admins_local_only",
+                        "state": "on" if want else "off",
+                        "changes": f"toggles.admins_local_only: {str(was).lower()} -> {str(want).lower()}",
+                    },
+                    has_state_change=True,
+                )
         except (policy.PolicyError, ConstraintViolation, ValueError) as exc:
             err_line(f"{exc}; nothing was changed")
             return 1
         except StoreError as exc:
             return _handle_store_error(exc, err_line=err_line)
 
-        audit_fn(
-            "enterprise.policy_changed",
-            {
-                "setting": "admins_local_only",
-                "state": "on" if want else "off",
-                "changes": f"toggles.admins_local_only: {str(was).lower()} -> {str(want).lower()}",
-            },
-        )
         output.emit({"ok": True, "setting": "admins_local_only", "value": want})
         output.result(
             "Enterprise policy updated: administrators must be local accounts."
@@ -699,7 +701,7 @@ def dispatch(
 
     if sub == "break-glass":
         if args.break_glass_cmd == "clear":
-            return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line, audit_fn=audit_fn)
+            return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line)
         return output.USAGE
 
     if sub == "audit":
@@ -709,7 +711,7 @@ def dispatch(
 
     if sub == "policy":
         if args.policy_cmd == "set":
-            return _cmd_policy_set(args, confirm=confirm, err_line=err_line, audit_fn=audit_fn)
+            return _cmd_policy_set(args, confirm=confirm, err_line=err_line)
         return output.USAGE
 
     return output.USAGE

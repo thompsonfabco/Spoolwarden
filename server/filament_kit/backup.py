@@ -59,6 +59,7 @@ EXCLUDE = {
     "etc/filament-kit": ("backup_password", "reader-setup.json", "reader-setup.xml", "enterprise/session_seals.xml",
                          "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
                          "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
+                         "enterprise/break-glass.xml", "enterprise/setup_code_fallback",
                          "enterprise/audit-spool", ROOT_MFA),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD, "enterprise/audit-spool"),
 }
@@ -1547,12 +1548,35 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
             except OSError:
                 pass
         if rc == 0 and ent_dump is not None:
+            hub_stop_units: list[str] = []
+            hub_start_units: list[str] = []
+            if not _no_systemd():
+                from . import apply
+                hub_stop_units = sorted({
+                    f
+                    for n in m.modules
+                    if n in modules.MODULES and n != "spoolman"
+                    for u in modules.MODULES[n].units
+                    for f in apply._unit_files(u)
+                    if "@" not in f
+                })
+                hub_start_units = sorted({
+                    u
+                    for n in m.modules
+                    if n in modules.MODULES and n != "spoolman"
+                    for u in modules.MODULES[n].units
+                    if "@" not in u
+                })
+                if hub_stop_units:
+                    run(["systemctl", "stop", *hub_stop_units])
             try:
                 bio.enterprise_restore(ent_dump)
             except Exception as e:  # noqa: BLE001
                 out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). "
                     "Finish or abandon with: sudo spoolwarden enterprise db restore --resume (or --abandon)")
                 return 1
+            if not _no_systemd() and hub_start_units:
+                run(["systemctl", "start", *hub_start_units])
         if not _no_systemd():          # they started under the apply, perhaps before their files were theirs
             from . import apply
             services = sorted({f for n in m.modules if n in modules.MODULES for u in modules.MODULES[n].units

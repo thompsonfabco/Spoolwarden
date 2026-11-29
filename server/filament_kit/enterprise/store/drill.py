@@ -13,7 +13,6 @@ import logging
 import os
 import secrets
 import shutil
-import socket
 import subprocess
 import tempfile
 import time
@@ -56,12 +55,6 @@ def _parse_dt(text: str | None) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
-
-
-def _pick_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 def _drill_base_dir() -> Path:
@@ -200,7 +193,7 @@ def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, Path, int, bool
         label="initdb",
     )
 
-    port = _pick_free_port()
+    port = 5432
     opts = (
         f"-c listen_addresses='' "
         f"-c unix_socket_directories={sock_dir} "

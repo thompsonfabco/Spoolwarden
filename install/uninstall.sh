@@ -207,6 +207,7 @@ else
 fi
 
 if [ "$PURGE" -eq 1 ]; then
+    rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
     # BEGIN enterprise-db purge
     # Local Enterprise PostgreSQL cluster: drop ONLY clusters with the .fk-installed marker and remove ONLY the
     # packages recorded in that marker as installed by Spoolwarden (design §15.3).
@@ -246,7 +247,6 @@ if [ "$PURGE" -eq 1 ]; then
     systemctl daemon-reload 2>/dev/null || true
     # END enterprise-db purge
 
-    rm -rf /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web /var/lib/filament-kit-station /var/backups/filament-kit
     # the local label reader's data, under its current and its old name
     rm -rf /var/lib/spoolwarden-vision /var/lib/filament-kit-vision
     if [ "$KIT_SPOOLMAN" -eq 1 ]; then
@@ -276,7 +276,7 @@ else
     for v in $PG_MAJORS; do
         KEPT_PG="$KEPT_PG postgresql:$v/spoolwarden"
     done
-    echo "Kept: /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web$KEPT_SPOOLMAN$KEPT_PG /var/backups/filament-kit"
+    echo "Kept: /etc/filament-kit /etc/filament-kit-station /var/lib/filament-kit /var/lib/filament-kit-web$KEPT_SPOOLMAN /var/backups/filament-kit$KEPT_PG"
     echo "Run again with --purge to delete them too."
 fi
 if [ -n "$REMOTE_DBA_DROP" ]; then

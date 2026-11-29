@@ -89,9 +89,9 @@ def _ensure_enterprise_etc_dir(parent: Path) -> None:
     if safe_fs.supported():
         if safe_fs.is_link(parent):
             raise OSError(errno.ELOOP, f"{parent} is a symbolic link")
-        parent.mkdir(parents=True, exist_ok=True)
+        safe_fs.makedirs(parent)
         try:
-            os.chmod(parent, 0o750)
+            safe_fs.chmod(parent, 0o750)
         except OSError:
             pass
     else:
@@ -119,6 +119,7 @@ def _write_atomic_xml(path: Path, payload: bytes) -> None:
         _apply_file_perms(fd, path)
         os.close(fd)
         fd = -1
+        config.grant_web_read(tmp)
         if safe_fs.supported():
             safe_fs.rename(tmp, path)
             safe_fs.fsync_dir(parent)
@@ -131,7 +132,10 @@ def _write_atomic_xml(path: Path, payload: bytes) -> None:
             except OSError:
                 pass
         try:
-            tmp.unlink(missing_ok=True)
+            if safe_fs.supported():
+                safe_fs.unlink(tmp, missing_ok=True)
+            else:
+                tmp.unlink(missing_ok=True)
         except OSError:
             pass
         raise

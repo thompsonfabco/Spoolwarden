@@ -144,11 +144,18 @@ def _ensure_spool_dir(path: Path) -> None:
         raise OSError(errno.ELOOP, f"{path} is a symbolic link")
     if safe_fs.is_link(path.parent):
         raise OSError(errno.ELOOP, f"{path.parent} is a symbolic link")
-    path.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path, DIR_MODE)
-    except OSError:
-        pass
+    if safe_fs.supported():
+        safe_fs.makedirs(path)
+        try:
+            safe_fs.chmod(path, DIR_MODE)
+        except OSError:
+            pass
+    else:
+        path.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path, DIR_MODE)
+        except OSError:
+            pass
 
 
 @contextlib.contextmanager
@@ -216,7 +223,10 @@ def _write_file_atomic(path: Path, payload: bytes) -> None:
             except OSError:
                 pass
         try:
-            tmp.unlink(missing_ok=True)
+            if safe_fs.supported():
+                safe_fs.unlink(tmp, missing_ok=True)
+            else:
+                tmp.unlink(missing_ok=True)
         except OSError:
             pass
         raise
@@ -252,7 +262,7 @@ def _unlink_file(path: Path) -> None:
 
 def _list_spool_files(directory: Path) -> list[str]:
     try:
-        names = os.listdir(directory)
+        names = safe_fs.listdir(directory) if safe_fs.supported() else os.listdir(directory)
     except (FileNotFoundError, PermissionError, OSError):
         return []
     return sorted(n for n in names if _SPOOL_FILE_RE.match(n))

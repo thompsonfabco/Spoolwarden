@@ -7,7 +7,7 @@ Implements:
 - `db_panel_summary()`: structured summary for the Enterprise "Database" panel.
 - `run_maintenance(include_drill=False)`: root maintenance pass (`spoolwarden enterprise db
   maintain`) draining the root audit spool, ensuring future partitions via
-  `ops.partition_ensure()`, running single-transaction plain `DETACH PARTITION` + `DROP TABLE`
+  `render.ensure_partitions()`, running single-transaction plain `DETACH PARTITION` + `DROP TABLE`
   retention under `lock_timeout='5s'` with the effective 365-day Enterprise floor and SIEM
   lag guard, batch-deleting expired flow rows and code grants (<= 1,000 per batch), checking
   dead-tuple bloat and data-folder disk usage, running weekly `ANALYZE`, and triggering the
@@ -642,49 +642,28 @@ def _parse_partition_upper_bound(part_name: str, bound_expr: str | None) -> date
 
 def _owner_connect_kwargs() -> dict[str, Any]:
     """Build libpq keyword arguments for the `sw_owner` role from `database.xml`."""
-    db_cfg = _read_database_xml()
-    srv = db_cfg["server"]
-    roles = db_cfg["roles"]
-    owner_role = str(roles.get("owner") or "sw_owner")
-    dbname = str(srv.get("dbname") or "spoolwarden")
-    port = int(srv.get("port") or 5432)
+    from . import conninfo
+    from .errors import StoreUnavailable
 
-    if db_cfg["mode"] == "remote":
-        from . import remote
-        remote.validate_remote_config(db_cfg)
-        kwargs: dict[str, Any] = {
-            "host": str(srv.get("host") or ""),
-            "port": port,
-            "dbname": dbname,
-            "user": owner_role,
-            "sslmode": str(srv.get("sslmode") or "verify-full"),
-            "sslrootcert": str(srv.get("sslrootcert") or ""),
-            "ssl_min_protocol_version": str(srv.get("min_tls") or "TLSv1.2"),
-            "gssencmode": "disable",
-            "target_session_attrs": "read-write",
-            "application_name": "spoolwarden-owner",
-            "connect_timeout": 5,
-        }
-        if srv.get("hostaddr"):
-            kwargs["hostaddr"] = str(srv["hostaddr"])
-        db_dir = config.paths().etc / "enterprise" / "db"
-        auth = str(srv.get("auth") or "cert").strip().lower()
-        if auth == "cert":
-            kwargs["sslcert"] = str(db_dir / "owner.crt")
-            kwargs["sslkey"] = str(db_dir / "owner.key")
-            kwargs["require_auth"] = "none"
-        else:
-            kwargs["passfile"] = str(db_dir / "owner.pass")
-            kwargs["require_auth"] = "scram-sha-256"
-            kwargs["channel_binding"] = "require"
-        return kwargs
+    try:
+        cfg = conninfo.load_config()
+    except StoreUnavailable as exc:
+        if getattr(exc, "reason", None) != "config_missing":
+            raise
+        cfg = None
 
-    socket_dir = str(srv.get("socket_dir") or "/run/spoolwarden-db")
+    if cfg is not None:
+        params: dict[str, Any] = dict(conninfo.build_conninfo_params(cfg, "owner"))
+        params["port"] = int(params["port"])
+        params["application_name"] = "spoolwarden-owner"
+        kwargs = conninfo.build_connect_kwargs(cfg, "owner")
+        return {**params, **kwargs}
+
     return {
-        "host": socket_dir,
-        "port": port,
-        "dbname": dbname,
-        "user": owner_role,
+        "host": "/run/spoolwarden-db",
+        "port": 5433,
+        "dbname": "spoolwarden",
+        "user": "sw_owner",
         "application_name": "spoolwarden-owner",
         "connect_timeout": 5,
     }
@@ -693,11 +672,46 @@ def _owner_connect_kwargs() -> dict[str, Any]:
 def _open_owner_conn():
     """Open a direct PostgreSQL connection as `sw_owner` (lazy `psycopg` import)."""
     import psycopg
-    from .errors import StoreUnavailable
+    from . import pool
+    from .errors import RestorePendingError, StoreUnavailable
+
+    pool.check_restore_pending_file()
     try:
-        return psycopg.connect(**_owner_connect_kwargs())
+        conn = psycopg.connect(**_owner_connect_kwargs())
+    except RestorePendingError:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise StoreUnavailable(f"owner database connection failed: {exc}") from exc
+
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+            row = cur.fetchone()
+        conn.rollback()
+        if row and row[0]:
+            raise RestorePendingError(
+                "a restore has not finished: "
+                "sudo spoolwarden enterprise db restore --resume (or --abandon)"
+            )
+    except RestorePendingError:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    except Exception as exc:  # noqa: BLE001
+        sqlstate = getattr(exc, "sqlstate", None)
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        if sqlstate not in ("42P01", "3F000"):
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise StoreUnavailable(f"owner restore-pending check failed: {exc}") from exc
+    return conn
 
 
 def _list_child_partitions(cur: Any, schema: str, table: str) -> list[tuple[str, datetime]]:
@@ -990,6 +1004,21 @@ def _cleanup_expired_rows(owner_conn: Any) -> int:
         if n < CLEANUP_BATCH_LIMIT:
             break
 
+    for _ in range(CLEANUP_MAX_BATCHES):
+        with owner_conn.transaction():
+            with owner_conn.cursor() as cur:
+                cur.execute("SET LOCAL lock_timeout = '5s'")
+                cur.execute(
+                    "DELETE FROM identity.credential WHERE id IN ("
+                    "SELECT id FROM identity.credential "
+                    "WHERE state = 'pending' AND expires_at < now() LIMIT %s)",
+                    (CLEANUP_BATCH_LIMIT,),
+                )
+                n = max(0, int(cur.rowcount or 0))
+        total += n
+        if n < CLEANUP_BATCH_LIMIT:
+            break
+
     return total
 
 
@@ -1103,6 +1132,9 @@ def _emit_maintenance_event(report: MaintenanceReport, now: datetime) -> None:
 
 def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
     """Run the scheduled Enterprise PostgreSQL maintenance pass (`spoolwarden enterprise db maintain`)."""
+    from . import pool, render
+
+    pool.check_restore_pending_file()
     now = datetime.now(timezone.utc)
 
     # 1. Drain the root audit spool.
@@ -1117,7 +1149,7 @@ def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
         with owner_conn.transaction():
             with owner_conn.cursor() as cur:
                 cur.execute("SET LOCAL lock_timeout = '5s'")
-                cur.execute("SELECT ops.partition_ensure()")
+            render.ensure_partitions(owner_conn)
 
         # 3. Manifest-driven partition retention.
         with owner_conn.cursor() as cur:

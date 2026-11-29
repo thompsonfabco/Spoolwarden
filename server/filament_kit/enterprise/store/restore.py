@@ -23,12 +23,14 @@ in-place restore with never-wider rules, disaster mode, --resume, --abandon, and
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import logging
 import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -37,7 +39,7 @@ from typing import Any, Callable
 
 from defusedxml import ElementTree as SafeET
 
-from ... import config, events
+from ... import config, events, safe_fs
 from . import cluster, migrate, render
 from .errors import RestorePendingError, RoleCheckError, StoreError, StoreUnavailable
 from .types import BackupSpec, ChainHeadRecord, DumpManifest, RestoreResult
@@ -160,12 +162,44 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600, *, group_kit: bool = False) -> None:
+def _unlink_path(path: Path) -> None:
+    if safe_fs.supported():
+        safe_fs.unlink(path, missing_ok=True)
+        if path.parent.exists():
+            try:
+                safe_fs.fsync_dir(path.parent)
+            except OSError:
+                pass
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    mode: int = 0o600,
+    *,
+    group_kit: bool = False,
+    grant_web: bool = False,
+) -> None:
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    use_safe = safe_fs.supported()
+    if use_safe:
+        safe_fs.makedirs(path.parent)
+        if safe_fs.is_link(path):
+            raise OSError(errno.ELOOP, f"{path} is a symbolic link")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(tmp, flags, mode)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    fd = safe_fs.open_path(tmp, flags, mode) if use_safe else os.open(tmp, flags, mode)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
@@ -184,10 +218,19 @@ def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600, *, group_kit
                         os.fchmod(fh.fileno(), mode)
                     except (ImportError, KeyError, OSError):
                         pass
-        os.replace(tmp, path)
+        if grant_web:
+            config.grant_web_read(tmp)
+        if use_safe:
+            safe_fs.rename(tmp, path)
+            safe_fs.fsync_dir(path.parent)
+        else:
+            os.replace(tmp, path)
     except BaseException:
         try:
-            os.unlink(tmp)
+            if use_safe:
+                safe_fs.unlink(tmp, missing_ok=True)
+            else:
+                os.unlink(tmp)
         except OSError:
             pass
         raise
@@ -300,48 +343,32 @@ def _default_role_name(role_key: str, db_cfg: dict[str, Any] | None = None) -> s
 
 def _build_conninfo_for_role(role_key: str) -> tuple[str, dict[str, str], str]:
     """Return ``(conninfo_str, libpq_params, pg_role_name)`` from database.xml or local cluster."""
-    db_cfg = _read_database_xml()
-    role_name = _default_role_name(role_key, db_cfg)
-    params: dict[str, str] = {"user": role_name, "application_name": f"spoolwarden-{role_key}"}
-    if db_cfg is not None:
-        srv = db_cfg["server"]
-        mode = srv.get("mode", "local")
-        params["dbname"] = srv.get("dbname", "spoolwarden")
-        if mode == "remote":
-            if srv.get("host"):
-                params["host"] = srv["host"]
-            if srv.get("hostaddr"):
-                params["hostaddr"] = srv["hostaddr"]
-            if srv.get("port"):
-                params["port"] = str(srv["port"])
-            params["sslmode"] = srv.get("sslmode", "verify-full")
-            if srv.get("sslrootcert"):
-                params["sslrootcert"] = srv["sslrootcert"]
-            params["ssl_min_protocol_version"] = srv.get("min_tls", "TLSv1.2")
-            params["gssencmode"] = "disable"
-            params["target_session_attrs"] = "read-write"
-            params["connect_timeout"] = "5"
-            cred_dir = config.paths().etc / "enterprise" / "db"
-            auth = srv.get("auth", "cert")
-            if auth == "cert":
-                params["sslcert"] = str(cred_dir / f"{role_key}.crt")
-                params["sslkey"] = str(cred_dir / f"{role_key}.key")
-                params["require_auth"] = "none"
-            else:
-                params["passfile"] = str(cred_dir / f"{role_key}.pass")
-                params["require_auth"] = "scram-sha-256"
-                params["channel_binding"] = "require"
-        else:
-            params["host"] = srv.get("socket_dir", "/run/spoolwarden-db")
-            if srv.get("port"):
-                params["port"] = str(srv["port"])
-    else:
-        info = cluster.cluster_info()
-        if info is None:
-            raise StoreUnavailable("no Enterprise database configuration or local cluster found")
-        params["host"] = str(info.socket_dir)
-        params["port"] = str(info.port)
-        params["dbname"] = "spoolwarden"
+    from . import conninfo
+
+    try:
+        cfg = conninfo.load_config()
+    except StoreUnavailable as exc:
+        if getattr(exc, "reason", None) != "config_missing":
+            raise
+        cfg = None
+
+    if cfg is not None:
+        params = conninfo.build_conninfo_params(cfg, role_key)
+        role_name = cfg.roles[role_key]
+        conninfo_str = conninfo.build_conninfo(cfg, role_key)
+        return conninfo_str, params, role_name
+
+    info = cluster.cluster_info()
+    if info is None:
+        raise StoreUnavailable("no Enterprise database configuration or local cluster found")
+    role_name = _default_role_name(role_key)
+    params = {
+        "host": str(info.socket_dir),
+        "port": str(info.port),
+        "dbname": "spoolwarden",
+        "user": role_name,
+        "application_name": f"spoolwarden-{role_key}",
+    }
     psycopg, _sql, _ts = _psycopg()
     conninfo_str = psycopg.conninfo.make_conninfo(**params)
     return conninfo_str, params, role_name
@@ -625,7 +652,10 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
     """
     psycopg, _sql, TransactionStatus = _psycopg()
     out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if safe_fs.supported():
+        safe_fs.makedirs(out_path.parent)
+    else:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
     spec = render.backup_spec()
 
     owned_conn = None
@@ -699,7 +729,11 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
         sha256 = _sha256_file(tmp_path)
         if os.name != "nt":
             os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, out_path)
+        if safe_fs.supported():
+            safe_fs.rename(tmp_path, out_path)
+            safe_fs.fsync_dir(out_path.parent)
+        else:
+            os.replace(tmp_path, out_path)
 
         manifest = DumpManifest(
             sha256=sha256,
@@ -718,8 +752,7 @@ def dump_to_file(out_path: Path, *, conn: Any | None = None) -> DumpManifest:
         except Exception:  # noqa: BLE001
             pass
         try:
-            if tmp_path.exists():
-                tmp_path.unlink()
+            _unlink_path(tmp_path)
         except OSError:
             pass
         raise
@@ -759,11 +792,11 @@ def _write_marker(
     )
     ET.indent(el)
     blob = ET.tostring(el, encoding="utf-8", xml_declaration=True) + b"\n"
-    _atomic_write_bytes(marker_path, blob, 0o640, group_kit=True)
+    _atomic_write_bytes(marker_path, blob, 0o640, group_kit=True, grant_web=True)
 
 
 def _read_marker(marker_path: Path) -> dict[str, Any]:
-    raw = marker_path.read_bytes()
+    raw = safe_fs.read_bytes(marker_path) if safe_fs.supported() else marker_path.read_bytes()
     el = SafeET.fromstring(raw)
     if el.tag != "restore-pending":
         raise StoreError("restore-pending marker XML has unexpected root tag")
@@ -1093,7 +1126,8 @@ def _row_dict(el: ET.Element) -> dict[str, Any]:
 
 
 def _read_live_state(live_xml_path: Path) -> dict[str, Any]:
-    root = SafeET.fromstring(live_xml_path.read_bytes())
+    raw = safe_fs.read_bytes(live_xml_path) if safe_fs.supported() else live_xml_path.read_bytes()
+    root = SafeET.fromstring(raw)
     mode = root.get("mode", "disaster")
     out: dict[str, Any] = {
         "mode": mode,
@@ -1324,13 +1358,14 @@ def _apply_never_wider(
 ) -> tuple[list[str], list[str], list[str], bool]:
     """Apply step 4 never-wider rules in strict order:
 
-    1. Carry the live policy document (``policy.document``, ``source_setting``,
-       ``group_rule``) FIRST so ``admins_local_only`` reflects live state.
-    2. Reconcile roles and role grants, leaving built-in rows untouched so
-       ``role_builtin_immutable`` never fires, then insert live ``policy.device_role``
-       rows for the carried policy version.
-    3. Apply account, credential, service-account, and SCIM rules (unless
-       ``allow_wider=True``), then remove obsolete unreferenced non-builtin roles.
+    1. Insert any missing non-builtin live ``policy.role`` rows (no grants yet so
+       ``admin_class`` stays false) so account updates have valid FK targets.
+    2. When live ``admins_local_only`` is false, carry the live policy document first;
+       otherwise reconcile/demote/remove accounts BEFORE inserting the live policy
+       document or updating role grants so ``admins_local_only_role_guard`` never aborts
+       and ``--allow-wider`` never resurrects a non-local admin.
+    3. Reconcile role grants and insert ``policy.device_role`` rows for the carried
+       policy version, then remove obsolete unreferenced non-builtin roles.
     """
     _psycopg_mod, sql, _ts = _psycopg()
     removed_accounts: list[str] = []
@@ -1338,11 +1373,15 @@ def _apply_never_wider(
     kept_live_keys: list[str] = []
     policy_carried = False
 
-    # ---- 4a. Carry live policy document first ----
     pol = live.get("policy") or {}
     live_doc = pol.get("document")
+    live_admins_local_only = bool(live_doc["admins_local_only"]) if live_doc is not None else False
     carried_ver: int | None = None
-    if live_doc is not None:
+
+    def _insert_live_policy_doc() -> None:
+        nonlocal carried_ver, policy_carried
+        if live_doc is None or carried_ver is not None:
+            return
         cur.execute(
             "INSERT INTO policy.document ("
             "actor_type, actor_id, actor_name, reason, document, document_sha256, "
@@ -1388,8 +1427,8 @@ def _apply_never_wider(
                 (carried_ver, gr["source"], gr["kind"], gr["ord"], gr["group_exact"], gr["role_id"]),
             )
 
-    # ---- 4b. Carry live roles and role grants (leaving built-in rows untouched) ----
     live_roles = {r["id"]: r for r in (live.get("roles") or [])}
+    live_admin_role_ids = {rid for rid, r in live_roles.items() if bool(r.get("admin_class"))}
     live_grants_by_role: dict[str, set[tuple[str, str, int]]] = {rid: set() for rid in live_roles}
     for g in live.get("role_grants") or []:
         live_grants_by_role.setdefault(g["role_id"], set()).add((g["scope"], g["name"], int(g["level"])))
@@ -1402,47 +1441,21 @@ def _apply_never_wider(
     for rid, scope, name, level in cur.fetchall():
         restored_grants_by_role.setdefault(str(rid), set()).add((str(scope), str(name), int(level)))
 
+    # ---- 4a. Ensure missing non-builtin live roles exist (admin_class stays false until grants apply) ----
     for rid, lr in sorted(live_roles.items()):
         if lr.get("builtin"):
-            # Never touch built-in role or built-in role_grant rows.
             continue
-        existing = restored_roles.get(rid)
-        if existing is None:
+        if rid not in restored_roles:
             cur.execute(
                 "INSERT INTO policy.role (id, name, builtin, device) VALUES (%s, %s, false, %s)",
                 (rid, lr["name"], bool(lr.get("device", False))),
             )
             role_changes.append(f"role_added:{rid}")
-        elif not existing["builtin"] and (
-            existing["name"] != lr["name"] or existing["device"] != bool(lr.get("device", False))
-        ):
-            cur.execute(
-                "UPDATE policy.role SET name = %s, device = %s, updated_at = now() "
-                "WHERE id = %s AND NOT builtin",
-                (lr["name"], bool(lr.get("device", False)), rid),
-            )
-            role_changes.append(f"role_updated:{rid}")
 
-        want_grants = live_grants_by_role.get(rid, set())
-        have_grants = restored_grants_by_role.get(rid, set())
-        if want_grants != have_grants:
-            cur.execute("DELETE FROM policy.role_grant WHERE role_id = %s", (rid,))
-            for scope, name, level in sorted(want_grants):
-                cur.execute(
-                    "INSERT INTO policy.role_grant (role_id, scope, name, level) VALUES (%s, %s, %s, %s)",
-                    (rid, scope, name, level),
-                )
-            role_changes.append(f"role_grants_carried:{rid}")
+    if not live_admins_local_only:
+        _insert_live_policy_doc()
 
-    # Now all live roles exist with derived admin_class: insert carried policy.device_role rows.
-    if carried_ver is not None:
-        for dr in pol.get("device_roles") or []:
-            cur.execute(
-                "INSERT INTO policy.device_role (version, kind, role_id) VALUES (%s, %s, %s)",
-                (carried_ver, dr["kind"], dr["role_id"]),
-            )
-
-    # ---- 4c. Apply account, credential, service-account, and SCIM rules ----
+    # ---- 4b. Apply account, credential, service-account, and SCIM rules ----
     live_users = {u["id"]: u for u in (live.get("users") or [])}
     cur.execute("SELECT id, username, source, active, role_id FROM identity.app_user ORDER BY id")
     restored_users = cur.fetchall()
@@ -1459,10 +1472,14 @@ def _apply_never_wider(
                 if cid:
                     live_secrets_by_cred.setdefault(str(cid), []).append((st_table, r))
 
-        for uid, uname, _src, r_active, r_role in restored_users:
+        for uid, uname, src, r_active, r_role in restored_users:
             uid_s = str(uid)
             lu = live_users.get(uid_s)
-            if lu is None or lu["role_id"] not in live_roles:
+            if (
+                lu is None
+                or lu["role_id"] not in live_roles
+                or (live_admins_local_only and str(src) != "local" and str(lu["role_id"]) in live_admin_role_ids)
+            ):
                 cur.execute("DELETE FROM identity.app_user WHERE id = %s", (uid_s,))
                 removed_accounts.append(str(uname))
                 continue
@@ -1574,11 +1591,64 @@ def _apply_never_wider(
             )
             kept_live_keys.append("scim_token")
     else:
-        # --allow-wider still enforces that no account keeps a role missing from live roles.
-        for uid, uname, _src, _r_active, r_role in restored_users:
-            if str(r_role) not in live_roles:
-                cur.execute("DELETE FROM identity.app_user WHERE id = %s", (str(uid),))
+        # --allow-wider still enforces that no account keeps a role missing from live roles,
+        # and when live admins_local_only=true, never leaves or resurrects a non-local admin.
+        for uid, uname, src, _r_active, r_role in restored_users:
+            uid_s = str(uid)
+            r_role_s = str(r_role)
+            if r_role_s not in live_roles:
+                cur.execute("DELETE FROM identity.app_user WHERE id = %s", (uid_s,))
                 removed_accounts.append(str(uname))
+                continue
+            if live_admins_local_only and str(src) != "local" and r_role_s in live_admin_role_ids:
+                lu = live_users.get(uid_s)
+                if lu is not None and str(lu["role_id"]) in live_roles and str(lu["role_id"]) not in live_admin_role_ids:
+                    demoted_role = str(lu["role_id"])
+                    cur.execute(
+                        "UPDATE identity.app_user SET role_id = %s, updated_at = now() WHERE id = %s",
+                        (demoted_role, uid_s),
+                    )
+                    role_changes.append(f"{uname}:{r_role_s}->{demoted_role}")
+                else:
+                    cur.execute("DELETE FROM identity.app_user WHERE id = %s", (uid_s,))
+                    removed_accounts.append(str(uname))
+
+    if live_admins_local_only:
+        _insert_live_policy_doc()
+
+    # ---- 4c. Carry live role metadata and grants (leaving built-in rows untouched) ----
+    for rid, lr in sorted(live_roles.items()):
+        if lr.get("builtin"):
+            continue
+        existing = restored_roles.get(rid)
+        if existing is not None and not existing["builtin"] and (
+            existing["name"] != lr["name"] or existing["device"] != bool(lr.get("device", False))
+        ):
+            cur.execute(
+                "UPDATE policy.role SET name = %s, device = %s, updated_at = now() "
+                "WHERE id = %s AND NOT builtin",
+                (lr["name"], bool(lr.get("device", False)), rid),
+            )
+            role_changes.append(f"role_updated:{rid}")
+
+        want_grants = live_grants_by_role.get(rid, set())
+        have_grants = restored_grants_by_role.get(rid, set())
+        if want_grants != have_grants:
+            cur.execute("DELETE FROM policy.role_grant WHERE role_id = %s", (rid,))
+            for scope, name, level in sorted(want_grants):
+                cur.execute(
+                    "INSERT INTO policy.role_grant (role_id, scope, name, level) VALUES (%s, %s, %s, %s)",
+                    (rid, scope, name, level),
+                )
+            role_changes.append(f"role_grants_carried:{rid}")
+
+    # Now all live roles exist with derived admin_class: insert carried policy.device_role rows.
+    if carried_ver is not None:
+        for dr in pol.get("device_roles") or []:
+            cur.execute(
+                "INSERT INTO policy.device_role (version, kind, role_id) VALUES (%s, %s, %s)",
+                (carried_ver, dr["kind"], dr["role_id"]),
+            )
 
     # Remove non-builtin roles absent from live (after accounts referencing them are handled).
     for rid, info in sorted(restored_roles.items()):
@@ -1707,17 +1777,27 @@ def _append_owner_security_event(
 
 def _prune_old_work_dirs(parent: Path, *, keep: Path) -> None:
     cutoff = _utc_now() - timedelta(days=WORK_KEEP_DAYS)
+    use_safe = safe_fs.supported()
     try:
-        entries = list(parent.iterdir())
+        names = safe_fs.listdir(parent) if use_safe else os.listdir(parent)
     except OSError:
         return
-    for entry in entries:
-        if entry == keep or not entry.is_dir() or not entry.name.startswith("restore-"):
+    for name in names:
+        if not name.startswith("restore-"):
+            continue
+        entry = parent / name
+        if entry == keep:
             continue
         try:
-            mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=timezone.utc)
+            st = safe_fs.lstat(entry) if use_safe else os.lstat(entry)
+            if st is None or not stat.S_ISDIR(st.st_mode):
+                continue
+            mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
             if mtime < cutoff:
-                shutil.rmtree(entry, ignore_errors=True)
+                if use_safe:
+                    safe_fs.rmtree(entry)
+                else:
+                    shutil.rmtree(entry, ignore_errors=True)
         except OSError:
             continue
 
@@ -1927,9 +2007,7 @@ def _execute_steps_2_to_5(
             render.check_rls_gate(conn)
 
             # Ensure current partition exists for audit.restored event.
-            cur.execute("SELECT to_regprocedure('ops.partition_ensure()')")
-            if cur.fetchone()[0] is not None:
-                cur.execute("SELECT ops.partition_ensure()")
+            render.ensure_partitions(conn)
 
             # Query active policy version for audit record.
             cur.execute("SELECT coalesce(max(version), 0) FROM policy.document")
@@ -1968,7 +2046,7 @@ def _execute_steps_2_to_5(
 
     # ---------------- Step 5: delete marker file and prune old restore-* work dirs (> 7 days)
     try:
-        marker_path.unlink(missing_ok=True)
+        _unlink_path(marker_path)
     except OSError as exc:
         raise StoreError(f"restore succeeded in database but marker could not be removed: {exc}") from exc
     _prune_old_work_dirs(work_dir.parent, keep=work_dir)
@@ -2025,9 +2103,9 @@ def run(
         pre_dump = state["pre_restore_dump"]
         live_xml = wdir / "live.xml"
 
-        if step == "started":
+        if step == "started" and not _has_restore_pending_row(t_conninfo):
             # Database was untouched during steps 0-1 (or step 2 rolled back).
-            marker.unlink(missing_ok=True)
+            _unlink_path(marker)
             return RestoreResult(
                 ok=True,
                 mode="abandoned",
@@ -2056,7 +2134,7 @@ def run(
         # --abandon in disaster mode (no pre-restore dump exists):
         # Remove ONLY restore-pending.xml, leaving restore_state.restore_pending
         # intact so the start-up self-check keeps the store closed.
-        marker.unlink(missing_ok=True)
+        _unlink_path(marker)
         return RestoreResult(
             ok=True,
             mode="abandoned",
@@ -2093,7 +2171,7 @@ def run(
             except Exception:  # noqa: BLE001
                 pass
             else:
-                marker.unlink(missing_ok=True)
+                _unlink_path(marker)
                 _prune_old_work_dirs(wdir.parent, keep=wdir)
                 mode_val = "same_host"
                 if live_xml.is_file():
@@ -2164,9 +2242,13 @@ def run(
     restore_id = secrets.token_hex(8)
     started_at = _utc_iso()
     wdir = Path(work_dir) if work_dir is not None else (config.paths().backups / f"restore-{restore_id}")
-    wdir.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
-        os.chmod(wdir, 0o700)
+    if safe_fs.supported():
+        safe_fs.makedirs(wdir)
+        safe_fs.chmod(wdir, 0o700)
+    else:
+        wdir.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(wdir, 0o700)
 
     # Copy dump (and sidecar manifest if present) into root-only work_dir so --resume always has it.
     saved_dump = wdir / "target.dump"
@@ -2499,10 +2581,8 @@ def record_drill_event(
             cinfo = conninfo
         conn = _connect(cinfo, autocommit=False)
         try:
+            render.ensure_partitions(conn)
             with conn.cursor() as cur:
-                cur.execute("SELECT to_regprocedure('ops.partition_ensure()')")
-                if cur.fetchone()[0] is not None:
-                    cur.execute("SELECT ops.partition_ensure()")
                 _append_owner_security_event(
                     cur,
                     kind="enterprise.db_drill",

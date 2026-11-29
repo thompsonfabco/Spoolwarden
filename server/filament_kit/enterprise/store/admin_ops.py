@@ -166,6 +166,7 @@ def _update_database_xml_major(new_major: int, path: Path | None = None) -> bool
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
+        config.grant_web_read(tmp)
         safe_fs.rename(tmp, p)
         safe_fs.fsync_dir(p.parent)
     except Exception:
