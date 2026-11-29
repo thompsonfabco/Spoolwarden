@@ -1759,6 +1759,7 @@ def _enterprise_policy_set(req: dict) -> dict:
     cur = policy.load_policy()
     mtls_before = bool((cur.get("toggles") or {}).get("mtls_enabled"))
     new_pol = siem.merged_policy(cur, updates)
+    fresh_bind_pw = _ldap_fresh_bind_password(req, cur, new_pol)
     try:
         siem.check_target(new_pol.get("siem") or {})
         policy.validate_policy_change(new_pol, users.list_users())
@@ -1767,12 +1768,32 @@ def _enterprise_policy_set(req: dict) -> dict:
         _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="refused",
                                changes=str(e)[:300])            # an attempted change is recorded too
         raise Refused(400, str(e)) from e
+    if fresh_bind_pw:
+        users.set_secret("ldap_bind_pw", fresh_bind_pw)
     if bool((saved.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
     _apply_for_egress(cur, saved)
     _emit_enterprise_event("enterprise.policy_changed", setting=",".join(sorted(updates)), state="saved",
                            changes=siem.policy_changes(cur, saved) or None)
     return {"policy": saved}
+
+
+def _ldap_fresh_bind_password(req: dict, cur: dict, new_pol: dict) -> str:
+    """F-071 at the root boundary: a change that re-targets LDAP (url, TLS settings, StartTLS, bind DN; read from the
+    merged policy, `ldap_auth.retargets`) while a bind password is stored needs a fresh one in `ldap_bind_password`,
+    whoever sends it. Returns the fresh password to store with the change ("" when none is given)."""
+    from .enterprise import ldap_auth, users
+    fresh = req.get("ldap_bind_password")
+    if fresh is not None and (not isinstance(fresh, str) or not fresh or len(fresh) > 512):
+        raise Refused(400, "ldap_bind_password must be a non-empty string", field="ldap_bind_password")
+    new_ldap = new_pol.get("ldap") or {}
+    changes = {k: new_ldap.get(k) for k in ldap_auth.TARGET_FIELDS}
+    if not fresh and ldap_auth.retargets(cur.get("ldap") or {}, changes) and users.get_secret("ldap_bind_pw"):
+        _emit_enterprise_event("enterprise.policy_changed", setting="ldap", state="refused",
+                               changes="LDAP re-target without a fresh bind password")
+        raise Refused(400, "ldap_bind_password is required when changing the LDAP server URL, TLS settings or bind DN",
+                      field="ldap_bind_password")
+    return fresh or ""
 
 
 def _resolve_enterprise_user_id(users_mod, req: dict) -> str:

@@ -440,6 +440,54 @@ def test_f071_ldap_save_retarget_with_a_fresh_password_and_other_edits_go_throug
 def test_f071_save_and_test_share_one_rule():
     src = (PKG / "setup_console" / "enterprise_tab.py").read_text(encoding="utf-8")
     assert src.count("_ldap_retargeted(") == 3          # the definition, ldap_save, ldap_test
+    assert "return ldap_auth.retargets(saved, changes)" in src
+    helper = (PKG / "setup_helper.py").read_text(encoding="utf-8")
+    assert "ldap_auth.retargets(" in helper              # the root helper keeps the same rule (DECISIONS E7)
+
+
+def _helper_ldap_configured():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["ldap"].update({"url": "ldaps://dir.example.test", "bind_dn": "cn=svc,dc=example,dc=test",
+                        "base_dn": "dc=example,dc=test"})
+    policy.save_policy(pol)
+    users.set_secret("ldap_bind_pw", "stored-bind-secret")
+
+
+@pytest.mark.parametrize("change", [
+    {"url": "ldaps://attacker.example", "verify_tls": False},   # reviewer A's request, sent to the helper directly
+    {"verify_tls": False},
+    {"starttls": True},
+    {"bind_dn": "cn=other,dc=example,dc=test"},
+    {"verify_tls": "false"},                                    # a wrong type counts as a change
+])
+def test_f071_root_helper_refuses_a_retarget_without_a_fresh_password(change, monkeypatch):
+    """X-e-01 / DECISIONS E7: the rule holds at the root boundary, whoever sends enterprise_policy_set."""
+    _helper_ldap_configured()
+    emitted = []
+    monkeypatch.setattr(setup_helper, "_emit_enterprise_event", lambda kind, **data: emitted.append((kind, data)))
+    before = policy.load_policy()["ldap"]
+    with pytest.raises(setup_helper.Refused) as exc:
+        setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": dict(change)})
+    assert exc.value.status == 400 and "ldap_bind_password" in exc.value.message
+    assert policy.load_policy()["ldap"] == before
+    assert users.get_secret("ldap_bind_pw") == "stored-bind-secret"
+    assert ("enterprise.policy_changed", {"setting": "ldap", "state": "refused",
+                                          "changes": "LDAP re-target without a fresh bind password"}) in emitted
+
+
+def test_f071_root_helper_takes_a_retarget_with_a_fresh_password_and_other_edits():
+    _helper_ldap_configured()
+    setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"base_dn": "ou=p,dc=example,dc=test"}})
+    setup_helper._enterprise_policy_set({"op": "enterprise_policy_set",
+                                         "ldap": {"url": "ldaps://dir.example.test"}})        # unchanged target
+    setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"url": "ldaps://dir2.example.test"},
+                                         "ldap_bind_password": "typed-now"})
+    assert policy.load_policy()["ldap"]["url"] == "ldaps://dir2.example.test"
+    assert users.get_secret("ldap_bind_pw") == "typed-now"
+    users.delete_secret("ldap_bind_pw")                 # nothing stored: nothing to send elsewhere
+    setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": {"url": "ldaps://dir3.example.test"}})
+    assert policy.load_policy()["ldap"]["url"] == "ldaps://dir3.example.test"
 
 
 # ---------------------------------------------------------------------------

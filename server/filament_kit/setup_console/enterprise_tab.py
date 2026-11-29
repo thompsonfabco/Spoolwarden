@@ -290,27 +290,9 @@ def _safe_redirect_uri(uri: str | None, challenge_method: str | None = None) -> 
     return parsed.netloc.lower() == f"{parsed.hostname}:{port}"
 
 
-# The LDAP settings that decide where the stored bind password is sent and how the server is checked.
-_LDAP_TARGET_FIELDS = ("url", "verify_tls", "starttls", "bind_dn")
-
-
 def _ldap_retargeted(saved: dict, changes: dict) -> bool:
-    """Whether `changes` point LDAP at another server, TLS setting or bind DN than `saved`: the stored bind password
-    then goes nowhere until it is typed again (ldap_test and ldap_save keep the same rule)."""
-    for key in _LDAP_TARGET_FIELDS:
-        new = changes.get(key)
-        if new is None:
-            continue
-        old = saved.get(key)
-        if key == "verify_tls":
-            old = bool(True if old is None else old)
-        elif key == "starttls":
-            old = bool(old)
-        else:
-            old = str(old or "").strip()
-        if new != old:
-            return True
-    return False
+    """ldap_auth.retargets: the one re-target rule (ldap_test, ldap_save and the helper's enterprise_policy_set)."""
+    return ldap_auth.retargets(saved, changes)
 
 
 def _safe_relay_state(relay_state: object) -> str:
@@ -962,15 +944,17 @@ def routes(page) -> list[tuple]:
             req["ldap"] = ldap_patch
         if enabled is not None:
             req["toggles"] = {"ldap_sso": enabled}
+        secret_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "ldap_bind_pw"}
+        if bind_password == "":
+            # removing the password first: a re-target with no stored password needs none (helper rule, F-071)
+            await page._helper({**secret_req, "delete": True})
+        if bind_password and (ldap_patch or enabled is not None):
+            # the helper checks the re-target rule itself and stores the fresh password with the change (F-071)
+            req["ldap_bind_password"] = bind_password
         if ldap_patch or enabled is not None:
             await page._helper(req)
-        if bind_password is not None:
-            secret_req: dict = {"op": "enterprise_secret_set", "code": body.get("code", ""), "name": "ldap_bind_pw"}
-            if bind_password == "":
-                secret_req["delete"] = True
-            else:
-                secret_req["value"] = bind_password
-            await page._helper(secret_req)
+        if bind_password and not req.get("ldap_bind_password"):
+            await page._helper({**secret_req, "value": bind_password})
         _emit("enterprise.sso_changed", {"type": "hub", "id": "ldap"}, {"provider": "ldap", "action": "saved"})
         page.audit(request, "enterprise LDAP configuration saved")
         return {"ok": True}

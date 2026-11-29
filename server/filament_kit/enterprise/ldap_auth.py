@@ -61,6 +61,31 @@ def server_identity(cfg: dict) -> str:
     return f"ldap:{host}" if host else ""
 
 
+# The LDAP settings that decide where the stored bind password is sent and how the server is checked.
+TARGET_FIELDS = ("url", "verify_tls", "starttls", "bind_dn")
+
+
+def retargets(saved: dict, changes: dict) -> bool:
+    """Whether `changes` point LDAP at another server, TLS setting or bind DN than `saved` (F-071): the stored bind
+    password then goes nowhere until it is typed again. The one rule of the page's ldap_save and ldap_test and the root
+    helper's enterprise_policy_set. A value of the wrong type counts as a change (fail closed)."""
+    for key in TARGET_FIELDS:
+        new = changes.get(key)
+        if new is None:
+            continue
+        old = saved.get(key)
+        if key == "verify_tls":
+            old = bool(True if old is None else old)
+        elif key == "starttls":
+            old = bool(old)
+        else:
+            old = str(old or "").strip()
+            new = new.strip() if isinstance(new, str) else new
+        if new != old:
+            return True
+    return False
+
+
 # The only search answer that says an entry is gone (RFC 4511 noSuchObject); every other non-zero code is a failure.
 _NO_SUCH_OBJECT = 32
 
