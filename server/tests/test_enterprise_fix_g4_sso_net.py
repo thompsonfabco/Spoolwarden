@@ -41,14 +41,12 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
     enterprise_seal.fast_scrypt(monkeypatch)
     monkeypatch.setattr(sessions, "_RATE_LIMIT_BUCKETS", {})
     helper_client.set_transport(setup_helper.handle)
-    enterprise_tab._SAML_PKCE_STATE.clear()
-    enterprise_tab._OIDC_STATE.clear()
+    enterprise_tab._SSO_UI_META.clear()
     getattr(enterprise_tab, "_CONSENT", {}).clear()
     yield
     helper_client.set_transport(None)
     getattr(enterprise_tab, "_CONSENT", {}).clear()
-    enterprise_tab._SAML_PKCE_STATE.clear()
-    enterprise_tab._OIDC_STATE.clear()
+    enterprise_tab._SSO_UI_META.clear()
 
 
 def _policy(**toggles) -> dict:
@@ -428,7 +426,7 @@ def test_f051_saml_first_users_pending_login_survives_1000_starts_from_50_client
     req_id = first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
     assert req_id
     _flood("/auth/saml/login", {"redirect_uri": "http://127.0.0.1:9998/cb", "code_challenge": _s256("x" * 43)})
-    assert enterprise_tab._pop_saml_pkce(req_id) is not None          # its PKCE binding is still there
+    assert enterprise_tab._pop_sso_ui_meta(req_id).get("pkce") is not None   # its PKCE binding is still there
     assert saml_auth._consume_request_id(req_id, time.time()) is True   # and the ACS would still accept its reply
 
 
@@ -589,4 +587,6 @@ def test_f058_android_saml_sign_in_starts_and_its_code_reaches_the_app():
     r = c.get("/auth/saml/login", params={**params, "code_challenge_method": "S256"}, follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"].startswith("https://idp.example.com/sso")
     req_id = c.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
-    assert enterprise_tab._pop_saml_pkce(req_id) == ("spoolwarden://auth/callback", _s256(verifier), "st-app", "client")
+    assert enterprise_tab._pop_sso_ui_meta(req_id)["pkce"] == {
+        "redirect_uri": "spoolwarden://auth/callback", "code_challenge": _s256(verifier), "state": "st-app",
+        "client_type": "client"}
