@@ -287,11 +287,12 @@ class EnterpriseAuthTest {
 
         val vm = EnterpriseLoginViewModel(api, session, fakeSettings)
         val completed = MutableStateFlow(false)
-        val authUrl = vm.buildSamlAuthUrl("$baseUrl/")
+        val authUrl = vm.buildBrowserAuthUrl("$baseUrl/")
         val parsed = Uri.parse(authUrl)
-        assertEquals("/auth/saml/login", parsed.path)
+        assertEquals("/auth/client-login", parsed.path)
         assertEquals(EnterpriseLoginViewModel.CALLBACK_URI, parsed.getQueryParameter("redirect_uri"))
         assertEquals("S256", parsed.getQueryParameter("code_challenge_method"))
+        assertEquals("android", parsed.getQueryParameter("client_type"))
         val challenge = parsed.getQueryParameter("code_challenge")
         assertNotNull(challenge)
         assertTrue(Regex("^[A-Za-z0-9_-]{43}$").matches(challenge!!))
@@ -300,11 +301,11 @@ class EnterpriseAuthTest {
         assertTrue(Regex("^[A-Za-z0-9_-]{32}$").matches(state!!))
 
         // a callback without the state this sign-in sent (a link someone else started) is refused, nothing exchanged
-        vm.handleSamlCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=forged&state=other")) {
+        vm.handleAuthCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=forged&state=other")) {
             completed.value = true
         }
         assertEquals("Sign-in failed.", vm.state.value.error)
-        vm.handleSamlCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=forged")) {
+        vm.handleAuthCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=forged")) {
             completed.value = true
         }
         assertEquals(0, server.requestCount)
@@ -315,15 +316,16 @@ class EnterpriseAuthTest {
                 body = """
                     {
                       "token": "sso-tok-99",
-                      "user": {"id": "u-1", "username": "alice"},
+                      "user": {"id": "usr_0123456789abcdef", "username": "alice"},
                       "role": "operator",
-                      "permissions": ["spools:write"]
+                      "permissions": ["spools:write"],
+                      "must_change_password": false
                     }
                 """.trimIndent(),
             ),
         )
 
-        vm.handleSamlCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=code-123&state=$state")) {
+        vm.handleAuthCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=code-123&state=$state")) {
             completed.value = true
         }
 
@@ -342,6 +344,123 @@ class EnterpriseAuthTest {
         await { completed.first { it } }
         assertTrue(completed.value)
         assertEquals(listOf(UserSession("alice", "operator", listOf("spools:write"))), savedSessions)
+    }
+
+    @Test
+    fun dbUnavailable503KeepsStoredTokenAndShowsUnavailableMessage() = runBlocking {
+        val cert = serverCert("kit.local")
+        val fp = cert.fingerprint()
+        val server = httpsSingleProbeServer(cert, "127.0.0.3")
+        val router = PairRouter()
+        val configs = MutableStateFlow<ServerConfig?>(
+            ServerConfig(listOf("127.0.0.3"), server.port, fp, "active-user-tok", "Workshop"),
+        )
+        val saved = mutableListOf<ServerConfig>()
+        val session = ServerSession(
+            scope = sessionScope,
+            configs = configs,
+            save = {
+                saved += it
+                configs.value = it
+            },
+            discover = { emptyList() },
+            router = router,
+            clientFor = { pinnedFp ->
+                pinnedClient(pinnedFp).newBuilder()
+                    .addInterceptor(SessionWatcher(router, onOffline = {}))
+                    .build()
+            },
+            localNetworkGranted = { true },
+        )
+
+        await { session.connection.first { it is Connection.Online } }
+
+        server.enqueue(
+            MockResponse(
+                code = 503,
+                body = """{"error":"ent_db_unavailable"}""",
+            ),
+        )
+        val api = Api(
+            pinnedClient(fp).newBuilder().addInterceptor(SessionWatcher(router, onOffline = {})).build(),
+            { session.baseUrl() },
+            { configs.value?.token },
+        )
+
+        val err = assertThrows(ApiError::class.java) { runBlocking { api.search("pla", false) } }
+        assertEquals(503, err.status)
+        assertEquals("ent_db_unavailable", err.code)
+        assertNull(err.sentToken)
+
+        router.report(err)
+        assertNull(router.notice.value)
+        assertEquals(0, router.requests.value)
+        assertEquals(0, router.loginRequests.value)
+        assertEquals(0, router.pairAgainRequests.value)
+        assertFalse(session.sessionExpired.value)
+        assertEquals("active-user-tok", session.config.value?.token)
+        assertTrue(saved.none { it.token.isBlank() })
+
+        val fakeSettings = object : SettingsStore {
+            override suspend fun save(config: ServerConfig) {}
+            override suspend fun clear() {}
+            override suspend fun saveUserSession(session: UserSession) {}
+        }
+        val vm = EnterpriseLoginViewModel(api, session, fakeSettings)
+
+        // Password sign-in hitting 503 ent_db_unavailable shows unavailable message and keeps stored token
+        server.enqueue(
+            MockResponse(
+                code = 503,
+                body = """{"error":"ent_db_unavailable"}""",
+            ),
+        )
+        vm.loginWithPassword("alice", "pw") {}
+        await { vm.state.first { !it.busy && it.error != null } }
+        assertTrue(vm.state.value.dbUnavailable)
+        assertEquals(
+            "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+            vm.state.value.error,
+        )
+        assertEquals("active-user-tok", session.config.value?.token)
+
+        // PKCE exchange hitting 503 ent_db_unavailable also keeps stored token and shows unavailable message
+        val vmPkce503 = EnterpriseLoginViewModel(api, session, fakeSettings)
+        val authUrl = vmPkce503.buildBrowserAuthUrl(session.baseUrl())
+        val state = Uri.parse(authUrl).getQueryParameter("state")!!
+        server.enqueue(
+            MockResponse(
+                code = 503,
+                body = """{"error":"ent_db_unavailable"}""",
+            ),
+        )
+        vmPkce503.handleAuthCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=code-503&state=$state")) {}
+        await { vmPkce503.state.first { !it.busy && it.error != null } }
+        assertTrue(vmPkce503.state.value.dbUnavailable)
+        assertEquals(
+            "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+            vmPkce503.state.value.error,
+        )
+        assertEquals("active-user-tok", session.config.value?.token)
+
+        // PKCE exchange refused with 403 admins_local_only surfaces the exact policy message
+        val vmPkce403 = EnterpriseLoginViewModel(api, session, fakeSettings)
+        val authUrl2 = vmPkce403.buildBrowserAuthUrl(session.baseUrl())
+        val state2 = Uri.parse(authUrl2).getQueryParameter("state")!!
+        server.enqueue(
+            MockResponse(
+                code = 403,
+                body = """{"error":"admins_local_only"}""",
+            ),
+        )
+        vmPkce403.handleAuthCallback(Uri.parse("${EnterpriseLoginViewModel.CALLBACK_URI}?code=code-403&state=$state2")) {}
+        await { vmPkce403.state.first { !it.busy && it.error != null } }
+        assertFalse(vmPkce403.state.value.dbUnavailable)
+        assertEquals(
+            "Administrator accounts must sign in with a local account.",
+            vmPkce403.state.value.error,
+        )
+        assertEquals("active-user-tok", session.config.value?.token)
     }
 
     @Test

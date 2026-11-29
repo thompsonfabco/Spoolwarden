@@ -39,12 +39,20 @@ class CertChanged(Exception):
         self.actual = actual
 
 
+ENT_DB_UNAVAILABLE_CODE = "ent_db_unavailable"
+ENT_DB_UNAVAILABLE_MSG = "Enterprise database is unavailable. Sign-in and changes are paused until it returns."
+
+
 class ApiError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(f"server said {status} {code}: {message}")
         self.status = status
         self.code = code
         self.message = message
+
+    @property
+    def is_db_unavailable(self) -> bool:
+        return self.status == 503 and self.code == ENT_DB_UNAVAILABLE_CODE
 
 
 @dataclass(frozen=True)
@@ -234,6 +242,8 @@ class Client:
                     message = str(body.get("message") or "")
             except ValueError:
                 pass
+            if status == 503 and code == ENT_DB_UNAVAILABLE_CODE and not message:
+                message = ENT_DB_UNAVAILABLE_MSG
             raise ApiError(status, code, message)
         if raw:
             return data
@@ -285,11 +295,14 @@ class Client:
             raise ApiError(200, "bad_response", "the Hub did not return a token")
         return res
 
-    def exchange_pkce(self, code: str, verifier: str) -> dict:
+    def exchange_pkce(self, code: str, verifier: str, redirect_uri: str | None = None) -> dict:
+        payload = {"code": code, "code_verifier": verifier}
+        if redirect_uri:
+            payload["redirect_uri"] = redirect_uri
         res = self._request(
             "POST",
             "/api/auth/exchange",
-            json.dumps({"code": code, "code_verifier": verifier}).encode(),
+            json.dumps(payload).encode(),
             "application/json",
             auth=False,
         )

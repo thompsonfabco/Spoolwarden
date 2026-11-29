@@ -26,10 +26,11 @@ data class EnterpriseLoginUiState(
     val capabilities: EnterpriseCapabilities = EnterpriseCapabilities(),
     val mfaRequired: Boolean = false,
     val passwordChangeRequired: Boolean = false,
+    val dbUnavailable: Boolean = false,
 )
 
 /**
- * Coordinates Enterprise authentication (Local/LDAP credentials and SAML PKCE) against [Api],
+ * Coordinates Enterprise authentication (direct password and generic PKCE browser client-login) against [Api],
  * persisting the resulting user role/permissions in [SettingsStore] and token in [ServerSession].
  */
 class EnterpriseLoginViewModel(
@@ -40,6 +41,8 @@ class EnterpriseLoginViewModel(
     private val getString: (Int) -> String = { resId ->
         when (resId) {
             R.string.ent_signin_error_empty -> "Enter your username and password."
+            R.string.ent_db_unavailable_banner -> "Enterprise database is unavailable. Sign-in and changes are paused until it returns."
+            R.string.ent_auth_admins_local_only_denied -> "Administrator accounts must sign in with a local account."
             else -> "Sign-in failed."
         }
     },
@@ -61,10 +64,32 @@ class EnterpriseLoginViewModel(
             handle[KEY_PKCE_STATE] = value
         }
 
+    private fun isDbUnavailable(e: ApiError): Boolean = e.code == "ent_db_unavailable"
+
+    private fun errorMessageFor(e: ApiError): String {
+        val fallback = when {
+            isDbUnavailable(e) -> getString(R.string.ent_db_unavailable_banner)
+            e.code == "admins_local_only" -> getString(R.string.ent_auth_admins_local_only_denied)
+            e.code == "mfa_required" || e.code == "mfa_token_required" -> getString(R.string.ent_signin_mfa_required)
+            e.code == "must_change_password" || e.code == "password_change_required" ->
+                getString(R.string.ent_signin_password_change_required)
+            else -> getString(R.string.ent_signin_failed)
+        }
+        return if (!e.noHubMessage && e.message.isNotBlank()) e.message else fallback
+    }
+
     fun loadCapabilities() {
         viewModelScope.launch {
-            runCatching { api.enterpriseCapabilities() }
-                .onSuccess { caps -> _state.update { it.copy(capabilities = caps) } }
+            try {
+                val caps = api.enterpriseCapabilities()
+                _state.update { it.copy(capabilities = caps, dbUnavailable = false) }
+            } catch (e: ApiError) {
+                if (isDbUnavailable(e)) {
+                    _state.update { it.copy(dbUnavailable = true, error = errorMessageFor(e)) }
+                }
+            } catch (_: Exception) {
+                // Keep last known capabilities.
+            }
         }
     }
 
@@ -79,28 +104,35 @@ class EnterpriseLoginViewModel(
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(busy = true, error = null, mfaRequired = false, passwordChangeRequired = false) }
+            _state.update {
+                it.copy(
+                    busy = true,
+                    error = null,
+                    mfaRequired = false,
+                    passwordChangeRequired = false,
+                    dbUnavailable = false,
+                )
+            }
             try {
                 val res = api.login(cleanUser, password)
                 val resolvedName = res.user?.username?.ifBlank { cleanUser } ?: cleanUser
                 settings.saveUserSession(UserSession(resolvedName, res.role, res.permissions))
                 session.applyUserToken(res.token)
-                _state.update { it.copy(busy = false, mfaRequired = false, passwordChangeRequired = false) }
+                _state.update {
+                    it.copy(busy = false, mfaRequired = false, passwordChangeRequired = false, dbUnavailable = false)
+                }
                 onSuccess()
             } catch (e: ApiError) {
                 val isMfa = e.code == "mfa_required" || e.code == "mfa_token_required"
                 val isPwChange = e.code == "must_change_password" || e.code == "password_change_required"
-                val fallback = when {
-                    isMfa -> getString(R.string.ent_signin_mfa_required)
-                    isPwChange -> getString(R.string.ent_signin_password_change_required)
-                    else -> getString(R.string.ent_signin_failed)
-                }
+                val dbDown = isDbUnavailable(e)
                 _state.update {
                     it.copy(
                         busy = false,
-                        error = e.message?.takeIf { msg -> msg.isNotBlank() } ?: fallback,
+                        error = errorMessageFor(e),
                         mfaRequired = isMfa,
                         passwordChangeRequired = isPwChange,
+                        dbUnavailable = dbDown,
                     )
                 }
             } catch (e: Exception) {
@@ -109,8 +141,8 @@ class EnterpriseLoginViewModel(
         }
     }
 
-    /** Generates a PKCE verifier/challenge pair and returns the SAML login URL for Chrome Custom Tabs. */
-    fun buildSamlAuthUrl(baseUrl: String): String {
+    /** Generates a PKCE S256 verifier/challenge pair and returns the generic client-login URL for Chrome Custom Tabs. */
+    fun buildBrowserAuthUrl(baseUrl: String): String {
         val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
         val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
@@ -119,7 +151,7 @@ class EnterpriseLoginViewModel(
         val state = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(24).also { SecureRandom().nextBytes(it) })
         pendingPkceState = state
         val cleanBase = baseUrl.trimEnd('/')
-        return Uri.parse("$cleanBase/auth/saml/login")
+        return Uri.parse("$cleanBase/auth/client-login")
             .buildUpon()
             .appendQueryParameter("redirect_uri", CALLBACK_URI)
             .appendQueryParameter("code_challenge", challenge)
@@ -130,10 +162,16 @@ class EnterpriseLoginViewModel(
             .toString()
     }
 
-    fun handleSamlCallback(uri: Uri, onSuccess: () -> Unit) {
+    fun handleAuthCallback(uri: Uri, onSuccess: () -> Unit) {
         val err = uri.getQueryParameter("error")
         if (!err.isNullOrBlank()) {
-            _state.update { it.copy(busy = false, error = err) }
+            val dbDown = err == "ent_db_unavailable"
+            val msg = when (err) {
+                "ent_db_unavailable" -> getString(R.string.ent_db_unavailable_banner)
+                "admins_local_only" -> getString(R.string.ent_auth_admins_local_only_denied)
+                else -> err
+            }
+            _state.update { it.copy(busy = false, error = msg, dbUnavailable = dbDown) }
             return
         }
         val code = uri.getQueryParameter("code")
@@ -149,16 +187,17 @@ class EnterpriseLoginViewModel(
         pendingPkceVerifier = null
         pendingPkceState = null
         viewModelScope.launch {
-            _state.update { it.copy(busy = true, error = null) }
+            _state.update { it.copy(busy = true, error = null, dbUnavailable = false) }
             try {
                 val res = api.exchangePkce(code, verifier)
                 val resolvedName = res.user?.username ?: ""
                 settings.saveUserSession(UserSession(resolvedName, res.role, res.permissions))
                 session.applyUserToken(res.token)
-                _state.update { it.copy(busy = false) }
+                _state.update { it.copy(busy = false, dbUnavailable = false) }
                 onSuccess()
             } catch (e: ApiError) {
-                _state.update { it.copy(busy = false, error = e.message ?: getString(R.string.ent_signin_failed)) }
+                val dbDown = isDbUnavailable(e)
+                _state.update { it.copy(busy = false, error = errorMessageFor(e), dbUnavailable = dbDown) }
             } catch (e: Exception) {
                 _state.update { it.copy(busy = false, error = e.message ?: getString(R.string.ent_signin_failed)) }
             }
