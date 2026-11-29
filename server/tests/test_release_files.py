@@ -42,7 +42,9 @@ def test_release_workflow_uses_both_signing_secrets():
 
 def test_release_workflow_builds_sync_on_windows_with_pinned_pyinstaller():
     text = _read(".github/workflows/release.yml")
-    assert "windows-2022" in text
+    assert "runs-on: [self-hosted, Windows, X64, testbox-windows]" in text
+    # the test boxes keep their tool cache: the release installs nothing into the shared interpreter
+    assert not re.search(r"^\s+pip install", text, re.M)
     assert "--require-hashes --only-binary :all: -r tools/release-sync-requirements.txt" in text
     assert "pyinstaller==6.11.1 \\" in _read("tools/release-sync-requirements.txt")
     assert "choco install innosetup --version=" in text

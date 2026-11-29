@@ -9,6 +9,9 @@ name: release
 # the release fails (never an unsigned APK or SHA256SUMS).
 # library.tar.gz (the filament library, spec R 2.6) is built from the public thompsonfabco/filament-library repo
 # and signed in SHA256SUMS like the rest; the secret FK_LIBRARY_TOKEN (a read-only token) is used when set.
+# Every job runs on the self-hosted runners of the test boxes (as the other workflows do). Those machines keep their
+# tool cache between jobs, so whatever a job installs goes into a virtual environment under RUNNER_TEMP, which the
+# runner empties for every job: nothing is installed into the shared interpreter.
 on:
   push:
     tags:
@@ -17,7 +20,7 @@ permissions:
   contents: read
 jobs:
   version:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 10
     outputs:
       version: ${{ steps.check.outputs.version }}
@@ -74,7 +77,7 @@ jobs:
 
   server:
     needs: version
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 45
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -87,7 +90,10 @@ jobs:
       - name: Install the wheel builder
         # exact versions and hashes: this job holds the Android keystore secrets
         run: |
-          pip install --require-hashes --only-binary :all: -r tools/release-build-requirements.txt
+          python -m venv "$RUNNER_TEMP/venv-build"
+          "$RUNNER_TEMP/venv-build/bin/python" -m pip install --require-hashes --only-binary :all: -r tools/release-build-requirements.txt
+          # make_release.sh calls python3 from PATH: the later steps of this job get the virtual environment first
+          echo "$RUNNER_TEMP/venv-build/bin" >> "$GITHUB_PATH"
 
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00  # v4.7.1
         with:
@@ -167,7 +173,7 @@ jobs:
 
   sync:
     needs: version
-    runs-on: windows-2022
+    runs-on: [self-hosted, Windows, X64, testbox-windows]
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -183,12 +189,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP\venv-test\Scripts\python.exe" -m pip install "./pc-sync[test]"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP\venv-test\Scripts\pytest.exe" -n auto -rfEs pc-sync/tests
+          & "$env:RUNNER_TEMP\venv-test\Scripts\pytest.exe" -n 16 --basetemp="$env:RUNNER_TEMP\pt" -rfEs pc-sync/tests
 
       - name: PyInstaller
         run: |
-          pip install --require-hashes --only-binary :all: -r tools/release-sync-requirements.txt
-          pyinstaller --noconfirm pc-sync/fksync.spec
+          python -m venv "$env:RUNNER_TEMP\venv-build"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\venv-build\Scripts\python.exe" -m pip install --require-hashes --only-binary :all: -r tools/release-sync-requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\venv-build\Scripts\pyinstaller.exe" --noconfirm pc-sync/fksync.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $out = ./dist/filament-kit-sync/filament-kit-sync.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($out -ne "filament-kit-sync $env:VERSION") {
@@ -201,6 +211,11 @@ jobs:
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path -LiteralPath $iscc)) {
+            # a test box without Inno Setup and without Chocolatey: say what is missing
+            if (-not (Get-Command choco -ErrorAction SilentlyContinue)) {
+              Write-Output "::error::Inno Setup 6 is not installed on this runner, and Chocolatey is not there to install it"
+              exit 1
+            }
             choco install innosetup --version=6.7.1 --no-progress -y
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -223,7 +238,7 @@ jobs:
 
   sync-linux:
     needs: version
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -237,12 +252,14 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/venv-test"
           "$RUNNER_TEMP/venv-test/bin/python" -m pip install "./pc-sync[test]"
-          "$RUNNER_TEMP/venv-test/bin/python" -m pytest -n auto -rfEs pc-sync/tests
+          "$RUNNER_TEMP/venv-test/bin/python" -m pytest -n 16 --basetemp="$RUNNER_TEMP/pt" -rfEs pc-sync/tests
 
       - name: PyInstaller and the Linux tarball
         run: |
-          pip install --require-hashes --only-binary :all: -r tools/release-sync-linux-requirements.txt
-          bash pc-sync/linux/build.sh
+          python -m venv "$RUNNER_TEMP/venv-build"
+          "$RUNNER_TEMP/venv-build/bin/python" -m pip install --require-hashes --only-binary :all: -r tools/release-sync-linux-requirements.txt
+          # build.sh calls pyinstaller from PATH
+          PATH="$RUNNER_TEMP/venv-build/bin:$PATH" bash pc-sync/linux/build.sh
           if [ ! -f "dist/filament-kit-sync-linux-x86_64-$VERSION.tar.gz" ]; then
             echo "::error::dist/filament-kit-sync-linux-x86_64-$VERSION.tar.gz was not built"
             exit 1
@@ -256,7 +273,7 @@ jobs:
 
   publish:
     needs: [version, server, sync, sync-linux]
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, testbox-linux]
     timeout-minutes: 15
     permissions:
       contents: write
@@ -274,7 +291,10 @@ jobs:
       - name: Install the signer
         # exact versions and hashes: this step runs with the release signing key in the job
         run: |
-          pip install --require-hashes --only-binary :all: -r tools/release-signing-requirements.txt
+          python -m venv "$RUNNER_TEMP/venv-sign"
+          "$RUNNER_TEMP/venv-sign/bin/python" -m pip install --require-hashes --only-binary :all: -r tools/release-signing-requirements.txt
+          # the steps below call python: they get the virtual environment first
+          echo "$RUNNER_TEMP/venv-sign/bin" >> "$GITHUB_PATH"
 
       - name: Check get.sh carries release.py
         run: |
