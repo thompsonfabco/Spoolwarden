@@ -483,6 +483,8 @@ def _hash_from_uri(uri: str | None):
     from cryptography.hazmat.primitives import hashes
 
     low = (uri or "").strip().lower()
+    if "#mgf1sha" in low:       # an xenc11:MGF algorithm (http://www.w3.org/2009/xmlenc11#mgf1sha256): its hash
+        low = low.replace("#mgf1sha", "#sha", 1)
     if not low or low.endswith("#sha1"):
         return hashes.SHA1()
     if low.endswith("#sha256"):

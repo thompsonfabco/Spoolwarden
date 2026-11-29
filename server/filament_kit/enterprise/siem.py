@@ -18,7 +18,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from .. import demo
-from . import policy, users
+from . import egress, policy, users
 
 log = logging.getLogger("filament_kit.enterprise.siem")
 
@@ -164,7 +164,7 @@ def _send_syslog(event: dict, cfg: dict) -> None:
     line = (_format_syslog(event, fmt) + "\n").encode("utf-8")
 
     target_host = pinned_ip if (pinned_ip and socket.create_connection is _ORIG_CREATE_CONNECTION) else host
-    sock = socket.create_connection((target_host, port), timeout=_TIMEOUT_S)
+    sock = egress.create_connection((target_host, port), _TIMEOUT_S)   # the egress proxy, when set
     try:
         sock.settimeout(_TIMEOUT_S)
         if use_tls:
@@ -244,7 +244,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._pinned_ip = pinned_ip
 
     def connect(self):
-        sock = socket.create_connection(
+        sock = egress.create_connection(        # through network.egress_proxy when one is set
             (self._pinned_ip, self.port),
             self.timeout,
             self.source_address,

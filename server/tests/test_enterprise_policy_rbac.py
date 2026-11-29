@@ -160,7 +160,7 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
     assert loaded["oidc"] == desired["oidc"]
     assert loaded["siem"] == desired["siem"]
     assert loaded["acme"] == desired["acme"]
-    assert loaded["network"] == desired["network"]
+    assert loaded["network"] == {**policy.DEFAULTS["network"], **desired["network"]}  # fields it does not set: defaults
     assert policy.get_toggles() == desired["toggles"]
 
     xml_path = etc / "enterprise" / "enterprise.xml"

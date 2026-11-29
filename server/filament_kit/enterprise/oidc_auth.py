@@ -22,6 +22,7 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from .. import config, demo
+from . import egress
 from .policy import _locked_file, _read_nofollow, _write_atomic
 
 STATE_TTL_S = 600
@@ -149,7 +150,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._pinned_ip = pinned_ip
 
     def connect(self):
-        sock = socket.create_connection(
+        sock = egress.create_connection(        # through network.egress_proxy when one is set
             (self._pinned_ip, self.port),
             self.timeout,
             self.source_address,

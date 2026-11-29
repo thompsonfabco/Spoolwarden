@@ -158,10 +158,38 @@ def spoolman_allow(cfg: dict) -> list[str]:
     return _uniq(out)
 
 
+# spoolman.host: the address Spoolman listens on. The default (every address) is the one place to change if it ever
+# changes: printers and other machines reach port 7912 today. 127.0.0.1 keeps it to this machine.
+SPOOLMAN_HOST_DEFAULT = "0.0.0.0"
+SPOOLMAN_HOSTS = ("0.0.0.0", "127.0.0.1")
+SPOOLMAN_EXEC = "/opt/spoolman/venv/bin/python -m uvicorn spoolman.main:app --host {host} --port 7912"
+
+
+def spoolman_host(cfg: dict) -> str:
+    """`spoolman.host`, else SPOOLMAN_HOST_DEFAULT; refuses any other value (the Hub calls Spoolman on 127.0.0.1)."""
+    host = (cfg.get("spoolman") or {}).get("host")
+    if host is None:
+        return SPOOLMAN_HOST_DEFAULT
+    if host not in SPOOLMAN_HOSTS:
+        raise modules.ModuleError(f"spoolman.host: {host!r} is not one of {', '.join(SPOOLMAN_HOSTS)} "
+                                  "(0.0.0.0: every address; 127.0.0.1: this machine only)")
+    return host
+
+
+def _spoolman_local(cfg: dict) -> bool:
+    """spoolman.host keeps Spoolman to this machine."""
+    return (cfg.get("spoolman") or {}).get("host") == "127.0.0.1"
+
+
 def spoolman_dropin(cfg: dict) -> str:
     """Spoolman's listener has no sign-in, so the unit answers only these. The same rule covers what Spoolman sends, so
-    its external filament database (not used by the kit) needs its address in `spoolman.allow`."""
-    return f"[Service]\nIPAddressDeny=any\nIPAddressAllow={' '.join(['localhost', *spoolman_allow(cfg)])}\n"
+    its external filament database (not used by the kit) needs its address in `spoolman.allow`. A spoolman.host other
+    than the unit's own 0.0.0.0 replaces the unit's listen address."""
+    text = f"[Service]\nIPAddressDeny=any\nIPAddressAllow={' '.join(['localhost', *spoolman_allow(cfg)])}\n"
+    host = spoolman_host(cfg)
+    if host != "0.0.0.0":
+        text += f"Environment=SPOOLMAN_HOST={host}\nExecStart=\nExecStart={SPOOLMAN_EXEC.format(host=host)}\n"
+    return text
 
 
 def _volume(v) -> int:
@@ -955,54 +983,135 @@ def _station_voice(ex: _Exec, name: str) -> None:
     ex.ok(["chmod", "-R", "a+rX,go-w", vdir])   # the station's user reads it whatever root's umask was
 
 
-def _enterprise_requirements() -> list[str]:
-    """The [enterprise] extra's requirements, from the installed package's metadata (pyproject is the one pin)."""
-    try:
-        reqs = importlib.metadata.requires("filament-kit") or []
-    except importlib.metadata.PackageNotFoundError:
-        return []
-    return [r.split(";")[0].strip() for r in reqs if "enterprise" in r.split(";", 1)[-1]]
+# The [enterprise] extra and all it needs, == pinned with sha256 hashes: package data, so it is inside the signed
+# release (the wheel in the tarball). Nothing else is installed for the module, and nothing is built from source.
+ENTERPRISE_REQUIREMENTS = Path(__file__).with_name("enterprise-requirements.txt")
+
+
+def enterprise_pip_command(requirements: Path = ENTERPRISE_REQUIREMENTS) -> list[str]:
+    """The one pip command that installs the Enterprise dependencies: hashes required, wheels only, from the file."""
+    return [sys.executable, "-m", "pip", "install", "-q", "--require-hashes", "--only-binary", ":all:",
+            "-r", str(requirements)]
 
 
 def _enterprise_deps(ex: _Exec) -> None:
-    """Install [enterprise] optional dependencies into this venv using constraints of already-installed packages."""
-    try:
-        import ldap3  # noqa: F401
-        import signxml  # noqa: F401
-        import lxml  # noqa: F401
-        return
-    except ImportError:
-        pass
+    """Install the [enterprise] dependencies into this venv from the hashed requirements file of the installed release
+    (pip leaves a package that already has the pinned version as it is)."""
     print("\n==> Enterprise dependencies")
-    reqs = _enterprise_requirements()
-    if not reqs:
-        print("note: this kit's package has no [enterprise] extra (reinstall it); LDAP and SAML need ldap3, signxml, lxml")
+    if not ENTERPRISE_REQUIREMENTS.is_file():
+        print(f"warning: {ENTERPRISE_REQUIREMENTS} is missing (reinstall the kit); LDAP and SAML need ldap3, signxml, "
+              "lxml, and nothing was installed")
         return
-    pins = sorted({f"{d.metadata['Name']}=={d.version}" for d in importlib.metadata.distributions()
-                   if d.metadata["Name"]})
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-        f.write("".join(p + "\n" for p in pins))
-    try:
-        if not ex.ok([sys.executable, "-m", "pip", "install", "-q", "-c", f.name, *reqs]):
-            print("warning: could not install [enterprise] dependencies (offline, or conflict with installed packages); "
-                  "LDAP and SAML will be unavailable until installed")
-    finally:
-        os.unlink(f.name)
+    if not ex.ok(enterprise_pip_command()):
+        print("warning: could not install [enterprise] dependencies (offline, or a file did not match its pinned "
+              "hash); LDAP and SAML will be unavailable until installed")
+
+
+def _oidc_discover(pol: dict) -> Callable[[str], dict]:
+    """The OIDC discovery fetch for egress: apply runs as root, outside the service's firewall."""
+    def discover(issuer: str) -> dict:
+        from .enterprise import oidc_auth
+        return oidc_auth.discover(issuer, allow_private_ip=bool((pol.get("oidc") or {}).get("allow_private_ip")))
+    return discover
+
+
+def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
+                           discover: Callable[[str], dict] | None = None) -> tuple[str | None, list[str]]:
+    """The egress drop-in for `pol` and the notes about it: (None, notes) when no drop-in is needed. It allows the
+    resolved addresses of the configured endpoints (enterprise/egress.py), or with network.egress_proxy set only the
+    proxy's (and LDAP's: ldap3 cannot use the proxy); never every address. A name that does not resolve gets no
+    address and a note."""
+    from .enterprise import egress
+    toggles = pol.get("toggles") or {}
+    if not any(bool(toggles.get(k)) for k in _ENTERPRISE_EGRESS_TOGGLES):
+        return None, []
+    proxy = egress.proxy_from_policy(pol)
+    targets = egress.endpoints(pol, discover=None if proxy else discover)
+    if proxy:
+        targets = [("network.egress_proxy", proxy[0]), *[t for t in targets if t[0] == "ldap.url"]]
+    notes: list[str] = []
+    addrs: list[str] = []
+    for what, host in targets:
+        try:
+            found = resolve(host)
+        except (OSError, UnicodeError) as e:
+            found, why = [], str(e)
+        else:
+            why = "no address"
+        good = []
+        for a in found:
+            try:
+                ip = ipaddress.ip_address(str(a).split("%")[0])
+            except ValueError:
+                continue
+            if not ip.is_unspecified:       # 0.0.0.0 or :: would mean every address
+                good.append(str(ip))
+        if not good:
+            notes.append(f"{what} {host} could not be resolved ({why}): the kit service cannot reach it; fix the "
+                         "name, then: sudo spoolwarden enterprise egress")
+        addrs += good
+    addrs = _uniq(addrs)
+    if not addrs:
+        return None, notes
+    said = ", ".join(f"{w}={h}" for w, h in targets)
+    return ("[Service]\n"
+            f"# Written from the enterprise policy ({said}). An address that changes needs: "
+            "sudo spoolwarden enterprise egress\n"
+            f"IPAddressAllow={' '.join(addrs)}\n"), notes
+
+
+def _write_enterprise_egress(ex: _Exec, enterprise_on: bool, *, resolve: Callable[[str], list[str]] = default_resolve,
+                             discover: bool = True) -> bool:
+    """Write or remove the egress drop-in; True when the file changed. An unreadable policy removes it (fail closed:
+    the unit's own rules stay)."""
+    text: str | None = None
+    if enterprise_on:
+        from .enterprise import policy
+        try:
+            pol = policy.load_policy()
+        except policy.PolicyError as e:
+            print(f"warning: the enterprise policy could not be read ({e}); the kit service gets no enterprise egress")
+            pol = None
+        if pol is not None:
+            text, notes = enterprise_egress_text(pol, resolve=resolve,
+                                                 discover=_oidc_discover(pol) if discover and not ex.dry else None)
+            for n in notes:
+                print(f"warning: {n}")
+    f = _under(ex.root, ENTERPRISE_EGRESS_DROPIN)
+    old = _read_text(f)
+    if text is not None:
+        if old == text:
+            return False
+        ex.write(ENTERPRISE_EGRESS_DROPIN, text.encode("utf-8"), 0o644)
+        return True
+    if old is not None and not ex.dry:
+        f.unlink()
+        return True
+    return False
 
 
 def _enterprise_egress_dropin(ex: _Exec, enterprise_on: str | bool) -> None:
-    """Write or remove the filament-kit.service outbound egress drop-in based on enterprise toggles."""
-    need_egress = False
-    if enterprise_on == "on" or enterprise_on is True:
-        from .enterprise import policy
-        toggles = policy.get_toggles()
-        need_egress = any(bool(toggles.get(k)) for k in _ENTERPRISE_EGRESS_TOGGLES)
-    if need_egress:
-        ex.write(ENTERPRISE_EGRESS_DROPIN, b"[Service]\nIPAddressAllow=any\n", 0o644)
-    else:
-        f = _under(ex.root, ENTERPRISE_EGRESS_DROPIN)
-        if not ex.dry and f.exists():
-            f.unlink()
+    """Write or remove the filament-kit.service outbound egress drop-in from the enterprise policy (apply restarts
+    the service after it)."""
+    _write_enterprise_egress(ex, enterprise_on == "on" or enterprise_on is True)
+
+
+def refresh_enterprise_egress(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/"),
+                              resolve: Callable[[str], list[str]] = default_resolve, restart: bool = True,
+                              discover: bool = True) -> bool:
+    """After a policy change or an endpoint's new address: rewrite the egress drop-in and, when it changed, reload
+    systemd and restart the kit service (`restart` False: the caller restarts it). True when it changed."""
+    ex = _Exec(run, Path("."), Path(root))
+    changed = _write_enterprise_egress(ex, "enterprise" in modules.enabled(config.load()), resolve=resolve,
+                                       discover=discover)
+    if changed:
+        try:
+            ex.cmd(["systemctl", "daemon-reload"])
+            if restart:
+                ex.cmd(["systemctl", "try-restart", "filament-kit.service"])
+        except (subprocess.CalledProcessError, OSError) as e:
+            raise ApplyError(f"enterprise egress drop-in: {e}") from e
+    return changed
 
 
 def _station_pairing_owner(ex: _Exec) -> None:
@@ -1033,7 +1142,7 @@ def _step(ex: _Exec, a: Action) -> None:
         ex.write(SPOOLMAN_DROPIN, arg.encode("utf-8"), 0o644)
         if first:
             print("\nSpoolman now answers only this machine and these networks: "
-                  f"{arg.split('IPAddressAllow=localhost')[1].strip() or 'none'}. A client elsewhere (Tailscale, Docker, "
+                  f"{arg.split('IPAddressAllow=localhost')[1].split(chr(10))[0].strip() or 'none'}. A client elsewhere (Tailscale, Docker, "
                   "another subnet) needs its network in spoolman.allow in /etc/filament-kit/config.json, then: "
                   "sudo spoolwarden modules apply")
     elif k == "install_unit":
@@ -1312,7 +1421,7 @@ def finish(cfg: dict, *, run: Callable[[list[str]], None] = run_checked, pairing
             print("\n".join(lines))
     parts = ["Done."]
     guided = _guided() and "server" in on
-    if "spoolman" in on and not guided:
+    if "spoolman" in on and not guided and not _spoolman_local(cfg):
         parts.append(f"Spoolman: http://{host}.local:7912")
     if "server" in on and not guided:
         parts.append("Pair another phone: sudo spoolwarden pair")
@@ -1353,7 +1462,7 @@ def _firewall_note(cfg: dict, on: set) -> None:
     ports = []
     if "server" in on:
         ports += hubport.firewall_ports(cfg)
-    if "spoolman" in on:
+    if "spoolman" in on and not _spoolman_local(cfg):      # spoolman.host 127.0.0.1: nothing to open
         ports.append("7912/tcp")
     if "remote" in on:        # nginx's; the web unit listens on 127.0.0.1 only
         ports.append("443/tcp")

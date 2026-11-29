@@ -1180,7 +1180,7 @@ def test_ci_runs_the_web_tests_and_the_other_suites():
     flow, recipe = _read(".github/workflows/server.yml"), _read("tools/testenv.sh")
     assert "bash tools/testenv.sh --only pc-sync,other,get --root --lint" in flow and "timeout-minutes:" in flow and "refs/tags/v0.3.0" in flow
     assert "pytest " not in flow.split("testenv.sh")[1]
-    for suite in ('server[test,web]', 'pc-sync[test]', "-n \"$WORKERS\"", "-rfEs", "printer-pack/tests", "integrations/orca-spool-sync/tests",
+    for suite in ('server[test,web,enterprise]', 'enterprise-requirements.txt', 'pc-sync[test]', "-n \"$WORKERS\"", "-rfEs", "printer-pack/tests", "integrations/orca-spool-sync/tests",
                   "reader/tools", "test_root_links.py", "tools/test_get_e2e.py", "tools/e2e/*.sh", "printer-pack/*.sh", "tools/e2e/klipper.sh"):
         assert suite in recipe, suite
 

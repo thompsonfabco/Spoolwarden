@@ -3943,6 +3943,8 @@
   "check_reader_not_https_fix": "Обновите считыватель этикеток на той машине, затем измените его адрес на https:// в разделе Настройки > Считыватель этикеток.",
   "check_reader_cert_changed": "Считыватель этикеток по адресу {address} предъявляет другой сертификат, не тот, которому доверяет хаб.",
   "check_reader_cert_fix": "Нажмите «Проверить» в разделе Настройки > Считыватель этикеток, чтобы доверять новому сертификату.",
+  "check_spoolman_open": "Spoolman отвечает на порту 7912 и другим компьютерам, без входа, пока включён Enterprise.",
+  "check_spoolman_open_fix": "Чтобы оставить его только для этого компьютера, задайте spoolman.host = 127.0.0.1 в /etc/filament-kit/config.json, затем: sudo {command} modules apply (принтеры и другие компьютеры тогда не смогут обращаться к Spoolman напрямую).",
   "devices_kind_phone": "Телефон",
   "devices_kind_pc": "ПК с Slicer Sync",
   "devices_kind_station": "Весовая станция",
