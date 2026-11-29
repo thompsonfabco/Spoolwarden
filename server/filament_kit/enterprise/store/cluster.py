@@ -298,7 +298,7 @@ def write_local_database_xml(
                 except OSError:
                     pass
                 raise
-            safe_fs.rename_at(dfd, tmp_name, target.name, where=target)
+            safe_fs.replace(dfd, tmp_name, target.name, where=target)
         finally:
             os.close(dfd)
         safe_fs.fsync_dir(target.parent)
