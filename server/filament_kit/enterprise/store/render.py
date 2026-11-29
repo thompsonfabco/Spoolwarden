@@ -2117,7 +2117,7 @@ def check_rls_gate(conn: Any) -> None:
         cur.execute(
             "SELECT n.nspname::text, p.proname::text, "
             "       (p.proacl IS NULL) AS acl_is_null, "
-            "       pg_catalog.has_function_privilege('PUBLIC', p.oid, 'EXECUTE') AS public_exec, "
+            "       pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec, "
             "       COALESCE( "
             "         (SELECT array_agg(DISTINCT COALESCE(gr.rolname::text, 'PUBLIC')) "
             "            FROM pg_catalog.aclexplode(p.proacl) ax "
