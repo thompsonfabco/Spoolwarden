@@ -455,8 +455,59 @@ def revoke_session(session_id: str) -> bool:
     return len(kept) != len(sessions)
 
 
+def _revocations_path() -> Path:
+    return demo.where(config.paths().state / "enterprise" / "session_revocations.xml",
+                      "enterprise/session_revocations.xml")
+
+
+def _parse_revocations(raw: bytes) -> dict[str, float]:
+    if not raw.strip():
+        return {}
+    try:
+        root = DET.fromstring(raw)
+    except (DefusedXmlException, ET.ParseError) as exc:
+        raise SessionError(f"Malformed session revocations XML: {exc}") from exc
+    out: dict[str, float] = {}
+    for el in root.findall("revoked"):
+        try:
+            out[el.attrib.get("user_id", "")] = float(el.attrib.get("at", "0"))
+        except ValueError as exc:
+            raise SessionError(f"Malformed session revocations XML: {exc}") from exc
+    return out
+
+
+def note_sessions_revoked(user_id: str) -> None:
+    """Record when the Hub revoked every session of `user_id` ("*": everyone's), for the credentials that stand on
+    that account without a session of their own (an MCP connector grant's approver, E14)."""
+    path = _revocations_path()
+    with _locked_file(path):
+        marks = _parse_revocations(_read_nofollow(path))
+        marks[str(user_id)] = time.time()
+        lines = ['<?xml version="1.0" encoding="utf-8"?>', '<session-revocations version="1">']
+        lines += [f"  <revoked user_id={quoteattr(_strip_ctrl(uid))} at={quoteattr(repr(float(at)))}/>"
+                  for uid, at in marks.items() if uid]
+        lines.append("</session-revocations>")
+        _write_atomic(path, ("\n".join(lines) + "\n").encode("utf-8"), 0o640)
+
+
+def sessions_revoked_at(user_id: str) -> float:
+    """When the Hub last revoked every session of `user_id` (or everyone's); an unreadable record counts as now
+    (fail closed)."""
+    path = _revocations_path()
+    try:
+        with _locked_file(path, readonly=True):
+            marks = _parse_revocations(_read_nofollow(path))
+    except FileNotFoundError:
+        return 0.0
+    except (OSError, SessionError):
+        return time.time()
+    return max(marks.get(str(user_id), 0.0), marks.get("*", 0.0))
+
+
 def revoke_user_sessions(user_id: str, *, except_session_id: str | None = None) -> int:
     """Revoke all sessions belonging to `user_id` (optionally sparing `except_session_id`) and return the count removed."""
+    if except_session_id is None and user_id:
+        note_sessions_revoked(user_id)
     path = _sessions_path()
     with _locked_file(path):
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))
@@ -591,6 +642,7 @@ def sync_user_sessions(
 
 def revoke_all_sessions() -> int:
     """Revoke all active sessions atomically and return the count removed."""
+    note_sessions_revoked("*")
     path = _sessions_path()
     with _locked_file(path):
         sessions, pkce_codes, mfa_challenges = _parse_sessions_xml(_read_nofollow(path))

@@ -337,8 +337,8 @@ KINDS: dict[str, dict[str, str]] = {
     "trusted_computer": {"multiuser_login_on": "refused", "feature_off": "refused",
                          "*": "n/a: stands in for the setup code only, never for a user"},
     "scim_token": {"feature_off": "refused", "*": "n/a: a provisioning bearer, no user behind it"},
-    "reader_token": {"*": "n/a: reaches only the web unit's reader routes (no Hub API, no user, no role); revoked "
-                          "per request (X-c-06)"},
+    "reader_token": {"multiuser_login_on": "downgraded", "rbac_on": "downgraded",
+                     "*": "n/a: no user behind it; the web unit's calls for it get the reader role (E14)"},
 }
 # a mint site that makes more than one kind: a session (and the seal root sets on it), a pairing token (device or
 # station scope), the connector's token pair
@@ -519,7 +519,8 @@ def _mcp_grant(tmp: Path, flag: dict, approved_by: str = "", approver_ok=None):
     store.d["codes"][auth._h(code)] = {"scopes": ["filament"], "expires_at": time.time() + 300, "client_id": "cid",
                                        "code_challenge": "x", "redirect_uri": cb,
                                        "redirect_uri_provided_explicitly": True, "resource": None,
-                                       **({"approved_by": approved_by} if approved_by else {})}
+                                       **({"approved_by": approved_by, "approved_at": time.time()}
+                                          if approved_by else {})}
     client = asyncio.run(prov.get_client("cid"))
     return prov, client, code
 
@@ -528,8 +529,9 @@ def _hub_approver(app):
     """The web unit's real question to the Hub (web.app.hub_approver_ok's call), through the kit API."""
     web = _web_token()
 
-    def ok(user_id: str) -> bool:
-        r = _api_client(app).post("/api/auth/approver", headers=_h(web), json={"user_id": user_id})
+    def ok(user_id: str, approved_at: float = 0.0) -> bool:
+        r = _api_client(app).post("/api/auth/approver", headers=_h(web),
+                                  json={"user_id": user_id, "approved_at": approved_at})
         return r.status_code == 200 and r.json().get("approver") is True
     return ok
 
@@ -645,6 +647,29 @@ def _sc_scim(change: str) -> str:
     return "refused" if after in (401, 403, 404) and before != after else f"kept ({before}->{after})"
 
 
+def _reader_call(app, method: str, path: str, reader: str = "r1", **kw):
+    hdr = {**_h(_WEB.setdefault("tok", _web_token())), **({"X-Spoolwarden-Reader": reader} if reader else {})}
+    return TestClient(app, raise_server_exceptions=False).request(method, path, headers=hdr, **kw)
+
+
+_WEB: dict = {}
+
+
+def _sc_reader(change: str, app) -> str:
+    """A Printer Station reader's call, made by the web unit for it, before and after the change."""
+    _WEB.clear()
+    users.create_user("boss_r", "administrator", password=ADMIN_PW)
+    before = _reader_call(app, "GET", "/api/spools/low").status_code
+    pol = policy.load_policy()
+    pol["toggles"].update({"multiuser_login": True} if change == "multiuser_login_on" else {"rbac": True})
+    policy.save_policy(pol)
+    after = _reader_call(app, "GET", "/api/spools/low")
+    reader_ok = _reader_call(app, "GET", "/api/printers").status_code
+    if before != 403 and after.status_code == 403 and reader_ok != 403:
+        return "downgraded"
+    return f"kept ({before}->{after.status_code}, printers {reader_ok})"
+
+
 @pytest.mark.parametrize("kind,change", _RUN, ids=[f"{k}-{c}" for k, c in _RUN])
 def test_p7_credential_minted_before_a_change_is_refused_or_downgraded_after_it(kind, change, api_app, tmp_path):
     """Before (8a420c13c): a password-only session, its seal and a PKCE code survived the first enrolment; connector
@@ -673,6 +698,8 @@ def test_p7_credential_minted_before_a_change_is_refused_or_downgraded_after_it(
         got = _sc_trusted(change)
     elif kind == "scim_token":
         got = _sc_scim(change)
+    elif kind == "reader_token":
+        got = _sc_reader(change, api_app)
     else:
         raise AssertionError(kind)
     assert got == KINDS[kind][change], (kind, change, got)
@@ -1110,6 +1137,66 @@ def test_f105_a_right_secret_gives_its_try_back(api_app):
                                   json={"current_password": OP_PW, "new_password": "Zz9-another-river-12"})
     assert r.status_code == 200, r.text
     assert u["id"] not in _lockouts()
+
+
+# ---------------------------------------------------------------------------
+# E14: reader tokens get the reader role; a grant ends at once with its approver's sessions
+# ---------------------------------------------------------------------------
+
+
+def test_e14_calls_for_a_reader_are_held_to_the_reader_role(api_app):
+    """Before (e3903f0ca): the web unit's calls for a reader had the web unit's whole role; a spool read for a reader
+    passed under multi-user login."""
+    users.create_user("boss_e", "administrator", password=ADMIN_PW)
+    _toggles()
+    _WEB.clear()
+    r = _reader_call(api_app, "GET", "/api/spools/low")
+    assert r.status_code == 403 and "spools.inventory" in r.json()["message"], r.text
+    assert _reader_call(api_app, "GET", "/api/printers").status_code != 403
+    assert _reader_call(api_app, "POST", "/api/printers/p1/slots/A1/load", json={"spool": 1}).status_code != 403
+    # the web unit's own calls (no reader named) keep the web unit's role
+    assert _reader_call(api_app, "GET", "/api/spools/low", reader="").status_code != 403
+    assert rbac.get_role("device-reader")["functions"] == {"printers.manage": rbac.RO, "printers.slots": rbac.RW}
+
+
+def test_e14_the_reader_api_names_its_reader_on_every_kit_call(monkeypatch):
+    """Before: web/reader.py called the kit API as the web unit, naming no reader."""
+    from filament_kit.web import reader, slots
+    sent: list = []
+    monkeypatch.setattr(slots, "_http_json", lambda req, timeout, ctx: sent.append(dict(req.header_items())) or {})
+    kit = slots.KitApi(base_url="http://127.0.0.1:1")
+    monkeypatch.setattr(kit, "_token", lambda: "tok")
+    rk = kit.for_reader("r7")
+    rk.get("/api/printers")
+    rk.post("/api/printers/p1/slots/A1/load", {})
+    assert [h.get("X-spoolwarden-reader") for h in sent] == ["r7", "r7"], sent
+    tree = ast.parse(Path(reader.__file__).read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Reader")
+    direct = sorted({fn.name for fn in cls.body if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == "kit_bridge"})
+    assert direct == ["__init__", "_hand_over", "_kit"], direct      # every handler goes through _kit
+
+
+def test_e14_a_grant_ends_at_once_when_the_hub_revokes_its_approvers_sessions(tmp_path, api_app):
+    """Before: the approver's answer was kept 60 s and knew nothing of revoked sessions; revoking every session of the
+    approver (or disabling the approver) left the grant working."""
+    pytest.importorskip("mcp")
+    from filament_kit.web import auth
+    _toggles()
+    boss = users.create_user("boss_g", "administrator", password=ADMIN_PW)
+    _keep_admin("e14")
+    flag = {"on": True}
+    prov, client, code = _mcp_grant(tmp_path, flag, boss["id"], _hub_approver(api_app))
+
+    async def run():
+        tokens = await prov.exchange_authorization_code(client, await prov.load_authorization_code(client, code))
+        assert await prov.load_access_token(tokens.access_token) is not None
+        sessions.revoke_user_sessions(boss["id"])
+        assert await prov.load_access_token(tokens.access_token) is None       # no cache to wait out
+        assert await prov.load_refresh_token(client, tokens.refresh_token) is None
+
+    asyncio.run(run())
+    assert 0 <= auth.APPROVER_TTL <= 60
 
 
 # ---------------------------------------------------------------------------

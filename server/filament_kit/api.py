@@ -2446,13 +2446,18 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return _err(403, "forbidden", "this route is for the web unit only")
         body = await _json(request)
         uid = body.get("user_id")
-        if "enterprise" not in on or not isinstance(uid, str) or not uid or len(uid) > 64:
+        approved_at = body.get("approved_at", 0)
+        if ("enterprise" not in on or not isinstance(uid, str) or not uid or len(uid) > 64
+                or isinstance(approved_at, bool) or not isinstance(approved_at, (int, float))):
             return JSONResponse({"approver": False})
         from . import enterprise
 
         def _check() -> bool:
             u = enterprise.users.get_user(uid)
-            return bool(u is not None and u.get("active") is True and enterprise.rbac.is_admin_role(u.get("role", "")))
+            if u is None or u.get("active") is not True or not enterprise.rbac.is_admin_role(u.get("role", "")):
+                return False
+            # the Hub revoked this account's sessions after the approval (E14): the grant ends with them
+            return enterprise.sessions.sessions_revoked_at(uid) <= float(approved_at)
         try:
             ok = await run_in_threadpool(_check)
         except Exception:  # noqa: BLE001 - an unreadable user store approves nothing

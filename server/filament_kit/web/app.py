@@ -121,15 +121,17 @@ def hub_admin_check(kit_factory, username: str, password: str, code: str, client
     return None if isinstance(got, dict) else got
 
 
-def hub_approver_ok(kit_factory, user_id: str) -> bool:
-    """Whether the account `user_id` that approved a connector grant is still an active enterprise administrator,
-    asked of the Hub with this unit's own token (POST /api/auth/approver). False on any failure (fail closed)."""
+def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0) -> bool:
+    """Whether the account `user_id` that approved a connector grant at `approved_at` is still an active enterprise
+    administrator whose sessions the Hub has not revoked since, asked of the Hub with this unit's own token
+    (POST /api/auth/approver). False on any failure (fail closed)."""
     kit = kit_factory()
-    req = urllib.request.Request(kit.base + "/api/auth/approver", data=json.dumps({"user_id": user_id}).encode(),
+    req = urllib.request.Request(kit.base + "/api/auth/approver",
+                                 data=json.dumps({"user_id": user_id, "approved_at": approved_at}).encode(),
                                  method="POST", headers={"Content-Type": "application/json",
                                                          "Authorization": f"Bearer {kit._token()}"})
     try:
-        r = slots._http_json(req, 15, kit._ctx())
+        r = slots._http_json(req, 5, kit._ctx())
     except (urllib.error.URLError, OSError, ValueError):
         return False
     return isinstance(r, dict) and r.get("approver") is True
