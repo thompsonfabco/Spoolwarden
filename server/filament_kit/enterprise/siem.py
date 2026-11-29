@@ -30,7 +30,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-from .. import demo, event_kinds, event_sink, events
+from .. import audit_read, demo, event_kinds, event_sink, events
 from . import egress, policy, users
 
 log = logging.getLogger("filament_kit.enterprise.siem")
@@ -496,7 +496,7 @@ def _pump(upto: int | None = None) -> bool:
     (any number of them in a row). A cursor that cannot be saved is kept in memory (`_load_cursor`), so the lost
     position is reported once and nothing is sent again in a loop; the Checks row fails until it can be saved."""
     global _retry_at, _since_hint
-    with _PUMP_LOCK:
+    with _PUMP_LOCK, audit_read.system():          # it sends every event, also when a Hub request flushes it
         cfg = _forwarding_cfg()
         if cfg is None:
             return False
@@ -1066,8 +1066,15 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
     missing, or above the last row (the chain ends before it), fails: a deleted anchored event is tampering. Rendered
     column a row carries must be the one `export_cells` builds from its payload (an edit to any shown column fails),
     and a row may carry no other column. A row the export marks outside the chain (prev_hash OUTSIDE_CHAIN, no hash:
-    written before chaining covered its kind, DECISIONS E10) is left out of the check, never counted as chained; an
-    anchor on it fails. False on any mismatch."""
+    written before chaining covered its kind, DECISIONS E10) is left out of the check, never counted as chained, and
+    only for a kind of event_kinds.LATE_SECURITY_KINDS (a kind that was always chained is never outside it); an anchor
+    on a left-out row fails. False on any mismatch."""
+    left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
+    if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
+        return False                                # an always-chained kind with its hash taken off
+    outside_ids = {int(r["id"]) for r in left_out}
+    if any(_int(a.get("head_id"), -1) in outside_ids for a in anchors or []):
+        return False
     rows = sorted((r for r in rows if not (r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash"))),
                   key=lambda r: int(r["id"]))
     if not rows:

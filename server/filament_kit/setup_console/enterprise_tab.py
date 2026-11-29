@@ -1234,9 +1234,9 @@ def routes(page) -> list[tuple]:
     async def activity(request, body):
         from .. import audit_read
         caller = getattr(request.state, "enterprise_user", None)
-        allowed = (await anyio.to_thread.run_sync(audit_read.may_read, caller) if caller is not None
-                   else await page._is_unlocked(request))
-        if not allowed:                         # F-076: the audit right, whatever the toggles
+        decision = (await anyio.to_thread.run_sync(audit_read.decide, caller) if caller is not None
+                    else audit_read.decide(None, unlocked=await page._is_unlocked(request)))
+        if not decision.allowed:                # F-076: the audit right, whatever the toggles
             raise Refused(403, "insufficient permission")
         q = request.query_params
         since = _int_field(q.get("since"), "since", minimum=0)
@@ -1249,9 +1249,10 @@ def routes(page) -> list[tuple]:
         category = (q.get("category") or "").strip() or None
         kinds = category[:-2] if category and category.endswith(".*") else category
         window = {"since": since, "limit": limit} if since is not None else {"newest": limit}
-        return await anyio.to_thread.run_sync(
-            lambda: alerts_api.events_answer(**window, kinds=kinds, activity=True, actor=actor)
-        )
+        with audit_read.reading(decision):
+            return await anyio.to_thread.run_sync(
+                lambda: alerts_api.events_answer(**window, kinds=kinds, activity=True, actor=actor)
+            )
 
     # ---------- SIEM ----------
     async def siem_get(request, body):

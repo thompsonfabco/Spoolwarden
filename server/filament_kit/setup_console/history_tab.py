@@ -158,7 +158,8 @@ def _export_enterprise_activity(*, days: float = 30) -> str:
         cells = siem.export_cells(ev)           # every shown column built from hashed fields: verify rebuilds them
         row = [cells[k] for k in siem.EXPORT_COLUMNS]
         if ent_on:
-            outside = not ev.get("entry_hash") and int(ev.get("id") or 0) < starts.get(str(ev.get("kind")), 0)
+            outside = (not ev.get("entry_hash") and str(ev.get("kind")) in event_kinds.LATE_SECURITY_KINDS
+                       and int(ev.get("id") or 0) < starts.get(str(ev.get("kind")), 0))
             # written before chaining covered its kind (E10): marked outside the chain, never shown as chained
             row.append(siem.OUTSIDE_CHAIN if outside else _safe_csv_cell(ev.get("prev_hash", "")))
             row.append(_safe_csv_cell(ev.get("entry_hash", "")))
@@ -210,27 +211,26 @@ def routes(page) -> list[tuple]:
         actor = (q.get("actor") or "").strip() or None
         kinds = (q.get("kinds") or "").strip() or None
         category = (q.get("category") or "").strip().lower()
-        hide_enterprise_audit = False
         user = getattr(request.state, "enterprise_user", None)
         from .. import enterprise
 
         # F-016, F-076: security events (user names, addresses, policy) only for the audit right, whatever the toggles:
         # a signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code
-        if enterprise.is_enabled():
-            if user is not None:
-                if not await anyio.to_thread.run_sync(audit_read.may_read, user):
-                    if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
-                        raise Refused(403, "insufficient permission")
-                    hide_enterprise_audit = True
-            elif not await page._is_unlocked(request):
-                if category in _ENTERPRISE_ACTIVITY_CATEGORIES:
-                    raise Refused(403, NEED_CODE, field="code")
-                hide_enterprise_audit = True
+        if not enterprise.is_enabled():
+            decision = audit_read.decide(None, module_on=False)
+        elif user is not None:
+            decision = await anyio.to_thread.run_sync(audit_read.decide, user)
+        else:
+            decision = audit_read.decide(None, unlocked=await page._is_unlocked(request))
+        hide_enterprise_audit = not decision.allowed
+        if hide_enterprise_audit and category in _ENTERPRISE_ACTIVITY_CATEGORIES:
+            raise Refused(403, "insufficient permission") if user is not None else Refused(403, NEED_CODE, field="code")
         if category and not kinds:
             kinds = CATEGORY_KINDS.get(category, "__none__")
-        res = await anyio.to_thread.run_sync(
-            lambda: _call_events_answer(since=since, kinds=kinds, limit=limit, subject=subject, actor=actor)
-        )
+        with audit_read.reading(decision):          # the store leaves security events out without it
+            res = await anyio.to_thread.run_sync(
+                lambda: _call_events_answer(since=since, kinds=kinds, limit=limit, subject=subject, actor=actor)
+            )
         if hide_enterprise_audit:
             audit_read.strip(res)
         return res
@@ -292,8 +292,14 @@ def routes(page) -> list[tuple]:
             params["days"] = _parse_int(q["days"], "days", minimum=1)
         if "printer" in q and q["printer"].strip():
             params["printer"] = q["printer"].strip()
+        from .. import enterprise
+        # the code (or a signed-in user) got this far; the store shows security events only with the audit decision
+        decision = (audit_read.decide(None, module_on=False) if not enterprise.is_enabled() else
+                    await anyio.to_thread.run_sync(audit_read.decide, user) if user is not None else
+                    audit_read.decide(None, unlocked=True))
         try:
-            data = await anyio.to_thread.run_sync(_call_export, page, set_name, params)
+            with audit_read.reading(decision):
+                data = await anyio.to_thread.run_sync(_call_export, page, set_name, params)
         except csv_io.CsvError as e:
             raise Refused(e.status, e.message, code=e.code) from None
         page.audit(request, f"{set_name} CSV downloaded")

@@ -540,7 +540,7 @@ class EventStore:
                 raise EventError(f"event {i + 1} of {len(items)}: {e}") from None
         held: dict[tuple, int] = {}
         if evs:
-            for old in self._events_after(0, (), min(e["at"] for e in evs)):
+            for old in self._events_after(0, (), min(e["at"] for e in evs), everything=True):
                 held.setdefault(_same(old), old["id"])
         ids = []
         for ev in evs:
@@ -709,7 +709,7 @@ class EventStore:
         except ValueError:
             first = 0
         conds = self._load_conditions()
-        for ev in self._events_after(first - 1, ()):
+        for ev in self._events_after(first - 1, (), everything=True):
             self._apply(conds, ev)
         self._save_conditions(conds)
         marker.unlink(missing_ok=True)
@@ -726,7 +726,11 @@ class EventStore:
             except OSError:
                 return 0
 
-    def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None) -> list[dict]:
+    def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None, *,
+                      everything: bool = False) -> list[dict]:
+        """The events after `since`; inside a Hub request without an audit decision security kinds are left out
+        (audit_read.store_shows, F-076). `everything`: the store's own bookkeeping (dedup, condition replay)."""
+        from . import audit_read
         out: list[dict] = []
         for path in self._months():                      # every month: by id, not by name (the clock can step back)
             if since_at and _month_end(path) <= datetime.strptime(since_at, "%Y-%m-%dT%H:%M:%SZ").replace(
@@ -734,7 +738,8 @@ class EventStore:
                 continue                                 # the month ended before the time asked for
             out += [e for e in _read_file(path)
                     if e["id"] > since and (not since_at or e["at"] >= since_at)
-                    and (not kinds or e["kind"].startswith(kinds))]
+                    and (not kinds or e["kind"].startswith(kinds))
+                    and (everything or audit_read.store_shows(e["kind"]))]
         out.sort(key=lambda e: (e["id"], e["at"]))
         return [e for i, e in enumerate(out) if i == 0 or e["id"] != out[i - 1]["id"]]   # one id, one event: first
 

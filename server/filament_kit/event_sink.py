@@ -129,15 +129,16 @@ def chain_starts(store) -> dict[str, int]:
 
 
 def record_chain_start(store, kind: str | None = None) -> None:
-    """Record, once per kind, where the chain of each security kind starts: every security kind of the catalogue (and
-    `kind`) not yet in the note starts at the store's next id. Never raises."""
+    """Record, once per kind, where the chain of each kind of event_kinds.LATE_SECURITY_KINDS starts (the kinds that
+    were not chained before F-095; the prefixed kinds were always chained and get no start): every such kind not yet
+    in the note starts at the store's next id. Never raises."""
     key = (str(getattr(store, "root", "")), kind)
     if key in _chain_kinds_seen:
         return
     try:
         import xml.etree.ElementTree as ET
         have = chain_starts(store)
-        wanted = set(event_kinds.SECURITY_KINDS) | ({kind} if kind else set())
+        wanted = set(event_kinds.LATE_SECURITY_KINDS) | ({kind} if kind in event_kinds.LATE_SECURITY_KINDS else set())
         missing = sorted(wanted - set(have))
         if missing:
             start = store.last_id() + 1

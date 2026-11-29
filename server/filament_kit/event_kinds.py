@@ -168,6 +168,10 @@ NON_SECURITY_KINDS: frozenset[str] = frozenset({
     "device.down", "device.up", "humidity.high", "humidity.ok", "check.failed", "check.ok",
     "hub.started", "hub.updated", "backup.finished", "backup.failed", "catalog.changed", "record.changed",
 })
+# The security kinds chained only since F-095 made them security kinds (no security prefix): the only kinds whose
+# events from before an upgrade may be outside the hash chain (DECISIONS E10, event_sink.record_chain_start). The
+# prefixed kinds were always chained, so a missing hash on one of them is always a failure.
+LATE_SECURITY_KINDS: frozenset[str] = frozenset(n for n in SECURITY_KINDS if not n.startswith(SECURITY_PREFIXES))
 # What the store's `kinds` filter (prefixes) takes to match every security kind and no other
 SECURITY_MATCH: tuple[str, ...] = SECURITY_PREFIXES + tuple(sorted(n for n in SECURITY_KINDS
                                                                    if not n.startswith(SECURITY_PREFIXES)))

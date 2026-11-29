@@ -416,7 +416,7 @@ def _sink_classes():
             if s not in seen:
                 seen.add(s)
                 todo.append(s)
-    return seen
+    return {c for c in seen if c.__module__.startswith("filament_kit")}     # not the sinks other tests define
 
 
 def test_p11_every_process_sink_hands_security_events_on(tmp_path):
@@ -468,62 +468,8 @@ def _security_names_in(text: str) -> list[str]:
             or f",{k}," in text]
 
 
-# The routes that answer with events are found from the app's handlers, not from their paths: a handler (with the
-# functions it closes over, its wrappers and its nested functions) that names one of the event readers below, or a
-# Hub events/export path, or the report download, reaches events. Every one found must be probed here.
-_EVENT_SOURCES = {"events_answer", "_call_events_answer", "newest", "export_csv", "_call_export",
-                  "_export_enterprise_activity", "_export_activity", "_serve_report", "_events_section"}
-_EVENT_CONSTS = ("/api/events", "/api/export", "report_open")
-
-
-def _codes_of(fn) -> list:
-    out, seen, stack = [], set(), [fn]
-    while stack:
-        f = stack.pop()
-        f = getattr(f, "__func__", f)
-        if id(f) in seen:
-            continue
-        seen.add(id(f))
-        if getattr(f, "__wrapped__", None) is not None:
-            stack.append(f.__wrapped__)
-        code = getattr(f, "__code__", None)
-        if code is None:
-            continue
-        for cell in getattr(f, "__closure__", None) or ():
-            try:
-                v = cell.cell_contents
-            except ValueError:
-                continue
-            v = getattr(v, "__func__", v)
-            if callable(v) and str(getattr(v, "__module__", "")).startswith("filament_kit"):
-                stack.append(v)
-        todo = [code]
-        while todo:
-            c = todo.pop()
-            out.append(c)
-            todo.extend(k for k in c.co_consts if isinstance(k, types.CodeType))
-    return out
-
-
-def _reads_events(fn) -> bool:
-    for c in _codes_of(fn):
-        if set(c.co_names) & _EVENT_SOURCES or set(c.co_freevars) & _EVENT_SOURCES:
-            return True
-        if any(isinstance(k, str) and k.startswith(_EVENT_CONSTS) for k in c.co_consts):
-            return True
-    return False
-
-
-def _event_routes(routes) -> set[tuple[str, str]]:
-    out = set()
-    for r in routes:
-        if isinstance(r, Route) and _reads_events(r.endpoint):
-            out |= {(m, r.path) for m in (r.methods or ()) if m != "HEAD"}
-    return out
-
-
-# every event route of the Hub (kit API, Hub page, phone web app) and the test that probes it with callers that lack
-# the audit right; a new one fails test_f076_every_event_route_is_found_and_probed until it is added and probed
+# the event routes of the Hub (kit API, Hub page, phone web app) and what each is probed with by callers that lack the
+# audit right; a route added later is covered by construction: test_f076_r3_a_new_route_cannot_read_security_events
 KIT_PROBES = {("GET", "/api/events"): ("/api/events", "/api/events?kinds=auth,siem.,device.", "/api/events?activity=1"),
               ("GET", "/api/export/{set}.csv"): ("/api/export/activity.csv",)}
 SETUP_PROBES = {("GET", "/setup/api/activity"): "/setup/api/activity", ("GET", "/setup/api/events"): "/setup/api/events",
@@ -534,21 +480,6 @@ SETUP_PROBES = {("GET", "/setup/api/activity"): "/setup/api/activity", ("GET", "
 PHONE_PROBES = {("GET", "/intake/api/events"): "/intake/api/events?kinds=auth",
                 ("GET", "/intake/api/activity"): "/intake/api/activity",
                 ("GET", "/intake/api/export/{name}"): "/intake/api/export/recent"}
-# found by the walk but answering no event list, with the reason
-NO_EVENTS_RETURNED = {("POST", "/intake/api/events/{event}/undo"):
-                      "relays the Hub's undo of one undoable (spool, usage) event; security kinds are not undoable"}
-
-
-def test_f076_every_event_route_is_found_and_probed(spoolman_url):
-    sm = Spoolman(spoolman_url)
-    sm.ensure_fields()
-    found = _event_routes(create_app(sm=sm).routes)
-    probed = set(KIT_PROBES) | set(SETUP_PROBES) | set(PHONE_PROBES)
-    exempt = set(NO_EVENTS_RETURNED)
-    assert found == probed | exempt, (f"event routes found but not probed: {sorted(found - probed - exempt)}; "
-                                      f"probed but not found: {sorted((probed | exempt) - found)}")
-
-
 def _token(c, username, password):
     r = c.post("/api/auth/login", json={"username": username, "password": password, "client": "pc-sync"})
     assert r.status_code == 200, r.text
@@ -810,3 +741,96 @@ def test_f076_r2_the_hub_report_leaves_security_events_out():
     lines = report._events_section()
     assert not any("auth." in ln or "alice" in ln for ln in lines), lines
     assert any("spool.moved" in ln for ln in lines) and any("1 security events left out" in ln for ln in lines)
+
+
+def test_f095_r3_an_always_chained_kind_never_leaves_the_chain():
+    """d-R02 test_r2_pre_upgrade_chained_rows_cannot_be_stripped_and_edited: auth.login (chained), its anchor, the
+    upgrade (chain start recorded), a second auth.login; then the first row's hash is taken off and it is edited."""
+    import csv
+    import io
+    from filament_kit.setup_console import history_tab
+    event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
+    one = events.store().get(1)
+    anchor = {"head_id": 1, "head_hash": one["entry_hash"]}
+    event_sink.record_chain_start(events.store())
+    event_sink.emit("auth.login", {"type": "hub", "id": "boss"}, {"method": "local"})
+    month = next(p for p in events.store().root.iterdir() if re.match(r"\d{4}-\d{2}\.xml$", p.name))
+    text = month.read_bytes().decode("utf-8")
+    m = next(x for x in re.finditer(r"<event\b[^>]*>", text) if 'id="1"' in x.group(0))
+    head = re.sub(r'\s(prev-hash|hash)="[^"]*"', "", m.group(0)).replace('subject-id="boss"', 'subject-id="nobody"')
+    month.write_bytes(text.replace(m.group(0), head).encode("utf-8"))
+    rows = list(csv.DictReader(io.StringIO(history_tab._export_enterprise_activity(days=30))))
+    first = next(r for r in rows if r["id"] == "1")
+    assert first["prev_hash"] != siem.OUTSIDE_CHAIN
+    assert not siem.verify_chain(rows, [anchor])
+    marked = [{**r, "prev_hash": siem.OUTSIDE_CHAIN} if r["id"] == "1" else r for r in rows]   # a forged export
+    assert not siem.verify_chain(marked, [anchor]) and not siem.verify_chain(marked)
+
+
+# ---------------------------------------------------------------- round 3 (refuter d-R02): reads need a decision
+
+
+async def _zz_direct(request):
+    from starlette.responses import JSONResponse
+    return JSONResponse(events.read(newest=50))
+
+
+def _zz_helper():
+    from filament_kit import alerts_api
+    return alerts_api.events_answer(newest=50)
+
+
+async def _zz_deep(request):
+    import anyio
+    from starlette.responses import JSONResponse
+    return JSONResponse(await anyio.to_thread.run_sync(_zz_helper))
+
+
+async def _zz_decided(request):
+    from starlette.responses import JSONResponse
+    from filament_kit import audit_read
+    with audit_read.reading(audit_read.decide({"role": "administrator"})):
+        return JSONResponse(events.read(newest=50))
+
+
+def test_f076_r3_a_new_route_cannot_read_security_events_without_a_decision(spoolman_url):
+    """d-R02 test_r2_route_walk_misses_*: a route that reads the store directly, and one that reads through a
+    module-level helper, added to the Hub's app: neither returns security events; one that makes an audit decision
+    that allows them does."""
+    sm = Spoolman(spoolman_url)
+    sm.ensure_fields()
+    app = create_app(sm=sm)
+    app.router.routes[:0] = [Route("/zz/direct", _zz_direct), Route("/zz/deep", _zz_deep),
+                             Route("/zz/decided", _zz_decided)]
+    _audit_events()
+    c = TestClient(app)
+    for url in ("/zz/direct", "/zz/deep"):
+        r = c.get(url)
+        assert r.status_code == 200 and "spool.moved" in r.text, (url, r.text[:300])
+        assert not _security_names_in(r.text), (url, _security_names_in(r.text))
+    r = c.get("/zz/decided")
+    assert r.status_code == 200 and "auth.login_failed" in r.text and "siem.gap" in r.text
+    assert any(e["kind"] == "auth.login_failed" for e in events.read(newest=50)["events"])   # outside a request: all
+
+
+def test_f076_r3_only_the_listed_reads_skip_the_decision():
+    """audit_read.system() (a read with no caller decision) is used only by the SIEM forwarder and the polled alerts
+    feed, which strips afterwards; a forged Decision is refused."""
+    import filament_kit
+    from filament_kit import audit_read
+    root = Path(filament_kit.__file__).parent
+    uses = set()
+    for path in root.rglob("*.py"):
+        if path.name == "audit_read.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        fns = [f for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for c in ast.walk(tree):
+            if isinstance(c, ast.Call) and getattr(c.func, "attr", None) == "system" and                     getattr(c.func.value, "id", None) == "audit_read":
+                inner = max((f for f in fns if f.lineno <= c.lineno <= f.end_lineno), key=lambda f: f.lineno,
+                            default=None)
+                uses.add(f"{path.name}:{inner.name if inner else '<module>'}")
+    assert uses == {"siem.py:_pump", "alerts_tab.py:events_get"}, uses
+    forged = audit_read.Decision(True, object())
+    with audit_read.reading(forged) as ok:
+        assert ok is False
