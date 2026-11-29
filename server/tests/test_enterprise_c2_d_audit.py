@@ -14,6 +14,7 @@ import asyncio
 import os
 import re
 import stat
+import sys
 import types
 from pathlib import Path
 
@@ -342,6 +343,7 @@ def test_f072_the_helpers_settings_events_come_back_too_and_name_the_sessions_us
         return {}
 
     monkeypatch.setitem(setup_helper.OPS, "_c2d_probe", op)
+    monkeypatch.setitem(setup_helper._SCHEMAS, "_c2d_probe", {})      # an op takes only the fields its schema names
     monkeypatch.setattr(setup_helper, "NO_CODE_OPS", (*setup_helper.NO_CODE_OPS, "_c2d_probe"))
     event_sink.set_sink(None)
     try:
@@ -360,6 +362,7 @@ def test_f072_the_kit_logs_a_reply_event_it_does_not_take(caplog):
     assert any("not taken" in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the root helper's socket is a unix socket (no AF_UNIX)")
 def test_f072_every_helper_client_call_stores_the_reply_events(monkeypatch, tmp_path):
     """The transport stores them, so every caller of the helper (page, kit API, scheduler) keeps them."""
     import json as _json
