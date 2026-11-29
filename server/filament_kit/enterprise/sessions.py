@@ -751,9 +751,16 @@ def consume_mfa_challenge(token: str) -> dict | None:
     return out
 
 
-def _rate_limit_client(ip: str) -> str:
+# Starting an SSO sign-in guesses nothing (its pending store is capped per /64 on its own), so those buckets count
+# each address; every bucket that guards a secret counts an IPv6 client by its /64.
+_PER_ADDRESS_BUCKETS = frozenset({"saml_login", "oidc_login"})
+
+
+def _rate_limit_client(ip: str, bucket: str = "") -> str:
     """The rate-limit bucket of a client: its IPv4 address, or its IPv6 /64 (one host holds a whole /64)."""
     raw = str(ip or "unknown")
+    if bucket in _PER_ADDRESS_BUCKETS:
+        return raw
     try:
         addr = ipaddress.ip_address(raw)
     except ValueError:
@@ -771,7 +778,7 @@ def check_ip_rate_limit(ip: str, bucket: str, max_hits: int, window_s: int) -> i
         return max(1, int(window_s or 1))
     now = time.monotonic()
     cutoff = now - window_s
-    key = (str(bucket), _rate_limit_client(ip))
+    key = (str(bucket), _rate_limit_client(ip, str(bucket)))
     with _RATE_LIMIT_LOCK:
         dq = _RATE_LIMIT_BUCKETS.get(key)
         if dq is None:

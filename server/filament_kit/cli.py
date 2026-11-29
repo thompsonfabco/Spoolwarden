@@ -6245,7 +6245,6 @@ def cmd_enterprise(args) -> int:
         return 0
 
     if sub == "mfa-enrol-code":
-        from . import event_sink
         from .enterprise import mfa
 
         target = users.get_by_username(args.username)
@@ -6257,15 +6256,8 @@ def cmd_enterprise(args) -> int:
         except (users.UserError, ValueError, KeyError) as e:
             _err_line(f"{e}; nothing was changed")
             return 1
-        try:
-            event_sink.emit(
-                "enterprise.user_changed",
-                {"type": "hub", "id": target["id"]},
-                {"target": target["username"], "action": "mfa_enrol_code_issued", "role": target.get("role", "")},
-                actor={"type": "cli", "id": "root", "name": "root"},
-            )
-        except Exception:  # noqa: BLE001 - the code is issued whatever the sink does
-            pass
+        _enterprise_audit("enterprise.user_changed", {"target": target["username"], "action": "mfa_enrol_code_issued",
+                                                      "role": target.get("role", "")})
         minutes = mfa.ENROL_CODE_TTL_S // 60
         output.emit({"username": args.username, "enrol_code": code, "expires_at": int(expires_at)})
         output.out(f"MFA enrolment code for {args.username!r}: {code}")
