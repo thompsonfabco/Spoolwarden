@@ -38,10 +38,11 @@ def hub(tmp_path, monkeypatch):
         {"label": "A2", "type": "", "present": False, "reading": False, "spool": None}]}]}
     app = create_app(FakeSM([spool(7, UID)]), printers=mgr)
 
-    def kit_over_the_app(self, method, path, body=None):
+    def kit_over_the_app(self, method, path, body=None, headers=None):
         """KitApi with its transport (the loopback HTTPS socket) swapped for a call into this same app: the pairing,
-        the bearer token and the kit routes are the real ones."""
-        r = TestClient(app).request(method, path, json=body, headers={"Authorization": f"Bearer {self._token()}"})
+        the bearer token, the reader it calls for (E14) and the kit routes are the real ones."""
+        r = TestClient(app).request(method, path, json=body,
+                                    headers={"Authorization": f"Bearer {self._token()}", **(headers or {})})
         if r.status_code >= 400:
             err = r.json()
             raise slots.SlotError(err.get("message") or "", code=err.get("error"), http=r.status_code)

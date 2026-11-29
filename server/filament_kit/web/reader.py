@@ -417,6 +417,13 @@ class Reader:
                 return reply(502, "error", "Spoolman is not reachable" if e.status is None else str(e))
         return wrapper
 
+    def _kit(self, request_or_tid):
+        """The kit API as called for this request's reader (or reader id): the Hub holds it to the reader role (E14)."""
+        tid = request_or_tid if isinstance(request_or_tid, str) else request_or_tid.state.reader_tid
+        bridge = self.tools.kit_bridge()
+        for_reader = getattr(bridge, "for_reader", None)
+        return for_reader(tid) if for_reader is not None else bridge
+
     def _seen(self, tid: str, build_header) -> None:
         """Note this reader's call and the build it sent (`X-Reader-Build`; none or not a number: not known). Never
         fails the call."""
@@ -502,7 +509,7 @@ class Reader:
                 log.exception("hardware data cannot be loaded")
                 hw = None
             out = []
-            for p in slots.kit_printers(self.tools.kit_bridge()):
+            for p in slots.kit_printers(self._kit(request)):
                 pid = str(p["id"])
                 if not fits(pid, MAX_ID):            # the firmware would skip it; it cannot be cut (sent back)
                     log.warning("reader: printer id longer than %d bytes left out of the list", MAX_ID)
@@ -516,7 +523,7 @@ class Reader:
         pid = request.path_params["id"]
 
         def build() -> list[dict]:
-            view = self.tools.kit_bridge().get(slots.printer_path(pid))
+            view = self._kit(request).get(slots.printer_path(pid))
             st = view.get("status") or {}
             pv = view.get("printer") or {}
             rows = [{"label": s["label"], "say": say_tokens(s.get("say")),
@@ -552,12 +559,12 @@ class Reader:
             uid = tags.normalize_uid(str(body.get("uid") or ""))
         except ValueError as e:
             return reply(400, "error", str(e))
-        res = await run_in_threadpool(self._scan, uid, printer, label.strip(), dry)
+        res = await run_in_threadpool(self._scan, uid, printer, label.strip(), dry, request.state.reader_tid)
         log.info("reader scan printer=%s slot=%s dry_run=%s status=%s", _safe(printer), _safe(label), dry,
                  json.loads(res.body).get("status"))
         return res
 
-    def _scan(self, uid: str, printer: str, slot: str, dry: bool) -> JSONResponse:
+    def _scan(self, uid: str, printer: str, slot: str, dry: bool, tid: str = "") -> JSONResponse:
         deadline = time.monotonic() + SCAN_WAIT
         sp = inventory.by_tag(self.sm, uid)
         if sp is None:
@@ -565,7 +572,7 @@ class Reader:
         name = _spool_name(sp)
         if sp.get("archived"):
             return reply(200, "archived_spool", f"Spool {sp['id']} is archived", filament=name)
-        kit = self.tools.kit_bridge()
+        kit = self._kit(tid)
         try:
             view = kit.get(slots.printer_path(printer))
         except slots.SlotError as e:
@@ -648,13 +655,13 @@ class Reader:
             return reply(400, "error", "printer and slot are required")
         if label.strip().lower() == "auto":
             return reply(400, "error", "auto cannot be unloaded")
-        res = await run_in_threadpool(self._unload, printer, label.strip())
+        res = await run_in_threadpool(self._unload, printer, label.strip(), request.state.reader_tid)
         log.info("reader unload printer=%s slot=%s status=%s", _safe(printer), _safe(label),
                  json.loads(res.body).get("status"))
         return res
 
-    def _unload(self, printer: str, slot: str) -> JSONResponse:
-        kit = self.tools.kit_bridge()
+    def _unload(self, printer: str, slot: str, tid: str = "") -> JSONResponse:
+        kit = self._kit(tid)
         try:
             view = kit.get(slots.printer_path(printer))
         except slots.SlotError as e:

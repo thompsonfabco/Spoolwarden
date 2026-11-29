@@ -821,7 +821,7 @@ def test_round8_validate_session_permission_error_and_scim_downgrade_revoke(monk
     u = users.create_user("bob_mfa", "operator", password="correct-horse-battery-1")
     sec_enc = secrets_store.encrypt_secret(f"mfa:{u['id']}", "JBSWY3DPEHPK3PXP")
     users.set_user_mfa(u["id"], True, sec_enc, [], 0)
-    tok, _ = sessions.create_session(u, mfa_enrolled=True)
+    tok, _ = sessions.create_session(u, mfa_enrolled=True, mfa_satisfied=True)   # an MFA sign-in (F-064)
 
     def _deny_get_user(_uid):
         raise PermissionError(13, "denied")
@@ -848,7 +848,7 @@ def test_round8_mfa_disable_single_verification():
     sec_enc = secrets_store.encrypt_secret(f"mfa:{u['id']}", info["secret"])
     rec_hashes = [mfa._hash_recovery_code(c) for c in info["recovery_codes"]]
     users.set_user_mfa(u["id"], True, sec_enc, rec_hashes, 0)
-    tok, _ = sessions.create_session(u, mfa_enrolled=True)
+    tok, _ = sessions.create_session(u, mfa_enrolled=True, mfa_satisfied=True)   # an MFA sign-in (F-064)
 
     sc = _make_setup_client()
     sc.cookies.set("__Host-fk_session", tok)
@@ -1064,7 +1064,8 @@ def test_round10_change_password_and_mfa_enroll_lockout(spoolman_url):
     secret = mfa.generate_totp_secret()
     secret_enc = secrets_store.encrypt_secret(f"mfa:{u_mfa['id']}", secret)
     users.set_user_mfa(u_mfa["id"], True, secret_enc, [], 0)
-    tok_mfa, _ = sessions.create_session(u_mfa, kind="client", auth_method="local", mfa_enrolled=True)
+    tok_mfa, _ = sessions.create_session(u_mfa, kind="client", auth_method="local", mfa_enrolled=True,
+                                         mfa_satisfied=True)   # an MFA sign-in (F-064)
     ac = _make_api_client(spoolman_url)
     auth_hdr = {"Authorization": f"Bearer {tok_mfa}"}
     bad_code = "000000" if mfa.totp_code(secret) != "000000" else "999999"

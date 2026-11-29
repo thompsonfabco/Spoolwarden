@@ -205,7 +205,8 @@ def test_two_step_mfa_login_challenge_and_admin_reset_mfa():
     pol = policy.load_policy()
     pol["toggles"]["multiuser_login"] = True
     policy.save_policy(pol)
-    admin_tok, _ = sessions.create_session(admin, kind="browser", auth_method="local")
+    # the administrator's own session passed its second factor (F-064: one that did not is refused)
+    admin_tok, _ = sessions.create_session(admin, kind="browser", auth_method="local", mfa_satisfied=True)
     c.cookies.set("__Host-fk_session", admin_tok)
     r_reset = c.post(f"/setup/api/enterprise/users/{uid}/reset-mfa", headers=origin_hdr, json={})
     assert r_reset.status_code == 200

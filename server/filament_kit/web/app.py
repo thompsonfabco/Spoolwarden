@@ -81,7 +81,9 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
     tools = tools if tools is not None else mcp_tools.Tools(sm, kit_api=kit_api, kit_writes=True)
 
     mcp = MCPServer("filament-kit", title="Filament inventory", instructions=mcp_tools.instructions(cfg, tools.storage_list() if live else None),
-                    version=__version__, auth_server_provider=auth.Provider(store, public),
+                    version=__version__, auth_server_provider=auth.Provider(
+                        store, public, admin_required=enterprise_login_required,
+                        approver_ok=functools.partial(hub_approver_ok, lambda: tools.kit())),
                     auth=auth.auth_settings(public))
     mcp_tools.register(mcp, tools)
 
@@ -90,7 +92,7 @@ def build_app(cfg: dict | None = None, *, sm: Spoolman | None = None, claude=Non
 
     routes = [*auth.login_routes(store, public, passphrase_file(), lan_cidrs=lan, lockout=lockout,
                                  admin_required=enterprise_login_required,
-                                 admin_check=functools.partial(hub_admin_check, lambda: tools.kit())),
+                                 admin_check=functools.partial(hub_admin_approval, lambda: tools.kit())),
               *IntakeApp(tools, public_url=public, lan_cidrs=lan,
                          claude=claude, kit_api=kit_api).routes(),
               *reader.Reader(tools, sm, lan_cidrs=lan, queue=reader_queue).routes()]
@@ -114,11 +116,34 @@ def enterprise_login_required() -> bool:
 
 
 def hub_admin_check(kit_factory, username: str, password: str, code: str, client: str = "") -> str | None:
+    """`hub_admin_approval` without the approver's identity: None when accepted, else the refusal's catalogue key."""
+    got = hub_admin_approval(kit_factory, username, password, code, client)
+    return None if isinstance(got, dict) else got
+
+
+def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0) -> bool:
+    """Whether the account `user_id` that approved a connector grant at `approved_at` is still an active enterprise
+    administrator whose sessions the Hub has not revoked since, asked of the Hub with this unit's own token
+    (POST /api/auth/approver). False on any failure (fail closed)."""
+    kit = kit_factory()
+    req = urllib.request.Request(kit.base + "/api/auth/approver",
+                                 data=json.dumps({"user_id": user_id, "approved_at": approved_at}).encode(),
+                                 method="POST", headers={"Content-Type": "application/json",
+                                                         "Authorization": f"Bearer {kit._token()}"})
+    try:
+        r = slots._http_json(req, 5, kit._ctx())
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    return isinstance(r, dict) and r.get("approver") is True
+
+
+def hub_admin_approval(kit_factory, username: str, password: str, code: str, client: str = "") -> str | dict:
     """An administrator's sign-in, checked by the Hub itself (its lockout, allow-list and second factor): POST
     /api/auth/login (then /api/auth/mfa/verify with `code`), the role read back from /api/auth/me, the session ended.
     The browser's address `client` goes with it as one more proxy hop (X-Forwarded-For, vouched for by this unit's own
     token in X-Spoolwarden-Web-Unit), so the Hub's admin allow-list is checked against the browser, not the loopback.
-    None when the account is an administrator's (rbac.is_admin_role), else the catalogue key of the refusal."""
+    `{"id": <account id>}` when the account is an administrator's (rbac.is_admin_role), else the catalogue key of the
+    refusal."""
     if not username or not password:
         return "signin_admin_wrong"
     kit = kit_factory()
@@ -153,7 +178,10 @@ def hub_admin_check(kit_factory, username: str, password: str, code: str, client
         me = call("GET", "/api/auth/me", token=token)
         from ..enterprise import rbac
         role = me.get("role") if isinstance(me, dict) else None
-        return None if isinstance(role, str) and rbac.is_admin_role(role) else "signin_admin_not_admin"
+        uid = ((me.get("user") or {}).get("id") if isinstance(me, dict) else None) or ""
+        if not (isinstance(role, str) and rbac.is_admin_role(role)):
+            return "signin_admin_not_admin"
+        return {"id": uid} if isinstance(uid, str) and uid else "signin_admin_wrong"
     except (urllib.error.URLError, OSError, ValueError):
         return "signin_admin_unreachable"
     finally:
