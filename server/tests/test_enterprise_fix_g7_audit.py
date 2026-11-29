@@ -176,7 +176,7 @@ def test_f007_moving_forwarding_tells_the_old_target_and_then_the_new_one(collec
     old_notice = [e for e, url in sent if url == HOOK and e["data"].get("state") == "retargeting"]
     new_notice = [e for e, url in sent if url == new and e["kind"] == "enterprise.policy_changed"]
     assert old_notice, f"the old target never heard of the move: {sent}"
-    assert "siem.webhook_url: (redacted) -> (redacted)" in old_notice[0]["data"]["changes"]
+    assert f"siem.webhook_url: {HOOK} -> {new}" in old_notice[0]["data"]["changes"]
     assert new_notice, f"the new target never heard of the move: {sent}"
 
 
@@ -545,3 +545,156 @@ def test_f059e_syslog_without_tls_is_allowed_but_the_status_view_warns():
     assert "syslog_without_tls" in siem.status()["warnings"]
     rows = {r.key: r for r in status.siem_rows()}
     assert rows["hub.siem-tls"].state == status.FAIL
+
+
+# ---------------------------------------------------------------- round 2 (refuter report g7-R01)
+
+def _notices(sent, state="disabling"):
+    return [e for e, _url in sent if e["kind"] == "enterprise.policy_changed" and e["data"].get("state") == state]
+
+
+@pytest.mark.parametrize("body", [
+    {"toggles": {"siem_forwarding": False}, "policy": {"toggles": {"siem_forwarding": True}}},   # precedence
+    {"policy": {"toggles": {"siem_forwarding": "off"}}},                                        # a spelling
+    {"policy": {"toggles": {"siem_forwarding": "0"}}},
+], ids=["precedence", "off", "zero"])
+def test_f007_r2_the_notice_follows_the_policy_the_helper_saves(collector, body):
+    """R01 F-007-1/2: the decision is taken from the normalized policy the helper will save."""
+    sent, _ = collector
+    c = _admin_client()
+    _forwarding(True)
+    r = c.post("/setup/api/enterprise/toggles", headers=ORIGIN, json=body)
+    assert r.status_code == 200, r.text
+    assert policy.load_policy()["toggles"]["siem_forwarding"] is False
+    assert _notices(sent), f"forwarding was switched off with no notice: {[e['kind'] for e, _ in sent]}"
+
+
+def test_f007_r2_switching_the_module_off_on_the_page_is_sent_first(collector, monkeypatch):
+    """R01 F-007-3, the setup page: the module goes off, forwarding with it; the SIEM hears of it before."""
+    sent, _ = collector
+    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: None)     # no apply in a test
+    c = _admin_client()
+    _forwarding(True)
+    r = c.post("/setup/api/modules", headers=ORIGIN, json={"name": "enterprise", "on": False})
+    assert r.status_code == 200, r.text
+    assert not (config.load().get("modules") or {}).get("enterprise")
+    got = _notices(sent)
+    assert got and got[0]["data"]["setting"] == "enterprise_module", [e["kind"] for e, _ in sent]
+
+
+def test_f007_r2_any_save_that_switches_the_module_off_is_sent_first(collector):
+    """R01 F-007-3, every other path (`spoolwarden features off`, menus, presets): all save through config.save."""
+    sent, _ = collector
+    _forwarding(True)
+    cfg = config.load()
+    cfg["modules"] = {k: v for k, v in (cfg.get("modules") or {}).items() if k != "enterprise"}
+    config.save(cfg)
+    got = _notices(sent)
+    assert got and "modules.enterprise: true -> false" in got[0]["data"]["changes"]
+    sent.clear()
+    config.save(cfg)                       # already off: nothing more to say
+    assert not _notices(sent)
+
+
+def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(collector, tmp_path, monkeypatch):
+    """R01 F-007-4: the restored policy has forwarding off; the SIEM set before the restore hears of it."""
+    import sqlite3
+    sent, _ = collector
+    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
+    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    (tmp_path / "spoolman").mkdir()
+    sqlite3.connect(tmp_path / "spoolman" / "spoolman.db").close()
+    cfg = config.load()
+    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    config.save(cfg)
+    _forwarding(False)
+    z = backup.create()
+    _forwarding(True)
+    sent.clear()
+    assert backup.restore(z, yes=True, run=lambda cmd: 0) == 0
+    assert policy.load_policy()["toggles"]["siem_forwarding"] is False
+    got = [(e, url) for e, url in sent if e["kind"] == "enterprise.policy_changed" and e["data"]["setting"] == "restore"]
+    assert got and got[0][1] == HOOK and "toggles.siem_forwarding: true -> false" in got[0][0]["data"]["changes"]
+    assert any(e["data"].get("setting") == "restore" for e in _stored("enterprise.policy_changed"))
+
+
+def test_f007_r2_redaction_names_secret_fields_only():
+    """R01 F-007-5: security switches show their values; certificates show as fingerprints."""
+    cert = "-----BEGIN CERTIFICATE-----\nTUlJQ2VydA==\n-----END CERTIFICATE-----"
+    text = siem.policy_changes(
+        {"toggles": {"allow_legacy_device_tokens": True}, "saml": {"idp_cert_pem": ""},
+         "ldap": {"bind_pw": "s3"}, "siem": {"webhook_url": "https://u:pw@a.example/x?token=1"}},
+        {"toggles": {"allow_legacy_device_tokens": False}, "saml": {"idp_cert_pem": cert},
+         "ldap": {"bind_pw": "s4"}, "siem": {"webhook_url": "https://b.example/y"}})
+    assert "toggles.allow_legacy_device_tokens: true -> false" in text
+    assert re.search(r"saml\.idp_cert_pem: none -> sha256:[0-9a-f]{16}", text), text
+    assert "ldap.bind_pw: (redacted) -> (redacted)" in text
+    assert "siem.webhook_url: https://a.example/x -> https://b.example/y" in text
+    assert "s3" not in text and "pw@" not in text and "token=1" not in text
+
+
+def _drop_events(ids):
+    f = _month_file()
+    text = f.read_bytes().decode("utf-8")
+    for m in list(re.finditer(r"<event\b.*?</event>\n?", text, re.S)):
+        if int(re.search(r' id="(\d+)"', m.group(0)).group(1)) in ids:
+            text = text.replace(m.group(0), "")
+    f.write_bytes(text.encode("utf-8"))
+
+
+def _rechain():
+    import xml.etree.ElementTree as ET
+    f = _month_file()
+    text = f.read_bytes().decode("utf-8")
+    prev = events.ZERO_HASH
+    for m in re.finditer(r"<event\b.*?</event>", text, re.S):
+        el = ET.fromstring(m.group(0))
+        if not el.get("hash"):
+            continue
+        new_hash = events.chain_hash(prev, events.chain_payload(events._event(el)))
+        text = text.replace(f'prev-hash="{el.get("prev-hash")}" hash="{el.get("hash")}"',
+                            f'prev-hash="{prev}" hash="{new_hash}"')
+        prev = new_hash
+    f.write_bytes(text.encode("utf-8"))
+
+
+@pytest.mark.parametrize("drop", [{3, 4}, {3}], ids=["truncated", "anchored-event-deleted"])
+def test_f015_r2_a_forged_chain_without_the_anchored_event_fails(collector, drop):
+    """R01 F-015-1: edit event 2, rebuild the chain, delete the anchored event (and the anchor after it)."""
+    sent, _ = collector
+    _forwarding(True)
+    _three_events()                                       # ids 1 to 3
+    siem._maybe_anchor()                                  # id 4: the anchor of head 3
+    siem.flush(timeout=0)
+    a = next(e["data"] for e, _u in sent if e["kind"] == "siem.anchor")
+    anchor = {"head_id": int(a["head_id"]), "head_hash": a["head_hash"]}
+    assert anchor["head_id"] == 3 and siem.verify_chain(_export_rows(), [anchor])
+    f = _month_file()
+    f.write_bytes(f.read_bytes().replace(b">bob</v>", b">mallory</v>"))
+    _drop_events(drop)
+    _rechain()
+    rows = _export_rows()
+    assert any("mallory" in r["payload"] for r in rows) and siem.verify_chain(rows)     # self-consistent forgery
+    assert not siem.verify_chain(rows, [anchor])
+
+
+def test_f015_r2_a_rendered_column_that_disagrees_with_the_payload_fails():
+    _three_events()
+    rows = _export_rows()
+    assert siem.verify_chain(rows)
+    rows[0]["kind"] = "enterprise.role_changed"
+    assert not siem.verify_chain(rows)
+
+
+def test_f025_r2_turning_the_module_on_never_shortens_the_history():
+    """D8: retention unset (the default 0) follows events.keep_days; only a set value shortens it."""
+    assert policy.load_policy()["siem"]["retention_days"] == 0
+    assert getattr(policy, "SIEM_RETENTION_DEFAULT_DAYS", None) == policy.DEFAULTS["siem"]["retention_days"] == 0
+    old = datetime.now(timezone.utc) - timedelta(days=150)
+    events.store().write("spool.moved", {"type": "spool", "id": "1"}, "hub", {"spool": "1"}, now=old)
+    month = events.store().root / f"{old.strftime('%Y-%m')}.xml"
+    watch.Loop()._prune()
+    assert month.exists(), "the module's default retention deleted inventory history"
+    assert watch.keep_days_now(config.load()) == config.keep_days(config.load())
