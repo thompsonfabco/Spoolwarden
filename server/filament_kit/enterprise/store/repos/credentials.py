@@ -255,6 +255,42 @@ def begin_pending_totp(
     return cred_id, expires_at
 
 
+def get_pending_totp(
+    tx: Tx,
+    user_id: str,
+    credential_id: str | None = None,
+) -> tuple[str, str] | None:
+    """Lock and return (credential_id, seed_enc) for an unexpired pending TOTP credential. Handle: HW."""
+    if credential_id is not None:
+        tx.cur.execute(
+            "SELECT c.id, t.seed_enc "
+            "FROM identity.credential c "
+            "JOIN identity.credential_totp t ON t.credential_id = c.id "
+            "WHERE c.user_id = %s AND c.id = %s AND c.type = 'totp' AND c.state = 'pending' "
+            "AND (c.expires_at IS NULL OR c.expires_at > now()) "
+            "ORDER BY c.created_at DESC "
+            "LIMIT 1 "
+            "FOR UPDATE OF c, t",
+            (user_id, credential_id),
+        )
+    else:
+        tx.cur.execute(
+            "SELECT c.id, t.seed_enc "
+            "FROM identity.credential c "
+            "JOIN identity.credential_totp t ON t.credential_id = c.id "
+            "WHERE c.user_id = %s AND c.type = 'totp' AND c.state = 'pending' "
+            "AND (c.expires_at IS NULL OR c.expires_at > now()) "
+            "ORDER BY c.created_at DESC "
+            "LIMIT 1 "
+            "FOR UPDATE OF c, t",
+            (user_id,),
+        )
+    row = tx.cur.fetchone()
+    if row is None:
+        return None
+    return str(row[0]), str(row[1])
+
+
 def confirm_pending_totp(
     tx: Tx,
     user_id: str,

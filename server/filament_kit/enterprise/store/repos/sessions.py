@@ -432,6 +432,32 @@ def revoke_all(tx: Tx) -> int:
     return removed
 
 
+def delete_user_sessions(
+    tx: Tx,
+    user_id: str,
+    *,
+    except_session_id: str | None = None,
+) -> int:
+    """Delete a user's sessions directly as helper_w (noting revocation when revoking all). Handle: HW."""
+    if except_session_id is not None:
+        tx.cur.execute(
+            "DELETE FROM auth.session WHERE user_id = %s AND id <> %s",
+            (user_id, except_session_id),
+        )
+        return int(tx.cur.rowcount)
+
+    tx.cur.execute("DELETE FROM auth.session WHERE user_id = %s", (user_id,))
+    removed = int(tx.cur.rowcount)
+    tx.cur.execute(
+        "INSERT INTO auth.session_revocation (subject, at) "
+        "VALUES (%s, statement_timestamp()) "
+        "ON CONFLICT (subject) DO UPDATE "
+        "SET at = greatest(auth.session_revocation.at, EXCLUDED.at)",
+        (user_id,),
+    )
+    return removed
+
+
 def clear_seals(
     tx: Tx,
     *,

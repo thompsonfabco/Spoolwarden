@@ -830,7 +830,12 @@ def test_repos_roundtrips_credentials_signin_lockout_federation_sa_ops(pg_store:
         assert hist == [_TEST_PHC_2, _TEST_PHC]
 
         tid, _ = repos.credentials.begin_pending_totp(tx, u.id, _TEST_SEED, name="Phone")
+        assert repos.credentials.get_pending_totp(tx, u.id) == (tid, _TEST_SEED)
+        assert repos.credentials.get_pending_totp(tx, u.id, tid) == (tid, _TEST_SEED)
+        assert repos.credentials.get_pending_totp(tx, u.id, credential_id=tid) == (tid, _TEST_SEED)
+        assert repos.credentials.get_pending_totp(tx, u.id, "cr_nonexistent0000") is None
         meta, rec_id = repos.credentials.confirm_pending_totp(tx, u.id, tid, 42, _TEST_REC_HASHES)
+        assert repos.credentials.get_pending_totp(tx, u.id) is None
         assert meta.state == "active"
         assert rec_id.startswith("cr_")
         got_totp = repos.credentials.get_totp_for_update(tx, u.id)
@@ -1050,3 +1055,77 @@ def test_ops_new_id_collision_retry_helper(pg_store: Any) -> None:
                 role_id="viewer",
                 phc=_TEST_PHC,
             )
+
+
+def test_helper_delete_user_sessions_and_pending_totp(pg_store: Any) -> None:
+    """delete_user_sessions spares except_session_id and records session_revocation when deleting all."""
+    helper = pg_store["helper"]
+    svc = pg_store["service"]
+    _seed_policy(helper)
+
+    with helper.write.helper() as tx:
+        u = repos.users.create_local(
+            tx,
+            username="del_sess_user",
+            display_name="Del Sess",
+            email="",
+            role_id="viewer",
+            phc=_TEST_PHC,
+        )
+        now = datetime.now(timezone.utc)
+        sid1, _ = repos.sessions.mint_local(
+            tx,
+            user_id=u.id,
+            token_hash=_sha256("del-sess-1"),
+            kind="browser",
+            client_type="hub",
+            amr=("pwd",),
+            aal=1,
+            phishing_resistant=False,
+            auth_time=now,
+            client_ip="127.0.0.1",
+            user_agent="pytest",
+        )
+        sid2, _ = repos.sessions.mint_local(
+            tx,
+            user_id=u.id,
+            token_hash=_sha256("del-sess-2"),
+            kind="browser",
+            client_type="hub",
+            amr=("pwd",),
+            aal=1,
+            phishing_resistant=False,
+            auth_time=now,
+            client_ip="127.0.0.1",
+            user_agent="pytest",
+        )
+
+        # Sparing sid1 deletes only sid2 and does NOT write a revocation watermark.
+        removed_partial = repos.sessions.delete_user_sessions(tx, u.id, except_session_id=sid1)
+        assert removed_partial == 1
+        remaining = repos.sessions.list_sessions(tx, user_id=u.id)
+        assert [s.id for s in remaining] == [sid1]
+
+    with svc.write.task("maintenance") as tx:
+        assert repos.sessions.revoked_at(tx, u.id) is None
+
+    # Deleting all sessions removes sid1 and records auth.session_revocation for u.id.
+    with helper.write.helper() as tx:
+        removed_all = repos.sessions.delete_user_sessions(tx, u.id)
+        assert removed_all == 1
+        assert repos.sessions.list_sessions(tx, user_id=u.id) == []
+
+    with svc.write.task("maintenance") as tx:
+        assert repos.sessions.revoked_at(tx, u.id) is not None
+
+    # Expired pending TOTP returns None from get_pending_totp.
+    with helper.write.helper() as tx:
+        tid, _ = repos.credentials.begin_pending_totp(tx, u.id, _TEST_SEED, ttl_s=60)
+        assert repos.credentials.get_pending_totp(tx, u.id, tid) == (tid, _TEST_SEED)
+        tx.cur.execute(
+            "UPDATE identity.credential SET expires_at = now() - interval '10 seconds' WHERE id = %s",
+            (tid,),
+        )
+        assert repos.credentials.get_pending_totp(tx, u.id) is None
+        assert repos.credentials.get_pending_totp(tx, u.id, credential_id=tid) is None
+
