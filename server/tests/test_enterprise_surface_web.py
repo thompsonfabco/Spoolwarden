@@ -278,7 +278,7 @@ def test_web_access_grant_never_grants_enterprise_xml_or_state_enterprise(isolat
 # ---------------------------------------------------------------------------
 
 
-def test_web_app_enterprise_login_required_uses_sw_web_r_and_respects_break_glass(isolated_env, monkeypatch):
+def test_web_app_enterprise_login_required_uses_sw_web_r_and_ignores_break_glass(isolated_env, monkeypatch):
     pytest.importorskip("mcp")
     from filament_kit.web import app as web_app
 
@@ -298,11 +298,15 @@ def test_web_app_enterprise_login_required_uses_sw_web_r_and_respects_break_glas
     read.toggles_on = frozenset()
     assert web_app.enterprise_login_required() is False
 
-    # Break-glass active overrides toggle without needing DB
+    # Break-glass is not read by the web unit (revision 5 sections 10.1, 10.2): active with the database down it still
+    # fails closed with StoreUnavailable (the /login route answers 503), and active with the database up it does not
+    # turn login off
     read.toggles_on = frozenset({"multiuser_login"})
-    read.public_error = StoreUnavailable("db down")
     monkeypatch.setattr(break_glass, "is_active", lambda: True)
-    assert web_app.enterprise_login_required() is False
+    assert web_app.enterprise_login_required() is True
+    read.public_error = StoreUnavailable("db down")
+    with pytest.raises(StoreUnavailable):
+        web_app.enterprise_login_required()
 
     # Break-glass inactive + DB down propagates StoreUnavailable / RestorePendingError
     monkeypatch.setattr(break_glass, "is_active", lambda: False)
