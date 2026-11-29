@@ -66,6 +66,8 @@ _COMPANION = {
     "filament-kit-library.timer": "filament-kit-library.service",
     "filament-kit-backup.timer": "filament-kit-backup.service",
     "filament-kit-update.timer": "filament-kit-update.service",
+    # Enterprise: the egress drop-in rewritten hourly from the endpoints' current addresses (refresh_enterprise_egress)
+    "filament-kit-egress.timer": "filament-kit-egress.service",
     # reverse pairing: the root side that saves a pairing the station received
     "filament-kit-station-pair.path": "filament-kit-station-pair.service",
     # the setup page's root helper: one instance per request, and the page's background jobs
@@ -389,7 +391,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("server_setup", "key" if "ai_intake" in on else ""))
         acts += [A("install_file", (SETUP_TMPFILES, SETUP_TMPFILES_TEXT, "0644", "root:root")),
                  A("tmpfiles", SETUP_TMPFILES)]
-    for name in ("presets", "library", "backup", "updates"):
+    for name in ("presets", "library", "backup", "updates", "enterprise"):
         if name in on:
             for unit in MODULES[name].units:
                 acts += [A("install_unit", u) for u in _unit_files(unit)]
@@ -443,7 +445,7 @@ def plan(cfg: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
         acts.append(A("ensure_fields"))
         acts.append(A("enable", "filament-kit.service"))
         acts.append(A("enable", "filament-kit-setup.socket"))
-    for name in ("presets", "library", "backup", "updates"):
+    for name in ("presets", "library", "backup", "updates", "enterprise"):
         if name in on:
             acts += [A("enable", u) for u in MODULES[name].units]
     if "web" in on:
@@ -1014,6 +1016,41 @@ def enterprise_pip_command(requirements: Path = ENTERPRISE_REQUIREMENTS) -> list
             "-r", str(requirements)]
 
 
+_PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)")
+
+
+def _version_key(text: str) -> tuple:
+    """A release number as a comparable tuple (50.0.2 -> (50, 0, 2)); packaging's ordering when it is there."""
+    try:
+        from packaging.version import Version
+        return (Version(text),)
+    except Exception:  # noqa: BLE001 - no packaging, or a number it cannot read: compare the leading numbers
+        return tuple(int(p) for p in re.findall(r"\d+", text.split("+")[0])[:4])
+
+
+def enterprise_downgrades(requirements: Path = ENTERPRISE_REQUIREMENTS,
+                          installed: Callable[[str], str] = importlib.metadata.version) -> list[tuple[str, str, str]]:
+    """(name, installed version, pinned version) for each package the enterprise lock pins older than the copy this
+    venv already has (F-118): cryptography, cffi and certifi are shared with the base install, which takes the newest
+    its own ranges allow, so `pip install -r` would downgrade them. A package not installed yet is no conflict."""
+    out = []
+    for line in requirements.read_text(encoding="utf-8").splitlines():
+        m = _PIN.match(line.strip())
+        if not m:
+            continue
+        name, pin = m[1], m[2]
+        try:
+            have = installed(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        try:
+            if _version_key(have) > _version_key(pin):
+                out.append((name, have, pin))
+        except TypeError:
+            continue
+    return out
+
+
 def _enterprise_deps(ex: _Exec) -> None:
     """Install the [enterprise] dependencies into this venv from the hashed requirements file of the installed release
     (pip leaves a package that already has the pinned version as it is)."""
@@ -1021,6 +1058,14 @@ def _enterprise_deps(ex: _Exec) -> None:
     if not ENTERPRISE_REQUIREMENTS.is_file():
         print(f"warning: {ENTERPRISE_REQUIREMENTS} is missing (reinstall the kit); LDAP and SAML need ldap3, signxml, "
               "lxml, and nothing was installed")
+        return
+    downgrades = enterprise_downgrades()
+    if downgrades:
+        print("error: the Enterprise dependencies were not installed: their pinned versions are older than what the "
+              "base install already has, and installing them would downgrade it: "
+              + ", ".join(f"{name} {have} (pinned {pin})" for name, have, pin in downgrades)
+              + ". Nothing was changed; install a release whose enterprise-requirements.txt pins these versions or "
+              "newer, then: sudo spoolwarden modules apply")
         return
     if not ex.ok(enterprise_pip_command()):
         print("warning: could not install [enterprise] dependencies (offline, or a file did not match its pinned "
@@ -1060,14 +1105,21 @@ def enterprise_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = d
             found, why = [], str(e)
         else:
             why = "no address"
-        good = []
+        good, dropped = [], []
         for a in found:
             try:
                 ip = ipaddress.ip_address(str(a).split("%")[0])
             except ValueError:
                 continue
-            if not ip.is_unspecified:       # 0.0.0.0 or :: would mean every address
+            # the one egress filter (egress.refused_address): never every address, loopback, link-local, metadata
+            refused = egress.refused_address(ip)
+            if refused is None:
                 good.append(str(ip))
+            else:
+                dropped.append(f"{ip} ({refused})")
+        if dropped:
+            notes.append(f"{what} {host}: left out {', '.join(dropped)[:200]}, an address class enterprise egress "
+                         "may not reach")
         if not good:
             notes.append(f"{what} {host} could not be resolved ({why}): the kit service cannot reach it; fix the "
                          "name, then: sudo spoolwarden enterprise egress")
@@ -1119,11 +1171,32 @@ def _write_enterprise_egress(ex: _Exec, enterprise_on: bool, *, resolve: Callabl
         if old == text:
             return False
         ex.write(ENTERPRISE_EGRESS_DROPIN, text.encode("utf-8"), 0o644)
+        if not ex.dry:
+            _egress_addresses_event(old, text)
         return True
     if old is not None and not ex.dry:
         f.unlink()
+        _egress_addresses_event(old, None)
         return True
     return False
+
+
+def egress_allowed(text: str | None) -> list[str]:
+    """The addresses an egress drop-in's IPAddressAllow line names ([] for no drop-in)."""
+    m = re.search(r"^IPAddressAllow=(.*)$", text or "", re.M)
+    return m[1].split() if m else []
+
+
+def _egress_addresses_event(old: str | None, new: str | None) -> None:
+    """An audit event when the addresses the kit service may reach change (at apply, `enterprise egress` and its
+    hourly timer, filament-kit-egress.timer): an endpoint that moved, or a DNS answer that changed."""
+    before, after = egress_allowed(old), egress_allowed(new)
+    if before == after:
+        return
+    from . import event_sink
+    event_sink.emit_stored("enterprise.policy_changed", {"type": "hub", "id": "enterprise"},
+                           {"setting": "egress_addresses", "state": "changed" if after else "removed",
+                            "changes": f"IPAddressAllow: {' '.join(before) or 'none'} -> {' '.join(after) or 'none'}"})
 
 
 def _enterprise_egress_dropin(ex: _Exec, enterprise_on: str | bool) -> None:

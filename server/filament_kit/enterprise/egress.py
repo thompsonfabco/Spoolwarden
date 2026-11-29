@@ -36,6 +36,37 @@ class EgressError(OSError):
     """The egress proxy refused or could not open the tunnel (an OSError, so callers treat it as a failed connection)."""
 
 
+# Cloud metadata and host-agent addresses outside the link-local range (169.254.169.254 is link-local already):
+# AWS over IPv6, Alibaba Cloud, Azure's host agent, Oracle Cloud's second address.
+METADATA_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "fd00:ec2::254/128", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.192/32"))
+
+
+def refused_address(ip) -> str | None:
+    """The one address-class filter of every enterprise egress address (P10): the egress proxy (parse_proxy and the
+    proxy's addresses at connect time), the addresses the drop-in allows (apply.enterprise_egress_text) and a literal
+    address a client connects to (create_connection). The class it is refused as, or None: unspecified (every
+    address), loopback, link-local (169.254.169.254 among them), multicast, broadcast or reserved IPv4, a metadata
+    address (METADATA_NETS), and an IPv6 address that carries one of these as its IPv4 address. Private ranges stay
+    allowed: a directory or SIEM on the company network is the normal case."""
+    for cand in (ip, embedded_ipv4(ip)):
+        if cand is None:
+            continue
+        if cand.is_unspecified:
+            return "unspecified"
+        if cand.is_loopback:
+            return "loopback"
+        if cand.is_link_local:
+            return "link-local"
+        if cand.is_multicast:
+            return "multicast"
+        if isinstance(cand, ipaddress.IPv4Address) and cand.is_reserved:
+            return "reserved"
+        if any(cand in net for net in METADATA_NETS if net.version == cand.version):
+            return "metadata"
+    return None
+
+
 def parse_proxy(value: object) -> tuple[str, int] | None:
     """`host:port` (or `[v6]:port`) -> (host, port); "" or None -> None. Raises ValueError for anything else."""
     text = str(value or "").strip()
@@ -57,12 +88,18 @@ def parse_proxy(value: object) -> tuple[str, int] | None:
     port = int(port_text)
     if not 1 <= port <= 65535:
         raise ValueError(f"egress proxy {text!r}: the port must be 1 to 65535")
+    low = host.lower().rstrip(".")
+    if low == "localhost" or low.endswith(".localhost"):
+        raise ValueError(f"egress proxy {text!r}: {host!r} is this machine (loopback), which is not allowed")
     try:
-        ip = ipaddress.ip_address(host)
+        ip = literal_address(host)          # every spelling the resolver takes: 127.1, 0x7f000001, 2130706433
     except ValueError:
-        ip = None
+        raise ValueError(f"egress proxy {text!r}: {host!r} is not a host name or address") from None
     if ip is not None and ip.is_unspecified:
         raise ValueError(f"egress proxy {text!r}: {host} is every address, not a proxy")
+    why = refused_address(ip) if ip is not None else None
+    if why:
+        raise ValueError(f"egress proxy {text!r}: {host} is a {why} address, which is not allowed")
     if not valid_host(host):
         raise ValueError(f"egress proxy {text!r}: {host!r} is not a host name or address")
     return host, port
@@ -108,16 +145,55 @@ def tunnel(sock: socket.socket, host: str, port: int) -> socket.socket:
     return sock
 
 
+def _refuse_literal(host: str) -> None:
+    """A literal address (any spelling) the filter refuses never gets a connection, direct or through the proxy."""
+    try:
+        ip = literal_address(host)
+    except ValueError:
+        raise EgressError(f"not a host name or address: {host[:60]!r}") from None
+    why = refused_address(ip) if ip is not None else None
+    if why:
+        raise EgressError(f"{host[:60]!r} is a {why} address: enterprise egress may not reach it")
+
+
+def proxy_address(host: str) -> str:
+    """The address to reach the egress proxy `host` at: a literal as it is (parse_proxy checked it), a name resolved
+    here and its first address the filter lets through (a DNS answer of 169.254.169.254 or 127.0.0.1 is refused)."""
+    _refuse_literal(host)
+    if literal_address(host) is not None:
+        return host
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise EgressError(f"the egress proxy {host!r} could not be resolved: {exc}") from exc
+    refused = []
+    for info in infos:
+        addr = str(info[4][0]).split("%")[0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        why = refused_address(ip)
+        if why is None:
+            return str(ip)
+        refused.append(f"{ip} ({why})")
+    raise EgressError(f"the egress proxy {host!r} has no address enterprise egress may reach"
+                      + (f": {', '.join(refused)[:200]}" if refused else ""))
+
+
 def create_connection(address: tuple[str, int], timeout: float | None = DEFAULT_TIMEOUT_S,
                       source_address=None, *, proxy: tuple[str, int] | None | bool = True) -> socket.socket:
     """socket.create_connection for the enterprise clients: direct when no egress proxy is set, else a CONNECT tunnel
     through it. `proxy` True reads the saved policy; a tuple or None is given by a caller (tests)."""
     via = current_proxy() if proxy is True else proxy
+    _refuse_literal(str(address[0]))
     if not via:
         return socket.create_connection(address, timeout, source_address)
     host = str(address[0])
     if not valid_host(host):        # it goes into the CONNECT line: never a CR, LF or space
         raise EgressError(f"not a host name or address: {host[:60]!r}")
+    if proxy is True:               # the saved proxy by name: connect only to an address the filter lets through
+        via = (proxy_address(via[0]), via[1])
     sock = socket.create_connection(via, timeout, source_address)
     try:
         return tunnel(sock, host, int(address[1]))

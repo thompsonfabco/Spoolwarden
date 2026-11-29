@@ -755,10 +755,11 @@ def test_a_proxy_that_refuses_connect_is_a_failed_connection():
         egress.create_connection(("203.0.113.7", 443), 5, proxy=("127.0.0.1", px.port))
 
 
-def test_create_connection_reads_the_saved_proxy():
+def test_create_connection_reads_the_saved_proxy(monkeypatch):
     egress = _egress()
     px = _Proxy()
-    policy.save_policy(_pol(network={"egress_proxy": f"127.0.0.1:{px.port}"}))
+    policy.save_policy(_pol(network={"egress_proxy": f"{PROXY_IP}:{px.port}"}))
+    _proxy_is_local(monkeypatch, px.port)
     egress.create_connection(("2001:db8::9", 443), 5).close()
     assert px.request.startswith(b"CONNECT [2001:db8::9]:443 HTTP/1.1\r\n")
 
@@ -808,8 +809,23 @@ def _no_local_dns(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
 
 
+# A loopback proxy is refused (F-082): the saved proxy is a documentation address, and the tests that connect send it
+# to the local _Proxy (_proxy_is_local).
+PROXY_IP = "192.0.2.10"
+
+
 def _with_proxy(port: int = 3128) -> None:
-    policy.save_policy(_pol(network={"egress_proxy": f"127.0.0.1:{port}"}))
+    policy.save_policy(_pol(network={"egress_proxy": f"{PROXY_IP}:{port}"}))
+
+
+def _proxy_is_local(monkeypatch, port: int) -> None:
+    real = socket.create_connection
+
+    def connect(address, *a, **k):
+        if tuple(address) == (PROXY_IP, port):
+            address = ("127.0.0.1", port)
+        return real(address, *a, **k)
+    monkeypatch.setattr(socket, "create_connection", connect)
 
 
 def test_with_a_proxy_the_clients_leave_names_to_it(monkeypatch):
@@ -836,6 +852,7 @@ def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch):
 def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch):
     px = _Proxy()
     _with_proxy(px.port)
+    _proxy_is_local(monkeypatch, px.port)
     _no_local_dns(monkeypatch)
     siem._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
                       {"syslog_host": "siem.example.net", "syslog_port": 6514, "syslog_tls": False})
