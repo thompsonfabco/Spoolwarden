@@ -24,6 +24,7 @@ import itertools
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -74,6 +75,8 @@ _KIT_OS_USERS = ("filament-kit", "filament-kit-web")
 _DB_COUNTER = itertools.count(1)
 _RO_DB_COUNTER = itertools.count(1)
 _IDENT_DB_COUNTER = itertools.count(1)
+_DLL_DIR_HANDLES: list[object] = []
+_REGISTERED_DLL_DIRS: set[str] = set()
 
 
 def _exe(bin_dir: Path, name: str) -> Path:
@@ -302,6 +305,32 @@ class PgCluster:
         )
 
 
+def _norm_win_path(path: Path | str) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _ensure_win_pg_dlls(bin_dir: Path) -> None:
+    """Register PostgreSQL DLL directories and PATH entry on Windows without duplicates."""
+    if not sys.platform.startswith("win"):
+        return
+    if hasattr(os, "add_dll_directory"):
+        for dll_dir in (bin_dir, bin_dir.parent / "lib"):
+            if not dll_dir.is_dir():
+                continue
+            norm = _norm_win_path(dll_dir)
+            if norm in _REGISTERED_DLL_DIRS:
+                continue
+            _DLL_DIR_HANDLES.append(os.add_dll_directory(str(dll_dir)))
+            _REGISTERED_DLL_DIRS.add(norm)
+    if bin_dir.is_dir():
+        bin_str = str(bin_dir)
+        norm_bin = _norm_win_path(bin_str)
+        current_path = os.environ.get("PATH", "")
+        entries = [entry for entry in current_path.split(os.pathsep) if entry]
+        if not any(_norm_win_path(entry) == norm_bin for entry in entries):
+            os.environ["PATH"] = f"{bin_str}{os.pathsep}{current_path}" if current_path else bin_str
+
+
 def _require_pg_and_psycopg() -> tuple[Path, int, Any, Any]:
     try:
         found = find_pg_bin()
@@ -310,6 +339,8 @@ def _require_pg_and_psycopg() -> tuple[Path, int, Any, Any]:
     if found is None:
         pytest.skip(WINDOWS_SKIP_REASON)
     bin_dir, major = found
+    if sys.platform.startswith("win"):
+        _ensure_win_pg_dlls(bin_dir)
     try:
         import psycopg
         from psycopg import sql
@@ -319,6 +350,10 @@ def _require_pg_and_psycopg() -> tuple[Path, int, Any, Any]:
 
 
 def _import_psycopg() -> tuple[Any, Any]:
+    if sys.platform.startswith("win"):
+        fk_pg_bin = (os.environ.get("FK_PG_BIN") or "").strip()
+        if fk_pg_bin:
+            _ensure_win_pg_dlls(Path(fk_pg_bin))
     try:
         import psycopg
         from psycopg import sql
@@ -450,15 +485,22 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
     is_root = hasattr(os, "geteuid") and os.geteuid() == 0
     run_as = "postgres" if (is_root and not is_windows) else None
 
-    # Keep the Unix socket directory short so AF_UNIX sun_path stays well under 108 bytes.
-    socket_dir = Path(tempfile.mkdtemp(prefix=f"fkpg-{worker_slug}-"))
     own_data_root: Path | None = None
-    if is_root and not is_windows:
-        # Root's basetemp may not be traversable by the postgres user; use a dedicated root.
-        own_data_root = Path(tempfile.mkdtemp(prefix=f"fkpg-d-{worker_slug}-"))
-        data_root = own_data_root
+    if is_windows:
+        # Inherit %TEMP% ACLs so initdb's restricted token can enter data_root and create pgdata.
+        data_root = Path(tempfile.gettempdir()) / f"fkpg-{worker_slug}-{secrets.token_hex(6)}"
+        os.makedirs(data_root, exist_ok=True)
+        own_data_root = data_root
+        socket_dir = data_root
     else:
-        data_root = tmp_path_factory.mktemp(f"pgdata-{worker_slug}")
+        # Keep the Unix socket directory short so AF_UNIX sun_path stays well under 108 bytes.
+        socket_dir = Path(tempfile.mkdtemp(prefix=f"fkpg-{worker_slug}-"))
+        if is_root:
+            # Root's basetemp may not be traversable by the postgres user; use a dedicated root.
+            own_data_root = Path(tempfile.mkdtemp(prefix=f"fkpg-d-{worker_slug}-"))
+            data_root = own_data_root
+        else:
+            data_root = tmp_path_factory.mktemp(f"pgdata-{worker_slug}")
 
     data_dir = data_root / "pgdata"
     log_path = data_root / "postgres.log"
