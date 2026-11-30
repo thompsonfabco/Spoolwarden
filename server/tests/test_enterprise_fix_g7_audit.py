@@ -688,7 +688,10 @@ def test_f007_r2_any_save_that_switches_the_module_off_is_sent_first(collector):
 
 
 def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(collector, tmp_path, monkeypatch):
-    """F-007-4: the restored policy has forwarding off; the SIEM set before the restore hears of it."""
+    """F-007-4: a backup whose policy has forwarding off cannot stop forwarding. The policy lives in the database
+    now, and a restore carries the live policy over the restored history (storage design revision 5, 11.5,
+    never-wider rules: "Policy and roles are always carried"), so forwarding stays on, the SIEM set before keeps
+    receiving, and no restore notice claims it stopped."""
     import sqlite3
     sent, _ = collector
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
@@ -706,10 +709,12 @@ def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(colle
     _forwarding(True)
     sent.clear()
     assert backup.restore(z, yes=True, run=lambda cmd: 0) == 0
-    assert policy.load_policy()["toggles"]["siem_forwarding"] is False
-    got = [(e, url) for e, url in sent if e["kind"] == "enterprise.policy_changed" and e["data"]["setting"] == "restore"]
-    assert got and got[0][1] == HOOK and "toggles.siem_forwarding: true -> false" in got[0][0]["data"]["changes"]
-    assert any(e["data"].get("setting") == "restore" for e in _stored("enterprise.policy_changed"))
+    after = policy.load_policy()
+    assert after["toggles"]["siem_forwarding"] is True, "the live policy is carried over the restored one"
+    assert after["siem"]["webhook_url"] == HOOK
+    assert not [e for e, _url in sent if e["kind"] == "enterprise.policy_changed"
+                and e["data"].get("setting") == "restore"], "nothing stopped or moved forwarding"
+    assert not [e for e in _stored("enterprise.policy_changed") if e["data"].get("setting") == "restore"]
 
 
 def test_f007_r2_redaction_names_secret_fields_only():
