@@ -819,18 +819,26 @@ def _restore_script_events(
     try:
         assert proc.stdout is not None
         for raw in proc.stdout:
+            # a line ends in "\n" or "\r\n" (pg_restore on Windows writes the latter); any other carriage return is
+            # inside the line, and COPY text never holds one there (it writes the two characters backslash, r)
             body = raw[:-1] if raw.endswith(b"\n") else raw
+            if body.endswith(b"\r") and raw.endswith(b"\n"):
+                body = body[:-1]
             if current is not None:
                 if body == b"\\.":
                     yield "end", current, None
                     current = None
                     continue
+                if b"\r" in body:
+                    raise StoreError(
+                        f"the dump's load script holds a carriage return inside a row of {current[0]}.{current[1]}"
+                    )
                 if body.count(b"\t") != tabs:
                     raise StoreError(
                         f"the dump's load script holds a line in the data of {current[0]}.{current[1]} that is not a "
                         f"row of its columns: {body[:200]!r}"
                     )
-                yield "row", raw if raw.endswith(b"\n") else raw + b"\n", None
+                yield "row", body + b"\n", None
                 continue
             try:
                 line = body.decode("utf-8").rstrip("\r")
