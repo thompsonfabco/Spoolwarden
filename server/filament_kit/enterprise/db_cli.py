@@ -120,7 +120,9 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
                                          "checks the whole trail and has no such false failure.")
     au_vf.add_argument("--anchors", default=None, metavar="FILE",
                        help="also check the chain heads the SIEM received: JSON or JSON lines of head_id, head_hash "
-                            "and the SIEM's time (received_at, else at), or the forwarded siem.anchor events")
+                            "and the SIEM's time, or the forwarded siem.anchor events. Prefer received_at (the "
+                            "SIEM's own receipt time; when present only it is used) over at; a time later than now "
+                            "plus one day, or earlier than a lower anchor's, is not used")
 
     ent_pol = entsub.add_parser("policy", help="change Enterprise policy settings (root)")
     polsub = ent_pol.add_subparsers(dest="policy_cmd", required=True)

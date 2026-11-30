@@ -1383,14 +1383,26 @@ _SIEM_SLACK = timedelta(days=1)     # clock and heartbeat slack when comparing S
 
 
 def anchor_time(a: dict) -> datetime | None:
-    """The SIEM's time for an anchor: `received_at` (when the SIEM records its own receipt time), else `at` (the time
-    of the forwarded `siem.anchor` event as the SIEM holds it), as UTC; None when neither parses."""
-    for key in ("received_at", "at"):
-        if a.get(key):
-            parsed = iso_time.parse_utc(str(a[key]))
-            if parsed is not None:
-                return parsed
-    return None
+    """The SIEM's time for an anchor: `received_at` when the anchor has one (the SIEM's own receipt time; then only
+    that), else `at` (the time of the forwarded `siem.anchor` event as the SIEM holds it), as UTC; None when it does
+    not parse."""
+    key = "received_at" if a.get("received_at") else "at"
+    return iso_time.parse_utc(str(a[key])) if a.get(key) else None
+
+
+def usable_anchor_times(anchors: list[dict], now: datetime | None = None) -> list[datetime | None]:
+    """`anchor_time` of each anchor (same order), or None where it cannot be used: later than the verification time
+    plus the slack (a database writer can plant a chained `siem.anchor` row with any `at`, and the forwarder sends it
+    as stored), or out of order (earlier than a usable time of an anchor with a lower `head_id`)."""
+    limit = (now or datetime.now(timezone.utc)) + _SIEM_SLACK
+    times: list[datetime | None] = [None] * len(anchors)
+    latest: datetime | None = None
+    for i in sorted(range(len(anchors)), key=lambda j: _int(anchors[j].get("head_id"), -1)):
+        t = anchor_time(anchors[i])
+        if t is None or t > limit or (latest is not None and t < latest):
+            continue
+        times[i] = latest = t
+    return times
 
 
 def _partition_end(part: str) -> datetime:
@@ -1448,7 +1460,7 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
 
     `whole=True` (`enterprise audit verify`: the rows are the whole kept trail) also ties the start of the chain: the
     first row follows the zero genesis hash or the `anchor_hash` of a verified prune. With anchors the SIEM is the
-    authority on time (`anchor_time`): a prune counts only when an anchor the rows still hold covers its event, and
+    authority on time (`usable_anchor_times`: capped at now plus the slack, rising with the id): a prune counts only when an anchor the rows still hold covers its event, and
     that anchor's SIEM time is past the partition's retention; every anchored id the rows no longer hold was removed
     by such a retention prune (never an imported file trail's record) at a SIEM time when that anchor was already
     older than keep_days. Without anchors nothing proves the start (the caller says so). Without `whole` (a partial
@@ -1479,8 +1491,9 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
     first_prev = rows[0].get("prev_hash", "")
     rows_by_id = {int(r["id"]): r for r in rows}
     anchor_list = list(anchors or [])
-    # the anchors the rows still hold with the anchored hash, by id: (head_id, the SIEM's time for it or None)
-    held = sorted((_int(a.get("head_id"), -1), anchor_time(a)) for a in anchor_list
+    a_times = usable_anchor_times(anchor_list)
+    # the anchors the rows still hold with the anchored hash, by id: (head_id, the SIEM's usable time for it or None)
+    held = sorted((_int(a.get("head_id"), -1), a_times[i]) for i, a in enumerate(anchor_list)
                   if _int(a.get("head_id"), -1) in rows_by_id
                   and rows_by_id[_int(a.get("head_id"), -1)].get("entry_hash") == a.get("head_hash"))
     siem_checked = whole and bool(anchor_list)
@@ -1500,7 +1513,7 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
             continue
         files = str(p_data.get("partition") or "") == "events-files"
         keep = max(_int(p_data.get("keep_days"), 0) or 0, AUDIT_KEEP_FLOOR_DAYS)
-        told = next((t for h, t in held if h >= rid), None)
+        told = next((t for h, t in held if h >= rid and t is not None), None)
         if siem_checked:
             if told is None:
                 continue                            # the SIEM holds no time for a head that covers this prune
@@ -1578,11 +1591,11 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         # an anchored id the rows no longer hold was removed by a retention prune (never an imported file trail's
         # record) that the SIEM was told of, at a SIEM time when that anchor was already older than keep_days: a prune
         # anchored only by a later heartbeat cannot remove events the SIEM anchored within retention
-        for a in anchor_list:
+        for i, a in enumerate(anchor_list):
             head = _int(a.get("head_id"), -1)
             if head >= first:
                 continue
-            a_at = anchor_time(a)
+            a_at = a_times[i]
             if a_at is None or not any(
                 not files and below >= head and told is not None and a_at + timedelta(days=keep) <= told + _SIEM_SLACK
                 for _p_id, below, keep, told, files in prunes
