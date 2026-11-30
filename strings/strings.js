@@ -5002,6 +5002,7 @@ window.SW_TEXT = Object.freeze({
   "ent_auth_step_up_text": "This action requires a recent second-factor verification.",
   "ent_auth_browser_signin_btn": "Sign in with browser",
   "ent_auth_admins_local_only_denied": "Administrator accounts must sign in with a local account.",
+  "ent_own_account_self_service": "Your own account is changed on your account page, with your current password or second factor, not through user management. Another administrator can help, or the Hub's command line.",
   "ent_auth_step_up_unavailable": "This action needs a second factor, which a directory account signing in with its password cannot provide. Ask an administrator.",
   "ent_auth_step_up_reauth_text": "This action needs a recent multi-factor sign-in at your identity provider. Sign in again there, then try once more.",
   "ent_auth_step_up_reauth_btn": "Sign in again",

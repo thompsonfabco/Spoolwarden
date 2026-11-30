@@ -520,6 +520,13 @@ def delete_user_sessions(
     return removed
 
 
+def delete_sessions_by_id(tx: Tx, session_ids: list[str]) -> list[str]:
+    """Delete the sessions `session_ids` directly as helper_w (the Hub page's per-session revoke, with their seals in
+    the same transaction); the ids deleted. Handle: HW."""
+    tx.cur.execute("DELETE FROM auth.session WHERE id = ANY(%s) RETURNING id", (list(session_ids),))
+    return [str(r[0]) for r in tx.cur.fetchall()]
+
+
 def clear_seals(
     tx: Tx,
     *,

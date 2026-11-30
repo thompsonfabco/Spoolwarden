@@ -566,20 +566,22 @@ def test_the_web_unit_reads_the_approval_as_devices_paired_rw(enterprise_env):
 def test_the_last_builtin_administrator_cannot_be_demoted_disabled_or_deleted(enterprise_env):
     """An admin-class custom role in use (system.logs RW only) no longer counts: the last active built-in
     administrator stays, so the built-in-only ops keep an account that can run them."""
+    # nobody changes their own account here (R11 addendum 6), so the route that reaches the last built-in
+    # administrator is the setup code (multi-user login off: the code is the login)
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser()
-    _role_user("logsrw", {"system.logs": rbac.RW}, "logs")
+    users.create_user("logs", "operator", password=OPS_PW)
+    rbac.create_role("logsrw", "Logs", sections={}, functions={"system.logs": rbac.RW})
+    users.create_user("logs2", "logsrw", password=OPS_PW)
     assert rbac.is_admin_role("logsrw")
-    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
     for change in ({"role": "operator"}, {"active": False}):
-        r = _call("enterprise_user_op", tok, action="update", user_id=boss["id"], **change)
+        r = _call("enterprise_user_op", action="update", user_id=boss["id"], code=CODE, **change)
         assert r.get("ok") is False and r["status"] == 400 and "built-in administrator" in r.get("error", ""), r
-    r = _call("enterprise_user_op", tok, action="delete", user_id=boss["id"])
+    r = _call("enterprise_user_op", action="delete", user_id=boss["id"], code=CODE)
     assert r.get("ok") is False and r["status"] == 400, r
     assert users.get_by_username("boss")["role"] == "administrator"
     # with a second built-in administrator, one of them may go
     second = users.create_user("boss2", "administrator", password=ADMIN_PW)
-    r = _call("enterprise_user_op", tok, action="update", user_id=second["id"], role="operator")
+    r = _call("enterprise_user_op", action="update", user_id=second["id"], role="operator", code=CODE)
     assert r.get("ok") is True, r
 
 
@@ -738,6 +740,65 @@ def test_a_delegated_superset_role_resets_a_peers_password_in_one_op(enterprise_
     assert len(after) == 1 and after[0].get("action") == "mfa_reset", after
 
 
+def _helper_gate_rows(pg_role_conn, uid: str) -> int:
+    with pg_role_conn("postgres") as conn:
+        return int(conn.execute("SELECT count(*) FROM identity.helper_attempt WHERE user_id = %s",
+                                (uid,)).fetchone()[0])
+
+
+def test_a_service_side_unlock_never_changes_the_helper_failure_gate(enterprise_env, pg_role_conn):
+    """api.account_unlock (users.clear_user_fails in a signed-in administrator's own transaction) is the service-side
+    half: it clears the counters and markers it controls, and identity.helper_attempt stays as it was."""
+    import hashlib as _hashlib
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    peer = users.create_user("peer3", "operator", password=OPS_PW)
+    _multiuser()
+    for _ in range(3):
+        setup_helper._reserve_helper_attempt(peer["id"])
+    marker = _lock_out(peer["id"])
+    gate = _helper_gate_rows(pg_role_conn, peer["id"])
+    assert gate == 3
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(boss["id"]), kind="browser", aal=2, amr=("pwd", "otp"))
+    tok_hash = _hashlib.sha256(tok.encode("utf-8")).digest()
+    with get_store("service").read.user(tok_hash) as (rtx, _row):
+        target = users.get_user(peer["id"], tx=rtx)
+    with get_store("service").write.user(tok_hash) as (tx, _row):
+        users.clear_user_fails(peer["id"], tx=tx, account=target)
+    assert _locked_state(peer["id"], marker) == (0, None)
+    assert _helper_gate_rows(pg_role_conn, peer["id"]) == gate
+
+
+def test_the_console_unlock_clears_the_helper_gate_and_the_service_counters_in_one_transaction(enterprise_env,
+                                                                                                   pg_role_conn,
+                                                                                                   monkeypatch):
+    """The console's unlock of a local account is the helper op (a password reset): the helper's failure gate and
+    the service counters go together, or neither does."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    peer = users.create_user("peer4", "operator", password=OPS_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    for _ in range(3):
+        setup_helper._reserve_helper_attempt(peer["id"])
+    marker = _lock_out(peer["id"])
+    # a failure after the unlock, inside the op: nothing of it stays
+    real = users.clear_account_lockout
+
+    def unlock_then_fail(uid, *, tx):
+        real(uid, tx=tx)
+        raise RuntimeError("a later step failed")
+
+    monkeypatch.setattr(users, "clear_account_lockout", unlock_then_fail)
+    r = _call("enterprise_user_op", tok, action="set_password", user_id=peer["id"], password="Peer4-new-pass-991")
+    assert r.get("ok") is False, r
+    assert _helper_gate_rows(pg_role_conn, peer["id"]) == 3
+    assert _locked_state(peer["id"], marker)[0] == 3
+    monkeypatch.setattr(users, "clear_account_lockout", real)
+    r = _call("enterprise_user_op", tok, action="set_password", user_id=peer["id"], password="Peer4-new-pass-991")
+    assert r.get("ok") is True, r
+    assert _helper_gate_rows(pg_role_conn, peer["id"]) == 0
+    assert _locked_state(peer["id"], marker) == (0, None)
+
+
 def test_a_peer_whose_role_is_not_a_subset_is_refused_and_unchanged(enterprise_env):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
@@ -772,7 +833,8 @@ def test_no_console_or_api_handler_writes_an_account_twice():
     it (a session revoke, an unlock, a transaction of its own, an enterprise.user_changed event)."""
     import ast
     pkg = Path(setup_helper.__file__).parent
-    account_ops = {"enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_ldap_claim"}
+    account_ops = {"enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_ldap_claim",
+                   "session_seals_drop", "enterprise_service_account_op"}
     second_writes = {"revoke_user_sessions", "clear_user_fails", "account_unlock", "attempt_clear",
                      "account_markers_clear", "revoke_session"}
     offenders = []
@@ -808,10 +870,220 @@ def test_no_console_or_api_handler_writes_an_account_twice():
                 if name == "code_tx" and not any(k.arg == "write" and isinstance(k.value, ast.Constant)
                                                  and k.value.value is False for k in n.keywords):
                     offenders.append(f"{rel}:{n.lineno} {fn.name} opens a write transaction of its own")
-                if name == "_emit" and n.args and isinstance(n.args[0], ast.Constant) \
-                        and n.args[0].value == "enterprise.user_changed":
-                    offenders.append(f"{rel}:{n.lineno} {fn.name} writes a second user_changed event")
+                if name == "_emit" and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value in (
+                        "enterprise.user_changed", "enterprise.session_revoked", "enterprise.service_account_changed"):
+                    offenders.append(f"{rel}:{n.lineno} {fn.name} writes a second {n.args[0].value} event")
     assert offenders == [], "\n".join(offenders)
+
+
+# ---------------------------------------------------------------- delegated administration refute, rework
+
+CONSOLE_HOST = "workshop-hub"
+CONSOLE_BASE = f"https://{CONSOLE_HOST}:8710"
+CONSOLE_ORIGIN = {"Origin": CONSOLE_BASE}
+
+
+def _console(tok: str):
+    from starlette.applications import Starlette
+    from starlette.testclient import TestClient
+    from filament_kit import setup_page
+    from filament_kit.enterprise import sessions as ent_sessions
+    page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {CONSOLE_HOST})
+    c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url=CONSOLE_BASE)
+    c.cookies.set(ent_sessions.SESSION_COOKIE, tok)
+    return c
+
+
+def _helpdesk_and_peer():
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    helpdesk = _role_user("helpdesk", {"enterprise.users": rbac.RW, "system.logs": rbac.RW}, "hd")
+    rbac.create_role("logsrw", "Logs", sections={}, functions={"system.logs": rbac.RW})
+    peer = users.create_user("peer", "logsrw", password=OPS_PW)
+    return helpdesk, peer
+
+
+def test_the_console_lets_a_superset_role_reset_an_admin_class_peer(enterprise_env):
+    """The ruling's main case through the Setup Console route (the console follows the helper's may_manage rule):
+    password and MFA reset of an admin-class peer whose role is a subset succeed."""
+    helpdesk, peer = _helpdesk_and_peer()
+    enterprise_seal.root_factor(peer["id"])
+    c = _console(helpdesk)
+    r = c.post(f"/setup/api/enterprise/users/{peer['id']}/password", headers=CONSOLE_ORIGIN,
+               json={"password": "Peer-new-passw0rd-88"})
+    assert r.status_code == 200, r.text
+    assert _password_ok("peer", "Peer-new-passw0rd-88")
+    r = c.post(f"/setup/api/enterprise/users/{peer['id']}/reset-mfa", headers=CONSOLE_ORIGIN, json={})
+    assert r.status_code == 200, r.text
+    assert not root_mfa.enrolled(peer["id"])
+
+
+def test_an_ownerless_command_line_key_is_the_builtin_administrators(enterprise_env):
+    from filament_kit.enterprise import service_accounts
+    helpdesk, _peer = _helpdesk_and_peer()
+    rbac.create_role("logsro", "Logs read", sections={}, functions={"system.logs": rbac.RO})
+    _raw, sa = service_accounts.create_service_account("cli-key", "logsro", created_by="cli")   # a subset role
+    r = _call("enterprise_service_account_op", helpdesk, action="revoke", sa_id=sa["id"])
+    assert r.get("ok") is False and r["status"] == 403, r
+    boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    r = _call("enterprise_service_account_op", boss_tok, action="revoke", sa_id=sa["id"])
+    assert r.get("ok") is True, r
+
+
+def test_the_console_session_revoke_is_one_helper_op(enterprise_env):
+    """Seal, session and event in the helper's one transaction; the console writes nothing beside it."""
+    from filament_kit.enterprise import sessions as ent_sessions
+    helpdesk, peer = _helpdesk_and_peer()
+    peer_tok, _ = enterprise_seal.mint_test_session(peer)
+    sid = ent_sessions.validate_session(peer_tok, touch=False)["id"]
+    from filament_kit import audit_read, events
+
+    def revoked_events() -> int:
+        evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
+        return sum(1 for e in evs if e["kind"] == "enterprise.session_revoked"
+                   and (e.get("data") or {}).get("session_id") == sid)
+
+    before = revoked_events()
+    r = _console(helpdesk).post(f"/setup/api/enterprise/sessions/{sid}/revoke", headers=CONSOLE_ORIGIN, json={})
+    assert r.status_code == 200, r.text
+    assert ent_sessions.validate_session(peer_tok, touch=False) is None
+    assert revoked_events() == before + 1
+
+
+def test_the_assurance_floors_hold_on_every_op_on_another_account(enterprise_env, pg_role_conn):
+    """admin_min_aal 3, callers at aal 2: dropping an admin-class peer's seals and revoking its factors are refused,
+    for a delegated role and for the built-in administrator (one floor check)."""
+    from filament_kit.enterprise import sessions as ent_sessions
+    helpdesk, peer = _helpdesk_and_peer()
+    enterprise_seal.root_factor(peer["id"])
+    peer_tok, _ = enterprise_seal.mint_test_session(peer, mfa_satisfied=True)
+    sid = ent_sessions.validate_session(peer_tok, touch=False)["id"]
+    with get_store("helper").read.helper() as rtx:
+        cids = [m.id for m in cred_repos.list_meta(rtx, peer["id"], state="active") if m.type != "password"]
+    boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    pol = policy.load_policy()
+    pol["sessions"]["admin_min_aal"] = 3
+    policy.save_policy(pol)
+    for tok in (helpdesk, boss_tok):
+        r = _call("session_seals_drop", tok, session_ids=[sid])
+        assert r.get("ok") is False and r["status"] == 403 and "admin_min_aal" in r.get("error", ""), r
+        r = _call("enterprise_factor_revoke", tok, user_id=peer["id"], credential_id=cids[0])
+        assert r.get("ok") is False and r["status"] == 403 and "admin_min_aal" in r.get("error", ""), r
+    with get_store("helper").read.helper() as rtx:
+        assert len([m for m in cred_repos.list_meta(rtx, peer["id"], state="active") if m.type != "password"]) \
+            == len(cids)
+    assert ent_sessions.validate_session(peer_tok, touch=False) is not None
+
+
+def test_two_builtin_administrators_disabling_each_other_at_once_leave_one(enterprise_env, pg_role_conn):
+    """The race, on two real helper connections (production serves each request in its own helper process): A locks
+    the built-in administrators and disables boss2 without committing; B's count under the same lock waits for A,
+    then sees one left, so B's disable of boss is refused."""
+    import threading
+    from types import SimpleNamespace
+    from filament_kit.enterprise.store.repos import users as users_repo
+    a = users.create_user("boss", "administrator", password=ADMIN_PW)
+    b = users.create_user("boss2", "administrator", password=ADMIN_PW)
+    conn_a = pg_role_conn("helper_w")
+    conn_b = pg_role_conn("helper_w")
+    tx_a = SimpleNamespace(cur=conn_a.cursor())
+    assert users_repo.lock_active_builtin_admins(tx_a) == 2
+    tx_a.cur.execute("UPDATE identity.app_user SET active = false WHERE id = %s", (b["id"],))
+    seen: dict[str, int] = {}
+
+    def b_counts():
+        seen["b"] = users_repo.lock_active_builtin_admins(SimpleNamespace(cur=conn_b.cursor()))
+        conn_b.rollback()
+
+    t = threading.Thread(target=b_counts)
+    t.start()
+    t.join(2)
+    assert t.is_alive(), "B did not wait for A's lock"
+    conn_a.commit()
+    t.join(30)
+    assert seen.get("b") == 1                          # B refuses: the last active built-in administrator stays
+    assert users.get_user(a["id"])["active"] is True
+
+
+def test_the_helper_counts_and_writes_under_one_lock(enterprise_env, monkeypatch):
+    """The helper's disable counts the built-in administrators under that lock in the transaction that writes."""
+    from filament_kit.enterprise.store.repos import users as users_repo
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    b = users.create_user("boss2", "administrator", password=ADMIN_PW)
+    seen: list[tuple[str, int]] = []
+    real_lock, real_update = users_repo.lock_active_builtin_admins, users_repo.update_user
+
+    def lock(tx, **kw):
+        seen.append(("lock", id(tx)))
+        return real_lock(tx, **kw)
+
+    def update(tx, *args, **kw):
+        seen.append(("update", id(tx)))
+        return real_update(tx, *args, **kw)
+
+    monkeypatch.setattr(users_repo, "lock_active_builtin_admins", lock)
+    monkeypatch.setattr(users_repo, "update_user", update)
+    r = _call("enterprise_user_op", action="update", user_id=b["id"], active=False, code=CODE)
+    assert r.get("ok") is True, r
+    assert [k for k, _ in seen] == ["lock", "update"] and seen[0][1] == seen[1][1], seen
+
+
+# ---------------------------------------------------------------- nobody manages their own account (R11 add. 6)
+
+
+@pytest.mark.parametrize("who", ["administrator", "helpdesk"])
+def test_nobody_manages_their_own_account_through_user_management(enterprise_env, who):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    if who == "administrator":
+        users.create_user("boss2", "administrator", password=ADMIN_PW)    # not the last one
+        tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+        me = users.get_by_username("boss")
+    else:
+        tok = _role_user("helpdesk", {"enterprise.users": rbac.RW, "system.logs": rbac.RW}, "hd")
+        me = users.get_by_username("hd")
+    own = [
+        ("enterprise_user_op", {"action": "set_password", "user_id": me["id"], "password": "Own-new-passw0rd-11"}),
+        ("enterprise_user_op", {"action": "update", "user_id": me["id"], "role": "viewer"}),
+        ("enterprise_user_op", {"action": "update", "user_id": me["id"], "active": False}),
+        ("enterprise_user_op", {"action": "delete", "user_id": me["id"]}),
+        ("enterprise_mfa_reset", {"user_id": me["id"]}),
+        ("enterprise_enrol_code_issue", {"user_id": me["id"]}),
+    ]
+    for op, req in own:
+        r = _call(op, tok, **req)
+        assert r.get("ok") is False and r["status"] == 403 and r.get("code") == "own_account_self_service", (op, r)
+    assert users.get_by_username(me["username"])["role"] == me["role"]
+    # one's own display name is no security attribute; revoking one's own sessions stays allowed
+    assert _call("enterprise_user_op", tok, action="update", user_id=me["id"], display_name="Me").get("ok") is True
+    # the Setup Console route answers the same, with the catalogue code the page shows as text
+    r = _console(tok).post(f"/setup/api/enterprise/users/{me['id']}/password", headers=CONSOLE_ORIGIN,
+                           json={"password": "Own-new-passw0rd-11"})
+    assert r.status_code == 403 and r.json().get("code") == "own_account_self_service", r.text
+
+
+def test_own_sessions_may_still_be_revoked_and_root_still_recovers(enterprise_env, monkeypatch, capsys):
+    from filament_kit.enterprise import sessions as ent_sessions
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    other, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), mfa_satisfied=True)
+    sid = ent_sessions.validate_session(other, touch=False)["id"]
+    assert _call("session_seals_drop", tok, session_ids=[sid]).get("ok") is True
+    assert ent_sessions.validate_session(other, touch=False) is None
+    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: "Rootset-long-pass-2026")
+    rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "reset-password", "boss"])
+    assert rc == 0, err
+    assert _password_ok("boss", "Rootset-long-pass-2026")
+
+
+def test_the_own_account_text_is_in_every_catalogue():
+    import json as _json
+    root = Path(setup_helper.__file__).resolve().parents[2] / "strings"
+    for lang in ("en", "de", "ru"):
+        cat = _json.loads((root / f"{lang}.json").read_text(encoding="utf-8"))
+        assert cat.get("ent_own_account_self_service"), lang
+    assert setup_helper.OWN_ACCOUNT_CODE == "own_account_self_service"
 
 
 # ---------------------------------------------------------------- the setup-code grant

@@ -889,16 +889,20 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None, account: dic
 
 
 def clear_account_lockout(user_id: str, *, tx: Any) -> int:
-    """One account's counters, delays and markers cleared in root's helper write transaction `tx` (the root branch
-    of `clear_user_fails`), with no event of its own: the helper op that calls it (a password set, an MFA reset)
-    writes the one event for the whole change. Any other transaction is refused (PermissionDenied)."""
+    """The whole unlock of one account in root's helper write transaction `tx`: the helper's failure gate
+    (`identity.helper_attempt`, which only the helper writes) and the service-side counters, delays and markers (the
+    root branch of `clear_user_fails`), with no event of its own: the helper op that calls it (a password set, an MFA
+    reset) writes the one event for the whole change. Any other transaction is refused (PermissionDenied). The
+    service-side `api.account_unlock` is only the second half and never touches the helper's gate."""
     from .store.errors import PermissionDenied
+    from .store.repos import credentials as creds_repo
     from .store.repos import lockout as lockout_repo
 
     if tx is None or str(getattr(tx, "context_kind", "") or "") != "task" or not lockout_repo.is_helper_writer(tx):
         raise PermissionDenied("clearing one account's lockout here needs root's helper write transaction")
     keys = _account_counter_keys(tx, user_id, None)
-    removed = revoke_device_markers(user_id, tx=tx)
+    removed = creds_repo.helper_attempt_clear(tx, user_id)
+    removed += revoke_device_markers(user_id, tx=tx)
     removed += lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
     removed += lockout_repo.marker_delete_prefix(tx, _delay_marker_prefix(user_id))
     removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")

@@ -200,13 +200,25 @@ def _under_grant(env, names: tuple[str, ...]) -> None:
 
 
 # the routes whose code-authorised database work runs under the grant, after a root helper op
-CHANGE_ROUTES = [
-    ("sessions_revoke", f"/setup/api/enterprise/sessions/{SID}/revoke", {}, "session_seals_drop", ("revoke",)),
-]
+# the route that still writes under the grant (the LDAP pass's one write transaction), for the grant mechanics
+LDAP_ROUTE = "/setup/api/enterprise/ldap/sync"
+
+
+def _ldap_change(monkeypatch) -> None:
+    """The LDAP pass with a stand-in directory: its apply makes one recorded write in the transaction it is given."""
+    from filament_kit.enterprise.store.repos import sessions as sessions_repo
+
+    def fake_apply(pol, got, *, confirm=False, expected_gone=None, tx=None, credential=None):
+        sessions_repo.revoke(tx, SID)
+        return {"checked": 1, "gone": 0, "disabled": 0, "stopped": False, "removed": 0, "gone_ids": []}
+
+    monkeypatch.setattr(scheduler, "ldap_sync_check", lambda pol, *, credential=None: [])
+    monkeypatch.setattr(scheduler, "ldap_sync_apply", fake_apply)
 
 # account changes: the whole change (sessions, unlock, event) is the root helper op's one transaction, so the route
 # checks the grant and opens no write of its own (delegated administration writes: no second write per account)
 ACCOUNT_ROUTES = [
+    ("sessions_revoke", f"/setup/api/enterprise/sessions/{SID}/revoke", {}, "session_seals_drop"),
     ("users_update", f"/setup/api/enterprise/users/{UID}", {"active": False}, "enterprise_user_op"),
     ("users_password", f"/setup/api/enterprise/users/{UID}/password", {"password": "Zx9-long-pass-word-77"},
      "enterprise_user_op"),
@@ -215,12 +227,12 @@ ACCOUNT_ROUTES = [
 ]
 
 
-@pytest.mark.parametrize("name,path,extra,helper_op,db_calls", CHANGE_ROUTES, ids=[r[0] for r in CHANGE_ROUTES])
-def test_code_authorised_change_runs_under_the_setup_code_handle(env, name, path, extra, helper_op, db_calls):
+def test_code_authorised_change_runs_under_the_setup_code_handle(env, monkeypatch):
+    _ldap_change(monkeypatch)
     with TestClient(env.app) as client:
-        r = client.post(path, json={"code": CODE, **extra})
+        r = client.post(LDAP_ROUTE, json={"code": CODE})
     assert r.status_code == 200, r.text
-    assert helper_op in _ops(env)
+    db_calls = ("revoke",)
     # checked once on the read handle before the helper op, then the change on the write handle; both with this grant
     assert env.store.setup_code_opens("read") == [("read", "setup_code", _hash(GRANT))]
     assert env.store.setup_code_opens("write") == [("write", "setup_code", _hash(GRANT))]
@@ -255,19 +267,6 @@ def test_a_refused_grant_stops_an_account_change_before_the_helper(env, name, pa
     assert env.db == [] and env.store.setup_code_opens("write") == []
 
 
-@pytest.mark.parametrize("name,path,extra,helper_op,db_calls", CHANGE_ROUTES, ids=[r[0] for r in CHANGE_ROUTES])
-def test_refused_grant_stops_before_the_helper_changes_anything(env, name, path, extra, helper_op, db_calls):
-    env.store.valid = set()                               # lapsed in the database (or swept)
-    with TestClient(env.app) as client:
-        r = client.post(path, json={"code": CODE, **extra})
-    assert r.status_code == 401
-    assert r.json().get("field") == "code"
-    assert helper_op not in _ops(env)
-    assert env.db == []
-    assert env.store.setup_code_opens("write") == []
-    assert len(_denied(env)) == 1
-
-
 def test_non_admin_grant_stops_before_the_helper(env):
     env.admin_level = False
     with TestClient(env.app) as client:
@@ -278,10 +277,12 @@ def test_non_admin_grant_stops_before_the_helper(env):
     assert len(_denied(env)) == 1
 
 
-def test_database_refusal_inside_the_change_is_403_with_an_event(env):
+def test_database_refusal_inside_the_change_is_403_with_an_event(env, monkeypatch):
+    _ldap_change(monkeypatch)
     env.revoke_raises = PermissionDenied("not permitted")
+    env.raise_on = {"revoke"}
     with TestClient(env.app) as client:
-        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+        r = client.post(LDAP_ROUTE, json={"code": CODE})
     assert r.status_code == 403
     assert r.json().get("field") == "code"
     assert len(_denied(env)) == 1
@@ -318,13 +319,14 @@ def test_code_authorised_read_runs_under_the_setup_code_read_handle(env):
     assert env.store.other_handles() == []
 
 
-def test_multi_user_fallback_branch_uses_the_grant(env):
+def test_multi_user_fallback_branch_uses_the_grant(env, monkeypatch):
+    _ldap_change(monkeypatch)
     env.store.pub = PublicPolicyRow(version=1, toggles_on=frozenset(("multiuser_login", "setup_code_fallback",
                                                                      "local_accounts")),
                                     admins_local_only=False, active_admin_exists=False)   # fallback in effect
     with TestClient(env.app) as client:
         r1 = client.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
-        r2 = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+        r2 = client.post(LDAP_ROUTE, json={"code": CODE})
     assert r1.status_code == 200, r1.text
     assert r2.status_code == 200, r2.text
     assert [c for c in env.db if c[0] == "list_sessions"][0][1].kind == "setup_code"
@@ -332,10 +334,11 @@ def test_multi_user_fallback_branch_uses_the_grant(env):
     assert not _denied(env)
 
 
-def test_trusted_computer_cookie_path_uses_the_grant(env):
+def test_trusted_computer_cookie_path_uses_the_grant(env, monkeypatch):
+    _ldap_change(monkeypatch)
     with TestClient(env.app) as client:
         client.cookies.set(trusted.COOKIE, TRUST_TOKEN)
-        r = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={})
+        r = client.post(LDAP_ROUTE, json={})
     assert r.status_code == 200, r.text
     checks = [c for c in env.helper_calls if c.get("op") == "check"]
     assert checks and checks[0]["code"] == trusted.PREFIX + TRUST_TOKEN
@@ -343,13 +346,14 @@ def test_trusted_computer_cookie_path_uses_the_grant(env):
     _under_grant(env, ("revoke",))
 
 
-def test_grant_does_not_carry_over_to_a_second_request(env):
+def test_grant_does_not_carry_over_to_a_second_request(env, monkeypatch):
     # request 1 gets GRANT; request 2's check issues none (as under break-glass) while GRANT is still live in the
     # database: request 2 must not run on request 1's grant
     env.grants = [GRANT, None]
+    _ldap_change(monkeypatch)
     with TestClient(env.app) as client:
-        r1 = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
-        r2 = client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE})
+        r1 = client.post(LDAP_ROUTE, json={"code": CODE})
+        r2 = client.post(LDAP_ROUTE, json={"code": CODE})
     assert r1.status_code == 200, r1.text
     assert r2.status_code == 401
     assert len([c for c in env.db if c[0] == "revoke"]) == 1
@@ -358,12 +362,13 @@ def test_grant_does_not_carry_over_to_a_second_request(env):
     assert setup_page.current_setup_code_grant() == ""
 
 
-def test_each_request_uses_its_own_grant(env):
+def test_each_request_uses_its_own_grant(env, monkeypatch):
     env.grants = [GRANT, GRANT_2]
     env.store.valid = {_hash(GRANT), _hash(GRANT_2)}
+    _ldap_change(monkeypatch)
     with TestClient(env.app) as client:
-        assert client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE}).status_code == 200
-        assert client.post(f"/setup/api/enterprise/sessions/{SID}/revoke", json={"code": CODE}).status_code == 200
+        assert client.post(LDAP_ROUTE, json={"code": CODE}).status_code == 200
+        assert client.post(LDAP_ROUTE, json={"code": CODE}).status_code == 200
     assert [o[2] for o in env.store.setup_code_opens("write")] == [_hash(GRANT), _hash(GRANT_2)]
 
 

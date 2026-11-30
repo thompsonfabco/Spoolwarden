@@ -512,3 +512,10 @@ def helper_attempt_refund(tx: Tx, attempt_id: int) -> None:
         "UPDATE identity.helper_attempt SET refunded = true WHERE id = %s",
         (attempt_id,),
     )
+
+
+def helper_attempt_clear(tx: Tx, user_id: str) -> int:
+    """One account's helper failure gate cleared (an administrator's unlock, in the helper op that makes it). Only
+    the helper writes `identity.helper_attempt`. Handle: HW."""
+    tx.cur.execute("DELETE FROM identity.helper_attempt WHERE user_id = %s", (user_id,))
+    return int(tx.cur.rowcount)
