@@ -190,7 +190,9 @@ def test_the_web_units_feed_reads_in_its_device_context(spoolman_url, contexts):
     assert contexts and set(contexts) == {"device"}, contexts
 
 
-def test_the_store_shows_security_events_to_a_device_context_only_at_auditor_level():
+def test_the_store_never_shows_security_events_to_a_device_context():
+    """RF-043: a device context never reaches the auditor tier, not even when its device role holds enterprise.audit
+    read; it sees the other events only."""
     _audit_events()
     forged = audit_read.decide({"role": "administrator"}, caller=audit_read.caller("device", "web_role"))
     kinds = [e["kind"] for e in events.read(since=0, limit=1000, audit=forged)["events"]]
@@ -201,7 +203,7 @@ def test_the_store_shows_security_events_to_a_device_context_only_at_auditor_lev
     pol["devices"]["web_role"] = "web-audit"
     policy.save_policy(pol)
     kinds = [e["kind"] for e in events.read(since=0, limit=1000, audit=forged)["events"]]
-    assert set(SECURITY) <= set(kinds), kinds
+    assert "spool.moved" in kinds and not set(kinds) & set(SECURITY), kinds     # the audit right does not count
 
 
 # ---------------------------------------------------------------- the phone web app, a user signed in

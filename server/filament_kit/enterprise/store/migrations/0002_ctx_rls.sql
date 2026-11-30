@@ -28,18 +28,13 @@ SET search_path = pg_catalog, pg_temp AS $$
     FROM ctx.key k
 $$;
 
--- This transaction's virtual transaction id (the lock every transaction holds on its own id). It goes into the MAC,
--- not the stored text: a context saved in one transaction never verifies in another, whatever the clock does.
+-- This transaction's id (64-bit, never reused in a cluster's life; NULL until one is assigned). ctx._set assigns one
+-- (a read-only transaction may hold one), and it goes into the MAC, not the stored text: a context saved in one
+-- transaction never verifies in another, whatever the clock does. A read costs no lock-table scan.
 CREATE FUNCTION ctx._txn() RETURNS text
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp AS $$
-  SELECT l.virtualxid
-    FROM pg_catalog.pg_locks l
-   WHERE l.locktype = 'virtualxid'
-     AND l.pid = pg_backend_pid()
-     AND l.mode = 'ExclusiveLock'
-     AND l.granted
-   LIMIT 1
+  SELECT pg_current_xact_id_if_assigned()::text
 $$;
 
 CREATE FUNCTION ctx._set(
@@ -57,8 +52,14 @@ SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   body text;
   mac bytea;
-  txn text := ctx._txn();
+  txn text;
 BEGIN
+  -- a read-only transaction now ends with a commit record: it has nothing else to make durable, so it need not wait
+  IF current_setting('transaction_read_only') = 'on' THEN
+    PERFORM set_config('synchronous_commit', 'off', true);
+  END IF;
+  PERFORM pg_current_xact_id();
+  txn := ctx._txn();
   IF txn IS NULL THEN
     RAISE EXCEPTION 'no transaction id for the context' USING ERRCODE = '55000';
   END IF;
@@ -147,8 +148,10 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE
     WHEN p IS NULL OR p[9] = '1' THEN false
     WHEN p[2] = 'setup_code' THEN p[8] = '1'
+    -- the built-in administrator role, never admin-class alone: a custom role reads through its manager scopes
     WHEN p[2] IN ('user', 'service_account') THEN
-      EXISTS (SELECT 1 FROM policy.role r WHERE r.id = p[4] AND r.admin_class)
+      p[4] = 'administrator'
+      AND EXISTS (SELECT 1 FROM policy.role r WHERE r.id = p[4] AND r.builtin)
       AND p[5]::smallint >= coalesce(d.admin_min_aal, 1::smallint)
     ELSE false
   END
