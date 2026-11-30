@@ -5356,6 +5356,8 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
                "enterprise_sso_status",           # one boolean: is a SCIM token set (asked on every SSO page load)
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
+# the ones of the base install; every other one is Enterprise's and is refused while the module is off
+BASE_NO_CODE_OPS = ("trust_status", "backup_last")
 
 
 def _with_events(reply: dict) -> dict:
@@ -5482,6 +5484,9 @@ def _handle(req) -> dict:
         with demo.real_paths():
             if op not in NO_CODE_OPS:
                 _access(req)
+            elif op not in BASE_NO_CODE_OPS and not _is_enterprise_request():
+                # an Enterprise op without the code: with the module off it never reaches the store (J10)
+                raise Refused(409, "the Enterprise module is turned off on this Hub", code="module_off")
             if op in LOCKED_OPS:
                 with _job_lock():
                     reply = {"ok": True, "status": 200, **OPS[op](req)}

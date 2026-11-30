@@ -234,8 +234,19 @@ def serve_options(cfg: dict, etc) -> dict:
     }
     if "enterprise" in modules.enabled(cfg):
         from . import enterprise
-        if enterprise.policy.get_toggles().get("mtls_enabled"):
-            ca_path = etc / "enterprise" / "mtls_ca.pem"
+        from .enterprise.store.errors import StoreUnavailable
+        ca_path = etc / "enterprise" / "mtls_ca.pem"
+        try:
+            mtls = enterprise.policy.get_toggles().get("mtls_enabled")
+        except StoreUnavailable as exc:
+            # the base functions run with the database down (design 10.1): the server starts, and asks for client
+            # certificates wherever they could be on (mTLS cannot be turned on without the Enterprise CA)
+            mtls = ca_path.is_file()
+            log.warning("The Enterprise database is unavailable (%s); starting with client certificates %s", exc,
+                        "required (the Enterprise CA is installed)" if mtls else "off (no Enterprise CA)")
+            from .enterprise.auth import signin
+            signin._note_store_state(True, str(getattr(exc, "reason", "") or ""))
+        if mtls:
             if not ca_path.is_file():
                 raise RuntimeError("mtls_enabled is True but etc/enterprise/mtls_ca.pem is missing")
             # mTLS requires client certs on the HTTPS port; internal loopback health checks use etc/enterprise/mtls_client.pem when present

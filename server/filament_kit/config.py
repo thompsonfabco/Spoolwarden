@@ -353,8 +353,15 @@ def _save_lock(etc_dir: Path):
 
 def _audit_module_off(cfg: dict) -> None:
     """Switching the Enterprise module off while SIEM forwarding is on: the notice goes to the SIEM before the
-    configuration is saved (afterwards nothing forwards). Every path that changes the modules saves through here."""
-    before = load()
+    configuration is saved (afterwards nothing forwards). Every path that changes the modules saves through here.
+    Settings that cannot be read give no notice: the save goes on, and sets the damaged file aside."""
+    try:
+        before = load()
+    except (ValueError, OSError):
+        import logging
+        logging.getLogger("filament_kit.config").warning(
+            "the settings could not be read before saving; no SIEM notice for a module change")
+        return
     if not (before.get("modules") or {}).get("enterprise"):
         return                                     # Enterprise was already off: never open the database store
     try:
