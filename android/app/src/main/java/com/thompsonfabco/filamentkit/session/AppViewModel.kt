@@ -23,8 +23,6 @@ import com.thompsonfabco.filamentkit.ui.add.AddFlows
 import com.thompsonfabco.filamentkit.ui.add.IntakeApi
 import com.thompsonfabco.filamentkit.net.Discovery
 import com.thompsonfabco.filamentkit.net.LocalNetwork
-import com.thompsonfabco.filamentkit.net.forgetHub
-import com.thompsonfabco.filamentkit.net.revokeOnHub
 import com.thompsonfabco.filamentkit.ui.theme.Appearance
 import com.thompsonfabco.filamentkit.ui.theme.Look
 import com.thompsonfabco.filamentkit.ui.spool.LoadGate
@@ -80,30 +78,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** This phone's own security rows: the two update switches (Settings > Updates). */
     val appSecurity = AppSecurityPrefs.create(app)
 
-    /**
-     * The update checker: tries the paired Hub first and falls back to GitHub Releases while "Use GitHub when the Hub
-     * can't answer" is on; checks by itself while "Look for app updates by itself" is on. Both are read at each check.
-     */
+    /** The update checker ([appUpdater]), with this phone's two update switches. */
     val updater: Updater = ViewModelProvider(
         updaterStore,
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = Updater(
-                source = HubOrGitHubSource(
-                    hub = { session.api.value?.let(UpdateSource::of) },
-                    withGitHub = FallbackUpdateSource(
-                        hub = { session.api.value?.let(UpdateSource::of) },
-                        github = GitHubUpdateSource(),
-                    ),
-                    useGitHub = appSecurity::usesGitHub,
-                ),
-                installer = ApkInstaller(app),
-                currentVersion = BuildConfig.VERSION_CODE,
-                apkFile = File(app.cacheDir, "updates/filament-kit.apk"),
-                onProblem = router::report,
-                words = { app.getString(it.text) },
-                autoCheck = appSecurity::checksByItself,
-            ) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                appUpdater(app, appSecurity, hub = { session.api.value?.let(UpdateSource::of) }, onProblem = router::report) as T
         },
     )[Updater::class.java]
 
@@ -278,13 +259,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun forget(then: () -> Unit) {
         viewModelScope.launch {
             forgetGate.run {
-                forgetHub(
-                    revoke = {
-                        session.api.value?.let {
-                            router.ignoreToken(router.currentToken?.invoke())
-                            revokeOnHub(it, session.baseUrl())
-                        }
-                    },
+                forgetSteps(
+                    api = session.api.value,
+                    baseUrl = session::baseUrl,
+                    ignore = { router.ignoreToken(router.currentToken?.invoke()) },
                     clearLocal = {
                         // nothing of the old Hub stays: the watching service stops with it
                         alertsStore.setOn(false)
@@ -299,3 +277,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/**
+ * The app's update checker, wired to this phone's two update switches ([prefs]): the paired Hub ([hub]) first and
+ * GitHub Releases ([github]) after it while "Use GitHub when the Hub can't answer" is on, the Hub alone while it is off;
+ * checks by itself while "Look for app updates by itself" is on. Both are read at each check.
+ */
+internal fun appUpdater(
+    app: Application,
+    prefs: AppSecurityPrefs,
+    hub: () -> UpdateSource?,
+    onProblem: (Throwable) -> Unit,
+    github: UpdateSource = GitHubUpdateSource(),
+): Updater = Updater(
+    source = HubOrGitHubSource(
+        hub = hub,
+        withGitHub = FallbackUpdateSource(hub = hub, github = github),
+        useGitHub = prefs::usesGitHub,
+    ),
+    installer = ApkInstaller(app),
+    currentVersion = BuildConfig.VERSION_CODE,
+    apkFile = File(app.cacheDir, "updates/filament-kit.apk"),
+    onProblem = onProblem,
+    words = { app.getString(it.text) },
+    autoCheck = prefs::checksByItself,
+)

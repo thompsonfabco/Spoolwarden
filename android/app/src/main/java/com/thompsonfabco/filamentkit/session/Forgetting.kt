@@ -1,5 +1,8 @@
 package com.thompsonfabco.filamentkit.session
 
+import com.thompsonfabco.filamentkit.net.Api
+import com.thompsonfabco.filamentkit.net.forgetHub
+import com.thompsonfabco.filamentkit.net.revokeOnHub
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,3 +34,24 @@ fun PairRouter.ignoreToken(token: String?) {
     val current = currentToken ?: return
     currentToken = { current()?.takeIf { it != token } }
 }
+
+/**
+ * Forget Hub as Settings runs it: with a Hub paired ([api]), the current token's 401s are marked stale first ([ignore]),
+ * then the Hub is asked to revoke it ([revoke], within its own time limit); then [clearLocal] forgets the Hub on this
+ * phone, also when the Hub refused, could not be reached or [revoke] threw. With no Hub paired only [clearLocal] runs.
+ */
+internal suspend fun forgetSteps(
+    api: Api?,
+    baseUrl: () -> String,
+    ignore: () -> Unit,
+    clearLocal: suspend () -> Unit,
+    revoke: suspend (Api, String) -> Boolean = { a, url -> revokeOnHub(a, url) },
+) = forgetHub(
+    revoke = {
+        if (api != null) {
+            ignore()
+            revoke(api, baseUrl())
+        }
+    },
+    clearLocal = clearLocal,
+)

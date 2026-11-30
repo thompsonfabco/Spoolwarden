@@ -174,6 +174,51 @@ class GitHubUpdateSourceTest {
         assertNull(info.apkVersion)
     }
 
+    /** Serves [bytes] at [path] and counts the requests for it. */
+    private fun serveCounted(path: String, bytes: ByteArray): () -> Int {
+        var hits = 0
+        server.createContext(path) { ex ->
+            hits++
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        return { hits }
+    }
+
+    private suspend fun assertNoUpdateAndNoDownload(source: GitHubUpdateSource, apkHits: () -> Int) {
+        val info = source.info()
+        assertEquals("0.6.12", info.version)
+        assertNull("not offered", info.apkVersion)
+        val out = File(tempDir, "unchecked.apk")
+        try {
+            source.downloadApk(out) { _, _ -> }
+            fail("Expected ApiError(not_found)")
+        } catch (e: ApiError) {
+            assertEquals("not_found", e.code)
+        }
+        assertFalse(out.exists())
+        assertEquals("the APK is never fetched", 0, apkHits())
+    }
+
+    @Test
+    fun aReleaseWithoutSha256SumsIsNoUpdateAndIsNeverDownloaded() = runBlocking {
+        serveJson("/repos/thompsonfabco/Spoolwarden/releases/latest", releaseJson("v0.6.12", sumsHash = null))
+        val apkHits = serveCounted("/assets/spoolwarden.apk", "unchecked-apk".toByteArray())
+
+        assertNoUpdateAndNoDownload(GitHubUpdateSource(apiBase = baseUrl, allowInsecureForTests = true), apkHits)
+    }
+
+    @Test
+    fun aSha256SumsWithoutTheApksLineIsNoUpdateAndIsNeverDownloaded() = runBlocking {
+        val apkBytes = "unlisted-apk".toByteArray()
+        serveJson("/repos/thompsonfabco/Spoolwarden/releases/latest", releaseJson("v0.6.12", sumsHash = "x"))
+        val apkHits = serveCounted("/assets/spoolwarden.apk", apkBytes)
+        // a line for another file only (the old APK name is not the asset this release offers)
+        serveBytes("/assets/SHA256SUMS", "${sha256(apkBytes)}  filament-kit.apk\n${sha256(apkBytes)}  other.zip\n".toByteArray(), "text/plain")
+
+        assertNoUpdateAndNoDownload(GitHubUpdateSource(apiBase = baseUrl, allowInsecureForTests = true), apkHits)
+    }
+
     @Test
     fun fallbackUsesHubWhenHubSucceeds() = runBlocking {
         var hubDownloads = 0

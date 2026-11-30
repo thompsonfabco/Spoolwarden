@@ -22,7 +22,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** Checks and downloads app releases directly from GitHub Releases. */
+/**
+ * Checks and downloads app releases directly from GitHub Releases. A release is offered only when its SHA256SUMS lists
+ * the APK: without that line the APK could not be checked, so such a release counts as no update and is never fetched.
+ */
 class GitHubUpdateSource(
     private val client: OkHttpClient = defaultClient(),
     private val repo: String = "thompsonfabco/Spoolwarden",
@@ -32,8 +35,7 @@ class GitHubUpdateSource(
     override val isGitHub: Boolean = true
 
     @Volatile private var latestApkUrl: String? = null
-    @Volatile private var latestApkName: String? = null
-    @Volatile private var latestSumsUrl: String? = null
+    @Volatile private var latestSha256: String? = null
 
     override suspend fun info(): ServerInfo = withContext(Dispatchers.IO) {
         val url = "${apiBase.trimEnd('/')}/repos/$repo/releases/latest"
@@ -86,11 +88,13 @@ class GitHubUpdateSource(
             }
         }
         val apkName = APK_ASSET_NAMES.firstOrNull { it in apkUrls }
-        val apkUrl = apkName?.let { apkUrls[it] }
+        val sums = sumsUrl
+        // the APK's checksum from SHA256SUMS; no SHA256SUMS, or none for this APK: no update
+        val sha256 = if (apkName != null && sums != null) fetchExpectedSha256(sums, apkName) else null
+        val apkUrl = apkName?.let { apkUrls[it] }?.takeIf { sha256 != null }
 
         latestApkUrl = apkUrl
-        latestApkName = apkName
-        latestSumsUrl = sumsUrl
+        latestSha256 = sha256
 
         ServerInfo(
             name = "GitHub",
@@ -104,10 +108,10 @@ class GitHubUpdateSource(
         val apkUrl = latestApkUrl ?: run {
             info()
             latestApkUrl
-        } ?: throw ApiError(404, "not_found", "No APK asset in latest GitHub release")
+        } ?: throw ApiError(404, "not_found", "No APK with a SHA256SUMS line in latest GitHub release")
 
-        val apkName = latestApkName ?: APK_ASSET_NAMES.first()
-        val expectedHash = latestSumsUrl?.let { fetchExpectedSha256(it, apkName) }
+        val expectedHash = latestSha256
+            ?: throw ApiError(404, "not_found", "No SHA256SUMS line for the APK in latest GitHub release")
         val part = File(to.parentFile, "${to.name}.part")
         try {
             withContext(Dispatchers.IO) {
@@ -158,7 +162,7 @@ class GitHubUpdateSource(
                     throw ApiError(0, "offline", e.message ?: "Could not reach GitHub")
                 }
 
-                if (expectedHash != null && computedHash.lowercase(Locale.ROOT) != expectedHash.lowercase(Locale.ROOT)) {
+                if (computedHash.lowercase(Locale.ROOT) != expectedHash.lowercase(Locale.ROOT)) {
                     throw ApiError(0, "damaged", "APK checksum mismatch")
                 }
 

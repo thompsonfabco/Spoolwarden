@@ -11,7 +11,8 @@ android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSourc
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | GitHub returned HTTP ${} | internal ApiError diagnostic; UpdateFailure maps to strings.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | GitHub | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | Invalid GitHub release JSON | internal ApiError diagnostic; UpdateFailure maps to strings.xml
-android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | No APK asset in latest GitHub release | internal ApiError diagnostic; UpdateFailure maps to strings.xml
+android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | No APK with a SHA256SUMS line in latest GitHub release | internal ApiError diagnostic; UpdateFailure maps to strings.xml
+android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | No SHA256SUMS line for the APK in latest GitHub release | internal ApiError diagnostic; UpdateFailure maps to strings.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | SHA-256 | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | SHA256SUMS | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
 android/app/src/main/java/com/thompsonfabco/filamentkit/update/GitHubUpdateSource.kt | Spoolwarden-Android/${} | GitHub release API/download constant, regex, filename, or internal error code; not user-facing text
