@@ -343,8 +343,7 @@ def test_a_backups_rw_role_may_restore_only_a_zip_without_an_enterprise_dump(ent
     with pytest.raises(setup_helper.Refused) as e:
         _restore(tok, sha)
     assert e.value.status == 403
-    sha = _pin_restore(monkeypatch, enterprise_dump=False)
-    assert _restore(tok, sha) is None
+    # the zip without a dump that keeps Enterprise is allowed: test_a_restore_that_leaves_enterprise_off_... (real zips)
     with pytest.raises(setup_helper.Refused):                 # a hash that is not the pinned upload's: fail closed
         _restore(tok, "0" * 64)
 
@@ -436,6 +435,241 @@ def test_no_authorization_branch_in_the_helper_asks_admin_class():
                     assert not (names_in(arg) & caller_names), f"admin-class asked of the caller (line {node.lineno})"
                     assert not (isinstance(arg, ast.Attribute) and arg.attr == "role_id"
                                 and isinstance(arg.value, ast.Name) and arg.value.id == "row"), node.lineno
+
+
+# ---------------------------------------------------------------- the two op lists (administrator op-lists ruling)
+
+# (op, request) for every operation the ruling names as the built-in administrator's
+_BUILTIN_LIST = [
+    ("job", {"name": "restore"}),                                   # with no readable pinned dump: fail closed
+    ("module", {"name": "enterprise", "on": False}),
+    ("enterprise_policy_set", {"toggles": {"multiuser_login": False}}),
+    ("enterprise_policy_set", {"sessions": {"browser_idle_s": 600}}),
+    ("enterprise_secret_set", {"name": "scim_token", "value": "x"}),   # the SCIM token rotation
+    ("enterprise_secret_set", {"name": "ldap_bind_pw", "value": "x"}),
+    ("enterprise_saml_sp_key", {}),
+    ("cert_upload", {}), ("cert_ca_bundle", {}), ("cert_csr", {}), ("cert_renew_self", {}), ("cert_acme_renew", {}),
+    ("key_set", {}), ("key_remove", {}), ("passphrase_set", {}),
+    ("restore_pin", {}), ("restore_password", {}), ("restore_forget", {}),
+    ("backup_password_set", {}), ("backup_password_remove", {}), ("backup_open", {}),
+    ("trust_add", {}), ("trust_enabled", {}), ("trust_revoke", {}), ("trust_revoke_all", {}),
+    ("enterprise_ldap_claim", {}),
+    ("session_seals_drop", {"all": True}), ("enterprise_sessions_revoke_all", {}),
+    ("enterprise_user_op", {"action": "create", "role": "administrator"}),
+    ("enterprise_user_op", {"action": "update", "role": "administrator"}),
+    ("enterprise_role_op", {"action": "update", "id": "administrator"}),
+    ("enterprise_role_op", {"action": "delete", "id": "administrator"}),
+    ("enterprise_service_account_op", {"action": "create", "role": "administrator"}),
+]
+
+# (op, request) for the delegated list: plain RBAC, the subset rules and the recent-proof window
+_DELEGATED_LIST = [
+    ("enterprise_user_op", {"action": "create", "role": "viewer"}),
+    ("enterprise_user_op", {"action": "update", "role": "operator"}),
+    ("enterprise_role_op", {"action": "create", "id": "custom-x"}),
+    ("enterprise_service_account_op", {"action": "create", "role": "viewer"}),
+    ("enterprise_mfa_reset", {}),
+    ("enterprise_enrol_code_issue", {}),
+    ("session_seals_drop", {"session_ids": ["s1"]}),
+    ("enterprise_ldap_sync_op", {"action": "apply"}),
+]
+
+
+def _builtin_gate(op: str, req: dict) -> bool:
+    """The predicate an op is held to: the built-in administrator (break-glass class, or `_enterprise_requires_admin`)."""
+    return op in setup_helper._BREAK_GLASS_OPS or setup_helper._enterprise_requires_admin(op, req)
+
+
+def test_every_op_on_the_builtin_administrator_list_uses_that_predicate(enterprise_env):
+    _multiuser()
+    for op, req in _BUILTIN_LIST:
+        assert _builtin_gate(op, dict(req)), (op, req)
+        # and the fresh proof, or the code (break-glass and code-always ops always take the code)
+        assert (setup_helper._needs_fresh_proof(op, dict(req)) or op in setup_helper._BREAK_GLASS_OPS
+                or op in setup_helper._CODE_ALWAYS_OPS or op == "job"), (op, req)
+
+
+def test_every_op_on_the_delegated_list_is_plain_rbac_with_the_window(enterprise_env):
+    _multiuser()
+    for op, req in _DELEGATED_LIST:
+        assert not _builtin_gate(op, dict(req)), (op, req)
+        assert op in setup_helper._ENTERPRISE_OP_PERMS, op                       # an RBAC function decides
+        assert setup_helper._needs_fresh_proof(op, dict(req)), (op, req)        # and the window
+    assert setup_helper._ENTERPRISE_OP_PERMS["enterprise_ldap_sync_op"] == ("enterprise.sso", setup_helper._RW)
+    assert "enterprise_factor_revoke" in setup_helper._FRESH_PROOF_OPS                 # other users' factors: RBAC
+    noncritical = [k for k in policy.TOGGLE_KEYS if k not in setup_helper._SECURITY_CRITICAL_TOGGLES]
+    for key in noncritical:
+        cur = bool(policy.get_toggles().get(key))
+        assert not _builtin_gate("enterprise_policy_set", {"toggles": {key: not cur}}), key
+
+
+def test_a_role_with_every_permission_cannot_hand_out_the_administrator_role(enterprise_env):
+    """The subset route: a custom role holding every permission passes the subset rule against `administrator`;
+    creating an account with, assigning, or editing the built-in administrator role is still refused."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    every = {fn: rbac.RW for fns in rbac.SECTIONS.values() for fn in fns}
+    tok = _role_user("everything", every, "ev")
+    assert setup_helper._pg_role_is_subset("administrator", "everything")
+    r = _call("enterprise_user_op", tok, action="create", username="mallory", role="administrator",
+              password="Mallory-long-pass-1234")
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert users.get_by_username("mallory") is None
+    users.create_user("victim", "viewer", password=OPS_PW)
+    r = _call("enterprise_user_op", tok, action="update", username="victim", role="administrator")
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert users.get_by_username("victim")["role"] == "viewer"
+    r = _call("enterprise_role_op", tok, action="update", id="administrator", sections={"spools": 0})
+    assert r.get("ok") is False and r["status"] == 403, r
+    boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    r = _call("enterprise_user_op", boss_tok, action="update", username="victim", role="administrator")
+    assert r.get("ok") is True, r
+
+
+def test_connector_approval_is_devices_paired_rw_and_the_subset_of_the_web_role(enterprise_env):
+    """Connector approval: plain RBAC (devices.paired RW) and the approver holds every permission of the web unit's
+    device role; the built-in administrator is not required, and admin-class alone is not enough."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    web_role = policy.load_policy()["devices"]["web_role"]
+    web_perms = dict(rbac.effective_permissions(web_role))
+    approver_fns = {fn: lvl for fn, lvl in web_perms.items() if lvl}
+    approver_fns["devices.paired"] = rbac.RW
+    rbac.create_role("pairer", "Pairer", sections={}, functions=approver_fns)
+    rbac.create_role("paironly", "Pair only", sections={}, functions={"devices.paired": rbac.RW})
+    rbac.create_role("ssoadmin", "SSO admin", sections={}, functions={"enterprise.sso": rbac.RW})
+    ids = {}
+    for name, role in (("p1", "pairer"), ("p2", "paironly"), ("p3", "ssoadmin"), ("p4", "viewer")):
+        ids[name] = users.create_user(name, role, password=OPS_PW)["id"]
+    check = setup_helper._enterprise_approver_check
+    assert check({"user_id": ids["p1"]}) == {"approver": True}                  # devices.paired RW + subset
+    if any(lvl for fn, lvl in web_perms.items() if fn != "devices.paired"):
+        assert check({"user_id": ids["p2"]}) == {"approver": False}             # lacks the web role's permissions
+    assert rbac.is_admin_role("ssoadmin") and check({"user_id": ids["p3"]}) == {"approver": False}
+    assert check({"user_id": ids["p4"]}) == {"approver": False}
+    assert check({"user_id": users.get_by_username("boss")["id"]}) == {"approver": True}
+
+
+def test_the_web_unit_reads_the_approval_as_devices_paired_rw(enterprise_env):
+    from filament_kit.web import app as web_app
+    rbac.create_role("paironly", "Pair only", sections={}, functions={"devices.paired": rbac.RW})
+    pairer = users.create_user("pw1", "paironly", password=OPS_PW)
+    viewer = users.create_user("pw2", "viewer", password=OPS_PW)
+    tok_p, _ = enterprise_seal.mint_test_session(pairer)
+    tok_v, _ = enterprise_seal.mint_test_session(viewer)
+    assert web_app._approval_session_status(tok_p)[0] is True
+    assert web_app._approval_session_status(tok_v)[0] is False
+
+
+# ---------------------------------------------------------------- the last built-in administrator
+
+
+def test_the_last_builtin_administrator_cannot_be_demoted_disabled_or_deleted(enterprise_env):
+    """An admin-class custom role in use (system.logs RW only) no longer counts: the last active built-in
+    administrator stays, so the built-in-only ops keep an account that can run them."""
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    _role_user("logsrw", {"system.logs": rbac.RW}, "logs")
+    assert rbac.is_admin_role("logsrw")
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    for change in ({"role": "operator"}, {"active": False}):
+        r = _call("enterprise_user_op", tok, action="update", user_id=boss["id"], **change)
+        assert r.get("ok") is False and r["status"] == 400 and "built-in administrator" in r.get("error", ""), r
+    r = _call("enterprise_user_op", tok, action="delete", user_id=boss["id"])
+    assert r.get("ok") is False and r["status"] == 400, r
+    assert users.get_by_username("boss")["role"] == "administrator"
+    # with a second built-in administrator, one of them may go
+    second = users.create_user("boss2", "administrator", password=ADMIN_PW)
+    r = _call("enterprise_user_op", tok, action="update", user_id=second["id"], role="operator")
+    assert r.get("ok") is True, r
+
+
+def test_the_root_command_line_still_recovers_a_hub_with_no_builtin_administrator(enterprise_env, monkeypatch,
+                                                                                    capsys):
+    from filament_kit.enterprise.store.repos import users as users_repo
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("logs", "operator", password=OPS_PW)
+    with get_store("helper").write.helper() as tx:                 # however it happened (an older build, SQL)
+        users_repo.update_user(tx, boss["id"], role_id="operator")
+    with get_store("helper").read.helper() as rtx:
+        assert users_repo.count_active_admins(rtx, builtin_only=True) == 0
+    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: "Saviour-long-pass-2026")
+    rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "create-admin", "rescue"])
+    assert rc == 0, err
+    assert users.get_by_username("rescue")["role"] == "administrator"
+    with get_store("helper").read.helper() as rtx:
+        assert users_repo.count_active_admins(rtx, builtin_only=True) == 1
+
+
+# ---------------------------------------------------------------- a restore whose result drops Enterprise
+
+BACKUP_PW = "Backup-pass-long-991"
+
+
+def _real_zip(enterprise_env, monkeypatch, *, keeps_enterprise: bool, encrypted: bool) -> Path:
+    """A real backup zip made by backup.create, whose settings do (or do not) keep the Enterprise module. No
+    Enterprise dump is written (building one needs pg_dump): these are the no-dump zips the gate must still read."""
+    import sqlite3
+    from filament_kit import backup
+    db = enterprise_env / "spoolman" / "spoolman.db"
+    if not db.exists():
+        db.parent.mkdir(exist_ok=True)
+        con = sqlite3.connect(db)
+        con.execute("create table spool (id integer)")
+        con.commit()
+        con.close()
+    monkeypatch.setenv("FK_SPOOLMAN_DB", str(db))
+    monkeypatch.setattr(backup, "_enterprise_dump", lambda w, scratch: None)
+    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    here = config.load()
+    config.save({**here, "modules": {"server": True, **({"enterprise": True} if keeps_enterprise else {})}})
+    out_dir = enterprise_env / ("zips-enc" if encrypted else "zips")
+    z = backup.create(out_dir, password=BACKUP_PW if (encrypted or keeps_enterprise) else None)
+    config.save(here)
+    if keeps_enterprise and not encrypted:                          # a plain copy of the same backup
+        from filament_kit import backup_io as bio
+        plain = out_dir / "plain.zip"
+        bio.decrypt_file(z, plain, BACKUP_PW)
+        z = plain
+    return z
+
+
+def _pin_real(zip_path: Path, *, encrypted: bool) -> str:
+    from filament_kit import backup
+    p = backup.pending()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(zip_path.read_bytes())
+    if encrypted:
+        backup._write_pending_password(BACKUP_PW)
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_a_restore_that_leaves_enterprise_off_is_the_builtin_administrators(enterprise_env, monkeypatch, encrypted):
+    """The second refute's run: a no-dump zip whose settings leave Enterprise out, on an Enterprise-on Hub, with only
+    system.backups RW and the setup code. The restore would replace the settings and run `modules apply`, switching
+    Enterprise off, so it is refused; a no-dump zip that keeps Enterprise is the backups role's."""
+    rbac.create_role("backupop", "Backup operator", {}, {"system.backups": rbac.RW})
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("ops", "backupop", password=OPS_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("ops", OPS_PW)
+    drops = _real_zip(enterprise_env, monkeypatch, keeps_enterprise=False, encrypted=encrypted)
+    sha = _pin_real(drops, encrypted=encrypted)
+    with pytest.raises(setup_helper.Refused) as e:
+        _restore(tok, sha)
+    assert e.value.status == 403
+    keeps = _real_zip(enterprise_env, monkeypatch, keeps_enterprise=True, encrypted=encrypted)
+    sha = _pin_real(keeps, encrypted=encrypted)
+    assert _restore(tok, sha) is None
+    boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    sha = _pin_real(drops, encrypted=encrypted)
+    assert _restore(boss_tok, sha) is None
+    if encrypted:                                                   # the pinned password gone: unreadable, refused
+        from filament_kit import backup
+        (backup.backups_dir() / backup.PENDING_PASSWORD).unlink()
+        sha = _pin_real(keeps, encrypted=False)
+        with pytest.raises(setup_helper.Refused):
+            _restore(tok, sha)
 
 
 # ---------------------------------------------------------------- the setup-code grant
