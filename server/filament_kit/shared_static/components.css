@@ -502,8 +502,7 @@ dialog>.detail .detail__body{grid-template-columns:minmax(0,1fr)}
 :root[data-look="workbench"] .coll__cell[data-prio="3"]{display:none}
 :root[data-look="workbench"] .coll__cell[data-col="go"]{display:none}
 :root[data-look="workbench"] .coll__cell[data-col="title"]{flex:1;min-width:0}
-/* a header cell holds a sort button, which cannot shrink: it wraps to the next line whole, never past the edge */
-:root[data-look="workbench"] .coll__head .coll__cell[data-col="title"]{flex:none;max-width:100%}
+:root[data-look="workbench"] .coll__head [data-col="title"]{flex:none;max-width:100%}
 :root[data-look="workbench"] .coll__item .coll__cell:not([data-col="expand"]):not([data-col="title"]):not([data-col="status"]):not([data-col="select"]):not([data-col="visual"]){width:100%}
 :root[data-look="workbench"] .coll__cell[data-col="actions"]{display:flex;flex-wrap:wrap;gap:var(--s2);justify-content:flex-start}
 :root[data-look="workbench"] .coll__key{display:inline;color:var(--muted)}
