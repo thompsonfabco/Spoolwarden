@@ -157,6 +157,12 @@ whether a phishing-resistant factor was used (`phishing_resistant`), and `auth_t
   `aal` or freshness window, the Hub returns HTTP `403` with `{"error": "step_up_required", ...}` and the user completes
   an in-session second-factor check through the root helper (`enterprise_factor_step_up`), which can only raise assurance
   upward.
+- Directory and SSO accounts meet the same floors on the Kit API, the Hub page and the phone web app. A SAML or OIDC
+  session is `aal 2` when the identity provider reports a multi-factor method (`amr` `mfa`, `otp`, `hwk`, `swk` or
+  `sc`) or its `acr` / `AuthnContextClassRef` is listed in policy `sso.mfa_contexts`; freshness comes from signing in
+  again at the provider. An LDAP password session is `aal 1`. Short of a floor these accounts get HTTP `403`
+  `{"error": "step_up_unavailable", ...}`. Policy `step_up.directory_exempt` (default `false`) lifts the floors for
+  non-local accounts in these checks; the database's manager and administrator floors still apply to its own views.
 
 ### Restricted sessions
 

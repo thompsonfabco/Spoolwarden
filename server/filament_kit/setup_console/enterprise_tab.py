@@ -641,7 +641,8 @@ def routes(page) -> list[tuple]:
         pol_arg = body.get("policy")
         sections_arg = {
             k: body[k]
-            for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")
+            for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up",
+                      "sso")
             if k in body and body[k] is not None
         }
         if toggles is None and pol_arg is None and not sections_arg:

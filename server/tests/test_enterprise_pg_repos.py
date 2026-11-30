@@ -319,7 +319,8 @@ def test_session_mint_lifetimes_local_vs_federated_and_admins_local_only(pg_stor
                 user_agent="",
             )
 
-    # Federated mint forces aal=1, phishing_resistant=False, bounds auth_time to [now-24h, now], uses sso_client lifetimes.
+    # Federated mint takes aal from the identity provider's amr (policy.federated_aal: a multi-factor method gives 2,
+    # else 1), forces phishing_resistant=False, bounds auth_time to [now-24h, now], uses sso_client lifetimes.
     t_fed_old = _sha256("tok-fed-old")
     t_fed_future = _sha256("tok-fed-future")
     with svc.write.task("signin") as tx:
@@ -354,12 +355,13 @@ def test_session_mint_lifetimes_local_vs_federated_and_admins_local_only(pg_stor
     with helper.read.helper() as tx:
         by_id = {s.id: s for s in repos.sessions.list_sessions(tx, user_id=fed_user.id)}
         s_old = by_id[sid_old]
-        assert s_old.aal == 1
+        assert s_old.aal == 2                     # amr ("fed", "mfa")
         assert s_old.phishing_resistant is False
         assert s_old.sliding_s == 86400
         assert abs((s_old.abs_expires_at - s_old.created_at).total_seconds() - 604800) < 5
         assert s_old.created_at - timedelta(hours=24, seconds=5) <= s_old.auth_time <= s_old.created_at
         s_fut = by_id[sid_fut]
+        assert s_fut.aal == 1                     # amr ("fed",): no multi-factor method
         assert s_fut.auth_time <= s_fut.created_at + timedelta(seconds=1)
 
     # admins_local_only = True blocks federated admin minting (after demoting/testing guard).

@@ -159,6 +159,15 @@ DEFAULTS: dict = {
         "admin_allowlist": [],
         "egress_proxy": "",
     },
+    # step-up for directory and SSO accounts: an LDAP password session meets no floor above 1; `directory_exempt`
+    # lifts the floors and freshness for every non-local account (the documented off switch)
+    "step_up": {
+        "directory_exempt": False,
+    },
+    # SSO assurance: an identity provider's acr / AuthnContextClassRef in `mfa_contexts` counts as multi-factor
+    "sso": {
+        "mfa_contexts": [],
+    },
     "devices": {
         "legacy_role": "device",
         "web_role": "device-web",
@@ -455,6 +464,14 @@ def _normalize_policy(data: dict | None) -> dict:
                 raise PolicyError(f"Invalid network.egress_proxy: {exc}") from exc
             out["network"]["egress_proxy"] = "" if proxy is None else str(raw_net["egress_proxy"]).strip()
 
+    raw_step = data.get("step_up")
+    if isinstance(raw_step, dict) and "directory_exempt" in raw_step:
+        out["step_up"]["directory_exempt"] = _parse_bool(raw_step["directory_exempt"], False)
+
+    raw_sso = data.get("sso")
+    if isinstance(raw_sso, dict) and "mfa_contexts" in raw_sso:
+        out["sso"]["mfa_contexts"] = [c[:256] for c in _normalize_str_list(raw_sso["mfa_contexts"])][:32]
+
     raw_dev = data.get("devices")
     if isinstance(raw_dev, dict):
         for key in DEVICE_ROLE_KEYS:
@@ -615,6 +632,18 @@ def _parse_xml(raw: bytes | str) -> dict:
         if proxy_el is not None:
             data["network"]["egress_proxy"] = (proxy_el.text or "").strip()
 
+    step_el = root.find("step_up")
+    if step_el is not None and "directory_exempt" in step_el.attrib:
+        data["step_up"] = {"directory_exempt": step_el.attrib["directory_exempt"]}
+
+    sso_el = root.find("sso")
+    if sso_el is not None:
+        ctx_el = sso_el.find("mfa_contexts")
+        if ctx_el is not None:
+            data["sso"] = {
+                "mfa_contexts": [e.text.strip() for e in ctx_el.findall("entry") if e.text and e.text.strip()]
+            }
+
     dev_el = root.find("devices")
     if dev_el is not None:
         data["devices"] = {key: dev_el.attrib[key] for key in DEVICE_ROLE_KEYS if key in dev_el.attrib}
@@ -768,6 +797,15 @@ def _render_xml(pol: dict) -> bytes:
     if nw.get("egress_proxy"):
         lines.append(f"    <egress_proxy>{escape(_strip_ctrl(nw['egress_proxy']))}</egress_proxy>")
     lines.append("  </network>")
+
+    su = pol.get("step_up") or DEFAULTS["step_up"]
+    lines.append(f'  <step_up directory_exempt={quoteattr("true" if su.get("directory_exempt") else "false")}/>')
+    lines.append("  <sso>")
+    lines.append("    <mfa_contexts>")
+    for val in (pol.get("sso") or {}).get("mfa_contexts", []):
+        lines.append(f"      <entry>{escape(_strip_ctrl(val))}</entry>")
+    lines.append("    </mfa_contexts>")
+    lines.append("  </sso>")
 
     dv = pol.get("devices") or DEFAULTS["devices"]
     lines.append(

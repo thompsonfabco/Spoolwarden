@@ -382,7 +382,8 @@ _SCHEMAS: dict[str, dict] = {
     "port_change": {"port": _n_port},
     "enterprise_get": {},
     "enterprise_policy_set": {"policy": _n_obj, **{k: _n_obj for k in (
-        "toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")},
+        "toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up",
+        "sso")},
                               "ldap_bind_password": _n_raw(1024)},
     "enterprise_user_op": {"action": _n_choice("list", "create", "update", "delete", "set_password"), **_USER_REF,
                            "password": _n_raw(1024), "role": _n_role, "display_name": _n_text(200),
@@ -1803,7 +1804,7 @@ _SECURITY_CRITICAL_TOGGLES = frozenset({
     "mtls_enabled", "cert_management", "acme_enabled", "admins_local_only",
 })
 _SECURITY_CRITICAL_SECTIONS = frozenset({
-    "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices",
+    "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up", "sso",
 })
 _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "enterprise_get": ("enterprise.toggles", _RO),

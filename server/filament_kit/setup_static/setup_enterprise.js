@@ -68,6 +68,7 @@ function entAuthErrorText(err) {
   const code = (err && err.data && (err.data.code || err.data.error)) || (err && err.message) || "";
   if (code === "ent_db_unavailable") return SW.t("ent_db_unavailable_banner");
   if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
+  if (code === "step_up_unavailable") return SW.t("ent_auth_step_up_unavailable");
   return (err && err.message) || SW.t("ent_signin_failed");
 }
 

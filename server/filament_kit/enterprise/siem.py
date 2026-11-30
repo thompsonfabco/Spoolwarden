@@ -812,7 +812,8 @@ def flush(upto: int | None = None, timeout: float = FLUSH_TIMEOUT_S) -> bool:
         return False
 
 
-POLICY_SECTIONS = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")
+POLICY_SECTIONS = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices",
+                   "step_up", "sso")
 
 
 class SectionError(ValueError):

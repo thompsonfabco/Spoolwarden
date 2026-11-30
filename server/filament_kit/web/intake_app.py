@@ -696,6 +696,29 @@ class IntakeApp:
         return not rbac.allows(role_id, fn_key, need)
 
     @staticmethod
+    def _step_up_denied(user: dict, method: str, path: str) -> dict | None:
+        """`signin.step_up_requirement` for the session's principal on this route (None: no step-up needed). A session
+        whose principal could not be built counts as aal 1 signed in long ago, so any floor or freshness refuses it."""
+        from ..enterprise import policy, rbac
+        from ..enterprise.auth import signin
+        perm = rbac.route_permission(method, path)
+        if perm is None:
+            return None
+        fn_key, need = perm
+        if need < rbac.RW:
+            return None         # the floors and freshness are rules on changes (step_up_requirement: level RW)
+        principal = user.get("principal")
+        if principal is None:
+            from datetime import datetime, timezone
+            from types import SimpleNamespace
+            principal = SimpleNamespace(
+                type="user", source=str(user.get("source") or "local"),
+                assurance=SimpleNamespace(aal=int(user.get("aal") or 1),
+                                          auth_time=datetime.fromtimestamp(0, tz=timezone.utc)),
+            )
+        return signin.step_up_requirement(fn_key, need, principal, policy.load_policy())
+
+    @staticmethod
     def _login_redirect(request: Request) -> RedirectResponse:
         target = request.url.path + (("?" + request.url.query) if request.url.query else "")
         return RedirectResponse(f"/auth/login?next={quote(target or '/intake', safe='/')}", status_code=302)
@@ -964,6 +987,19 @@ class IntakeApp:
                         actor = {"type": "user", "id": user["id"], "name": user["username"]}
                         await anyio.to_thread.run_sync(self._emit_auth_denied, rel_path, request.method, actor)
                         return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
+                    # the policy's step-up (manager_min_aal, admin_min_aal, freshness) holds here as on the Kit API
+                    # and the Hub page: the handlers act through this app's own device token, which has none
+                    try:
+                        step_up = await anyio.to_thread.run_sync(
+                            lambda: self._step_up_denied(user, request.method, rel_path)
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        if self._is_store_unavailable(exc):
+                            return self._db_unavailable_json()
+                        raise
+                    if step_up is not None:
+                        from ..enterprise.auth import signin
+                        return JSONResponse(signin.step_up_body(step_up), 403, headers={"Cache-Control": "no-store"})
                 request.state.user = user
                 if user.get("principal") is not None:
                     request.state.principal = user["principal"]

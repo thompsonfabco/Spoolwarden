@@ -944,18 +944,9 @@ def _authed(fn):
                     return _err(403, "forbidden", f"permission denied: {denied} required")
                 step_up = await run_in_threadpool(_step_up_denied, principal, request.method, path)
                 if step_up is not None:
-                    return JSONResponse(
-                        {
-                            "error": "step_up_required",
-                            "code": "step_up_required",
-                            "required_aal": int(step_up.get("required_aal", 2)),
-                            "max_age_s": int(step_up.get("max_age_s", 0)),
-                            "pending_ref": str(step_up.get("pending_ref", "")),
-                            "options": list(step_up.get("options") or []),
-                        },
-                        status_code=403,
-                        headers={"Cache-Control": "no-store"},
-                    )
+                    from .enterprise.auth import signin
+                    return JSONResponse(signin.step_up_body(step_up), status_code=403,
+                                        headers={"Cache-Control": "no-store"})
                 request.state.user = user
                 request.state.device = f"user:{user['id']}"
                 request.state.token = raw_tok

@@ -1838,7 +1838,7 @@ def complete(
                     "method": str(auth_method),
                     "provider": _provider_id or str(auth_method),
                     "amr": " ".join(outcome.assurance.amr),
-                    "aal": str(outcome.assurance.aal),
+                    "aal": str(session_dict.get("aal", outcome.assurance.aal)),     # the minted session's own
                     "ip": client.client_ip,
                     "surface": _event_surface(client, pending.client_type),
                 },
@@ -2639,11 +2639,21 @@ def step_up_requirement(
     principal: Principal,
     policy: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Return a 403 `step_up_required` challenge dict if `principal` lacks required AAL or freshness, else None."""
-    if principal.type != "user" or principal.source != "local":
+    """Return a 403 `step_up_required` challenge dict if `principal` lacks required AAL or freshness, else None.
+
+    A directory or SSO account cannot step up at the Hub: its assurance is what its sign-in carried (an identity
+    provider's multi-factor amr or a policy `sso.mfa_contexts` acr gives aal 2; an LDAP password is aal 1), and
+    freshness comes from signing in again at the provider. Short of a floor it gets `step_up_unavailable`, unless
+    policy `step_up.directory_exempt` lifts the floors for non-local accounts."""
+    if principal.type != "user":
         return None
     if not isinstance(policy, dict):
         return None
+    local = principal.source == "local"
+    if not local:
+        su_cfg = policy.get("step_up") if isinstance(policy.get("step_up"), dict) else {}
+        if su_cfg.get("directory_exempt") is True:
+            return None
 
     required_aal = 1
     max_age_s = 0
@@ -2701,6 +2711,14 @@ def step_up_requirement(
     age_ok = max_age_s <= 0 or (now - auth_time).total_seconds() <= max_age_s
     if aal_ok and age_ok:
         return None
+    if not local:
+        return {
+            "error": "step_up_unavailable",
+            "required_aal": int(required_aal),
+            "max_age_s": int(max_age_s),
+            "pending_ref": "",
+            "options": [],
+        }
 
     registry.ensure_builtins_loaded()
     option_ids = tuple(
@@ -2712,4 +2730,17 @@ def step_up_requirement(
         "max_age_s": int(max_age_s),
         "pending_ref": "",
         "options": list(_format_options(option_ids)),
+    }
+
+
+def step_up_body(step_up: dict[str, Any]) -> dict[str, Any]:
+    """The 403 JSON every surface answers for a `step_up_requirement` refusal (Kit API, Hub page, phone web app)."""
+    code = str(step_up.get("error") or "step_up_required")
+    return {
+        "error": code,
+        "code": code,
+        "required_aal": int(step_up.get("required_aal", 2)),
+        "max_age_s": int(step_up.get("max_age_s", 0)),
+        "pending_ref": str(step_up.get("pending_ref", "")),
+        "options": list(step_up.get("options") or []),
     }

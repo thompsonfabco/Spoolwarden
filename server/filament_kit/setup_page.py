@@ -1116,18 +1116,9 @@ class SetupPage:
                                     return JSONResponse({"error": "insufficient permission"}, 403)
                                 step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
                                 if step_up is not None:
-                                    return JSONResponse(
-                                        {
-                                            "error": "step_up_required",
-                                            "code": "step_up_required",
-                                            "required_aal": int(step_up.get("required_aal", 2)),
-                                            "max_age_s": int(step_up.get("max_age_s", 0)),
-                                            "pending_ref": str(step_up.get("pending_ref", "")),
-                                            "options": list(step_up.get("options") or []),
-                                        },
-                                        403,
-                                        headers={"Cache-Control": "no-store"},
-                                    )
+                                    from .enterprise.auth import signin
+                                    return JSONResponse(signin.step_up_body(step_up), 403,
+                                                        headers={"Cache-Control": "no-store"})
                         elif path.startswith("/setup/api/"):
                             if (user.get("role") or "").strip().lower() != "administrator":
                                 actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
@@ -1136,18 +1127,9 @@ class SetupPage:
                             if not (request.method == "POST" and path == "/setup/api/job"):
                                 step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
                                 if step_up is not None:
-                                    return JSONResponse(
-                                        {
-                                            "error": "step_up_required",
-                                            "code": "step_up_required",
-                                            "required_aal": int(step_up.get("required_aal", 2)),
-                                            "max_age_s": int(step_up.get("max_age_s", 0)),
-                                            "pending_ref": str(step_up.get("pending_ref", "")),
-                                            "options": list(step_up.get("options") or []),
-                                        },
-                                        403,
-                                        headers={"Cache-Control": "no-store"},
-                                    )
+                                    from .enterprise.auth import signin
+                                    return JSONResponse(signin.step_up_body(step_up), 403,
+                                                        headers={"Cache-Control": "no-store"})
                 elif multiuser and not is_auth_route and not is_state_get:
                     if not code_fallback:
                         return JSONResponse({"error": "login_required", "login_required": True}, 401)
