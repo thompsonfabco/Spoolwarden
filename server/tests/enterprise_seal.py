@@ -67,13 +67,27 @@ def _spent_code(secret: str) -> str:
     return mfa.totp_code(secret, time.time() - 30)
 
 
+def _confirm_with_spent_code(user_id: str, secret: str) -> None:
+    """Confirm a pending enrolment with the previous step's code. Under load the 30 s step can turn between taking the
+    code and the confirm, which then sees it two steps back, outside the skew: the code is taken again for the new
+    step (at most once more per turn), so the confirm sees a code within its window. root_mfa is not loosened; a
+    wrong code is refused exactly as before."""
+    for _ in range(3):
+        step = int(time.time() // 30)
+        if root_mfa.confirm(user_id, _spent_code(secret)):
+            return
+        if int(time.time() // 30) == step:
+            break                                   # refused within one step: a real refusal, not the clock
+    raise AssertionError(f"the enrolment confirm of {user_id} was refused")
+
+
 def root_factor(user_id: str) -> tuple[str, list[str]]:
     """The account's root-held factor (seed, unused recovery codes); enrolled in PostgreSQL on first use."""
     key = _cache_key(user_id)
     known = _FACTORS.get(key)
     if known is None or not root_mfa.enrolled(user_id):
         secret, codes = root_mfa.begin(user_id)
-        assert root_mfa.confirm(user_id, _spent_code(secret))
+        _confirm_with_spent_code(user_id, secret)
         known = _FACTORS[key] = (secret, list(codes))
     return known
 
@@ -81,7 +95,7 @@ def root_factor(user_id: str) -> tuple[str, list[str]]:
 def enrol_totp(user_id: str) -> tuple[str, list[str]]:
     """Enrol a fresh TOTP + recovery codes credential for `user_id` in PostgreSQL and return `(secret, codes)`."""
     secret, codes = root_mfa.begin(user_id)
-    assert root_mfa.confirm(user_id, _spent_code(secret))
+    _confirm_with_spent_code(user_id, secret)
     _FACTORS[_cache_key(user_id)] = (secret, list(codes))
     return secret, list(codes)
 

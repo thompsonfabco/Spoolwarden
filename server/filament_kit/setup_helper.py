@@ -2155,7 +2155,7 @@ def _manage_floor_violation(op: str, req: dict, row) -> str | None:
     return None
 
 
-# Nobody manages their own account through the administrator path (R11 addendum 6): password, factors, unlock,
+# Nobody manages their own account through the administrator path: password, factors, unlock,
 # role, active. Own changes go through the self-service path with the current factor; revoking one's own sessions
 # stays allowed. Root's command line is the recovery.
 OWN_ACCOUNT_CODE = "own_account_self_service"
@@ -2195,7 +2195,7 @@ def _arm_recheck(op: str, req: dict, row) -> None:
 
 
 def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, caller_aal: int) -> None:
-    """Authorize again inside the op's own write transaction (R11 addendum 4 item 3), on rows held FOR SHARE: the
+    """Authorize again inside the op's own write transaction (authorize first, then change), on rows held FOR SHARE: the
     caller's account (still active, still the role `_access` judged) and every target account, whose role must still
     be a subset of the caller's, not the built-in administrator's (unless the caller is), and within the assurance
     floor. A demotion, a role change or a disable that committed after `_access` is seen here, and nothing changes;

@@ -566,7 +566,7 @@ def test_the_web_unit_reads_the_approval_as_devices_paired_rw(enterprise_env):
 def test_the_last_builtin_administrator_cannot_be_demoted_disabled_or_deleted(enterprise_env):
     """An admin-class custom role in use (system.logs RW only) no longer counts: the last active built-in
     administrator stays, so the built-in-only ops keep an account that can run them."""
-    # nobody changes their own account here (R11 addendum 6), so the route that reaches the last built-in
+    # nobody changes their own account here (own changes are self-service), so the route that reaches the last built-in
     # administrator is the setup code (multi-user login off: the code is the login)
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     users.create_user("logs", "operator", password=OPS_PW)
@@ -904,7 +904,7 @@ def _helpdesk_and_peer():
 
 
 def test_the_console_lets_a_superset_role_reset_an_admin_class_peer(enterprise_env):
-    """The ruling's main case through the Setup Console route (the console follows the helper's may_manage rule):
+    """The main delegated case through the Setup Console route (the console follows the helper's may_manage rule):
     password and MFA reset of an admin-class peer whose role is a subset succeed."""
     helpdesk, peer = _helpdesk_and_peer()
     enterprise_seal.root_factor(peer["id"])
@@ -1096,7 +1096,7 @@ def test_the_recheck_holds_the_rows_until_the_write_commits(enterprise_env, pg_r
     assert done.get("x") is True
 
 
-# ---------------------------------------------------------------- nobody manages their own account (R11 add. 6)
+# ---------------------------------------------------------------- nobody manages their own account
 
 
 @pytest.mark.parametrize("who", ["administrator", "helpdesk"])
