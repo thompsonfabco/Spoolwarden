@@ -549,6 +549,7 @@ LANGUAGE sql IMMUTABLE
 SET search_path = pg_catalog, pg_temp AS $$
   SELECT cardinality(n) = cardinality(v)
      AND cardinality(n) <= 32
+     AND cardinality(n) = (SELECT count(DISTINCT x) FROM unnest(n) x)
      AND coalesce((SELECT bool_and(x ~ '^[a-z][a-z0-9_]{0,40}$') FROM unnest(n) x), true)
      AND coalesce((SELECT bool_and(length(x) <= 4000) FROM unnest(v) x), true)
 $$;

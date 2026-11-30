@@ -102,6 +102,12 @@ BEGIN
     RAISE EXCEPTION 'bad actor' USING ERRCODE = '22023';
   END IF;
 
+  -- the hashed time stays in a range every reader formats the same way
+  IF p_at IS NOT NULL
+     AND (p_at < timestamptz '2000-01-01 00:00:00+00' OR p_at > statement_timestamp() + interval '1 day') THEN
+    RAISE EXCEPTION 'bad event time' USING ERRCODE = '22023';
+  END IF;
+
   IF p_condition IS NOT NULL THEN
     IF cardinality(p_condition) <> 2
        OR p_condition[1] IS NULL OR p_condition[1] = ''
