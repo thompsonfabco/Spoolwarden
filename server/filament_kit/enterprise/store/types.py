@@ -222,6 +222,8 @@ class PolicyDocumentRecord:
     admin_min_aal: int
     audit_keep_days: int
     auditor_min_aal: int = 1
+    sso_mfa_contexts: tuple[str, ...] = ()
+    step_up_directory_exempt: bool = False
 
 
 @dataclass(frozen=True)

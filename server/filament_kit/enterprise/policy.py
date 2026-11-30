@@ -891,6 +891,8 @@ def _extract_pg_rows(pol: dict) -> tuple[dict[str, Any], list[dict[str, Any]], l
         "manager_min_aal": int(pol["sessions"].get("manager_min_aal", 1)),
         "admin_min_aal": int(pol["sessions"].get("admin_min_aal", 1)),
         "auditor_min_aal": int(pol["sessions"].get("auditor_min_aal", 1)),
+        "sso_mfa_contexts": list((pol.get("sso") or {}).get("mfa_contexts") or []),
+        "step_up_directory_exempt": bool((pol.get("step_up") or {}).get("directory_exempt", False)),
         "audit_keep_days": int(keep_days),
     }
 

@@ -72,8 +72,24 @@ function entAuthErrorText(err) {
   return (err && err.message) || SW.t("ent_signin_failed");
 }
 
+// An SSO session short of a floor or of freshness steps up only by signing in again at its identity provider.
+function entReauthAtIdp(errData) {
+  const provider = errData && errData.provider === "saml" ? "saml" : "oidc";
+  const next = location.pathname + location.search + location.hash;
+  return SW.ask({
+    title: SW.t("ent_auth_step_up_title"),
+    text: SW.t("ent_auth_step_up_reauth_text"),
+    confirm: SW.t("ent_auth_step_up_reauth_btn"),
+    run: async () => {
+      location.assign(`/auth/${provider}/login?next=${encodeURIComponent(next)}`);
+      return false;
+    },
+  }).then(() => false);
+}
+
 function entStepUpDialog(errData) {
   const opts = Array.isArray(errData && errData.options) ? errData.options : [];
+  if (opts.includes("reauthenticate_at_idp")) return entReauthAtIdp(errData);
   const firstOpt = opts[0] || { id: "totp", ui: { prompt_key: "ent_auth_provider_totp_prompt" } };
   const promptKey = (firstOpt.ui && firstOpt.ui.prompt_key) || firstOpt.prompt_key || "ent_auth_provider_totp_prompt";
   const codeField = SW.field({ label: SW.t(promptKey), name: "step_up_code", mono: true });

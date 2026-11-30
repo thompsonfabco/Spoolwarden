@@ -3005,6 +3005,8 @@ def _pg_save_policy(tx, norm_pol: dict, *, actor_type: str, actor_id: str, actor
         "manager_min_aal": int(sess_cfg.get("manager_min_aal") or 1),
         "admin_min_aal": int(sess_cfg.get("admin_min_aal") or 1),
         "auditor_min_aal": int(sess_cfg.get("auditor_min_aal") or 1),
+        "sso_mfa_contexts": list((norm_pol.get("sso") or {}).get("mfa_contexts") or []),
+        "step_up_directory_exempt": bool((norm_pol.get("step_up") or {}).get("directory_exempt", False)),
         "audit_keep_days": eff_keep,
     }
     source_settings: list[dict] = []

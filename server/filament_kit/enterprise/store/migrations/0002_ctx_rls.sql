@@ -141,6 +141,18 @@ SET search_path = pg_catalog, pg_temp AS $$
   )
 $$;
 
+-- An LDAP user session while policy step_up.directory_exempt is on: the aal floors do not hold for it (an LDAP
+-- password session is aal 1 and cannot step up). Never an SSO session, a service account or any other context.
+CREATE FUNCTION ctx._ldap_exempt_p(p text[]) RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce(
+    p IS NOT NULL AND p[2] = 'user' AND p[6] <> ''
+    AND (SELECT d.step_up_directory_exempt FROM policy.document d ORDER BY d.version DESC LIMIT 1)
+    AND EXISTS (SELECT 1 FROM auth.session s WHERE s.id = p[6] AND s.auth_method = 'ldap'),
+    false)
+$$;
+
 CREATE FUNCTION ctx._is_admin_p(p text[]) RETURNS boolean
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp AS $$
@@ -152,7 +164,7 @@ SET search_path = pg_catalog, pg_temp AS $$
     WHEN p[2] IN ('user', 'service_account') THEN
       p[4] = 'administrator'
       AND EXISTS (SELECT 1 FROM policy.role r WHERE r.id = p[4] AND r.builtin)
-      AND p[5]::smallint >= coalesce(d.admin_min_aal, 1::smallint)
+      AND (p[5]::smallint >= coalesce(d.admin_min_aal, 1::smallint) OR ctx._ldap_exempt_p(p))
     ELSE false
   END
   FROM (SELECT 1) AS one LEFT JOIN d ON true
@@ -167,7 +179,7 @@ SET search_path = pg_catalog, pg_temp AS $$
     WHEN p_tier = 'member' THEN true
     -- the auditor floor holds for administrators too, as step-up asks it of every account reading the audit
     WHEN p_tier = 'auditor' AND p[2] IN ('user', 'service_account')
-         AND p[5]::smallint < coalesce(d.auditor_min_aal, 1::smallint) THEN false
+         AND p[5]::smallint < coalesce(d.auditor_min_aal, 1::smallint) AND NOT ctx._ldap_exempt_p(p) THEN false
     WHEN ctx._is_admin_p(p) THEN true
     WHEN p[9] = '1' THEN false
     WHEN p_tier = 'manager' THEN
@@ -175,12 +187,12 @@ SET search_path = pg_catalog, pg_temp AS $$
       AND p_fn IS NOT NULL
       AND EXISTS (SELECT 1 FROM policy.function f WHERE f.name = p_fn AND f.manager_scope)
       AND ctx._has_p(p, p_fn, 1::smallint)
-      AND p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)
+      AND (p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint) OR ctx._ldap_exempt_p(p))
     WHEN p_tier = 'auditor' THEN
       (p[2] = 'task' AND p[7] = 'siem')
       OR (p[2] IN ('user', 'service_account')
           AND ctx._has_p(p, 'enterprise.audit', 1::smallint)
-          AND p[5]::smallint >= coalesce(d.auditor_min_aal, 1::smallint))
+          AND (p[5]::smallint >= coalesce(d.auditor_min_aal, 1::smallint) OR ctx._ldap_exempt_p(p)))
     ELSE false
   END
   FROM (SELECT 1) AS one LEFT JOIN d ON true
@@ -262,7 +274,7 @@ SET search_path = pg_catalog, pg_temp AS $$
     c.p IS NOT NULL
     AND c.p[9] <> '1'
     AND ctx._has_p(c.p, p_fn, p_level)
-    AND (p_level < 2 OR c.p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)),
+    AND (p_level < 2 OR c.p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint) OR ctx._ldap_exempt_p(c.p)),
     false)
   FROM c LEFT JOIN d ON true
 $$;
@@ -641,6 +653,7 @@ REVOKE ALL ON FUNCTION
   ctx._set(text, text, text, smallint, text, text, boolean, boolean),
   ctx._get(),
   ctx._has_p(text[], text, smallint),
+  ctx._ldap_exempt_p(text[]),
   ctx._is_admin_p(text[]),
   ctx._at_least_p(text[], text, text),
   ctx._visible_users_p(text[], text)

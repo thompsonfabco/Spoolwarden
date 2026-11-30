@@ -2621,6 +2621,9 @@ def step_up_verify(
         return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
 
 
+REAUTHENTICATE_AT_IDP = "reauthenticate_at_idp"     # the step-up option of an SSO session: sign in again at the IdP
+
+
 def step_up_requirement(
     fn_key: str,
     level: int,
@@ -2629,16 +2632,18 @@ def step_up_requirement(
 ) -> dict[str, Any] | None:
     """Return a 403 `step_up_required` challenge dict if `principal` lacks required AAL or freshness, else None.
 
-    A directory or SSO account cannot step up at the Hub: its assurance is what its sign-in carried (an identity
-    provider's multi-factor amr or a policy `sso.mfa_contexts` acr gives aal 2; an LDAP password is aal 1), and
-    freshness comes from signing in again at the provider. Short of a floor it gets `step_up_unavailable`, unless
-    policy `step_up.directory_exempt` lifts the floors for non-local accounts."""
+    A directory or SSO session cannot step up at the Hub; its assurance is what its sign-in carried (the database's
+    `policy.federated_aal`: an identity provider's multi-factor amr, or an acr in policy `sso.mfa_contexts`, gives a
+    SAML or OIDC session aal 2; an LDAP password is aal 1). Short of a floor or of freshness, a SAML or OIDC session
+    gets `step_up_required` with the one option `reauthenticate_at_idp` (sign in again at the provider); an LDAP session
+    gets `step_up_unavailable`, unless policy `step_up.directory_exempt` exempts LDAP sessions (as `ctx` does)."""
     if principal.type != "user":
         return None
     if not isinstance(policy, dict):
         return None
     local = principal.source == "local"
-    if not local:
+    method = str(getattr(principal, "auth_method", "") or principal.source or "")
+    if not local and method == "ldap":
         su_cfg = policy.get("step_up") if isinstance(policy.get("step_up"), dict) else {}
         if su_cfg.get("directory_exempt") is True:
             return None
@@ -2709,12 +2714,14 @@ def step_up_requirement(
     if aal_ok and age_ok:
         return None
     if not local:
+        sso = method in ("saml", "oidc")
         return {
-            "error": "step_up_unavailable",
+            "error": "step_up_required" if sso else "step_up_unavailable",
             "required_aal": int(required_aal),
             "max_age_s": int(max_age_s),
             "pending_ref": "",
-            "options": [],
+            "options": [REAUTHENTICATE_AT_IDP] if sso else [],
+            **({"provider": method} if sso else {}),
         }
 
     registry.ensure_builtins_loaded()
@@ -2740,4 +2747,6 @@ def step_up_body(step_up: dict[str, Any]) -> dict[str, Any]:
         "max_age_s": int(step_up.get("max_age_s", 0)),
         "pending_ref": str(step_up.get("pending_ref", "")),
         "options": list(step_up.get("options") or []),
+        # an SSO session's provider (`saml` / `oidc`): where the reauthenticate_at_idp option sends the user
+        **({"provider": str(step_up["provider"])} if step_up.get("provider") else {}),
     }
