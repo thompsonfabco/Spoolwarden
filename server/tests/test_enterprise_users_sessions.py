@@ -152,29 +152,27 @@ def _age_session(pg_role_conn, statement: str, params: tuple) -> None:
 
 
 def test_browser_session_idle_and_absolute_expiry(pg_role_conn):
+    """A browser session's expires_at is its absolute end; idleness is `last_seen_at + idle_s`, decided by
+    ctx.begin_user (storage design 5.2.1), with idle_s (browser_idle_s) shorter than the absolute lifetime."""
     u = users.create_user("dana", "operator", password="strong-secret-123!")
     tok, sess = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     assert sess["kind"] == "browser"
-    assert sess["abs_expires_at"] > sess["expires_at"]
-
-    # Touching extends idle expires_at without exceeding abs_expires_at
+    assert sess["abs_expires_at"] >= sess["expires_at"]
     with pg_role_conn("sw_owner") as conn:
-        conn.execute(
-            "UPDATE auth.session SET expires_at = now() + interval '1 hour' WHERE id = %s",
+        idle_s, life_s = conn.execute(
+            "SELECT idle_s, extract(epoch FROM abs_expires_at - created_at) FROM auth.session WHERE id = %s",
             (sess["id"],),
-        )
-        conn.commit()
-    touched = sessions.validate_session(tok, touch=True)
-    assert touched is not None
-    assert touched["expires_at"] > sess["expires_at"] - 28800 + 3600
+        ).fetchone()
+    assert 0 < idle_s < float(life_s)
 
-    # Past idle expires_at -> refused by ctx.begin_user
-    with pg_role_conn("sw_owner") as conn:
-        conn.execute(
-            "UPDATE auth.session SET expires_at = now() - interval '1 second' WHERE id = %s",
-            (sess["id"],),
-        )
-        conn.commit()
+    # Used within its idle time -> still valid
+    _age_session(pg_role_conn, "UPDATE auth.session SET last_seen_at = now() - make_interval(secs => idle_s - 60) "
+                 "WHERE id = %s", (sess["id"],))
+    assert sessions.validate_session(tok, touch=False) is not None
+
+    # Past its idle time, before its absolute end -> refused by ctx.begin_user
+    _age_session(pg_role_conn, "UPDATE auth.session SET last_seen_at = now() - make_interval(secs => idle_s + 1) "
+                 "WHERE id = %s", (sess["id"],))
     assert sessions.validate_session(tok) is None
 
 

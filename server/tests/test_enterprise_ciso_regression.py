@@ -447,7 +447,8 @@ def test_h4_crash_safe_master_key_rotation():
     assert users.get_secret("ldap_bind_pw") == "bind-secret-value"
     assert users.get_secret("siem_webhook_secret") == "webhook-secret-value"
     from filament_kit.enterprise import root_mfa
-    assert root_mfa.verify(u["id"], mfa.totp_code(secret)) is True
+    # the next step's code: enrolment's confirm took this step's, and a step is never taken twice (replay)
+    assert root_mfa.verify(u["id"], mfa.totp_code(secret, time.time() + 30)) is True
 
 
 # ---------------------------------------------------------------------------
