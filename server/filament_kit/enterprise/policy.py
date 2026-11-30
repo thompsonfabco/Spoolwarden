@@ -43,6 +43,9 @@ TOGGLE_KEYS = (
     "admins_local_only",
 )
 
+# The upper bound of sessions.root_op_max_age_s (a day): a longer window would make the check meaningless.
+ROOT_OP_MAX_AGE_LIMIT_S = 86400
+
 # LDAP sync runs by default once LDAP is configured (the scheduler pass checks every user
 # whenever ldap_sso is on and this is above 0). One place to change the default.
 DEFAULT_LDAP_SYNC_INTERVAL_S = 3600
@@ -84,6 +87,9 @@ DEFAULTS: dict = {
         "sso_client_abs_s": 7776000,
         "manager_min_aal": 1,
         "admin_min_aal": 1,
+        # how recent (seconds) the factor behind a sealed session must be for the root helper's security-critical
+        # ops (setup_helper._needs_fresh_proof); 0 turns that check off
+        "root_op_max_age_s": 900,
     },
     "password": {
         "min_length": 12,
@@ -335,6 +341,8 @@ def _normalize_policy(data: dict | None) -> dict:
             if key in raw_sessions:
                 if key in ("manager_min_aal", "admin_min_aal"):
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=3)
+                elif key == "root_op_max_age_s":
+                    out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=0, maximum=ROOT_OP_MAX_AGE_LIMIT_S)
                 elif key == "max_sessions_per_user":
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=1000)
                 else:
@@ -655,7 +663,8 @@ def _render_xml(pol: dict) -> bytes:
         f'sso_client_sliding_s={quoteattr(str(int(s["sso_client_sliding_s"])))} '
         f'sso_client_abs_s={quoteattr(str(int(s["sso_client_abs_s"])))} '
         f'manager_min_aal={quoteattr(str(int(s.get("manager_min_aal", 1))))} '
-        f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 1))))}/>'
+        f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 1))))} '
+        f'root_op_max_age_s={quoteattr(str(int(s.get("root_op_max_age_s", DEFAULTS["sessions"]["root_op_max_age_s"]))))}/>'
     )
 
     p = pol["password"]

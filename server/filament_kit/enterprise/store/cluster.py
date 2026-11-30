@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
-from ... import config, perms, safe_fs
+from ... import config, nofollow, perms, safe_fs
 from .types import ClusterInfo
 
 CLUSTER_NAME = "spoolwarden"
@@ -513,31 +513,43 @@ def write_marker(
     preexisting_packages: list[str] | tuple[str, ...] = (),
     root: Path = Path("/"),
 ) -> Path:
-    """Write /etc/postgresql/<major>/spoolwarden/.fk-installed if not already present."""
+    """Write /etc/postgresql/<major>/spoolwarden/.fk-installed if not already present (through the folder's
+    descriptor, as `_write_managed_pg_file`: the folder is postgres's)."""
     path = marker_path(major, root=root)
-    if path.is_file():
-        return path
-    path.parent.mkdir(parents=True, exist_ok=True)
     body = (
         f"cluster={CLUSTER_NAME}\n"
         f"major={int(major)}\n"
         f"installed_packages={' '.join(installed_packages)}\n"
         f"preexisting_packages={' '.join(preexisting_packages)}\n"
     )
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(body, encoding="utf-8")
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+    if not safe_fs.supported():
+        if path.is_file():
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(body, encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        return path
+    dfd = _pg_conf_dir_fd(path.parent, create=True)
+    try:
+        seen = nofollow.lstat_at(path.name, dfd)
+        if seen is not None and stat.S_ISREG(seen.st_mode) and seen.st_nlink == 1:
+            return path
+        _write_pg_file_at(dfd, path.name, body.encode("utf-8"), 0o644, None, where=path)
+    finally:
+        os.close(dfd)
     return path
 
 
 def read_marker(major: int, *, root: Path = Path("/")) -> dict[str, str] | None:
-    """Parse .fk-installed marker for `<major>/spoolwarden`, or None if absent."""
+    """Parse .fk-installed marker for `<major>/spoolwarden`, or None if absent (or not a plain file of its own)."""
     path = marker_path(major, root=root)
-    if not path.is_file():
+    got = _read_managed_pg_file(path)
+    if got is None:
         return None
     out: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in got[0].decode("utf-8", errors="replace").splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
             out[k.strip()] = v.strip()
@@ -552,25 +564,92 @@ def _postgres_gid() -> int | None:
         return None
 
 
-def _write_managed_pg_file(path: Path, data: bytes) -> None:
-    """Atomically write a root:postgres 0640 PostgreSQL config file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
-    tmp.write_bytes(data)
+def _pg_conf_dir_fd(folder: Path, *, create: bool = False) -> int:
+    """A descriptor of `folder` (a cluster's config folder below <root>/etc/postgresql), never through a link: walked
+    one part at a time from <root>/etc, which is root's, each part a folder of root's, this process's or postgres's.
+    pg_createcluster leaves /etc/postgresql/<major>/<name> (and the folders above it) to postgres, who may rename,
+    swap or link any name in them, so root acts on nothing there by path. The caller closes it."""
+    folder = Path(os.path.abspath(folder))
+    parts = folder.parts
+    if "postgresql" in parts:
+        i = len(parts) - 1 - parts[::-1].index("postgresql")
+        base, below = Path(*parts[:i]), parts[i:]
+    else:
+        base, below = folder, ()
+    return safe_fs.open_dir(base, *below, create=create, allowed=safe_fs.owners("postgres"))
+
+
+def _write_pg_file_at(dir_fd: int, name: str, data: bytes, mode: int, gid: int | None, *, where: Path) -> None:
+    """`data` as `name` in the folder `dir_fd`: a new file under a random name (O_CREAT | O_EXCL | O_NOFOLLOW, so
+    nothing already there is opened), its owner and mode set on its own descriptor (fchown, fchmod), then renamed over
+    `name` within the folder. A link at `name` is replaced, never followed."""
+    tmp_name = f".{name}.{secrets.token_hex(8)}.tmp"
+    fd = safe_fs.open_file(dir_fd, tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, where=where.with_name(tmp_name))
     try:
-        os.chmod(tmp, 0o640)
-        if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0:
-            pg_gid = _postgres_gid()
-            if pg_gid is not None:
-                os.chown(tmp, 0, pg_gid)
-                os.chmod(tmp, 0o640)
-        os.replace(tmp, path)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            if gid is not None:
+                os.fchown(fh.fileno(), 0, gid)
+            os.fchmod(fh.fileno(), mode)
+            os.fsync(fh.fileno())
+        if safe_fs.race_hook is not None:
+            safe_fs.race_hook("replace", str(where))
+        os.replace(tmp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except BaseException:
         try:
-            tmp.unlink(missing_ok=True)
+            os.unlink(tmp_name, dir_fd=dir_fd)
         except OSError:
             pass
         raise
+
+
+def _read_managed_pg_file(path: Path) -> tuple[bytes, os.stat_result] | None:
+    """(bytes, fstat) of the config file `path` when it is a plain file of its own in its folder (reached as
+    `_pg_conf_dir_fd` does, opened without following a link); None when it is missing, a link, a hard link, a FIFO
+    or anything else: drift, which the writer replaces."""
+    if not safe_fs.supported():
+        if not path.is_file():
+            return None
+        return path.read_bytes(), os.lstat(path)
+    try:
+        dfd = _pg_conf_dir_fd(path.parent)
+    except (FileNotFoundError, NotADirectoryError, safe_fs.Refused):     # the writer refuses that folder loudly
+        return None
+    try:
+        try:
+            fd = safe_fs.open_file(dfd, path.name, os.O_RDONLY, where=path)
+        except (FileNotFoundError, safe_fs.Refused):
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(), os.fstat(fh.fileno())
+    finally:
+        os.close(dfd)
+
+
+def _write_managed_pg_file(path: Path, data: bytes) -> None:
+    """Atomically write a root:postgres 0640 PostgreSQL config file, through its folder's descriptor
+    (`_write_pg_file_at`): postgres owns the folder, so no step goes by path."""
+    pg_gid = _postgres_gid() if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0 else None
+    if not safe_fs.supported():                 # a dev machine (Windows): no service user to race
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+        tmp.write_bytes(data)
+        try:
+            os.chmod(tmp, 0o640)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return
+    dfd = _pg_conf_dir_fd(path.parent, create=True)
+    try:
+        _write_pg_file_at(dfd, path.name, data, 0o640, pg_gid, where=path)
+    finally:
+        os.close(dfd)
 
 
 def _managed_files(major: int, *, root: Path = Path("/"), socket_dir: Path | str = SOCKET_DIR) -> tuple[tuple[str, Path, bytes], ...]:
@@ -756,14 +835,15 @@ def check_config_drift(
     pg_gid = _postgres_gid() if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0 else None
     drifted: list[str] = []
     for rel, path, expected in _managed_files(major, root=root, socket_dir=socket_dir):
-        if not path.is_file():
+        got = _read_managed_pg_file(path)
+        if got is None:
             drifted.append(rel)
             continue
-        if path.read_bytes() != expected:
+        if got[0] != expected:
             drifted.append(rel)
             continue
         if os.name != "nt":
-            st = os.lstat(path)
+            st = got[1]
             if stat.S_IMODE(st.st_mode) != 0o640:
                 drifted.append(rel)
                 continue
@@ -786,11 +866,12 @@ def _apply_managed_config(
     changed = False
     drifted: list[str] = []
     for rel, path, expected in _managed_files(major, root=root, socket_dir=socket_dir):
-        existed = path.is_file()
-        needs_write = (not existed) or (path.read_bytes() != expected)
+        got = _read_managed_pg_file(path)
+        existed = got is not None
+        needs_write = (not existed) or (got[0] != expected)
         meta_drift = False
         if existed and not needs_write and os.name != "nt":
-            st = os.lstat(path)
+            st = got[1]
             if stat.S_IMODE(st.st_mode) != 0o640 or (pg_gid is not None and (st.st_uid != 0 or st.st_gid != pg_gid)):
                 meta_drift = True
         if needs_write or meta_drift:

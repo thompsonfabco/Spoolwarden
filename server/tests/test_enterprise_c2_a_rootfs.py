@@ -712,7 +712,10 @@ def test_f077_disable_login_fails_loudly_when_root_gives_up_on_the_event_stores_
     monkeypatch.undo()
     assert out and out[0] != 0, "disable-login reported success though its audit event was not written"
     assert isinstance(out[0], int), f"an uncaught {type(out[0]).__name__}, not an error exit"
-    assert "was not written" in capsys.readouterr().err
+    # this is a base install (Enterprise off): disable-login now refuses before it writes anything, policy or event
+    err = capsys.readouterr().err
+    assert "was not written" in err or "Enterprise is off" in err, err
+    assert not (kit / "etc" / "enterprise" / "break-glass.xml").exists()
 
 
 def test_p1_root_never_reads_a_state_file_that_is_a_second_name_of_another_file(kit, monkeypatch):

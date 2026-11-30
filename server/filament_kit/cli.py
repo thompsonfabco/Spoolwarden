@@ -6357,6 +6357,30 @@ def _cmd_enterprise(args) -> int:
         raise
 
 
+_BREAK_GLASS_CLEAR_HINT = "Login comes back as the saved policy has it with: sudo spoolwarden enterprise break-glass clear"
+
+
+def _enterprise_module_on() -> bool:
+    return "enterprise" in modules.enabled(config.load())
+
+
+def _enterprise_off_refusal(what: str) -> int:
+    """`enterprise disable-login` / `emergency-unlock` on a base install: nothing is written (no break-glass file, no
+    Enterprise folder, no spool), so nothing is left behind to turn login off once Enterprise is switched on."""
+    _err_line(f"Enterprise is off on this Hub, so there is no login to {what}; nothing was changed")
+    return 1
+
+
+def _enterprise_db_reachable() -> bool:
+    from .enterprise import policy
+    from .enterprise.store.errors import StoreUnavailable
+    try:
+        policy.load_policy(apply_break_glass=False)
+    except StoreUnavailable:
+        return False
+    return True
+
+
 def _cmd_enterprise_core(args) -> int:
     from .enterprise import policy, sessions, users
 
@@ -6365,6 +6389,10 @@ def _cmd_enterprise_core(args) -> int:
         return _enterprise_devices(args)
     if sub == "status":
         on = "enterprise" in modules.enabled(config.load())
+        if not on:          # a base install: nothing of Enterprise's is read or made
+            output.emit({"enabled": False})
+            output.out("Enterprise: off")
+            return 0
         pol = policy.load_policy()
         user_list = users.list_users()
         sess_list = sessions.list_sessions()
@@ -6437,39 +6465,35 @@ def _cmd_enterprise_core(args) -> int:
         return 0
 
     if sub == "disable-login":
+        if not _enterprise_module_on():
+            return _enterprise_off_refusal("disable")
         stop = _confirm("Disable login requirement for the Hub?", "disabling enterprise login", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
         from .enterprise.store import break_glass
-        from .enterprise.store.errors import StoreUnavailable
 
         uid = str(getattr(os, "getuid", lambda: "")())
         who = os.environ.get("SUDO_USER") or uid or "root"
+        # the break-glass file is the whole switch (an overlay on the saved policy, design 10.2): the policy in the
+        # database keeps its multi-user login, so `break-glass clear` brings login back as it was
         break_glass.set_login_off(reason="disable_login", actor=who)
-        db_reachable = True
-        was = False
-        try:
-            pol = policy.load_policy(apply_break_glass=False)
-            was = bool(pol["toggles"].get("multiuser_login"))
-            pol["toggles"]["multiuser_login"] = False
-            policy.save_policy(pol)
-        except StoreUnavailable:
-            db_reachable = False
+        db_reachable = _enterprise_db_reachable()
+        if not db_reachable:
             output.note("Enterprise database is unreachable; break-glass file written to pause login enforcement.")
         _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "disable_login",
                                                      "db_reachable": "true" if db_reachable else "false"})
-        if db_reachable:
-            _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "disabled",
-                                                            "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
         output.emit({"multiuser_login": False, "break_glass": True, "db_reachable": db_reachable})
         output.result(
-            "Enterprise login requirement disabled."
+            "Enterprise login requirement disabled (break-glass)."
             if db_reachable
             else "Enterprise login enforcement paused via break-glass (database unreachable)."
         )
+        output.out(_BREAK_GLASS_CLEAR_HINT)
         return 0
 
     if sub == "emergency-unlock":
+        if not _enterprise_module_on():
+            return _enterprise_off_refusal("unlock")
         stop = _confirm("Unlock all lockouts, revoke active sessions, and disable login requirement?",
                         "emergency unlock", yes=getattr(args, "yes", False))
         if stop is not None:
@@ -6479,14 +6503,10 @@ def _cmd_enterprise_core(args) -> int:
 
         uid = str(getattr(os, "getuid", lambda: "")())
         who = os.environ.get("SUDO_USER") or uid or "root"
+        # login goes off through the break-glass file alone (see disable-login); the saved policy is left as it is
         break_glass.set_login_off(reason="emergency_unlock", actor=who)
         db_reachable = True
-        was = False
         try:
-            pol = policy.load_policy(apply_break_glass=False)
-            was = bool(pol["toggles"].get("multiuser_login"))
-            pol["toggles"]["multiuser_login"] = False
-            policy.save_policy(pol)
             if hasattr(sessions, "revoke_all_sessions"):
                 sessions.revoke_all_sessions()
             else:
@@ -6504,8 +6524,6 @@ def _cmd_enterprise_core(args) -> int:
         _enterprise_audit("enterprise.break_glass", {"action": "set_login_off", "reason": "emergency_unlock",
                                                      "db_reachable": "true" if db_reachable else "false"})
         if db_reachable:
-            _enterprise_audit("enterprise.policy_changed", {"setting": "multiuser_login", "state": "emergency_unlock",
-                                                            "changes": f"toggles.multiuser_login: {str(was).lower()} -> false"})
             _enterprise_audit("enterprise.session_revoked", {"target": "all", "reason": "emergency_unlock"})
         output.emit({"unlocked": True, "break_glass": True, "db_reachable": db_reachable})
         output.result(
@@ -6513,6 +6531,7 @@ def _cmd_enterprise_core(args) -> int:
             if db_reachable
             else "Emergency unlock complete (break-glass active; database unreachable)."
         )
+        output.out(_BREAK_GLASS_CLEAR_HINT)
         return 0
 
     if sub == "enable-local-accounts":
@@ -6578,10 +6597,17 @@ def _cmd_enterprise_core(args) -> int:
         stop = _confirm("Rotate the enterprise secrets master key?", "rotating the master key", yes=getattr(args, "yes", False))
         if stop is not None:
             return stop
+        from .enterprise import secrets_store
         from .enterprise.store import get as get_store
-        with get_store("helper").write.helper() as tx:
-            count = users.rotate_secrets_master_key(tx=tx)
-            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
+        committed = False
+        try:
+            with get_store("helper").write.helper() as tx:
+                count = users.rotate_secrets_master_key(tx=tx)
+                _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "master_key", "state": "rotated"})
+            committed = True
+        finally:
+            # the new key file replaces the old one only once the re-encrypted rows are committed, never before
+            secrets_store.finish_key_rotation(committed=committed)
         output.emit({"rotated": True, "secrets_count": count})
         output.result(f"Enterprise secrets master key rotated ({count} secret(s) re-encrypted).")
         return 0

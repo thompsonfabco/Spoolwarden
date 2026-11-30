@@ -1600,6 +1600,14 @@ def _pg_role_is_subset(sub_or_perms, sup_role_id: str) -> bool:
     return all(sub_perms.get(fn, 0) <= sup_perms.get(fn, 0) for fn in sup_perms)
 
 
+def _is_administrator(role_id) -> bool:
+    """The helper's one meaning of "administrator": the built-in `administrator` role. Every helper check that asks
+    for an administrator (break-glass ops with a session, the setup-code grant's level, security-critical policy and
+    secrets, switching Enterprise off, the subset rules) asks this. An admin-class custom role is not one: any role
+    with RW on a single `system.*`, `enterprise.*` or `devices.paired` function is admin-class (rbac.is_admin_role)."""
+    return isinstance(role_id, str) and role_id.strip().lower() == "administrator"
+
+
 def _pg_load_policy(tx=None) -> dict:
     from .enterprise import policy
     from .enterprise.store import errors as store_errors
@@ -1742,11 +1750,7 @@ def _check(req: dict) -> dict:
     try:
         toggles = _pg_get_toggles()
         multiuser = bool(toggles.get("multiuser_login"))
-        admin_level = (
-            True
-            if (not multiuser or _pg_setup_code_fallback_effective(toggles) or bool(_CALLER.get("sealed")))
-            else False
-        )
+        admin_level = _code_grant_admin_level(toggles)
         grant_ref = secrets.token_urlsafe(32)
         ref_hash = _sha256_bytes(grant_ref)
         client = req["client"] if isinstance(req.get("client"), str) else "?"
@@ -1763,6 +1767,16 @@ def _check(req: dict) -> dict:
         if _break_glass_active():
             return {}
         raise
+
+
+def _code_grant_admin_level(toggles: dict) -> bool:
+    """The level of the grant `_check` issues: administrator only when what `_access` accepted for this request
+    stands for an administrator. Without multi-user login, or while the setup-code fallback is effective, the code is
+    the administrator's credential (I4); otherwise it came with a sealed session, and that session's role decides
+    (the one meaning of administrator, `_is_administrator`)."""
+    if not bool(toggles.get("multiuser_login")) or _pg_setup_code_fallback_effective(toggles):
+        return True
+    return bool(_CALLER.get("sealed")) and _is_administrator(_CALLER.get("role"))
 
 
 _RO, _RW = 1, 2
@@ -1801,6 +1815,9 @@ _SECURITY_CRITICAL_TOGGLES = frozenset({
     "mfa_enabled", "mfa_require_admins", "mfa_require_all_local",
     "siem_forwarding", "activity_audit", "allow_legacy_device_tokens",
     "mtls_enabled", "cert_management", "acme_enabled", "admins_local_only",
+    # policy.PHISHING_RESISTANT_TOGGLES: refused at save while no provider is phishing-resistant, administrator's
+    # once one is
+    "require_phishing_resistant_admins", "require_phishing_resistant_all_local",
 })
 _SECURITY_CRITICAL_SECTIONS = frozenset({
     "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices",
@@ -1867,32 +1884,32 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not _pg_role_is_subset(target_role, caller_role):
                 return "cannot create user with role exceeding caller permissions"
-            if _pg_role_is_admin(target_role) and caller_role != "administrator":
+            if _pg_role_is_admin(target_role) and not _is_administrator(caller_role):
                 return "only an administrator may assign an administrator-class role"
         elif action in ("update", "delete", "set_password"):
             target = _pg_resolve_target_user_optional(req)
             if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
                 return "cannot manage user whose role exceeds caller permissions"
-            if target is not None and caller_role != "administrator" and _pg_role_is_admin(target.role_id):
+            if target is not None and not _is_administrator(caller_role) and _pg_role_is_admin(target.role_id):
                 return "only an administrator may manage an administrator-class account"
             if action == "update" and req.get("role") is not None:
                 new_role = req.get("role")
                 if not isinstance(new_role, str) or not _pg_role_is_subset(new_role, caller_role):
                     return "cannot assign role exceeding caller permissions"
-                if _pg_role_is_admin(new_role) and caller_role != "administrator":
+                if _pg_role_is_admin(new_role) and not _is_administrator(caller_role):
                     return "only an administrator may assign an administrator-class role"
     elif op in ("enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_factor_revoke"):
         target = _pg_resolve_target_user_optional(req)
         if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
             return "cannot manage second factor for user whose role exceeds caller permissions"
-        if target is not None and caller_role != "administrator" and _pg_role_is_admin(target.role_id):
+        if target is not None and not _is_administrator(caller_role) and _pg_role_is_admin(target.role_id):
             return "only an administrator may manage an administrator-class account"
     elif op == "enterprise_service_account_op":
         if action == "create":
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not target_role.strip() or not _pg_role_is_subset(target_role.strip(), caller_role):
                 return "cannot create service account with role exceeding caller permissions"
-            if caller_role != "administrator" and _pg_role_is_admin(target_role.strip()):
+            if not _is_administrator(caller_role) and _pg_role_is_admin(target_role.strip()):
                 return "only an administrator may give a service account an administrator-class role"
         elif action == "revoke":
             sa_id = req.get("sa_id")
@@ -1904,7 +1921,7 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                     )
                 if sa is not None and not _pg_role_is_subset(sa.role_id, caller_role):
                     return "cannot revoke service account whose role exceeds caller permissions"
-                if sa is not None and caller_role != "administrator" and _pg_role_is_admin(sa.role_id):
+                if sa is not None and not _is_administrator(caller_role) and _pg_role_is_admin(sa.role_id):
                     return "only an administrator may revoke an administrator-class service account"
     elif op == "enterprise_role_op":
         raw_id = req.get("id") if req.get("id") is not None else req.get("role_id")
@@ -1912,7 +1929,7 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
         if action == "delete" and role_id:
             if _pg_get_role(role_id) is not None and not _pg_role_is_subset(role_id, caller_role):
                 return "cannot delete role exceeding caller permissions"
-            if _pg_get_role(role_id) is not None and caller_role != "administrator" and _pg_role_is_admin(role_id):
+            if _pg_get_role(role_id) is not None and not _is_administrator(caller_role) and _pg_role_is_admin(role_id):
                 return "only an administrator may delete an administrator-class role"
         elif action == "create":
             sections = req.get("sections")
@@ -1930,14 +1947,14 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 }
                 if not _pg_role_is_subset(cand_perms, caller_role):
                     return "cannot create role with permissions exceeding caller permissions"
-                if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
+                if not _is_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
                     return "only an administrator may create an administrator-class role"
         elif action == "update" and role_id:
             existing = _pg_get_role(role_id)
             if existing is not None:
                 if not _pg_role_is_subset(role_id, caller_role):
                     return "cannot modify role exceeding caller permissions"
-                if caller_role != "administrator" and existing.admin_class:
+                if not _is_administrator(caller_role) and existing.admin_class:
                     return "only an administrator may change an administrator-class role"
                 sections = req.get("sections")
                 functions = req.get("functions") if "functions" in req else req.get("overrides")
@@ -1963,11 +1980,11 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                     }
                     if not _pg_role_is_subset(cand_perms, caller_role):
                         return "cannot update role with permissions exceeding caller permissions"
-                    if caller_role != "administrator" and rbac.is_admin_permissions(cand_perms):
+                    if not _is_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
                         return "only an administrator may make a role administrator-class"
     elif op == "session_seals_drop":
         if req.get("all") is True:
-            if caller_role != "administrator":
+            if not _is_administrator(caller_role):
                 return "only an administrator may drop all session seals"
             return None
         ids = req.get("session_ids")
@@ -1988,7 +2005,7 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 for target_role in target_roles:
                     if not _pg_role_is_subset(target_role, caller_role):
                         return "cannot drop session seal for user whose role exceeds caller permissions"
-                    if caller_role != "administrator" and _pg_role_is_admin(target_role):
+                    if not _is_administrator(caller_role) and _pg_role_is_admin(target_role):
                         return "only an administrator may drop session seals for an administrator-class account"
     return None
 
@@ -2008,6 +2025,8 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
         "cert_csr",
         "cert_acme_renew",
     ):
+        return True
+    if op in ("module", "mode", "apply") and _drops_enterprise(op, req):
         return True
     if op != "enterprise_policy_set":
         return False
@@ -2042,7 +2061,7 @@ def _admin_session(tok) -> bool:
     row = _validate_helper_session(tok, renew_seal=False)
     if row is None or not row.sealed or row.restrictions:
         return False
-    if not (row.role_id == "administrator" or row.role_admin_class):
+    if not _is_administrator(row.role_id):
         return False
     _touch_seal(row.session_id)
     _CALLER.update(
@@ -2055,6 +2074,129 @@ def _admin_session(tok) -> bool:
         row=row,
     )
     return True
+
+
+def _drops_enterprise(op: str, req: dict) -> bool:
+    """True when this `module` or `mode` request would leave Enterprise off while it is on now. `apply` (and the
+    `apply` job) only carries out the saved choice, so it drops Enterprise only when the saved choice already has it
+    off; then the request is no Enterprise request and its own rules apply. A request that cannot be read as a change
+    counts as one that drops it (fail closed)."""
+    try:
+        cfg = config.load()
+        on = modules.enabled(cfg)
+        if "enterprise" not in on:
+            return False
+        if op == "module":
+            name, want = req.get("name"), req.get("on")
+            if name not in modules.MODULES or not isinstance(want, bool):
+                return True
+            if (name in on) == want:
+                return False
+            chosen, _notes = modules.toggle(on, name)
+            return "enterprise" not in chosen
+        if op == "mode":
+            mode = modules.canonical_mode(req.get("mode"))
+            if mode not in modules.MODES:
+                return True
+            return "enterprise" not in modules.enabled(modules.set_mode(cfg, mode, say=None))
+    except Exception:  # noqa: BLE001 - an unreadable request or setting is treated as dropping Enterprise
+        return True
+    return False
+
+
+# A sealed session is only as fresh as the last factor the helper itself verified for it (`auth.session.auth_time`).
+# The ops below change who may do what, or how the Hub is secured, so they take a session whose factor is younger
+# than `sessions.root_op_max_age_s` (0: no limit), or a setup code checked in the same request; a seal renewal
+# (`touch_seal`) never moves `auth_time`. The read-only actions of those ops are not changes.
+_FRESH_PROOF_OPS = frozenset({
+    "enterprise_policy_set", "enterprise_user_op", "enterprise_role_op", "enterprise_secret_set",
+    "enterprise_saml_sp_key", "enterprise_ldap_claim", "enterprise_mfa_reset", "enterprise_enrol_code_issue",
+    "enterprise_service_account_op", "enterprise_factor_revoke", "enterprise_sessions_revoke_all",
+    "enterprise_ldap_sync_op", "session_seals_drop",
+    "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle", "cert_acme_renew",
+})
+_FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
+    "enterprise_user_op": frozenset({"list"}),
+    "enterprise_role_op": frozenset({"list"}),
+    "enterprise_service_account_op": frozenset({"list"}),
+    "enterprise_ldap_sync_op": frozenset({"accounts"}),
+}
+
+
+def _needs_fresh_proof(op: str, req: dict) -> bool:
+    if op in ("module", "mode", "apply"):
+        return _drops_enterprise(op, req)
+    if op == "job" and req.get("name") == "apply":
+        return _drops_enterprise("apply", req)
+    if op not in _FRESH_PROOF_OPS:
+        return False
+    return req.get("action") not in _FRESH_PROOF_READ_ACTIONS.get(op, frozenset())
+
+
+def _root_op_max_age_s() -> int:
+    """`sessions.root_op_max_age_s` of the policy in force; the store being down raises (no answer is no pass)."""
+    from .enterprise import policy
+    default = int(policy.DEFAULTS["sessions"]["root_op_max_age_s"])
+    sess = _pg_load_policy().get("sessions") or {}
+    try:
+        return int(sess.get("root_op_max_age_s", default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _session_proof_fresh(row, max_age_s: int) -> bool:
+    if max_age_s <= 0:
+        return True
+    at = getattr(row, "auth_time", None)
+    if not isinstance(at, datetime):
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return 0 <= (_utc_now() - at).total_seconds() <= max_age_s
+
+
+def _step_up_options() -> list[dict]:
+    """The helper's own second factors, as the Hub page's step-up prompt lists them."""
+    from .enterprise.auth import registry
+    registry.ensure_builtins_loaded()
+    out = []
+    for prov in registry.all_providers():
+        kind = str(getattr(prov.kind, "value", prov.kind) or "")
+        if "second" not in prov.roles or getattr(prov, "verifier", "") != "helper" or kind == "knowledge":
+            continue
+        out.append({
+            "provider_id": prov.id,
+            "kind": kind,
+            "phishing_resistant": bool(prov.phishing_resistant),
+            "label_key": prov.ui.label_key,
+            "prompt_key": prov.ui.prompt_key,
+            "input_kind": prov.ui.input_kind,
+            "fields": list(prov.ui.fields),
+        })
+    return out
+
+
+def _step_up_refused(max_age_s: int) -> Refused:
+    return Refused(403, "step_up_required", code="step_up_required", required_aal=SEAL_MIN_AAL,
+                   max_age_s=int(max_age_s), pending_ref="", options=_step_up_options())
+
+
+def _fresh_or_code(row, op: str, req: dict) -> bool:
+    """For a sealed session that passed every other check: True when it may go on without the code (no fresh proof
+    needed, or its factor is fresh enough). False when a setup code in this request is to stand in as the proof.
+    Raises 403 `step_up_required` when neither is there."""
+    if not _needs_fresh_proof(op, req):
+        return True
+    max_age = _root_op_max_age_s()
+    if _session_proof_fresh(row, max_age):
+        return True
+    code = req.get("code")
+    if isinstance(code, str) and code.strip() and not code.startswith(trusted.PREFIX):
+        return False
+    if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
+        return False
+    _CALLER.clear()
+    raise _step_up_refused(max_age)
 
 
 # The caller as _access resolved it from root-held state (ctx.begin_user + auth.session_seal), for the handlers:
@@ -2201,13 +2343,16 @@ def _emit_code_used(op, req: dict, reason: str) -> None:
     )
 
 
-def _has_admin_code_grant(grant_ref: str) -> bool:
-    """True when `grant_ref` names a live, unexpired `auth.code_grant` row with `admin_level = true`."""
+def _has_admin_code_grant(grant_ref: str, client=None) -> bool:
+    """True when `grant_ref` names a live, unexpired `auth.code_grant` row with `admin_level = true` that was issued
+    to this request's client (the address the code was typed from): a grant does not travel to another client."""
     if not isinstance(grant_ref, str) or not grant_ref.strip():
         return False
     ref_hash = _sha256_bytes(grant_ref)
     with _store().read.helper() as tx:
-        return _repos().sessions.code_grant_admin_level(tx, ref_hash) is True
+        return _repos().sessions.code_grant_admin_level(
+            tx, ref_hash, client if isinstance(client, str) else "?",
+        ) is True
 
 
 def _code_only_limits(op, req: dict) -> None:
@@ -2266,10 +2411,16 @@ def _access(req: dict) -> None:
                           trust_gone=True)
     confirmed = False
     if op == "session_unseal":
-        # the kit server's sign-out: only the holder of the token drops its seal, and dropping one gives nothing
+        # the kit server's sign-out: holding the token is the proof (both fields come from the same caller, so their
+        # match is only a form check); root checks the token itself is a live session (ctx.begin_user), and its seal
+        # is all that goes, which gives nothing
         tok = req.get("token")
         if isinstance(tok, str) and tok.strip() and isinstance(ent_tok, str) and hmac.compare_digest(tok, ent_tok):
-            return
+            row = _validate_helper_session(tok.strip(), renew_seal=False)
+            if row is not None:
+                _CALLER.update(user_id=row.user_id, username=row.username, role=row.role_id,
+                               session_id=row.session_id, sealed=row.sealed, row=row)
+                return
         raise Refused(403, "only the session itself may drop its seal")
     if op == "session_seals_forget":
         # F-113: a seal goes with its own session's token; any other seal, or every seal, with the code (or at the
@@ -2333,7 +2484,7 @@ def _access(req: dict) -> None:
         fallback_allowed = _pg_setup_code_fallback_effective(toggles)
         denied = None
         if not rbac_on:
-            if row.role_id.strip().lower() != "administrator":
+            if not _is_administrator(row.role_id):
                 denied = "administrator role required"
         else:
             if not _pg_role_allows(row.role_id, "enterprise.users", _RW):
@@ -2355,6 +2506,10 @@ def _access(req: dict) -> None:
             self_revoke=False,
         )
         if row.sealed:
+            if _fresh_or_code(row, op, req):
+                return
+            _check_code(code, req.get("client"))
+            _emit_code_used(op, req, "confirm")
             return
         if not fallback_allowed:
             _CALLER.clear()
@@ -2375,7 +2530,7 @@ def _access(req: dict) -> None:
             if row is not None and not row.restrictions:
                 denied = None
                 if not rbac_on:
-                    if row.role_id.strip().lower() != "administrator":
+                    if not _is_administrator(row.role_id):
                         denied = "administrator role required"
                 else:
                     fn_key, need_level = (
@@ -2385,7 +2540,7 @@ def _access(req: dict) -> None:
                     )
                     if not _pg_role_allows(row.role_id, fn_key, need_level):
                         denied = f"role {row.role_id!r} is not permitted to perform {op}"
-                    elif _enterprise_requires_admin(op, req) and row.role_id.strip().lower() != "administrator":
+                    elif _enterprise_requires_admin(op, req) and not _is_administrator(row.role_id):
                         denied = "administrator role required for security-critical policy or secret changes"
                     elif op in (
                         "enterprise_user_op",
@@ -2409,7 +2564,7 @@ def _access(req: dict) -> None:
                         admin_class=row.role_admin_class,
                         row=row,
                     )
-                    if row.sealed and not code_always:
+                    if row.sealed and not code_always and _fresh_or_code(row, op, req):
                         return
                     if not row.sealed and not fallback_allowed:
                         # F-084: with the fallback off the code does not make an unsealed record a login
@@ -2417,7 +2572,7 @@ def _access(req: dict) -> None:
                         raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
                     # a sealed session with an op that always needs it, or (fallback on) an unsealed one: the code
                     if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
-                        if _has_admin_code_grant(req["grant_ref"]):
+                        if _has_admin_code_grant(req["grant_ref"], req.get("client")):
                             return
                         if not isinstance(code, str) or not code.strip():
                             raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
@@ -2429,7 +2584,7 @@ def _access(req: dict) -> None:
                 if not code or not fallback_allowed:
                     raise Refused(403, denied)
         if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
-            if _has_admin_code_grant(req["grant_ref"]):
+            if _has_admin_code_grant(req["grant_ref"], req.get("client")):
                 return
             if not isinstance(code, str) or not code.strip():
                 raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
@@ -2443,7 +2598,7 @@ def _access(req: dict) -> None:
                 raise Refused(401, "enterprise session required")
             confirmed = True
     if ent_on and op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
-        if _has_admin_code_grant(req["grant_ref"]):
+        if _has_admin_code_grant(req["grant_ref"], req.get("client")):
             return
         if not isinstance(code, str) or not code.strip():
             raise Refused(401, "invalid or expired setup code grant", field="grant_ref")
@@ -2634,7 +2789,7 @@ def _caller_hides_admin_records(tx) -> bool:
     role = _CALLER.get("role")
     if not isinstance(role, str) or not role.strip():
         return False
-    if role.strip().lower() == "administrator":
+    if _is_administrator(role):
         return False
     return bool(_pg_get_toggles(tx).get("rbac"))
 
@@ -2673,7 +2828,7 @@ def _enterprise_get(req: dict) -> dict:
         else:
             people = True
         hide_admin = bool(
-            people and rbac_on and isinstance(role, str) and role.strip() and role.strip().lower() != "administrator"
+            people and rbac_on and isinstance(role, str) and role.strip() and not _is_administrator(role)
         )
         if people:
             all_users = _repos().users.list_users(tx)
@@ -3346,11 +3501,14 @@ def _enterprise_service_account_op(req: dict) -> dict:
             role = req.get("role") or "viewer"
             if not isinstance(role, str) or not role.strip():
                 raise Refused(400, "role must be a string", field="role")
+            from .enterprise.service_accounts import MAX_LIFETIME_DAYS
             raw_exp = req.get("expires_in_days") if req.get("expires_in_days") is not None else req.get("expires_days")
             if raw_exp is None:
                 expires_in_days = 90
-            elif isinstance(raw_exp, bool) or not isinstance(raw_exp, int) or raw_exp < 1:
-                raise Refused(400, "expires_in_days must be a positive integer", field="expires_in_days")
+            elif (isinstance(raw_exp, bool) or not isinstance(raw_exp, int)
+                  or not 1 <= raw_exp <= MAX_LIFETIME_DAYS):
+                raise Refused(400, f"expires_in_days must be a whole number from 1 to {MAX_LIFETIME_DAYS}",
+                              field="expires_in_days")
             else:
                 expires_in_days = raw_exp
             raw_cidrs = req.get("allowed_cidrs") if req.get("allowed_cidrs") is not None else req.get("cidr_allowlist")
@@ -4479,7 +4637,6 @@ def _enterprise_factor_enrol_begin(req: dict) -> dict:
 
     attempt_id = _reserve_helper_attempt(uid, _session_check_limit(pol))
     secret = mfa.generate_totp_secret()
-    seed_enc = _seal_totp_seed(uid, secret)
 
     with _helper_write_tx() as tx:
         if has_existing:
@@ -4497,7 +4654,7 @@ def _enterprise_factor_enrol_begin(req: dict) -> dict:
                 raise Refused(403, "invalid or expired enrolment code", field="enrol_code", code="invalid_enrol_code")
         _refund_helper_attempt(tx, attempt_id)
         credential_id, expires_at = _repos().credentials.begin_pending_totp(
-            tx, uid, seed_enc, name=name, ttl_s=_ENROL_PENDING_TTL_S,
+            tx, uid, lambda cid: _seal_totp_seed(uid, secret, cid), name=name, ttl_s=_ENROL_PENDING_TTL_S,
         )
     plain_recovery = _derive_recovery_codes(uid, credential_id)
     uri = mfa.provisioning_uri(secret, user.username)
@@ -4641,6 +4798,7 @@ def _enterprise_factor_revoke(req: dict) -> dict:
                 field="enterprise_session",
             )
         step_up_proof = req.get("step_up_proof")
+        fresh_by_proof = False
         if step_up_proof is not None:
             proof_map = step_up_proof if isinstance(step_up_proof, dict) else {}
             pw_proof = proof_map.get("password")
@@ -4658,6 +4816,14 @@ def _enterprise_factor_revoke(req: dict) -> dict:
                         raise Refused(401, "invalid MFA code", field="step_up_proof")
             with _helper_write_tx() as tx:
                 _refund_helper_attempt(tx, attempt_id)
+            fresh_by_proof = has_code
+        # a second factor checked in this request, or a session whose own factor is fresh enough: the seal alone
+        # (which the service relays with every Hub request) does not remove the factor behind it; a password does
+        # not stand in for the factor it is removing
+        if not fresh_by_proof:
+            max_age = _root_op_max_age_s()
+            if not _session_proof_fresh(row, max_age):
+                raise _step_up_refused(max_age)
     demo.stop()
     # recovery codes stand in for the second factors: with the last one gone they go too, or they would be a second
     # factor of their own (and keep the account's MFA on)

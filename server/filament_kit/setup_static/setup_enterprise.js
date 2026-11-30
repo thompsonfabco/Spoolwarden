@@ -74,7 +74,7 @@ function entAuthErrorText(err) {
 function entStepUpDialog(errData) {
   const opts = Array.isArray(errData && errData.options) ? errData.options : [];
   const firstOpt = opts[0] || { id: "totp", ui: { prompt_key: "ent_auth_provider_totp_prompt" } };
-  const promptKey = (firstOpt.ui && firstOpt.ui.prompt_key) || "ent_auth_provider_totp_prompt";
+  const promptKey = (firstOpt.ui && firstOpt.ui.prompt_key) || firstOpt.prompt_key || "ent_auth_provider_totp_prompt";
   const codeField = SW.field({ label: SW.t(promptKey), name: "step_up_code", mono: true });
   return SW.ask({
     title: SW.t("ent_auth_step_up_title"),
@@ -85,7 +85,7 @@ function entStepUpDialog(errData) {
       const val = codeField._control.value.trim();
       if (!val) return false;
       try {
-        const provider = firstOpt.id || "totp";
+        const provider = firstOpt.id || firstOpt.provider_id || "totp";
         const proof = provider === "recovery" ? { recovery_code: val } : { code: val };
         await api("auth/step-up/verify", { provider, proof });
         return true;

@@ -188,10 +188,11 @@ def _seed_local_user(pg_store, username: str, password: str, role_id: str = "adm
 def _seed_totp(pg_store, user_id: str) -> tuple[str, str, list[str]]:
     from filament_kit.enterprise.store import repos
     secret = mfa.generate_totp_secret()
-    seed_enc = setup_helper._seal_totp_seed(user_id, secret)
     plain, hashes = mfa.generate_recovery_codes(10)
     with pg_store["helper"].write.helper() as tx:
-        cid, _ = repos.credentials.begin_pending_totp(tx, user_id, seed_enc)
+        cid, _ = repos.credentials.begin_pending_totp(
+            tx, user_id, lambda c: setup_helper._seal_totp_seed(user_id, secret, c),
+        )
         meta, _ = repos.credentials.confirm_pending_totp(tx, user_id, cid, 0, hashes)
         return meta.id, secret, plain
 

@@ -756,13 +756,21 @@ def code_grant_issue(
     return tx.cur.fetchone()[0]
 
 
-def code_grant_admin_level(tx: Tx, ref_hash: bytes) -> bool:
-    """True when `ref_hash` names a live, unexpired code grant with admin_level = true. Handle: HR / HW."""
+def code_grant_admin_level(tx: Tx, ref_hash: bytes, client: str | None = None) -> bool:
+    """True when `ref_hash` names a live, unexpired code grant with admin_level = true (and, with `client`, one
+    issued to that client). Handle: HR / HW."""
     h = _require_hash32(ref_hash, "ref_hash")
-    tx.cur.execute(
-        "SELECT admin_level FROM auth.code_grant "
-        "WHERE ref_hash = %s AND expires_at > statement_timestamp()",
-        (h,),
-    )
+    if client is None:
+        tx.cur.execute(
+            "SELECT admin_level FROM auth.code_grant "
+            "WHERE ref_hash = %s AND expires_at > statement_timestamp()",
+            (h,),
+        )
+    else:
+        tx.cur.execute(
+            "SELECT admin_level FROM auth.code_grant "
+            "WHERE ref_hash = %s AND client = %s AND expires_at > statement_timestamp()",
+            (h, client),
+        )
     row = tx.cur.fetchone()
     return bool(row is not None and row[0] is True)
