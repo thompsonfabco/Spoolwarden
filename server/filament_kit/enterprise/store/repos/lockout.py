@@ -97,9 +97,17 @@ def attempt_clear(tx: Tx, keys: list[str], prefixes: list[str] | None = None) ->
 
 def account_unlock(tx: Tx, user_id: str, keys: list[str]) -> int:
     """One account's unlock in a signed-in caller's own transaction, via api.account_unlock: `keys`, its
-    administrator-tier counters and its delay and known-network markers. The database decides: an administrator
-    any account; a manager a non-administrator account it manages, its own keys only. Handle: W (user)."""
+    administrator-tier counters and its delay and known-network markers. The database decides: the built-in
+    administrator any account; a caller that may manage it (ctx.may_manage), its own keys only. Handle: W (user)."""
     tx.cur.execute("SELECT api.account_unlock(%s, %s::text[])", (user_id, list(keys)))
+    row = tx.cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+def account_markers_clear(tx: Tx, user_id: str) -> int:
+    """One account's known-network, delay and administrator-delay markers, via api.account_markers_clear: a signed-in
+    caller that may manage the account (ctx.may_manage), or task maintenance. Handle: W (user / maintenance)."""
+    tx.cur.execute("SELECT api.account_markers_clear(%s)", (user_id,))
     row = tx.cur.fetchone()
     return int(row[0]) if row and row[0] is not None else 0
 

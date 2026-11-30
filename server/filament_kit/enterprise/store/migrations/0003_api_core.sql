@@ -536,24 +536,19 @@ AS $$
 DECLARE
   v_rows integer;
 BEGIN
+  -- per target account: the account itself, or a caller that may manage it (ctx.may_manage)
   IF NOT coalesce(
-    (SELECT ctx.is_admin())
-    OR (SELECT ctx.at_least('manager', 'enterprise.users'))
-    OR (SELECT ctx.task()) = 'maintenance'
+    (SELECT ctx.task()) = 'maintenance'
+    OR (SELECT ctx.may_manage(p_user_id, 'enterprise.users'))
     OR ((SELECT ctx.kind()) = 'user' AND (SELECT ctx.user_id()) = p_user_id),
     false
   ) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
-  IF (SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'maintenance' THEN
+  IF coalesce((SELECT ctx.task()) = 'maintenance' OR (SELECT ctx.may_manage(p_user_id, 'enterprise.users')), false) THEN
     DELETE FROM auth.session s
      WHERE s.user_id = p_user_id
-       AND (p_except_id IS NULL OR s.id <> p_except_id);
-  ELSIF (SELECT ctx.at_least('manager', 'enterprise.users')) THEN
-    DELETE FROM auth.session s
-     WHERE s.user_id = p_user_id
-       AND s.user_id IN (SELECT ctx.visible_users('enterprise.users'))
        AND (p_except_id IS NULL OR s.id <> p_except_id);
   ELSE
     DELETE FROM auth.session s
@@ -712,20 +707,17 @@ AS $$
 DECLARE
   v_now timestamptz := statement_timestamp();
   v_at timestamptz;
-  v_is_admin_or_maint boolean := coalesce((SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'maintenance', false);
+  v_is_admin_or_maint boolean := coalesce((SELECT ctx.is_builtin_admin()) OR (SELECT ctx.task()) = 'maintenance',
+                                          false);
 BEGIN
-  IF NOT (v_is_admin_or_maint OR (SELECT ctx.at_least('manager', 'enterprise.users'))) THEN
-    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
-  END IF;
-
   IF p_subject IS NULL OR (p_subject <> '*' AND p_subject !~ '^usr_[0-9a-z]{1,32}$') THEN
     RAISE EXCEPTION 'bad revocation subject' USING ERRCODE = '22023';
   END IF;
 
-  IF NOT v_is_admin_or_maint THEN
-    IF p_subject = '*' OR p_subject NOT IN (SELECT ctx.visible_users('enterprise.users')) THEN
-      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
-    END IF;
+  -- all sessions ('*') stay the built-in administrator's (or maintenance's); one account follows ctx.may_manage
+  IF NOT v_is_admin_or_maint
+     AND (p_subject = '*' OR NOT coalesce((SELECT ctx.may_manage(p_subject, 'enterprise.users')), false)) THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
   INSERT INTO auth.session_revocation (subject, at)
@@ -1191,7 +1183,7 @@ DECLARE
 BEGIN
   IF NOT coalesce(
     (SELECT ctx.task()) IN ('signin', 'maintenance')
-    OR (SELECT ctx.is_admin()),
+    OR (SELECT ctx.is_builtin_admin()),
     false
   ) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
@@ -1249,10 +1241,10 @@ END
 $$;
 
 -- One account's unlock in a signed-in caller's own transaction (the Setup Console password reset): the counters
--- named in p_keys, its administrator-tier counters, and its delay and known-network markers. An administrator may
--- unlock any account. A manager of enterprise.users may unlock only a non-administrator account it manages, never its
--- own, and only that account's own keys (acct:, its bare id, and the name and directory-entry keys derived from its
--- row); any other key it names is left alone.
+-- named in p_keys, its administrator-tier counters, and its delay and known-network markers. The built-in
+-- administrator may unlock any account. A caller that may manage the account (ctx.may_manage, enterprise.users) may
+-- unlock it, and only that account's own keys (acct:, its bare id, and the name and directory-entry keys derived from
+-- its row); any other key it names is left alone.
 CREATE FUNCTION api.account_unlock(p_user_id text, p_keys text[])
 RETURNS integer
 LANGUAGE plpgsql
@@ -1260,7 +1252,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-  v_admin boolean := coalesce((SELECT ctx.is_admin()), false);
+  v_admin boolean := coalesce((SELECT ctx.is_builtin_admin()), false);
   v_keys text[] := coalesce(p_keys, '{}'::text[]);
   v_own text[];
   v_rows integer := 0;
@@ -1275,9 +1267,7 @@ BEGIN
   IF NOT v_admin THEN
     IF NOT coalesce(
          (SELECT ctx.kind()) = 'user'
-         AND p_user_id IS DISTINCT FROM (SELECT ctx.user_id())
-         AND (SELECT ctx.at_least('manager', 'enterprise.users'))
-         AND p_user_id IN (SELECT ctx.visible_users('enterprise.users')),
+         AND (SELECT ctx.may_manage(p_user_id, 'enterprise.users')),
          false) THEN
       RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
     END IF;
@@ -1298,8 +1288,7 @@ BEGIN
                    ELSE '{}'::text[] END
       INTO v_own
       FROM identity.app_user u
-      JOIN policy.role r ON r.id = u.role_id
-     WHERE u.id = p_user_id AND NOT r.admin_class;
+     WHERE u.id = p_user_id;
     IF v_own IS NULL THEN
       RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
     END IF;
@@ -1321,6 +1310,36 @@ BEGIN
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_rows := v_rows + v_n;
 
+  RETURN v_rows;
+END
+$$;
+
+-- One account's markers (known networks, delays, administrator delays), for a signed-in caller that may manage the
+-- account (ctx.may_manage, enterprise.users), or maintenance. Any other prefix goes through api.marker_delete_prefix.
+CREATE FUNCTION api.account_markers_clear(p_user_id text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_rows integer;
+BEGIN
+  IF p_user_id IS NULL OR p_user_id !~ '^usr_[0-9a-z]{1,32}$' THEN
+    RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+  IF NOT coalesce(
+    (SELECT ctx.task()) = 'maintenance'
+    OR ((SELECT ctx.kind()) = 'user' AND (SELECT ctx.may_manage(p_user_id, 'enterprise.users'))),
+    false
+  ) THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+  DELETE FROM auth.network_marker m
+   WHERE starts_with(m.key, 'known:' || p_user_id || '|')
+      OR starts_with(m.key, 'delay:' || p_user_id || '|')
+      OR starts_with(m.key, 'adm_delay:' || p_user_id || ':');
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows;
 END
 $$;
@@ -1847,7 +1866,9 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF NOT coalesce((SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'maintenance', false) THEN
+  -- maintenance; the built-in administrator; or an enterprise.users RW holder whose role covers the key's role, an
+  -- ownerless command-line key excepted (ctx.may_disable_service_account)
+  IF NOT coalesce((SELECT ctx.task()) = 'maintenance' OR (SELECT ctx.may_disable_service_account(p_id)), false) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
@@ -2240,6 +2261,7 @@ GRANT EXECUTE ON FUNCTION
   api.marker_delete_prefix(text),
   api.attempt_clear(text[], text[]),
   api.account_unlock(text, text[]),
+  api.account_markers_clear(text),
   api.saml_request_put(text, text, text, integer),
   api.saml_request_take(text),
   api.saml_assertion_claim(text, timestamptz),

@@ -76,6 +76,7 @@ _INTERNAL_CTX_FUNCS: frozenset[tuple[str, str]] = frozenset({
     ("ctx", "_is_admin_p"),
     ("ctx", "_at_least_p"),
     ("ctx", "_visible_users_p"),
+    ("ctx", "_may_manage_p"),
 })
 
 _CTX_READ_TABLES: frozenset[tuple[str, str]] = frozenset({
@@ -1202,7 +1203,10 @@ def _render_table_grants_and_rls(
                 existing=existing_pols, additive=additive,
             )
         elif key == ("identity", "service_account_disable"):
-            expr = sql.SQL("(SELECT ctx.is_admin()) OR ") + _task_in_expr(sql, api_tasks)
+            # the built-in administrator, or a caller whose role covers the key's (api.sa_disable checks it first)
+            expr = sql.SQL(
+                "(SELECT ctx.is_admin()) OR ctx.may_disable_service_account(service_account_id) OR "
+            ) + _task_in_expr(sql, api_tasks)
             _create_policy(
                 cur, sql, schema, table, f"{table}_api_select",
                 "SELECT", [api_role], expr, None,
