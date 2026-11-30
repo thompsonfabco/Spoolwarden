@@ -377,6 +377,17 @@ def _clear_admin_markers(tx: Any, user_id: str) -> None:
     lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
 
 
+def _proof_refusal(exc: HelperRefused) -> SignInOutcome:
+    """The answer to a sign-in proof the root helper refused. Its failure gate (429, the root-held backstop behind the
+    engine's per-account lockout) answers as the engine's own lockout does: the wrong-secret refusal, 401
+    `invalid_credentials`, with the wait as Retry-After, so a caller never learns which gate held the try."""
+    out = helper_client.map_refusal_to_outcome(exc)
+    if out.http_status == 429:
+        return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401,
+                             retry_after_s=out.retry_after_s)
+    return out
+
+
 def _event_surface(client: ClientContext, client_type: str = "") -> str:
     """The `surface` an auth event names, as both surfaces have always written it: `setup` for the Hub page, and the
     client type (api, pc-sync, android, ...) for the kit API; `client_type` is the one a pending sign-in began with."""
@@ -975,7 +986,7 @@ def begin(
                         "reason": _helper_refusal_reason(provider, client, exc),
                     },
                 )
-            return helper_client.map_refusal_to_outcome(exc)
+            return _proof_refusal(exc)
         except (FactorError, ValueError) as exc:
             reason = str(getattr(exc, "reason", None) or getattr(exc, "code", None) or "bad_credentials")
             code = str(getattr(exc, "code", None) or "invalid_credentials")
@@ -1462,7 +1473,7 @@ def continue_step(
                         "reason": _helper_refusal_reason(provider, client, exc),
                     },
                 )
-            return helper_client.map_refusal_to_outcome(exc)
+            return _proof_refusal(exc)
         except (FactorError, ValueError) as exc:
             reason = str(getattr(exc, "reason", None) or getattr(exc, "code", None) or "bad_code")
             code = str(getattr(exc, "code", None) or "invalid_credentials")
