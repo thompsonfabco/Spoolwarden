@@ -586,6 +586,43 @@ def test_f066_parallel_tries_each_count():
     assert capped is None
 
 
+def test_f066_helper_gate_is_a_growing_delay_not_a_lock():
+    """I9: past FREE_FAILS a try waits min(DELAY_CAP_S, 2 ** (fails - FREE_FAILS)) after the latest failure and is
+    then checked again; the gate never refuses for the whole failure window."""
+    admin = users.create_user("boss", "administrator", password=ADMIN_PW)
+    st = get_store("helper")
+    assert st.write is not None
+
+    def reserve():
+        with st.write.helper() as tx:
+            return cred_repos.helper_attempt_reserve(tx, admin["id"], window_s=int(root_mfa.FAIL_WINDOW_S),
+                                                     max_attempts=root_mfa.FREE_FAILS, delay_cap_s=10)
+
+    def age_latest(seconds):
+        with st.write.helper() as tx:
+            tx.cur.execute("UPDATE identity.helper_attempt SET at = at - make_interval(secs => %s) "
+                           "WHERE user_id = %s", (seconds, admin["id"]))
+
+    for _ in range(root_mfa.FREE_FAILS):
+        att_id, _ = reserve()
+        assert att_id is not None
+    assert reserve()[0] is None                           # inside the first 1 s delay
+    age_latest(2)
+    att_id, recent = reserve()                            # the delay ran: one more try is checked
+    assert att_id is not None and recent == root_mfa.FREE_FAILS + 1
+    age_latest(1)
+    assert reserve()[0] is None                           # 11 failures: 2 s after the latest, 1 s gone
+    age_latest(2)
+    assert reserve()[0] is not None
+    for _ in range(4):                                    # the delay is capped at delay_cap_s, never a lock
+        age_latest(11)
+        assert reserve()[0] is not None
+    age_latest(9)
+    assert reserve()[0] is None
+    age_latest(2)
+    assert reserve()[0] is not None
+
+
 def test_f066_helper_slows_down_code_guessing():
     admin, secret = _enrolled_admin()
     good = {mfa.totp_code(secret, time.time() + d * 30) for d in (-1, 0, 1)}

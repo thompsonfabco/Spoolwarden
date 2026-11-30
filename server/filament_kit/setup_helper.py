@@ -3669,7 +3669,7 @@ def _reserve_helper_attempt_counted(user_id: str, limit: int = _HELPER_FREE_FAIL
     """`_reserve_helper_attempt`, also answering the unrefunded tries in the window, this one included."""
     with _store().write.helper() as tx:
         attempt_id, recent = _repos().credentials.helper_attempt_reserve(
-            tx, user_id, _HELPER_FAIL_WINDOW_S, max(1, min(int(limit), _HELPER_FREE_FAILS)),
+            tx, user_id, _HELPER_FAIL_WINDOW_S, max(1, min(int(limit), _HELPER_FREE_FAILS)), _HELPER_DELAY_CAP_S,
         )
     if attempt_id is None:
         wait_s = _backoff_wait_s(recent)
@@ -3939,7 +3939,7 @@ def _enterprise_factor_verify(req: dict) -> dict:
                 user = _repos().users.get_by_username(tx, username)
             if user is not None and user.active and user.source == "local":
                 attempt_id, recent = _repos().credentials.helper_attempt_reserve(
-                    tx, user.id, _HELPER_FAIL_WINDOW_S, _HELPER_FREE_FAILS,
+                    tx, user.id, _HELPER_FAIL_WINDOW_S, _HELPER_FREE_FAILS, _HELPER_DELAY_CAP_S,
                 )
                 if attempt_id is None:
                     locked_recent = recent
