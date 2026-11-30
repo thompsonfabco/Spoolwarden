@@ -285,7 +285,7 @@ def test_0001_base_sql_ddl_lint_and_structure():
 def test_0001_base_sql_seeds_match_codebase_and_contract():
     code = _strip_sql_comments(BASE_SQL_PATH.read_text(encoding="utf-8"))
 
-    # audit.kind: exact 77 kinds (65 from event_kinds.py + 12 new security kinds)
+    # audit.kind: exact 78 kinds (65 from event_kinds.py + 12 new security kinds)
     kind_block = re.search(r"INSERT\s+INTO\s+audit\.kind\s*\(name,\s*security\)\s*VALUES(.*?);", code, re.S)
     assert kind_block is not None
     seeded_kinds = {
@@ -295,10 +295,10 @@ def test_0001_base_sql_seeds_match_codebase_and_contract():
     expected_kinds = {k: event_kinds.is_security(k) for k in event_kinds.KINDS}
     for k in NEW_SECURITY_KINDS:
         expected_kinds[k] = True
-    assert len(expected_kinds) == 77
+    assert len(expected_kinds) == 78
     assert seeded_kinds == expected_kinds
     assert sum(1 for v in seeded_kinds.values() if not v) == 41
-    assert sum(1 for v in seeded_kinds.values() if v) == 36
+    assert sum(1 for v in seeded_kinds.values() if v) == 37
 
     # ops.task_grant: exact 11 grants including ('helper_r', 'maintenance')
     tg_block = re.search(r"INSERT\s+INTO\s+ops\.task_grant\s*\(process,\s*task\)\s*VALUES(.*?);", code, re.S)
@@ -629,7 +629,7 @@ def test_pg_seeds_audit_kind_task_grant_roles_and_new_id(pg_db, pg_role_conn):
         with conn.cursor() as cur:
             cur.execute("SELECT name, security FROM audit.kind")
             kinds = dict(cur.fetchall())
-            assert len(kinds) == 77
+            assert len(kinds) == 78
             for k in event_kinds.KINDS:
                 assert kinds[k] == event_kinds.is_security(k)
             for k in NEW_SECURITY_KINDS:
