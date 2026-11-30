@@ -50,6 +50,8 @@ ROOT_ONLY_FUNCTIONS: dict[tuple[str, str], str] = {
                                                           "(certs.cert_ca_bundle via setup_helper, the CLI)",
     ("enterprise/secrets_store.py", "delete_config_secret"): "callers: users.delete_secret (root, as above)",
     ("enterprise/secrets_store.py", "rotate_all_secrets"): "`enterprise rotate-key` at the root command line",
+    ("enterprise/secrets_store.py", "_stored_ciphertexts"): "called by finish_key_rotation, whose callers are "
+                                                            "rotate_all_secrets and the root `rotate-master-key`",
     ("enterprise/store/audit_spool.py", "drain"): "the helper role only for source='root', which only the root "
                                                   "maintenance run passes (health.py); the root spool is root's",
     ("enterprise/store/health.py", "_cleanup_expired_rows"): "the root maintenance run (`db maintain`, timer)",
