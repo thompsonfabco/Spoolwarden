@@ -10,6 +10,9 @@ from typing import Any
 
 from . import rbac
 
+# The longest a service account's key may live, in days, whatever path makes it (this library and the root helper).
+MAX_LIFETIME_DAYS = 3650
+
 log = logging.getLogger("filament_kit.enterprise.service_accounts")
 
 
@@ -73,8 +76,8 @@ def create_service_account(
     if not clean_role or rbac.get_role(clean_role, tx=tx) is None:
         raise ServiceAccountError(f"Unknown role: {role!r}")
 
-    if isinstance(expires_in_days, bool) or not isinstance(expires_in_days, int) or not (1 <= expires_in_days <= 3650):
-        raise ServiceAccountError("expires_in_days must be an integer between 1 and 3650")
+    if isinstance(expires_in_days, bool) or not isinstance(expires_in_days, int) or not (1 <= expires_in_days <= MAX_LIFETIME_DAYS):
+        raise ServiceAccountError(f"expires_in_days must be an integer between 1 and {MAX_LIFETIME_DAYS}")
 
     norm_cidrs: list[str] = []
     for raw_cidr in allowed_cidrs or []:

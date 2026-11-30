@@ -20,7 +20,7 @@ function h(tag, props, ...kids) {
   return el;
 }
 
-async function api(path, body) {
+async function api(path, body, steppedUp = false) {
   const init = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {} };
   if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
   if ((path === "state" || path === "printers/states") && SW.lock && SW.lock.state !== "locked" && theCode()) {
@@ -43,6 +43,11 @@ async function api(path, body) {
   try { data = await r.json(); hubAnswered = !!(data && typeof data === "object"); } catch { data = { error: `HTTP ${r.status}` }; }
   if ((r.status === 502 || r.status === 503 || r.status === 504) && !hubAnswered) hubJobs().down();
   else hubJobs().up();
+  // a change that needs a recent second factor (the root helper's step_up_required): the step-up prompt, then once more
+  if (r.status === 403 && data && data.code === "step_up_required" && !steppedUp && path !== "auth/step-up/verify"
+      && typeof entStepUpDialog === "function" && await entStepUpDialog(data)) {
+    return api(path, body, true);
+  }
   if (!r.ok || data.error) throw Object.assign(hubError(r.status, data), { path });
   return data;
 }

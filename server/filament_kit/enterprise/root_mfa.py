@@ -138,16 +138,17 @@ def _open(user_id: str, blob: str, credential_id: str = "") -> str:
             raise RootMfaError("the stored seed is truncated")
         nonce, ct = raw[:12], raw[12:]
         aes = AESGCM(_key(create=False))
-        aads = []
-        if credential_id:
-            aads.append(f"sw:totp:{credential_id}:{user_id}".encode("utf-8"))
-        aads.append(f"sw:totp:{user_id}".encode("utf-8"))
-        for aad in aads:
-            try:
-                return aes.decrypt(nonce, ct, aad).decode("utf-8")
-            except (InvalidTag, UnicodeDecodeError):
-                continue
-        raise RootMfaError("the stored seed cannot be decrypted (another host's key?)")
+        # a seed read for a credential opens only with that credential's binding: one sealed to another credential,
+        # or to the account alone, is not this credential's seed
+        aad = (
+            f"sw:totp:{credential_id}:{user_id}".encode("utf-8")
+            if credential_id
+            else f"sw:totp:{user_id}".encode("utf-8")
+        )
+        try:
+            return aes.decrypt(nonce, ct, aad).decode("utf-8")
+        except (InvalidTag, UnicodeDecodeError) as exc:
+            raise RootMfaError("the stored seed cannot be decrypted (another host's key?)") from exc
     if blob.startswith("rk1:"):
         try:
             raw = base64.b64decode(blob[4:], validate=True)
@@ -246,16 +247,22 @@ def begin_credential(
 
     secret = mfa.generate_totp_secret()
     plain, hashes = mfa.generate_recovery_codes(RECOVERY_CODES)
-    seed_enc = _seal(user_id, secret)
+    sealed: dict[str, str] = {}
+
+    def _seal_to(credential_id: str) -> str:      # the seed is sealed to the credential it belongs to
+        sealed["seed_enc"] = _seal(user_id, secret, credential_id)
+        return sealed["seed_enc"]
+
     if tx is not None:
         cred_id, exp_dt = creds_repo.begin_pending_totp(
-            tx, user_id, seed_enc, name=name, ttl_s=int(ENROL_PENDING_TTL_S)
+            tx, user_id, _seal_to, name=name, ttl_s=int(ENROL_PENDING_TTL_S)
         )
     else:
         with store.get("helper").write.helper() as wtx:
             cred_id, exp_dt = creds_repo.begin_pending_totp(
-                wtx, user_id, seed_enc, name=name, ttl_s=int(ENROL_PENDING_TTL_S)
+                wtx, user_id, _seal_to, name=name, ttl_s=int(ENROL_PENDING_TTL_S)
             )
+    seed_enc = sealed["seed_enc"]
     with _PENDING_META_LOCK:
         _PENDING_META[user_id] = (cred_id, seed_enc, list(hashes), exp_dt.timestamp())
     return cred_id, secret, plain, hashes, exp_dt
