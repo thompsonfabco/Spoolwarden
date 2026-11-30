@@ -2624,6 +2624,21 @@ def step_up_verify(
 REAUTHENTICATE_AT_IDP = "reauthenticate_at_idp"     # the step-up option of an SSO session: sign in again at the IdP
 
 
+def _session_step_up_kind(method: str) -> tuple[bool, bool]:
+    """(reauthenticate at the identity provider, directory password) for a non-local session signed in with the
+    registered provider `method`: a federated provider steps up by signing in there again; a kit-verified first
+    factor of another kind (a directory password) cannot step up and is what `step_up.directory_exempt` exempts. An
+    unknown provider is neither (refused, never exempt)."""
+    registry.ensure_builtins_loaded()
+    try:
+        prov = registry.get(method)
+    except KeyError:
+        return False, False
+    if prov.kind == Kind.FEDERATED:
+        return True, False
+    return False, prov.verifier == "kit" and "first" in prov.roles
+
+
 def step_up_requirement(
     fn_key: str,
     level: int,
@@ -2634,16 +2649,18 @@ def step_up_requirement(
 
     A directory or SSO session cannot step up at the Hub; its assurance is what its sign-in carried (the database's
     `policy.federated_aal`: an identity provider's multi-factor amr, or an acr in policy `sso.mfa_contexts`, gives a
-    SAML or OIDC session aal 2; an LDAP password is aal 1). Short of a floor or of freshness, a SAML or OIDC session
-    gets `step_up_required` with the one option `reauthenticate_at_idp` (sign in again at the provider); an LDAP session
-    gets `step_up_unavailable`, unless policy `step_up.directory_exempt` exempts LDAP sessions (as `ctx` does)."""
+    SAML or OIDC session aal 2; an LDAP password is aal 1). The decision follows the provider the session signed in
+    with, never its id: a federated provider's session short of a floor or of freshness gets `step_up_required` with the
+    one option `reauthenticate_at_idp` (sign in again at the provider); a kit-verified directory password's session gets
+    `step_up_unavailable`, unless policy `step_up.directory_exempt` exempts it (as `ctx` does for LDAP sessions)."""
     if principal.type != "user":
         return None
     if not isinstance(policy, dict):
         return None
     local = principal.source == "local"
     method = str(getattr(principal, "auth_method", "") or principal.source or "")
-    if not local and method == "ldap":
+    reauth_at_idp, directory = _session_step_up_kind(method) if not local else (False, False)
+    if directory:
         su_cfg = policy.get("step_up") if isinstance(policy.get("step_up"), dict) else {}
         if su_cfg.get("directory_exempt") is True:
             return None
@@ -2714,14 +2731,13 @@ def step_up_requirement(
     if aal_ok and age_ok:
         return None
     if not local:
-        sso = method in ("saml", "oidc")
         return {
-            "error": "step_up_required" if sso else "step_up_unavailable",
+            "error": "step_up_required" if reauth_at_idp else "step_up_unavailable",
             "required_aal": int(required_aal),
             "max_age_s": int(max_age_s),
             "pending_ref": "",
-            "options": [REAUTHENTICATE_AT_IDP] if sso else [],
-            **({"provider": method} if sso else {}),
+            "options": [REAUTHENTICATE_AT_IDP] if reauth_at_idp else [],
+            **({"provider": method} if reauth_at_idp else {}),
         }
 
     registry.ensure_builtins_loaded()
