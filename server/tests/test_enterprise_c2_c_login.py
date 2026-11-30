@@ -501,7 +501,9 @@ def _sc_pkce(change: str) -> str:
     _apply(change, users.get_user(u["id"]))
     ctx = ClientContext(kind="client", surface="pkce", client_type="pc-sync", client_ip="127.0.0.1")
     out = signin.exchange_pkce(code, verifier, "http://127.0.0.1:5000/cb", ctx)
-    if out.state != "COMPLETE":
+    # a session that must enrol a second factor first comes back RESTRICTED, not COMPLETE (auth framework design,
+    # sign-in outcomes): it is a session all the same, checked below
+    if out.state not in ("COMPLETE", "RESTRICTED"):
         return "refused"
     got = sessions.validate_session(out.session_token)
     return "refused" if got is None else ("downgraded" if got["mfa_enroll_required"] else "kept")
@@ -1067,11 +1069,17 @@ def test_f105_no_session_bound_check_reads_the_lockout_then_records_after():
         for name in ("check_lockout", "record_auth_failure", "clear_auth_failures"):
             assert not _calls(tree, name), f"{rel} calls {name}"
     engine = ast.parse((PKG / "enterprise" / "auth" / "signin.py").read_text(encoding="utf-8"))
+    # a step-up factor is verified by the root helper, never in the kit (storage design 8.4, step-up row): the helper
+    # call that carries it, or the step-up proof handed on with a factor's removal, counts as the verification
     verifying = {fn.name for fn in ast.walk(engine) if isinstance(fn, ast.FunctionDef)
-                 and any(isinstance(n, ast.Attribute) and n.attr == "verify" for n in ast.walk(fn))}
+                 and any((isinstance(n, ast.Attribute) and n.attr == "verify")
+                         or (isinstance(n, ast.Constant) and n.value == "enterprise_factor_step_up")
+                         or (isinstance(n, ast.keyword) and n.arg == "step_up_proof")
+                         for n in ast.walk(fn))}
     reserving = {fn.name for fn in ast.walk(engine) if isinstance(fn, ast.FunctionDef) and fn.name != "_reserve_attempt"
                  and any(isinstance(n, ast.Name) and n.id == "_reserve_attempt" for n in ast.walk(fn))}
-    assert verifying == {"begin", "continue_step", "step_up_verify"}, verifying     # sign-in, second step, re-check
+    # sign-in, second step, re-check, a factor's removal
+    assert verifying == {"begin", "continue_step", "step_up_verify", "revoke_credential"}, verifying
     assert reserving == verifying, reserving
 
 
@@ -1109,8 +1117,9 @@ def test_f105_ten_concurrent_wrong_codes_on_console_mfa_disable_reach_the_check_
     u = users.create_user("op_par", "operator", password=OP_PW)
     secret = _enrol(u["id"])
     _toggles()
-    tok = _session(users.get_user(u["id"]), satisfied=True)
-    calls = _slow_counter(monkeypatch, mfa, "verify_user_mfa")
+    # the helper removes a factor only for a session it sealed (enterprise_factor_revoke)
+    tok = _session(users.get_user(u["id"]), satisfied=True, seal=True)
+    calls = _slow_counter(monkeypatch, mfa, "verify_totp")      # the helper checks the code (storage design 8.4)
 
     def one(_i):
         c = _setup_client()

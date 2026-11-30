@@ -210,7 +210,10 @@ def _fake_ldap(directory: dict[str, tuple[str, str, str]]):
             before_bind(dn)
         if password != pw:
             raise ldap_auth.LdapError("Invalid username or password")
-        return {"external_id": dn, "username": uname, "role": role, "display_name": uname.title(), "email": f"{uname}@example.test"}
+        # the shape authenticate_ldap returns: the account is keyed on (source, issuer, subject), its role comes from
+        # the policy's group rules (storage design, federated accounts)
+        return {"issuer": ldap_auth.server_identity(cfg), "subject": dn, "dn": dn, "username": uname,
+                "display_name": uname.title(), "email": f"{uname}@example.test", "groups": []}
 
     return fake
 

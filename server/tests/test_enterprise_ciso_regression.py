@@ -82,6 +82,7 @@ def _make_setup_client():
         "enterprise_pkce_",
         "enterprise_enrol_",
         "enterprise_ldap_",
+        "enterprise_change_password",       # the helper checks the current password behind its own gate
     )
 
     class _FakeHelper:
@@ -114,10 +115,6 @@ def _make_setup_client():
                 return {"ok": True, "policy": merged}
             if op == "enterprise_secret_set":
                 users.set_secret(req["name"], req["value"])
-                return {"ok": True}
-            if op == "enterprise_change_password":
-                if not users.verify_local_password(req["user_id"], req.get("current_password", "")):
-                    raise setup_page.Refused(401, "current password is incorrect")
                 return {"ok": True}
             return {"ok": True}
 

@@ -608,10 +608,11 @@ def zip_name(prefix: str = PREFIX, now: float | None = None, *, encrypted: bool 
 
 
 def create(dest: Path | None = None, *, prefix: str = PREFIX, now: float | None = None,
-           step: Callable[[str], None] | None = None, actor: str = "hub") -> Path:
+           step: Callable[[str], None] | None = None, actor: str = "hub", password: str | None = None) -> Path:
     """Write a backup zip (or `.zip.enc` when a backup password is set) into `dest` (default the backups folder);
     its path. Root, on an install. `step(sentence)` is told when each of the three steps of the backup job starts.
-    `InDemo` while the demo is on: nothing is written."""
+    `password`: encrypt with this one instead of the Hub's (the restore's own backup of what is here, when the Hub
+    has none). `InDemo` while the demo is on: nothing is written."""
     if demo.is_on():
         raise InDemo()
     step = step or (lambda _text: None)
@@ -619,7 +620,7 @@ def create(dest: Path | None = None, *, prefix: str = PREFIX, now: float | None 
     bio.make_dirs(dest, 0o700)
     if dest == backups_dir():
         bio.chmod_folder(dest, 0o700)   # root only: a backup holds the setup code and the TLS key; the page gets one via the helper
-    pwd = read_password()
+    pwd = password if password else read_password()
     mods = _modules_here()
     if "enterprise" in mods and pwd is None:
         raise BackupError("a backup password is required while the Enterprise module is enabled")
@@ -1299,9 +1300,23 @@ def _carry_enterprise_db(kept: dict[str, bytes]) -> None:
 
 
 def _revoke_sessions() -> None:
-    """Ensure no legacy XML enterprise sessions or seals survive a restore (F-002, F-040). PostgreSQL restores
-    exclude session and seal data in the manifest (`backup='schema-only'`)."""
+    """Ensure no enterprise session or seal survives a restore (F-002, F-040): legacy XML files are removed, and on a
+    Hub with an Enterprise database every PostgreSQL session and seal is ended. A dump excludes them (`backup=
+    'schema-only'`), but a backup without a dump leaves the live database untouched, and every restore signs everyone
+    out (storage design 11.1). Before the services start."""
     bio.remove_legacy_enterprise_sessions()
+    from .enterprise.store import conninfo
+    if not conninfo.database_xml_path().is_file():
+        return
+    from .enterprise import sessions
+    try:                            # every root seal goes, whatever the sessions look like (F-002)
+        sessions.clear_seals(all_seals=True)
+    except Exception as e:  # noqa: BLE001 - logged; the sessions below are revoked all the same
+        log.error("restore: the enterprise session seals could not be cleared (%s)", e)
+    try:
+        sessions.revoke_all_sessions()
+    except Exception as e:  # noqa: BLE001 - logged; the restore goes on
+        log.error("restore: the enterprise sessions could not be revoked (%s)", e)
 
 
 _copy_in = bio.copy_in
@@ -1452,7 +1467,10 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         if _has_data():
             step("Keeping what is here now as a backup")
             try:
-                kept = create(prefix=PRE_RESTORE, actor=actor)
+                # Enterprise with no password here: what is here is kept under the one that opened the backup, which
+                # becomes this Hub's below (an Enterprise backup is never written in the clear)
+                kept_pw = opened_with if "enterprise" in _modules_here() and not password_set() else None
+                kept = create(prefix=PRE_RESTORE, actor=actor, password=kept_pw)
                 out(f"What was here is kept in {kept}.")
             except (OSError, bio.SqliteError, BackupError) as e:
                 out(f"error: could not keep a backup of what is here first ({type(e).__name__}). Nothing was changed.")

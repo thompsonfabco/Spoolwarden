@@ -600,11 +600,15 @@ def pkce_exchange_local(
         ") "
         "RETURNING pc.user_id, pc.client_type, pc.code_challenge, pc.redirect_uri, "
         "          pc.auth_method, pc.amr, pc.aal, pc.phishing_resistant, pc.auth_time, "
-        "          (pc.expires_at > statement_timestamp())",
+        "          (pc.expires_at > statement_timestamp()), "
+        "          EXISTS (SELECT 1 FROM auth.session_revocation v "
+        "                   WHERE v.subject IN (pc.user_id, '*') AND v.at >= pc.auth_time)",
         (ch,),
     )
     row = tx.cur.fetchone()
     if row is None:
+        return PkceExchangeResult(status="invalid")
+    if bool(row[10]):       # the account's sessions were revoked (password change, ...) after the sign-in it carries
         return PkceExchangeResult(status="invalid")
 
     user_id = str(row[0])

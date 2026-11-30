@@ -3648,11 +3648,22 @@ def _backoff_wait_s(recent: int) -> int:
     return min(_HELPER_DELAY_CAP_S, max(1, 2 ** min(over, 10)))
 
 
-def _reserve_helper_attempt(user_id: str) -> int:
-    """Commit a failure-gate reservation in `identity.helper_attempt` BEFORE verifying any secret (F-066)."""
+def _session_check_limit(pol: dict | None) -> int:
+    """The gate for a secret checked for a signed-in session (password change, re-enrolment): no sign-in lockout
+    stands in front of it, so the policy's `lock_max` holds here too; never looser than the helper's own gate."""
+    try:
+        lock_max = int(((pol or {}).get("password") or {}).get("lock_max") or 0)
+    except (TypeError, ValueError):
+        lock_max = 0
+    return min(_HELPER_FREE_FAILS, lock_max) if lock_max > 0 else _HELPER_FREE_FAILS
+
+
+def _reserve_helper_attempt(user_id: str, limit: int = _HELPER_FREE_FAILS) -> int:
+    """Commit a failure-gate reservation in `identity.helper_attempt` BEFORE verifying any secret (F-066). `limit`:
+    the failures allowed in the window, at most the helper's own `_HELPER_FREE_FAILS`."""
     with _store().write.helper() as tx:
         attempt_id, recent = _repos().credentials.helper_attempt_reserve(
-            tx, user_id, _HELPER_FAIL_WINDOW_S, _HELPER_FREE_FAILS,
+            tx, user_id, _HELPER_FAIL_WINDOW_S, max(1, min(int(limit), _HELPER_FREE_FAILS)),
         )
     if attempt_id is None:
         wait_s = _backoff_wait_s(recent)
@@ -4434,10 +4445,11 @@ def _enterprise_factor_enrol_begin(req: dict) -> dict:
         if user is None or not user.active or user.source != "local":
             raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         active_creds = _repos().credentials.list_meta(rtx, uid, state="active")
+        pol = _pg_load_policy(rtx)
     has_existing = any(c.type != "password" for c in active_creds)
     demo.stop()
 
-    attempt_id = _reserve_helper_attempt(uid)
+    attempt_id = _reserve_helper_attempt(uid, _session_check_limit(pol))
     secret = mfa.generate_totp_secret()
     seed_enc = _seal_totp_seed(uid, secret)
 
@@ -4591,20 +4603,22 @@ def _enterprise_factor_revoke(req: dict) -> dict:
             )
         step_up_proof = req.get("step_up_proof")
         if step_up_proof is not None:
-            pw_proof = step_up_proof.get("password") if isinstance(step_up_proof, dict) else None
+            proof_map = step_up_proof if isinstance(step_up_proof, dict) else {}
+            pw_proof = proof_map.get("password")
+            has_code = any(isinstance(proof_map.get(k), str) and proof_map.get(k).strip()
+                           for k in ("code", "current_code", "mfa_code", "recovery_code"))
             attempt_id = _reserve_helper_attempt(uid)
             if isinstance(pw_proof, str) and pw_proof:
                 with _store().read.helper() as rtx:
                     pw_row = _repos().credentials.get_password_phc(rtx, uid)
                 if pw_row is None or not _verify_password_phc(pw_proof, pw_row[1])[0]:
                     raise Refused(401, "password is incorrect", field="step_up_proof")
-                with _helper_write_tx() as tx:
-                    _refund_helper_attempt(tx, attempt_id)
-            else:
-                with _helper_write_tx() as tx:
+            if has_code or not (isinstance(pw_proof, str) and pw_proof):
+                with _helper_write_tx() as tx:      # a code given with the password is checked as well
                     if not _verify_step_up_proof_in_tx(tx, uid, step_up_proof):
                         raise Refused(401, "invalid MFA code", field="step_up_proof")
-                    _refund_helper_attempt(tx, attempt_id)
+            with _helper_write_tx() as tx:
+                _refund_helper_attempt(tx, attempt_id)
     demo.stop()
     with _helper_write_tx() as tx:
         revoked = _repos().credentials.revoke_credential(tx, uid, cred_id)
@@ -4725,7 +4739,7 @@ def _enterprise_change_password(req: dict) -> dict:
     keep_session_id = asked if own_id and isinstance(asked, str) and hmac.compare_digest(asked, own_id) else None
     demo.stop()
 
-    attempt_id = _reserve_helper_attempt(uid)
+    attempt_id = _reserve_helper_attempt(uid, _session_check_limit(pol))
     history_keep = int((pol.get("password") or {}).get("history_count", 5))
     with _store().read.helper() as rtx:
         pw_row = _repos().credentials.get_password_phc(rtx, uid)

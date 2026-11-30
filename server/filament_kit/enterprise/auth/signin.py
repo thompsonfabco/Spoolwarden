@@ -2100,12 +2100,37 @@ def revoke_credential(
 
     from . import providers as ent_providers
 
-    with ent_providers.revoke_context(
-        enterprise_session=enterprise_session,
-        step_up_proof=step_up_proof,
-        client_ip=client.client_ip,
-    ):
-        provider.revoke(account, credential_id, pol)
+    reservation = None
+    admin_delay_s, delay_key = 0, ""
+    if step_up_proof is not None:       # the helper checks a secret: the try is reserved before it (F-105)
+        with st.write.task("signin") as tx:
+            allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
+                tx,
+                account=account,
+                username=account.username,
+                client=client,
+                pol=pol,
+            )
+        if not allowed:
+            raise FactorError("account locked", code="account_locked", http_status=429, retry_after_s=admin_delay_s)
+
+    try:
+        with ent_providers.revoke_context(
+            enterprise_session=enterprise_session,
+            step_up_proof=step_up_proof,
+            client_ip=client.client_ip,
+        ):
+            provider.revoke(account, credential_id, pol)
+    except HelperRefused:
+        if reservation is not None:     # the try stays counted
+            with st.write.task("signin") as tx:
+                _record_admin_delay(tx, delay_key, admin_delay_s)
+        raise
+
+    if reservation is not None:
+        with st.write.task("signin") as tx:
+            _refund_attempt(tx, reservation, clear_key=True)
+            _clear_admin_markers(tx, account.id)
 
     with st.write.task("maintenance") as tx:
         keep_sid = principal.session_id if is_self else None
