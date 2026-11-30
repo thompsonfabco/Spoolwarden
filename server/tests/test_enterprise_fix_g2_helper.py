@@ -650,30 +650,21 @@ def test_a7_restore_job_needs_the_code_even_with_an_administrator_session():
     assert e.value.extra.get("field") == "code"
 
 
-def test_rf002_a_restore_job_needs_an_admin_class_role_and_the_code():
-    """A restore puts back the Enterprise database: it needs an admin-class role (the helper's one meaning of
-    administrator; any system-section RW grant makes a role admin-class) and the setup code, which counts as the
-    fresh proof. A role that is not admin-class (system.backups read-only) is refused, code or not."""
+def test_rf002_a_restore_job_needs_the_administrator_role_not_only_backups_rw():
+    """A restore puts back the Enterprise database: a role with system.backups RW, a sealed session and the code
+    is still refused unless it is the administrator."""
     from filament_kit.enterprise import rbac
 
-    rbac.create_role("backupview", "Backup viewer", {}, {"system.backups": rbac.RO})
     rbac.create_role("backupop", "Backup operator", {}, {"system.backups": rbac.RW})
-    assert not rbac.is_admin_role("backupview") and rbac.is_admin_role("backupop")
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    users.create_user("viewer1", "backupview", password="Kx9-quartz-meadow-2027")
     users.create_user("ops", "backupop", password="Kx9-quartz-meadow-2026")
     _multiuser()
-    viewer_tok = _sealed("viewer1", "Kx9-quartz-meadow-2027")
+    tok = _sealed("ops", "Kx9-quartz-meadow-2026")
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._access({"op": "job", "name": "restore", "enterprise_session": viewer_tok, "code": CODE,
+        setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE,
                               "client": "loopback"})
     assert e.value.status == 403
-    tok = _sealed("ops", "Kx9-quartz-meadow-2026")
-    with pytest.raises(setup_helper.Refused) as e:       # the code always comes with a restore
-        setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "client": "loopback"})
-    assert e.value.status == 403 and e.value.extra.get("field") == "code"
-    assert setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE,
-                                 "client": "loopback"}) is None
+    # a backup the same role may still take
     assert setup_helper._access({"op": "job", "name": "backup", "enterprise_session": tok, "code": CODE,
                                  "client": "loopback"}) is None
 
