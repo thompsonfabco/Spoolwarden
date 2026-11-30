@@ -15,6 +15,13 @@ env:
   FK_TESTENV_WORKERS: "10"
   FK_TESTENV_AUDIT_WORKERS: "8"
 
+# A newer push to a branch cancels that branch's run still going: its result is about a commit nobody tests any more. A tag's
+# run is never cancelled (each tag is its own ref, and cancel-in-progress is false for it), nor is a pull request's or a
+# release's call in progress. Called from release.yml, github.workflow is the caller's name, so its group is the caller's own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') }}
+
 # The one recipe, tools/testenv.sh, the same as a builder's run, a review and the merge gate: [test,web,enterprise], every suite, -rs. Without
 # [web] the web module's tests skip themselves, and that is the module facing the internet. Run whole on a 4-core runner the server
 # suite took more than 25 minutes, so it is split over parallel jobs: the not-browser_audit tests in 6 shards (--shard I/6, a fixed
