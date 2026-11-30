@@ -431,7 +431,9 @@ def test_f051_saml_first_users_pending_login_survives_1000_starts_from_50_client
     assert saml_auth._consume_request_id(req_id, time.time()) is True   # and the ACS would still accept its reply
 
 
-def test_f051_one_client_only_evicts_its_own_oldest_pending_login():
+def test_f051_one_client_at_its_cap_is_refused_and_evicts_nobody():
+    """Revision 5 §6.4 (caps): 20 pending sign-ins per client, refusing rather than evicting; the client's own
+    oldest is no longer dropped to make room either."""
     _saml_policy()
     other = _client("192.168.1.21")
     other.get("/auth/saml/login", follow_redirects=False)
@@ -440,13 +442,17 @@ def test_f051_one_client_only_evicts_its_own_oldest_pending_login():
     pol["password"]["ip_rate_max"] = 1000
     policy.save_policy(pol)
     flooder = _client("10.88.0.1")
-    ids = []
+    ids, statuses = [], []
     for _ in range(saml_auth.MAX_PENDING_PER_CLIENT + 5):
-        flooder.get("/auth/saml/login", follow_redirects=False)
+        r = flooder.get("/auth/saml/login", follow_redirects=False)
+        statuses.append(r.status_code)
         ids.append(flooder.cookies.get(enterprise_tab._SSO_NONCE_COOKIE))
+    cap = saml_auth.MAX_PENDING_PER_CLIENT
+    assert statuses == [302] * cap + [429] * 5                       # refused at the cap, never a 500
+    assert ids[cap:] == [ids[cap - 1]] * 5                           # a refused start sets no new request
     now = time.time()
     assert saml_auth._consume_request_id(other_id, now) is True
-    assert saml_auth._consume_request_id(ids[0], now) is False      # the flooder's own oldest went
+    assert saml_auth._consume_request_id(ids[0], now) is True       # the flooder's own oldest was kept
     assert saml_auth._consume_request_id(ids[-1], now) is True
 
 
@@ -496,10 +502,13 @@ def test_f051_an_ipv6_host_counts_once_per_64():
     first = _client("192.168.1.20")
     first.get("/auth/saml/login", follow_redirects=False)
     first_id = first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    statuses = []
     for n in range(50):
         fake = _client(f"fd00:1::{n + 1:x}")
         for _ in range(20):
-            assert fake.get("/auth/saml/login", follow_redirects=False).status_code == 302
+            statuses.append(fake.get("/auth/saml/login", follow_redirects=False).status_code)
+    # revision 5 §6.4 (caps): the /64 holds at most its network cap; past it a start is refused, never evicting
+    assert set(statuses) <= {302, 429} and statuses.count(302) == pending_cap.MAX_PENDING_PER_NETWORK
     st = get_store("helper")
     with st.read.helper() as tx:
         in_net = [
