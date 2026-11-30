@@ -3375,9 +3375,11 @@ def _validate_admins_local_only_policy(new_pol: dict, all_users: list) -> None:
         )
     if not bool(toggles.get("local_accounts", True)):
         raise policy.PolicyError("Cannot disable local_accounts while admins_local_only is enabled")
-    local_admins = [u for u in all_users if u.active and u.admin_class and u.source == "local"]
-    if not local_admins:
-        raise policy.PolicyError("Cannot enable admins_local_only without at least one active local administrator")
+    if not policy.builtin_admin_exists([_user_rec_dict(u) for u in all_users], admins_local_only=True):
+        raise policy.PolicyError(
+            "Cannot enable admins_local_only without at least one active local administrator holding the "
+            "built-in administrator role"
+        )
 
 
 def _ldap_fresh_bind_password(req: dict, cur: dict, new_pol: dict, *, has_ldap_pw: bool = False) -> str:
