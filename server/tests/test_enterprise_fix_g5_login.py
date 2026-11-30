@@ -666,7 +666,8 @@ def test_r1_typed_name_keys_are_capped_and_expire(api_app, monkeypatch, pg_role_
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({}))
     for i in range(25):
         _api_client(api_app, f"192.168.2.{i + 1}").post("/api/auth/login", json={"username": f"spray{i}", "password": "x"})
-    with pg_role_conn("helper_w") as conn:
+    # the test clock writes the stale attempt directly: no service or helper role holds a grant on the table itself
+    with pg_role_conn("postgres") as conn:
         conn.execute(
             "INSERT INTO auth.attempt (key, at) VALUES ('name:stale', now() - interval '2 hours')"
         )
