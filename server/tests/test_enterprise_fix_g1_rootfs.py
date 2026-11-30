@@ -380,8 +380,7 @@ def test_f017_a_link_planted_as_the_spoolman_temp_file_is_never_written_through(
 def test_f040_a_restore_revokes_every_session_and_pending_mfa_challenge(kit):
     admin = _admin()
     tok, pub = enterprise_seal.mint_test_session(admin, kind="browser")
-    pending_ref = auth_pending.new_ref()
-    ref_hash = auth_pending.hash_ref(pending_ref)
+    _, ref_hash = auth_pending.new_ref()        # the reference and its SHA-256, as the engine makes them
     st = get_store("service")
     assert st.write is not None
     with st.write.task("signin") as tx:
