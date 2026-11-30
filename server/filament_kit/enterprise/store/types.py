@@ -221,6 +221,7 @@ class PolicyDocumentRecord:
     manager_min_aal: int
     admin_min_aal: int
     audit_keep_days: int
+    auditor_min_aal: int = 1
 
 
 @dataclass(frozen=True)

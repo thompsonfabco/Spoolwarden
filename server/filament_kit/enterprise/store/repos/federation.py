@@ -114,15 +114,29 @@ def scim_token_get_hash(tx: Tx) -> bytes | None:
 
 
 def scim_token_set_hash(tx: Tx, token_hash: bytes | None) -> None:
-    """Set or delete the SCIM bearer token SHA-256 hash. Handle: HW."""
+    """Set (stored as sha256(token_hash), as scim_token_matches compares) or delete the SCIM bearer token hash.
+    Handle: HW."""
     if token_hash is None:
         tx.cur.execute("DELETE FROM federation.scim_token WHERE singleton = true")
         return
     h = _require_hash32(token_hash, "token_hash")
     tx.cur.execute(
         "INSERT INTO federation.scim_token (singleton, token_hash, created_at) "
-        "VALUES (true, %s, now()) "
+        "VALUES (true, sha256(%s), now()) "
         "ON CONFLICT (singleton) DO UPDATE "
         "SET token_hash = EXCLUDED.token_hash, created_at = EXCLUDED.created_at",
         (h,),
     )
+
+
+def scim_token_matches(tx: Tx, token_hash: bytes) -> bool:
+    """True when sha256(token_hash) is the stored SCIM token hash: the stored value itself (from a dump) never
+    matches. Handle: HR."""
+    if not isinstance(token_hash, (bytes, bytearray)) or len(token_hash) != 32:
+        return False
+    tx.cur.execute(
+        "SELECT token_hash = sha256(%s) FROM federation.scim_token WHERE singleton = true",
+        (bytes(token_hash),),
+    )
+    row = tx.cur.fetchone()
+    return bool(row is not None and row[0] is True)

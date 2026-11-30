@@ -190,6 +190,7 @@ CREATE TABLE policy.document (
   max_sessions_per_user integer NOT NULL CHECK (max_sessions_per_user BETWEEN 1 AND 1000),
   manager_min_aal smallint NOT NULL DEFAULT 1 CHECK (manager_min_aal BETWEEN 1 AND 3),
   admin_min_aal smallint NOT NULL DEFAULT 1 CHECK (admin_min_aal BETWEEN 1 AND 3),
+  auditor_min_aal smallint NOT NULL DEFAULT 1 CHECK (auditor_min_aal BETWEEN 1 AND 3),
   audit_keep_days integer NOT NULL CHECK (audit_keep_days BETWEEN 365 AND 3650)
 );
 
@@ -216,7 +217,10 @@ CREATE TABLE policy.group_rule (
 
 CREATE TABLE policy.function (
   name text PRIMARY KEY CHECK (name ~ '^[a-z]+\.[a-z_]+$'),
-  section text NOT NULL CHECK (section ~ '^[a-z]+$')
+  section text NOT NULL CHECK (section ~ '^[a-z]+$'),
+  -- a table's manager scope (manifest manager-scope, written by render.apply_manifest): only these reach the
+  -- manager tier (ctx._at_least_p) and so list other accounts (ctx.visible_users)
+  manager_scope boolean NOT NULL DEFAULT false
 );
 
 CREATE TABLE policy.role (

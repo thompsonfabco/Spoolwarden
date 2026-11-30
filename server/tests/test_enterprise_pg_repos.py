@@ -893,7 +893,10 @@ def test_repos_roundtrips_credentials_signin_lockout_federation_sa_ops(pg_store:
         # SCIM token hash
         scim_h = _sha256("scim-bearer")
         repos.federation.scim_token_set_hash(tx, scim_h)
-        assert repos.federation.scim_token_get_hash(tx) == scim_h
+        # stored as sha256 of the presented hash: the presented one matches, the stored one (from a dump) never does
+        assert repos.federation.scim_token_get_hash(tx) == hashlib.sha256(scim_h).digest()
+        assert repos.federation.scim_token_matches(tx, scim_h) is True
+        assert repos.federation.scim_token_matches(tx, repos.federation.scim_token_get_hash(tx)) is False
         repos.federation.scim_token_set_hash(tx, None)
         assert repos.federation.scim_token_get_hash(tx) is None
 

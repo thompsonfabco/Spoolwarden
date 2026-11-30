@@ -123,6 +123,17 @@ def _fresh_owner_db(pg_cluster):
                 "sw_helper_r, sw_helper_w, sw_backup"
             ).format(sql.Identifier(db_name))
         )
+    # the catalogue grants bootstrap.sql gives the spoolwarden database (the RLS gate refuses a database without them)
+    from filament_kit.enterprise.store import remote
+
+    with psycopg.connect(
+        host=pg_cluster.connect_host,
+        port=pg_cluster.port,
+        dbname=db_name,
+        user="postgres",
+        autocommit=True,
+    ) as admin:
+        admin.execute("\n".join(remote.render_catalog_acl(remote.DEFAULT_ROLES)))
     try:
         with psycopg.connect(
             host=pg_cluster.connect_host,

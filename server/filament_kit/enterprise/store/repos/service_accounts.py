@@ -187,7 +187,8 @@ def create_account(
     expires_at: datetime,
     allowed_cidrs: tuple[str, ...] = (),
 ) -> ServiceAccountRecord:
-    """Create a service account with required expires_at and optional CIDRs. Handle: HW."""
+    """Create a service account with required expires_at and optional CIDRs; stores sha256(token_hash), which
+    ctx.begin_service_account compares with sha256 of the presented hash. Handle: HW."""
     th = _require_hash32(token_hash, "token_hash")
     exp_utc = _require_utc(expires_at, "expires_at")
 
@@ -195,7 +196,7 @@ def create_account(
         tx.cur.execute(
             "INSERT INTO identity.service_account "
             "(name, token_hash, role_id, owner_id, created_by, expires_at, active) "
-            "VALUES (%s, %s, %s, %s, %s, %s, true) "
+            "VALUES (%s, sha256(%s), %s, %s, %s, %s, true) "
             "RETURNING id, name, role_id, owner_id, created_by, created_at, expires_at, active, last_used_at",
             (name, th, role_id, owner_id, created_by, exp_utc),
         )

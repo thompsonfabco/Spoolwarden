@@ -19,13 +19,27 @@ SET ROLE sw_ctx;
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- ---------------------------------------------------------------- internal MAC & context storage
--- Internal only: ctx._mac, ctx._set, and ctx._get are NEVER granted to any other role.
+-- Internal only: ctx._mac, ctx._txn, ctx._set, and ctx._get are NEVER granted to any other role.
 
 CREATE FUNCTION ctx._mac(p bytea) RETURNS bytea
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
   SELECT sha256(k.okey || sha256(k.ikey || p))
     FROM ctx.key k
+$$;
+
+-- This transaction's virtual transaction id (the lock every transaction holds on its own id). It goes into the MAC,
+-- not the stored text: a context saved in one transaction never verifies in another, whatever the clock does.
+CREATE FUNCTION ctx._txn() RETURNS text
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT l.virtualxid
+    FROM pg_catalog.pg_locks l
+   WHERE l.locktype = 'virtualxid'
+     AND l.pid = pg_backend_pid()
+     AND l.mode = 'ExclusiveLock'
+     AND l.granted
+   LIMIT 1
 $$;
 
 CREATE FUNCTION ctx._set(
@@ -43,7 +57,11 @@ SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   body text;
   mac bytea;
+  txn text := ctx._txn();
 BEGIN
+  IF txn IS NULL THEN
+    RAISE EXCEPTION 'no transaction id for the context' USING ERRCODE = '55000';
+  END IF;
   body := array_to_string(ARRAY[
     'c1',
     p_kind,
@@ -58,7 +76,7 @@ BEGIN
     pg_backend_pid()::text,
     ((extract(epoch FROM transaction_timestamp()) * 1000000)::bigint)::text
   ], '|');
-  mac := ctx._mac(convert_to(body, 'UTF8'));
+  mac := ctx._mac(convert_to(body || '|' || txn, 'UTF8'));
   IF mac IS NULL THEN
     RAISE EXCEPTION 'context key not initialised' USING ERRCODE = '55000';
   END IF;
@@ -73,6 +91,7 @@ DECLARE
   p text[];
   body text;
   mac bytea;
+  txn text;
 BEGIN
   IF raw IS NULL OR raw = '' THEN
     RETURN NULL;
@@ -81,8 +100,12 @@ BEGIN
   IF cardinality(p) <> 13 OR p[1] <> 'c1' THEN
     RETURN NULL;
   END IF;
+  txn := ctx._txn();
+  IF txn IS NULL THEN
+    RETURN NULL;
+  END IF;
   body := array_to_string(p[1:12], '|');
-  mac := ctx._mac(convert_to(body, 'UTF8'));
+  mac := ctx._mac(convert_to(body || '|' || txn, 'UTF8'));
   IF mac IS NULL
      OR sha256(convert_to(encode(mac, 'hex'), 'UTF8')) IS DISTINCT FROM sha256(convert_to(p[13], 'UTF8'))
      OR p[10] <> session_user::text
@@ -135,7 +158,7 @@ $$;
 CREATE FUNCTION ctx._at_least_p(p text[], p_tier text, p_fn text) RETURNS boolean
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp AS $$
-  WITH d AS (SELECT manager_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  WITH d AS (SELECT manager_min_aal, auditor_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
   SELECT CASE
     WHEN p IS NULL THEN false
     WHEN p_tier = 'member' THEN true
@@ -144,10 +167,14 @@ SET search_path = pg_catalog, pg_temp AS $$
     WHEN p_tier = 'manager' THEN
       p[2] IN ('user', 'service_account')
       AND p_fn IS NOT NULL
+      AND EXISTS (SELECT 1 FROM policy.function f WHERE f.name = p_fn AND f.manager_scope)
       AND ctx._has_p(p, p_fn, 1::smallint)
       AND p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)
     WHEN p_tier = 'auditor' THEN
-      ctx._has_p(p, 'enterprise.audit', 1::smallint) OR p[7] = 'siem'
+      (p[2] = 'task' AND p[7] = 'siem')
+      OR (p[2] IN ('user', 'service_account')
+          AND ctx._has_p(p, 'enterprise.audit', 1::smallint)
+          AND p[5]::smallint >= coalesce(d.auditor_min_aal, 1::smallint))
     ELSE false
   END
   FROM (SELECT 1) AS one LEFT JOIN d ON true
@@ -219,10 +246,19 @@ $$;
 
 -- The public checks verify the context once (ctx._get) and pass it to the internal helpers above.
 
+-- A restricted context holds no function; a write (level 2) needs the policy's manager_min_aal, as step-up asks.
 CREATE FUNCTION ctx.has(p_fn text, p_level smallint) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
-  SELECT ctx._has_p(ctx._get(), p_fn, p_level)
+  WITH c AS (SELECT ctx._get() AS p),
+       d AS (SELECT manager_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  SELECT coalesce(
+    c.p IS NOT NULL
+    AND c.p[9] <> '1'
+    AND ctx._has_p(c.p, p_fn, p_level)
+    AND (p_level < 2 OR c.p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)),
+    false)
+  FROM c LEFT JOIN d ON true
 $$;
 
 CREATE FUNCTION ctx.is_admin() RETURNS boolean
@@ -299,6 +335,8 @@ SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- ---------------------------------------------------------------- second-factor rule & context openers
+-- A token, or a setup-code grant reference, is stored as sha256 of the hash the kit presents (itself sha256 of the
+-- raw token): each opener hashes the presented value once more, so a stored value (from a dump) opens nothing.
 
 CREATE FUNCTION auth.second_factor_required(p_user_id text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
@@ -332,7 +370,7 @@ BEGIN
   END IF;
   SELECT * INTO s
     FROM identity.service_account x
-   WHERE x.token_hash = p_token_hash
+   WHERE x.token_hash = sha256(p_token_hash)
      AND x.active
      AND x.expires_at IS NOT NULL
      AND x.expires_at > t
@@ -382,7 +420,7 @@ BEGIN
   END IF;
   SELECT * INTO g
     FROM auth.code_grant
-   WHERE ref_hash = p_grant_hash
+   WHERE ref_hash = sha256(p_grant_hash)
      AND expires_at > statement_timestamp();
   IF NOT FOUND THEN
     RETURN false;
@@ -476,7 +514,7 @@ BEGIN
     RETURN;
   END IF;
 
-  SELECT * INTO s FROM auth.session x WHERE x.token_hash = p_token_hash;
+  SELECT * INTO s FROM auth.session x WHERE x.token_hash = sha256(p_token_hash);
   IF NOT FOUND
      OR t >= s.expires_at
      OR t >= s.abs_expires_at
@@ -589,10 +627,11 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------- function grants (under SET ROLE sw_ctx)
--- ctx._mac, ctx._set, ctx._get and the ctx._*_p helpers receive NO grants to any role.
+-- ctx._mac, ctx._txn, ctx._set, ctx._get and the ctx._*_p helpers receive NO grants to any role.
 
 REVOKE ALL ON FUNCTION
   ctx._mac(bytea),
+  ctx._txn(),
   ctx._set(text, text, text, smallint, text, text, boolean, boolean),
   ctx._get(),
   ctx._has_p(text[], text, smallint),

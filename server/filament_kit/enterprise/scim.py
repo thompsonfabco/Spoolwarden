@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 from typing import Literal
 
 from . import ldap_auth, policy, service_accounts
@@ -50,10 +49,7 @@ def authenticate_scim(auth_header: str) -> bool:
         return False
     st = _helper_store("checking the SCIM token")
     with st.read.helper() as tx:
-        expected_hash = federation_repo.scim_token_get_hash(tx)
-    if not expected_hash:
-        return False
-    return hmac.compare_digest(_token_sha256(token), expected_hash)
+        return federation_repo.scim_token_matches(tx, _token_sha256(token))
 
 
 def set_scim_token(token: str | None) -> None:
