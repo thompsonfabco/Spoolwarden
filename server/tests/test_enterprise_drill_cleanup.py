@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import fk_pg
@@ -255,6 +257,46 @@ def test_a_harness_start_that_fails_reports_the_log_and_leaves_no_server(tmp_pat
         assert time.monotonic() - started < 60, "the failed start waited on its pipes"
         assert not cluster.is_running()
         assert not (cluster.data_dir / "postmaster.pid").exists()
+    finally:
+        cluster.stop(mode="immediate", timeout=10)
+        shutil.rmtree(root, ignore_errors=True)
+    assert not root.exists()
+
+
+def test_a_harness_start_on_a_taken_port_starts_again_on_a_fresh_one(tmp_path):
+    """The port the harness picked is taken before postgres binds it: the start is tried again on a fresh port, with a
+    warning that names the taken one, and the cluster it returns runs on the new port."""
+    cluster, root = _harness_cluster(tmp_path)
+    conf = cluster.data_dir / "postgresql.conf"
+    with conf.open("a", encoding="utf-8") as fh:
+        fh.write("listen_addresses = '127.0.0.1'\n")       # on Linux too: the race is a TCP bind
+    started = cluster
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen(1)
+            port = taken.getsockname()[1]
+            cluster = replace(cluster, port=port)
+            with pytest.warns(UserWarning, match=f"could not bind port {port} "):
+                started = fk_pg._start_on_a_free_port(cluster, conf, timeout=15)
+        assert started.port != port and started.is_running()
+        assert conf.read_text(encoding="utf-8").rstrip().endswith(f"port = {started.port}")
+    finally:
+        started.stop(mode="immediate", timeout=10)
+        cluster.stop(mode="immediate", timeout=10)
+        shutil.rmtree(root, ignore_errors=True)
+    assert not root.exists()
+
+
+def test_a_harness_start_that_fails_for_another_reason_is_not_tried_again(tmp_path):
+    """Only a bind failure is tried on a fresh port: an unknown setting fails the first start, with no retry."""
+    cluster, root = _harness_cluster(tmp_path, bad_conf=True)
+    conf = cluster.data_dir / "postgresql.conf"
+    before = conf.read_text(encoding="utf-8")
+    try:
+        with pytest.raises(RuntimeError, match="no_such_setting_here"):
+            fk_pg._start_on_a_free_port(cluster, conf, timeout=15)
+        assert conf.read_text(encoding="utf-8") == before        # no fresh port was written
     finally:
         cluster.stop(mode="immediate", timeout=10)
         shutil.rmtree(root, ignore_errors=True)

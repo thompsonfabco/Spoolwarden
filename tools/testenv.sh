@@ -137,15 +137,29 @@ export PIP_CACHE_DIR=$CACHE/pip
 
 # In the home folder: /tmp can be a small tmpfs shared with everything else on the machine.
 find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -exec rm -rf {} + 2>/dev/null   # kept junit XML of old runs
-RUN=$(mktemp -d "$CACHE/run.XXXXXX")
-RESULTS=${FK_TESTENV_RESULTS:-$RUN/results}
+KEEP=$(mktemp -d "$CACHE/run.XXXXXX")
+RUN=$KEEP
+# FK_TEST_RAMDIR names a memory file system of the test box's own (a tmpfs mount sized for a run): the run folder, every
+# --basetemp, the throwaway PostgreSQL clusters and TMPDIR then live there, and the junit XML stays in the home folder so
+# it outlives the run. Unset, or not a writable folder: the home folder, as before.
+if [ -n "${FK_TEST_RAMDIR:-}" ]; then
+    if [ -d "$FK_TEST_RAMDIR" ] && [ -w "$FK_TEST_RAMDIR" ]; then
+        RUN=$(mktemp -d "$FK_TEST_RAMDIR/run.XXXXXX")
+        mkdir -p "$RUN/temp"
+        export TMPDIR=$RUN/temp
+    else
+        echo "note: FK_TEST_RAMDIR=$FK_TEST_RAMDIR is not a writable folder; the run stays in $CACHE" >&2
+    fi
+fi
+RESULTS=${FK_TESTENV_RESULTS:-$KEEP/results}
 mkdir -p "$RESULTS"
 # shellcheck disable=SC2317,SC2329  # the trap below calls it (SC2317 is what shellcheck before 0.10 says)
 cleanup() {
     if [ "$WITH_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then sudo -n rm -rf "$RUN/t-root"; fi
     # the junit XML stays; the rest of the run folder goes
-    find "$RUN" -mindepth 1 -maxdepth 1 ! -name results -exec rm -rf {} +
-    rmdir "$RUN/results" "$RUN" 2>/dev/null
+    if [ "$RUN" != "$KEEP" ]; then rm -rf "$RUN"; fi
+    find "$KEEP" -mindepth 1 -maxdepth 1 ! -name results -exec rm -rf {} +
+    rmdir "$KEEP/results" "$KEEP" 2>/dev/null
 }
 trap cleanup EXIT
 export PYTHONPATH=$ROOT/server:$ROOT/pc-sync:$ROOT/tools/testenv_plugin

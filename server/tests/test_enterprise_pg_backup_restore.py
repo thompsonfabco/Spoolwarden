@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import sys
 import tarfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -42,6 +43,47 @@ def _conninfo(pg_cluster, pg_db: str, role: str = "sw_owner") -> str:
         dbname=pg_db,
         user=role,
     )
+
+
+def _backend_alive(pid: int) -> bool:
+    if WINDOWS:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259                              # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)                                           # a zombie still answers: gone once reaped
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _release(conn, timeout: float = 30.0) -> None:
+    """Close a connection of the test's and wait until its server process has exited.
+
+    sw_owner and sw_backup allow two connections each (bootstrap.sql), and the server counts a closed connection
+    until its process is gone. A restore uses both: each of its connections, closed, can still be exiting when it
+    opens the next one (or starts pg_restore / pg_dump), so a connection of the test's, open or still exiting, would
+    be a third (FATAL: too many connections for role). The wait is for the process itself, which leaves the
+    server's count before it exits.
+    """
+    pid = conn.info.backend_pid
+    conn.close()
+    deadline = time.monotonic() + timeout
+    while _backend_alive(pid):
+        assert time.monotonic() < deadline, f"server process {pid} of a closed connection still runs after {timeout}s"
+        time.sleep(0.05)
 
 
 def _seed_policy(
@@ -120,10 +162,11 @@ def _seed_service_account(conn, *, sa_id: str, name: str, role_id: str, token_se
 
 
 def _dump_as_backup(pg_role_conn, dump_path: Path) -> None:
-    """Dump as sw_backup and close the connection: the role allows two connections (bootstrap.sql), and a
+    """Dump as sw_backup and release the connection: the role allows two connections (bootstrap.sql), and a
     restore's pre-restore dump needs both of them (its snapshot connection and pg_dump)."""
-    with pg_role_conn("sw_backup") as conn:
-        restore.dump_to_file(dump_path, conn=conn)
+    conn = pg_role_conn("sw_backup")
+    restore.dump_to_file(dump_path, conn=conn)
+    _release(conn)
 
 
 # ---------------------------------------------------------------- PG dump & restore tests
@@ -166,6 +209,7 @@ def test_crash_after_every_step_leaves_store_closed_and_resume_completes(
 
     dump_path = tmp_path / "base.dump"
     _dump_as_backup(pg_role_conn, dump_path)
+    _release(owner_conn)
 
     marker = tmp_path / "restore-pending.xml"
     wdir = tmp_path / f"work-{crash_step}"
@@ -209,6 +253,7 @@ def test_abandon_after_step_2_and_step_3_restores_pre_restore_state(
 
     # Add a live user after the backup so pre-restore state is distinguishable.
     _seed_local_user(owner_conn, user_id="usr_abn0000000002", username="bob", role_id="viewer")
+    _release(owner_conn)
 
     marker = tmp_path / "restore-pending.xml"
     wdir = tmp_path / "work-abandon"
@@ -244,6 +289,7 @@ def test_review3_4_abandon_in_disaster_mode_keeps_restore_pending_row_closed(
     _seed_local_user(owner_conn, user_id="usr_dis0000000001", username="alice", role_id="administrator")
     dump_path = tmp_path / "disaster.dump"
     _dump_as_backup(pg_role_conn, dump_path)
+    _release(owner_conn)
 
     marker = tmp_path / "restore-pending.xml"
     wdir = tmp_path / "work-disaster-abandon"
@@ -333,6 +379,7 @@ def test_never_wider_strict_order_policy_roles_accounts_and_continuous_ids(
         # Advance live chain_head.last_id well above dump's head.
         cur.execute("UPDATE audit.chain_head SET last_id = 500 WHERE singleton")
     owner_conn.commit()
+    _release(owner_conn)
 
     target_ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     res = restore.run(
@@ -382,7 +429,7 @@ def test_never_wider_strict_order_policy_roles_accounts_and_continuous_ids(
         # Fresh ctx.key written.
         cur.execute("SELECT ikey FROM ctx.key WHERE singleton")
         assert bytes(cur.fetchone()[0]) != old_ctx_ikey
-    # sw_owner allows two connections (bootstrap.sql): owner_conn and the chain check's own
+    # sw_owner allows two connections (bootstrap.sql): this one, still exiting, and the chain check's own
     verify_conn.close()
 
     restore.verify_drill_audit_chain(target_ci)
@@ -408,6 +455,7 @@ def test_allow_wider_and_disaster_mode(pg_cluster, pg_db, pg_role_conn, tmp_path
     with owner_conn.cursor() as cur:
         cur.execute("DELETE FROM identity.app_user WHERE id = 'usr_aw00000000002'")
     owner_conn.commit()
+    _release(owner_conn)
 
     target_ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     res_aw = restore.run(
@@ -419,10 +467,12 @@ def test_allow_wider_and_disaster_mode(pg_cluster, pg_db, pg_role_conn, tmp_path
         work_dir=tmp_path / "w-aw",
     )
     assert res_aw.ok is True
-    # closed before the next restore: sw_owner allows two connections (bootstrap.sql), owner_conn and the restore's
-    with pg_role_conn("sw_owner") as check_conn, check_conn.cursor() as cur:
+    # released before the next restore, which takes both of sw_owner's two connections (bootstrap.sql)
+    check_conn = pg_role_conn("sw_owner")
+    with check_conn.cursor() as cur:
         cur.execute("SELECT EXISTS (SELECT 1 FROM identity.app_user WHERE id = 'usr_aw00000000002')")
         assert bool(cur.fetchone()[0]) is True
+    _release(check_conn)
 
     # Disaster mode invalidates service-account keys and deletes SCIM token while keeping passwords.
     dead_ci = restore.make_conninfo(host="/nonexistent-pg-socket", port=1, dbname="spoolwarden", user="sw_backup")

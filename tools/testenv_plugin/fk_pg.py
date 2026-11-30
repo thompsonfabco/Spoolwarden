@@ -23,7 +23,7 @@ that do not request any ``pg_*`` fixture never load the database driver.
 from __future__ import annotations
 
 import atexit
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import itertools
 import os
 from pathlib import Path
@@ -36,6 +36,7 @@ import sys
 import tempfile
 import threading
 from typing import Any, Callable, Iterator, Mapping
+import warnings
 from xml.sax.saxutils import quoteattr
 
 import pytest
@@ -207,6 +208,42 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+# _free_port() lets its port go before postgres binds it, so another process can take it in between: a start whose log
+# says the bind failed is tried again on a fresh port, this many times in all
+_PORT_ATTEMPTS = 5
+_BIND_FAILURE = re.compile(r"could not bind|could not create any TCP/IP sockets|Address already in use", re.IGNORECASE)
+
+
+def _start_on_a_free_port(cluster: "PgCluster", conf_path: Path, timeout: int = 30) -> "PgCluster":
+    """Start ``cluster``; when its port was taken before postgres bound it, start again on a fresh one (the new
+    port appended to ``conf_path``), up to ``_PORT_ATTEMPTS`` starts, with a warning for each retry. Returns the
+    cluster that runs, which carries the port it runs on."""
+    for attempt in range(1, _PORT_ATTEMPTS + 1):
+        offset = cluster.log_path.stat().st_size if cluster.log_path.is_file() else 0
+        try:
+            cluster.start(timeout=timeout)
+            return cluster
+        except RuntimeError:
+            this_start = ""
+            if cluster.log_path.is_file():
+                with cluster.log_path.open("rb") as fh:
+                    fh.seek(offset)
+                    this_start = fh.read().decode("utf-8", errors="replace")
+            if attempt == _PORT_ATTEMPTS or not _BIND_FAILURE.search(this_start):
+                raise
+            port = _free_port()
+            why = next((line.strip() for line in this_start.splitlines() if _BIND_FAILURE.search(line)), "")
+            warnings.warn(
+                f"fk_pg: the cluster in {cluster.data_dir} could not bind port {cluster.port} (start {attempt} of "
+                f"{_PORT_ATTEMPTS}: {why}); starting again on port {port}",
+                stacklevel=2,
+            )
+            with conf_path.open("a", encoding="utf-8") as fh:
+                fh.write(f"port = {port}\n")
+            cluster = replace(cluster, port=port)
+    raise AssertionError("unreachable")
 
 
 def pg_data_root(slug: str, fallback: Path) -> Path:
@@ -782,7 +819,7 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
             _chown_postgres(hba_path)
             _chown_postgres(conf_path)
 
-        cluster.start(timeout=30)
+        cluster = _start_on_a_free_port(cluster, conf_path, timeout=30)
         yield cluster
     finally:
         atexit.unregister(_cleanup)

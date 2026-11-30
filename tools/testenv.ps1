@@ -81,9 +81,25 @@ if ($env:FK_PG_BIN) {
 $env:PYTHONPATH = (Join-Path $root "server") + ";" + (Join-Path $root "pc-sync") + ";" + (Join-Path $root "tools\testenv_plugin")
 $env:PYTHONDONTWRITEBYTECODE = "1"
 $py = Join-Path $venv "Scripts\python.exe"
-$run = Join-Path $cache ("run-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-New-Item -ItemType Directory $run | Out-Null
-$results = if ($env:FK_TESTENV_RESULTS) { $env:FK_TESTENV_RESULTS } else { Join-Path $run "results" }
+$runName = "run-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+$keep = Join-Path $cache $runName
+New-Item -ItemType Directory $keep | Out-Null
+$run = $keep
+# FK_TEST_RAMDIR names a RAM disk of the test box's own (for example R:\): the run folder, every --basetemp and %TEMP%,
+# where fk_pg makes each worker's throwaway PostgreSQL cluster, then live in memory; the junit XML stays under $cache so it
+# outlives the run. Unset or missing: as before.
+if ($env:FK_TEST_RAMDIR) {
+    if (Test-Path -PathType Container $env:FK_TEST_RAMDIR) {
+        $run = Join-Path $env:FK_TEST_RAMDIR $runName
+        New-Item -ItemType Directory $run | Out-Null
+        $env:TEMP = Join-Path $run "temp"
+        $env:TMP = $env:TEMP
+        New-Item -ItemType Directory $env:TEMP | Out-Null
+    } else {
+        Write-Host "note: FK_TEST_RAMDIR=$($env:FK_TEST_RAMDIR) does not exist; the run stays in $cache"
+    }
+}
+$results = if ($env:FK_TESTENV_RESULTS) { $env:FK_TESTENV_RESULTS } else { Join-Path $keep "results" }
 New-Item -ItemType Directory -Force $results | Out-Null
 $summary = @()
 $failed = $false
@@ -118,9 +134,10 @@ foreach ($suite in $Only) {
     $summary += "{0,-5} {1,-8} {2,5}s" -f $word, $suite, [int]((Get-Date) - $started).TotalSeconds
 }
 # the junit XML stays; the rest of the run folder goes
-$kept = Join-Path $run "results"
-Get-ChildItem -Force $run | Where-Object { $_.FullName -ne $kept } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-if (-not (Get-ChildItem -Force $run)) { Remove-Item -Force $run -ErrorAction SilentlyContinue }
+if ($run -ne $keep) { Remove-Item -Recurse -Force $run -ErrorAction SilentlyContinue }
+$kept = Join-Path $keep "results"
+Get-ChildItem -Force $keep | Where-Object { $_.FullName -ne $kept } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+if (-not (Get-ChildItem -Force $keep)) { Remove-Item -Force $keep -ErrorAction SilentlyContinue }
 Write-Host "`n==> summary"
 $summary | ForEach-Object { Write-Host $_ }
 Write-Host "junit XML: $results"
