@@ -72,7 +72,8 @@ _INTERNAL_CTX_FUNCS: frozenset[tuple[str, str]] = frozenset({
     ("ctx", "_get"),
     # the helpers that take the array ctx._get() verified (0002_ctx_rls.sql)
     ("ctx", "_has_p"),
-    ("ctx", "_ldap_exempt_p"),
+    ("ctx", "_floor_ok_p"),
+    ("ctx", "_own_account_p"),
     ("ctx", "_is_admin_p"),
     ("ctx", "_at_least_p"),
     ("ctx", "_visible_users_p"),

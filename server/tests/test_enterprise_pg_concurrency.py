@@ -612,6 +612,8 @@ _CTX_P_HELPERS = (
     ("ctx._is_admin_p(text[])", "SELECT ctx._is_admin_p(%s::text[])"),
     ("ctx._at_least_p(text[], text, text)", "SELECT ctx._at_least_p(%s::text[], 'admin', NULL)"),
     ("ctx._visible_users_p(text[], text)", "SELECT ctx._visible_users_p(%s::text[], 'enterprise.users')"),
+    ("ctx._floor_ok_p(text[], text, boolean)", "SELECT ctx._floor_ok_p(%s::text[], 'admin', false)"),
+    ("ctx._own_account_p(text[])", "SELECT ctx._own_account_p(%s::text[])"),
 )
 _LOGIN_ROLES = ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup")
 
