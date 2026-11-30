@@ -895,7 +895,7 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
         amr=("otp",),
     )
     isolated_registry.register(p2)
-    # step-up raises assurance only through the root helper (ruling 2): a kit-verified factor is refused
+    # step-up raises assurance only through the root helper: a kit-verified factor is refused
     p_kit = _DummyProvider(
         "dummy_kit_second",
         kind=Kind.POSSESSION,
@@ -991,7 +991,7 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
 
 
 def test_begin_identify_picks_the_knowledge_provider_from_the_account(isolated_registry, monkeypatch: pytest.MonkeyPatch):
-    """Ruling 4: /api/auth/login names no provider; the engine picks one from the registry by the account: a
+    """/api/auth/login names no provider; the engine picks one from the registry by the account: a
     helper-verified knowledge provider for a local account, a kit-verified one for a directory account or an unknown
     name, and the unknown-name choice when nothing applies to the account (no known name told apart)."""
     h = _InMemoryHarness()
