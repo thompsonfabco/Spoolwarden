@@ -21,6 +21,10 @@ ANDROID_OUTPUTS = (KT, WINDOW, WINDOW_NIGHT)
 DRAWABLES = Path("android/app/src/main/res/drawable")
 ICON_SPRITE = Path("icons/sprite.svg")
 SHARED_STATIC = Path("server/filament_kit/shared_static")
+SECURITY_XML = Path("server/filament_kit/security_table.xml")
+SECURITY_OUTPUTS = (Path("android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt"),
+                    Path("tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__filamentkit__ui__settings"
+                         "__SecurityTable.kt.txt"))
 
 
 def _copy_icons(tmp_path):
@@ -65,6 +69,8 @@ def _flat(tmp_path):
     (tmp_path / "tokens").mkdir()
     (tmp_path / "strings").mkdir()
     (tmp_path / "strings" / "en.json").write_bytes((ROOT / "strings" / "en.json").read_bytes())
+    (tmp_path / SECURITY_XML).parent.mkdir(parents=True)
+    (tmp_path / SECURITY_XML).write_bytes((ROOT / SECURITY_XML).read_bytes())
     shutil.copytree(ROOT / "icons" / "src", tmp_path / "icons" / "src")
     shutil.copytree(ROOT / "icons" / "status", tmp_path / "icons" / "status")
     return tmp_path / "tokens"
@@ -164,7 +170,7 @@ def _mirror(tmp_path):
     for rel in ANDROID_OUTPUTS:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_bytes((ROOT / rel).read_bytes())
-    for rel in (*STRINGS, STRINGS_XML):
+    for rel in (*STRINGS, STRINGS_XML, SECURITY_XML, *SECURITY_OUTPUTS):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_bytes((ROOT / rel).read_bytes())
     _copy_icons(tmp_path)
