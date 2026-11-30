@@ -180,9 +180,9 @@ def lock_active_builtin_admins(tx: Tx, *, local_only: bool = False) -> int:
     return len(tx.cur.fetchall())
 
 
-def count_active_admins(tx: Tx, *, local_only: bool = False, builtin_only: bool = False) -> int:
-    """Count active administrator-class accounts (with `builtin_only`, those holding the built-in `administrator`
-    role). Consistency: R(fresh) / HR."""
+def count_active_admins(tx: Tx, *, local_only: bool = False, builtin_only: bool = True) -> int:
+    """Count active accounts holding the built-in `administrator` role (with `builtin_only=False`, every active
+    administrator-class account). Consistency: R(fresh) / HR."""
     sql = _pg_sql()
     u_rel = _resolve_read_rel(tx, "identity", "app_user", manager_scope="enterprise.users")
     r_rel = _resolve_read_rel(tx, "policy", "role", levels=("admin", "self"))
