@@ -2435,15 +2435,11 @@ def _auth_endpoints(page) -> list[tuple]:
         return JSONResponse(
             {
                 "authenticated": True,
+                # the answer's shape is the one the page and its clients have always read
                 "user": {
                     "id": sess["user_id"],
                     "username": sess["username"],
                     "role": sess["role"],
-                    "source": sess.get("source") or "local",
-                    "auth_method": sess.get("auth_method") or "local",
-                    "aal": int(sess.get("aal") or 1),
-                    "amr": list(sess.get("amr") or ()),
-                    "restrictions": restrictions,
                     "mfa_enroll_required": ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required")),
                     "must_change_password": ("change_password" in restrictions) or bool(sess.get("must_change_password")),
                 },
