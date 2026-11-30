@@ -521,3 +521,35 @@ def test_an_imported_file_record_cannot_wipe_the_trail(pg_store, pg_role_conn, m
         capsys.readouterr()
         cli.main(["enterprise", "audit", "verify"])
         assert "start of the chain is UNPROVEN" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("planted", ["at+400d", "at+1d", "received_at"])
+def test_a_planted_future_anchor_time_removes_nothing(pg_store, pg_role_conn, monkeypatch, capsys, tmp_path, planted):
+    """Ids 1 to 4 deleted (2 and 4 anchored an hour ago), a forged audit.pruned, and a chained siem.anchor row the
+    database writer planted for it with `at` 400 days ahead, which the forwarder sends as stored: the planted time is
+    unusable, so the prune removes nothing. Controls: the same at only one day ahead, and the SIEM's own received_at."""
+    from filament_kit.enterprise.auth import helper_client
+
+    _five_events(pg_role_conn)
+    h = _hashes(pg_role_conn)
+    recent = _iso(_now() - timedelta(hours=1))
+    dba = _dba(pg_role_conn)
+    dba.execute("DELETE FROM audit.event WHERE id <= 4")
+    p_id = _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": h[4][1], "below_id": "4", "keep_days": "365",
+                                                         "partition": "audit.event_y2020m01", "removed": "4"})
+    p_hash = _hashes(pg_role_conn)[p_id][1]
+    _dba_append_owner_event(dba, "siem.anchor", {"head_hash": p_hash, "head_id": str(p_id)})
+    future = _iso(_now() + timedelta(days=400 if planted == "at+400d" else 1))
+    forwarded = [{"kind": "siem.anchor", "at": recent, "data": {"head_id": str(i), "head_hash": h[i][1]}}
+                 for i in (2, 4, 5)]
+    planted_ev = {"kind": "siem.anchor", "at": future, "data": {"head_id": str(p_id), "head_hash": p_hash}}
+    if planted == "received_at":
+        planted_ev["received_at"] = _iso(_now())
+    forwarded.append(planted_ev)
+    path = tmp_path / "siem-anchors.jsonl"
+    path.write_text("".join(json.dumps(ev) + "\n" for ev in forwarded), encoding="utf-8")
+
+    assert not admin_ops.audit_verify(anchors=admin_ops.read_anchors_file(path), helper_store=pg_store["helper"]).ok
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    assert cli.main(["enterprise", "audit", "verify", "--anchors", str(path)]) == 1
