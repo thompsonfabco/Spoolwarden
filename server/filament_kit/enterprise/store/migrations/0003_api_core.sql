@@ -1138,13 +1138,19 @@ BEGIN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
-  -- no marker outlives the known-network lifetime (users.KNOWN_NETWORK_TTL_S, 30 days): trust a compromised service
-  -- plants ends on its own once the service is clean again
+  -- no trust marker (`known:`, a known network, address or device) outlives the known-network lifetime
+  -- (users.KNOWN_NETWORK_TTL_S, 30 days): trust a compromised service plants ends on its own once the service is clean
+  -- again. A delay marker is no trust and keeps the deadline its caller set: capped on this clock, a deadline the
+  -- caller's clock reads later would read as already passed, and the delay would let every try through
   INSERT INTO auth.network_marker (key, until)
-  VALUES (p_key, least(p_until, statement_timestamp() + interval '30 days'))
+  VALUES (p_key, CASE WHEN starts_with(p_key, 'known:')
+                      THEN least(p_until, statement_timestamp() + interval '30 days')
+                      ELSE p_until END)
   ON CONFLICT (key) DO UPDATE
-     SET until = least(greatest(auth.network_marker.until, EXCLUDED.until),
-                       statement_timestamp() + interval '30 days');
+     SET until = CASE WHEN starts_with(auth.network_marker.key, 'known:')
+                      THEN least(greatest(auth.network_marker.until, EXCLUDED.until),
+                                 statement_timestamp() + interval '30 days')
+                      ELSE greatest(auth.network_marker.until, EXCLUDED.until) END;
 END
 $$;
 

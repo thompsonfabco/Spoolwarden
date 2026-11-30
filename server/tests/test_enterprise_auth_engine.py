@@ -1143,17 +1143,28 @@ def test_the_harness_meets_an_account_as_production_does(monkeypatch: pytest.Mon
 
 
 def test_a_disabled_account_pays_the_equal_time_verify(isolated_registry, monkeypatch: pytest.MonkeyPatch):
-    """A disabled account found by its name is refused as a wrong password is, after the same dummy verify; the
-    harness counts the verify instead of silencing it."""
+    """A disabled account found by its name is refused as a wrong password is, after the same work: the verifier
+    runs once with no account, as for a name nobody holds (its own dummy work, in the helper for a local password),
+    and the engine adds no kit-side verify of its own that an unknown name would not pay. The harness counts both."""
     h = _InMemoryHarness()
     h.add_user(_FakeUserRec(id="usr_0000000000000032", username="dora", display_name="Dora",
                             email="dora@example.test", source="local", issuer=None, subject=None,
                             role_id="operator", admin_class=False, active=False),
                cred_types=("dummy_first_cred",))
     h.install(monkeypatch)
-    isolated_registry.register(_DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}),
-                                              credential_type="dummy_first_cred", expected_secret="good"))
+    prov = _DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}),
+                          credential_type="dummy_first_cred", expected_secret="good")
+    isolated_registry.register(prov)
+    verified: list[object] = []
+    real_verify = prov.verify
+    monkeypatch.setattr(prov, "verify", lambda pending, account, *a: verified.append(account) or real_verify(
+        pending, account, *a))
     out = signin.begin("dummy_first", {"username": "dora", "secret": "good"}, _client())
     assert (out.state, out.error_code, out.http_status) == ("REFUSED", "invalid_credentials", 401)
-    assert h.dummy_verifies == 1
+    disabled_work = (list(verified), h.dummy_verifies)
+    verified.clear()
+    h.dummy_verifies = 0
+    unknown = signin.begin("dummy_first", {"username": "nobody", "secret": "good"}, _client())
+    assert (unknown.state, unknown.error_code, unknown.http_status) == ("REFUSED", "invalid_credentials", 401)
+    assert disabled_work == ([None], 0) == (list(verified), h.dummy_verifies)
     assert h.mint_calls == []

@@ -469,6 +469,11 @@ def _known_addr_key(user_id: str, client: str) -> str:
     return "known:" + _addr_key(user_id, client)
 
 
+def _delay_marker_prefix(key: str) -> str:
+    """The prefix of every back-off delay marker on `key`'s tiers: each is `delay:` + a tier key `<key>|...`."""
+    return "delay:" + key + "|"
+
+
 def _known_device_key(user_id: str, marker: str) -> str:
     """The remembered-device row of `marker` for `user_id`; only the marker's SHA-256 is stored."""
     return f"known:{user_id}|dev:" + hashlib.sha256(str(marker or "").encode("utf-8")).hexdigest()
@@ -865,7 +870,7 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None, account: dic
     else:
         removed = revoke_device_markers(user_id, tx=tx)
         removed += lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
-        removed += lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
+        removed += lockout_repo.marker_delete_prefix(tx, _delay_marker_prefix(user_id))
         removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
     if root:
         actor = {"type": "cli", "id": "root", "name": "root"}
