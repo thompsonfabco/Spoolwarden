@@ -76,6 +76,9 @@ _DB_COUNTER = itertools.count(1)
 _RO_DB_COUNTER = itertools.count(1)
 _IDENT_DB_COUNTER = itertools.count(1)
 _DLL_DIR_HANDLES: list[object] = []
+# the cluster's own commands keep the real subprocess.run: a test that patches it (to fake a hung restart) must not
+# reach the fixtures' pg_ctl calls, which run in teardown before monkeypatch undoes the patch
+_SUBPROCESS_RUN = subprocess.run
 _REGISTERED_DLL_DIRS: set[str] = set()
 
 
@@ -101,7 +104,7 @@ def _parse_pg_major(version_text: str) -> int:
 def probe_pg_major(bin_dir: Path) -> int:
     initdb = _exe(bin_dir, "initdb")
     try:
-        proc = subprocess.run(
+        proc = _SUBPROCESS_RUN(
             [str(initdb), "--version"],
             capture_output=True,
             text=True,
@@ -237,7 +240,7 @@ def _run_pg_cmd(
         kwargs["stderr"] = subprocess.DEVNULL
     if run_as and not sys.platform.startswith("win"):
         kwargs["user"] = run_as
-    proc = subprocess.run(cmd, **kwargs)
+    proc = _SUBPROCESS_RUN(cmd, **kwargs)
     if check and proc.returncode != 0:
         detail = ((proc.stderr or "") or (proc.stdout or "")).strip()
         raise RuntimeError(f"command {' '.join(cmd)} failed ({proc.returncode}): {detail}")
@@ -796,12 +799,15 @@ def pg_store(pg_db: str) -> Iterator[dict[str, Any]]:
 
 @pytest.fixture(scope="function")
 def pg_role_conn(pg_cluster: PgCluster, pg_db: str) -> Iterator[Callable[..., Any]]:
-    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 11 roles."""
+    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 11 roles, by role name
+    (``sw_helper_w``) or by its database.xml key (``helper_w``)."""
     psycopg, sql = _import_psycopg()
     opened: list[Any] = []
     allowed = set(ALL_ROLES) | {"postgres"}
 
     def _connect(role_name: str, *, dbname: str | None = None, autocommit: bool = False) -> Any:
+        if role_name not in allowed and f"sw_{role_name}" in allowed:
+            role_name = f"sw_{role_name}"
         if role_name not in allowed:
             raise ValueError(f"unknown Enterprise PostgreSQL role: {role_name!r}")
         target_db = dbname or pg_db

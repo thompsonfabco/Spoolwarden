@@ -471,11 +471,13 @@ AS $$
 DECLARE
   v_rows integer;
 BEGIN
-  IF NOT (
+  -- coalesce: with no task, ctx.task() = 'maintenance' is NULL, and NOT (false OR NULL) would skip the refusal
+  IF NOT coalesce(
     (SELECT ctx.kind()) = 'user'
     OR (SELECT ctx.is_admin())
     OR (SELECT ctx.at_least('manager', 'enterprise.users'))
-    OR (SELECT ctx.task()) = 'maintenance'
+    OR (SELECT ctx.task()) = 'maintenance',
+    false
   ) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
@@ -506,11 +508,12 @@ AS $$
 DECLARE
   v_rows integer;
 BEGIN
-  IF NOT (
+  IF NOT coalesce(
     (SELECT ctx.is_admin())
     OR (SELECT ctx.at_least('manager', 'enterprise.users'))
     OR (SELECT ctx.task()) = 'maintenance'
-    OR ((SELECT ctx.kind()) = 'user' AND (SELECT ctx.user_id()) = p_user_id)
+    OR ((SELECT ctx.kind()) = 'user' AND (SELECT ctx.user_id()) = p_user_id),
+    false
   ) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
@@ -549,7 +552,7 @@ DECLARE
   v_iss text;
   v_rows integer;
 BEGIN
-  IF (SELECT ctx.task()) NOT IN ('signin', 'maintenance') THEN
+  IF NOT coalesce((SELECT ctx.task()) IN ('signin', 'maintenance'), false) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
@@ -661,7 +664,7 @@ AS $$
 DECLARE
   v_now timestamptz := statement_timestamp();
   v_at timestamptz;
-  v_is_admin_or_maint boolean := (SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'maintenance';
+  v_is_admin_or_maint boolean := coalesce((SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'maintenance', false);
 BEGIN
   IF NOT (v_is_admin_or_maint OR (SELECT ctx.at_least('manager', 'enterprise.users'))) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
@@ -1129,9 +1132,10 @@ AS $$
 DECLARE
   v_rows integer;
 BEGIN
-  IF NOT (
+  IF NOT coalesce(
     (SELECT ctx.task()) IN ('signin', 'maintenance')
-    OR (SELECT ctx.is_admin())
+    OR (SELECT ctx.is_admin()),
+    false
   ) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
@@ -1482,7 +1486,7 @@ DECLARE
   v_tries integer := 0;
   v_cname text;
 BEGIN
-  IF (SELECT ctx.task()) NOT IN ('signin', 'ldap_sync') THEN
+  IF NOT coalesce((SELECT ctx.task()) IN ('signin', 'ldap_sync'), false) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
@@ -1618,7 +1622,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF NOT ((SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'maintenance') THEN
+  IF NOT coalesce((SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'maintenance', false) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 

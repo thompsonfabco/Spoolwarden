@@ -438,6 +438,30 @@ def _connect_with_role(base_conninfo: str, role_name: str, *, autocommit: bool =
     return _connect(psycopg.conninfo.make_conninfo(**params), autocommit=autocommit)
 
 
+def _take_pre_restore_dump(live_conninfo: str, out_path: Path, *, from_config: bool) -> None:
+    """Step 1's pre-restore dump (11.1 format), taken as the backup role like every other dump.
+
+    Never as the owner: sw_owner allows two connections (bootstrap.sql), and the snapshot connection plus
+    pg_dump would be two more beside the restore's own. ``from_config`` takes the backup role's connection
+    from database.xml; otherwise the live server's parameters are kept with the backup role's name and without
+    the given password (it belongs to the given role).
+    """
+    if from_config:
+        conninfo_str, _params, _role = _build_conninfo_for_role("backup")
+    else:
+        psycopg, _sql, _ts = _psycopg()
+        params = _params_from_conninfo(live_conninfo)
+        params.pop("password", None)
+        params["user"] = _default_role_name("backup")
+        params["application_name"] = "spoolwarden-backup"
+        conninfo_str = psycopg.conninfo.make_conninfo(**params)
+    conn = _connect(conninfo_str, autocommit=False)
+    try:
+        dump_to_file(out_path, conn=conn)
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------- manifest XML helpers
 
 
@@ -2091,6 +2115,7 @@ def run(
         owner_role = _params_from_conninfo(t_conninfo).get("user") or _default_role_name("owner")
 
     l_conninfo = live_conninfo if live_conninfo is not None else t_conninfo
+    from_config = target_conninfo is None and live_conninfo is None
 
     # ---------------- --abandon
     if abandon:
@@ -2195,11 +2220,7 @@ def run(
             mode_cap = _capture_live_state(l_conninfo, live_xml)
             if mode_cap == "same_host" and l_conninfo == t_conninfo and (pre_dump is None or not pre_dump.is_file()):
                 pre_dump = wdir / "pre-restore.dump"
-                pre_conn = _connect(l_conninfo, autocommit=False)
-                try:
-                    dump_to_file(pre_dump, conn=pre_conn)
-                finally:
-                    pre_conn.close()
+                _take_pre_restore_dump(l_conninfo, pre_dump, from_config=from_config)
                 _write_marker(
                     marker,
                     restore_id=restore_id,
@@ -2288,11 +2309,7 @@ def run(
     pre_dump: Path | None = None
     if live_mode == "same_host" and l_conninfo == t_conninfo:
         pre_dump = wdir / "pre-restore.dump"
-        pre_conn = _connect(l_conninfo, autocommit=False)
-        try:
-            dump_to_file(pre_dump, conn=pre_conn)
-        finally:
-            pre_conn.close()
+        _take_pre_restore_dump(l_conninfo, pre_dump, from_config=from_config)
         _write_marker(
             marker,
             restore_id=restore_id,

@@ -112,7 +112,8 @@ def test_0003_sql_static_hygiene() -> None:
     # Every function body ($$ ... $$) must have zero EXECUTE, zero format(, and zero % in RAISE.
     bodies = re.findall(r"\$\$(.*?)\$\$", text, flags=re.DOTALL)
     # 40 api: the 34 of the base list, signin_account_lookup and attempt_count (CONTRACT section 5.4),
-    # session_revoke_by_subject (ruling 1) and the three ldap_snapshot_* functions (typed LDAP gone-snapshot).
+    # session_revoke_by_subject (back-channel logout by sub and sid) and the three ldap_snapshot_* functions
+    # (typed LDAP gone-snapshot).
     assert len(bodies) == 42, f"expected 42 function bodies (1 sw_mint + 1 policy + 40 api), got {len(bodies)}"
     for body in bodies:
         assert not re.search(r"\bEXECUTE\b", body, flags=re.IGNORECASE), "dynamic EXECUTE forbidden in function body"

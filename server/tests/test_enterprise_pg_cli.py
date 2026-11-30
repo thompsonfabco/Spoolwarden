@@ -37,7 +37,11 @@ from filament_kit.enterprise.store.types import (
 
 
 def _run_cli(monkeypatch, capsys, argv: list[str], *, root: bool = True):
+    from filament_kit.enterprise.auth import helper_client
+
     monkeypatch.setattr(cli, "_is_root", lambda: root)
+    # the helper-role paths ask helper_client.root_process (the euid), not the command line's own check
+    monkeypatch.setattr(helper_client, "root_process", lambda: root)
     rc = cli.main(argv)
     captured = capsys.readouterr()
     return rc, captured.out, captured.err
