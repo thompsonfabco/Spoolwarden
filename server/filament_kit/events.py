@@ -1199,6 +1199,34 @@ def _condition_record_to_dict(rec) -> dict:
     }
 
 
+@contextlib.contextmanager
+def _caller_read(st, who, consistency: str):
+    """A read transaction in `who`'s verified context (an audit_read.Caller): the database checks the proof again for
+    this read; a proof it no longer accepts reads nothing (store PermissionDenied)."""
+    from .enterprise.store.errors import PermissionDenied
+
+    if who.kind == "device":
+        with st.read.device(who.proof, consistency=consistency) as (tx, _role):
+            yield tx
+        return
+    proof = hashlib.sha256(who.proof.encode("utf-8")).digest()
+    if who.kind == "user":
+        with st.read.user(proof, consistency=consistency) as (tx, row):
+            if row is None:
+                raise PermissionDenied("the caller's session is not valid")
+            yield tx
+    elif who.kind == "service_account":
+        with st.read.service_account(proof, who.ip or "0.0.0.0", consistency=consistency) as (tx, row):
+            if row is None:
+                raise PermissionDenied("the caller's service account token is not valid")
+            yield tx
+    else:
+        with st.read.setup_code(proof, consistency=consistency) as (tx, ok):
+            if not ok:
+                raise PermissionDenied("the caller's setup code grant is not valid")
+            yield tx
+
+
 class PgEventStore:
     """PostgreSQL-backed event store used when Enterprise is enabled; mirrors EventStore's API."""
 
@@ -1216,6 +1244,18 @@ class PgEventStore:
         if _is_root():
             return st.read.helper()
         return st.read.task("siem" if auditor else "status", consistency=consistency)
+
+    @staticmethod
+    def _open_feed(st, audit, *, consistency: str = "lagging"):
+        """The transaction a feed read runs in: the caller's verified context when the decision carries one
+        (audit_read.Caller, verified again by the database for this read), so v_auditor.event or v_self.event is
+        chosen by what the caller is; the task contexts only for the named internal readers, a request with no
+        verified caller, and root."""
+        from . import audit_read
+        who = audit_read.caller_of(audit)
+        if who is None or _is_root():
+            return PgEventStore._open_read(st, auditor=audit_read.shows_security(audit), consistency=consistency)
+        return _caller_read(st, who, consistency)
 
     @staticmethod
     def _open_write(st):
@@ -1322,11 +1362,15 @@ class PgEventStore:
         with self._open_read(st, auditor=True, consistency="fresh") as tx:
             return events_repo.chain_head(tx).last_id
 
-    def oldest(self) -> int:
+    def oldest(self, *, audit=None) -> int:
+        """The oldest event id kept; a feed passes its decision, so it is the oldest its caller may read."""
         from .enterprise.store.repos import events as events_repo
 
         st = self._store()
-        with self._open_read(st, auditor=True, consistency="fresh") as tx:
+        if audit is None:
+            with self._open_read(st, auditor=True, consistency="fresh") as tx:
+                return events_repo.oldest_id(tx)
+        with self._open_feed(st, audit, consistency="fresh") as tx:
             return events_repo.oldest_id(tx)
 
     def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None, *,
@@ -1334,12 +1378,11 @@ class PgEventStore:
         from . import audit_read
         from .enterprise.store.repos import events as events_repo
 
-        shows = audit_read.shows_security(audit)
         sql_kinds = kinds if all(k.endswith(".") or k in event_kinds.KINDS for k in kinds) else ()
         out: list[dict] = []
         cursor = max(int(since or 0), 0)
         st = self._store()
-        with self._open_read(st, auditor=shows, consistency="lagging") as tx:
+        with self._open_feed(st, audit, consistency="lagging") as tx:
             while True:
                 batch = events_repo.read(tx, since_id=cursor, kinds=sql_kinds, limit=LIMIT_MAX, order="asc")
                 if not batch:
@@ -1370,7 +1413,7 @@ class PgEventStore:
             return None
         shows = audit_read.shows_security(audit)
         st = self._store()
-        with self._open_read(st, auditor=shows, consistency="fresh") as tx:
+        with self._open_feed(st, audit, consistency="fresh") as tx:
             rec = events_repo.get_by_id(tx, eid)
         if rec is None:
             return None
@@ -1408,10 +1451,10 @@ class PgEventStore:
                         all_evs = self._events_after(0, (), audit=audit)
                         evs = undo.enrich(evs, all_evs=all_evs)
                     return {"events": evs, "next": evs[-1]["id"] if cut else max(evs[-1]["id"], top),
-                            "oldest": self.oldest()}
+                            "oldest": self.oldest(audit=audit)}
             left = deadline - time.monotonic()
             if left <= 0:
-                return {"events": [], "next": self.last_id(), "oldest": self.oldest()}
+                return {"events": [], "next": self.last_id(), "oldest": self.oldest(audit=audit)}
             with _pg_cond:
                 _pg_cond.wait(min(POLL, left))
 

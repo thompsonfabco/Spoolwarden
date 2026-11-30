@@ -742,6 +742,24 @@ def _can_read_audit(request: Request) -> bool:
     return audit_read.may_read(getattr(request.state, "user", None))
 
 
+def _feed_caller(request: Request) -> "audit_read.Caller | None":
+    """The verified context this request's event reads open in the database (audit_read.Caller): the user's session or
+    the service account's token `_authed` verified, else the paired device's kind (`_device_caller`); None when the
+    request has none (Enterprise off, or break-glass with the store down)."""
+    tok = getattr(request.state, "token", None)
+    if isinstance(tok, str) and tok and getattr(request.state, "user", None) is not None:
+        if tok.startswith("fka_"):
+            from .enterprise import service_accounts
+            from .setup_page import SetupPage
+            ip = service_accounts._normalize_client_ip(SetupPage._effective_client_ip(request))
+            return audit_read.caller("service_account", tok, ip)
+        return audit_read.caller("user", tok)
+    rc = getattr(request.state, "rbac_caller", None)
+    if isinstance(rc, dict) and rc.get("type") == "device" and rc.get("kind"):
+        return audit_read.caller("device", f"{rc['kind']}_role")
+    return None
+
+
 def _rbac_denied(user: dict, method: str, path: str) -> str | None:
     """The kit API's one role decision, reached by every caller with a token (`_authed`): returns the permission name
     `user` lacks, else None. Enterprise user sessions and `fka_` service accounts are always checked, whatever the
@@ -3118,7 +3136,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         activity = q.get("activity", "").lower() in ("1", "true", "yes")
         subject = (q.get("subject") or "").strip() or None
         actor = (q.get("actor") or "").strip() or None
-        decision = audit_read.decide(getattr(request.state, "user", None), module_on="enterprise" in on)
+        decision = audit_read.decide(getattr(request.state, "user", None), module_on="enterprise" in on,
+                                     caller=await run_in_threadpool(_feed_caller, request))
         out = await run_in_threadpool(functools.partial(       # the store shows security events only with it
             alerts_api.events_answer, since=since, since_at=since_at, wait=_number(q, "wait", float) or 0,
             kinds=q.get("kinds") or None, limit=_number(q, "limit") or events.LIMIT_DEFAULT,
@@ -3261,7 +3280,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             if not await run_in_threadpool(_can_read_audit, request):
                 kw["exclude_prefixes"] = _AUDIT_EVENT_PREFIXES
         try:
-            kw["audit"] = audit_read.decide(getattr(request.state, "user", None), module_on="enterprise" in on)
+            kw["audit"] = audit_read.decide(getattr(request.state, "user", None), module_on="enterprise" in on,
+                                            caller=await run_in_threadpool(_feed_caller, request))
             data = await run_in_threadpool(functools.partial(csv_io.export_csv, set_name, **kw))
         except csv_io.CsvError as e:
             return _err(e.status, e.code, str(e))

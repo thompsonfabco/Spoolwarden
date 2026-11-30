@@ -858,12 +858,16 @@ def effective_policy(cur: dict, req: dict) -> dict:
 
 
 def audit_state(cfg: dict | None = None) -> dict:
-    """What decides whether events reach the SIEM: the module, the two switches and the target (for `notice_*`)."""
+    """What decides whether events reach the SIEM: the module, the two switches and the target (for `notice_*`). With
+    the module off the store is not opened (nothing in the base install reaches it): the policy is then `{}`, which
+    forwards nothing."""
     from .. import config, modules
     try:
         module_on = "enterprise" in modules.enabled(cfg if cfg is not None else config.load())
     except Exception:  # noqa: BLE001
         module_on = False
+    if not module_on:
+        return {"module": False, "policy": {}}
     pol = policy.load_policy()
     return {"module": module_on, "policy": pol}
 
@@ -933,11 +937,12 @@ def notice_restore(before: dict) -> dict | None:
         moved = delivery_changes(before["policy"], after["policy"])
         if not stopped and not moved:
             return None
-        sections = {n.split(".", 1)[0] for n in (*DELIVERY_POLICY_FIELDS, *AUDIT_SWITCH_FIELDS)}
-        changes = policy_changes({k: before["policy"].get(k) for k in sorted(sections)},
-                                 {k: after["policy"].get(k) for k in sorted(sections)})
         if before["module"] and not after["module"]:
-            changes = "; ".join(p for p in ("modules.enterprise: true -> false", changes) if p)
+            changes = "modules.enterprise: true -> false"      # the policy is not read with the module off
+        else:
+            sections = {n.split(".", 1)[0] for n in (*DELIVERY_POLICY_FIELDS, *AUDIT_SWITCH_FIELDS)}
+            changes = policy_changes({k: before["policy"].get(k) for k in sorted(sections)},
+                                     {k: after["policy"].get(k) for k in sorted(sections)})
         return notice("restore", "disabling" if stopped else "retargeting", changes,
                       to=dict(before["policy"].get("siem") or {}), via=egress.proxy_from_policy(before["policy"]))
     except Exception:  # noqa: BLE001

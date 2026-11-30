@@ -225,9 +225,11 @@ def routes(page) -> list[tuple]:
         if not enterprise.is_enabled():
             decision = audit_read.decide(None, module_on=False)
         elif user is not None:
-            decision = await anyio.to_thread.run_sync(audit_read.decide, user)
+            decision = await anyio.to_thread.run_sync(
+                lambda: audit_read.decide(user, caller=audit_read.hub_caller(request)))
         else:
-            decision = audit_read.decide(None, unlocked=await page._is_unlocked(request))
+            unlocked = await page._is_unlocked(request)         # the code checked here leaves this request's grant
+            decision = audit_read.decide(None, unlocked=unlocked, caller=audit_read.hub_caller(request))
         hide_enterprise_audit = not decision.allowed
         if hide_enterprise_audit and category in _ENTERPRISE_ACTIVITY_CATEGORIES:
             raise Refused(403, "insufficient permission") if user is not None else Refused(403, NEED_CODE, field="code")
@@ -301,8 +303,9 @@ def routes(page) -> list[tuple]:
         from .. import enterprise
         # the code (or a signed-in user) got this far; the store shows security events only with the audit decision
         decision = (audit_read.decide(None, module_on=False) if not enterprise.is_enabled() else
-                    await anyio.to_thread.run_sync(audit_read.decide, user) if user is not None else
-                    audit_read.decide(None, unlocked=True))
+                    await anyio.to_thread.run_sync(
+                        lambda: audit_read.decide(user, caller=audit_read.hub_caller(request))) if user is not None else
+                    audit_read.decide(None, unlocked=True, caller=audit_read.hub_caller(request)))
         try:
             data = await anyio.to_thread.run_sync(_call_export, page, set_name, {**params, "audit": decision})
         except csv_io.CsvError as e:

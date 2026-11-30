@@ -717,6 +717,75 @@ def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(colle
     assert not [e for e in _stored("enterprise.policy_changed") if e["data"].get("setting") == "restore"]
 
 
+def test_f007_a_database_restore_that_stops_forwarding_is_noticed_from_the_restored_state(collector, tmp_path,
+                                                                                         monkeypatch):
+    """F-007-4, a restore whose database puts forwarding off (disaster mode carries the backup's policy): the
+    notice compares with the policy the Enterprise restore put in place, so it is taken after that restore, and the
+    SIEM set before hears that forwarding stopped. The database restore is replaced by one that installs that policy;
+    the notice taken before it would have found nothing changed."""
+    import sqlite3
+    from filament_kit import backup_io
+    sent, _ = collector
+    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
+    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    (tmp_path / "spoolman").mkdir()
+    sqlite3.connect(tmp_path / "spoolman" / "spoolman.db").close()
+    cfg = config.load()
+    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    config.save(cfg)
+    _forwarding(True)
+    backup.write_password("restore-pw-1234")
+    z = backup.create()
+    order = []
+
+    def restored_policy_off(dump_path):
+        order.append("enterprise_restore")
+        _forwarding(False)                  # the policy the restored database holds
+
+    real_notice = siem.notice_restore
+
+    def notice(before):
+        order.append("notice")
+        return real_notice(before)
+
+    monkeypatch.setattr(backup_io, "enterprise_restore", restored_policy_off)
+    monkeypatch.setattr(siem, "notice_restore", notice)
+    sent.clear()
+    assert backup.restore(z, yes=True, run=lambda cmd: 0) == 0
+    assert order == ["enterprise_restore", "notice"], order
+    got = [e for e, url in sent if e["kind"] == "enterprise.policy_changed" and e["data"].get("setting") == "restore"]
+    assert got and got[0]["data"]["state"] == "disabling", [e["kind"] for e, _u in sent]
+    assert "toggles.siem_forwarding: true -> false" in got[0]["data"]["changes"]
+
+
+def test_f007_audit_state_never_opens_the_store_with_the_module_off(monkeypatch):
+    """Revision 5 15.2 and the Enterprise-off rule: with the module off the SIEM state reads no policy (the store is
+    not opened), forwards nothing, and a restore that turned the module off is noticed from the module alone."""
+    _forwarding(True)
+    before = siem.audit_state()
+    assert before["module"] is True and siem._forwards(before)
+    cfg = config.load()
+    cfg["modules"] = {k: v for k, v in (cfg.get("modules") or {}).items() if k != "enterprise"}
+    monkeypatch.setattr(config, "load", lambda: cfg)       # as the restored files leave it
+
+    def no_store(*a, **k):
+        raise AssertionError("the policy was read with the module off")
+
+    monkeypatch.setattr(policy, "load_policy", no_store)
+    after = siem.audit_state()
+    assert after == {"module": False, "policy": {}} and not siem._forwards(after)
+    routes = []
+    monkeypatch.setattr(siem, "_deliver_event", lambda ev, to: routes.append((ev["data"], to.get("webhook_url"))))
+    monkeypatch.setattr(event_sink, "emit_stored", lambda kind, subject, data, **kw: {"id": 1, "kind": kind,
+                                                                                      "data": data})
+    ev = siem.notice_restore(before)
+    assert ev is not None and ev["data"]["state"] == "disabling"
+    assert ev["data"]["changes"] == "modules.enterprise: true -> false"
+    assert routes and routes[0][1] == HOOK, routes
+
+
 def test_f007_r2_redaction_names_secret_fields_only():
     """F-007-5: security switches show their values; certificates show as fingerprints."""
     cert = "-----BEGIN CERTIFICATE-----\nTUlJQ2VydA==\n-----END CERTIFICATE-----"

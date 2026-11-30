@@ -1457,8 +1457,11 @@ def routes(page) -> list[tuple]:
     async def activity(request, body):
         from .. import audit_read
         caller = getattr(request.state, "enterprise_user", None)
-        decision = (await anyio.to_thread.run_sync(audit_read.decide, caller) if caller is not None
-                    else audit_read.decide(None, unlocked=await page._is_unlocked(request)))
+        decision = (await anyio.to_thread.run_sync(
+                        lambda: audit_read.decide(caller, caller=audit_read.hub_caller(request)))
+                    if caller is not None
+                    else audit_read.decide(None, unlocked=await page._is_unlocked(request),
+                                           caller=audit_read.hub_caller(request)))
         if not decision.allowed:                # F-076: the audit right, whatever the toggles
             raise Refused(403, "insufficient permission")
         q = request.query_params
