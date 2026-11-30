@@ -75,17 +75,30 @@ function entAuthErrorText(err) {
 // An SSO session short of a floor or of freshness steps up only by signing in again at its identity provider.
 function entReauthAtIdp(errData) {
   const provider = errData && errData.provider === "saml" ? "saml" : "oidc";
+  const aal = Number(errData && errData.required_aal) || 1;     // how strong a sign-in the provider is asked for
   const next = location.pathname + location.search + location.hash;
   return SW.ask({
     title: SW.t("ent_auth_step_up_title"),
     text: SW.t("ent_auth_step_up_reauth_text"),
     confirm: SW.t("ent_auth_step_up_reauth_btn"),
     run: async () => {
-      location.assign(`/auth/${provider}/login?next=${encodeURIComponent(next)}`);
+      location.assign(`/auth/${provider}/login?next=${encodeURIComponent(next)}&reauth=${aal}`);
       return false;
     },
   }).then(() => false);
 }
+
+// A provider sign-in again that still fell short comes back here with `sso_error=step_up_unavailable`: say so once
+// and take the marker out of the address.
+function entSsoErrorNotice() {
+  const params = new URLSearchParams(location.search || "");
+  if (params.get("sso_error") !== "step_up_unavailable") return;
+  params.delete("sso_error");
+  const qs = params.toString();
+  history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
+  SW.toast(SW.t("ent_auth_step_up_sso_unavailable"), "bad");
+}
+document.addEventListener("DOMContentLoaded", entSsoErrorNotice);   // after the shell, which adds the toast area
 
 function entStepUpDialog(errData) {
   const opts = Array.isArray(errData && errData.options) ? errData.options : [];

@@ -155,14 +155,25 @@ function reauthAtIdp(e) {
   return e instanceof SW.HubError && e.status === 403 && e.data?.error === "step_up_required"
     && Array.isArray(e.data?.options) && e.data.options.includes("reauthenticate_at_idp");
 }
+// a provider sign-in again that still fell short comes back with `sso_error=step_up_unavailable`: said once, then
+// the marker leaves the address
+function ssoErrorNotice() {
+  const params = new URLSearchParams(location.search || "");
+  if (params.get("sso_error") !== "step_up_unavailable") return;
+  params.delete("sso_error");
+  const qs = params.toString();
+  history.replaceState(history.state, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
+  SW.toast(SW.t("ent_auth_step_up_sso_unavailable"), "bad");
+}
 // what to offer beside it: Try again when trying again can help, Reload for a page opened from another address
 function offer(e, again) {
   if (!(e instanceof SW.HubError)) return undefined;
   if (reauthAtIdp(e)) {
     const provider = e.data.provider === "saml" ? "saml" : "oidc";
+    const aal = Number(e.data.required_aal) || 1;                 // how strong a sign-in the provider is asked for
     const next = location.pathname + location.search + location.hash;
     return { label: SW.t("ent_auth_step_up_reauth_btn"),
-             run: () => location.assign(`/auth/${provider}/login?next=${encodeURIComponent(next)}`) };
+             run: () => location.assign(`/auth/${provider}/login?next=${encodeURIComponent(next)}&reauth=${aal}`) };
   }
   if (e.status === 403 && e.error === "bad origin") return { label: SW.t("common_reload"), run: () => location.reload() };
   if (again && (e.unreachable || e.status >= 500 || !e.text(""))) return { label: SW.t("common_try_again"), run: again };
@@ -1253,6 +1264,7 @@ function navigation() {
   nav.append(moreBtn);                                       // after SW.shell: this More has its own sheet
   paintMore();
   if (PRINTERS) watchPrinters();
+  ssoErrorNotice();
   matchMedia("(max-width: 600px)").addEventListener("change", () => route());   // Settings: a sheet or a page
 }
 
