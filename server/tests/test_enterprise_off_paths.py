@@ -1,7 +1,7 @@
 """Module-off and availability paths.
 
 - `modules apply` with the module off but configured carries the events to the file store only at the apply that
-  turns Enterprise off; a later apply connects to nothing and leaves the file store's ids and chain head alone (J10).
+  turns Enterprise off; a later apply connects to nothing and leaves the file store's ids and chain head alone.
 - `config.save` sets a damaged settings file aside, whatever the module-off notice could read.
 - A settings read that fails never sends an event to the file store by itself.
 - The root helper's Enterprise ops that need no setup code are refused with the module off, before any store opener.

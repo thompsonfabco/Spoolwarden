@@ -5485,7 +5485,7 @@ def _handle(req) -> dict:
             if op not in NO_CODE_OPS:
                 _access(req)
             elif op not in BASE_NO_CODE_OPS and not _is_enterprise_request():
-                # an Enterprise op without the code: with the module off it never reaches the store (J10)
+                # an Enterprise op without the code: with the module off it never reaches the store
                 raise Refused(409, "the Enterprise Feature is off")
             if op in LOCKED_OPS:
                 with _job_lock():

@@ -1532,7 +1532,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
 
     if not on:
         # only the apply that turns Enterprise off carries the events: a later apply with the module still off
-        # connects to nothing and leaves the file store's chain head as it is (J10)
+        # connects to nothing and leaves the file store's chain head as it is
         was_on = enterprise_was_on(ex.root)
         has_db_xml = cluster.database_xml_path().is_file()
         info = cluster.cluster_info(root=ex.root, run=ex._run)

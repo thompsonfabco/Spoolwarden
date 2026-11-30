@@ -211,7 +211,7 @@ def test_config_audit_module_off_uses_public_policy_and_skips_when_enterprise_of
     )
     cfg2 = config.load()
     cfg2["modules"]["enterprise"] = False
-    # no database.xml: nothing can be forwarding, and nothing may open the store (J10 ruling 1)
+    # no database.xml: nothing can be forwarding, and nothing may open the store
     config.save(cfg2)
     assert called == {"pub": 0, "siem": 0}
 
