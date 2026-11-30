@@ -59,6 +59,11 @@ class FactorError(ValueError):
         self.http_status = int(http_status)
         self.retry_after_s = max(0, int(retry_after_s))
 
+    @property
+    def status(self) -> int:
+        """The HTTP status, under the name the surfaces' generic error mapping reads (as on HelperRefused)."""
+        return self.http_status
+
 
 def _utc_dt(value: datetime | float | int | None) -> datetime:
     """Coerce a timestamp or aware datetime to UTC; naive datetimes are rejected."""

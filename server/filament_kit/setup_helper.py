@@ -4591,20 +4591,22 @@ def _enterprise_factor_revoke(req: dict) -> dict:
             )
         step_up_proof = req.get("step_up_proof")
         if step_up_proof is not None:
-            pw_proof = step_up_proof.get("password") if isinstance(step_up_proof, dict) else None
+            proof_map = step_up_proof if isinstance(step_up_proof, dict) else {}
+            pw_proof = proof_map.get("password")
+            has_code = any(isinstance(proof_map.get(k), str) and proof_map.get(k).strip()
+                           for k in ("code", "current_code", "mfa_code", "recovery_code"))
             attempt_id = _reserve_helper_attempt(uid)
             if isinstance(pw_proof, str) and pw_proof:
                 with _store().read.helper() as rtx:
                     pw_row = _repos().credentials.get_password_phc(rtx, uid)
                 if pw_row is None or not _verify_password_phc(pw_proof, pw_row[1])[0]:
                     raise Refused(401, "password is incorrect", field="step_up_proof")
-                with _helper_write_tx() as tx:
-                    _refund_helper_attempt(tx, attempt_id)
-            else:
-                with _helper_write_tx() as tx:
+            if has_code or not (isinstance(pw_proof, str) and pw_proof):
+                with _helper_write_tx() as tx:      # a code given with the password is checked as well
                     if not _verify_step_up_proof_in_tx(tx, uid, step_up_proof):
                         raise Refused(401, "invalid MFA code", field="step_up_proof")
-                    _refund_helper_attempt(tx, attempt_id)
+            with _helper_write_tx() as tx:
+                _refund_helper_attempt(tx, attempt_id)
     demo.stop()
     with _helper_write_tx() as tx:
         revoked = _repos().credentials.revoke_credential(tx, uid, cred_id)
