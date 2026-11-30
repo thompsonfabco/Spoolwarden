@@ -437,9 +437,9 @@ def test_no_authorization_branch_in_the_helper_asks_admin_class():
                                 and isinstance(arg.value, ast.Name) and arg.value.id == "row"), node.lineno
 
 
-# ---------------------------------------------------------------- the two op lists (administrator op-lists ruling)
+# ---------------------------------------------------------------- the two op lists: built-in administrator or delegated
 
-# (op, request) for every operation the ruling names as the built-in administrator's
+# (op, request) for every operation named as the built-in administrator's
 _BUILTIN_LIST = [
     ("job", {"name": "restore"}),                                   # with no readable pinned dump: fail closed
     ("module", {"name": "enterprise", "on": False}),
