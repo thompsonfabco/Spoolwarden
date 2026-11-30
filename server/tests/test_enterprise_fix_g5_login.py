@@ -49,6 +49,14 @@ def _toggles(**kw) -> dict:
     return pol
 
 
+def _sso_issuer(source: str, issuer: str) -> None:
+    """Name `issuer` as the policy's `source` (saml or oidc): the store accepts a federated record only for the issuer
+    its configured source names (api.user_upsert_federated), as a sign-in through that source carries."""
+    pol = policy.load_policy()
+    pol[source]["idp_entity_id" if source == "saml" else "issuer_url"] = issuer
+    policy.save_policy(pol)
+
+
 def _ldap_on(**kw) -> None:
     pol = _toggles(ldap_sso=True, **kw)
     pol["ldap"].update({"url": "ldaps://dir.example.test", "base_dn": "dc=example,dc=test"})
@@ -224,6 +232,7 @@ def test_f010_ldap_user_not_made_to_enrol_and_api_enrol_refused(api_app, monkeyp
 
 def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
     """Before: a JIT SAML user's validated session had mfa_enroll_required True and the console enrolled it."""
+    _sso_issuer("saml", "https://idp.example/metadata")
     _toggles(mfa_enabled=True, saml_sso=True)
     # a federated record is keyed on its issuer and subject: name the issuer, as an SSO sign-in always has one
     u = users.upsert_external_user("saml", "nameid-alice", "alice", "operator",
@@ -956,6 +965,7 @@ def test_d10d_create_and_rename_refuse_names_over_the_login_cap():
         users.create_user(long_name, "operator", password="Mf3-garnet-shoal-71")
     # a federated record is keyed on its issuer and subject: name the issuer, as an SSO sign-in always has one
     idp = "https://idp.example/metadata"
+    _sso_issuer("saml", idp)
     users.upsert_external_user("saml", "nameid-x", "xavier", "operator", issuer=idp, subject="nameid-x")
     with pytest.raises(users.UserError):
         users.upsert_external_user("saml", "nameid-x", long_name, "operator", issuer=idp, subject="nameid-x")

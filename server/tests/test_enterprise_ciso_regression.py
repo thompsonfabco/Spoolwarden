@@ -662,6 +662,10 @@ def _b64url_int(val: int) -> str:
 def test_round2_c4_upsert_external_user_no_username_rebind_and_oidc_email_verified(monkeypatch):
     # a federated record is keyed on its issuer and subject: name the issuer, as an OIDC sign-in always has one
     idp = "https://idp.example.com"
+    # the store accepts a federated record only for the issuer the policy's source names (api.user_upsert_federated)
+    pol = policy.load_policy()
+    pol["oidc"]["issuer_url"] = idp
+    policy.save_policy(pol)
     orig = users.upsert_external_user("oidc", "sub-alice", "alice", "viewer", issuer=idp, subject="sub-alice")
     with pytest.raises(users.UserError):
         users.upsert_external_user("oidc", "sub-attacker", "alice", "viewer", issuer=idp, subject="sub-attacker")
