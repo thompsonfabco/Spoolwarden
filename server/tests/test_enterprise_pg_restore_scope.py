@@ -119,7 +119,10 @@ def _seed_user(conn, uid: str, username: str, role_id: str = "viewer", *, phc: s
 
 
 def _mint_session(conn, uid: str, token: bytes) -> bytes:
-    th = hashlib.sha256(token).digest()
+    """A session row as the product stores it: the kit presents h1 = sha256(token) and the database keeps
+    sha256(h1) (`api.session_*` / `ctx.begin_user`). Returns h1, what `ctx.begin_user` takes."""
+    h1 = hashlib.sha256(token).digest()
+    th = hashlib.sha256(h1).digest()
     now = datetime.now(timezone.utc)
     with conn.cursor() as cur:
         cur.execute(
@@ -129,7 +132,7 @@ def _mint_session(conn, uid: str, token: bytes) -> bytes:
             (th, uid, now, now + timedelta(hours=1), now + timedelta(hours=2)),
         )
     conn.commit()
-    return th
+    return h1
 
 
 def _begin_user(pg_role_conn, token_hash: bytes):
@@ -215,9 +218,10 @@ def test_rf002_a_dump_carrying_session_data_is_refused_and_plants_no_administrat
     check.close()
 
 
-def _append_to_copy_stmt(dump: Path, schema: str, table: str, sql_after: str) -> None:
+def _append_to_copy_stmt(dump: Path, schema: str, table: str, sql_after: str, *, replace: bool = False) -> None:
     """Rewrite a custom-format archive (version 1.14 to 1.16) so the COPY statement of `schema.table`'s TABLE DATA
-    entry carries `sql_after` behind it, moving the data offsets: what a crafted dump holds."""
+    entry carries `sql_after` behind it (or is `sql_after`, with `replace`), moving the data offsets: what a crafted
+    dump holds."""
     data = bytearray(dump.read_bytes())
     assert data[:5] == b"PGDMP"
     vmaj, vmin = data[5], data[6]
@@ -269,7 +273,7 @@ def _append_to_copy_stmt(dump: Path, schema: str, table: str, sql_after: str) ->
             span = copy_span[0], copy_span[1], copy_span[2] or b""
     assert span is not None, f"no TABLE DATA entry for {schema}.{table}"
     start, end, old = span
-    new = old + sql_after.encode()
+    new = sql_after.encode() if replace else old + sql_after.encode()
     enc = bytes([0]) + len(new).to_bytes(int_size, "little") + new
     delta = len(enc) - (end - start)
     out = bytearray(data[:start] + enc + data[end:])
@@ -357,6 +361,116 @@ def test_rf002_rf042_sql_behind_a_copy_statement_never_runs_on_resume(
     with pytest.raises(StoreError, match="not a row of its columns"):
         restore.run(None, resume=True, target_conninfo=ci, live_conninfo=ci, marker_path=marker)
     assert not _service_r_may_sign_in(pg_role_conn)
+
+
+def _viewer_grants(pg_role_conn) -> set[tuple[str, str, int]]:
+    owner = pg_role_conn("sw_owner")
+    try:
+        with owner.cursor() as cur:
+            cur.execute("SELECT scope, name, level FROM policy.role_grant WHERE role_id = 'viewer'")
+            return {(str(s), str(n), int(lv)) for s, n, lv in cur.fetchall()}
+    finally:
+        owner.rollback()
+        _release(owner)
+
+
+def test_rf002_built_in_role_grants_never_come_from_a_dump(pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):
+    """The second refutation's proof: a dump whose policy.role_grant gives the built-in viewer every section at level
+    2 (and a role it calls built-in that this Hub has not). The shipped rights stand, the difference is listed, and
+    the never-wider preview names it."""
+    shipped = _viewer_grants(pg_role_conn)
+    assert shipped and max(lv for _s, _n, lv in shipped) < 2
+    shipped_rows = sorted(shipped)
+    owner = pg_role_conn("sw_owner")
+    _seed_policy(owner)
+    _seed_user(owner, "usr_rfbr0000000001", "watcher", "viewer")
+    with owner.cursor() as cur:
+        cur.execute("ALTER TABLE policy.role_grant DISABLE TRIGGER USER")
+        cur.execute("ALTER TABLE policy.role DISABLE TRIGGER USER")
+        cur.execute("UPDATE policy.role_grant SET level = 2 WHERE role_id = 'viewer'")
+        cur.execute("INSERT INTO policy.role (id, name, builtin, device) VALUES ('superops', 'Super', true, false)")
+        cur.execute(
+            "INSERT INTO policy.role_grant (role_id, scope, name, level) VALUES ('superops', 'section', 'enterprise', 2)"
+        )
+    owner.commit()
+    dump = tmp_path / "roles.dump"
+    _dump(pg_role_conn, dump)
+    with owner.cursor() as cur:
+        for scope, name, level in shipped_rows:
+            cur.execute(
+                "UPDATE policy.role_grant SET level = %s WHERE role_id = 'viewer' AND scope = %s AND name = %s",
+                (level, scope, name),
+            )
+        cur.execute("DELETE FROM policy.role_grant WHERE role_id = 'superops'")
+        cur.execute("DELETE FROM policy.role WHERE id = 'superops'")
+        cur.execute("ALTER TABLE policy.role_grant ENABLE TRIGGER USER")
+        cur.execute("ALTER TABLE policy.role ENABLE TRIGGER USER")
+    owner.commit()
+    _release(owner)
+    assert _viewer_grants(pg_role_conn) == shipped
+
+    res = _run(pg_cluster, pg_db, tmp_path, dump, "roles")
+    assert res.ok and res.mode == "same_host"
+    assert _viewer_grants(pg_role_conn) == shipped
+    assert "builtin_role_reset:viewer" in res.role_changes
+    check = pg_role_conn("sw_owner")
+    with check.cursor() as cur:
+        cur.execute("SELECT count(*) FROM policy.role WHERE id = 'superops'")
+        leftover = int(cur.fetchone()[0])
+        cur.execute("SELECT admin_class FROM policy.role WHERE id = 'viewer'")
+        assert cur.fetchone()[0] is False
+    check.close()
+    assert leftover == 0
+
+    monkeypatch.setattr(drill, "_drill", lambda *a, **k: (
+        DrillResult(ok=True, at=datetime.now(timezone.utc), duration_s=0.1, failures_in_a_row=0,
+                    removed_by_never_wider={}, reason=""),
+        res,
+    ))
+    _result, rows = drill.never_wider_preview(dump)
+    assert any(r.startswith("built-in role viewer:") for r in rows), rows
+
+
+def _users(pg_role_conn) -> list[str]:
+    owner = pg_role_conn("sw_owner")
+    try:
+        with owner.cursor() as cur:
+            cur.execute("SELECT to_regclass('identity.app_user')")
+            if cur.fetchone()[0] is None:
+                return []
+            cur.execute("SELECT username FROM identity.app_user ORDER BY username")
+            return [str(r[0]) for r in cur.fetchall()]
+    finally:
+        owner.rollback()
+        _release(owner)
+
+
+@pytest.mark.parametrize("case", ["fewer_columns", "row_the_server_refuses"])
+def test_rf002_a_dump_the_server_refuses_changes_nothing(pg_cluster, pg_db, pg_role_conn, tmp_path, case):
+    """The second refutation's LOW: a COPY with fewer columns than the table, or a row of the right shape the server
+    rejects. The restore fails without having changed the database, and leaves no marker or work files."""
+    owner = pg_role_conn("sw_owner")
+    _seed_policy(owner)
+    _seed_user(owner, "usr_rfsr0000000001", "alice")
+    with owner.cursor() as cur:
+        cur.execute("SELECT count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'identity.app_user'::regclass "
+                    "AND attnum > 0 AND NOT attisdropped AND attgenerated = ''")
+        ncols = int(cur.fetchone()[0])
+    owner.commit()
+    _release(owner)
+    dump = tmp_path / f"{case}.dump"
+    _dump(pg_role_conn, dump)
+    if case == "fewer_columns":
+        _append_to_copy_stmt(dump, "audit", "condition", "COPY audit.condition (key) FROM stdin;\nk1\n", replace=True)
+    else:
+        _append_to_copy_stmt(dump, "identity", "app_user", "\t".join(["not-an-id"] * ncols) + "\n")
+
+    with pytest.raises(StoreError):
+        _run(pg_cluster, pg_db, tmp_path, dump, case)
+    assert not (tmp_path / f"{case}.xml").exists()
+    assert not (tmp_path / f"work-{case}").exists()
+    assert not restore._has_restore_pending_row(_ci(pg_cluster, pg_db))
+    assert _users(pg_role_conn) == ["alice"]
 
 
 def test_rf021_a_dump_with_an_unreadable_manifest_leaves_nothing_behind(pg_cluster, pg_db, pg_role_conn, tmp_path):
@@ -560,7 +674,10 @@ def _accounts_after_the_backup(pg_cluster, pg_db, pg_role_conn, tmp_path, name: 
     _seed_user(owner, "usr_nw64000000001", "alice")
     _seed_user(owner, "usr_nw64000000002", "bob")
     with owner.cursor() as cur:
+        # as the owner (the mint lock its trigger takes is not the owner's): no session exists here
+        cur.execute("ALTER TABLE identity.app_user DISABLE TRIGGER user_role_ends_sessions")
         cur.execute("UPDATE identity.app_user SET active = false, disabled_by = 'admin' WHERE id = 'usr_nw64000000002'")
+        cur.execute("ALTER TABLE identity.app_user ENABLE TRIGGER user_role_ends_sessions")
         cur.execute(
             "INSERT INTO identity.credential (user_id, type, state, name) VALUES ('usr_nw64000000001', 'totp', "
             "'active', 'phone') RETURNING id"
@@ -957,7 +1074,8 @@ def test_rf028_a_zip_restore_whose_database_step_changed_nothing_says_so(tmp_pat
     marker = conninfo.restore_pending_path()
     marker.parent.mkdir(parents=True)
     marker.write_text("<restore-pending restore_id='x' step='schema'/>", encoding="utf-8")
-    assert "--resume" in backup.bio.enterprise_restore_next_step()
+    hint = backup.bio.enterprise_restore_next_step()
+    assert "--resume" in hint and "only root" in hint and "not from this page" in hint
 
 
 # ---------------------------------------------------------------- RF-065: module off to on
