@@ -275,6 +275,12 @@
    "|net:"
   ]
  },
+ "enterprise/users.py::_known_device_key": {
+  "reason": "remembered-device marker key (known:<account>|dev:<sha256>), not a federated id",
+  "values": [
+   "|dev:"
+  ]
+ },
  "enterprise/users.py::_known_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [

@@ -372,18 +372,18 @@ def test_mfa_recovery_codes_refuse_legacy_unsalted_hashes():
     assert ok_legacy is False and rem_legacy == [unsalted]
 
 
-def test_f067_e22a_device_markers_are_server_signed_and_bound_to_user(monkeypatch, tmp_path):
+def test_f067_e22a_device_markers_are_server_issued_and_bound_to_user(pg_store, monkeypatch, tmp_path):
     _enable_enterprise_cfg(monkeypatch, tmp_path, enabled=True)
-    marker = users.sign_device_marker("usr_admin1")
-    assert users.verify_device_marker("usr_admin1", marker) == marker
-    # Cross-user replay refused.
-    assert users.verify_device_marker("usr_admin2", marker) == ""
-    # Unsigned random token refused.
-    assert users.verify_device_marker("usr_admin1", users.new_device_marker()) == ""
-    # Tampered signature refused.
-    nonce, sig = marker.split(".", 1)
-    tampered = f"{nonce}.{'A' * len(sig)}"
-    assert users.verify_device_marker("usr_admin1", tampered) == ""
+    marker = users.remember_network("usr_admin1", "192.0.2.10", "")
+    with pg_store["service"].write.task("signin") as tx:
+        assert users.device_marker_known(tx, "usr_admin1", marker) is True
+        # Cross-user replay refused.
+        assert users.device_marker_known(tx, "usr_admin2", marker) is False
+        # A fresh marker the server never recorded is unknown.
+        assert users.device_marker_known(tx, "usr_admin1", users.issue_device_marker()) is False
+        # A tampered marker is unknown.
+        tampered = ("A" if marker[0] != "A" else "B") + marker[1:]
+        assert users.device_marker_known(tx, "usr_admin1", tampered) is False
 
 
 # ---------------------------------------------------------------------------
@@ -623,10 +623,12 @@ def test_pg_policy_roles_users_sessions_secrets_forwarded_sa_acme_cutover(pg_sto
     assert users.verify_local_password(admin["id"], "wrong-password-12345") is False
     assert policy.public_policy().active_admin_exists is True
 
-    signed_dev = users.remember_network(admin["id"], "192.0.2.10", users.sign_device_marker(admin["id"]))
-    assert users.verify_device_marker(admin["id"], signed_dev) == signed_dev
+    dev = users.remember_network(admin["id"], "192.0.2.10", users.issue_device_marker())
+    assert users.remember_network(admin["id"], "192.0.2.10", dev) == dev
     users.set_password(admin["id"], "Vx9-cobalt-falcon-42")
     assert users.verify_local_password(admin["id"], "Vx9-cobalt-falcon-42") is True
+    # The password change deleted the device's row: the old marker is no longer reused.
+    assert users.remember_network(admin["id"], "192.0.2.10", dev) != dev
 
     # 4. Root MFA PostgreSQL round-trip (enrol code, pending TOTP, confirm, verify, clear)
     enrol_code, _exp = root_mfa.issue_enrol_code(admin["id"])
