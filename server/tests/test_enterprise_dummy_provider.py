@@ -454,7 +454,9 @@ def test_dummy_providers_work_across_signin_hub_and_kit_api_surfaces(env, dummy_
             json={"pending_ref": hub_pending, "provider": p2.id, "proof": {"biometric_token": DUMMY_SECOND_SECRET}},
         )
         assert r_hub_v2.status_code == 200
-        assert r_hub_v2.json().get("state") == "COMPLETE"
+        # a finished sign-in answers with the Hub's sign-in reply (`ok` and the signed-in user, as /auth/login does)
+        done = r_hub_v2.json()
+        assert done.get("ok") is True and done["user"]["id"] == u["id"] and done["user"]["aal"] >= 2, done
         assert sessions.SESSION_COOKIE in hub.cookies
     assert sessions.SESSION_COOKIE in hub.cookies
     r_hub_list = hub.get("/auth/factors")
