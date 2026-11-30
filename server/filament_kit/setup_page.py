@@ -116,6 +116,28 @@ def _db_unavailable_banner() -> str:
     )
 
 
+DB_UNAVAILABLE_HEADERS = {"Cache-Control": "no-store", "Retry-After": "30"}
+
+
+def db_unavailable_reply(request: Request, *, page: bool = False) -> Response:
+    """The answer of a sign-in surface while the Enterprise database is unreachable or a restore is pending: 503
+    `ent_db_unavailable` with the banner text. A browser route (`page`) that a browser opens gets a plain page with
+    the banner, never a redirect to the login page or a consent page; any other caller gets the JSON form."""
+    if page and "text/html" in (request.headers.get("accept") or "").lower():
+        return HTMLResponse(
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Sign in</title></head>"
+            f"<body><main><p>{html.escape(_db_unavailable_banner())}</p></main></body></html>",
+            503,
+            headers={**HEADERS, **DB_UNAVAILABLE_HEADERS},
+        )
+    return JSONResponse(
+        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
+        503,
+        headers=DB_UNAVAILABLE_HEADERS,
+    )
+
+
 def _grant_denied_text() -> str:
     from .station.page import catalogue_text
     return catalogue_text(
@@ -146,7 +168,7 @@ def _store_error_json(exc: BaseException) -> JSONResponse | None:
         return JSONResponse(
             {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
             503,
-            headers={"Cache-Control": "no-store"},
+            headers=DB_UNAVAILABLE_HEADERS,
         )
     if SchemaIncompatibleError and isinstance(exc, SchemaIncompatibleError):
         return JSONResponse(

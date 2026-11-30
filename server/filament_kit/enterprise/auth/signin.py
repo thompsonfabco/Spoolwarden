@@ -8,6 +8,7 @@ import logging
 import math
 import re
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -105,6 +106,60 @@ def _load_policy() -> dict[str, Any]:
     from .. import policy as ent_policy
 
     return ent_policy.load_policy()
+
+
+_STORE_STATE_LOCK = threading.Lock()
+_STORE_STATE = {"down": False}      # this process's last finding: one db_state event per change, never per request
+
+
+def _spool_store_state(down: bool, reason: str) -> None:
+    """Write this process's `enterprise.db_state` change (unreachable or reachable) to its audit spool; it drains
+    into the store when the store answers. Never raises: the refusal or the answer stands either way."""
+    import os
+
+    try:
+        from ..store import audit_spool
+
+        root = getattr(os, "geteuid", lambda: -1)() == 0
+        audit_spool.spool_event(
+            kind="enterprise.db_state",
+            severity="bad" if down else "ok",
+            subject={"type": "hub", "id": "enterprise_db", "name": "Enterprise database"},
+            actor={"type": "service", "id": "signin", "name": "signin"},
+            data={"state": "unreachable" if down else "reachable", **({"reason": reason} if reason else {})},
+            source="root" if root else "service",
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.error("enterprise.db_state could not be spooled: %s", exc)
+
+
+def _note_store_state(down: bool, reason: str = "") -> None:
+    with _STORE_STATE_LOCK:
+        if _STORE_STATE["down"] == down:
+            return
+        _STORE_STATE["down"] = down
+    _spool_store_state(down, reason)
+
+
+def store_check() -> bool:
+    """The store check every Enterprise sign-in surface makes before it answers: one `ctx.public_policy()` read.
+
+    True when the store answered. With the store unreachable or a restore pending, StoreUnavailable (the surface
+    answers 503 `ent_db_unavailable`) unless break-glass `login="off"` is on, which overlays multi-user login off:
+    then False, and the surface answers as it does with multi-user login off. The first finding of the store down in
+    this process, and its return, each spool one `enterprise.db_state` event; every refusal writes a journal line."""
+    from ..store import break_glass
+
+    try:
+        _store().read.public_policy()
+    except _store_unavailable_exc() as exc:
+        _note_store_state(True, str(getattr(exc, "reason", "") or ""))
+        if break_glass.is_active():
+            return False
+        log.warning("Enterprise sign-in refused: the Enterprise database is unavailable (%s)", exc)
+        raise
+    _note_store_state(False)
+    return True
 
 
 def _rate_and_lock_cfg(pol: dict[str, Any]) -> dict[str, Any]:
