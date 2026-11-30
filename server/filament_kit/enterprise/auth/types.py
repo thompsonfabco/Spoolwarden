@@ -105,6 +105,8 @@ class EventSpec:
     enrol_kind: str = "auth.factor_enrolled"
     revoke_kind: str = "auth.factor_revoked"
     fail_reasons: frozenset[str] = frozenset()
+    # the reason a failure event records when the helper refuses the proof itself (a wrong password or code)
+    wrong_proof_reason: str = "bad_credentials"
 
 
 @dataclass(frozen=True)

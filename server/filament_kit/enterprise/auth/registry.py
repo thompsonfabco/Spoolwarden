@@ -88,9 +88,12 @@ def first_factors(policy: dict[str, Any], client: ClientContext) -> tuple[Authen
 
 
 def sign_in_method(provider: AuthenticatorProvider) -> str:
-    """The sign-in method name a first factor publishes in `/api/info` (`local`, `ldap`, `saml`, `oidc`): a
-    helper-verified first factor signs in a local account, as a session's `auth_method` records it."""
-    return "local" if getattr(provider, "verifier", "") == "helper" else str(provider.id)
+    """The method name a provider goes by in `/api/info` and in auth events (`local`, `ldap`, `saml`, `oidc`,
+    `totp`, `recovery`): a helper-verified first factor signs in a local account, as a session's `auth_method`
+    records it; any other provider is its id."""
+    if "first" in provider.roles and getattr(provider, "verifier", "") == "helper":
+        return "local"
+    return str(provider.id)
 
 
 def reset_for_tests(*, mark_loaded: bool = False) -> None:
