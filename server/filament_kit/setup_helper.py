@@ -3467,6 +3467,7 @@ _HELPER_FREE_FAILS = 10
 _HELPER_DELAY_CAP_S = 900
 _ENROL_CODE_TTL_S = 900
 _ENROL_PENDING_TTL_S = 600
+_ENROL_CONFIRM_MAX_FAILS = 5
 _PKCE_CODE_TTL_S = 120
 _SIGNIN_PROOF_TTL_S = 300
 _PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -3661,6 +3662,11 @@ def _session_check_limit(pol: dict | None) -> int:
 def _reserve_helper_attempt(user_id: str, limit: int = _HELPER_FREE_FAILS) -> int:
     """Commit a failure-gate reservation in `identity.helper_attempt` BEFORE verifying any secret (F-066). `limit`:
     the failures allowed in the window, at most the helper's own `_HELPER_FREE_FAILS`."""
+    return _reserve_helper_attempt_counted(user_id, limit)[0]
+
+
+def _reserve_helper_attempt_counted(user_id: str, limit: int = _HELPER_FREE_FAILS) -> tuple[int, int]:
+    """`_reserve_helper_attempt`, also answering the unrefunded tries in the window, this one included."""
     with _store().write.helper() as tx:
         attempt_id, recent = _repos().credentials.helper_attempt_reserve(
             tx, user_id, _HELPER_FAIL_WINDOW_S, max(1, min(int(limit), _HELPER_FREE_FAILS)),
@@ -3675,7 +3681,7 @@ def _reserve_helper_attempt(user_id: str, limit: int = _HELPER_FREE_FAILS) -> in
             verified=False,
             wait_s=wait_s,
         )
-    return attempt_id
+    return attempt_id, int(recent)
 
 
 def _refund_helper_attempt(tx, attempt_id: int | None) -> None:
@@ -4462,10 +4468,13 @@ def _enterprise_factor_enrol_begin(req: dict) -> dict:
         elif getattr(mfa, "FIRST_ENROL_NEEDS_CODE", True):
             enrol_code = str(req.get("enrol_code") or "").strip()
             if not enrol_code:
-                raise Refused(403, "an enrolment code from an administrator is required", field="enrol_code")
+                raise Refused(
+                    403, "an enrolment code from an administrator is required", field="enrol_code",
+                    code="enrol_code_required",
+                )
             stored_hash = _repos().credentials.consume_enrol_code(tx, uid)
             if not stored_hash or not _verify_enrol_code_hash(enrol_code, stored_hash):
-                raise Refused(403, "invalid or expired enrolment code", field="enrol_code")
+                raise Refused(403, "invalid or expired enrolment code", field="enrol_code", code="invalid_enrol_code")
         _refund_helper_attempt(tx, attempt_id)
         credential_id, expires_at = _repos().credentials.begin_pending_totp(
             tx, uid, seed_enc, name=name, ttl_s=_ENROL_PENDING_TTL_S,
@@ -4509,9 +4518,10 @@ def _enterprise_factor_enrol_confirm(req: dict) -> dict:
         if user is None or not user.active or user.source != "local":
             raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
     demo.stop()
-    attempt_id = _reserve_helper_attempt(uid)
+    attempt_id, fails = _reserve_helper_attempt_counted(uid)
 
     broken_exc: Exception | None = None
+    wrong_exc: Refused | None = None
     with _helper_write_tx() as tx:
         pending = _get_pending_totp(tx, uid, credential_id=asked_cid)
         if pending is None:
@@ -4525,39 +4535,46 @@ def _enterprise_factor_enrol_confirm(req: dict) -> dict:
         else:
             ok, matched_step = mfa.verify_totp(seed, code.strip(), last_step=0)
             if not ok:
-                raise Refused(400, "invalid TOTP verification code", field="proof")
-            _refund_helper_attempt(tx, attempt_id)
-            plain_recovery = _derive_recovery_codes(uid, pending_cid)
-            recovery_hashes = [mfa._hash_recovery_code(c) for c in plain_recovery]
-            totp_meta, _recovery_cid = _repos().credentials.confirm_pending_totp(
-                tx, uid, pending_cid, matched_step, recovery_hashes,
-            )
-            # Clear earlier seals, revoke other sessions, and promote the enrolling session to aal>=2 (F-064)
-            _repos().sessions.clear_seals(tx, user_id=uid)
-            keep_sid = row.session_id
-            revoked_others = _delete_user_sessions_helper(tx, uid, except_session_id=keep_sid)
-            new_amr = tuple(dict.fromkeys((*row.amr, "otp")))
-            new_aal = max(int(row.aal), 2)
-            added: list[str] = []
-            pw_row = _repos().credentials.get_password_phc(tx, uid)
-            if pw_row is not None:
-                added.append(pw_row[0])
-            added.append(totp_meta.id)
-            _repos().sessions.step_up_local(
-                tx,
-                session_id=keep_sid,
-                new_aal=new_aal,
-                new_amr=new_amr,
-                new_phishing_resistant=bool(row.phishing_resistant),
-                auth_time=max(row.auth_time, _utc_now()),
-                added_credential_ids=tuple(dict.fromkeys(added)),
-            )
-            tx.event(
-                "auth.mfa_enrolled",
-                {"type": "hub", "id": user.username},
-                {"type": "user", "id": user.id, "name": user.username},
-                {"username": user.username, "method": "totp"},
-            )
+                wrong_exc = Refused(400, "invalid TOTP verification code", field="proof", code="invalid_mfa_code")
+                if fails < _ENROL_CONFIRM_MAX_FAILS:
+                    raise wrong_exc
+                # the fifth wrong code in the window drops the pending enrolment; it is begun again from a new secret
+                _repos().credentials.revoke_credential(tx, uid, pending_cid)
+            else:
+                _refund_helper_attempt(tx, attempt_id)
+                plain_recovery = _derive_recovery_codes(uid, pending_cid)
+                recovery_hashes = [mfa._hash_recovery_code(c) for c in plain_recovery]
+                totp_meta, _recovery_cid = _repos().credentials.confirm_pending_totp(
+                    tx, uid, pending_cid, matched_step, recovery_hashes,
+                )
+                # Clear earlier seals, revoke other sessions, and promote the enrolling session to aal>=2 (F-064)
+                _repos().sessions.clear_seals(tx, user_id=uid)
+                keep_sid = row.session_id
+                revoked_others = _delete_user_sessions_helper(tx, uid, except_session_id=keep_sid)
+                new_amr = tuple(dict.fromkeys((*row.amr, "otp")))
+                new_aal = max(int(row.aal), 2)
+                added: list[str] = []
+                pw_row = _repos().credentials.get_password_phc(tx, uid)
+                if pw_row is not None:
+                    added.append(pw_row[0])
+                added.append(totp_meta.id)
+                _repos().sessions.step_up_local(
+                    tx,
+                    session_id=keep_sid,
+                    new_aal=new_aal,
+                    new_amr=new_amr,
+                    new_phishing_resistant=bool(row.phishing_resistant),
+                    auth_time=max(row.auth_time, _utc_now()),
+                    added_credential_ids=tuple(dict.fromkeys(added)),
+                )
+                tx.event(
+                    "auth.mfa_enrolled",
+                    {"type": "hub", "id": user.username},
+                    {"type": "user", "id": user.id, "name": user.username},
+                    {"username": user.username, "method": "totp"},
+                )
+    if wrong_exc is not None:
+        raise wrong_exc
     if broken_exc is not None:
         _root_store_broken(broken_exc)
         raise Refused(409, _NO_ROOT_FACTOR)
