@@ -7,6 +7,9 @@ worker via ``enterprise.store.render.build_template_db(conn)``. Each test that w
 fresh database ``t_<n>`` cloned with ``STRATEGY FILE_COPY`` and dropped on teardown (never
 ``TRUNCATE``). ``FK_PG_CLONE_STRATEGY=WAL_LOG`` clones with ``STRATEGY WAL_LOG`` instead (no
 checkpoint per clone); any other value fails the clone, so a typo cannot pass for a measurement.
+``FK_PG_CLONE_AHEAD=N`` (default 0, off) has a background thread of each worker keep N clones
+ready, so a test need not wait for its own; each still gets a fresh database of its own, dropped
+after it, and the clones no test took are dropped at the worker's teardown (``_CloneQueue``).
 
 ``t_<n>`` databases use trust auth, so the (non-root) test process can open every role and
 stands in for root there. ``pg_ident_db`` databases (``i_<n>``) use the production ``peer``
@@ -31,6 +34,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Any, Callable, Iterator, Mapping
 from xml.sax.saxutils import quoteattr
 
@@ -78,6 +82,9 @@ CLONE_STRATEGIES = ("FILE_COPY", "WAL_LOG")
 _DB_COUNTER = itertools.count(1)
 _RO_DB_COUNTER = itertools.count(1)
 _IDENT_DB_COUNTER = itertools.count(1)
+_QUEUE_DB_COUNTER = itertools.count(1)
+# FK_PG_CLONE_AHEAD: one queue of databases cloned ahead per worker cluster (id(cluster)), closed in its teardown
+_CLONE_QUEUES: dict[int, "_CloneQueue"] = {}
 _DLL_DIR_HANDLES: list[object] = []
 # the cluster's own commands keep the real subprocess.run: a test that patches it (to fake a hung restart) must not
 # reach the fixtures' pg_ctl calls, which run in teardown before monkeypatch undoes the patch
@@ -477,6 +484,144 @@ def _drop_database(cluster: PgCluster, dbname: str, psycopg: Any, sql: Any) -> N
         conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(dbname)))
 
 
+def clone_ahead_depth() -> int:
+    """How many databases a worker clones ahead of its tests: ``FK_PG_CLONE_AHEAD``, 0 (off) when unset."""
+    raw = (os.environ.get("FK_PG_CLONE_AHEAD") or "").strip() or "0"
+    if not raw.isdigit():
+        raise ValueError(f"FK_PG_CLONE_AHEAD must be a whole number of databases, not {raw!r}")
+    return int(raw)
+
+
+class _CloneQueue:
+    """Databases ``q_<n>`` cloned from the template ahead of the tests, in a background thread of this worker.
+
+    Each one is handed to one test only, renamed to that test's own ``t_<n>`` / ``i_<n>``, and dropped after the test as any
+    other; none is ever handed out twice. The template is not written while tests run, so a clone made during a test is the
+    same as one made at its start. A clone that fails (the cluster stopped by a test, for one) is dropped and the thread waits
+    for the next test's request; a test that finds the queue empty clones its own, as without the queue. ``close`` (worker
+    teardown) stops the thread and drops every database it made that no test took."""
+
+    def __init__(self, cluster: PgCluster, template_db: str, depth: int, psycopg: Any, sql: Any) -> None:
+        self._cluster = cluster
+        self._template_db = template_db
+        self._depth = depth
+        self._sql = sql
+        # captured now: a test that patches psycopg.connect must not reach this thread, nor see its connections
+        self._connect = psycopg.connect
+        self._ready: list[str] = []
+        self._made: set[str] = set()
+        self._cond = threading.Condition()
+        self._stopping = False
+        self._paused = False
+        self._thread = threading.Thread(target=self._fill, name="fk_pg-clone-ahead", daemon=True)
+        self._thread.start()
+
+    def _conn(self) -> Any:
+        return self._connect(
+            self._cluster.conninfo(dbname="postgres", user="postgres"),
+            autocommit=True,
+            application_name="fk_pg-clone-ahead",
+        )
+
+    def _drop(self, dbname: str) -> bool:
+        try:
+            with self._conn() as conn:
+                conn.execute(self._sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(self._sql.Identifier(dbname)))
+        except Exception:
+            return False
+        with self._cond:
+            self._made.discard(dbname)
+        return True
+
+    def _fill(self) -> None:
+        sql = self._sql
+        while True:
+            with self._cond:
+                while not self._stopping and (self._paused or len(self._ready) >= self._depth):
+                    self._cond.wait()
+                if self._stopping:
+                    return
+                dbname = f"q_{next(_QUEUE_DB_COUNTER)}"
+                self._made.add(dbname)
+            ident = sql.Identifier(dbname)
+            try:
+                with self._conn() as conn:
+                    conn.execute(
+                        sql.SQL("CREATE DATABASE {} TEMPLATE {} STRATEGY {} OWNER sw_owner").format(
+                            ident, sql.Identifier(self._template_db), sql.SQL(clone_strategy())
+                        )
+                    )
+                    conn.execute(sql.SQL("ALTER DATABASE {} SET timezone = 'UTC'").format(ident))
+                    conn.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(ident))
+                    conn.execute(
+                        sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                            ident, sql.SQL(", ").join(sql.Identifier(r) for r in RUNTIME_CONNECT_ROLES)
+                        )
+                    )
+            except Exception:
+                self._drop(dbname)
+                with self._cond:
+                    self._paused = True     # no retry loop against a stopped cluster: the next test's request wakes it
+                continue
+            with self._cond:
+                self._ready.append(dbname)
+                self._cond.notify_all()
+
+    def take(self, dbname: str) -> bool:
+        """Rename a queued clone to ``dbname``; False when none is ready (the caller clones its own)."""
+        with self._cond:
+            self._paused = False
+            self._cond.notify_all()
+            if not self._ready:
+                return False
+            queued = self._ready.pop(0)
+        try:
+            with self._conn() as conn:
+                conn.execute(
+                    self._sql.SQL("ALTER DATABASE {} RENAME TO {}").format(
+                        self._sql.Identifier(queued), self._sql.Identifier(dbname)
+                    )
+                )
+        except Exception:
+            self._drop(queued)
+            return False
+        with self._cond:
+            self._made.discard(queued)
+        return True
+
+    def close(self) -> None:
+        with self._cond:
+            self._stopping = True
+            self._cond.notify_all()
+        self._thread.join(timeout=120)
+        if not self._cluster.is_running():
+            try:
+                self._cluster.start(timeout=30)
+            except Exception:
+                return          # the cluster's own teardown removes its data folder, these databases with it
+        with self._cond:
+            left = sorted(self._made)
+        for dbname in left:
+            self._drop(dbname)
+
+
+def _clone_for_test(cluster: PgCluster, template_db: str, dbname: str, psycopg: Any, sql: Any) -> None:
+    """The test's own fresh ``dbname``: a queued clone renamed when ``FK_PG_CLONE_AHEAD`` is on and one is ready, else
+    cloned now."""
+    depth = clone_ahead_depth()
+    queue = _CLONE_QUEUES.get(id(cluster))
+    if queue is None and depth > 0:
+        queue = _CLONE_QUEUES[id(cluster)] = _CloneQueue(cluster, template_db, depth, psycopg, sql)
+    if queue is None or not queue.take(dbname):
+        _clone_database(cluster, template_db, dbname, psycopg, sql)
+
+
+def _close_clone_queue(cluster: PgCluster) -> None:
+    queue = _CLONE_QUEUES.pop(id(cluster), None)
+    if queue is not None:
+        queue.close()
+
+
 def _os_user() -> str:
     if sys.platform.startswith("win"):
         return ""
@@ -641,7 +786,10 @@ def pg_cluster(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
         yield cluster
     finally:
         atexit.unregister(_cleanup)
-        _cleanup()
+        try:
+            _close_clone_queue(cluster)
+        finally:
+            _cleanup()
 
 
 @pytest.fixture(scope="session")
@@ -710,7 +858,7 @@ def pg_db(
     """Per-test database ``t_<n>`` cloned from ``sw_template`` (``STRATEGY FILE_COPY`` unless ``FK_PG_CLONE_STRATEGY``)."""
     psycopg, sql = _import_psycopg()
     dbname = f"t_{next(_DB_COUNTER)}"
-    _clone_database(pg_cluster, pg_template_db, dbname, psycopg, sql)
+    _clone_for_test(pg_cluster, pg_template_db, dbname, psycopg, sql)
 
     existing_etc = os.environ.get("FK_ETC")
     if existing_etc:
@@ -754,7 +902,7 @@ def pg_ident_db(
         pytest.skip("running as root: root maps to the helper's roles, so the kit server cannot be played")
     psycopg, sql = _import_psycopg()
     dbname = f"{IDENT_DB_PREFIX}{next(_IDENT_DB_COUNTER)}"
-    _clone_database(pg_cluster, pg_template_db, dbname, psycopg, sql)
+    _clone_for_test(pg_cluster, pg_template_db, dbname, psycopg, sql)
     etc_dir = tmp_path / "etc-ident"
     etc_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("FK_ETC", str(etc_dir))
