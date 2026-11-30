@@ -5433,7 +5433,7 @@
   "ent_auth_step_up_text": "Für diese Aktion ist eine aktuelle Bestätigung mit dem zweiten Faktor erforderlich.",
   "ent_auth_browser_signin_btn": "Im Browser anmelden",
   "ent_auth_admins_local_only_denied": "Administratorkonten müssen sich mit einem lokalen Konto anmelden.",
-  "ent_auth_step_up_unavailable": "Diese Aktion verlangt einen an diesem Hub geprüften zweiten Faktor, den ein Verzeichnis- oder Single-Sign-on-Konto nicht bieten kann. Wenden Sie sich an einen Administrator.",
+  "ent_auth_step_up_unavailable": "Diese Aktion verlangt eine stärkere Anmeldung, als Ihr Verzeichnis- oder Single-Sign-on-Konto bietet. Melden Sie sich bei Ihrem Identitätsanbieter erneut mit Mehrfaktor-Authentifizierung an oder wenden Sie sich an einen Administrator.",
   "ent_policy_admins_local_only": "Administratoren müssen lokale Konten sein",
   "ent_policy_admins_local_only_help": "Administratorrollen für LDAP-, SAML- und OIDC-Konten sperren und föderierte Administrator-Anmeldungen ablehnen.",
   "demo_disabled_in_enterprise": "Der Demomodus kann nicht gestartet werden, solange das Enterprise-Modul aktiviert ist.",

@@ -681,30 +681,49 @@ def _principal(source: str, aal: int, amr=("pwd",)):
 def test_rf038_directory_and_sso_accounts_meet_the_floors():
     pol = policy._normalize_policy({"sessions": {"manager_min_aal": 2}})
     pol["manager_min_aal"] = 2
-    for source, amr in (("ldap", ("pwd",)), ("oidc", ("fed", "mfa")), ("saml", ("fed", "mfa"))):
-        got = signin.step_up_requirement("spools.inventory", 2, _principal(source, 1, amr), pol)
-        assert got is not None and got["error"] == "step_up_unavailable" and got["required_aal"] == 2, (source, got)
+    ldap = signin.step_up_requirement("spools.inventory", 2, _principal("ldap", 1), pol)
+    assert ldap is not None and ldap["error"] == "step_up_unavailable" and ldap["required_aal"] == 2
+    assert signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 2, ("fed", "mfa")), pol) is None
+    oidc_pw = signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 1, ("fed",)), pol)
+    assert oidc_pw is not None and oidc_pw["error"] == "step_up_unavailable"
     pol["step_up"]["directory_exempt"] = True
-    for source in ("ldap", "oidc", "saml"):
-        assert signin.step_up_requirement("spools.inventory", 2, _principal(source, 1), pol) is None
+    assert signin.step_up_requirement("spools.inventory", 2, _principal("ldap", 1), pol) is None
     local = signin.step_up_requirement("spools.inventory", 2, _principal("local", 1), pol)
     assert local is not None and local["error"] == "step_up_required"           # the off switch is non-local only
+
+
+def test_rf038_the_identity_providers_multi_factor_gives_a_federated_session_aal_2(env):
+    mfa_user, pw_user = _oidc_user("fedmfa"), _oidc_user("fedpw")
+    t_mfa, _ = enterprise_seal.mint_test_session(mfa_user, kind="browser", auth_method="oidc", amr=("fed", "mfa"))
+    t_pw, _ = enterprise_seal.mint_test_session(pw_user, kind="browser", auth_method="oidc", amr=("fed",))
+    assert sessions.validate_session(t_mfa, touch=False)["aal"] == 2
+    assert sessions.validate_session(t_pw, touch=False)["aal"] == 1
+    code, verifier = _fed_code(mfa_user, amr=("fed", "mfa"))
+    out = _exchange(code, verifier)
+    assert out.state == "COMPLETE" and out.session["aal"] == 2, out
+
+
+def test_rf038_sso_mfa_contexts_count_an_acr_as_multi_factor():
+    from filament_kit.enterprise.auth import policy_eval
+    from filament_kit.enterprise.auth.types import AccountRef, FactorResult, Kind
+
+    acct = AccountRef(id="usr_0000000000000002", username="s", display_name="s", email="", source="saml",  # type: ignore[arg-type]
+                      issuer=IDP_ENTITY, subject="s", role_id="operator", active=True, must_change_password=False,
+                      admin_class=False, credential_types=frozenset())
+    res = FactorResult(provider_id="saml", kind=Kind.FEDERATED, amr=("fed",), phishing_resistant=False,
+                       verified_by="kit", idp_acr="urn:example:acr:strong")
+    pol = policy._normalize_policy({"sso": {"mfa_contexts": ["urn:example:acr:strong"]}})
+    out = policy_eval.evaluate(acct, (res,), pol, _ctx(), (), second_factor_required_flag=False)
+    assert "mfa" in out.assurance.amr
+    out2 = policy_eval.evaluate(acct, (res,), policy._normalize_policy({}), _ctx(), (),
+                                second_factor_required_flag=False)
+    assert "mfa" not in out2.assurance.amr
+    assert policy._parse_xml(policy._render_xml(pol))["sso"]["mfa_contexts"] == ["urn:example:acr:strong"]
     ex = policy._normalize_policy({"step_up": {"directory_exempt": True}})
     assert policy._parse_xml(policy._render_xml(ex))["step_up"]["directory_exempt"] is True
 
 
-def test_rf038_an_identity_providers_mfa_is_recorded_never_counted(env):
-    """Federated SAML and OIDC sessions stay at aal 1: the IdP's amr is kept on the session, it never raises it."""
-    u = _oidc_user("fedmfa")
-    tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="oidc", amr=("fed", "mfa"))
-    sess = sessions.validate_session(tok, touch=False)
-    assert sess["aal"] == 1 and "mfa" in sess["amr"]
-    code, verifier = _fed_code(u, amr=("fed", "mfa"))
-    out = _exchange(code, verifier)
-    assert out.state == "COMPLETE" and out.session["aal"] == 1, out
-
-
-def test_rf038_kit_api_refuses_directory_and_sso_sessions_under_a_floor(env, sm):
+def test_rf038_kit_api_refuses_a_password_only_directory_session_under_a_floor(env, sm):
     from starlette.testclient import TestClient
 
     _set_policy(sessions={"manager_min_aal": 2})
@@ -717,11 +736,14 @@ def test_rf038_kit_api_refuses_directory_and_sso_sessions_under_a_floor(env, sm)
     oidc_user = _oidc_user("olga")
     tok2, _ = enterprise_seal.mint_test_session(oidc_user, kind="client", auth_method="oidc", amr=("fed", "mfa"))
     r2 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok2}"}, json={"remaining_weight": 500})
-    assert r2.status_code == 403 and r2.json()["error"] == "step_up_unavailable", r2.text
+    assert r2.status_code != 403, r2.text                                       # the handler's own answer
+    pw_user = _oidc_user("oscar")
+    tok_pw, _ = enterprise_seal.mint_test_session(pw_user, kind="client", auth_method="oidc", amr=("fed", "pwd"))
+    r_pw = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok_pw}"}, json={"remaining_weight": 500})
+    assert r_pw.status_code == 403 and r_pw.json()["error"] == "step_up_unavailable", r_pw.text
     _set_policy(step_up={"directory_exempt": True})
-    for t in (tok, tok2):
-        r3 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {t}"}, json={"remaining_weight": 500})
-        assert r3.status_code != 403, r3.text                                   # the handler's own answer
+    r3 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok}"}, json={"remaining_weight": 500})
+    assert r3.status_code != 403, r3.text
 
 
 class _IntakeRead:
@@ -748,13 +770,15 @@ def _intake_row(source: str, aal: int):
     return UserRow(session_id="ses_0123456789abcdef", user_id="usr_0123456789abcdef", username="ivy",
                    source=source, role_id="operator", role_admin_class=False, kind="browser",  # type: ignore[arg-type]
                    client_type="browser", auth_method="local" if source == "local" else source,  # type: ignore[arg-type]
-                   amr=("pwd",) if aal == 1 else ("pwd", "otp"), aal=aal, phishing_resistant=False, auth_time=now,
+                   amr=(("fed", "mfa") if aal >= 2 else ("fed",)) if source in ("saml", "oidc")
+                   else (("pwd",) if aal == 1 else ("pwd", "otp")), aal=aal, phishing_resistant=False, auth_time=now,
                    expires_at=now + dt.timedelta(hours=1), abs_expires_at=now + dt.timedelta(hours=8),
                    has_second_factor=aal >= 2, sealed=False, restrictions=(), policy_version=1)
 
 
 @pytest.mark.parametrize("source,aal,expect", [("local", 1, "step_up_required"), ("ldap", 1, "step_up_unavailable"),
-                                               ("local", 2, None)])
+                                               ("local", 2, None), ("oidc", 1, "step_up_unavailable"),
+                                               ("oidc", 2, None), ("saml", 2, None)])
 def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, aal, expect):
     """B-82's stated test: manager_min_aal=2, a password-only operator, a write on the phone web app expects 403."""
     from starlette.applications import Starlette
@@ -791,3 +815,60 @@ def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, 
         assert r.status_code != 403 or r.json().get("error") not in ("step_up_required", "step_up_unavailable"), r.text
     else:
         assert r.status_code == 403 and r.json()["error"] == expect, r.text
+
+
+def _principal_of(token: str):
+    from filament_kit.enterprise.auth.types import Principal
+    with get_store("service").read.user(hashlib.sha256(token.encode("utf-8")).digest()) as (_tx, row):
+        assert row is not None
+        return Principal.from_session(row, {})
+
+
+def test_rf038_hub_page_passes_an_sso_mfa_session_and_refuses_the_others(env):
+    """The Hub page's guard asks `SetupPage._step_up_check` with the session's principal (real minted sessions)."""
+    _set_policy(sessions={"manager_min_aal": 2})
+    check = setup_page.SetupPage._step_up_check
+    mfa_tok, _ = enterprise_seal.mint_test_session(_oidc_user("hubmfa"), kind="browser", auth_method="oidc",
+                                                   amr=("fed", "mfa"))
+    pw_tok, _ = enterprise_seal.mint_test_session(_oidc_user("hubpw"), kind="browser", auth_method="oidc",
+                                                  amr=("fed", "pwd"))
+    ldap_u = users.create_user("hubldap", "operator", source="ldap", issuer="ldap:dir.example.test",
+                               subject="uid=hubldap,dc=example,dc=test")
+    ldap_tok, _ = enterprise_seal.mint_test_session(ldap_u, kind="browser", auth_method="ldap", amr=("pwd",))
+    assert check("PATCH", "/api/spools/1", _principal_of(mfa_tok)) is None
+    for tok in (pw_tok, ldap_tok):
+        got = check("PATCH", "/api/spools/1", _principal_of(tok))
+        assert got is not None and got["error"] == "step_up_unavailable", got
+
+
+def test_rf038_client_login_hand_off_carries_the_providers_mfa(env, sm):
+    """Android / PC sync: the hand-off code from an SSO browser session gives a client session with the same
+    assurance; under a floor the MFA one writes, the password-only one is refused."""
+    from starlette.testclient import TestClient
+
+    _set_policy(sessions={"manager_min_aal": 2})
+    c = TestClient(api.create_app(sm=sm), raise_server_exceptions=False)
+    results = {}
+    for name, amr in (("clmfa", ("fed", "mfa")), ("clpw", ("fed", "pwd"))):
+        code, verifier = _fed_code(_oidc_user(name), amr=amr)
+        out = _exchange(code, verifier)
+        assert out.state == "COMPLETE", out
+        r = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {out.session_token}"},
+                    json={"remaining_weight": 500})
+        results[name] = (out.session["aal"], r.status_code, r.json().get("error") if r.status_code == 403 else "")
+    assert results["clmfa"][0] == 2 and results["clmfa"][1] != 403, results
+    assert results["clpw"] == (1, 403, "step_up_unavailable"), results
+
+
+def test_rf038_freshness_is_met_only_by_signing_in_again_at_the_provider(env):
+    pol = policy.load_policy()
+    pol["admin_step_up_max_age_s"] = 300
+    from filament_kit.enterprise.auth.types import Assurance
+    old = SimpleNamespace(type="user", source="oidc", assurance=Assurance(
+        amr=("fed", "mfa"), aal=2, phishing_resistant=False,
+        auth_time=dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)))
+    fresh = SimpleNamespace(type="user", source="oidc", assurance=Assurance(
+        amr=("fed", "mfa"), aal=2, phishing_resistant=False, auth_time=dt.datetime.now(dt.timezone.utc)))
+    stale = signin.step_up_requirement("enterprise.users", 2, old, pol)
+    assert stale is not None and stale["error"] == "step_up_unavailable" and stale["max_age_s"] == 300
+    assert signin.step_up_requirement("enterprise.users", 2, fresh, pol) is None
