@@ -816,7 +816,7 @@ def clear_reservations(reservations: list[tuple[str, Any]], client: str = "") ->
         refund_attempt(key, stamp, clear=True, client=client)
 
 
-def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
+def clear_user_fails(user_id: str | None = None, *, tx: Any = None, account: dict | None = None) -> int:
     """Clear lockout counters for all users (`user_id is None`, helper write) or unlock one account: its counters,
     delays and markers.
 
@@ -824,7 +824,11 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
     transaction, where the database's row rules decide, or root's helper write handle. A `signin` or `maintenance`
     task the service opens for itself is refused (PermissionDenied), and so is no `tx` at all: anonymous traffic can
     drive those, so an unlock there would be one nobody authorised. Each unlock is recorded in the same transaction
-    (`enterprise.user_changed`, action `unlock`, with the number of keys cleared)."""
+    (`enterprise.user_changed`, action `unlock`, with the number of keys cleared).
+
+    `account`: the target as the caller read it in its own context (`get_user` through its session or grant: the
+    service's write roles read no account views), for its name and directory subject; without it, `tx` reads the
+    row (root's helper handle reads it directly)."""
     from . import store
     from .store.repos import lockout as lockout_repo
 
@@ -845,7 +849,7 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
     if kind not in ("user", "setup_code") and not root:
         raise PermissionDenied(f"unlocking an account is refused in a {kind or 'missing'} context")
     removed = revoke_device_markers(user_id, tx=tx)
-    keys = _account_counter_keys(tx, user_id)
+    keys = _account_counter_keys(tx, user_id, account)
     removed += lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
     removed += lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
     removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
@@ -864,15 +868,19 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
     return removed
 
 
-def _account_counter_keys(tx: Any, user_id: str) -> list[str]:
+def _account_counter_keys(tx: Any, user_id: str, account: dict | None = None) -> list[str]:
     """Every lockout counter key one account's sign-in tries count on: its account key, an administrator's bare id,
     the typed name and, for a directory account, its entry's key (`lockout_key_for_dn` of the subject the account is
     keyed on). The row, subject included, is read through the caller's own context (`clear_user_fails`); SAML and OIDC
     accounts have no directory entry key."""
     from .store.repos import users as users_repo
 
-    rec = users_repo.get_by_id(tx, user_id)
-    name, source, subject = (rec.username, rec.source, rec.subject) if rec is not None else ("", "", None)
+    if account is not None and str(account.get("id") or user_id) == user_id:
+        name, source, subject = (str(account.get("username") or ""), str(account.get("source") or ""),
+                                 account.get("subject"))
+    else:
+        rec = users_repo.get_by_id(tx, user_id)
+        name, source, subject = (rec.username, rec.source, rec.subject) if rec is not None else ("", "", None)
     keys = [lockout_key_for_account(user_id), user_id]
     if name:
         keys.append(lockout_key_for_name(name))

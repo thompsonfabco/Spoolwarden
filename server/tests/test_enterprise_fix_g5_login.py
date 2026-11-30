@@ -750,8 +750,12 @@ def test_r4_unlocking_an_ldap_user_clears_its_typed_name_key(api_app, monkeypatc
     assert _counters()[dn_key] == 1                  # the five failures counted on the directory entry
     before = _unlock_events()
     tok, _ = enterprise_seal.mint_test_session(users.get_user(boss["id"]), kind="browser", aal=2, amr=("pwd", "otp"))
-    with get_store("service").write.user(hashlib.sha256(tok.encode("utf-8")).digest()) as (tx, _row):
-        users.clear_user_fails(first.json()["user"]["id"], tx=tx)
+    uid, tok_hash = first.json()["user"]["id"], hashlib.sha256(tok.encode("utf-8")).digest()
+    with get_store("service").read.user(tok_hash) as (rtx, _row):     # the target, read in the admin's own context
+        target = users.get_user(uid, tx=rtx)
+    assert target is not None and target["subject"] == DN
+    with get_store("service").write.user(tok_hash) as (tx, _row):
+        users.clear_user_fails(uid, tx=tx, account=target)
     assert _counters() == {name_key: 0, dn_key: 0}
     assert _unlock_events() == before + 1
     again = c.post("/api/auth/login", json={"username": "alice", "password": "AD-Password-2026!"})
