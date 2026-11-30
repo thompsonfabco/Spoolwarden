@@ -272,8 +272,11 @@ Weigh Station, Tag Reader tokens, and switching Features on or off.
    chose to trust that computer after the code worked (the user guide's Hub page section says how, and how to revoke).
 
 **Who can reach it.** Only devices on your home network: IPv4 addresses that start with 192.168 or 10 by default
-(addresses that start with 172.16 need `web.lan` in the settings), and the Hub itself. Open it by the Hub's own name or address, or by a local name your own DNS gives it (one word, or one ending in .local, .lan, .home.arpa, or the network's own domain that the Hub's DNS settings name). Any other name is refused unless you add it in Settings (Network and addresses: Names for this page), since a public name pointing here is how DNS rebinding would reach the page. It is not
+(addresses that start with 172.16 need `web.lan` in the settings), and the Hub itself. Open it by the Hub's own name or address, or by a local name your own DNS gives it (one word, or one ending in .local, .lan, .home.arpa, or the network's own domain that the Hub's DNS settings name). Any other name is refused unless you add it in Settings (Security: Names for this page), since a public name pointing here is how DNS rebinding would reach the page. It is not
 available from the internet, even when you turned on remote access.
+
+**Security settings.** The ranges and names above, the web passphrase and trusted computers are set in Settings >
+Security on the Hub page. What each one does and what off means: [Security settings](security-settings.md).
 
 **A wrong code.** Five wrong codes from one device in 10 minutes lock that device out for a while. If wrong codes
 come in from many devices (30 in 10 minutes), everyone waits: 10 minutes, doubling each time up to 24 hours. Make
@@ -286,7 +289,7 @@ you trusted stay trusted (the command says so and how many), unless you add `--r
 |---|---|
 | **Anthropic API key** | Set, replace, remove or check the key for the Label Reader's Cloud engine. The page never shows the key, only whether one is set. |
 | **Printers** | **Add a printer** (v0.4.3): choose the type, then give an IP address or a name. A Bambu Lab printer also needs its Access Code; a Klipper printer (with the Klipper printers Feature on) needs none, only an optional Moonraker API key (see [Klipper printers](klipper.md)). Also change a wrong Access Code, test the connection, forget a printer. Printers on the network that announce themselves are listed. |
-| **Web passphrase** | Set the passphrase that approves Claude's connector at its sign-in page. |
+| **Web passphrase** | Set the passphrase that approves Claude's connector at its sign-in page. It is in Settings > Security, shown while Web access or Remote access is on. |
 | **Catalog token** | Optional. A GitHub token that lets the Filament Catalog download from a private repository. |
 | **Paired devices** | Make the pairing QR code and code for a phone, or the link for Slicer Sync or the Weigh Station, and remove a paired device. |
 | **Tag Readers** | Make a token for a Tag Reader (shown once) and revoke one. |
@@ -441,7 +444,7 @@ Either way, the PC must stay on and awake for the Hub to answer.
   home network, not from the internet or a guest network.
 - **The Hub page says "Open the Hub page by the Hub's own name or address"**: it does not list them (anyone
   can see this page). `sudo spoolwarden setup-code` shows its address; use the Hub's name or IP address, or add
-  your name in Settings (Network and addresses: Names for this page).
+  your name in Settings (Security: Names for this page).
   A local name of your own DNS (one word, `.local`, `.lan`, `.home.arpa`, or the network's own domain) that points at the Hub
   works without adding it.
 - **Locked out of the Hub page after wrong codes**: `sudo spoolwarden setup-code --new` makes a new code and

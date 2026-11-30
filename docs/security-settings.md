@@ -31,6 +31,11 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
 - **Spoolman allowed ranges.** Spoolman has no sign-in, so only these addresses can reach it. Empty means your local
   ranges.
 
+### Paired devices
+
+- **See paired devices** opens the list on **Devices**, where you forget a phone, PC or Weigh Station so that its key
+  stops working.
+
 ### Web app and remote access
 
 Shown when **Web access** or **Remote access** is on in **Features**.
@@ -39,8 +44,8 @@ Shown when **Web access** or **Remote access** is on in **Features**.
   the web app at the public address shows printers but cannot add, change or forget them. At home it always can.
 - **Web passphrase.** Approves Claude's connector on the web access sign-in page. The row says whether a passphrase is
   set. To set or replace it, type it in **New passphrase** and again in **New passphrase again** (at least 12
-  characters), then **Save** the group. Left empty, the passphrase stays as it is. With **Web access** off the row says
-  that the passphrase is used once it is on.
+  characters), then **Save** the group. Left empty, the passphrase stays as it is. The row shows only while **Web
+  access** or **Remote access** is on, so set the passphrase after you turn one of them on.
 
 ### Backups and updates
 

@@ -344,7 +344,8 @@ def test_readme_sections_a_user_needs():
 # the user documents use the plain names of foundations 2, not the old ones. The word list is the `BANNED` of
 # tests/test_design_lints.py (AUT-7); it is read from that file, not copied.
 PLAIN_NAME_DOCS = ("README.md", "docs/user-guide.md", "docs/install-server.md", "docs/install-iphone-web-app.md",
-                   "docs/install-android-app.md", "docs/android-app.md", "docs/klipper.md", "docs/known-gaps.md")
+                   "docs/install-android-app.md", "docs/android-app.md", "docs/klipper.md", "docs/known-gaps.md",
+                   "docs/security-settings.md")
 # Whole kinds of text that are not checked here: code (commands, paths, file names, settings keys, a quoted message) and
 # link targets and anchors stay as they are. The old product name is not skipped: in prose it fails like any other old
 # word, and in code `test_documents_keep_the_old_name_only_where_it_is_kept` checks it.

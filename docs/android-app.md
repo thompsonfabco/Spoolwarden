@@ -63,6 +63,9 @@ longer knows this phone, for example after a reinstall with `--purge`, the app a
 the list or typing its address goes straight to the 6-digit code and the app trusts the certificate the Hub presents. A scanned
 QR code is checked either way, and a certificate that changes after pairing still asks you first.
 
+**Settings**, **App updates** has two switches, both on by default: **Look for app updates by itself** and **Use GitHub
+when the Hub can't answer**. What off means for each: [Security settings](security-settings.md#in-the-app-android).
+
 **Licences and third-party software**, at the bottom of **Settings**, shows the app's licence (GPL-3.0-or-later) and the
 third-party software list, and the full GPL text. It works offline.
 

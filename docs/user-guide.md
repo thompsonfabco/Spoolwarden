@@ -331,6 +331,10 @@ computers, with Rename, Revoke and Revoke all, and a switch that turns the featu
 setup code keeps trusted computers trusted; `sudo spoolwarden setup-code --revoke-trusted` forgets them, alone or
 with `--new`.
 
+**Security.** **Settings > Security** holds the Hub's safeguards in one place: trusted computers, the home network
+ranges, the names for this page, who may reach Spoolman, the web passphrase, and what is always on. What each one does
+and what off means: [Security settings](security-settings.md).
+
 **Light, dark or system.** The page header has a switch with three choices: Light, Dark and System (the default, which follows your device). The choice is kept in that browser only.
 
 **Languages.** English (`en`), German (`de`), and Russian (`ru`) ship with the Hub (`de` and `ru` are machine-translated and unreviewed). Set the Hub's default language or install/remove language packs in **Settings > Language** on the Hub page (or per-browser/app in the phone or web app's Settings); language settings are managed in the Hub page and apps rather than the CLI.
@@ -445,7 +449,7 @@ Run these in a Terminal on the Ubuntu computer, after `spoolwarden` (for example
 | `backup password [--remove \| --show]` | Set the backup password (typed twice), remove it (asks) or print it; new backups are encrypted while one is set (root) | Set a backup password / Change the backup password / Remove the backup password |
 | `restore <zip> \| --uploaded [--password-file FILE]` | Restore (asks for the typed word); `--password-file` holds the password of an encrypted backup | Restore |
 | `web status` | Access from outside: rows as in `status` | Settings > Network and addresses |
-| `web passphrase` | Set or replace the web passphrase | Web passphrase |
+| `web passphrase` | Set or replace the web passphrase | Settings > Security, Web passphrase |
 | `remote firewall` | Print the firewall rules (changes nothing) | Show the firewall rules |
 | `remote get-certificate` | Get the public certificate now | Get the certificate |
 | `setup-code [--new] [--revoke-trusted]` | Hub page address and setup code | Setup code, Trusted computers |
@@ -1570,7 +1574,7 @@ or a Klipper printer, and renames, readdresses, re-keys, unpins or forgets one, 
 It asks for the Access Code again before trusting a new certificate (and for a new address when none is pinned yet),
 and for a Klipper printer's API key when it moves, so the Hub never sends a stored secret to a host it can't vouch
 for. At the `web` Feature's public address these changes are off unless **Allow printer changes from the public
-address** is on (Hub page: Settings, Network and addresses); there the section only lists the printers.
+address** is on (Hub page: Settings, Security); there the section only lists the printers.
 It answers by the Hub's own names, as the Hub page does. Alerts to the phone while the web app is closed come only through the `web`
 Feature's address. In Devices it shows as the built-in device ("This Hub's own pairing"):
 it is how the page reaches the Hub and pairs again whenever the Hub starts.
