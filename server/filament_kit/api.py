@@ -1927,8 +1927,11 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 "invalid_credentials"
             )
             if legacy_mfa:
-                # the legacy MFA route keeps its own answers: a wrong code, and a spent or unknown challenge
+                # the legacy MFA route keeps its own answers: a wrong code, a spent or unknown challenge, and an
+                # account that no longer holds the factor (its MFA was reset meanwhile) is 401 mfa_not_enabled
                 code = _LEGACY_MFA_CODES.get(code, code)
+                if code == "factor_not_applicable":
+                    status, code = 401, "mfa_not_enabled"
             if status == 503 or code == "ent_db_unavailable":
                 return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
             if code == "admins_local_only":
