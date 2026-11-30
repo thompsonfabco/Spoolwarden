@@ -154,9 +154,8 @@ class UserError(ValueError):
 
 
 class LastBuiltinAdministrator(UserError):
-    """Raised by `update_user(..., keep_builtin_admin=True)` when the change would leave no active built-in
-    administrator (a local one while `admins_local_only` is on), and by every account removal (deprovisions too)
-    that would leave no active built-in administrator who can sign in (`policy.leaves_no_admin_who_signs_in`)."""
+    """Raised by every account removal (deprovisions too) that takes the active built-in administrators who can
+    sign in from one or more to zero (the last-administrator rule, `policy.leaves_no_admin_who_signs_in`)."""
 
 
 class AuthError(UserError):
@@ -1013,18 +1012,14 @@ def _leaves_no_admin_who_signs_in(target: dict, merged: list[dict], *, tx: Any =
 
 def _check_admin_removal(target: dict, merged: list[dict], deprovision: bool, *, deleting: bool, tx: Any = None) -> bool:
     remaining = [u for u in merged if u["id"] != target["id"]]
-    if not deprovision and _active_admin_count(merged, exclude_id=target["id"]) == 0:
-        raise UserError(
-            "Cannot delete the last active administrator"
-            if deleting
-            else "Cannot demote or disable the last active administrator"
-        )
-    # the last-administrator rule holds for a deprovision (SCIM, LDAP sync) too
+    # the last-administrator rule, for a deprovision (SCIM, LDAP sync) too
     if _leaves_no_admin_who_signs_in(target, merged, tx=tx):
-        raise LastBuiltinAdministrator("Cannot leave no active administrator who can sign in with an enabled method")
+        raise LastBuiltinAdministrator(
+            "Cannot delete the last active administrator who can sign in"
+            if deleting
+            else "Cannot demote or disable the last active administrator who can sign in"
+        )
     if not deprovision:
-        if _admin_login_path_lost(remaining, tx=tx):
-            raise UserError("Cannot leave no active administrator who can sign in with an enabled method")
         return False
     return _active_admin_count(merged, exclude_id=target["id"]) == 0 or _admin_login_path_lost(remaining, tx=tx)
 
@@ -1205,9 +1200,10 @@ def update_user(
     tx: Any = None,
 ) -> dict:
     """Update user metadata or role in PostgreSQL; enforces last-admin, `admins_local_only` (§5.6(b) #5),
-    session revocation, and E22(a) device-marker revocation on P7 changes. With `keep_builtin_admin`, a change that
-    would leave no active built-in administrator raises `LastBuiltinAdministrator`, counted under the same row locks
-    the helper's own user update and delete take, in the transaction that writes."""
+    session revocation, and E22(a) device-marker revocation on P7 changes. A change that the last-administrator
+    rule refuses raises `LastBuiltinAdministrator`, decided under the same row locks the helper's own user update
+    and delete and a policy save take, in the transaction that writes (`keep_builtin_admin`: those locks are taken
+    before the target is read)."""
     from . import policy as policy_mod
     from . import sessions, store
     from .store.errors import ConstraintViolation
@@ -1220,13 +1216,11 @@ def update_user(
 
     def _run(wtx: Any) -> dict:
         nonlocal admin_lost, deactivated, role_changed, target_dict
-        held = 0
-        local_only = False
         if keep_builtin_admin:
             # locked before the target is read: a concurrent removal of another built-in administrator waits, and
-            # whichever runs second counts what the first left
+            # whichever runs second sees what the first left
             local_only = bool((load_policy(tx=wtx).get("toggles") or {}).get("admins_local_only"))
-            held = users_repo.lock_active_builtin_admins(wtx, local_only=local_only)
+            users_repo.lock_active_builtin_admins(wtx, local_only=local_only)
         found = users_repo.get_by_id(wtx, user_id)
         if found is None:
             raise UserError(f"User {user_id!r} not found")
@@ -1235,11 +1229,6 @@ def update_user(
         new_active = bool(active) if active is not None else bool(found.active)
         role_changed = new_role != found.role_id
         deactivated = bool(found.active) and not new_active
-
-        if (keep_builtin_admin and found.active and found.role_id == "administrator"
-                and not (new_active and new_role == "administrator")
-                and held - (1 if (not local_only or found.source == "local") else 0) <= 0):
-            raise LastBuiltinAdministrator("Cannot demote or disable the last active built-in administrator")
 
         if role_changed or new_active:
             try:
@@ -1250,6 +1239,8 @@ def update_user(
         was_active_admin = bool(found.active) and found.role_id == "administrator"
         will_be_active_admin = new_active and new_role == "administrator"
         if was_active_admin and not will_be_active_admin:
+            # under the built-in administrators' row locks a policy save also takes (the last-administrator rule)
+            users_repo.lock_active_builtin_admins(wtx)
             merged = [_record_to_dict(r) for r in users_repo.list_users(wtx, include_inactive=True)]
             admin_lost = _check_admin_removal(_record_to_dict(found), merged, deprovision, deleting=False, tx=wtx)
 
@@ -1310,6 +1301,7 @@ def delete_user(user_id: str, *, deprovision: bool = False, tx: Any = None) -> N
             raise UserError(f"User {user_id!r} not found")
         target_dict = _record_to_dict(found)
         if found.active and found.role_id == "administrator":
+            users_repo.lock_active_builtin_admins(wtx)      # as update_user: the lock a policy save also takes
             merged = [_record_to_dict(r) for r in users_repo.list_users(wtx, include_inactive=True)]
             admin_lost = _check_admin_removal(target_dict, merged, deprovision, deleting=True, tx=wtx)
         users_repo.delete_user(wtx, user_id)

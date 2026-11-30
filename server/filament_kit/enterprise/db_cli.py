@@ -791,12 +791,13 @@ def _cmd_policy_set(
             helper_client.require_root("setting the Enterprise policy")     # the helper's role is root's only
             with get_store("helper").write.helper() as tx:
                 pol = policy.load_policy(tx=tx)
+                current_toggles = dict(pol.get("toggles") or {})
                 was = bool(pol.get("toggles", {}).get("admins_local_only", pol.get("admins_local_only", False)))
                 pol.setdefault("toggles", {})["admins_local_only"] = want
                 if "admins_local_only" in pol:
                     pol["admins_local_only"] = want
                 user_list = users.list_users(tx=tx)
-                policy.validate_policy_change(pol, user_list, tx=tx)
+                policy.validate_policy_change(pol, user_list, tx=tx, current_toggles=current_toggles)
                 policy.save_policy(pol, tx=tx)
                 tx.event(
                     "enterprise.policy_changed",

@@ -128,8 +128,10 @@ def test_the_predicate_counts_built_in_administrators_who_can_sign_in():
     assert policy.leaves_no_admin_who_signs_in({**off, "local_accounts": True}, everyone, "u2") is False
     assert policy.leaves_no_admin_who_signs_in(off, everyone, "u1") is False       # the LDAP one still can
     assert policy.leaves_no_admin_who_signs_in(off, everyone, "u3") is False       # not an administrator
-    # the only built-in administrator, who cannot sign in either: taking it away still leaves none
-    assert policy.leaves_no_admin_who_signs_in({"local_accounts": False}, [ldap], "u2") is True
+    # none can sign in before (the only built-in administrator is LDAP, LDAP is off): taking it away is not blocked
+    assert policy.leaves_no_admin_who_signs_in({"local_accounts": False}, [ldap], "u2") is False
+    assert policy.takes_admin_sign_in_to_zero({"local_accounts": True}, [local], {"local_accounts": False}, [local])
+    assert not policy.takes_admin_sign_in_to_zero({"local_accounts": False}, [local], {}, [])
 
 
 # ---------------------------------------------------------------- SCIM
@@ -412,4 +414,204 @@ def test_step_4_checks_the_rows_it_wrote_and_rolls_back(pg_cluster, pg_db, pg_ro
     assert marker.exists() and restore._has_restore_pending_row(ci)
     res = restore.run(None, abandon=True, target_conninfo=ci, live_conninfo=ci, marker_path=marker)
     assert res.ok is True and res.mode == "abandoned"
+    assert _users(pg_role_conn) == ["newboss"]
+
+
+# ---------------------------------------------------------------- one reading: from one or more to zero
+
+
+def test_a_removal_on_a_hub_with_none_who_can_sign_in_is_not_blocked(env):
+    """Before (first rework): taking away an administrator when none could sign in was refused too."""
+    _policy(admins_local_only=False, ldap_sso=False)
+    lea = _ldap_admin("lea")                                     # LDAP sign-in off: nobody can sign in
+    got = scheduler.apply_ldap_changes(policy.load_policy(), [{"user_id": lea["id"], "deactivate": True}])
+    assert got[lea["id"]]["result"] == "deactivated", got
+
+
+# ---------------------------------------------------------------- the policy save
+
+
+@pytest.mark.parametrize("probe", ["saml_sso_off", "local_accounts_off"])
+def test_a_policy_save_that_takes_admin_sign_in_to_zero_is_refused(env, probe):
+    """Before: with multi-user login off nothing checked it, and the save went through (no administrator could sign
+    in afterwards)."""
+    if probe == "saml_sso_off":
+        _policy(admins_local_only=False, saml_sso=True)
+        _saml_admin("fed")
+        _policy(local_accounts=False)
+        change = {"saml_sso": False}
+    else:
+        _policy(admins_local_only=False)
+        users.create_user("boss", "administrator", password=ADMIN_PW)
+        change = {"local_accounts": False}
+    r = _call("enterprise_policy_set", code=CODE, toggles=change)
+    assert r.get("ok") is False and r["status"] == 400, r
+    assert r["error"] == policy.LAST_ADMIN_POLICY_REFUSAL
+    (key,) = change
+    assert policy.load_policy()["toggles"][key] is True
+
+
+def test_a_policy_save_on_a_hub_with_no_administrator_is_not_blocked(env):
+    _policy(admins_local_only=False)
+    r = _call("enterprise_policy_set", code=CODE, toggles={"local_accounts": False})
+    assert r.get("ok") is True, r
+
+
+def _wait_for_lock_wait(pg_role_conn, deadline_s: float = 20.0) -> None:
+    conn = pg_role_conn("postgres", autocommit=True)
+    end = time.monotonic() + deadline_s
+    while time.monotonic() < end:
+        n = conn.execute("SELECT count(*) FROM pg_catalog.pg_stat_activity "
+                         " WHERE datname = current_database() AND wait_event_type = 'Lock'").fetchone()[0]
+        if n:
+            return
+        time.sleep(0.05)
+    raise AssertionError("the policy save never waited on a lock")
+
+
+def test_a_policy_save_and_a_concurrent_admin_removal_cannot_both_pass(env, pg_role_conn):
+    """Before: the save read the accounts in one transaction and wrote in another without the administrators' row
+    locks, so a removal of the SAML administrator and "local accounts off" both passed."""
+    import threading
+
+    _policy(admins_local_only=False, saml_sso=True)
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    fed = _saml_admin("fed")
+    result: dict = {}
+    started = threading.Event()
+
+    def _save() -> None:
+        started.set()
+        result.update(_call("enterprise_policy_set", code=CODE, toggles={"local_accounts": False}))
+
+    worker = threading.Thread(target=_save, daemon=True)
+    # another request's removal on its own connection: the administrators' row locks, then fed deactivated
+    other = pg_role_conn("postgres")
+    try:
+        other.execute("SET session_replication_role = replica")
+        locked = other.execute("SELECT id FROM identity.app_user WHERE active AND role_id = 'administrator' "
+                               "ORDER BY id FOR UPDATE").fetchall()
+        assert len(locked) == 2
+        other.execute("UPDATE identity.app_user SET active = false WHERE id = %s", (fed["id"],))
+        worker.start()
+        assert started.wait(10)
+        _wait_for_lock_wait(pg_role_conn)
+        other.commit()
+    finally:
+        other.close()
+    worker.join(30)
+    assert not worker.is_alive()
+    assert result.get("ok") is False and result.get("error") == policy.LAST_ADMIN_POLICY_REFUSAL, result
+    assert policy.load_policy()["toggles"]["local_accounts"] is True
+    assert users.get_user(boss["id"])["active"] is True
+
+
+# ---------------------------------------------------------------- a resumed restore refused before step 2
+
+
+def test_a_resumed_restore_refused_by_the_rule_names_abandon_not_disaster(pg_cluster, pg_db, pg_role_conn, tmp_path,
+                                                                          monkeypatch):
+    """Before: the refusal said "nothing was changed" and suggested --disaster, which cannot follow --resume."""
+    owner = pg_role_conn("sw_owner")
+    _seed_policy(owner, toggles_on=["multiuser_login", "local_accounts"])
+    _seed_local_user(owner, user_id="usr_oldboss000001", username="oldboss", role_id="administrator")
+    dump = tmp_path / "old.dump"
+    _dump_as_backup(pg_role_conn, dump)
+    _release(owner)
+    ci = _conninfo(pg_cluster, pg_db, "sw_owner")
+    marker = tmp_path / "restore-pending.xml"
+
+    def crash(step_num: int, _rid: str) -> None:
+        if step_num == 1:
+            raise RuntimeError("crash after step 1")
+
+    monkeypatch.setattr(restore, "_after_step_hook", crash)
+    with pytest.raises(RuntimeError):
+        restore.run(dump, target_conninfo=ci, live_conninfo=ci, marker_path=marker, work_dir=tmp_path / "work")
+    monkeypatch.setattr(restore, "_after_step_hook", None)
+    owner = pg_role_conn("sw_owner")                            # meanwhile: newboss replaces oldboss
+    _seed_local_user(owner, user_id="usr_newboss000001", username="newboss", role_id="administrator")
+    with owner.cursor() as cur:
+        cur.execute("DELETE FROM identity.app_user WHERE id = 'usr_oldboss000001'")
+    owner.commit()
+    _release(owner)
+    with pytest.raises(StoreError) as err:
+        restore.run(None, resume=True, target_conninfo=ci, live_conninfo=ci, marker_path=marker)
+    text = str(err.value)
+    assert "--abandon" in text and "--disaster" not in text and "nothing was changed" not in text, text
+    assert marker.exists()
+    res = restore.run(None, abandon=True, target_conninfo=ci, live_conninfo=ci, marker_path=marker)
+    assert res.ok is True and res.mode == "abandoned"
+    assert _users(pg_role_conn) == ["newboss"]
+
+
+# ---------------------------------------------------------------- a zip restore decides before it swaps any file
+
+
+ZIP_PASSWORD = "a-long-backup-password"
+
+
+@pytest.fixture
+def kit(tmp_path, monkeypatch, pg_store):
+    import os
+    import sqlite3
+    from pathlib import Path
+
+    from filament_kit import backup
+    db_xml = (Path(os.environ["FK_ETC"]) / "enterprise" / "database.xml").read_bytes()
+    for name in ("etc", "state", "opt"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
+    (tmp_path / "etc" / "enterprise").mkdir()
+    (tmp_path / "etc" / "enterprise" / "database.xml").write_bytes(db_xml)
+    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
+    monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
+    monkeypatch.setenv("FK_CREDSTORE", str(tmp_path / "credstore"))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    enterprise_seal.fast_scrypt(monkeypatch)
+    cfg = config.load()
+    cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
+    config.save(cfg)
+    backup.write_password(ZIP_PASSWORD)
+    (tmp_path / "state" / "devices.json").write_text("[{\"id\": \"d1\"}]\n")
+    (tmp_path / "spoolman").mkdir()
+    db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
+    db.execute("create table spool (id integer, name text)")
+    db.execute("insert into spool values (1, 'E2E PLA')")
+    db.commit()
+    db.close()
+    return tmp_path
+
+
+def test_a_zip_restore_refused_by_the_rule_leaves_files_and_units_as_before(kit, pg_role_conn):
+    """Before: the files were swapped in and the units stopped and applied, then the database step refused."""
+    from filament_kit import backup
+
+    owner = pg_role_conn("sw_owner")
+    _seed_local_user(owner, user_id="usr_oldboss000001", username="oldboss", role_id="administrator")
+    _release(owner)
+    z = backup.create()
+    owner = pg_role_conn("sw_owner")
+    _seed_local_user(owner, user_id="usr_newboss000001", username="newboss", role_id="administrator")
+    with owner.cursor() as cur:
+        cur.execute("DELETE FROM identity.app_user WHERE id = 'usr_oldboss000001'")
+    owner.commit()
+    _release(owner)
+    (kit / "state" / "devices.json").write_text("[{\"id\": \"d2\"}]\n")
+    backups_before = sorted(p.name for p in (kit / "backups").iterdir())
+    ran: list[list[str]] = []
+    said: list[str] = []
+
+    def run(cmd: list[str]) -> int:
+        ran.append(cmd)
+        return 0
+
+    assert backup.restore(z, yes=True, run=run, out=said.append) == 1
+    assert any("would leave no active built-in administrator" in s and "Nothing was changed" in s for s in said), said
+    assert ran == []                                            # no unit stopped, applied or started
+    assert (kit / "state" / "devices.json").read_text() == "[{\"id\": \"d2\"}]\n"
+    assert sorted(p.name for p in (kit / "backups").iterdir()) == backups_before
     assert _users(pg_role_conn) == ["newboss"]

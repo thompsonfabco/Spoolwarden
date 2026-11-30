@@ -1054,15 +1054,14 @@ def test_scim_deprovision_of_the_last_sso_admin_who_can_sign_in_is_refused(emitt
     assert not [k for k, _ in emitted if k == "enterprise.admin_login_lost"]
 
 
-def test_scim_delete_of_the_last_admin_is_refused():
-    """Before: the delete of the only built-in administrator went through. Now it is refused, nothing changed."""
+def test_scim_delete_of_the_last_admin_goes_through():
+    """No administrator can sign in before (OIDC sign-in is off): the delete takes none away, so it goes through."""
     _federated_admins_allowed()
     adm = _federated_user("oidc", "https://idp.example|s-only", "only", "viewer")
     users.update_user(adm["id"], role="administrator")
     tok, _ = enterprise_seal.mint_test_session(users.get_user(adm["id"]), kind="client", auth_method="oidc")
-    with pytest.raises(scim.ScimError, match="who can sign in"):
-        scim.delete_user_from_scim(adm["id"])
-    assert users.get_user(adm["id"]) is not None and sessions.validate_session(tok) is not None
+    assert scim.delete_user_from_scim(adm["id"]) is True
+    assert users.get_user(adm["id"]) is None and sessions.validate_session(tok) is None
 
 
 def test_ldap_sync_removal_of_the_last_ldap_admin_who_can_sign_in_is_refused(monkeypatch, emitted):

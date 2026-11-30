@@ -1226,14 +1226,37 @@ def admin_login_path_exists(toggles: dict, users: list[dict], *, tx: Any = None)
     )
 
 
+def takes_admin_sign_in_to_zero(
+    toggles_before: dict, users_before: list[dict], toggles_after: dict, users_after: list[dict]
+) -> bool:
+    """The last-administrator rule, the one predicate: True when a change takes the active built-in administrators
+    who can sign in (`admin_login_path_exists`) from one or more to zero. A Hub that has none before (multi-user login
+    off, the setup code its way in) is not blocked by it. Used by user ops, role changes, SCIM, LDAP sync, the policy
+    save and a same-host restore."""
+    return admin_login_path_exists(toggles_before, users_before) and not admin_login_path_exists(
+        toggles_after, users_after
+    )
+
+
 def leaves_no_admin_who_signs_in(toggles: dict, users: list[dict], user_id: str) -> bool:
-    """The last-administrator rule: True when the account `user_id` in `users` is an active built-in administrator
-    and, once it stops being one (is deleted, deactivated or given another role), no active built-in administrator
-    who can sign in under `toggles` (`admin_login_path_exists`) remains. One definition for user ops, role changes,
-    SCIM and LDAP sync."""
-    own = any(u.get("id") == user_id and u.get("active", True) is True and _user_is_builtin_admin(u) for u in users)
+    """`takes_admin_sign_in_to_zero` for an account `user_id` that stops being an active built-in administrator (is
+    deleted, deactivated or given another role) while `toggles` stay."""
     rest = [u for u in users if u.get("id") != user_id]
-    return own and not admin_login_path_exists(toggles, rest)
+    return takes_admin_sign_in_to_zero(toggles, users, toggles, rest)
+
+
+LAST_ADMIN_POLICY_REFUSAL = (
+    "Cannot save a policy that leaves no active built-in administrator who can sign in "
+    "(keep a sign-in method on for an administrator)"
+)
+
+
+def policy_takes_admin_sign_in_to_zero(current_toggles: dict, new_policy: dict, users: list[dict]) -> bool:
+    """`takes_admin_sign_in_to_zero` for a policy change: the accounts stay, the toggles go from `current_toggles`
+    (the policy in force) to the normalized `new_policy`'s."""
+    before = _normalize_policy({"toggles": dict(current_toggles or {})})["toggles"]
+    after = _normalize_policy(new_policy)["toggles"]
+    return takes_admin_sign_in_to_zero(before, users, after, users)
 
 
 def admin_login_lost(toggles: dict, users: list[dict], *, tx: Any = None) -> bool:
@@ -1305,9 +1328,12 @@ def check_admins_local_only_role(
         )
 
 
-def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: Any = None) -> None:
+def validate_policy_change(
+    new_policy: dict, active_users: list[dict], *, tx: Any = None, current_toggles: dict | None = None
+) -> None:
     """Validate that a proposed policy does not violate lockout, `admins_local_only` (§5.6(b)), device role (D-03),
-    audit retention (§6.3), egress, SAML, or mTLS invariants."""
+    audit retention (§6.3), egress, SAML, or mTLS invariants. With `current_toggles` (the policy in force) also the
+    last-administrator rule (`policy_takes_admin_sign_in_to_zero`), whatever multi-user login and the fallback say."""
     phr_problem = phishing_resistant_toggle_problem(new_policy) or root_op_window_problem(new_policy)
     if phr_problem:
         raise PolicyError(phr_problem)
@@ -1376,6 +1402,8 @@ def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: An
             "Cannot save a policy under which no active administrator can sign in "
             "(turn on local_accounts or setup_code_fallback, or keep an administrator on an enabled sign-in method)"
         )
+    if current_toggles is not None and policy_takes_admin_sign_in_to_zero(current_toggles, new_policy, active_users):
+        raise PolicyError(LAST_ADMIN_POLICY_REFUSAL)
 
     from . import rbac
 

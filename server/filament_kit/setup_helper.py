@@ -3315,7 +3315,7 @@ def _enterprise_policy_set(req: dict) -> dict:
     try:
         siem.check_target(new_pol.get("siem") or {})
         _validate_admins_local_only_policy(new_pol, all_users)
-        policy.validate_policy_change(new_pol, user_dicts)
+        policy.validate_policy_change(new_pol, user_dicts, current_toggles=cur.get("toggles") or {})
         norm_pol = policy._normalize_policy(new_pol)
         norm_pol.setdefault("toggles", {})["admins_local_only"] = bool(
             (new_pol.get("toggles") or {}).get("admins_local_only", False)
@@ -3331,6 +3331,20 @@ def _enterprise_policy_set(req: dict) -> dict:
     actor = _caller_actor()
     actor_type = "user" if actor.get("type") == "user" else "cli"
     with _helper_write_tx() as tx:
+        # the last-administrator rule decided again under the built-in administrators' row locks a removal also
+        # takes: a removal and this save never both pass on what the other has not committed yet
+        _repos().users.lock_active_builtin_admins(tx)
+        locked_users = [_user_rec_dict(u) for u in _repos().users.list_users(tx, include_inactive=False)]
+        locked_cur = _pg_load_policy(tx)
+        if policy.policy_takes_admin_sign_in_to_zero(locked_cur.get("toggles") or {}, norm_pol, locked_users):
+            _helper_event(
+                "enterprise.policy_changed",
+                {"type": "hub"},
+                {"setting": ",".join(sorted(updates)), "state": "refused",
+                 "changes": policy.LAST_ADMIN_POLICY_REFUSAL[:300]},
+                _caller_actor(),
+            )
+            raise Refused(400, policy.LAST_ADMIN_POLICY_REFUSAL)
         _pg_save_policy(
             tx,
             norm_pol,
@@ -3447,11 +3461,14 @@ def _split_external_id(source: str, external_id: str, pol: dict) -> tuple[str, s
     return issuer or source, raw
 
 
-def _leaves_no_admin_who_signs_in(tx, user_id: str) -> bool:
+def _leaves_no_admin_who_signs_in(tx, user_id: str, *, locked: bool = False) -> bool:
     """The last-administrator rule (`policy.leaves_no_admin_who_signs_in`) over the accounts and the policy `tx`
-    reads, after the built-in administrators' row locks: whether taking the built-in administrator `user_id` away
-    leaves no active built-in administrator who can sign in."""
+    reads under the built-in administrators' row locks (which a policy save also takes): whether taking the built-in
+    administrator `user_id` away takes those who can sign in from one or more to zero. `locked`: the caller already
+    holds all those locks in `tx`."""
     from .enterprise import policy
+    if not locked:
+        _repos().users.lock_active_builtin_admins(tx)
     accounts = [_user_rec_dict(u) for u in _repos().users.list_users(tx, include_inactive=False)]
     return policy.leaves_no_admin_who_signs_in(_pg_get_toggles(tx), accounts, user_id)
 
@@ -3536,7 +3553,6 @@ def _enterprise_user_op(req: dict) -> dict:
             target = _resolve_enterprise_user_pg(req, tx=rtx)
             pol = _pg_load_policy(rtx)
             admins_local = _pg_admins_local_only(rtx)
-            active_builtin = _repos().users.count_active_admins(rtx, local_only=admins_local, builtin_only=True)
             new_role_rec = _repos().roles.get_role(rtx, req["role"]) if req.get("role") is not None else None
 
         uid = target.id
@@ -3556,23 +3572,22 @@ def _enterprise_user_op(req: dict) -> dict:
                     code="admins_local_only",
                     field="role",
                 )
-            # the built-in-only ops need an active built-in administrator: the last one stays, whatever admin-class
-            # custom roles are held (the root command line's create-admin makes another)
+            # the last-administrator rule: the last active built-in administrator who can sign in stays, whatever
+            # admin-class custom roles are held (the root command line's create-admin makes another)
             removing_builtin = (
                 target.active
                 and _is_builtin_administrator(target.role_id)
                 and (active is False or (new_role is not None and not _is_builtin_administrator(new_role)))
             )
             losing_builtin = removing_builtin and (not admins_local or target.source == "local")
-            if losing_builtin and active_builtin <= 1:
-                raise Refused(400, "cannot disable or demote the last active built-in administrator")
             disabled_by = (_CALLER.get("username") or _CALLER.get("user_id") or "root") if active is False else None
             with _helper_write_tx() as tx:
-                # counted again under row locks on the built-in administrators, in the transaction that writes: two
-                # requests disabling each other wait on each other's locks, and the second sees one left
-                if losing_builtin and _repos().users.lock_active_builtin_admins(tx, local_only=admins_local) <= 1:
-                    raise Refused(400, "cannot disable or demote the last active built-in administrator")
-                if removing_builtin and _leaves_no_admin_who_signs_in(tx, uid):
+                # decided under row locks on the built-in administrators, in the transaction that writes: two
+                # requests disabling each other wait on each other's locks, and the second sees what the first left
+                if losing_builtin:
+                    _repos().users.lock_active_builtin_admins(tx, local_only=admins_local)
+                if removing_builtin and _leaves_no_admin_who_signs_in(
+                        tx, uid, locked=losing_builtin):
                     raise Refused(400, "cannot disable or demote the last active built-in administrator who can "
                                        "sign in")
                 rec = _repos().users.update_user(
@@ -3600,20 +3615,13 @@ def _enterprise_user_op(req: dict) -> dict:
             return {"user": _user_rec_dict(rec, mfa_enrolled=has_2fa)}
 
         if action == "delete":
-            if (
-                target.active
-                and _is_builtin_administrator(target.role_id)
-                and (not admins_local or target.source == "local")
-                and active_builtin <= 1
-            ):
-                raise Refused(400, "cannot delete the last active built-in administrator")
             with _helper_write_tx() as tx:
                 if (target.active and _is_builtin_administrator(target.role_id)
-                        and (not admins_local or target.source == "local")
-                        and _repos().users.lock_active_builtin_admins(tx, local_only=admins_local) <= 1):
-                    raise Refused(400, "cannot delete the last active built-in administrator")
+                        and (not admins_local or target.source == "local")):
+                    _repos().users.lock_active_builtin_admins(tx, local_only=admins_local)
                 if (target.active and _is_builtin_administrator(target.role_id)
-                        and _leaves_no_admin_who_signs_in(tx, uid)):
+                        and _leaves_no_admin_who_signs_in(
+                            tx, uid, locked=not admins_local or target.source == "local")):
                     raise Refused(400, "cannot delete the last active built-in administrator who can sign in")
                 _disable_owned_service_accounts_helper(tx, uid, target.username)
                 _repos().sessions.clear_seals(tx, user_id=uid)
