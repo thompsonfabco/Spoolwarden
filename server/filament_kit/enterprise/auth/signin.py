@@ -118,7 +118,11 @@ def _spool_store_state(down: bool, reason: str) -> None:
     import os
 
     try:
+        from ... import config, modules
         from ..store import audit_spool
+
+        if "enterprise" not in modules.enabled(config.load()):
+            return      # with the module off nothing is written
 
         root = getattr(os, "geteuid", lambda: -1)() == 0
         audit_spool.spool_event(
