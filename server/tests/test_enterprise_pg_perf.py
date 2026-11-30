@@ -230,6 +230,20 @@ def test_explain_index_plans_below_security_barrier(pg_role_conn):
                 for n in nodes
             ), f"Unexpected Seq Scan on audit.event in v_self.event: {nodes}"
 
+            # A feed page stops at its limit in both event views: the partitions' id indexes are merged in order below
+            # the barrier, never every event past the cursor read and sorted (at 300,000 events that sort took 200 ms
+            # a page)
+            for tok, view in ((data["member_tok"], "v_self.event"), (data["aud_tok"], "v_auditor.event")):
+                cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (tok,))
+                assert cur.fetchone() is not None
+                plan = _explain_json(cur, f"SELECT id FROM {view} WHERE id > %s ORDER BY id LIMIT 500", (500,),
+                                     analyze=True)
+                nodes = _collect_plan_nodes(plan["Plan"])
+                assert not any(n.get("Node Type") in ("Sort", "Incremental Sort") for n in nodes),                     f"{view} sorts the whole feed for one page: {nodes}"
+                scans = [n for n in nodes if str(n.get("Relation Name") or "").startswith("event_")]
+                read = sum(int(n.get("Actual Rows") or 0) * int(n.get("Actual Loops") or 1) for n in scans)
+                assert read <= 500 + len(scans), f"{view}: {read} events read for a 500-event page: {nodes}"
+
             # Manager query evaluates ctx.visible_users once via InitPlan / Hash Semi Join
             cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (data["mgr_tok"],))
             assert cur.fetchone() == (data["mgr_uid"],)

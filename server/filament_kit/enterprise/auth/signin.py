@@ -514,65 +514,49 @@ def _lookup_account_with_creds(
     """Look up account, `second_factor_required`, and optional active credentials under `task('signin')`."""
     from ..store.repos import signin as signin_repo
 
-    lookup_fn = getattr(signin_repo, "lookup_account", None)
-    if callable(lookup_fn):
-        data = lookup_fn(tx, user_id=user_id, username=username)
-        if data is None:
-            return None
-        if isinstance(data, dict):
-            acct = AccountRef(
-                id=str(data.get("id") or data.get("user_id") or ""),
-                username=str(data.get("username") or ""),
-                display_name=str(data.get("display_name") or ""),
-                email=str(data.get("email") or ""),
-                source=str(data.get("source") or "local"),
-                issuer=data.get("issuer"),
-                subject=data.get("subject"),
-                role_id=str(data.get("role_id") or ""),
-                active=bool(data.get("active", True)),
-                must_change_password=bool(data.get("must_change_password", False)),
-                admin_class=bool(data.get("admin_class", False)),
-                credential_types=frozenset(str(c) for c in (data.get("credential_types") or ())),
-            )
-            sf_req = bool(data.get("second_factor_required", False))
-            raw_creds = data.get("credentials")
-            creds: list[CredentialMeta] | None = None
-            if isinstance(raw_creds, (list, tuple)):
-                now = datetime.now(timezone.utc)
-                creds = []
-                for item in raw_creds:
-                    if isinstance(item, CredentialMeta):
-                        creds.append(item)
-                    elif isinstance(item, dict):
-                        creds.append(
-                            CredentialMeta(
-                                id=str(item["id"]),
-                                user_id=str(item.get("user_id") or acct.id),
-                                type=str(item["type"]),
-                                state=item.get("state", "active"),
-                                name=str(item.get("name") or ""),
-                                created_at=item.get("created_at") or now,
-                                changed_at=item.get("changed_at") or now,
-                                last_used_at=item.get("last_used_at"),
-                                expires_at=item.get("expires_at"),
-                            )
-                        )
-            return acct, sf_req, creds
-        return data, bool(getattr(data, "second_factor_required", False)), None
-
-    # Compatibility fallback ONLY for unit-test mock repos that lack lookup_account.
-    from ..store.repos import users as users_repo
-
-    rec = (
-        users_repo.get_by_id(tx, user_id)
-        if user_id
-        else (users_repo.get_by_username(tx, username) if username else None)
-    )
-    if rec is None:
+    # the one account lookup (api.signin_account_lookup): no other path loads an account for the engine, so a test
+    # store has to answer it with what production answers
+    data = signin_repo.lookup_account(tx, user_id=user_id, username=username)
+    if data is None:
         return None
-    acct = _load_account_ref(tx, rec)
-    sf_req = _query_second_factor_required(tx, acct)
-    return acct, sf_req, None
+    acct = AccountRef(
+        id=str(data.get("id") or data.get("user_id") or ""),
+        username=str(data.get("username") or ""),
+        display_name=str(data.get("display_name") or ""),
+        email=str(data.get("email") or ""),
+        source=str(data.get("source") or "local"),
+        issuer=data.get("issuer"),
+        subject=data.get("subject"),
+        role_id=str(data.get("role_id") or ""),
+        active=bool(data.get("active", True)),
+        must_change_password=bool(data.get("must_change_password", False)),
+        admin_class=bool(data.get("admin_class", False)),
+        credential_types=frozenset(str(c) for c in (data.get("credential_types") or ())),
+    )
+    sf_req = bool(data.get("second_factor_required", False))
+    raw_creds = data.get("credentials")
+    creds: list[CredentialMeta] | None = None
+    if isinstance(raw_creds, (list, tuple)):
+        now = datetime.now(timezone.utc)
+        creds = []
+        for item in raw_creds:
+            if isinstance(item, CredentialMeta):
+                creds.append(item)
+            elif isinstance(item, dict):
+                creds.append(
+                    CredentialMeta(
+                        id=str(item["id"]),
+                        user_id=str(item.get("user_id") or acct.id),
+                        type=str(item["type"]),
+                        state=item.get("state", "active"),
+                        name=str(item.get("name") or ""),
+                        created_at=item.get("created_at") or now,
+                        changed_at=item.get("changed_at") or now,
+                        last_used_at=item.get("last_used_at"),
+                        expires_at=item.get("expires_at"),
+                    )
+                )
+    return acct, sf_req, creds
 
 
 def _lookup_account(

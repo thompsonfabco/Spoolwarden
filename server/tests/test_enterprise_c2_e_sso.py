@@ -700,15 +700,29 @@ _P3_HOME = {"federated_external_id", "external_id_matches", "claimed_external_id
 _P3_LIST = Path(__file__).resolve().parent / "data" / "p3_bar_strings.json"
 
 
+def _annotations_of(node) -> list:
+    """The annotation expressions a node carries: a function's return and argument annotations, an annotated
+    assignment's annotation."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        a = node.args
+        args = [*a.posonlyargs, *a.args, *a.kwonlyargs, *(x for x in (a.vararg, a.kwarg) if x is not None)]
+        return [ann for ann in (node.returns, *(x.annotation for x in args)) if ann is not None]
+    if isinstance(node, ast.AnnAssign):
+        return [node.annotation]
+    return []
+
+
 def _bar_strings(trees):
-    """(module, function, value) of every string constant holding "|" in the package, docstrings aside."""
+    """(module, function, value) of every string constant holding "|" in the package, docstrings and type annotations
+    aside (a quoted annotation such as "Caller | None" is a type, never a value)."""
     for rel, tree, owner in trees:
         docs = {node.body[0].value for node in ast.walk(tree)
                 if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.body
                 and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+        annotations = {inner for node in ast.walk(tree) for ann in _annotations_of(node) for inner in ast.walk(ann)}
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and "|" in node.value \
-                    and node not in docs:
+                    and node not in docs and node not in annotations:
                 yield rel, owner.get(node, "<module>"), node.value
 
 
@@ -764,6 +778,17 @@ def test_p3_the_class_test_catches_the_refuters_planted_strays():
     listed = json.loads(_P3_LIST.read_text(encoding="utf-8"))
     found = {line.split(" (")[1].split(")")[0] for line in _p3_strays(trees, listed)}
     assert found == {"_a", "_b", "_c", "build", "<module>", "by_list_join", "by_tuple_mod", "by_find"}, found
+
+
+def test_p3_a_quoted_type_annotation_is_no_stray_but_a_value_beside_it_is():
+    """A quoted annotation holding "|" ("Caller | None") is a type: the class test passes it over, in a return, an
+    argument and an annotated assignment, while a "|" value in the same function is still found."""
+    src = ('def feed(req: "Request | None", *rest: "str | int", **kw: "dict | None") -> "Caller | None":\n'
+           '    who: "str | None" = None\n'
+           '    return req + "|" + who\n')
+    tree = ast.parse(src)
+    owner = {node: fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) for node in ast.walk(fn)}
+    assert _p3_strays([("api.py", tree, owner)], {}) == ["api.py (feed) '|'"]
 
 
 # ---------------------------------------------------------------------------
