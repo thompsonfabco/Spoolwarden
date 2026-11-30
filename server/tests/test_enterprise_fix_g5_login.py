@@ -319,7 +319,8 @@ def test_f059a_non_ascii_digits_are_a_wrong_code_not_a_500(api_app, pg_role_conn
     tok = c.post("/api/auth/login", json={"username": "gil", "password": "Hp5-amber-glacier-26"}).json()["mfa_token"]
     r = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": "١٢٣٤٥٦"})
     assert r.status_code == 401 and r.json()["error"] == "invalid_mfa_code"
-    assert _attempt_count(pg_role_conn, u["id"]) == 1
+    # the wrong code counts on the account's key, acct:<id>, as an ordinary account's tries do
+    assert _attempt_count(pg_role_conn, users.lockout_key_for_account(u["id"])) == 1
 
 
 def test_f011_ipv6_rate_limit_buckets_by_64():
@@ -695,6 +696,11 @@ def test_r1_typed_name_keys_are_capped_and_expire(api_app, monkeypatch, pg_role_
         _api_client(api_app, f"192.168.2.{i + 1}").post("/api/auth/login", json={"username": f"spray{i}", "password": "x"})
     # the test clock writes the stale attempt directly: no service or helper role holds a grant on the table itself
     with pg_role_conn("postgres") as conn:
+        # an attempt belongs to its key's counter row (auth.attempt_counter), as api.attempt_reserve writes them
+        conn.execute(
+            "INSERT INTO auth.attempt_counter (key, touched_at) VALUES ('name:stale', now() - interval '2 hours') "
+            "ON CONFLICT (key) DO NOTHING"
+        )
         conn.execute(
             "INSERT INTO auth.attempt (key, at) VALUES ('name:stale', now() - interval '2 hours')"
         )
