@@ -171,6 +171,7 @@ def test_ldap_authenticate_bind_escape_rebind_and_jit_upsert(pg_env, monkeypatch
             "memberOf": ["cn=PrintAdmins,ou=groups,dc=example,dc=com"],
             "displayName": ["Alice Smith"],
             "mail": ["alice@example.com"],
+            "entryUUID": ["3f2c1a90-6b1e-4f5a-9d2e-0c7b8a6e5d41"],
         },
     )
     rec = _install_fake_ldap3(monkeypatch, entries=[entry], bind_results=[True, True])
@@ -219,9 +220,9 @@ def test_ldap_authenticate_bind_escape_rebind_and_jit_upsert(pg_env, monkeypatch
     assert user_conn["bound"] is True
     assert user_conn["unbound"] is True
 
-    # keyed on the directory plus the DN (F-120)
+    # keyed on the directory plus the entry's stable id (F-120, ldap.id_attribute auto); the DN is the bind hint
     assert info["issuer"] == "ldap:ldap.example.com"
-    assert info["subject"] == "uid=alice,ou=users,dc=example,dc=com"
+    assert info["subject"] == "entryUUID:3f2c1a90-6b1e-4f5a-9d2e-0c7b8a6e5d41"
     assert info["dn"] == "uid=alice,ou=users,dc=example,dc=com"
     assert info["username"] == injected_user
     assert info["display_name"] == "Alice Smith"
@@ -274,7 +275,7 @@ def test_ldap_authenticate_bind_escape_rebind_and_jit_upsert(pg_env, monkeypatch
 
 
 def test_ldap_starttls_and_bad_credentials(monkeypatch):
-    entry = _FakeEntry("uid=bob,dc=example,dc=com", {"cn": ["Bob"]})
+    entry = _FakeEntry("uid=bob,dc=example,dc=com", {"cn": ["Bob"], "entryUUID": ["0b6d7c1e-2f3a-4b5c-8d9e-1a2b3c4d5e6f"]})
     rec = _install_fake_ldap3(
         monkeypatch,
         entries=[entry],

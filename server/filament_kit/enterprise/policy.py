@@ -16,6 +16,7 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from .. import config, safe_fs
+from .ldap_auth import ID_ATTRIBUTE_DEFAULT
 
 
 class PolicyError(ValueError):
@@ -109,6 +110,7 @@ DEFAULTS: dict = {
         "default_role": "viewer",
         "jit_provision": True,
         "verify_tls": True,
+        "id_attribute": ID_ATTRIBUTE_DEFAULT,
     },
     "saml": {
         "sp_base_url": "",
@@ -318,6 +320,18 @@ def _normalize_str_list(raw_list: object) -> list[str]:
     return [str(v).strip() for v in raw_list if v is not None and str(v).strip()]
 
 
+_ID_ATTRIBUTE_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
+
+
+def _parse_id_attribute(raw: object) -> str:
+    """`ldap.id_attribute`: `auto`, `dn` (the off switch: accounts keyed on the DN) or one attribute name; anything
+    else is the default, never a filter fragment."""
+    text = str(raw or "").strip()
+    if text.lower() in ("auto", "dn"):
+        return text.lower()
+    return text if _ID_ATTRIBUTE_RE.fullmatch(text) else ID_ATTRIBUTE_DEFAULT
+
+
 def _normalize_policy(data: dict | None) -> dict:
     out = copy.deepcopy(DEFAULTS)
     if not isinstance(data, dict):
@@ -357,6 +371,8 @@ def _normalize_policy(data: dict | None) -> dict:
         for key in ("url", "bind_dn", "base_dn", "user_filter", "group_attr", "default_role"):
             if key in raw_ldap and raw_ldap[key] is not None:
                 out["ldap"][key] = str(raw_ldap[key])
+        if "id_attribute" in raw_ldap:
+            out["ldap"]["id_attribute"] = _parse_id_attribute(raw_ldap["id_attribute"])
         for key in ("starttls", "jit_provision", "verify_tls", "nested_groups"):
             if key in raw_ldap:
                 out["ldap"][key] = _parse_bool(raw_ldap[key], out["ldap"][key])
@@ -527,7 +543,7 @@ def _parse_xml(raw: bytes | str) -> dict:
     if ldap_el is not None:
         for key in (
             "url", "starttls", "bind_dn", "base_dn", "user_filter", "group_attr",
-            "nested_groups", "sync_interval_s", "default_role", "jit_provision", "verify_tls",
+            "nested_groups", "sync_interval_s", "default_role", "jit_provision", "verify_tls", "id_attribute",
         ):
             if key in ldap_el.attrib:
                 data["ldap"][key] = ldap_el.attrib[key]
@@ -682,7 +698,8 @@ def _render_xml(pol: dict) -> bytes:
         f'sync_interval_s={quoteattr(str(int(ld["sync_interval_s"])))} '
         f'default_role={quoteattr(_strip_ctrl(ld["default_role"]))} '
         f'jit_provision={quoteattr("true" if ld["jit_provision"] else "false")} '
-        f'verify_tls={quoteattr("true" if ld["verify_tls"] else "false")}>'
+        f'verify_tls={quoteattr("true" if ld["verify_tls"] else "false")} '
+        f'id_attribute={quoteattr(_strip_ctrl(ld.get("id_attribute") or ID_ATTRIBUTE_DEFAULT))}>'
     )
     lines.append("    <group_map>")
     for grp, role in ld.get("group_map", {}).items():

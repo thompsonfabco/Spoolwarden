@@ -817,8 +817,14 @@ def clear_reservations(reservations: list[tuple[str, Any]], client: str = "") ->
 
 
 def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
-    """Clear lockout counters for all users (`user_id is None`, helper write) or one user's counters, delays and
-    markers."""
+    """Clear lockout counters for all users (`user_id is None`, helper write) or unlock one account: its counters,
+    delays and markers.
+
+    Unlocking one account runs only in the caller's own context, `tx`: an administrator's (or a setup-code grant's)
+    transaction, where the database's row rules decide, or root's helper write handle. A `signin` or `maintenance`
+    task the service opens for itself is refused (PermissionDenied), and so is no `tx` at all: anonymous traffic can
+    drive those, so an unlock there would be one nobody authorised. Each unlock is recorded in the same transaction
+    (`enterprise.user_changed`, action `unlock`, with the number of keys cleared)."""
     from . import store
     from .store.repos import lockout as lockout_repo
 
@@ -828,65 +834,51 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
         _require_root("clearing every lockout counter")
         with store.get("helper").write.helper() as wtx:
             return lockout_repo.clear_all_counters(wtx)
-    removed = revoke_device_markers(user_id, tx=tx)
+    from .store.errors import PermissionDenied
+
     if tx is None:
-        removed += _clear_account_counters(user_id)
+        raise PermissionDenied("unlocking an account needs the caller's own transaction")
+    # the handle that opened `tx` names its context: a user's session, a setup-code grant, or a task (root's helper
+    # write handle is the only task allowed); the database's row rules then decide what that caller may clear
+    kind = str(getattr(tx, "context_kind", "") or "")
+    root = kind == "task" and lockout_repo.is_helper_writer(tx)
+    if kind not in ("user", "setup_code") and not root:
+        raise PermissionDenied(f"unlocking an account is refused in a {kind or 'missing'} context")
+    removed = revoke_device_markers(user_id, tx=tx)
+    keys = _account_counter_keys(tx, user_id)
+    removed += lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
+    removed += lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
+    removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
+    if root:
+        actor = {"type": "cli", "id": "root", "name": "root"}
+    elif kind == "user":
+        actor = {"type": "user", "id": lockout_repo.caller_context(tx)[2], "name": ""}
     else:
-        removed += _clear_account_counters_in(tx, user_id)
+        actor = {"type": "page", "id": "", "name": "setup code"}
+    tx.event(
+        "enterprise.user_changed",
+        {"type": "hub", "id": user_id},
+        actor,
+        {"target": user_id, "action": "unlock", "role": "", "keys": str(len(keys))},
+    )
     return removed
 
 
-def _account_counter_keys(tx: Any, user_id: str, *, signin_task: bool = False) -> list[str]:
+def _account_counter_keys(tx: Any, user_id: str) -> list[str]:
     """Every lockout counter key one account's sign-in tries count on: its account key, an administrator's bare id,
-    the typed name and a directory account's DN. A `signin` task reads the account only through
-    `api.signin_account_lookup` (`signin_task`), which gives the name but never the directory subject, so the DN key
-    is left there; the caller's own context reads the whole row."""
-    from .store.repos import signin as signin_repo
+    the typed name and, for a directory account, its entry's key (`lockout_key_for_dn` of the subject the account is
+    keyed on). The row, subject included, is read through the caller's own context (`clear_user_fails`); SAML and OIDC
+    accounts have no directory entry key."""
     from .store.repos import users as users_repo
 
-    if signin_task:
-        found = signin_repo.lookup_account(tx, user_id=user_id)
-        name, source, subject = (found["username"], found["source"], None) if found else ("", "", None)
-    else:
-        rec = users_repo.get_by_id(tx, user_id)
-        name, source, subject = (rec.username, rec.source, rec.subject) if rec is not None else ("", "", None)
+    rec = users_repo.get_by_id(tx, user_id)
+    name, source, subject = (rec.username, rec.source, rec.subject) if rec is not None else ("", "", None)
     keys = [lockout_key_for_account(user_id), user_id]
     if name:
         keys.append(lockout_key_for_name(name))
         if source == "ldap" and subject:
             keys.append(lockout_key_for_dn(subject))
     return list(dict.fromkeys(keys))
-
-
-def _clear_account_counters_in(tx: Any, user_id: str) -> int:
-    """Unlock one account inside the caller's administrator transaction (the Setup Console password reset under its
-    setup-code grant): its counters, the engine's per-network administrator failure counts, and its back-off delays
-    go in the same transaction as its markers (`api.attempt_clear`, `api.marker_delete_prefix`)."""
-    from .store.repos import lockout as lockout_repo
-
-    keys = _account_counter_keys(tx, user_id)
-    removed = lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
-    removed += lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
-    removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
-    return removed
-
-
-def _clear_account_counters(user_id: str) -> int:
-    """Unlock one account: clear every lockout counter its sign-in tries count on (`_account_counter_keys`) and lift
-    its back-off delays, in a `signin` transaction. A counter is cleared the way a successful sign-in clears it: one
-    reservation on the key, refunded with the key."""
-    from . import store
-    from .store.repos import lockout as lockout_repo
-
-    with store.get("service").write.task("signin") as wtx:
-        keys = _account_counter_keys(wtx, user_id, signin_task=True)
-        for key in keys:
-            res = lockout_repo.attempt_reserve(wtx, key, 1, 10000)
-            if res.reservation is not None:
-                lockout_repo.attempt_refund(wtx, res.reservation, clear_key=True)
-        lockout_repo.marker_delete_prefix(wtx, f"delay:{user_id}|")
-        lockout_repo.marker_delete_prefix(wtx, f"adm_delay:{user_id}:")
-    return len(keys)
 
 
 def login_precheck(

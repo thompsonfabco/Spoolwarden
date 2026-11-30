@@ -438,9 +438,14 @@ def test_p5_the_class_test_catches_the_refuters_planted_searches():
 
 
 def test_f120_sign_in_id_names_the_directory(monkeypatch):
-    _fake_dir(monkeypatch, [_Entry(KIM_DN, {"memberOf": []})])
+    _fake_dir(monkeypatch, [_Entry(KIM_DN, {"memberOf": [], "entryUUID": ["6e5d4c3b-2a19-4f8e-a7d6-c5b4a3928170"]})])
     info = ldap_auth.authenticate_ldap("kim", "pw", LDAP_CFG)
-    assert (info["issuer"], info["subject"]) == ("ldap:dir.example.test", KIM_DN) and info["dn"] == KIM_DN
+    # the subject is the entry's stable id (ldap.id_attribute auto); the DN stays the lookup and bind hint
+    assert (info["issuer"], info["subject"]) == ("ldap:dir.example.test",
+                                                 "entryUUID:6e5d4c3b-2a19-4f8e-a7d6-c5b4a3928170")
+    assert info["dn"] == KIM_DN
+    info = ldap_auth.authenticate_ldap("kim", "pw", {**LDAP_CFG, "id_attribute": "dn"})     # the off switch
+    assert info["subject"] == KIM_DN
 
 
 def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory():

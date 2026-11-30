@@ -1493,6 +1493,52 @@ BEGIN
 END
 $$;
 
+-- A directory entry's account, found by the subject the account is keyed on (the entry's stable id, which the
+-- service's own directory search returned). The subject is the input only: the answer never names it.
+CREATE FUNCTION api.signin_account_by_subject(
+  p_source text,
+  p_issuer text,
+  p_subject text
+)
+RETURNS TABLE (
+  id text,
+  source text,
+  active boolean,
+  role_id text,
+  admin_class boolean,
+  credential_types text[]
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
+    RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
+  END IF;
+
+  -- The whole key, matched exactly: at most one row, never a list.
+  IF coalesce(p_source, '') = '' OR coalesce(p_issuer, '') = '' OR coalesce(p_subject, '') = '' THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+    SELECT u.id, u.source, u.active, u.role_id, r.admin_class,
+           coalesce((
+             SELECT array_agg(DISTINCT c.type ORDER BY c.type)
+               FROM identity.credential c
+              WHERE c.user_id = u.id
+                AND c.state = 'active'
+           ), ARRAY[]::text[])
+      FROM identity.app_user u
+      JOIN policy.role r ON r.id = u.role_id
+     WHERE u.source = p_source
+       AND u.issuer = p_issuer
+       AND u.subject = p_subject
+     LIMIT 1;
+END
+$$;
+
 -- -------------------------------------------------------------------------
 -- Federated user upsert & login touch
 -- -------------------------------------------------------------------------
@@ -2055,6 +2101,7 @@ GRANT EXECUTE ON FUNCTION
   api.oidc_flow_take(bytea),
   api.oidc_jti_claim(bytea, timestamptz),
   api.signin_account_lookup(text, text),
+  api.signin_account_by_subject(text, text, text),
   api.user_upsert_federated(text, text, text, text, text, text, text[]),
   api.user_touch_login(text),
   api.sa_disable(text, text),
@@ -2070,6 +2117,9 @@ TO sw_service_w;
 
 REVOKE ALL ON FUNCTION api.signin_account_lookup(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.signin_account_lookup(text, text) TO sw_service_w;
+
+REVOKE ALL ON FUNCTION api.signin_account_by_subject(text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.signin_account_by_subject(text, text, text) TO sw_service_w;
 
 REVOKE ALL ON FUNCTION api.attempt_count(text, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.attempt_count(text, integer) TO sw_service_w;
