@@ -5,7 +5,6 @@ import base64
 import hashlib
 import ipaddress
 import math
-import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -1654,7 +1653,9 @@ def exchange_pkce(
             return SignInOutcome(state="REFUSED", error_code="invalid_code", http_status=401)
 
         code_hash = hashlib.sha256(code.strip().encode("utf-8")).digest()
-        raw_token = secrets.token_urlsafe(32)
+        from .. import sessions as ent_sessions
+
+        raw_token = ent_sessions.new_session_token()
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).digest()
 
         st = _store()

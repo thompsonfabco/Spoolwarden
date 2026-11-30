@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 SESSION_COOKIE = "__Host-fk_session"   # __Host-: Secure, Path=/, no Domain
+SESSION_TOKEN_PREFIX = "fks_"
 PKCE_TTL_S = 120
 MFA_CHALLENGE_TTL_S = 180
 
@@ -36,6 +37,12 @@ def _is_root() -> bool:
 
 def _sha256_bytes(raw: str) -> bytes:
     return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def new_session_token() -> str:
+    """The one rule for a session token's text, whoever mints it (kit, engine or root helper): `fks_` + 256 random
+    bits. Only its SHA-256 is stored."""
+    return f"{SESSION_TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
 
 
 def _strip_ctrl(val: str | None) -> str:
@@ -167,7 +174,7 @@ def _mint_session(
         if not raw_token:
             raise SessionError("Helper returned no session token")
     else:
-        raw_token = f"fks_{secrets.token_urlsafe(32)}"
+        raw_token = new_session_token()
         token_hash = _sha256_bytes(raw_token)
         with store.get("service").write.task("signin") as wtx:
             sessions_repo.mint_federated(
