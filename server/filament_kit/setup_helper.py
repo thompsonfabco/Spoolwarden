@@ -5142,7 +5142,7 @@ def _enterprise_change_password(req: dict) -> dict:
                     new_aal=row.aal,
                     new_amr=row.amr,
                     new_phishing_resistant=row.phishing_resistant,
-                    auth_time=max(row.auth_time, _utc_now()),
+                    auth_time=row.auth_time,             # a password never moves the factor time
                     added_credential_ids=(new_pw_cred_id, *active_second),
                 )
         tx.event(
