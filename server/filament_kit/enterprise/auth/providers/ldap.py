@@ -22,22 +22,36 @@ from ..types import (
 )
 
 
-def _reserve_dn(user_dn: str, ldap_cfg: dict[str, Any], policy: dict[str, Any], client: ClientContext) -> tuple[str, Any]:
+def _reserve_dn(
+    user_dn: str, ldap_cfg: dict[str, Any], policy: dict[str, Any], client: ClientContext,
+    account: AccountRef | None = None,
+) -> tuple[str, Any]:
     """Count one try on the directory entry `user_dn` (`users.lockout_key_for_dn`) before its password is tried, as
     an administrator's tiers when the entry is an administrator's account. Refused while that entry is locked: the
-    wrong-password answer."""
+    wrong-password answer. `account` is the directory account the engine found by the typed name; a `signin` task
+    reads accounts only through `api.signin_account_lookup` (by id or name), so the entry's own row is looked up only
+    when the name found none."""
     from ... import ldap_auth, users
     from ...store import get as get_store
     from ...store.repos import users as users_repo
 
     dn_key = users.lockout_key_for_dn(user_dn)
     with get_store("service").write.task("signin") as tx:
-        rec = users_repo.get_by_federated(tx, "ldap", ldap_auth.server_identity(ldap_cfg), user_dn)
+        acct_id, admin = None, False
+        if (
+            account is not None and account.source == "ldap"
+            and (not account.subject or str(account.subject).strip().casefold() == user_dn.strip().casefold())
+        ):
+            acct_id, admin = account.id, bool(account.admin_class)
+        else:
+            rec = users_repo.get_by_federated(tx, "ldap", ldap_auth.server_identity(ldap_cfg), user_dn)
+            if rec is not None:
+                acct_id, admin = rec.id, bool(rec.admin_class)
         try:
             # an administrator's entry keeps its account's known addresses and devices (they are under its id)
             reservation = users.reserve_attempt(
-                dn_key, admin=bool(rec is not None and rec.admin_class), policy=policy, client=client.client_ip,
-                sleep=False, device=client.device_marker, count_account=False, acct=rec.id if rec else None, tx=tx,
+                dn_key, admin=admin, policy=policy, client=client.client_ip,
+                sleep=False, device=client.device_marker, count_account=False, acct=acct_id, tx=tx,
             )
         except users.AuthError as exc:
             raise FactorError(
@@ -140,7 +154,7 @@ class LdapProvider:
         def _before_bind(user_dn: str) -> None:
             # every name that resolves to one directory entry (alice, alice@corp, CORPlice) shares that entry's
             # lockout: the try is counted on its DN before the password is sent, and refused while the DN is locked
-            dn_held.append(_reserve_dn(user_dn, ldap_cfg, policy, client))
+            dn_held.append(_reserve_dn(user_dn, ldap_cfg, policy, client, account))
 
         try:
             info = ldap_auth.authenticate_ldap(
