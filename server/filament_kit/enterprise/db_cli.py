@@ -115,7 +115,11 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     au_ex.add_argument("--limit", type=int, default=None, metavar="N", help="maximum number of events to export")
     au_vf = ausub.add_parser("verify",
                              help="verify the whole kept audit hash chain in PostgreSQL as root, even when Enterprise "
-                                  "is off (root)")
+                                  "is off (root)",
+                             description="Verify the whole kept audit hash chain. A partial export (audit export "
+                                         "--since) checked on its own can report a false failure at an "
+                                         "audit.chain_merge whose base event lies before the export's first event; "
+                                         "this command checks the whole trail and has no such false failure.")
     au_vf.add_argument("--anchors", default=None, metavar="FILE",
                        help="also check the chain heads the SIEM received (JSON or JSON lines of head_id and "
                             "head_hash, or the forwarded siem.anchor events)")

@@ -20,6 +20,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import ssl
 import threading
@@ -1397,6 +1398,31 @@ def _verify_one_row(r: dict) -> tuple[bool, dict | None]:
     return True, r
 
 
+_AUDIT_PART_RE = re.compile(r"^audit\.event_y(\d{4})m(\d{2})$")
+AUDIT_KEEP_FLOOR_DAYS = 365         # the Enterprise retention floor (health.effective_audit_keep_days)
+
+
+def _prune_holds(rid: int, body: dict, rows: list[dict]) -> bool:
+    """A verified chained `audit.pruned` event is a prune the retention rule allows: a monthly `audit.event` partition
+    that had ended at least `keep_days` (>= the Enterprise floor) before the event's own time, the time not in the
+    future; or the record of an imported file trail (`events-files`), written before any database-chained event the
+    rows hold."""
+    data = body.get("data") or {}
+    part = str(data.get("partition") or "")
+    if part == "events-files":
+        return not any(int(r["id"]) < rid and not _is_file_row(r) for r in rows)
+    m = _AUDIT_PART_RE.match(part)
+    keep = _int(data.get("keep_days"), 0) or 0
+    at = iso_time.parse_utc(str(body.get("at") or ""))
+    if m is None or keep < AUDIT_KEEP_FLOOR_DAYS or at is None:
+        return False
+    year, month = int(m.group(1)), int(m.group(2))
+    if not 1 <= month <= 12:
+        return False
+    month_end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=timezone.utc)
+    return month_end + timedelta(days=keep) <= at <= datetime.now(timezone.utc) + timedelta(days=1)
+
+
 def _is_file_row(r: dict) -> bool:
     """A row the file store chained (chain_version 1): the only rows an honest `audit.chain_merge` branch holds."""
     ver = r.get("chain_version")
@@ -1414,13 +1440,16 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
 
     A merge's branch holds only file-store rows (chain_version 1: the events written while the database was away),
     and its base is a hash the rows hold (at the id the merge names), the hash the first row follows, or, for the
-    whole trail, an id a verified `audit.pruned` event says was removed. Nothing the database alone can write (the
-    chain head, `audit.prune_log`) is trusted.
+    whole trail, an id a verified prune says was removed. Nothing the database alone can write (the chain head,
+    `audit.prune_log`) is trusted. A verified prune is a chained `audit.pruned` event the retention rule allows
+    (`_prune_holds`): a monthly partition that ended `keep_days` (at least the Enterprise floor) before the event,
+    or an imported file trail's start written before any database-chained event.
 
     `whole=True` (`enterprise audit verify`: the rows are the whole kept trail) also ties the start of the chain: the
-    first row follows the zero genesis hash, the `anchor_hash` of a verified chained `audit.pruned` event, or the hash
-    of a SIEM anchor below it; an anchor below the first row counts only when a verified `audit.pruned` event removed
-    it. Without it (a partial export) the start is not checked and earlier anchors are skipped."""
+    first row follows the zero genesis hash or the `anchor_hash` of a verified prune. Every anchored id the rows no
+    longer hold must have been removed by a verified prune whose event is at or before an anchored id the rows still
+    hold with its hash: the SIEM had been told of the prune, so a prune appended after the anchors removes nothing.
+    Without it (a partial export) the start is not checked and earlier anchors are skipped."""
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
     if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
         return False                                # an always-chained kind with its hash taken off
@@ -1445,23 +1474,23 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
 
     first = int(rows[0]["id"])
     first_prev = rows[0].get("prev_hash", "")
-    # what a verified chained prune says it removed: the hash the kept chain follows and the highest id removed
+    # what a verified chained prune the retention rule allows says it removed: the hash the kept chain follows and the
+    # highest id removed (prunes: (event id, below_id))
     pruned_below = 0
     start_hashes = {events.ZERO_HASH}
+    prunes: list[tuple[int, int]] = []
     for rid, body in verified_bodies.items():
         if body.get("kind") != "audit.pruned":
             continue
         p_data = body.get("data") or {}
         below = _int(p_data.get("below_id"), 0) or 0
-        if 0 < below < first:
+        if 0 < below < first and _prune_holds(rid, body, rows):
+            prunes.append((rid, below))
             pruned_below = max(pruned_below, below)
             if p_data.get("anchor_hash"):
                 start_hashes.add(str(p_data["anchor_hash"]))
-    if whole:
-        start_hashes |= {str(a.get("head_hash")) for a in anchors or []
-                         if 0 < (_int(a.get("head_id"), 0) or 0) < first}
-        if first_prev not in start_hashes:
-            return False                            # the oldest kept row follows nothing the trail accounts for
+    if whole and first_prev not in start_hashes:
+        return False                                # the oldest kept row follows nothing the trail accounts for
 
     by_id: dict[int, dict] = {}
     seen_hashes: dict[str, int] = {events.ZERO_HASH: 0}
@@ -1515,15 +1544,22 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         return False
 
     last = int(rows[-1]["id"])
+    held: list[int] = []                            # anchored ids the rows still hold with the anchored hash
     for a in anchors or []:
         head = _int(a.get("head_id"), -1)
         if head < first:
-            if not whole or head <= pruned_below or a.get("head_hash") == first_prev:
-                continue                            # before the rows: a partial export, a verified prune, the start
-            return False                            # the SIEM was told of an event no verified prune accounts for
+            continue                                # judged below, once the anchors the rows hold are known
         if head > last:
             return False                            # the chain ends before an event the SIEM was told of
         row = by_id.get(head)
         if row is None or row["entry_hash"] != a.get("head_hash"):
             return False
+        held.append(head)
+    if whole:
+        # an anchored id the rows no longer hold was removed by a prune the SIEM had already been told of: its
+        # audit.pruned event at or before an anchored id that still verifies (a prune appended later removes nothing)
+        for a in anchors or []:
+            head = _int(a.get("head_id"), -1)
+            if head < first and not any(below >= head and any(h >= p_id for h in held) for p_id, below in prunes):
+                return False
     return True
