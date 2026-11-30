@@ -117,16 +117,20 @@ def get_by_id(tx: Tx, user_id: str) -> UserRecord | None:
 
 
 def get_by_username(tx: Tx, username: str) -> UserRecord | None:
-    """Fetch a single account by case-insensitive username. Consistency: R(fresh) / HR."""
+    """Fetch a single account by username, folded as `username_key` is (ASCII letters lowered, nothing else).
+    Consistency: R(fresh) / HR."""
     built = _build_user_select(tx)
     if built is None:
         return None
     base_query, u_cols = built
     sql = _pg_sql()
     if "username_key" in u_cols:
-        query = sql.Composed([base_query, sql.SQL(" WHERE u.username_key = lower(%s)")])
+        query = sql.Composed([base_query, sql.SQL(
+            " WHERE u.username_key = translate(%s, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')")])
     else:
-        query = sql.Composed([base_query, sql.SQL(" WHERE lower(u.username) = lower(%s)")])
+        query = sql.Composed([base_query, sql.SQL(
+            " WHERE translate(u.username, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')"
+            " = translate(%s, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')")])
     tx.cur.execute(query, (username,))
     row = tx.cur.fetchone()
     return _row_to_user(row) if row is not None else None
