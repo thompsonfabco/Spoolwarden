@@ -89,7 +89,7 @@ These have no switch: they cost you nothing in daily use, and turning them off w
 - **Only the Hub's own names are answered.** It stops a web site from reaching the Hub page under a name of its own; add
   your own names under **Names for this page** instead.
 - **Pages cannot be shown inside other sites.** The Hub's pages tell the browser not to frame them or keep them.
-- **Size limits on requests.** Ordinary use never comes near them; they stop a single request from filling the Hub.
+- **Size limits on requests.** Ordinary use never comes near them; the Hub page refuses oversized requests.
 - **Three seconds between network tests.** It keeps the Hub page from being used to flood your printers or other
   computers.
 - **Signed releases.** Updates, rollbacks and the installer use only releases signed with the Spoolwarden key. Off
