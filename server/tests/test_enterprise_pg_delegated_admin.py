@@ -165,7 +165,6 @@ def test_account_writes_follow_may_manage_and_all_sessions_stay_the_builtin_admi
     assert _as(svc, w["a2"], unlock, (w["boss2"], ["acct:" + w["boss2"]]))[0] == ""
     st, n = _as(svc, w["a2"], revoke, (w["boss2"],))
     assert st == "" and n == 1
-    assert _as(svc, w["a2"], note, ("*",))[0] == ""
 
     with owner.transaction():
         with owner.cursor() as cur:
@@ -179,6 +178,7 @@ def test_account_writes_follow_may_manage_and_all_sessions_stay_the_builtin_admi
             )
     st, n = _as(svc, w["d1"], markers, (w["peer"],))
     assert st == "" and n == 1
+    assert _as(svc, w["a2"], note, ("*",))[0] == ""                    # last: it ends every session
 
 
 def test_service_account_disable_follows_the_subset_rule_and_cli_keys_stay_the_builtin_administrators(pg_role_conn):

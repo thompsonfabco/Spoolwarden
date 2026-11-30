@@ -576,7 +576,7 @@ def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_clus
         sdata = backup_root / "pgdata"
         fk_pg._run_pg_cmd(
             [str(fk_pg._exe(pg_cluster.bin_dir, "pg_basebackup")), "-D", str(sdata), "-h", primary.connect_host,
-             "-p", str(primary.port), "-U", "postgres", "-X", "stream", "-R", "--no-sync"],
+             "-p", str(primary.port), "-U", "postgres", "-X", "stream", "-R", "--no-sync", "-c", "fast"],
             run_as=pg_cluster.run_as, timeout=120, check=True,
         )
         standby, sdirs = _throwaway_pg(pg_cluster, "stby", ["hot_standby = on"], data_dir=sdata, dirs=sdirs)
