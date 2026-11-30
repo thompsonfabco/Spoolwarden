@@ -987,7 +987,7 @@ class IntakeApp:
                         actor = {"type": "user", "id": user["id"], "name": user["username"]}
                         await anyio.to_thread.run_sync(self._emit_auth_denied, rel_path, request.method, actor)
                         return JSONResponse({"error": "forbidden", "message": "insufficient permission"}, 403)
-                    # the policy's step-up (manager_min_aal, admin_min_aal, freshness) holds here as on the Kit API
+                    # the policy's step-up (admin_min_aal on admin-class functions, freshness) holds here as on the Kit API
                     # and the Hub page: the handlers act through this app's own device token, which has none
                     try:
                         step_up = await anyio.to_thread.run_sync(

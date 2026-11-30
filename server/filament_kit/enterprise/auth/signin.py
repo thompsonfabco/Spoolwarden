@@ -2811,7 +2811,7 @@ def step_up_requirement(
         )
         max_age_s = max(max_age_s, admin_max_age)
     elif int(level) >= 2:
-        floors.append("manager")
+        # a write on an everyday function (spools, printers, ...) has no floor; only its freshness setting applies
         mgr_max_age = int(
             policy.get("manager_step_up_max_age_s")
             or step_up_cfg.get("manager_max_age_s")

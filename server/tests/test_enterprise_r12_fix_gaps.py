@@ -96,7 +96,7 @@ def test_w04_every_ctx_function_in_the_database_is_in_the_manifest_with_its_gran
 # ---------------------------------------------------------------- the Hub step-up: floors only through floor_ok
 
 
-_STEP_UP_FLOORS = {"admin_function": ("system.logs", 2), "manager": ("spools.inventory", 2),
+_STEP_UP_FLOORS = {"admin_function": ("system.logs", 2), "none": ("spools.inventory", 2),
                    "auditor": ("enterprise.audit", 1)}
 
 
@@ -136,6 +136,18 @@ def test_w04_the_hub_step_up_decides_floors_only_through_floor_ok(monkeypatch):
     monkeypatch.setattr(policy_eval, "floor_ok", lambda *a, **k: True)
     assert signin.step_up_requirement("system.logs", 2, _principal("local", 1), pol) is None
     assert "min_aal" not in inspect.getsource(signin.step_up_requirement)
+
+
+@pytest.mark.parametrize("source", ["local", "ldap"])
+def test_w04_an_everyday_write_has_no_floor_and_an_admin_class_write_meets_admin_min_aal(source):
+    """Before: every RW write met manager_min_aal, so a spools write at aal 1 under manager_min_aal 2 was asked to
+    step up."""
+    pol = policy._normalize_policy({"sessions": {"manager_min_aal": 2, "admin_min_aal": 2}})
+    assert signin.step_up_requirement("spools.inventory", 2, _principal(source, 1), pol) is None
+    got = signin.step_up_requirement("enterprise.users", 2, _principal(source, 1), pol)
+    want = "step_up_required" if source == "local" else "step_up_unavailable"
+    assert got is not None and got["error"] == want and got["required_aal"] == 2, got
+    assert signin.step_up_requirement("enterprise.users", 2, _principal(source, 2), pol) is None
 
 
 def test_w04_the_step_up_shapes_stay_the_same():

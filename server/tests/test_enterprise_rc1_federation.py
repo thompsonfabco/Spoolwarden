@@ -686,20 +686,22 @@ def _sso_refused(got) -> bool:
 
 
 def test_rf038_directory_and_sso_accounts_meet_the_floors():
-    pol = policy._normalize_policy({"sessions": {"manager_min_aal": 2}})
-    pol["manager_min_aal"] = 2
-    ldap = signin.step_up_requirement("spools.inventory", 2, _principal("ldap", 1), pol)
+    # the floor is admin_min_aal on a write to an admin-class function; an everyday write (spools) has none (W-04)
+    pol = policy._normalize_policy({"sessions": {"manager_min_aal": 2, "admin_min_aal": 2}})
+    for src, amr in (("local", ("pwd",)), ("ldap", ("pwd",)), ("oidc", ("fed",)), ("saml", ("fed",))):
+        assert signin.step_up_requirement("spools.inventory", 2, _principal(src, 1, amr), pol) is None, src
+    ldap = signin.step_up_requirement("system.logs", 2, _principal("ldap", 1), pol)
     assert ldap is not None and ldap["error"] == "step_up_unavailable" and ldap["required_aal"] == 2
     assert ldap["options"] == []
-    assert signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 2, ("fed", "mfa")), pol) is None
+    assert signin.step_up_requirement("system.logs", 2, _principal("oidc", 2, ("fed", "mfa")), pol) is None
     for src in ("oidc", "saml"):
-        got = signin.step_up_requirement("spools.inventory", 2, _principal(src, 1, ("fed",)), pol)
+        got = signin.step_up_requirement("system.logs", 2, _principal(src, 1, ("fed",)), pol)
         assert _sso_refused(got) and got["provider"] == src, got
         assert signin.step_up_body(got)["options"] == REAUTH and signin.step_up_body(got)["provider"] == src
     pol["step_up"]["directory_exempt"] = True
-    assert signin.step_up_requirement("spools.inventory", 2, _principal("ldap", 1), pol) is None
-    assert _sso_refused(signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 1, ("fed",)), pol))
-    local = signin.step_up_requirement("spools.inventory", 2, _principal("local", 1), pol)
+    assert signin.step_up_requirement("system.logs", 2, _principal("ldap", 1), pol) is None
+    assert _sso_refused(signin.step_up_requirement("system.logs", 2, _principal("oidc", 1, ("fed",)), pol))
+    local = signin.step_up_requirement("system.logs", 2, _principal("local", 1), pol)
     assert local is not None and local["error"] == "step_up_required"           # the off switch is LDAP only
     assert local["options"] != REAUTH
 
@@ -769,27 +771,28 @@ def test_rf038_the_new_policy_columns_round_trip_through_save_and_restore(env, p
 def test_rf038_kit_api_refuses_a_password_only_directory_session_under_a_floor(env, sm):
     from starlette.testclient import TestClient
 
-    _set_policy(sessions={"manager_min_aal": 2})
+    _set_policy(sessions={"manager_min_aal": 2, "admin_min_aal": 2})
     ldap_user = users.create_user("lena", "operator", source="ldap", issuer="ldap:dir.example.test",
                                   subject="uid=lena,dc=example,dc=test")
     tok, _ = enterprise_seal.mint_test_session(ldap_user, kind="client", auth_method="ldap", amr=("pwd",))
     c = TestClient(api.create_app(sm=sm), raise_server_exceptions=False)
-    r = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok}"}, json={"remaining_weight": 500})
-    assert r.status_code == 403 and r.json()["error"] == "step_up_unavailable", r.text
     oidc_user = _oidc_user("olga")
     tok2, _ = enterprise_seal.mint_test_session(oidc_user, kind="client", auth_method="oidc", amr=("fed", "mfa"))
-    r2 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok2}"}, json={"remaining_weight": 500})
-    assert r2.status_code != 403, r2.text                                       # the handler's own answer
     pw_user = _oidc_user("oscar")
     tok_pw, _ = enterprise_seal.mint_test_session(pw_user, kind="client", auth_method="oidc", amr=("fed", "pwd"))
-    r_pw = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok_pw}"}, json={"remaining_weight": 500})
-    assert r_pw.status_code == 403 and r_pw.json()["error"] == "step_up_required", r_pw.text
-    assert r_pw.json()["options"] == REAUTH and r_pw.json()["provider"] == "oidc", r_pw.text
+    # an everyday write (spools) has no floor (W-04): none of the three is asked to step up
+    for t in (tok, tok2, tok_pw):
+        r = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {t}"}, json={"remaining_weight": 500})
+        assert r.status_code != 403 or r.json().get("error") not in ("step_up_required", "step_up_unavailable"), r.text
+    # a write on an admin-class function (devices.paired) meets admin_min_aal through the Kit API's step-up check
+    got = api._step_up_denied(_principal_of(tok), "POST", "/api/pair")
+    assert got is not None and got["error"] == "step_up_unavailable", got
+    assert api._step_up_denied(_principal_of(tok2), "POST", "/api/pair") is None
+    got = api._step_up_denied(_principal_of(tok_pw), "POST", "/api/pair")
+    assert _sso_refused(got) and got["provider"] == "oidc", got
     _set_policy(step_up={"directory_exempt": True})
-    r3 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok}"}, json={"remaining_weight": 500})
-    assert r3.status_code != 403, r3.text                                       # LDAP exempt
-    r4 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok_pw}"}, json={"remaining_weight": 500})
-    assert r4.status_code == 403 and r4.json()["error"] == "step_up_required", r4.text   # SSO never exempt
+    assert api._step_up_denied(_principal_of(tok), "POST", "/api/pair") is None          # LDAP exempt
+    assert _sso_refused(api._step_up_denied(_principal_of(tok_pw), "POST", "/api/pair"))  # SSO never exempt
 
 
 class _IntakeRead:
@@ -822,11 +825,13 @@ def _intake_row(source: str, aal: int):
                    has_second_factor=aal >= 2, sealed=False, restrictions=(), policy_version=1)
 
 
+@pytest.mark.parametrize("override", [False, True], ids=["manager_floor", "function_step_up"])
 @pytest.mark.parametrize("source,aal,expect", [("local", 1, "step_up_required"), ("ldap", 1, "step_up_unavailable"),
                                                ("local", 2, None), ("oidc", 1, "step_up_required"),
                                                ("oidc", 2, None), ("saml", 2, None)])
-def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, aal, expect):
-    """B-82's stated test: manager_min_aal=2, a password-only operator, a write on the phone web app expects 403."""
+def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, aal, expect, override):
+    """B-82's stated test, under W-04: with manager_min_aal=2 alone a write on the phone web app (an everyday
+    function) has no floor; a policy step-up on that function (aal 2) gets the step-up answers."""
     from starlette.applications import Starlette
     from starlette.testclient import TestClient
 
@@ -848,6 +853,14 @@ def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, 
     monkeypatch.setattr(break_glass, "is_active", lambda: False)
     floor = policy._normalize_policy({"sessions": {"manager_min_aal": 2}})
     floor["manager_min_aal"] = 2
+    if override:
+        from filament_kit.enterprise import rbac
+        for path in ("/intake/api/add", "/api/intake/add", "/api/add"):     # whichever form the app matches
+            perm = rbac.route_permission("POST", path)
+            if perm is not None:
+                floor["step_up"][f"{perm[0]}:RW"] = {"aal": 2}
+    else:
+        expect = None
     monkeypatch.setattr(policy, "load_policy", lambda *a, **k: floor)
     tools = SimpleNamespace(cfg=lambda: cfg, sm=SimpleNamespace(get=lambda p: {"id": 1}, find=lambda *a, **k: []),
                             storage_list=lambda: storage.Storage([]), find_spools=lambda *a, **k: {"spools": []})
@@ -873,8 +886,9 @@ def _principal_of(token: str):
 
 
 def test_rf038_hub_page_passes_an_sso_mfa_session_and_refuses_the_others(env):
-    """The Hub page's guard asks `SetupPage._step_up_check` with the session's principal (real minted sessions)."""
-    _set_policy(sessions={"manager_min_aal": 2})
+    """The Hub page's guard asks `SetupPage._step_up_check` with the session's principal (real minted sessions).
+    An everyday write (spools) has no floor; a write on an admin-class function (system.logs) meets admin_min_aal."""
+    _set_policy(sessions={"manager_min_aal": 2, "admin_min_aal": 2})
     check = setup_page.SetupPage._step_up_check
     mfa_tok, _ = enterprise_seal.mint_test_session(_oidc_user("hubmfa"), kind="browser", auth_method="oidc",
                                                    amr=("fed", "mfa"))
@@ -883,18 +897,21 @@ def test_rf038_hub_page_passes_an_sso_mfa_session_and_refuses_the_others(env):
     ldap_u = users.create_user("hubldap", "operator", source="ldap", issuer="ldap:dir.example.test",
                                subject="uid=hubldap,dc=example,dc=test")
     ldap_tok, _ = enterprise_seal.mint_test_session(ldap_u, kind="browser", auth_method="ldap", amr=("pwd",))
-    assert check("PATCH", "/api/spools/1", _principal_of(mfa_tok)) is None
-    assert _sso_refused(check("PATCH", "/api/spools/1", _principal_of(pw_tok)))
-    got = check("PATCH", "/api/spools/1", _principal_of(ldap_tok))
+    for t in (mfa_tok, pw_tok, ldap_tok):
+        assert check("PATCH", "/api/spools/1", _principal_of(t)) is None
+    assert check("POST", "/setup/api/job/log", _principal_of(mfa_tok)) is None
+    assert _sso_refused(check("POST", "/setup/api/job/log", _principal_of(pw_tok)))
+    got = check("POST", "/setup/api/job/log", _principal_of(ldap_tok))
     assert got is not None and got["error"] == "step_up_unavailable", got
 
 
 def test_rf038_client_login_hand_off_carries_the_providers_mfa(env, sm):
     """Android / PC sync: the hand-off code from an SSO browser session gives a client session with the same
-    assurance; under a floor the MFA one writes, the password-only one is refused."""
+    assurance. An everyday write (spools) has no floor, so both write; under admin_min_aal 2 the MFA one meets an
+    admin-class function's floor and the password-only one is asked to sign in again at the provider."""
     from starlette.testclient import TestClient
 
-    _set_policy(sessions={"manager_min_aal": 2})
+    _set_policy(sessions={"manager_min_aal": 2, "admin_min_aal": 2})
     c = TestClient(api.create_app(sm=sm), raise_server_exceptions=False)
     results = {}
     for name, amr in (("clmfa", ("fed", "mfa")), ("clpw", ("fed", "pwd"))):
@@ -904,9 +921,11 @@ def test_rf038_client_login_hand_off_carries_the_providers_mfa(env, sm):
         r = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {out.session_token}"},
                     json={"remaining_weight": 500})
         body = r.json() if r.status_code == 403 else {}
-        results[name] = (out.session["aal"], r.status_code, body.get("error", ""), body.get("options"))
-    assert results["clmfa"][0] == 2 and results["clmfa"][1] != 403, results
-    assert results["clpw"] == (1, 403, "step_up_required", REAUTH), results
+        assert body.get("error") not in ("step_up_required", "step_up_unavailable"), (name, r.text)
+        admin = api._step_up_denied(_principal_of(out.session_token), "POST", "/api/pair")
+        results[name] = (out.session["aal"], (admin or {}).get("error", ""), (admin or {}).get("options"))
+    assert results["clmfa"] == (2, "", None), results
+    assert results["clpw"] == (1, "step_up_required", REAUTH), results
 
 
 def test_rf038_freshness_is_met_only_by_signing_in_again_at_the_provider(env):
