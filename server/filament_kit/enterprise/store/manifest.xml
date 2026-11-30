@@ -343,7 +343,7 @@
   </table>
 
   <table schema="auth" name="attempt_counter" template="capability" vacuum="churn" fillfactor="70" backup="schema-only">
-    <write role="service_w" access="api" functions="attempt_reserve attempt_refund attempt_clear cleanup_expired_flows"/>
+    <write role="service_w" access="api" functions="attempt_reserve attempt_refund attempt_clear account_unlock cleanup_expired_flows"/>
     <write role="helper_w" access="direct" ops="select delete"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_api" ops="select insert update delete" tasks="signin maintenance"/>
@@ -351,6 +351,9 @@
     <task name="maintenance" ops="delete"/>
     <policy name="attempt_counter_api_admin_select" command="select" roles="sw_api" using="(SELECT ctx.is_admin())"/>
     <policy name="attempt_counter_api_admin_delete" command="delete" roles="sw_api" using="(SELECT ctx.is_admin())"/>
+    <!-- a manager's unlock (api.account_unlock, which binds the rows to one non-administrator account it manages) -->
+    <policy name="attempt_counter_api_manager_select" command="select" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
+    <policy name="attempt_counter_api_manager_delete" command="delete" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
   </table>
 
   <table schema="auth" name="attempt" template="capability" vacuum="churn" fillfactor="70" backup="schema-only">
@@ -363,13 +366,16 @@
   </table>
 
   <table schema="auth" name="network_marker" template="capability" backup="schema-only">
-    <write role="service_w" access="api" functions="marker_set marker_delete_prefix cleanup_expired_flows"/>
+    <write role="service_w" access="api" functions="marker_set marker_delete_prefix account_unlock cleanup_expired_flows"/>
     <write role="helper_w" access="direct" ops="select delete"/>
     <read role="service_w" access="api" functions="marker_live"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_api" ops="select insert update delete" tasks="signin maintenance"/>
     <task name="signin"      ops="select insert update delete"/>
     <task name="maintenance" ops="delete"/>
+    <!-- a manager's unlock (api.account_unlock, which binds the rows to one non-administrator account it manages) -->
+    <policy name="network_marker_api_manager_select" command="select" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
+    <policy name="network_marker_api_manager_delete" command="delete" roles="sw_api" using="(SELECT ctx.kind()) = 'user' AND (SELECT ctx.at_least('manager', 'enterprise.users'))"/>
   </table>
 
   <!-- ================================================================ federation (5 tables) -->
@@ -462,6 +468,7 @@
   </table>
 
   <table schema="audit" name="spool_seen" template="audit" backup="data">
+    <column name="written_by" class="internal"/>
     <write role="service_w" access="api" functions="event_append"/>
     <write role="helper_w" access="api" functions="event_append"/>
     <read role="helper_r" access="direct"/>
@@ -498,9 +505,10 @@
     <function schema="ops"   name="new_id"           args="text"              owner="sw_owner" execute="sw_owner sw_mint sw_api sw_helper_w"/>
     <function schema="audit" name="values_ok"        args="text[], text[]"    owner="sw_owner" execute="sw_owner sw_api sw_helper_w"/>
 
-    <!-- Owned by sw_ctx (ctx._mac, ctx._set, ctx._get and the ctx._*_p helpers NEVER granted) -->
+    <!-- Owned by sw_ctx (ctx._mac, ctx._txn, ctx._set, ctx._get and the ctx._*_p helpers NEVER granted) -->
     <function schema="ctx"  name="public_policy"         args=""                                                        owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="_mac"                  args="bytea"                                                   owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_txn"                  args=""                                                        owner="sw_ctx" execute=""/>
     <function schema="ctx"  name="_set"                  args="text, text, text, smallint, text, text, boolean, boolean" owner="sw_ctx" execute=""/>
     <function schema="ctx"  name="_get"                  args=""                                                        owner="sw_ctx" execute=""/>
     <function schema="ctx"  name="_has_p"                args="text[], text, smallint"                                  owner="sw_ctx" execute=""/>
@@ -533,6 +541,7 @@
 
     <!-- Owned by sw_api (ZERO api.* grants to any read role; api.revoked_at sw_service_w only; config_secret_get task directory only) -->
     <function schema="policy" name="role_for_groups"        args="text, text[]"                                                                                                  owner="sw_api" execute="sw_api"/>
+    <function schema="policy" name="federated_aal"          args="text, text[]"                                                                                                  owner="sw_api" execute="sw_api"/>
     <function schema="api"    name="session_from_federated" args="bytea, text, text, text, text, text[], text, timestamptz, inet, text, text, text, text"                        owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="pkce_put_federated"     args="bytea, text, text, text, text, text, text[], text, timestamptz, text, text, text, integer"                     owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="pkce_exchange"          args="bytea, text, text, bytea, inet, text"                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
@@ -555,6 +564,7 @@
     <function schema="api"    name="marker_live"            args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="marker_delete_prefix"   args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin|task:maintenance|admin"/>
     <function schema="api"    name="attempt_clear"          args="text[], text[]"                                                                                                owner="sw_api" execute="sw_service_w" context="admin"/>
+    <function schema="api"    name="account_unlock"         args="text, text[]"                                                                                                  owner="sw_api" execute="sw_service_w" context="manager|admin"/>
     <function schema="api"    name="saml_request_put"       args="text, text, text, integer"                                                                                     owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="saml_request_take"      args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="saml_assertion_claim"   args="text, timestamptz"                                                                                             owner="sw_api" execute="sw_service_w" context="task:signin"/>
@@ -562,6 +572,7 @@
     <function schema="api"    name="oidc_flow_take"         args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="oidc_jti_claim"         args="bytea, timestamptz"                                                                                            owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="signin_account_lookup"  args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="signin_account_by_subject" args="text, text, text"                                                                                              owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="user_upsert_federated"  args="text, text, text, text, text, text, text[]"                                                                    owner="sw_api" execute="sw_service_w" context="task:signin|task:ldap_sync"/>
     <function schema="api"    name="user_touch_login"       args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="sa_disable"             args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="admin|task:maintenance"/>

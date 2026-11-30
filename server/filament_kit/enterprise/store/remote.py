@@ -128,6 +128,24 @@ ROLE_SETTINGS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
 }
 
+# Catalogue functions whose PUBLIC EXECUTE the Enterprise database revokes (render_catalog_acl: bootstrap.sql and the
+# DBA script; render.check_rls_gate refuses a database where a login role still holds one). With them a login role
+# could hold the advisory lock a sign-in function takes, a hard lock on chosen accounts or networks, or fill the disk
+# with large objects.
+CATALOG_REVOKED_FUNCTIONS: tuple[str, ...] = (
+    "pg_advisory_lock", "pg_advisory_lock_shared", "pg_advisory_unlock", "pg_advisory_unlock_shared",
+    "pg_advisory_unlock_all", "pg_advisory_xact_lock", "pg_advisory_xact_lock_shared",
+    "pg_try_advisory_lock", "pg_try_advisory_lock_shared", "pg_try_advisory_xact_lock",
+    "pg_try_advisory_xact_lock_shared",
+    "lo_open", "lo_close", "loread", "lowrite", "lo_lseek", "lo_lseek64", "lo_tell", "lo_tell64",
+    "lo_truncate", "lo_truncate64", "lo_creat", "lo_create", "lo_unlink", "lo_import", "lo_export",
+    "lo_from_bytea", "lo_get", "lo_put",
+)
+# The one given back: a transaction-scoped lock, for auth.session_mint (sw_mint), the api.* functions (sw_api) and the
+# helper's attempt reservation (sw_helper_w). It ends with the transaction, so it is never a hard lock.
+XACT_LOCK_FUNCTION = "pg_catalog.pg_advisory_xact_lock(bigint)"
+XACT_LOCK_ROLE_KEYS: tuple[str, ...] = ("mint", "api", "helper_w")
+
 _PRIVILEGED_ROLE_ATTRS: tuple[str, ...] = (
     "rolsuper",
     "rolcreaterole",
@@ -652,6 +670,36 @@ def _client_cidr(server: Mapping[str, Any]) -> str:
     return "<hub-ip>/32"
 
 
+def render_catalog_acl(roles: Mapping[str, str]) -> list[str]:
+    """The SQL lines, run as a superuser connected to the Enterprise database, that revoke PUBLIC EXECUTE on every
+    overload of CATALOG_REVOKED_FUNCTIONS and give XACT_LOCK_FUNCTION back to XACT_LOCK_ROLE_KEYS' roles.
+    bootstrap.sql carries these lines for the default role names."""
+    names = list(CATALOG_REVOKED_FUNCTIONS)
+    name_lines = [
+        "         " + ", ".join(f"'{n}'" for n in names[i:i + 4]) + ("," if i + 4 < len(names) else "")
+        for i in range(0, len(names), 4)
+    ]
+    grantees = ", ".join(roles[k] for k in XACT_LOCK_ROLE_KEYS)
+    return [
+        "DO $$",
+        "DECLARE",
+        "  f regprocedure;",
+        "BEGIN",
+        "  FOR f IN",
+        "    SELECT p.oid::regprocedure",
+        "      FROM pg_catalog.pg_proc p",
+        "     WHERE p.pronamespace = 'pg_catalog'::regnamespace",
+        "       AND p.proname IN (",
+        *name_lines,
+        "       )",
+        "  LOOP",
+        "    EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);",
+        "  END LOOP;",
+        "END $$;",
+        f"GRANT EXECUTE ON FUNCTION {XACT_LOCK_FUNCTION} TO {grantees};",
+    ]
+
+
 def render_dba_script(cfg: dict[str, Any]) -> str:
     """Render the complete PostgreSQL 16+ DBA setup script for a remote Enterprise database (§7.5).
 
@@ -681,7 +729,8 @@ def render_dba_script(cfg: dict[str, Any]) -> str:
 
     lines: list[str] = [
         "-- Spoolwarden Enterprise remote PostgreSQL 16+ DBA setup script (spec §7.5)",
-        "-- Run as a database superuser against the 'postgres' database (autocommit mode).",
+        "-- Run with psql as a database superuser against the 'postgres' database (autocommit mode);",
+        "-- its last step connects to the Enterprise database.",
         "",
     ]
 
@@ -724,6 +773,13 @@ def render_dba_script(cfg: dict[str, Any]) -> str:
         role = roles[key]
         for setting, value in ROLE_SETTINGS[key]:
             lines.append(f"ALTER ROLE {role} SET {setting} = {value};")
+
+    lines.extend([
+        "",
+        "-- In the Enterprise database itself (psql): no login role may take advisory locks or write large objects.",
+        f"\\connect {dbname}",
+        *render_catalog_acl(roles),
+    ])
 
     login_roles_csv = ",".join(
         roles[k] for k in ("service_r", "service_w", "web_r", "helper_r", "helper_w", "owner", "backup")

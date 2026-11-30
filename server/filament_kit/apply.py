@@ -39,6 +39,8 @@ SETUP_TMPFILES_TEXT = "d /run/filament-kit-setup 0750 root filament-kit -\n"
 DROPIN = "/etc/systemd/system/filament-kit-station.service.d/kit.conf"
 SPOOLMAN_DROPIN = "/etc/systemd/system/spoolman.service.d/kit.conf"
 ENTERPRISE_EGRESS_DROPIN = "/etc/systemd/system/filament-kit.service.d/20-enterprise-egress.conf"
+# the root LDAP sync unit (filament-kit-ldap-sync.service): the directory's addresses only (I8)
+LDAP_SYNC_EGRESS_DROPIN = "/etc/systemd/system/filament-kit-ldap-sync.service.d/20-enterprise-egress.conf"
 # I13 (F-052): every unit that reads or writes enterprise secrets loads the master key as the encrypted credential
 # (enterprise/secrets_store.py) through this drop-in; the backup unit no longer reads the master key (design §11.1),
 # and the root command line decrypts it itself (systemd-creds)
@@ -1275,8 +1277,9 @@ def _egress_lookup_event(failed: list[str], old: str | None) -> None:
 
 def _enterprise_egress_dropin(ex: _Exec, enterprise_on: str | bool) -> None:
     """Write or remove the filament-kit.service outbound egress drop-in from the enterprise policy (apply restarts
-    the service after it)."""
+    the service after it), and the LDAP sync unit's."""
     _write_enterprise_egress(ex, enterprise_on == "on" or enterprise_on is True)
+    _write_ldap_sync_egress(ex, enterprise_on == "on" or enterprise_on is True)
 
 
 def refresh_enterprise_egress(*, run: Callable[[list[str]], None] = run_checked, root: Path = Path("/"),
@@ -1285,8 +1288,13 @@ def refresh_enterprise_egress(*, run: Callable[[list[str]], None] = run_checked,
     """After a policy change or an endpoint's new address: rewrite the egress drop-in and, when it changed, reload
     systemd and restart the kit service (`restart` False: the caller restarts it). True when it changed."""
     ex = _Exec(run, Path("."), Path(root))
-    changed = _write_enterprise_egress(ex, "enterprise" in modules.enabled(config.load()), resolve=resolve,
-                                       discover=discover)
+    on = "enterprise" in modules.enabled(config.load())
+    changed = _write_enterprise_egress(ex, on, resolve=resolve, discover=discover)
+    if _write_ldap_sync_egress(ex, on, resolve=resolve) and not changed:
+        try:
+            ex.cmd(["systemctl", "daemon-reload"])     # the LDAP sync unit is a oneshot: its next run reads it
+        except (subprocess.CalledProcessError, OSError) as e:
+            raise ApplyError(f"LDAP sync egress drop-in: {e}") from e
     if changed:
         try:
             ex.cmd(["systemctl", "daemon-reload"])
@@ -1295,6 +1303,69 @@ def refresh_enterprise_egress(*, run: Callable[[list[str]], None] = run_checked,
         except (subprocess.CalledProcessError, OSError) as e:
             raise ApplyError(f"enterprise egress drop-in: {e}") from e
     return changed
+
+
+def ldap_sync_egress_text(pol: dict, *, resolve: Callable[[str], list[str]] = default_resolve,
+                          keep: list[str] | None = None, extra: list[str] | tuple[str, ...] = ()) -> str | None:
+    """The LDAP sync unit's egress drop-in (I8): the directory's resolved addresses, filtered as the kit service's
+    (`enterprise_egress_text`; ldap3 never uses the proxy), and `extra` (the remote database's pinned address, which
+    root reaches from this unit as from the helper's). None when there is nothing to allow: the unit's own rules stay
+    (loopback and the home network)."""
+    toggles = pol.get("toggles") or {}
+    ldap_only = {"toggles": {"ldap_sso": bool(toggles.get("ldap_sso"))}, "ldap": pol.get("ldap") or {}}
+    failed: list[str] = []
+    text, _notes = enterprise_egress_text(ldap_only, resolve=resolve, keep=keep, failed=failed)
+    addrs = egress_allowed(text)
+    for a in extra:
+        try:
+            net = ipaddress.ip_network(str(a), strict=False)
+        except ValueError:
+            continue
+        if str(net) not in addrs:
+            addrs.append(str(net))
+    if not addrs:
+        return None
+    text = ("[Service]\n"
+            "# Written from the enterprise policy (ldap.url) and the remote database's address. An address that "
+            "changes needs: sudo spoolwarden enterprise egress\n"
+            f"IPAddressAllow={' '.join(addrs)}\n")
+    _check_unit_text(text)
+    return text
+
+
+def _write_ldap_sync_egress(ex: _Exec, enterprise_on: bool, *,
+                            resolve: Callable[[str], list[str]] = default_resolve) -> bool:
+    """Write or remove the LDAP sync unit's egress drop-in; True when the file changed. Enterprise off, or a policy
+    that cannot be read, removes it (fail closed: the unit's own rules stay). The kit service's drop-in already
+    reports lookups and address changes; this one says nothing of its own."""
+    f = _under(ex.root, LDAP_SYNC_EGRESS_DROPIN)
+    old = _read_text(f)
+    text: str | None = None
+    if enterprise_on:
+        from .enterprise import policy
+        try:
+            pol = policy.load_policy()
+        except policy.PolicyError:
+            pol = None
+        if pol is not None:
+            remote = _read_text(_under(ex.root, ENTERPRISE_DB_REMOTE_DROPIN.format(unit="filament-kit-setup@.service")))
+            text = ldap_sync_egress_text(pol, resolve=resolve, keep=egress_allowed(old), extra=egress_allowed(remote))
+    if text is not None:
+        if old == text:
+            return False
+        ex.write(LDAP_SYNC_EGRESS_DROPIN, text.encode("utf-8"), 0o644)
+        return True
+    if old is not None and not ex.dry:
+        f.unlink()
+        return True
+    return False
+
+
+def enterprise_was_on(root: Path = Path("/")) -> bool:
+    """Whether the last apply left Enterprise on. Its database drop-ins are written while it is on and removed by the
+    apply that turns it off, after the events are carried; so with the module off they mark that one apply."""
+    return any(_under(root, tmpl.format(unit=unit)).exists()
+               for unit in ENTERPRISE_DB_UNITS for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN))
 
 
 def enterprise_key_dropin_text() -> str:
@@ -1460,9 +1531,12 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         return
 
     if not on:
+        # only the apply that turns Enterprise off carries the events: a later apply with the module still off
+        # connects to nothing and leaves the file store's chain head as it is
+        was_on = enterprise_was_on(ex.root)
         has_db_xml = cluster.database_xml_path().is_file()
         info = cluster.cluster_info(root=ex.root, run=ex._run)
-        if has_db_xml or info is not None:
+        if was_on and (has_db_xml or info is not None):
             cluster.carry_events_to_files()
         if info is not None:
             ex.ok(["systemctl", "disable", "--now", cluster.cluster_unit(info.major)])

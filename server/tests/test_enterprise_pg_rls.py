@@ -170,7 +170,7 @@ def _seed_session(
         ") VALUES (%s, %s, %s, 'web', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
         "RETURNING id",
         (
-            tok_hash,
+            _sha256(tok_hash),   # stored as sha256 of the presented hash (session_mint), returned as presented
             user_id,
             kind,
             auth_method,
@@ -211,7 +211,7 @@ def _seed_seal(
         ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             session_id,
-            token_hash,
+            _sha256(token_hash),   # the session's stored hash
             user_id,
             fc,
             aal,
@@ -650,7 +650,7 @@ def test_begin_service_account_expiry_owner_subset_and_cidr(pg_role_conn):
                     "INSERT INTO identity.service_account "
                     "(name, token_hash, role_id, owner_id, created_by, expires_at, active) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
-                    (name, th, role_id, owner_id, created_by, expires_at, active),
+                    (name, _sha256(th), role_id, owner_id, created_by, expires_at, active),
                 )
                 sid = str(cur.fetchone()[0])
                 for cidr in cidrs:
@@ -761,9 +761,9 @@ def test_setup_code_task_and_public_policy(pg_role_conn):
                 "  (%s, 'hub', false, %s, %s), "
                 "  (%s, 'hub', true, %s, %s)",
                 (
-                    grant_admin, now, now + timedelta(seconds=45),
-                    grant_noadmin, now, now + timedelta(seconds=45),
-                    grant_exp, now - timedelta(seconds=55), now - timedelta(seconds=5),
+                    _sha256(grant_admin), now, now + timedelta(seconds=45),
+                    _sha256(grant_noadmin), now, now + timedelta(seconds=45),
+                    _sha256(grant_exp), now - timedelta(seconds=55), now - timedelta(seconds=5),
                 ),
             )
 

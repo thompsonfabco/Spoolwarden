@@ -250,6 +250,18 @@
    "|net:a:"
   ]
  },
+ "enterprise/users.py::_clear_account_counters": {
+  "reason": "back-off delay marker prefix (delay:<account>|...), not a federated id",
+  "values": [
+   "|"
+  ]
+ },
+ "enterprise/users.py::_clear_account_counters_in": {
+  "reason": "back-off delay marker prefix (delay:<account>|...), not a federated id",
+  "values": [
+   "|"
+  ]
+ },
  "enterprise/users.py::_device_key": {
   "reason": "lockout counter key (the device's net bucket), not a federated id",
   "values": [

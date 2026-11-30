@@ -184,7 +184,7 @@ def mint_local(
         if not uniq_creds:
             raise ValueError("credential_ids required to seal a session")
         tx.cur.execute(
-            "SELECT idle_s, abs_expires_at FROM auth.session WHERE id = %s",
+            "SELECT idle_s, abs_expires_at, token_hash FROM auth.session WHERE id = %s",
             (session_id,),
         )
         srow = tx.cur.fetchone()
@@ -196,7 +196,7 @@ def mint_local(
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 session_id,
-                h,
+                srow[2],    # the session's stored hash (session_mint), which ctx.begin_user matches the seal on
                 user_id,
                 len(uniq_creds),
                 int(aal),
@@ -493,7 +493,14 @@ def delete_user_sessions(
     *,
     except_session_id: str | None = None,
 ) -> int:
-    """Delete a user's sessions directly as helper_w (noting revocation when revoking all). Handle: HW."""
+    """Delete a user's sessions directly as helper_w (noting revocation when revoking all). Handle: HW.
+
+    Whatever else the account holds that could become a session ends in the same transaction: its unredeemed client
+    hand-off codes (`auth.pkce_code`) and its known-device and known-network markers (`known:<user>|`). Keeping the
+    caller's own session writes no revocation note, so without this a code minted earlier (a stolen browser session's)
+    would still exchange after a password change."""
+    tx.cur.execute("DELETE FROM auth.pkce_code WHERE user_id = %s", (user_id,))
+    tx.cur.execute("DELETE FROM auth.network_marker WHERE starts_with(key, %s)", (f"known:{user_id}|",))
     if except_session_id is not None:
         tx.cur.execute(
             "DELETE FROM auth.session WHERE user_id = %s AND id <> %s",
@@ -549,7 +556,8 @@ def pkce_put_local(
     auth_time: datetime,
     ttl_s: int = 120,
 ) -> None:
-    """Store a helper-minted local PKCE authorization code. Handle: HW."""
+    """Store a helper-minted local PKCE authorization code (as sha256(code_hash), like api.pkce_put_federated).
+    Handle: HW."""
     h = _require_hash32(code_hash, "code_hash")
     at_utc = _require_utc(auth_time, "auth_time")
     if not (1 <= ttl_s <= 120):
@@ -560,7 +568,7 @@ def pkce_put_local(
         "INSERT INTO auth.pkce_code "
         "(code_hash, user_id, client_type, code_challenge, redirect_uri, "
         " auth_method, amr, aal, phishing_resistant, auth_time, expires_at) "
-        "VALUES (%s, %s, %s, %s, %s, 'local', %s, %s, %s, %s, "
+        "VALUES (sha256(%s), %s, %s, %s, %s, 'local', %s, %s, %s, %s, "
         "        statement_timestamp() + make_interval(secs => %s))",
         (
             h,
@@ -593,7 +601,7 @@ def pkce_exchange_local(
 
     tx.cur.execute(
         "DELETE FROM auth.pkce_code pc "
-        "WHERE pc.code_hash = %s "
+        "WHERE pc.code_hash = sha256(%s) "
         "AND EXISTS ("
         "  SELECT 1 FROM ops.process_role pr "
         "  WHERE pr.process = 'helper_w' AND pr.role = pc.minted_by"
@@ -743,26 +751,35 @@ def code_grant_issue(
     admin_level: bool,
     ttl_s: int = 60,
 ) -> datetime:
-    """Issue a short-lived per-request setup-code grant. Handle: HW."""
+    """Issue a short-lived per-request setup-code grant, stored as sha256(ref_hash) (ctx.begin_setup_code hashes the
+    presented one again). Handle: HW."""
     h = _require_hash32(ref_hash, "ref_hash")
     if not (1 <= ttl_s <= 60):
         raise ValueError("ttl_s must be between 1 and 60")
     tx.cur.execute(
         "INSERT INTO auth.code_grant (ref_hash, client, admin_level, created_at, expires_at) "
-        "VALUES (%s, %s, %s, statement_timestamp(), statement_timestamp() + make_interval(secs => %s)) "
+        "VALUES (sha256(%s), %s, %s, statement_timestamp(), statement_timestamp() + make_interval(secs => %s)) "
         "RETURNING expires_at",
         (h, client, bool(admin_level), ttl_s),
     )
     return tx.cur.fetchone()[0]
 
 
-def code_grant_admin_level(tx: Tx, ref_hash: bytes) -> bool:
-    """True when `ref_hash` names a live, unexpired code grant with admin_level = true. Handle: HR / HW."""
+def code_grant_admin_level(tx: Tx, ref_hash: bytes, client: str | None = None) -> bool:
+    """True when `ref_hash` names a live, unexpired code grant with admin_level = true (and, with `client`, one
+    issued to that client). Handle: HR / HW."""
     h = _require_hash32(ref_hash, "ref_hash")
-    tx.cur.execute(
-        "SELECT admin_level FROM auth.code_grant "
-        "WHERE ref_hash = %s AND expires_at > statement_timestamp()",
-        (h,),
-    )
+    if client is None:
+        tx.cur.execute(
+            "SELECT admin_level FROM auth.code_grant "
+            "WHERE ref_hash = sha256(%s) AND expires_at > statement_timestamp()",
+            (h,),
+        )
+    else:
+        tx.cur.execute(
+            "SELECT admin_level FROM auth.code_grant "
+            "WHERE ref_hash = sha256(%s) AND client = %s AND expires_at > statement_timestamp()",
+            (h, client),
+        )
     row = tx.cur.fetchone()
     return bool(row is not None and row[0] is True)

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 from typing import Literal
 
 from . import ldap_auth, policy, service_accounts
@@ -21,6 +20,7 @@ SCIM_PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 
 _ALLOWED_SCIM_SOURCES: frozenset[str] = frozenset({"ldap", "saml", "oidc", "scim"})
 _SCIM_FILTER_ATTRS = {"username": "username", "externalid": "subject"}
+SCIM_ACTOR = {"type": "service", "id": "scim", "name": "SCIM"}
 
 
 class ScimError(ValueError):
@@ -50,10 +50,7 @@ def authenticate_scim(auth_header: str) -> bool:
         return False
     st = _helper_store("checking the SCIM token")
     with st.read.helper() as tx:
-        expected_hash = federation_repo.scim_token_get_hash(tx)
-    if not expected_hash:
-        return False
-    return hmac.compare_digest(_token_sha256(token), expected_hash)
+        return federation_repo.scim_token_matches(tx, _token_sha256(token))
 
 
 def set_scim_token(token: str | None) -> None:
@@ -257,8 +254,27 @@ def get_user_response(user_id: str) -> dict | None:
     return _to_scim_user(user)
 
 
-def create_user_from_scim(payload: dict, source: str | None = None) -> dict:
-    """Provision a federated user from a SCIM 2.0 User payload using separate `issuer` and `subject` columns."""
+def _audit_change(tx: Tx, user: UserRecord, action: str, *, old_role: str = "", client_ip: str = "") -> None:
+    """`enterprise.user_changed` for a SCIM change, queued in the transaction that makes it: committed with the change
+    or not at all, written by the helper's role, with the role before and after and the account's state."""
+    tx.event(
+        "enterprise.user_changed",
+        {"type": "hub", "id": user.id, "name": user.username},
+        SCIM_ACTOR,
+        {
+            "target": user.username,
+            "action": action,
+            "role": user.role_id,
+            "old_role": old_role,
+            "active": "1" if user.active else "0",
+            "ip": client_ip,
+        },
+    )
+
+
+def create_user_from_scim(payload: dict, source: str | None = None, *, client_ip: str = "") -> dict:
+    """Provision a federated user from a SCIM 2.0 User payload using separate `issuer` and `subject` columns. SCIM is
+    then the only source of the account's role (`scim_managed`): a later SSO sign-in keeps it."""
     if not isinstance(payload, dict):
         raise ScimError("SCIM payload must be a JSON object")
     username = str(payload.get("userName") or "").strip()
@@ -294,9 +310,11 @@ def create_user_from_scim(payload: dict, source: str | None = None) -> dict:
                 email=email,
                 role_id=role,
                 active=active,
+                scim_managed=True,
             )
             if not active:
                 created = users_repo.update_user(tx, created.id, active=False, disabled_by="scim")
+            _audit_change(tx, created, "scim_created", client_ip=client_ip)
     except ScimError:
         raise
     except (ConstraintViolation, StoreError, ValueError) as exc:
@@ -305,8 +323,9 @@ def create_user_from_scim(payload: dict, source: str | None = None) -> dict:
     return _to_scim_user(created)
 
 
-def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
-    """Apply SCIM 2.0 `PatchOp` or direct `PUT` updates; DB trigger ends sessions on deactivation or role change."""
+def patch_user_from_scim(user_id: str, payload: dict, *, client_ip: str = "") -> dict | None:
+    """Apply SCIM 2.0 `PatchOp` or direct `PUT` updates; DB trigger ends sessions on deactivation or role change. The
+    account becomes SCIM-managed: its role comes from SCIM only from now on."""
     if not isinstance(payload, dict):
         raise ScimError("SCIM payload must be a JSON object")
 
@@ -418,9 +437,11 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
                 role_id=updates.get("role_id"),
                 active=updates.get("active"),
                 disabled_by=disabled_by,
+                scim_managed=True,
             )
             if deactivated:
                 service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)
+            _audit_change(tx, updated, "scim_updated", old_role=existing.role_id, client_ip=client_ip)
     except ScimError:
         raise
     except (ConstraintViolation, StoreError, ValueError) as exc:
@@ -450,7 +471,7 @@ def _admin_loss(tx: Tx, existing: UserRecord, deactivated: bool, new_role: str |
     return target if lost else None
 
 
-def delete_user_from_scim(user_id: str) -> bool:
+def delete_user_from_scim(user_id: str, *, client_ip: str = "") -> bool:
     """Delete a non-local user account (cascading active sessions); return False if not found or local."""
     st = _helper_store("SCIM provisioning")
     if st.write is None:
@@ -465,6 +486,8 @@ def delete_user_from_scim(user_id: str) -> bool:
             admin_lost = _admin_loss(tx, existing, True, None, deleting=True)
             service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)
             deleted = users_repo.delete_user(tx, user_id)
+            if deleted:
+                _audit_change(tx, existing, "scim_deleted", old_role=existing.role_id, client_ip=client_ip)
     except (ConstraintViolation, StoreError, ValueError) as exc:
         raise ScimError(str(exc)) from exc
     if deleted and admin_lost is not None:

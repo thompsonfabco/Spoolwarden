@@ -87,3 +87,30 @@ SELECT 'CREATE DATABASE spoolwarden OWNER sw_owner ENCODING ''UTF8'' LC_COLLATE 
 ALTER DATABASE spoolwarden SET timezone = 'UTC';
 REVOKE ALL ON DATABASE spoolwarden FROM PUBLIC;
 GRANT CONNECT ON DATABASE spoolwarden TO sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w, sw_backup;
+
+-- In the spoolwarden database itself: no login role may take advisory locks or write large objects
+-- (remote.render_catalog_acl, which renders these same lines into the DBA script).
+\connect spoolwarden
+DO $$
+DECLARE
+  f regprocedure;
+BEGIN
+  FOR f IN
+    SELECT p.oid::regprocedure
+      FROM pg_catalog.pg_proc p
+     WHERE p.pronamespace = 'pg_catalog'::regnamespace
+       AND p.proname IN (
+         'pg_advisory_lock', 'pg_advisory_lock_shared', 'pg_advisory_unlock', 'pg_advisory_unlock_shared',
+         'pg_advisory_unlock_all', 'pg_advisory_xact_lock', 'pg_advisory_xact_lock_shared', 'pg_try_advisory_lock',
+         'pg_try_advisory_lock_shared', 'pg_try_advisory_xact_lock', 'pg_try_advisory_xact_lock_shared', 'lo_open',
+         'lo_close', 'loread', 'lowrite', 'lo_lseek',
+         'lo_lseek64', 'lo_tell', 'lo_tell64', 'lo_truncate',
+         'lo_truncate64', 'lo_creat', 'lo_create', 'lo_unlink',
+         'lo_import', 'lo_export', 'lo_from_bytea', 'lo_get',
+         'lo_put'
+       )
+  LOOP
+    EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) TO sw_mint, sw_api, sw_helper_w;

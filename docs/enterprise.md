@@ -157,6 +157,12 @@ whether a phishing-resistant factor was used (`phishing_resistant`), and `auth_t
   `aal` or freshness window, the Hub returns HTTP `403` with `{"error": "step_up_required", ...}` and the user completes
   an in-session second-factor check through the root helper (`enterprise_factor_step_up`), which can only raise assurance
   upward.
+- Directory and SSO accounts meet the same floors on the Kit API, the Hub page and the phone web app. A SAML or OIDC
+  session is `aal 2` when the identity provider reports a multi-factor method (`amr` `mfa`, `otp`, `hwk`, `swk` or
+  `sc`) or its `acr` / `AuthnContextClassRef` is listed in policy `sso.mfa_contexts`; freshness comes from signing in
+  again at the provider. An LDAP password session is `aal 1`. Short of a floor these accounts get HTTP `403`
+  `{"error": "step_up_unavailable", ...}`. Policy `step_up.directory_exempt` (default `false`) lifts the floors for
+  non-local accounts in these checks; the database's manager and administrator floors still apply to its own views.
 
 ### Restricted sessions
 
@@ -377,7 +383,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 - **The hash chain (unkeyed; SIEM-anchored):** every security event hashes its canonical payload (`sw-event-v2`) with the previous security event's hash inside `api.event_append`. While SIEM forwarding is on, the Hub sends an hourly `siem.anchor` event carrying the chain head (even when idle, as a heartbeat). **Tamper evidence exists only against anchors already held by the SIEM:**
   - Events written **after the newest anchor held by the SIEM** (up to roughly one hour of tail events) are not yet anchored and could be altered by someone with superuser/owner/DBA access without contradicting existing SIEM anchors.
   - **With SIEM forwarding off, no anchors are sent**, so there is no tamper evidence for that period. Because the hash chain is unkeyed, anyone who can rewrite the database (or who controls both the Hub database and the SIEM) can recompute a self-consistent chain. Keep SIEM forwarding on and protect SIEM-stored anchors.
-  - Non-security events (`outside-chain`) are not part of the security chain. Export the trail at any time (even with Enterprise off) with `sudo spoolwarden enterprise audit export`.
+  - Non-security events (`outside-chain`) are not part of the security chain. Export the trail at any time (even with Enterprise off) with `sudo spoolwarden enterprise audit export`, and check it with `sudo spoolwarden enterprise audit verify --anchors FILE`, where FILE holds the `siem.anchor` events (or `head_id`/`head_hash` pairs) the SIEM received.
 - **Effective retention:** `audit_keep_days` is `min(events.keep_days, siem.retention_days if > 0)` (capped at 3,650 days) with an **Enterprise floor of 365 days**. Lower base-install `events.keep_days` values are automatically raised to 365 while Enterprise is on (with a notice), and `siem.retention_days` values of `1`–`364` are refused while Enterprise is on (`0` follows `events.keep_days`, default 400). Retention drops whole monthly partitions (`DETACH PARTITION` + `DROP TABLE`) in a single transaction, recording an anchor in `audit.prune_log` and `audit.pruned`, and refuses to drop any partition whose highest event ID has not yet been delivered to an active SIEM target.
 
 ---
@@ -483,6 +489,7 @@ database is back.
 - **Works without the database:** `emergency-unlock`, `disable-login`, `break-glass clear`, `setup-code [--new]`, `trust ...`, `enterprise setup-code-fallback on|off`, `enterprise key-mode`, `enterprise key-export`, and `enterprise db status|start|restore|upgrade`.
 - **Refused while the database is unreachable:** `reset-password`, `reset-mfa`, `create-admin`, `mfa-enrol-code`, `rotate-master-key`, `key-import`, and `enable-local-accounts`.
 - **Per-host scope:** `break-glass.xml` lives on the local filesystem. If you later run multiple Hub instances against one database, break-glass must be enabled and cleared on each Hub host individually.
+- **Network controls stay on:** every policy save also writes `/etc/filament-kit/enterprise/network-lkg.xml` (`root:filament-kit` `0640`, never in a backup) with `mtls_enabled`, the admin allow-list and the trusted proxies. While PostgreSQL is unreachable the Hub uses that last known network policy, not the built-in defaults; with no such file and `mtls_ca.pem` present, client certificates are required. To drop them for the outage, run `sudo spoolwarden enterprise break-glass --network-open` (root only, audited); `break-glass clear` ends it.
 
 ### Audit spools during outages
 
@@ -530,6 +537,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
 | `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
 | `enterprise audit export` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
+| `enterprise audit verify [--anchors FILE]` | Verifies the whole kept hash chain against the chain heads the SIEM received in FILE (every `siem.anchor` event the SIEM holds, or `head_id`/`head_hash` with the SIEM's time). Prefer `received_at`, the SIEM's own receipt time (when present only it is used), over `at`, the time in the forwarded event; a time later than the verification time plus one day, or earlier than the time of an anchor with a lower id, is not used. Exit 0: verified; exit 1: any mismatch. The SIEM's anchors and their times are the authority: a prune counts only once an anchor covers it, and may have removed an anchored event only if, by the SIEM's time, that anchor was older than the retention period. **Without `--anchors` the command still exits 0 for a consistent chain but warns that the start of the chain is unproven** (the oldest events, or the whole trail, could have been removed with a forged prune). Checking a partial export (`audit export --since`) on its own can report a false failure at an `audit.chain_merge` whose base event lies before the export; this command checks the whole trail and has no such false failure |
 | `enterprise create-admin <name>` | Creates a local administrator (password prompted twice) |
 | `enterprise reset-password <user>` | Sets a local user's password |
 | `enterprise reset-mfa <user>` | Clears a local user's second-factor credentials |
@@ -537,6 +545,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise disable-login` | Writes `break-glass.xml` (`login="off"`) to pause multi-user login |
 | `enterprise emergency-unlock` | Writes `break-glass.xml`, and if DB is reachable revokes all sessions/seals and clears lockouts |
 | `enterprise break-glass clear` | Removes `break-glass.xml` to resume normal login enforcement |
+| `enterprise break-glass --network-open` | Writes `break-glass.xml` (`login="off"`, `network="open"`): while the database is unreachable, no client certificates, admin allow-list or trusted proxies |
 | `enterprise enable-local-accounts` | Turns local sign-in back on |
 | `enterprise setup-code-fallback on\|off` | Allows or stops the setup code from standing in for an admin login |
 | `enterprise revoke-all-sessions` | Ends every session and every root seal |

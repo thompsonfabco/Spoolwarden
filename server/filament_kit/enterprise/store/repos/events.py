@@ -225,6 +225,7 @@ def _event_select_exprs(cols: set[str]):
         ("chain_version", "2::smallint"),
         ("prev_hash", "NULL::bytea"),
         ("hash", "NULL::bytea"),
+        ("written_by", "NULL::name"),
     )
     exprs = []
     for name, fallback in specs:
@@ -259,6 +260,7 @@ def _row_to_event_record(row: tuple[Any, ...]) -> EventRecord:
         chain_version=int(row[18]),
         prev_hash=_to_bytes_opt(row[19]),
         hash=_to_bytes_opt(row[20]),
+        written_by=str(row[21]) if row[21] is not None else None,
     )
 
 
@@ -457,6 +459,30 @@ def chain_head(tx: Tx) -> ChainHeadRecord:
         pruned_below=int(row[3]),
         pruned_anchor_hash=_to_bytes_opt(row[4]),
     )
+
+
+def prune_log_entries(tx: Tx) -> list[tuple[datetime, str, int]]:
+    """Every `audit.prune_log` row as `(at, partition_name, below_id)`, oldest first: what a verifier matches against
+    the chained `audit.pruned` events."""
+    from psycopg import sql
+
+    schema, table = _resolve_relation(tx, "audit", "prune_log")
+    stmt = (
+        sql.SQL("SELECT at, partition_name, below_id FROM ")
+        + sql.Identifier(schema, table)
+        + sql.SQL(" ORDER BY id")
+    )
+    tx.cur.execute(stmt)
+    return [(_to_utc_dt(r[0]), str(r[1]), int(r[2])) for r in tx.cur.fetchall()]
+
+
+def chain_starts(tx: Tx) -> dict[str, int]:
+    """`audit.chain_start` as `{kind: from_id}`: below it an unhashed event of that kind is outside the chain."""
+    from psycopg import sql
+
+    schema, table = _resolve_relation(tx, "audit", "chain_start")
+    tx.cur.execute(sql.SQL("SELECT kind, from_id FROM ") + sql.Identifier(schema, table))
+    return {str(r[0]): int(r[1]) for r in tx.cur.fetchall()}
 
 
 def conditions(tx: Tx) -> list[ConditionRecord]:

@@ -641,7 +641,8 @@ def routes(page) -> list[tuple]:
         pol_arg = body.get("policy")
         sections_arg = {
             k: body[k]
-            for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")
+            for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up",
+                      "sso")
             if k in body and body[k] is not None
         }
         if toggles is None and pol_arg is None and not sections_arg:
@@ -809,7 +810,27 @@ def routes(page) -> list[tuple]:
         def _revoke(tx):
             sessions.revoke_user_sessions(uid, tx=tx)
             if hasattr(users, "clear_user_fails"):
-                users.clear_user_fails(uid, tx=tx)
+                if tx is not None:
+                    users.clear_user_fails(uid, tx=tx)
+                    return
+                # a signed-in Enterprise user: the unlock runs in that user's own transaction, as its rows allow
+                import hashlib
+                from ..enterprise import store as ent_store
+                from ..enterprise.store.errors import PermissionDenied
+                tok = request.cookies.get(SESSION_COOKIE) or ""
+                try:
+                    # the target as this caller reads it (its name and directory subject: the write context reads
+                    # no account views)
+                    account = users.get_user(uid, session_token=tok)
+                    with ent_store.get("service").write.user(hashlib.sha256(tok.encode("utf-8")).digest()) as (
+                        utx, _row,
+                    ):
+                        users.clear_user_fails(uid, tx=utx, account=account)
+                except PermissionDenied:
+                    # the database lets an administrator, or a manager for a non-administrator account it manages,
+                    # clear lockout counters: for anyone else the password is changed and the account stays locked
+                    # until one of them (or root) unlocks it
+                    log.warning("enterprise user %s: password changed; unlock refused for this caller's role", uid)
 
         await page.code_tx(request, _revoke)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "password_changed", "role": ""})
@@ -1980,6 +2001,7 @@ def routes(page) -> list[tuple]:
 
 _FORBIDDEN_PROOF_KEYS = frozenset({
     "jwks_override", "ca_pem", "client_secret", "bind_pw", "opener", "before_bind", "enterprise_session",
+    "cookie_nonce",
 })
 
 
@@ -2767,11 +2789,7 @@ def _auth_endpoints(page) -> list[tuple]:
             return signin.continue_step(
                 cookie_nonce,
                 "saml",
-                {
-                    "saml_response": saml_response.strip(),
-                    "relay_state": relay_state,
-                    "cookie_nonce": str(ui_meta.get("request_id") or cookie_nonce),
-                },
+                {"saml_response": saml_response.strip(), "relay_state": relay_state},
                 ctx,
             )
 
@@ -3349,7 +3367,9 @@ def _auth_endpoints(page) -> list[tuple]:
             )
             return signin.continue_step(pending_ref, provider_id, proof, ctx)
 
-        outcome = await _gated(request, pkce_params, _run, pending_ref=pending_ref)
+        # a first factor on a sign-in begun without a name waits in the gate of the account its proof names
+        typed = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
+        outcome = await _gated(request, pkce_params, _run, username=typed, pending_ref=pending_ref)
         if outcome is None:
             return _gate_full_reply(_LOGIN_REFUSED)
         return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)
@@ -3572,14 +3592,17 @@ def auth_routes(page) -> list[Route]:
         """The SCIM bearer token's requests, sent to the root helper (`enterprise_scim_op`): the token hash and the
         account rows are the helper role's (design 4.2), never read or written by the kit server itself."""
 
-        def __init__(self, auth: str) -> None:
+        def __init__(self, auth: str, client: str = "") -> None:
             self.auth = auth
+            self.client = client
 
         def ask(self, action: str, **fields) -> dict:
             import json
             from ..enterprise.auth import helper_client
             from ..setup_helper import MAX_REQUEST
             req = {"op": "enterprise_scim_op", "auth": self.auth, "action": action, **fields}
+            if self.client:
+                req["client"] = self.client     # the address the helper records with the change it makes
             if len(json.dumps(req)) + 64 > MAX_REQUEST:     # helper_client encodes it the same way (ASCII escapes)
                 raise helper_client.HelperRefused(413, "request too large")
             return helper_client.call("enterprise_scim_op", {k: v for k, v in req.items() if k != "op"})
@@ -3607,7 +3630,7 @@ def auth_routes(page) -> list[Route]:
                 return JSONResponse({"detail": "admin_ip_denied"}, 403)
             if not (pol.get("toggles") or {}).get("scim_enabled"):
                 return JSONResponse({"detail": "SCIM is disabled"}, 404)
-            helper = _ScimHelper(request.headers.get("authorization", ""))
+            helper = _ScimHelper(request.headers.get("authorization", ""), page._client_key(request))
             try:
                 await anyio.to_thread.run_sync(lambda: helper.ask("auth"))
             except HelperRefused as e:
@@ -3682,12 +3705,7 @@ def auth_routes(page) -> list[Route]:
                 return JSONResponse({"detail": e.error}, 400)
             created = r.get("user") or {}
             target = str(created.get("userName") or created.get("id") or "")
-            _emit(
-                "enterprise.user_changed",
-                {"type": "hub", "id": target},
-                {"target": target, "action": "scim_created", "role": ""},
-                actor=_SCIM_ACTOR,
-            )
+            # enterprise.user_changed is the helper's, written with the change (scim._audit_change)
             page.audit(request, f"SCIM created user {target}")
             return JSONResponse(created, status_code=201)
         except Refused as e:
@@ -3724,12 +3742,6 @@ def auth_routes(page) -> list[Route]:
                 if not r.get("deleted"):
                     return JSONResponse({"detail": "Not found"}, 404)
                 await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-                _emit(
-                    "enterprise.user_changed",
-                    {"type": "hub", "id": uid},
-                    {"target": uid, "action": "scim_deleted", "role": ""},
-                    actor=_SCIM_ACTOR,
-                )
                 page.audit(request, f"SCIM deleted user {uid}")
                 return Response(status_code=204)
             try:
@@ -3752,12 +3764,6 @@ def auth_routes(page) -> list[Route]:
                 return JSONResponse({"detail": "Not found"}, 404)
             if updated.get("active") is False or r.get("role_changed") is True:
                 await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-            _emit(
-                "enterprise.user_changed",
-                {"type": "hub", "id": uid},
-                {"target": uid, "action": "scim_updated", "role": ""},
-                actor=_SCIM_ACTOR,
-            )
             page.audit(request, f"SCIM updated user {uid}")
             return JSONResponse(updated, status_code=200)
         except Refused as e:

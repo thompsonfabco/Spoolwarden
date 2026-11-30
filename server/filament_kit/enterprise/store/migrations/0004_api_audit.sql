@@ -88,10 +88,23 @@ DECLARE
   v_cond_state text;
   v_names text[];
   v_values text[];
+  v_helper boolean;
 BEGIN
   SELECT * INTO k FROM audit.kind WHERE name = p_kind;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'unknown event kind' USING ERRCODE = '22023';
+  END IF;
+
+  -- the writer is the login role (session_user), never what the caller says: the owner's own kinds (chain merges,
+  -- prunes, restores) are never appended here, root's kinds and the command line's actor only by the root helper
+  v_helper := EXISTS (
+    SELECT 1 FROM ops.process_role pr WHERE pr.process = 'helper_w' AND pr.role = session_user
+  ) OR (
+    NOT EXISTS (SELECT 1 FROM ops.process_role pr WHERE pr.process = 'helper_w')
+    AND session_user = 'sw_helper_w'
+  );
+  IF k.writer = 'owner' OR (k.writer = 'helper' AND NOT v_helper) THEN
+    RAISE EXCEPTION 'event kind not permitted for this writer' USING ERRCODE = '42501';
   END IF;
 
   IF p_subject IS NULL OR cardinality(p_subject) < 1 OR p_subject[1] IS NULL OR p_subject[1] = '' THEN
@@ -102,17 +115,43 @@ BEGIN
     RAISE EXCEPTION 'bad actor' USING ERRCODE = '22023';
   END IF;
 
+  -- an actor type is one lower-case word, so 'CLI', 'cli ' or 'Cli' cannot pass for a different one
+  IF p_actor[1] !~ '^[a-z][a-z_]{0,31}$' THEN
+    RAISE EXCEPTION 'bad actor' USING ERRCODE = '22023';
+  END IF;
+
+  IF p_actor[1] = 'cli' AND NOT v_helper THEN
+    RAISE EXCEPTION 'actor not permitted for this writer' USING ERRCODE = '42501';
+  END IF;
+
+  -- the hashed time stays in a range every reader formats the same way
+  IF p_at IS NOT NULL
+     AND (p_at < timestamptz '2000-01-01 00:00:00+00' OR p_at > statement_timestamp() + interval '1 day') THEN
+    RAISE EXCEPTION 'bad event time' USING ERRCODE = '22023';
+  END IF;
+
   IF p_condition IS NOT NULL THEN
     IF cardinality(p_condition) <> 2
        OR p_condition[1] IS NULL OR p_condition[1] = ''
        OR p_condition[2] NOT IN ('raised', 'cleared') THEN
       RAISE EXCEPTION 'bad condition' USING ERRCODE = '22023';
     END IF;
+    -- a kind raises or clears only the conditions of its own base (condition.cleared: any key, clearing only)
+    IF k.condition IS NULL
+       OR (p_condition[2] = 'raised' AND k.condition <> 'raises')
+       OR (p_condition[2] = 'cleared' AND k.condition <> 'clears')
+       OR (k.condition_base IS NOT NULL
+           AND p_condition[1] <> k.condition_base
+           AND left(p_condition[1], length(k.condition_base) + 1) <> k.condition_base || ':') THEN
+      RAISE EXCEPTION 'condition not owned by this kind' USING ERRCODE = '22023';
+    END IF;
     v_cond_key := p_condition[1];
     v_cond_state := p_condition[2];
   END IF;
 
-  IF p_spool_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id) THEN
+  IF p_spool_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id AND written_by = session_user
+  ) THEN
     RETURN NULL;
   END IF;
 
@@ -128,7 +167,9 @@ BEGIN
 
   SELECT * INTO h FROM audit.chain_head FOR UPDATE;
 
-  IF p_spool_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id) THEN
+  IF p_spool_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id AND written_by = session_user
+  ) THEN
     RETURN NULL;
   END IF;
 
@@ -223,6 +264,10 @@ CREATE FUNCTION api.siem_target_update(
 ) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_head bigint;
+  v_cur bigint;
+  v_last bigint;
 BEGIN
   IF coalesce((SELECT ctx.task()), '') NOT IN ('siem', 'maintenance') THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
@@ -239,12 +284,27 @@ BEGIN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
+  -- The cursor names an event the store holds or held: never past the newest id.
+  SELECT h.last_id INTO v_head FROM audit.chain_head h;
+  IF p_last_id > coalesce(v_head, 0) THEN
+    RAISE EXCEPTION 'cursor past the newest event' USING ERRCODE = '22023';
+  END IF;
+
+  -- It only moves forward, so retention is never held back by a cursor moved behind what was delivered. The one
+  -- way back: a cursor past the newest id (another store's, after a restore) starts again where the forwarder says.
+  SELECT t.last_id INTO v_cur FROM audit.siem_target t WHERE t.target = p_target FOR UPDATE;
+  IF v_cur IS NOT NULL AND v_cur <= coalesce(v_head, 0) THEN
+    v_last := greatest(p_last_id, v_cur);
+  ELSE
+    v_last := p_last_id;
+  END IF;
+
   INSERT INTO audit.siem_target (
     target, last_id, failures, gaps,
     anchored_at, anchor_event_id, retry_at,
     stuck_id, stuck_n, last_error, updated_at
   ) VALUES (
-    p_target, p_last_id, p_failures, p_gaps,
+    p_target, v_last, p_failures, p_gaps,
     p_anchored_at, p_anchor_event_id, p_retry_at,
     p_stuck_id, p_stuck_n, left(coalesce(p_last_error, ''), 300), statement_timestamp()
   )

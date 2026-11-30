@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import ipaddress
+import logging
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -16,6 +17,7 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from .. import config, safe_fs
+from .ldap_auth import ID_ATTRIBUTE_DEFAULT
 
 
 class PolicyError(ValueError):
@@ -42,6 +44,9 @@ TOGGLE_KEYS = (
     "mtls_enabled",
     "admins_local_only",
 )
+
+# The upper bound of sessions.root_op_max_age_s (a day): a longer window would make the check meaningless.
+ROOT_OP_MAX_AGE_LIMIT_S = 86400
 
 # LDAP sync runs by default once LDAP is configured (the scheduler pass checks every user
 # whenever ldap_sso is on and this is above 0). One place to change the default.
@@ -72,7 +77,10 @@ DEFAULTS: dict = {
         "scim_enabled": False,
         "acme_enabled": False,
         "mtls_enabled": False,
-        "admins_local_only": False,
+        # on for every new policy: an administrator is a local account (`create-admin` makes the first one), so a
+        # compromised service cannot mint a directory or SSO administrator's session; turned off on the Hub page or
+        # the command line, with the existing lock-out checks
+        "admins_local_only": True,
     },
     "sessions": {
         "browser_idle_s": 28800,
@@ -84,6 +92,11 @@ DEFAULTS: dict = {
         "sso_client_abs_s": 7776000,
         "manager_min_aal": 1,
         "admin_min_aal": 1,
+        # how recent (seconds) the factor behind a sealed session must be for the root helper's security-critical
+        # ops (setup_helper._needs_fresh_proof); 0 turns that check off
+        "root_op_max_age_s": 900,
+        # the auditor tier's floor (security events): 1 changes nothing; a task `siem` context is exempt
+        "auditor_min_aal": 1,
     },
     "password": {
         "min_length": 12,
@@ -109,6 +122,7 @@ DEFAULTS: dict = {
         "default_role": "viewer",
         "jit_provision": True,
         "verify_tls": True,
+        "id_attribute": ID_ATTRIBUTE_DEFAULT,
     },
     "saml": {
         "sp_base_url": "",
@@ -157,6 +171,15 @@ DEFAULTS: dict = {
         "trusted_proxies": [],
         "admin_allowlist": [],
         "egress_proxy": "",
+    },
+    # step-up for directory and SSO accounts: an LDAP password session meets no floor above 1; `directory_exempt`
+    # lifts the floors and freshness for every non-local account (the documented off switch)
+    "step_up": {
+        "directory_exempt": False,
+    },
+    # SSO assurance: an identity provider's acr / AuthnContextClassRef in `mfa_contexts` counts as multi-factor
+    "sso": {
+        "mfa_contexts": [],
     },
     "devices": {
         "legacy_role": "device",
@@ -318,6 +341,18 @@ def _normalize_str_list(raw_list: object) -> list[str]:
     return [str(v).strip() for v in raw_list if v is not None and str(v).strip()]
 
 
+_ID_ATTRIBUTE_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
+
+
+def _parse_id_attribute(raw: object) -> str:
+    """`ldap.id_attribute`: `auto`, `dn` (the off switch: accounts keyed on the DN) or one attribute name; anything
+    else is the default, never a filter fragment."""
+    text = str(raw or "").strip()
+    if text.lower() in ("auto", "dn"):
+        return text.lower()
+    return text if _ID_ATTRIBUTE_RE.fullmatch(text) else ID_ATTRIBUTE_DEFAULT
+
+
 def _normalize_policy(data: dict | None) -> dict:
     out = copy.deepcopy(DEFAULTS)
     if not isinstance(data, dict):
@@ -333,8 +368,10 @@ def _normalize_policy(data: dict | None) -> dict:
     if isinstance(raw_sessions, dict):
         for key, default in DEFAULTS["sessions"].items():
             if key in raw_sessions:
-                if key in ("manager_min_aal", "admin_min_aal"):
+                if key in ("manager_min_aal", "admin_min_aal", "auditor_min_aal"):
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=3)
+                elif key == "root_op_max_age_s":
+                    out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=0, maximum=ROOT_OP_MAX_AGE_LIMIT_S)
                 elif key == "max_sessions_per_user":
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=1000)
                 else:
@@ -357,6 +394,8 @@ def _normalize_policy(data: dict | None) -> dict:
         for key in ("url", "bind_dn", "base_dn", "user_filter", "group_attr", "default_role"):
             if key in raw_ldap and raw_ldap[key] is not None:
                 out["ldap"][key] = str(raw_ldap[key])
+        if "id_attribute" in raw_ldap:
+            out["ldap"]["id_attribute"] = _parse_id_attribute(raw_ldap["id_attribute"])
         for key in ("starttls", "jit_provision", "verify_tls", "nested_groups"):
             if key in raw_ldap:
                 out["ldap"][key] = _parse_bool(raw_ldap[key], out["ldap"][key])
@@ -454,6 +493,14 @@ def _normalize_policy(data: dict | None) -> dict:
                 raise PolicyError(f"Invalid network.egress_proxy: {exc}") from exc
             out["network"]["egress_proxy"] = "" if proxy is None else str(raw_net["egress_proxy"]).strip()
 
+    raw_step = data.get("step_up")
+    if isinstance(raw_step, dict) and "directory_exempt" in raw_step:
+        out["step_up"]["directory_exempt"] = _parse_bool(raw_step["directory_exempt"], False)
+
+    raw_sso = data.get("sso")
+    if isinstance(raw_sso, dict) and "mfa_contexts" in raw_sso:
+        out["sso"]["mfa_contexts"] = [c[:256] for c in _normalize_str_list(raw_sso["mfa_contexts"])][:32]
+
     raw_dev = data.get("devices")
     if isinstance(raw_dev, dict):
         for key in DEVICE_ROLE_KEYS:
@@ -527,7 +574,7 @@ def _parse_xml(raw: bytes | str) -> dict:
     if ldap_el is not None:
         for key in (
             "url", "starttls", "bind_dn", "base_dn", "user_filter", "group_attr",
-            "nested_groups", "sync_interval_s", "default_role", "jit_provision", "verify_tls",
+            "nested_groups", "sync_interval_s", "default_role", "jit_provision", "verify_tls", "id_attribute",
         ):
             if key in ldap_el.attrib:
                 data["ldap"][key] = ldap_el.attrib[key]
@@ -614,6 +661,18 @@ def _parse_xml(raw: bytes | str) -> dict:
         if proxy_el is not None:
             data["network"]["egress_proxy"] = (proxy_el.text or "").strip()
 
+    step_el = root.find("step_up")
+    if step_el is not None and "directory_exempt" in step_el.attrib:
+        data["step_up"] = {"directory_exempt": step_el.attrib["directory_exempt"]}
+
+    sso_el = root.find("sso")
+    if sso_el is not None:
+        ctx_el = sso_el.find("mfa_contexts")
+        if ctx_el is not None:
+            data["sso"] = {
+                "mfa_contexts": [e.text.strip() for e in ctx_el.findall("entry") if e.text and e.text.strip()]
+            }
+
     dev_el = root.find("devices")
     if dev_el is not None:
         data["devices"] = {key: dev_el.attrib[key] for key in DEVICE_ROLE_KEYS if key in dev_el.attrib}
@@ -655,7 +714,9 @@ def _render_xml(pol: dict) -> bytes:
         f'sso_client_sliding_s={quoteattr(str(int(s["sso_client_sliding_s"])))} '
         f'sso_client_abs_s={quoteattr(str(int(s["sso_client_abs_s"])))} '
         f'manager_min_aal={quoteattr(str(int(s.get("manager_min_aal", 1))))} '
-        f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 1))))}/>'
+        f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 1))))} '
+        f'root_op_max_age_s={quoteattr(str(int(s.get("root_op_max_age_s", DEFAULTS["sessions"]["root_op_max_age_s"]))))} '
+        f'auditor_min_aal={quoteattr(str(int(s.get("auditor_min_aal", 1))))}/>'
     )
 
     p = pol["password"]
@@ -682,7 +743,8 @@ def _render_xml(pol: dict) -> bytes:
         f'sync_interval_s={quoteattr(str(int(ld["sync_interval_s"])))} '
         f'default_role={quoteattr(_strip_ctrl(ld["default_role"]))} '
         f'jit_provision={quoteattr("true" if ld["jit_provision"] else "false")} '
-        f'verify_tls={quoteattr("true" if ld["verify_tls"] else "false")}>'
+        f'verify_tls={quoteattr("true" if ld["verify_tls"] else "false")} '
+        f'id_attribute={quoteattr(_strip_ctrl(ld.get("id_attribute") or ID_ATTRIBUTE_DEFAULT))}>'
     )
     lines.append("    <group_map>")
     for grp, role in ld.get("group_map", {}).items():
@@ -768,6 +830,15 @@ def _render_xml(pol: dict) -> bytes:
         lines.append(f"    <egress_proxy>{escape(_strip_ctrl(nw['egress_proxy']))}</egress_proxy>")
     lines.append("  </network>")
 
+    su = pol.get("step_up") or DEFAULTS["step_up"]
+    lines.append(f'  <step_up directory_exempt={quoteattr("true" if su.get("directory_exempt") else "false")}/>')
+    lines.append("  <sso>")
+    lines.append("    <mfa_contexts>")
+    for val in (pol.get("sso") or {}).get("mfa_contexts", []):
+        lines.append(f"      <entry>{escape(_strip_ctrl(val))}</entry>")
+    lines.append("    </mfa_contexts>")
+    lines.append("  </sso>")
+
     dv = pol.get("devices") or DEFAULTS["devices"]
     lines.append(
         "  <devices "
@@ -801,6 +872,7 @@ def _extract_pg_rows(pol: dict) -> tuple[dict[str, Any], list[dict[str, Any]], l
         "max_sessions_per_user": int(pol["sessions"]["max_sessions_per_user"]),
         "manager_min_aal": int(pol["sessions"].get("manager_min_aal", 1)),
         "admin_min_aal": int(pol["sessions"].get("admin_min_aal", 1)),
+        "auditor_min_aal": int(pol["sessions"].get("auditor_min_aal", 1)),
         "audit_keep_days": int(keep_days),
     }
 
@@ -861,6 +933,52 @@ def _apply_break_glass_toggles(toggles: dict[str, bool]) -> dict[str, bool]:
     return break_glass.overlay_toggles(dict(toggles))
 
 
+def _outage_toggles() -> dict[str, bool]:
+    """The toggles while the store is unavailable under break-glass: the defaults with login and RBAC overlaid off,
+    and `mtls_enabled` from the last known network policy (store/network_lkg.py), never the default's off."""
+    from .store import network_lkg
+
+    base = dict(DEFAULTS["toggles"])
+    base["mtls_enabled"] = bool(network_lkg.fallback()["mtls_enabled"])
+    return _apply_break_glass_toggles(base)
+
+
+def network_policy(*, tx: Any = None) -> dict:
+    """The network controls in force: {"mtls_enabled", "admin_allowlist", "trusted_proxies"}. From the current policy;
+    while the store is unavailable, from the last known network policy (store/network_lkg.fallback)."""
+    from .store import network_lkg
+    from .store.errors import StoreUnavailable
+
+    try:
+        pol = load_policy(tx=tx, apply_break_glass=False)
+    except StoreUnavailable:
+        return network_lkg.fallback()
+    return network_lkg.from_policy(pol)
+
+
+_network_generation = 0      # counts this process's policy saves: a reader caching the network controls rereads
+
+
+def network_generation() -> int:
+    """How many policy saves this process made (setup_page's trusted-proxy cache rereads when it changes)."""
+    return _network_generation
+
+
+def remember_network_policy(pol: dict) -> None:
+    """Root, after a policy save: write its network controls to network-lkg.xml for an outage. A failure is logged
+    and leaves the previous file; the policy save itself stands."""
+    from .store import network_lkg
+
+    global _network_generation
+    _network_generation += 1
+    try:
+        network_lkg.write(pol)
+    except OSError as exc:
+        logging.getLogger("filament_kit.enterprise.policy").warning(
+            "could not write the last known network policy: %s", exc
+        )
+
+
 def public_policy(*, read: Any = None, apply_break_glass: bool = True) -> Any:
     """Pre-sign-in policy read via `ctx.public_policy()` (version, toggles_on, admins_local_only, active_admin_exists)."""
     from . import store
@@ -876,7 +994,7 @@ def public_policy(*, read: Any = None, apply_break_glass: bool = True) -> Any:
         row = policy_repo.public_policy(read)
     except StoreUnavailable:
         if apply_break_glass and break_glass.is_active():
-            overlaid = break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+            overlaid = _outage_toggles()
             return PublicPolicyRow(
                 version=0,
                 toggles_on=frozenset(k for k, on in overlaid.items() if on),
@@ -983,9 +1101,12 @@ def save_policy(
         return pol
 
     if tx is not None:
-        return _run(tx)
-    with store.get("helper").write.helper() as wtx:
-        return _run(wtx)
+        saved = _run(tx)
+    else:
+        with store.get("helper").write.helper() as wtx:
+            saved = _run(wtx)
+    remember_network_policy(saved)
+    return saved
 
 
 def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, bool]:
@@ -999,13 +1120,13 @@ def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, 
             return {key: bool(pol["toggles"].get(key, DEFAULTS["toggles"][key])) for key in TOGGLE_KEYS}
         except StoreUnavailable:
             if apply_break_glass and break_glass.is_active():
-                return break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+                return _outage_toggles()
             raise
     try:
         pub = public_policy(apply_break_glass=apply_break_glass)
     except StoreUnavailable:
         if apply_break_glass and break_glass.is_active():
-            return break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+            return _outage_toggles()
         raise
     out = {key: (key in pub.toggles_on) for key in TOGGLE_KEYS}
     out["admins_local_only"] = bool(pub.admins_local_only)

@@ -184,15 +184,8 @@ def routes(page) -> list[tuple]:
                     pol = await anyio.to_thread.run_sync(policy.load_policy)
                     step_up = await anyio.to_thread.run_sync(signin.step_up_requirement, fn_key, rbac.RW, principal, pol)
                     if step_up is not None:
-                        raise Refused(
-                            403,
-                            "step_up_required",
-                            code="step_up_required",
-                            required_aal=int(step_up.get("required_aal", 2)),
-                            max_age_s=int(step_up.get("max_age_s", 0)),
-                            pending_ref=str(step_up.get("pending_ref", "")),
-                            options=list(step_up.get("options") or []),
-                        )
+                        su_body = signin.step_up_body(step_up)
+                        raise Refused(403, su_body.pop("error"), **su_body)
         req = {"op": "job", "code": body.get("code", ""), "name": name}
         if name == "restore":           # the typed word and the hash shown, checked by the helper
             req["confirm"] = body.get("confirm")

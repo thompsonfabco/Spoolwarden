@@ -75,11 +75,31 @@ def marker_delete_prefix(tx: Tx, prefix: str) -> int:
 
 def attempt_clear(tx: Tx, keys: list[str], prefixes: list[str] | None = None) -> int:
     """Delete one account's attempt counters, by exact key or account-scoped prefix, via api.attempt_clear
-    (administrator context only). Handle: W."""
+    (administrator context only), or directly as helper_w (root's unlock). Handle: W / HW."""
+    if _is_helper_writer(tx):
+        removed = 0
+        if keys:
+            tx.cur.execute("DELETE FROM auth.attempt_counter WHERE key = ANY (%s::text[])", (list(keys),))
+            removed += int(tx.cur.rowcount)
+        for prefix in prefixes or []:
+            if not prefix:
+                raise ValueError("prefix must not be empty")
+            tx.cur.execute("DELETE FROM auth.attempt_counter WHERE starts_with(key, %s)", (prefix,))
+            removed += int(tx.cur.rowcount)
+        return removed
     tx.cur.execute(
         "SELECT api.attempt_clear(%s::text[], %s::text[])",
         (list(keys), list(prefixes or [])),
     )
+    row = tx.cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+def account_unlock(tx: Tx, user_id: str, keys: list[str]) -> int:
+    """One account's unlock in a signed-in caller's own transaction, via api.account_unlock: `keys`, its
+    administrator-tier counters and its delay and known-network markers. The database decides: an administrator
+    any account; a manager a non-administrator account it manages, its own keys only. Handle: W (user)."""
+    tx.cur.execute("SELECT api.account_unlock(%s, %s::text[])", (user_id, list(keys)))
     row = tx.cur.fetchone()
     return int(row[0]) if row and row[0] is not None else 0
 
@@ -91,3 +111,17 @@ def clear_all_counters(tx: Tx) -> int:
     tx.cur.execute("DELETE FROM auth.network_marker")
     removed += int(tx.cur.rowcount)
     return removed
+
+
+def caller_context(tx: Tx) -> tuple[str, str, str]:
+    """The context `tx` was opened in, as the database holds it: (kind, task, user id), "" where none. Handle: R / W."""
+    tx.cur.execute("SELECT ctx.kind(), ctx.task(), ctx.user_id()")
+    row = tx.cur.fetchone()
+    if row is None:
+        return "", "", ""
+    return str(row[0] or ""), str(row[1] or ""), str(row[2] or "")
+
+
+def is_helper_writer(tx: Tx) -> bool:
+    """True when `tx` runs as helper_w (root's helper write handle), never the service's own roles."""
+    return _is_helper_writer(tx)

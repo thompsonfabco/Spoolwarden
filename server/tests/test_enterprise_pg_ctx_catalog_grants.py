@@ -1,0 +1,629 @@
+"""Database tests for the grants and context checks around sign-in: catalogue functions closed to login roles, the
+manager scopes and tiers the context reaches, the transaction binding of the context MAC, the RLS gate's policy
+completeness, the auditor floor, and stored token hashes that open nothing."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from filament_kit.enterprise.store import remote, render
+from filament_kit.enterprise.store import repos
+
+_STORE_DIR = Path(__file__).resolve().parents[1] / "filament_kit" / "enterprise" / "store"
+_LOGIN_ROLES = ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_backup", "sw_owner")
+_DEVICE_KINDS = ("legacy_role", "web_role", "intake_role", "station_role", "cli_role", "ha_role", "reader_role")
+
+
+def _sha256(val: bytes | str) -> bytes:
+    raw = val.encode("utf-8") if isinstance(val, str) else val
+    return hashlib.sha256(raw).digest()
+
+
+def _seed_policy(
+    cur,
+    *,
+    manager_min_aal: int = 1,
+    auditor_min_aal: int = 1,
+    device_roles: dict[str, str] | None = None,
+) -> int:
+    doc = "<enterprise version='1'/>"
+    # auditor_min_aal named only when it is not the column's default (1)
+    extra_col, extra_val = (", auditor_min_aal", ", %s") if auditor_min_aal != 1 else ("", "")
+    cur.execute(
+        "INSERT INTO policy.document ("
+        "  actor_type, actor_id, actor_name, reason, document, document_sha256, "
+        "  toggles_on, admins_local_only, password_max_age_days, "
+        "  browser_idle_s, browser_abs_s, client_sliding_s, client_abs_s, "
+        "  sso_client_sliding_s, sso_client_abs_s, max_sessions_per_user, "
+        "  manager_min_aal, admin_min_aal, audit_keep_days" + extra_col +
+        ") VALUES ("
+        "  'cli', 'root', 'root', 'test', %s, %s, '{}', false, 0, "
+        "  1800, 28800, 86400, 604800, 86400, 604800, 10, %s, 1, 400" + extra_val +
+        ") RETURNING version",
+        (doc, _sha256(doc), manager_min_aal, *((auditor_min_aal,) if extra_col else ())),
+    )
+    ver = int(cur.fetchone()[0])
+    for kind, role_id in (device_roles or {}).items():
+        cur.execute(
+            "INSERT INTO policy.device_role (version, kind, role_id) VALUES (%s, %s, %s)", (ver, kind, role_id)
+        )
+    return ver
+
+
+def _seed_role(cur, role_id: str, functions: dict[str, int], *, device: bool = False) -> None:
+    cur.execute(
+        "INSERT INTO policy.role (id, name, builtin, device) VALUES (%s, %s, false, %s)", (role_id, role_id, device)
+    )
+    for fn, lvl in functions.items():
+        cur.execute(
+            "INSERT INTO policy.role_grant (role_id, scope, name, level) VALUES (%s, 'function', %s, %s)",
+            (role_id, fn, lvl),
+        )
+
+
+def _seed_user(cur, username: str, role_id: str, *, must_change_password: bool = False) -> str:
+    cur.execute(
+        "INSERT INTO identity.app_user (username, display_name, email, source, role_id, active, must_change_password) "
+        "VALUES (%s, %s, %s, 'local', %s, true, %s) RETURNING id",
+        (username, username, f"{username}@example.test", role_id, must_change_password),
+    )
+    return str(cur.fetchone()[0])
+
+
+def _seed_session(cur, user_id: str, *, aal: int = 1) -> bytes:
+    """A browser session stored the way this database's ctx.begin_user finds it (sha256 of the presented hash where it
+    hashes again, the presented hash before that), so a check that fails is the check under test, not the lookup.
+    Returns the presented hash. test_a_stored_token_hash_opens_nothing proves the storage rule itself."""
+    presented = secrets.token_bytes(32)
+    cur.execute("SELECT prosrc LIKE '%%sha256(p_token_hash)%%' FROM pg_catalog.pg_proc WHERE oid = 'ctx.begin_user(bytea)'::regprocedure")
+    stored = _sha256(presented) if cur.fetchone()[0] else presented
+    now = datetime.now(timezone.utc)
+    cur.execute(
+        "INSERT INTO auth.session (token_hash, user_id, kind, client_type, auth_method, amr, aal, "
+        "  phishing_resistant, auth_time, expires_at, abs_expires_at, idle_s, sliding_s) "
+        "VALUES (%s, %s, 'browser', 'web', 'local', %s, %s, false, %s, %s, %s, 1800, 0)",
+        (
+            stored, user_id, ["pwd", "otp"] if aal >= 2 else ["pwd"], aal,
+            now, now + timedelta(hours=1), now + timedelta(hours=8),
+        ),
+    )
+    return presented
+
+
+def _seed_security_event(cur) -> None:
+    now = datetime.now(timezone.utc)
+    cur.execute(
+        "INSERT INTO audit.event (id, stored_at, at, kind, severity, subject_type, subject_id, subject_name, "
+        "  actor_type, actor_id, actor_name, actor_user_id, security, chain_version, prev_hash, hash) "
+        "VALUES (900000001, %s, %s, 'auth.login', 'info', 'user', 'usr_x', 'x', 'user', 'usr_x', 'x', 'usr_x', true, 2, %s, %s)",
+        (now, now, _sha256("prev"), _sha256("hash")),
+    )
+
+
+def _refused(conn, stmt: str, params=None) -> str:
+    """Run `stmt` in a read-write transaction and return the SQLSTATE it was refused with ('' when it ran)."""
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ WRITE")
+            try:
+                with conn.transaction():
+                    cur.execute(stmt, params)
+            except Exception as exc:  # noqa: BLE001
+                return str(getattr(exc, "sqlstate", "") or "?")
+    return ""
+
+
+# ---------------------------------------------------------------- advisory locks and large objects
+
+
+def test_login_roles_cannot_hold_the_sign_in_lock_or_write_large_objects(pg_role_conn):
+    """The web unit cannot hold the advisory lock auth.session_mint takes for an account (nor any advisory lock), nor
+    create large objects; the helper's mint for that account still goes through."""
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur)
+            uid_admin = _seed_user(cur, "boss", "administrator")
+            web_tok = _seed_session(cur, _seed_user(cur, "web_user", "operator"))
+
+    web = pg_role_conn("sw_web_r")
+    with web.transaction():
+        with web.cursor() as cur:
+            cur.execute("SET TRANSACTION READ WRITE")
+            cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (web_tok,))
+            assert cur.fetchone() is not None
+            with pytest.raises(Exception) as exc_info:
+                with web.transaction():
+                    cur.execute(
+                        "SELECT pg_catalog.pg_advisory_lock(hashtextextended('sw.session_mint:' || %s, 0))",
+                        (uid_admin,),
+                    )
+            assert getattr(exc_info.value, "sqlstate", "") == "42501"
+
+    session_level = (
+        "SELECT pg_catalog.pg_advisory_lock(1)",
+        "SELECT pg_catalog.pg_advisory_lock_shared(1)",
+        "SELECT pg_catalog.pg_try_advisory_lock(1)",
+        "SELECT pg_catalog.pg_advisory_lock(1, 2)",
+        "SELECT pg_catalog.pg_try_advisory_xact_lock(1)",
+        "SELECT pg_catalog.pg_advisory_xact_lock_shared(1)",
+        "SELECT pg_catalog.pg_advisory_unlock_all()",
+        "SELECT pg_catalog.lo_from_bytea(0, '\\x00'::bytea)",
+        "SELECT pg_catalog.lo_create(0)",
+        "SELECT pg_catalog.lo_creat(-1)",
+    )
+    for role in _LOGIN_ROLES:
+        conn = owner if role == "sw_owner" else pg_role_conn(role)
+        for stmt in session_level:
+            assert _refused(conn, stmt) == "42501", f"{role}: {stmt}"
+        xact = _refused(conn, "SELECT pg_catalog.pg_advisory_xact_lock(1::bigint)")
+        assert xact == ("" if role == "sw_helper_w" else "42501"), f"{role}: pg_advisory_xact_lock(bigint) -> {xact!r}"
+
+    # the helper's mint takes the transaction-scoped lock as sw_mint and returns a session
+    helper = pg_role_conn("sw_helper_w")
+    with helper.transaction():
+        with helper.cursor() as cur:
+            cur.execute(
+                "SELECT auth.session_mint(%s, %s, 'browser', 'web', 'local', ARRAY['pwd'], 1::smallint, false, "
+                "now(), '', NULL, '', '', '', '')",
+                (uid_admin, secrets.token_bytes(32)),
+            )
+            assert str(cur.fetchone()[0]).startswith("ses_")
+
+
+def test_rls_gate_refuses_a_login_role_or_public_holding_a_lock_function(pg_role_conn):
+    owner = pg_role_conn("sw_owner")
+    render.check_rls_gate(owner)
+    owner.commit()
+    su = pg_role_conn("postgres", autocommit=True)
+    for grantee, label in (("PUBLIC", "PUBLIC"), ("sw_web_r", "sw_web_r")):
+        su.execute(f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint) TO {grantee}")
+        try:
+            with pytest.raises(render.RoleCheckError, match=f"{label} may execute pg_advisory_lock"):
+                render.check_rls_gate(owner)
+            owner.rollback()
+        finally:
+            su.execute(f"REVOKE EXECUTE ON FUNCTION pg_catalog.pg_advisory_lock(bigint) FROM {grantee}")
+    render.check_rls_gate(owner)
+
+
+def test_bootstrap_carries_the_rendered_catalogue_grants():
+    text = (_STORE_DIR / "bootstrap.sql").read_text(encoding="utf-8").replace("\r\n", "\n")
+    block = "\\connect spoolwarden\n" + "\n".join(remote.render_catalog_acl(remote.DEFAULT_ROLES)) + "\n"
+    assert block in text
+    assert text.index("CREATE DATABASE spoolwarden") < text.index(block)
+    lines = remote.render_catalog_acl({"mint": "m1", "api": "a1", "helper_w": "h1"})
+    assert lines[-1] == "GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) TO m1, a1, h1;"
+    for name in ("pg_advisory_lock", "pg_try_advisory_xact_lock_shared", "lo_from_bytea", "lo_put"):
+        assert f"'{name}'" in "\n".join(lines)
+
+
+# ---------------------------------------------------------------- manager scopes, tiers and ctx.has
+
+
+def test_an_undeclared_scope_lists_no_accounts(pg_role_conn):
+    """A role holding spools.inventory is no manager of it (no table declares it a manager scope): the web unit and the
+    service, in such a user's context, list only that user; a manager of enterprise.users still lists the others."""
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur)
+            _seed_role(cur, "inv_only", {"spools.inventory": 2})
+            _seed_role(cur, "user_mgr", {"enterprise.users": 1})
+            uid_inv = _seed_user(cur, "inv", "inv_only")
+            tok_inv = _seed_session(cur, uid_inv)
+            others = {_seed_user(cur, f"other{i}", "operator") for i in range(3)}
+            tok_mgr = _seed_session(cur, _seed_user(cur, "mgr", "user_mgr"))
+
+    for role in ("sw_web_r", "sw_service_r"):
+        conn = pg_role_conn(role)
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (tok_inv,))
+                assert cur.fetchone() == (uid_inv,)
+                cur.execute("SELECT ctx.visible_users('spools.inventory')")
+                assert [r[0] for r in cur.fetchall()] == [uid_inv], role
+                cur.execute("SELECT ctx.at_least('manager', 'spools.inventory'), ctx.has('spools.inventory', 1::smallint)")
+                assert cur.fetchone() == (False, True), role
+                cur.execute("SELECT ctx.begin_user(%s)", (tok_mgr,))
+                cur.execute("SELECT ctx.visible_users('enterprise.users')")
+                assert others <= {r[0] for r in cur.fetchall()}, role
+
+    with owner.cursor() as cur:
+        cur.execute("SELECT name FROM policy.function WHERE manager_scope ORDER BY name")
+        assert [r[0] for r in cur.fetchall()] == ["enterprise.users"]
+    owner.rollback()
+
+
+def test_rls_gate_refuses_an_undeclared_or_unmarked_manager_scope(pg_role_conn):
+    owner = pg_role_conn("sw_owner")
+    with owner.cursor() as cur:
+        cur.execute("UPDATE policy.function SET manager_scope = true WHERE name = 'spools.inventory'")
+        with pytest.raises(render.RoleCheckError, match="undeclared manager scope spools.inventory"):
+            render.check_rls_gate(owner)
+    owner.rollback()
+    with owner.cursor() as cur:
+        cur.execute("UPDATE policy.function SET manager_scope = false WHERE name = 'enterprise.users'")
+        with pytest.raises(render.RoleCheckError, match="manager scope enterprise.users not marked"):
+            render.check_rls_gate(owner)
+    owner.rollback()
+    # a render puts both back as the manifest declares them
+    with owner.cursor() as cur:
+        cur.execute("UPDATE policy.function SET manager_scope = (name = 'spools.inventory')")
+    render.apply_manifest(owner)
+    render.check_rls_gate(owner)
+    owner.rollback()
+
+
+def test_a_device_context_reaches_no_auditor_manager_or_admin_tier_whatever_kind_it_names(pg_role_conn):
+    """A device role holding enterprise.audit read gives a device context no auditor tier, under every device kind the
+    service may name (the database cannot check the kind; it checks what the context reaches). Users and the siem task
+    keep theirs."""
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_role(cur, "dev_audit", {"enterprise.audit": 1, "enterprise.users": 1}, device=True)
+            _seed_role(cur, "aud", {"enterprise.audit": 1})
+            _seed_policy(cur, device_roles={k: "dev_audit" for k in _DEVICE_KINDS})
+            tok_aud = _seed_session(cur, _seed_user(cur, "auditor1", "aud"))
+            _seed_security_event(cur)
+
+    for role in ("sw_service_r", "sw_service_w"):
+        conn = pg_role_conn(role)
+        with conn.transaction():
+            with conn.cursor() as cur:
+                for kind in _DEVICE_KINDS:
+                    cur.execute("SELECT ctx.begin_device(%s)", (kind,))
+                    assert cur.fetchone() == ("dev_audit",)
+                    cur.execute(
+                        "SELECT ctx.kind(), ctx.at_least('auditor', NULL), "
+                        "       ctx.at_least('manager', 'enterprise.users'), ctx.is_admin()"
+                    )
+                    assert cur.fetchone() == ("device", False, False, False), (role, kind)
+                    if role == "sw_service_r":
+                        cur.execute("SELECT count(*) FROM v_auditor.event")
+                        assert cur.fetchone()[0] == 0, kind
+
+    svc_r = pg_role_conn("sw_service_r")
+    with svc_r.transaction():
+        with svc_r.cursor() as cur:
+            cur.execute("SELECT ctx.begin_user(%s)", (tok_aud,))
+            cur.execute("SELECT ctx.at_least('auditor', NULL)")
+            assert cur.fetchone() == (True,)
+            cur.execute("SELECT count(*) FROM v_auditor.event WHERE id = 900000001")
+            assert cur.fetchone()[0] == 1
+            cur.execute("SELECT ctx.begin_task('siem')")
+            cur.execute("SELECT ctx.at_least('auditor', NULL)")
+            assert cur.fetchone() == (True,)
+
+
+def test_auditor_floor_keeps_an_aal1_auditor_from_security_events(pg_role_conn):
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_role(cur, "aud", {"enterprise.audit": 1})
+            _seed_policy(cur, auditor_min_aal=2)
+            uid = _seed_user(cur, "auditor1", "aud")
+            tok_aal1 = _seed_session(cur, uid, aal=1)
+            tok_aal2 = _seed_session(cur, uid, aal=2)
+            _seed_security_event(cur)
+
+    svc_r = pg_role_conn("sw_service_r")
+    with svc_r.transaction():
+        with svc_r.cursor() as cur:
+            cur.execute("SELECT aal FROM ctx.begin_user(%s)", (tok_aal1,))
+            assert cur.fetchone() == (1,)
+            cur.execute("SELECT ctx.at_least('auditor', NULL)")
+            assert cur.fetchone() == (False,)
+            cur.execute("SELECT count(*) FROM v_auditor.event")
+            assert cur.fetchone()[0] == 0
+            cur.execute("SELECT aal FROM ctx.begin_user(%s)", (tok_aal2,))
+            assert cur.fetchone() == (2,)
+            cur.execute("SELECT ctx.at_least('auditor', NULL)")
+            assert cur.fetchone() == (True,)
+            cur.execute("SELECT count(*) FROM v_auditor.event WHERE id = 900000001")
+            assert cur.fetchone()[0] == 1
+            cur.execute("SELECT ctx.begin_task('siem')")      # the SIEM task is exempt from the floor
+            cur.execute("SELECT ctx.at_least('auditor', NULL)")
+            assert cur.fetchone() == (True,)
+
+
+def test_ctx_has_honours_the_restricted_flag_and_the_write_floor(pg_role_conn):
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur, manager_min_aal=2)
+            _seed_role(cur, "inv_rw", {"spools.inventory": 2})
+            uid = _seed_user(cur, "inv", "inv_rw")
+            tok_aal1 = _seed_session(cur, uid, aal=1)
+            tok_aal2 = _seed_session(cur, uid, aal=2)
+            tok_restricted = _seed_session(cur, _seed_user(cur, "inv_mcp", "inv_rw", must_change_password=True), aal=2)
+
+    svc_r = pg_role_conn("sw_service_r")
+    q = "SELECT ctx.has('spools.inventory', 1::smallint), ctx.has('spools.inventory', 2::smallint)"
+    with svc_r.transaction():
+        with svc_r.cursor() as cur:
+            cur.execute(q)
+            assert cur.fetchone() == (False, False)          # no context
+            cur.execute("SELECT ctx.begin_user(%s)", (tok_aal1,))
+            cur.execute(q)
+            assert cur.fetchone() == (True, False)           # a write needs manager_min_aal
+            cur.execute("SELECT ctx.begin_user(%s)", (tok_aal2,))
+            cur.execute(q)
+            assert cur.fetchone() == (True, True)
+            cur.execute("SELECT restrictions FROM ctx.begin_user(%s)", (tok_restricted,))
+            assert cur.fetchone() == (["change_password"],)
+            cur.execute(q)
+            assert cur.fetchone() == (False, False)          # restricted: no function at all
+
+
+# ---------------------------------------------------------------- the context MAC is bound to the transaction
+
+
+def test_context_mac_covers_this_transactions_virtual_id(pg_role_conn):
+    """The MAC covers the transaction's virtual id: a context signed over the stored text alone (what a context saved in
+    another transaction that started in the same microsecond carries) is refused."""
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur)
+            tok = _seed_session(cur, _seed_user(cur, "alice", "operator"))
+            cur.execute("SELECT ikey, okey FROM ctx.key")
+            ikey, okey = (bytes(v) for v in cur.fetchone())
+
+    def mac(text: str) -> str:
+        return hashlib.sha256(okey + hashlib.sha256(ikey + text.encode("utf-8")).digest()).hexdigest()
+
+    svc_r = pg_role_conn("sw_service_r")
+    with svc_r.transaction():
+        with svc_r.cursor() as cur:
+            cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (tok,))
+            assert cur.fetchone() is not None
+            cur.execute("SELECT current_setting('app.ctx', true)")
+            parts = cur.fetchone()[0].split("|")
+            assert len(parts) == 13
+            body = "|".join(parts[:12])
+            cur.execute(
+                "SELECT virtualxid FROM pg_catalog.pg_locks "
+                "WHERE locktype = 'virtualxid' AND pid = pg_backend_pid() AND mode = 'ExclusiveLock' AND granted"
+            )
+            vxid = cur.fetchone()[0]
+            assert parts[12] == mac(body + "|" + vxid)
+            for forged in (mac(body), mac(body + "|" + "999/1")):
+                cur.execute("SELECT set_config('app.ctx', %s, true)", (body + "|" + forged,))
+                cur.execute("SELECT ctx.kind()")
+                assert cur.fetchone() == (None,)
+            cur.execute("SELECT set_config('app.ctx', %s, true)", ("|".join(parts),))
+            cur.execute("SELECT ctx.kind()")
+            assert cur.fetchone() == ("user",)
+
+
+# ---------------------------------------------------------------- the RLS gate checks every generated policy
+
+
+def test_rls_gate_finds_one_missing_or_one_added_policy(pg_role_conn):
+    from psycopg import sql
+
+    owner = pg_role_conn("sw_owner")
+    render.check_rls_gate(owner)
+    with owner.cursor() as cur:
+        cur.execute(
+            "SELECT policyname FROM pg_catalog.pg_policies "
+            "WHERE schemaname = 'auth' AND tablename = 'session' AND policyname <> 'session_owner' "
+            "ORDER BY policyname LIMIT 1"
+        )
+        victim = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'auth' AND tablename = 'session'")
+        assert cur.fetchone()[0] >= 3
+        cur.execute(sql.SQL("DROP POLICY {} ON auth.session").format(sql.Identifier(victim)))
+        with pytest.raises(render.RoleCheckError, match=f"missing RLS policy {victim} on auth.session"):
+            render.check_rls_gate(owner)
+    owner.rollback()
+    with owner.cursor() as cur:
+        cur.execute("CREATE POLICY rogue_read ON ops.note FOR SELECT TO sw_service_r USING (true)")
+        with pytest.raises(render.RoleCheckError, match="unexpected RLS policy rogue_read on ops.note"):
+            render.check_rls_gate(owner)
+    owner.rollback()
+    render.check_rls_gate(owner)
+
+
+# ---------------------------------------------------------------- role raises and the mint's own refusal
+
+
+def test_role_grant_insert_and_delete_end_sessions_only_on_a_raise(pg_role_conn):
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur)
+            cur.execute("INSERT INTO policy.role (id, name) VALUES ('rr', 'rr')")
+            cur.execute("INSERT INTO policy.role_grant (role_id, scope, name, level) VALUES ('rr', 'section', 'spools', 1)")
+            uid = _seed_user(cur, "rr_user", "rr")
+
+    def live_after(stmt: str) -> bool:
+        with owner.transaction():
+            with owner.cursor() as cur:
+                cur.execute("DELETE FROM auth.session WHERE user_id = %s", (uid,))
+                _seed_session(cur, uid)
+                cur.execute(stmt)
+                cur.execute("SELECT count(*) FROM auth.session WHERE user_id = %s", (uid,))
+                return cur.fetchone()[0] == 1
+
+    ins = "INSERT INTO policy.role_grant (role_id, scope, name, level) VALUES ('rr', 'function', '{}', {})"
+    dele = "DELETE FROM policy.role_grant WHERE role_id = 'rr' AND scope = 'function' AND name = '{}'"
+    assert live_after(ins.format("spools.inventory", 2)) is False      # 2 above the section's 1: a raise
+    assert live_after(ins.format("spools.labels", 1)) is True           # equal to the section: no raise
+    assert live_after(ins.format("spools.storage", 0)) is True          # a lowering
+    assert live_after(dele.format("spools.storage")) is False           # removing a lowering: back up to 1
+    assert live_after(dele.format("spools.inventory")) is True          # removing a raise: down to 1
+    assert live_after(
+        "INSERT INTO policy.role_grant (role_id, scope, name, level) VALUES ('rr', 'section', 'printers', 1)"
+    ) is False                                                           # a new section with a level
+
+
+def test_session_mint_refuses_a_local_account_outside_the_helper(pg_role_conn):
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur)
+            uid = _seed_user(cur, "local1", "operator")
+    mint = (
+        "SELECT auth.session_mint(%s, %s, 'browser', 'web', %s, ARRAY['pwd'], 1::smallint, false, now(), '', NULL, "
+        "'', '', '', '')"
+    )
+    api = pg_role_conn("sw_api")             # as the api functions run it: session user is not the helper
+    assert _refused(api, mint, (uid, secrets.token_bytes(32), "local")) == "42501"
+    helper = pg_role_conn("sw_helper_w")
+    assert _refused(helper, mint, (uid, secrets.token_bytes(32), "ldap")) == "42501"
+    assert _refused(helper, mint, (uid, secrets.token_bytes(32), "local")) == ""
+
+
+# ---------------------------------------------------------------- a stored token hash opens nothing
+
+
+def test_a_stored_token_hash_opens_nothing(pg_role_conn):
+    """Sessions, service accounts, setup-code grants, PKCE codes and the SCIM token are stored as sha256 of the hash
+    the kit presents: the presented hash opens, the stored one (what a dump holds) does not."""
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur)
+            uid = _seed_user(cur, "local1", "administrator")
+            cur.execute(
+                "INSERT INTO identity.app_user (username, display_name, email, source, issuer, subject, role_id) "
+                "VALUES ('fed1', 'fed1', 'fed1@example.test', 'oidc', 'https://idp.example', 'sub-1', 'operator') "
+                "RETURNING id"
+            )
+            uid_fed = str(cur.fetchone()[0])
+
+    h_ses, h_sa, h_grant, h_scim, h_pkce, h_fed = (secrets.token_bytes(32) for _ in range(6))
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(_sha256(verifier)).rstrip(b"=").decode("ascii")
+
+    helper = pg_role_conn("sw_helper_w")
+    with helper.transaction():
+        with helper.cursor() as cur:
+            tx = SimpleNamespace(cur=cur)
+            cur.execute(
+                "SELECT auth.session_mint(%s, %s, 'browser', 'web', 'local', ARRAY['pwd'], 1::smallint, false, "
+                "now(), '', NULL, '', '', '', '')",
+                (uid, h_ses),
+            )
+            sa = repos.service_accounts.create_account(
+                tx, name="ci-bot", token_hash=h_sa, role_id="viewer", owner_id=uid, created_by="cli",
+                expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+            )
+            repos.sessions.code_grant_issue(tx, ref_hash=h_grant, client="127.0.0.1", admin_level=True, ttl_s=60)
+            repos.federation.scim_token_set_hash(tx, h_scim)
+            repos.sessions.pkce_put_local(
+                tx, code_hash=h_pkce, user_id=uid, client_type="android", code_challenge=challenge,
+                redirect_uri="spoolwarden://cb", amr=("pwd",), aal=1, phishing_resistant=False,
+                auth_time=datetime.now(timezone.utc),
+            )
+
+    svc_w = pg_role_conn("sw_service_w")
+    with svc_w.transaction():
+        with svc_w.cursor() as cur:
+            cur.execute("SELECT ctx.begin_task('signin')")
+            assert cur.fetchone() == (True,)
+            cur.execute(
+                "SELECT api.pkce_put_federated(%s, %s, 'android', %s, 'spoolwarden://cb', 'oidc', ARRAY['fed'], '', "
+                "now(), '', '', '', 60)",
+                (h_fed, uid_fed, challenge),
+            )
+
+    with owner.transaction():
+        with owner.cursor() as cur:
+            cur.execute("SELECT token_hash FROM auth.session WHERE user_id = %s", (uid,))
+            s_ses = bytes(cur.fetchone()[0])
+            cur.execute("SELECT token_hash FROM identity.service_account WHERE id = %s", (sa.id,))
+            s_sa = bytes(cur.fetchone()[0])
+            cur.execute("SELECT ref_hash FROM auth.code_grant")
+            s_grant = bytes(cur.fetchone()[0])
+            cur.execute("SELECT code_hash FROM auth.pkce_code WHERE user_id = %s", (uid,))
+            s_pkce = bytes(cur.fetchone()[0])
+            cur.execute("SELECT code_hash FROM auth.pkce_code WHERE user_id = %s", (uid_fed,))
+            s_fed = bytes(cur.fetchone()[0])
+    for presented, stored in ((h_ses, s_ses), (h_sa, s_sa), (h_grant, s_grant), (h_pkce, s_pkce), (h_fed, s_fed)):
+        assert stored == _sha256(presented)
+
+    svc_r = pg_role_conn("sw_service_r")
+    with svc_r.transaction():
+        with svc_r.cursor() as cur:
+            cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (s_ses,))
+            assert cur.fetchone() is None
+            cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (h_ses,))
+            assert cur.fetchone() == (uid,)
+            cur.execute("SELECT service_account_id FROM ctx.begin_service_account(%s, NULL)", (s_sa,))
+            assert cur.fetchone() is None
+            cur.execute("SELECT service_account_id FROM ctx.begin_service_account(%s, NULL)", (h_sa,))
+            assert cur.fetchone() == (sa.id,)
+            cur.execute("SELECT ctx.begin_setup_code(%s)", (s_grant,))
+            assert cur.fetchone() == (False,)
+            cur.execute("SELECT ctx.begin_setup_code(%s)", (h_grant,))
+            assert cur.fetchone() == (True,)
+
+    with helper.transaction():
+        with helper.cursor() as cur:
+            tx = SimpleNamespace(cur=cur)
+            assert repos.sessions.code_grant_admin_level(tx, s_grant) is False
+            assert repos.sessions.code_grant_admin_level(tx, h_grant) is True
+            stored_scim = repos.federation.scim_token_get_hash(tx)
+            assert stored_scim == _sha256(h_scim)
+            assert repos.federation.scim_token_matches(tx, stored_scim) is False
+            assert repos.federation.scim_token_matches(tx, h_scim) is True
+            bad = repos.sessions.pkce_exchange_local(
+                tx, code_hash=s_pkce, verifier_s256=challenge, redirect_uri="spoolwarden://cb",
+                token_hash=secrets.token_bytes(32), client_ip=None, user_agent="",
+            )
+            assert bad.status == "invalid"
+            good = repos.sessions.pkce_exchange_local(
+                tx, code_hash=h_pkce, verifier_s256=challenge, redirect_uri="spoolwarden://cb",
+                token_hash=secrets.token_bytes(32), client_ip=None, user_agent="",
+            )
+            assert good.status == "ok"
+
+    with svc_w.transaction():
+        with svc_w.cursor() as cur:
+            cur.execute("SELECT ctx.begin_task('signin')")
+            exch = "SELECT status FROM api.pkce_exchange(%s, %s, 'spoolwarden://cb', %s, NULL, '')"
+            cur.execute(exch, (s_fed, challenge, secrets.token_bytes(32)))
+            assert cur.fetchone() == ("invalid",)
+            cur.execute(exch, (h_fed, challenge, secrets.token_bytes(32)))
+            assert cur.fetchone() == ("ok",)
+
+
+# ---------------------------------------------------------------- the auditor floor on the kit side
+
+
+def test_auditor_min_aal_round_trips_and_asks_step_up_on_audit_routes():
+    from filament_kit.enterprise import policy
+    from filament_kit.enterprise.auth import signin
+    from filament_kit.enterprise.auth.types import Assurance, Principal
+
+    assert policy.DEFAULTS["sessions"]["auditor_min_aal"] == 1
+    pol = policy._normalize_policy({"sessions": {"auditor_min_aal": 2}})
+    assert pol["sessions"]["auditor_min_aal"] == 2
+    again = policy._normalize_policy(policy._parse_xml(policy._render_xml(pol)))
+    assert again["sessions"]["auditor_min_aal"] == 2
+    assert policy._extract_pg_rows(again)[0]["auditor_min_aal"] == 2
+    assert policy._normalize_policy({"sessions": {"auditor_min_aal": 9}})["sessions"]["auditor_min_aal"] <= 3
+
+    def principal(aal: int) -> Principal:
+        return Principal(
+            type="user", id="usr_a1", username="a1", role_id="aud", admin_class=False,
+            assurance=Assurance(amr=("pwd",), aal=aal, phishing_resistant=False, auth_time=datetime.now(timezone.utc)),
+            session_id="ses_a1", source="local",
+        )
+
+    req = signin.step_up_requirement("enterprise.audit", 1, principal(1), pol)
+    assert req is not None and req["error"] == "step_up_required" and req["required_aal"] == 2
+    assert signin.step_up_requirement("enterprise.audit", 1, principal(2), pol) is None
+    assert signin.step_up_requirement("spools.inventory", 1, principal(1), pol) is None
+    assert signin.step_up_requirement("enterprise.audit", 1, principal(1), policy._normalize_policy({})) is None

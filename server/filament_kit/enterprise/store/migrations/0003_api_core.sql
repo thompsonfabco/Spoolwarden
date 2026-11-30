@@ -115,12 +115,13 @@ BEGIN
   LOOP
     v_tries := v_tries + 1;
     BEGIN
+      -- token_hash holds sha256 of the presented hash, which ctx.begin_user hashes again (0002_ctx_rls.sql)
       INSERT INTO auth.session (
         token_hash, user_id, kind, client_type, auth_method, amr, aal, phishing_resistant,
         auth_time, idp_acr, client_ip, user_agent, expires_at, abs_expires_at, idle_s, sliding_s,
         saml_name_id, saml_session_index, oidc_sid
       ) VALUES (
-        p_token_hash, v_user.id, p_kind, left(coalesce(p_client_type, ''), 32), p_auth_method,
+        sha256(p_token_hash), v_user.id, p_kind, left(coalesce(p_client_type, ''), 32), p_auth_method,
         p_amr, p_aal, p_phishing_resistant, p_auth_time, left(coalesce(p_idp_acr, ''), 256),
         p_client_ip, left(coalesce(p_user_agent, ''), 512),
         least(v_exp, v_now + make_interval(secs => v_abs_s)),
@@ -209,6 +210,25 @@ $$;
 -- Sessions & PKCE
 -- -------------------------------------------------------------------------
 
+-- -------------------------------------------------------------------------
+-- policy.federated_aal: the assurance a federated sign-in carries. The identity provider's multi-factor methods
+-- (RFC 8176 amr: mfa, otp, hwk, swk, sc) make it 2; a directory password (ldap) is always 1. The kit adds 'mfa' to
+-- the amr when the provider's acr is one of policy sso.mfa_contexts.
+-- -------------------------------------------------------------------------
+
+CREATE FUNCTION policy.federated_aal(p_auth_method text, p_amr text[])
+RETURNS smallint
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT CASE
+    WHEN p_auth_method IN ('saml', 'oidc')
+         AND coalesce(p_amr, ARRAY[]::text[]) && ARRAY['mfa', 'otp', 'hwk', 'swk', 'sc']::text[]
+      THEN 2::smallint
+    ELSE 1::smallint
+  END
+$$;
+
 CREATE FUNCTION api.session_from_federated(
   p_token_hash bytea,
   p_user_id text,
@@ -254,7 +274,7 @@ BEGIN
     p_client_type,
     p_auth_method,
     p_amr,
-    1::smallint,
+    policy.federated_aal(p_auth_method, p_amr),
     false,
     least(v_now, greatest(coalesce(p_auth_time, v_now), v_now - interval '24 hours')),
     left(coalesce(p_idp_acr, ''), 256),
@@ -323,8 +343,8 @@ BEGIN
     auth_method, amr, aal, phishing_resistant, auth_time, idp_acr,
     saml_name_id, saml_session_index, oidc_sid, expires_at
   ) VALUES (
-    p_code_hash, p_user_id, coalesce(p_client_type, ''), p_code_challenge, p_redirect_uri,
-    p_auth_method, p_amr, 1::smallint, false, v_auth_time, left(coalesce(p_idp_acr, ''), 256),
+    sha256(p_code_hash), p_user_id, coalesce(p_client_type, ''), p_code_challenge, p_redirect_uri,
+    p_auth_method, p_amr, policy.federated_aal(p_auth_method, p_amr), false, v_auth_time, left(coalesce(p_idp_acr, ''), 256),
     coalesce(p_saml_name_id, ''), coalesce(p_saml_session_index, ''), coalesce(p_oidc_sid, ''),
     v_now + make_interval(secs => p_ttl_s)
   );
@@ -371,7 +391,7 @@ BEGIN
   END IF;
 
   -- Check helper-minted rows first WITHOUT deleting them.
-  SELECT pc.* INTO v_row FROM auth.pkce_code pc WHERE pc.code_hash = p_code_hash;
+  SELECT pc.* INTO v_row FROM auth.pkce_code pc WHERE pc.code_hash = sha256(p_code_hash);
   IF NOT FOUND THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text, NULL::text,
                         NULL::text[], NULL::smallint, NULL::boolean, NULL::timestamptz, NULL::text;
@@ -387,14 +407,22 @@ BEGIN
     RETURN;
   END IF;
 
-  DELETE FROM auth.pkce_code pc WHERE pc.code_hash = p_code_hash RETURNING pc.* INTO v_row;
+  DELETE FROM auth.pkce_code pc WHERE pc.code_hash = sha256(p_code_hash) RETURNING pc.* INTO v_row;
   IF NOT FOUND THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text, NULL::text,
                         NULL::text[], NULL::smallint, NULL::boolean, NULL::timestamptz, NULL::text;
     RETURN;
   END IF;
 
+  -- A revocation of the account's sessions (an administrator's, a password change's, '*') after the code was issued
+  -- ends the code too, as the helper's exchange does for local codes. A code lives at most 120 s
+  -- (pkce_put_federated), so it was issued no earlier than expires_at - 120 s.
   IF v_row.expires_at <= v_now
+     OR EXISTS (
+       SELECT 1 FROM auth.session_revocation v
+        WHERE v.subject IN (v_row.user_id, '*')
+          AND v.at >= v_row.expires_at - interval '120 seconds'
+     )
      OR p_verifier_s256 IS NULL
      OR sha256(convert_to(v_row.code_challenge, 'UTF8')) <> sha256(convert_to(p_verifier_s256, 'UTF8'))
      OR (p_redirect_uri IS NOT NULL AND v_row.redirect_uri <> p_redirect_uri) THEN
@@ -412,7 +440,7 @@ BEGIN
     v_row.client_type,
     v_row.auth_method,
     v_row.amr,
-    1::smallint,
+    v_row.aal,
     false,
     v_auth_time,
     v_row.idp_acr,
@@ -424,7 +452,7 @@ BEGIN
   );
 
   RETURN QUERY SELECT 'ok'::text, v_sid, v_row.user_id, v_row.auth_method,
-                      v_row.amr, 1::smallint, false, v_auth_time, v_row.client_type;
+                      v_row.amr, v_row.aal, false, v_auth_time, v_row.client_type;
 END
 $$;
 
@@ -638,6 +666,17 @@ BEGIN
           WHERE u.source = 'oidc'
             AND u.issuer IN (v_iss, v_iss || '/')
        );
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    -- the hand-off codes that sign-in issued end with it: a code outlives no logout
+    DELETE FROM auth.pkce_code pc
+     WHERE pc.auth_method = 'oidc'
+       AND pc.oidc_sid = v_sid
+       AND pc.user_id IN (
+         SELECT u.id
+           FROM identity.app_user u
+          WHERE u.source = 'oidc'
+            AND u.issuer IN (v_iss, v_iss || '/')
+       );
   ELSE
     DELETE FROM auth.session s
      WHERE s.user_id IN (
@@ -648,9 +687,18 @@ BEGIN
           AND u.subject = v_sub
      )
        AND (v_sid = '' OR s.oidc_sid IN (v_sid, ''));
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    DELETE FROM auth.pkce_code pc
+     WHERE pc.user_id IN (
+       SELECT u.id
+         FROM identity.app_user u
+        WHERE u.source = 'oidc'
+          AND u.issuer IN (v_iss, v_iss || '/')
+          AND u.subject = v_sub
+     )
+       AND (v_sid = '' OR pc.oidc_sid IN (v_sid, ''));
   END IF;
 
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows;
 END
 $$;
@@ -1090,10 +1138,13 @@ BEGIN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
+  -- no marker outlives the known-network lifetime (users.KNOWN_NETWORK_TTL_S, 30 days): trust a compromised service
+  -- plants ends on its own once the service is clean again
   INSERT INTO auth.network_marker (key, until)
-  VALUES (p_key, p_until)
+  VALUES (p_key, least(p_until, statement_timestamp() + interval '30 days'))
   ON CONFLICT (key) DO UPDATE
-     SET until = greatest(auth.network_marker.until, EXCLUDED.until);
+     SET until = least(greatest(auth.network_marker.until, EXCLUDED.until),
+                       statement_timestamp() + interval '30 days');
 END
 $$;
 
@@ -1186,6 +1237,73 @@ BEGIN
     GET DIAGNOSTICS v_n = ROW_COUNT;
     v_rows := v_rows + v_n;
   END LOOP;
+
+  RETURN v_rows;
+END
+$$;
+
+-- One account's unlock in a signed-in caller's own transaction (the Setup Console password reset): the counters
+-- named in p_keys, its administrator-tier counters, and its delay and known-network markers. An administrator may
+-- unlock any account. A manager of enterprise.users may unlock only a non-administrator account it manages, never its
+-- own, and only that account's own keys (acct:, its bare id, and the name and directory-entry keys derived from its
+-- row); any other key it names is left alone.
+CREATE FUNCTION api.account_unlock(p_user_id text, p_keys text[])
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_admin boolean := coalesce((SELECT ctx.is_admin()), false);
+  v_keys text[] := coalesce(p_keys, '{}'::text[]);
+  v_own text[];
+  v_rows integer := 0;
+  v_n integer;
+BEGIN
+  IF p_user_id IS NULL OR p_user_id !~ '^usr_[0-9a-z]{1,32}$'
+     OR cardinality(v_keys) > 16
+     OR EXISTS (SELECT 1 FROM unnest(v_keys) k WHERE k IS NULL OR length(k) NOT BETWEEN 1 AND 300) THEN
+    RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+
+  IF NOT v_admin THEN
+    IF NOT coalesce(
+         (SELECT ctx.kind()) = 'user'
+         AND p_user_id IS DISTINCT FROM (SELECT ctx.user_id())
+         AND (SELECT ctx.at_least('manager', 'enterprise.users'))
+         AND p_user_id IN (SELECT ctx.visible_users('enterprise.users')),
+         false) THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
+    SELECT ARRAY['acct:' || u.id, u.id,
+                 'name:' || left(encode(sha256(convert_to(lower(btrim(u.username)), 'UTF8')), 'hex'), 32)]
+           || CASE WHEN u.source = 'ldap' AND u.subject IS NOT NULL
+                   THEN ARRAY['dn:' || left(encode(sha256(convert_to(lower(btrim(u.subject)), 'UTF8')), 'hex'), 32)]
+                   ELSE '{}'::text[] END
+      INTO v_own
+      FROM identity.app_user u
+      JOIN policy.role r ON r.id = u.role_id
+     WHERE u.id = p_user_id AND NOT r.admin_class;
+    IF v_own IS NULL THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
+    v_keys := ARRAY(SELECT k FROM unnest(v_keys) k WHERE k = ANY (v_own));
+  END IF;
+
+  IF cardinality(v_keys) > 0 THEN
+    DELETE FROM auth.attempt_counter c WHERE c.key = ANY (v_keys);
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_rows := v_rows + v_n;
+  END IF;
+  DELETE FROM auth.attempt_counter c WHERE starts_with(c.key, 'adm_fail:' || p_user_id || ':');
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_rows := v_rows + v_n;
+  DELETE FROM auth.network_marker m
+   WHERE starts_with(m.key, 'known:' || p_user_id || '|')
+      OR starts_with(m.key, 'delay:' || p_user_id || '|')
+      OR starts_with(m.key, 'adm_delay:' || p_user_id || ':');
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_rows := v_rows + v_n;
 
   RETURN v_rows;
 END
@@ -1493,6 +1611,52 @@ BEGIN
 END
 $$;
 
+-- A directory entry's account, found by the subject the account is keyed on (the entry's stable id, which the
+-- service's own directory search returned). The subject is the input only: the answer never names it.
+CREATE FUNCTION api.signin_account_by_subject(
+  p_source text,
+  p_issuer text,
+  p_subject text
+)
+RETURNS TABLE (
+  id text,
+  source text,
+  active boolean,
+  role_id text,
+  admin_class boolean,
+  credential_types text[]
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
+    RAISE EXCEPTION 'forbidden' USING ERRCODE = '42501';
+  END IF;
+
+  -- The whole key, matched exactly: at most one row, never a list.
+  IF coalesce(p_source, '') = '' OR coalesce(p_issuer, '') = '' OR coalesce(p_subject, '') = '' THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+    SELECT u.id, u.source, u.active, u.role_id, r.admin_class,
+           coalesce((
+             SELECT array_agg(DISTINCT c.type ORDER BY c.type)
+               FROM identity.credential c
+              WHERE c.user_id = u.id
+                AND c.state = 'active'
+           ), ARRAY[]::text[])
+      FROM identity.app_user u
+      JOIN policy.role r ON r.id = u.role_id
+     WHERE u.source = p_source
+       AND u.issuer = p_issuer
+       AND u.subject = p_subject
+     LIMIT 1;
+END
+$$;
+
 -- -------------------------------------------------------------------------
 -- Federated user upsert & login touch
 -- -------------------------------------------------------------------------
@@ -1570,7 +1734,9 @@ BEGIN
       RAISE EXCEPTION 'account is disabled' USING ERRCODE = '42501';
     END IF;
     SELECT r.admin_class INTO v_cur_admin FROM policy.role r WHERE r.id = v_user.role_id;
-    v_final_role := CASE WHEN coalesce(v_cur_admin, false) THEN v_user.role_id ELSE v_mapped_role END;
+    -- an admin-class role given on the Hub stays; so does the role of an account SCIM manages (SCIM is its source)
+    v_final_role := CASE WHEN coalesce(v_cur_admin, false) OR v_user.scim_managed
+                         THEN v_user.role_id ELSE v_mapped_role END;
 
     UPDATE identity.app_user u
        SET username = p_username,
@@ -1617,7 +1783,8 @@ BEGIN
             RAISE EXCEPTION 'account is disabled' USING ERRCODE = '42501';
           END IF;
           SELECT r.admin_class INTO v_cur_admin FROM policy.role r WHERE r.id = v_user.role_id;
-          v_final_role := CASE WHEN coalesce(v_cur_admin, false) THEN v_user.role_id ELSE v_mapped_role END;
+          v_final_role := CASE WHEN coalesce(v_cur_admin, false) OR v_user.scim_managed
+                               THEN v_user.role_id ELSE v_mapped_role END;
           UPDATE identity.app_user u
              SET username = p_username,
                  role_id = v_final_role,
@@ -1797,6 +1964,12 @@ BEGIN
 
   IF p_name IS NULL OR p_name !~ '^[a-z_]{1,40}$' OR length(coalesce(p_value, '')) > 200 THEN
     RAISE EXCEPTION 'bad note arguments' USING ERRCODE = '22023';
+  END IF;
+
+  -- Only the notes the service keeps itself: root maintenance trusts its own notes (db_last_drill, db_last_analyze,
+  -- db_disk_percent, db_bloat_percent), so the service may neither set them nor any name root might read later.
+  IF p_name NOT IN ('forwarded_loopback') THEN
+    RAISE EXCEPTION 'note not permitted' USING ERRCODE = '42501';
   END IF;
 
   INSERT INTO ops.note (name, at, value)
@@ -2024,6 +2197,7 @@ $$;
 
 -- All GRANT EXECUTE statements run under SET ROLE sw_api BEFORE RESET ROLE.
 GRANT EXECUTE ON FUNCTION policy.role_for_groups(text, text[]) TO sw_api;
+GRANT EXECUTE ON FUNCTION policy.federated_aal(text, text[]) TO sw_api;
 
 GRANT EXECUTE ON FUNCTION
   api.session_from_federated(bytea, text, text, text, text, text[], text, timestamptz, inet, text, text, text, text),
@@ -2048,6 +2222,7 @@ GRANT EXECUTE ON FUNCTION
   api.marker_live(text),
   api.marker_delete_prefix(text),
   api.attempt_clear(text[], text[]),
+  api.account_unlock(text, text[]),
   api.saml_request_put(text, text, text, integer),
   api.saml_request_take(text),
   api.saml_assertion_claim(text, timestamptz),
@@ -2055,6 +2230,7 @@ GRANT EXECUTE ON FUNCTION
   api.oidc_flow_take(bytea),
   api.oidc_jti_claim(bytea, timestamptz),
   api.signin_account_lookup(text, text),
+  api.signin_account_by_subject(text, text, text),
   api.user_upsert_federated(text, text, text, text, text, text, text[]),
   api.user_touch_login(text),
   api.sa_disable(text, text),
@@ -2070,6 +2246,9 @@ TO sw_service_w;
 
 REVOKE ALL ON FUNCTION api.signin_account_lookup(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.signin_account_lookup(text, text) TO sw_service_w;
+
+REVOKE ALL ON FUNCTION api.signin_account_by_subject(text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.signin_account_by_subject(text, text, text) TO sw_service_w;
 
 REVOKE ALL ON FUNCTION api.attempt_count(text, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api.attempt_count(text, integer) TO sw_service_w;

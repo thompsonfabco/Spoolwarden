@@ -735,12 +735,26 @@ def _effective_db_audit_keep_days(cur: Any) -> int:
     return effective_audit_keep_days()
 
 
-def _siem_forwarding_enabled(cur: Any) -> bool:
-    cur.execute("SELECT toggles_on FROM policy.document ORDER BY version DESC LIMIT 1")
+def _siem_active_targets(cur: Any) -> frozenset[str]:
+    """The SIEM targets forwarding sends to under the newest policy document (`siem.syslog_host` -> syslog,
+    `siem.webhook_url` -> webhook); empty while forwarding is off. A document that cannot be read counts as every
+    target active, so retention waits rather than drops."""
+    cur.execute("SELECT toggles_on, document FROM policy.document ORDER BY version DESC LIMIT 1")
     row = cur.fetchone()
-    if row is None or row[0] is None:
-        return False
-    return "siem_forwarding" in row[0]
+    if row is None or row[0] is None or "siem_forwarding" not in row[0]:
+        return frozenset()
+    try:
+        from .. import policy
+        siem_cfg = policy._parse_xml(row[1]).get("siem") or {}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("SIEM targets could not be read from the policy document: %s", exc)
+        return frozenset({"syslog", "webhook"})
+    targets = set()
+    if str(siem_cfg.get("syslog_host") or "").strip():
+        targets.add("syslog")
+    if str(siem_cfg.get("webhook_url") or "").strip():
+        targets.add("webhook")
+    return frozenset(targets)
 
 
 def _prune_audit_partition(conn: Any, schema: str, table: str, part_name: str, keep_days: int, now: datetime) -> bool:
@@ -767,12 +781,22 @@ def _prune_audit_partition(conn: Any, schema: str, table: str, part_name: str, k
                 removed = int(count_row[0] or 0) if count_row else 0
                 max_id = int(count_row[1]) if (count_row and count_row[1] is not None) else None
 
-                # SIEM lag guard: refuse to drop ahead of any audit.siem_target.last_id.
+                # SIEM lag guard: refuse to drop ahead of the cursor of any target forwarding sends to now. A target
+                # no longer set (or forwarding off) holds nothing back: its row is a cursor nobody moves any more.
                 if max_id is not None:
+                    active = _siem_active_targets(cur)
                     cur.execute("SELECT target, last_id FROM audit.siem_target")
-                    targets = cur.fetchall()
-                    for target_name, last_id in targets:
-                        if int(last_id) < max_id:
+                    cursors = {str(t): int(lid) for t, lid in cur.fetchall()}
+                    for target_name in sorted(active):
+                        last_id = cursors.get(target_name)
+                        if last_id is None:
+                            log.info(
+                                "retention refused for %s: SIEM target %s has no delivered cursor",
+                                part_fq,
+                                target_name,
+                            )
+                            return False
+                        if last_id < max_id:
                             log.info(
                                 "retention refused for %s: SIEM target %s at id %s < partition max %s",
                                 part_fq,
@@ -781,12 +805,6 @@ def _prune_audit_partition(conn: Any, schema: str, table: str, part_name: str, k
                                 max_id,
                             )
                             return False
-                    if not targets and _siem_forwarding_enabled(cur):
-                        log.info(
-                            "retention refused for %s: SIEM forwarding active with no delivered target cursor",
-                            part_fq,
-                        )
-                        return False
 
                 anchor_hash: bytes | None = None
                 if max_id is not None:
@@ -856,8 +874,10 @@ def _prune_audit_partition(conn: Any, schema: str, table: str, part_name: str, k
                     "partition": part_fq,
                     "removed": str(removed),
                 }
-                if anchor_hash is not None:
-                    values_map["anchor_hash"] = anchor_hash.hex()
+                if new_anchor is not None:
+                    # the hash the first kept chained event follows (this partition's last, else the earlier prune's):
+                    # the chained record `enterprise audit verify` trusts for the start of the chain
+                    values_map["anchor_hash"] = new_anchor.hex()
                 names = sorted(values_map)
                 vals = [values_map[k] for k in names]
 
@@ -1130,19 +1150,24 @@ def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
     pool.check_restore_pending_file()
     now = datetime.now(timezone.utc)
 
-    # 1. Drain the root audit spool.
-    spool_drained, spool_broken = audit_spool.drain(source="root")
-
     dropped: list[str] = []
     db_cfg = _read_database_xml()
 
     owner_conn = _open_owner_conn()
     try:
-        # 2. Ensure monthly partitions three months ahead.
+        # 1. Ensure monthly partitions three months ahead, first: spooled events need this month's partition, and
+        #    nothing the drain meets may hold it back.
         with owner_conn.transaction():
             with owner_conn.cursor() as cur:
                 cur.execute("SET LOCAL lock_timeout = '5s'")
             render.ensure_partitions(owner_conn)
+
+        # 2. Drain the root audit spool (a file the store refuses is set aside, see audit_spool.drain).
+        try:
+            spool_drained, spool_broken = audit_spool.drain(source="root")
+        except Exception as exc:  # noqa: BLE001 - the rest of maintenance still runs; the backlog stays in Checks
+            log.error("root audit spool could not be drained: %s", exc)
+            spool_drained, spool_broken = 0, 0
 
         # 3. Manifest-driven partition retention.
         with owner_conn.cursor() as cur:

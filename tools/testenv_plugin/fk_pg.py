@@ -875,7 +875,11 @@ def pg_template_db(pg_cluster: PgCluster) -> str:
             )
         )
 
-    from filament_kit.enterprise.store import render
+    from filament_kit.enterprise.store import remote, render
+
+    # the catalogue grants bootstrap.sql gives the spoolwarden database (the RLS gate refuses a database without them)
+    with psycopg.connect(pg_cluster.conninfo(dbname=TEMPLATE_DB, user="postgres"), autocommit=True) as conn:
+        conn.execute("\n".join(remote.render_catalog_acl(remote.DEFAULT_ROLES)))
 
     with psycopg.connect(pg_cluster.conninfo(dbname=TEMPLATE_DB, user="sw_owner"), autocommit=False) as conn:
         render.build_template_db(conn)

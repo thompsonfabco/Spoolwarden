@@ -76,6 +76,18 @@ class AuditExportResult:
     chain_head: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class AuditVerifyResult:
+    ok: bool
+    count: int                      # chained events checked
+    first_id: int
+    last_id: int
+    anchors: int                    # SIEM anchors checked
+    pruned_below: int               # the chain head's record (not trusted by the check)
+    prune_log_unmatched: int        # audit.prune_log rows with no matching chained audit.pruned event
+    start_proven: bool = False      # SIEM anchors were checked: without them nothing proves the start or the prunes
+
+
 def database_xml_path() -> Path:
     return config.paths().etc / "enterprise" / "database.xml"
 
@@ -743,9 +755,12 @@ def event_record_to_dict(ev: Any) -> dict[str, Any]:
         if getattr(ev, "condition_key", None)
         else None
     )
+    from ... import events as events_mod
+
     out: dict[str, Any] = {
         "id": int(ev.id),
-        "at": _iso_utc(ev.at),
+        # the text the verifier rebuilds from the hashed payload (whole seconds carry no fraction)
+        "at": events_mod._fmt_pg_at(ev.at) if isinstance(ev.at, datetime) else _iso_utc(ev.at),
         "stored_at": _iso_utc(ev.stored_at),
         "kind": str(ev.kind),
         "severity": str(ev.severity),
@@ -772,6 +787,8 @@ def event_record_to_dict(ev: Any) -> dict[str, Any]:
         out["prev_hash"] = prev_h
     if entry_h:
         out["entry_hash"] = entry_h
+    if getattr(ev, "written_by", None):
+        out["written_by"] = str(ev.written_by)     # the login role that wrote it: not hashed, shown for attribution
     return out
 
 
@@ -937,6 +954,145 @@ def audit_export(
         text=text,
         out_path=written,
         chain_head=head_dict,
+    )
+
+
+_ANCHORS_MAX_BYTES = 64 * 1024 * 1024
+
+
+def read_anchors_file(path: Path) -> list[dict[str, Any]]:
+    """The SIEM's anchors from FILE: a JSON list (or `{"anchors": [...]}`) or JSON lines, each an anchor
+    `{"head_id", "head_hash", "at"?, "received_at"?}` or a forwarded `siem.anchor` event carrying the head in `data`
+    and its time in `at`. The SIEM's times are kept (`received_at`, the SIEM's own receipt time, wins over `at`): they
+    decide which prunes may have removed anchored events. Refuses a link, an oversized file and any entry that is not
+    a positive id with a 64-hex hash, or whose time does not parse (AdminOpError)."""
+    import re
+
+    from ... import iso_time
+
+    if safe_fs.is_link(path):
+        raise AdminOpError(f"{path} is a symbolic link; refusing to read it")
+    try:
+        fd = safe_fs.open_path(path, os.O_RDONLY, 0)
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(_ANCHORS_MAX_BYTES + 1)
+    except OSError as exc:
+        raise AdminOpError(f"cannot read {path}: {exc.strerror or exc}") from None
+    if len(raw) > _ANCHORS_MAX_BYTES:
+        raise AdminOpError(f"{path} is larger than {_ANCHORS_MAX_BYTES} bytes")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise AdminOpError(f"{path} is not UTF-8 text") from None
+
+    items: list[Any]
+    try:
+        doc = json.loads(text)
+        items = doc.get("anchors", []) if isinstance(doc, dict) else doc
+    except ValueError:
+        try:
+            items = [json.loads(line) for line in text.splitlines() if line.strip()]
+        except ValueError:
+            raise AdminOpError(f"{path} is neither JSON nor JSON lines") from None
+    if not isinstance(items, list):
+        raise AdminOpError(f"{path} holds no list of anchors")
+
+    hex64 = re.compile(r"^[0-9a-f]{64}$")
+    out: list[dict[str, Any]] = []
+    for n, item in enumerate(items, 1):
+        src = item.get("data") if isinstance(item, dict) and isinstance(item.get("data"), dict) else item
+        if not isinstance(src, dict):
+            raise AdminOpError(f"{path}: anchor {n} is not an object")
+        try:
+            head_id = int(str(src.get("head_id", "")))
+        except ValueError:
+            head_id = 0
+        head_hash = str(src.get("head_hash") or "").lower()
+        if head_id <= 0 or not hex64.match(head_hash):
+            raise AdminOpError(f"{path}: anchor {n} needs a positive head_id and a 64-hex head_hash")
+        anchor: dict[str, Any] = {"head_id": head_id, "head_hash": head_hash}
+        for key in ("received_at", "at"):
+            raw = (item.get(key) if isinstance(item, dict) else None) or src.get(key)
+            if raw:
+                if iso_time.parse_utc(str(raw)) is None:
+                    raise AdminOpError(f"{path}: anchor {n} has a {key} that is not a time")
+                anchor[key] = str(raw)
+        out.append(anchor)
+    return out
+
+
+def audit_verify(
+    *,
+    anchors: list[dict[str, Any]] | None = None,
+    helper_store: Any | None = None,
+) -> AuditVerifyResult:
+    """Verify the whole kept security trail in PostgreSQL as root (`sw_helper_r`, one transaction), even when the
+    Enterprise module is off: every security event (one whose hash was taken off fails; a late-chained kind below its
+    `audit.chain_start` is outside the chain), every link and merge, the start of the chain (`siem.verify_chain`
+    `whole=True`: genesis or a verified chained `audit.pruned`), the SIEM's `anchors`, the chain head (it must name
+    the newest chained row; it is never trusted as a start or an anchor: the database alone writes it), and every
+    `audit.prune_log` row written while kept events existed against its chained `audit.pruned` event."""
+    from ... import event_kinds
+    from .. import siem
+    from . import get as get_store
+    from .repos import events as events_repo
+
+    st = helper_store if helper_store is not None else get_store("helper")
+    rows: list[dict[str, Any]] = []
+    oldest_stored: datetime | None = None
+    with st.read.helper() as tx:
+        head = events_repo.chain_head(tx)
+        prune_entries = events_repo.prune_log_entries(tx)
+        starts = events_repo.chain_starts(tx)
+        cursor = 0
+        while True:
+            batch = events_repo.read(tx, since_id=cursor, limit=_EXPORT_PAGE_SIZE, order="asc")
+            if not batch:
+                break
+            for rec in batch:
+                if oldest_stored is None or rec.stored_at < oldest_stored:
+                    oldest_stored = rec.stored_at
+                if rec.hash is not None:
+                    rows.append(event_record_to_dict(rec))
+                elif rec.security or event_kinds.is_security(rec.kind):
+                    row = event_record_to_dict(rec)     # no hash: fails, unless written before its kind was chained
+                    row.pop("prev_hash", None)
+                    if rec.kind in event_kinds.LATE_SECURITY_KINDS and int(rec.id) < starts.get(rec.kind, 0):
+                        row["prev_hash"] = siem.OUTSIDE_CHAIN
+                    rows.append(row)
+            new_cursor = max(int(rec.id) for rec in batch)
+            if len(batch) < _EXPORT_PAGE_SIZE or new_cursor <= cursor:
+                break
+            cursor = new_cursor
+
+    checked = list(anchors or [])
+    ok = siem.verify_chain(rows, checked, whole=True)
+    chained = [r for r in rows if r.get("entry_hash")]
+    newest = max(chained, key=lambda r: int(r["id"])) if chained else None
+    if newest is None:
+        ok = ok and int(head.chain_id) == 0
+    else:
+        ok = ok and int(head.chain_id) == int(newest["id"]) and bytes(head.chain_hash).hex() == newest["entry_hash"]
+
+    # each prune recorded while kept events existed has its chained audit.pruned event (verified above when ok)
+    pruned_events = {
+        (str((r.get("data") or {}).get("partition", "")), str((r.get("data") or {}).get("below_id", "")))
+        for r in rows if r.get("kind") == "audit.pruned" and r.get("entry_hash")
+    }
+    unmatched = sum(
+        1 for at, part, below in prune_entries
+        if (oldest_stored is None or at >= oldest_stored) and (part, str(below)) not in pruned_events
+    )
+    ids = [int(r["id"]) for r in rows]
+    return AuditVerifyResult(
+        start_proven=bool(checked),
+        ok=bool(ok) and unmatched == 0,
+        count=len(rows),
+        first_id=min(ids) if ids else 0,
+        last_id=max(ids) if ids else 0,
+        anchors=len(checked),
+        pruned_below=int(head.pruned_below),
+        prune_log_unmatched=unmatched,
     )
 
 

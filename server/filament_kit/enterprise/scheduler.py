@@ -25,8 +25,14 @@ _SENT_CERT_ALERTS: set[tuple[str, int]] = set()
 # A pass may remove at most this share of the directory accounts it checked (at least one) for "entry gone" answers: a
 # directory that suddenly hides most entries (the bind account lost read rights, a wrong base DN) stops the removals of
 # the pass instead (X-e-02, F-070), until an administrator confirms the exact snapshot (`enterprise ldap-sync --confirm`,
-# or the setup page). Accounts the directory itself marks disabled are always disabled: that answer is authoritative.
+# or the setup page). The same share holds, each on its own, for accounts the directory marks disabled and for role
+# changes: a directory whose lock or group data reads wrong for a moment (a lockout attribute left behind, a group
+# attribute the bind account can no longer read) does not disable or demote everyone in one pass.
 LDAP_SYNC_MAX_DISABLE_SHARE = 0.25
+
+# `disabled_by` of an account the sync disabled because the directory marks it disabled; a later pass that finds the
+# entry enabled again turns it back on. An account disabled because its entry is gone keeps "ldap_sync" and stays off.
+LDAP_SYNC_DIRECTORY_DISABLED = "ldap_sync_directory"
 
 
 def _check_cert_expiry() -> dict | None:
@@ -282,11 +288,14 @@ def _ldap_accounts(credential: dict | None = None) -> list[dict]:
 
 def apply_ldap_changes(pol: dict, changes: list[dict]) -> dict[str, dict]:
     """Root only (the CLI pass, or the helper for a Hub-started one): each change is `{"user_id", "deactivate": True}`
-    or `{"user_id", "groups": [...]}`. Deactivation of a leaver is never refused (the cycle-2 rule; update_user raises
+    (with `"reason": "disabled"` when the directory marks the entry disabled), `{"user_id", "reactivate": True}` or
+    `{"user_id", "groups": [...]}`. Deactivation of a leaver is never refused (the cycle-2 rule; update_user raises
     the admin-login-lost alarm). Groups give the role `api.user_upsert_federated` would: the mapped role
     (`users.federated_role_for_groups`), an administrator-class mapping refused, an existing administrator-class role
-    kept. Only active LDAP accounts of the configured directory. Returns `{user_id: {"result", "role"}}`, result one of
-    deactivated, role_changed, unchanged, kept, admin_refused, skipped, failed."""
+    kept. Only active LDAP accounts of the configured directory; a reactivation only for an inactive one this sync
+    disabled because the directory marked it disabled (`LDAP_SYNC_DIRECTORY_DISABLED`). Returns
+    `{user_id: {"result", "role"}}`, result one of deactivated, reactivated, role_changed, unchanged, kept,
+    admin_refused, skipped, failed."""
     from .auth import helper_client
 
     helper_client.require_root("the LDAP sync's account changes")
@@ -299,12 +308,22 @@ def apply_ldap_changes(pol: dict, changes: list[dict]) -> dict[str, dict]:
             continue
         try:
             target = users.get_user(uid)
-            if (target is None or target.get("source") != "ldap" or not target.get("active")
-                    or users.ldap_dn(target, server) is None):
+            if target is None or target.get("source") != "ldap" or users.ldap_dn(target, server) is None:
+                results[uid] = {"result": "skipped", "role": ""}
+                continue
+            if change.get("reactivate") is True:
+                if target.get("active") or target.get("disabled_by") != LDAP_SYNC_DIRECTORY_DISABLED:
+                    results[uid] = {"result": "skipped", "role": ""}
+                    continue
+                users.update_user(uid, active=True)
+                results[uid] = {"result": "reactivated", "role": ""}
+                continue
+            if not target.get("active"):
                 results[uid] = {"result": "skipped", "role": ""}
                 continue
             if change.get("deactivate") is True:
-                users.update_user(uid, active=False, disabled_by="ldap_sync", deprovision=True)
+                by = LDAP_SYNC_DIRECTORY_DISABLED if change.get("reason") == "disabled" else "ldap_sync"
+                users.update_user(uid, active=False, disabled_by=by, deprovision=True)
                 results[uid] = {"result": "deactivated", "role": ""}
                 continue
             groups = [str(g) for g in (change.get("groups") or []) if isinstance(g, str)]
@@ -324,6 +343,16 @@ def apply_ldap_changes(pol: dict, changes: list[dict]) -> dict[str, dict]:
             log.warning("LDAP sync could not change %s (%s)", uid, exc)
             results[uid] = {"result": "failed", "role": ""}
     return results
+
+
+def _role_moves(ldap_cfg: dict, user: dict, status: dict) -> bool:
+    """Whether a pass's groups would give `user` another role (`apply_ldap_changes`' rule, without the database). A
+    Hub-given administrator-class role is kept, so it never counts."""
+    current = str(user.get("role") or "")
+    if user.get("admin_class") or current.strip().lower() == "administrator":
+        return False
+    groups = [str(g) for g in (status.get("groups") or []) if isinstance(g, str)]
+    return users.federated_role_for_groups(ldap_cfg, groups) != current
 
 
 _REQUEST_BUDGET = 14 * 1024     # under the helper's MAX_REQUEST (16 KiB), leaving room for the code and session
@@ -361,7 +390,8 @@ def _apply_changes(pol: dict, changes: list[dict], credential: dict | None) -> d
 
 
 def ldap_sync_check(pol: dict, *, credential: dict | None = None) -> list[tuple[dict, dict | None]] | None:
-    """The directory half of a pass: each active directory account with the directory's answer (None: entry gone).
+    """The directory half of a pass: each active directory account, and each one this sync disabled because the
+    directory marked it disabled (`LDAP_SYNC_DIRECTORY_DISABLED`), with the directory's answer (None: entry gone).
     Opens no database transaction of its own beyond the account list, so it may take as long as the directory does.
     None when LDAP sign-in is off."""
     toggles = pol.get("toggles") or {}
@@ -374,13 +404,17 @@ def ldap_sync_check(pol: dict, *, credential: dict | None = None) -> list[tuple[
     server = ldap_auth.server_identity(ldap_cfg)
     checked: list[tuple[dict, dict | None]] = []
     for user in _ldap_accounts(credential):
-        if user.get("source") != "ldap" or not user.get("active"):
+        if user.get("source") != "ldap":
+            continue
+        if not user.get("active") and user.get("disabled_by") != LDAP_SYNC_DIRECTORY_DISABLED:
             continue
         user_dn = users.ldap_dn(user, server)
         if user_dn is None:
             log.warning("Scheduled LDAP sync: %s belongs to another directory; not checked", user.get("username"))
             _sync_event(user, "ldap_sync_other_directory")
             continue
+        # an account keyed on its entry's stable id (ldap.id_attribute) follows that id, wherever the entry now sits
+        subject = str(user.get("subject") or "")
         try:
             status = ldap_auth.sync_user_status(
                 user["username"],
@@ -388,6 +422,7 @@ def ldap_sync_check(pol: dict, *, credential: dict | None = None) -> list[tuple[
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
                 user_dn=user_dn,
+                entry_id=subject if ldap_auth.is_entry_id(subject, ldap_cfg) else "",
             )
         except Exception as exc:  # noqa: BLE001 - a failed check keeps the account as it is (F-070)
             log.warning("Scheduled LDAP sync could not check %s (%s); account kept", user.get("username"), exc)
@@ -420,9 +455,12 @@ def ldap_sync_apply(
         "checked": 0,
         "gone": 0,
         "disabled": 0,
+        "role_changes": 0,
         "stopped": False,
         "removed": 0,
+        "reactivated": 0,
         "gone_ids": [],
+        "held_ids": [],
     }
     if checked is None:
         return out
@@ -437,59 +475,71 @@ def ldap_sync_apply(
     def _clear() -> None:
         _save([])
 
-    gone = [u for u, status in checked if status is None]
+    ldap_cfg = pol.get("ldap") or {}
+    # accounts the sync disabled for the directory's mark are only ever turned back on: never counted, never guarded
+    live = [(u, status) for u, status in checked if u.get("active") is not False]
+    gone = [u for u, status in live if status is None]
+    disabled = [u for u, status in live if status is not None and not status.get("active", False)]
+    moved = [u for u, status in live if status is not None and status.get("active", False)
+             and _role_moves(ldap_cfg, u, status)]
     gone_ids = sorted(str(u["id"]) for u in gone)
     out.update(
         checked=len(checked),
         gone=len(gone),
         gone_ids=gone_ids,
-        disabled=sum(1 for _u, status in checked if status is not None and not status.get("active", False)),
+        disabled=len(disabled),
+        role_changes=len(moved),
     )
-    allowed = max(1, int(LDAP_SYNC_MAX_DISABLE_SHARE * len(checked)))
-    over_share = len(gone) > allowed
+    # each kind on its own: "entry gone", "the directory marks it disabled", "its groups give another role"
+    allowed = max(1, int(LDAP_SYNC_MAX_DISABLE_SHARE * len(live)))
+    over = [(kind, group) for kind, group in (("gone", gone), ("disabled", disabled), ("role", moved))
+            if len(group) > allowed]
+    held_ids = sorted({str(u["id"]) for _kind, group in over for u in group})
     stopped = False
     action: str | None = None
 
-    if over_share:
+    if over:
         if not confirm:
             stopped = True
-            _save(gone_ids)
+            _save(held_ids)
             log.warning(
-                "LDAP sync: %d of %d entries are gone (more than %d); no account removed until confirmed",
-                len(gone),
-                len(checked),
+                "LDAP sync: %s of %d accounts (more than %d each); none of these changes made until confirmed",
+                ", ".join(f"{len(group)} {kind}" for kind, group in over),
+                len(live),
                 allowed,
             )
-            action = f"sync_stopped:{len(gone)}/{len(checked)}"
+            action = f"sync_stopped:{len(held_ids)}/{len(live)}"
         else:
-            # F-070 snapshot confirm: verify no unexpected additional users vanished since the stopped pass.
+            # F-070 snapshot confirm: verify no unexpected additional account joined the held changes since the
+            # stopped pass.
             snapshot = (
                 {str(uid) for uid in expected_gone}
                 if expected_gone is not None
                 else _load()
             )
             if snapshot is None:
-                # nothing stored (or unreadable) to compare with: stop, never remove without comparison; this
+                # nothing stored (or unreadable) to compare with: stop, never change without comparison; this
                 # pass's answers become the snapshot a later confirm is checked against
                 stopped = True
-                _save(gone_ids)
+                _save(held_ids)
                 log.warning("LDAP sync confirm refused: no stopped pass is on record to compare with")
-                action = f"sync_stopped_no_snapshot:{len(gone)}/{len(checked)}"
-            elif set(gone_ids) - snapshot:
+                action = f"sync_stopped_no_snapshot:{len(held_ids)}/{len(live)}"
+            elif set(held_ids) - snapshot:
                 stopped = True
-                _save(gone_ids)
+                _save(held_ids)
                 log.warning(
-                    "LDAP sync confirm refused: %d unexpected additional account(s) disappeared since snapshot",
-                    len(set(gone_ids) - snapshot),
+                    "LDAP sync confirm refused: %d unexpected additional account(s) changed since snapshot",
+                    len(set(held_ids) - snapshot),
                 )
-                action = f"sync_stopped_snapshot_mismatch:{len(gone)}/{len(checked)}"
+                action = f"sync_stopped_snapshot_mismatch:{len(held_ids)}/{len(live)}"
             else:
                 _clear()
-                action = f"sync_confirmed:{len(gone)}/{len(checked)}"
+                action = f"sync_confirmed:{len(held_ids)}/{len(live)}"
     else:
         _clear()
 
     out["stopped"] = stopped
+    out["held_ids"] = held_ids if stopped else []
     if action:
         try:
             event_sink.emit(
@@ -525,15 +575,22 @@ def ldap_sync_apply(
     from .auth import helper_client
     from .store.repos import sessions as sessions_repo
 
-    # the changes the answers call for; made by root (directly, or by the helper for a Hub-started pass)
+    # the changes the answers call for; made by root (directly, or by the helper for a Hub-started pass). A held
+    # change (its kind over the share, not confirmed) waits for the snapshot confirmation.
+    held = set(held_ids) if stopped else set()
     planned: list[tuple[dict, dict]] = []
     for user, status in checked:
-        if status is None or not status.get("active", False):
-            if status is None and stopped:
-                continue                # "entry gone" answers of a doubtful pass wait for snapshot confirmation
-            if status is None:
-                out["removed"] += 1
+        if str(user["id"]) in held:
+            continue
+        if user.get("active") is False:
+            if status is not None and status.get("active", False):
+                planned.append((user, {"user_id": str(user["id"]), "reactivate": True}))
+            continue
+        if status is None:
+            out["removed"] += 1
             planned.append((user, {"user_id": str(user["id"]), "deactivate": True}))
+        elif not status.get("active", False):
+            planned.append((user, {"user_id": str(user["id"]), "deactivate": True, "reason": "disabled"}))
         else:
             planned.append((user, {"user_id": str(user["id"]), "groups": list(status.get("groups") or [])}))
     try:
@@ -546,7 +603,13 @@ def ldap_sync_apply(
         res = results.get(change["user_id"]) or {"result": "failed", "role": ""}
         emitted_fail = False
         try:
-            if change.get("deactivate"):
+            if change.get("reactivate"):
+                if res.get("result") == "reactivated":
+                    out["reactivated"] += 1
+                    _sync_event(user, "ldap_sync_reactivated")
+                else:
+                    log.warning("LDAP sync could not turn %s back on (%s)", user.get("username"), res.get("result"))
+            elif change.get("deactivate"):
                 if res.get("result") != "deactivated":
                     log.warning("Could not mark LDAP user %s inactive; revoking sessions anyway", user.get("username"))
                     event_sink.emit(
@@ -593,11 +656,27 @@ def run_once() -> dict:
     cert_alert = _check_cert_expiry()
     acme_renewed = _check_acme_renewal(pol)
     ldap_synced = _sync_ldap_users(pol)
+    spool_drained = _drain_service_spool()
     return {
         "cert_alert": cert_alert,
         "acme_renewed": acme_renewed,
         "ldap_synced": ldap_synced,
+        "spool_drained": spool_drained,
     }
+
+
+def _drain_service_spool() -> int:
+    """The service's own audit spool, drained on every tick (root drains its spool in `enterprise db maintain`);
+    the count of events drained. Never raises: the spool stays for the next write or tick."""
+    if _root():
+        return 0
+    try:
+        from .store import audit_spool
+        drained, _broken = audit_spool.drain_service_spool()
+        return drained
+    except Exception as exc:  # noqa: BLE001
+        log.warning("The service audit spool could not be drained: %s", exc)
+        return 0
 
 
 def _loop(interval_s: float) -> None:

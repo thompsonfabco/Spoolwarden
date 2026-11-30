@@ -178,6 +178,7 @@ def test_emergency_unlock_and_break_glass_clear_work_with_db_down(monkeypatch, c
     override = tmp_path / "break-glass.xml"
     override.write_text('<break-glass version="1" login="off"/>', encoding="utf-8")
     monkeypatch.setattr(break_glass, "break_glass_path", lambda: override)
+    monkeypatch.setattr(config, "load", lambda: {"modules": {"enterprise": True}})
     monkeypatch.setattr(store_mod, "get", lambda proc="service": (_ for _ in ()).throw(StoreUnavailable("pg down")))
     monkeypatch.setattr(policy, "load_policy", lambda **kw: (_ for _ in ()).throw(StoreUnavailable("pg down")))
     monkeypatch.setattr(
@@ -235,13 +236,16 @@ def test_emergency_unlock_with_db_reachable_revokes_and_clears(monkeypatch, caps
     monkeypatch.setattr(users, "clear_user_fails", lambda: actions.append("clear_fails"), raising=False)
     monkeypatch.setattr(sessions, "clear_rate_limits", lambda: actions.append("clear_rates"), raising=False)
     monkeypatch.setattr(event_sink, "emit_stored", lambda kind, *a, **kw: actions.append(f"ev:{kind}"))
+    monkeypatch.setattr(config, "load", lambda: {"modules": {"enterprise": True}})
 
     rc, out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "emergency-unlock", "--yes", "--json"])
     assert rc == 0
     doc = json.loads(out)
     assert doc["db_reachable"] is True
     assert "bg:emergency_unlock" in actions
-    assert "save:False" in actions
+    # login goes off through the break-glass overlay alone: the saved policy keeps multi-user login, so
+    # `break-glass clear` brings it back
+    assert not [a for a in actions if a.startswith("save:")]
     assert "revoke_all" in actions
     assert "clear_seals" in actions
     assert "ev:enterprise.break_glass" in actions

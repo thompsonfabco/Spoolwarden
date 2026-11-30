@@ -438,13 +438,21 @@ def test_p5_the_class_test_catches_the_refuters_planted_searches():
 
 
 def test_f120_sign_in_id_names_the_directory(monkeypatch):
-    _fake_dir(monkeypatch, [_Entry(KIM_DN, {"memberOf": []})])
+    _fake_dir(monkeypatch, [_Entry(KIM_DN, {"memberOf": [], "entryUUID": ["6e5d4c3b-2a19-4f8e-a7d6-c5b4a3928170"]})])
     info = ldap_auth.authenticate_ldap("kim", "pw", LDAP_CFG)
-    assert (info["issuer"], info["subject"]) == ("ldap:dir.example.test", KIM_DN) and info["dn"] == KIM_DN
+    # the subject is the entry's stable id (ldap.id_attribute auto); the DN stays the lookup and bind hint
+    assert (info["issuer"], info["subject"]) == ("ldap:dir.example.test",
+                                                 "entryUUID:6e5d4c3b-2a19-4f8e-a7d6-c5b4a3928170")
+    assert info["dn"] == KIM_DN
+    info = ldap_auth.authenticate_ldap("kim", "pw", {**LDAP_CFG, "id_attribute": "dn"})     # the off switch
+    assert info["subject"] == KIM_DN
 
 
 def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory():
     _ldap_on()
+    pol = policy.load_policy()
+    pol["toggles"]["admins_local_only"] = False     # a directory administrator: off, as a new policy has it on
+    policy.save_policy(pol)
     old, _ = _ldap_user()
     users.update_user(old["id"], role="administrator")
     other = {**LDAP_CFG, "url": "ldaps://new-dir.example.test"}
@@ -695,15 +703,29 @@ _P3_HOME = {"federated_external_id", "external_id_matches", "claimed_external_id
 _P3_LIST = Path(__file__).resolve().parent / "data" / "p3_bar_strings.json"
 
 
+def _annotations_of(node) -> list:
+    """The annotation expressions a node carries: a function's return and argument annotations, an annotated
+    assignment's annotation."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        a = node.args
+        args = [*a.posonlyargs, *a.args, *a.kwonlyargs, *(x for x in (a.vararg, a.kwarg) if x is not None)]
+        return [ann for ann in (node.returns, *(x.annotation for x in args)) if ann is not None]
+    if isinstance(node, ast.AnnAssign):
+        return [node.annotation]
+    return []
+
+
 def _bar_strings(trees):
-    """(module, function, value) of every string constant holding "|" in the package, docstrings aside."""
+    """(module, function, value) of every string constant holding "|" in the package, docstrings and type annotations
+    aside (a quoted annotation such as "Caller | None" is a type, never a value)."""
     for rel, tree, owner in trees:
         docs = {node.body[0].value for node in ast.walk(tree)
                 if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.body
                 and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+        annotations = {inner for node in ast.walk(tree) for ann in _annotations_of(node) for inner in ast.walk(ann)}
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and "|" in node.value \
-                    and node not in docs:
+                    and node not in docs and node not in annotations:
                 yield rel, owner.get(node, "<module>"), node.value
 
 
@@ -759,6 +781,17 @@ def test_p3_the_class_test_catches_the_refuters_planted_strays():
     listed = json.loads(_P3_LIST.read_text(encoding="utf-8"))
     found = {line.split(" (")[1].split(")")[0] for line in _p3_strays(trees, listed)}
     assert found == {"_a", "_b", "_c", "build", "<module>", "by_list_join", "by_tuple_mod", "by_find"}, found
+
+
+def test_p3_a_quoted_type_annotation_is_no_stray_but_a_value_beside_it_is():
+    """A quoted annotation holding "|" ("Caller | None") is a type: the class test passes it over, in a return, an
+    argument and an annotated assignment, while a "|" value in the same function is still found."""
+    src = ('def feed(req: "Request | None", *rest: "str | int", **kw: "dict | None") -> "Caller | None":\n'
+           '    who: "str | None" = None\n'
+           '    return req + "|" + who\n')
+    tree = ast.parse(src)
+    owner = {node: fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef) for node in ast.walk(fn)}
+    assert _p3_strays([("api.py", tree, owner)], {}) == ["api.py (feed) '|'"]
 
 
 # ---------------------------------------------------------------------------
@@ -1414,8 +1447,11 @@ def test_r3_b1_the_generic_secret_op_never_writes_the_ca_bundle():
     assert users.get_secret("scim_token") == hashlib.sha256(b"t-123").hexdigest()
 
 
-def test_r3_b2_directory_disabled_accounts_are_always_disabled(monkeypatch):
-    """Refuter B2: 2 of 4 accounts flagged disabled by the directory stopped every pass, so nobody was disabled."""
+def test_r3_b2_directory_disabled_accounts_are_disabled_once_confirmed(monkeypatch):
+    """Refuter B2: 2 of 4 accounts flagged disabled by the directory stopped every pass, so nobody was disabled. The
+    share guard holds for "disabled" too (a lock attribute may read wrong for a moment), so the pass stops; the
+    confirmed pass disables both."""
+    from filament_kit import cli
     _ldap_on()
     made, entries = [], []
     for i in range(4):
@@ -1424,6 +1460,9 @@ def test_r3_b2_directory_disabled_accounts_are_always_disabled(monkeypatch):
         entries.append(_Entry(dn, {"memberOf": [], **({"nsAccountLock": ["TRUE"]} if i < 2 else {})}))
     _fake_dir(monkeypatch, entries)
     scheduler._sync_ldap_users(policy.load_policy())
+    assert [users.get_user(u["id"])["active"] for u, _ in made] == [True, True, True, True]
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    assert cli._main(["enterprise", "ldap-sync", "--confirm", "--yes"]) == 0
     assert [users.get_user(u["id"])["active"] for u, _ in made] == [False, False, True, True]
     assert sessions.validate_session(made[0][1]) is None
 

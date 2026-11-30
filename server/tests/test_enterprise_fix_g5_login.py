@@ -248,7 +248,8 @@ def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
 
 def test_f010_local_accounts_still_need_their_factor():
     """A local account's password sign-in still needs its factor: under mfa_enabled it has to enrol."""
-    _toggles(mfa_enabled=True, mfa_require_admins=True)
+    # a new policy keeps administrators local (admins_local_only on); the directory administrator below needs it off
+    _toggles(mfa_enabled=True, mfa_require_admins=True, admins_local_only=False)
     u = users.create_user("carol", "operator", password="Kx4-orchid-harbor-52")
     tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     assert sessions.validate_session(tok)["mfa_enroll_required"] is True
@@ -719,8 +720,13 @@ def test_r1_typed_name_keys_are_capped_and_expire(api_app, monkeypatch, pg_role_
     assert r.status_code == 401
 
 
-def test_r4_unlocking_an_ldap_user_clears_its_typed_name_key(api_app, monkeypatch):
-    """Before: clear_user_fails(uid) dropped the user and DN keys but not the name key, so the user stayed locked."""
+def test_r4_unlocking_an_ldap_user_clears_its_typed_name_key(api_app, monkeypatch, pg_role_conn):
+    """Before: clear_user_fails(uid) dropped the user and DN keys but not the name key, so the user stayed locked.
+    The unlock runs in an administrator's own transaction (a `signin` task is refused): it clears the name key and
+    the directory entry's key, and writes one `enterprise.user_changed` unlock event in that transaction."""
+    import hashlib
+
+    boss = users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     _ldap_on()
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({"alice": (DN, "AD-Password-2026!")}))
     c = _api_client(api_app)
@@ -728,7 +734,31 @@ def test_r4_unlocking_an_ldap_user_clears_its_typed_name_key(api_app, monkeypatc
     assert first.status_code == 200
     for _ in range(5):
         c.post("/api/auth/login", json={"username": "alice", "password": "nope"})
-    users.clear_user_fails(first.json()["user"]["id"])
+    name_key, dn_key = users.lockout_key_for_name("alice"), users.lockout_key_for_dn(DN)
+
+    def _counters() -> dict[str, int]:
+        with pg_role_conn("postgres") as conn:
+            rows = conn.execute("SELECT key FROM auth.attempt_counter WHERE key = ANY (%s)",
+                                ([name_key, dn_key],)).fetchall()
+        return {k: sum(1 for r in rows if r[0] == k) for k in (name_key, dn_key)}
+
+    def _unlock_events() -> int:
+        with pg_role_conn("postgres") as conn:
+            row = conn.execute("SELECT count(*) FROM audit.event WHERE kind = 'enterprise.user_changed' "
+                               "AND 'unlock' = ANY (value_values)").fetchone()
+        return int(row[0])
+
+    assert _counters()[dn_key] == 1                  # the five failures counted on the directory entry
+    before = _unlock_events()
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(boss["id"]), kind="browser", aal=2, amr=("pwd", "otp"))
+    uid, tok_hash = first.json()["user"]["id"], hashlib.sha256(tok.encode("utf-8")).digest()
+    with get_store("service").read.user(tok_hash) as (rtx, _row):     # the target, read in the admin's own context
+        target = users.get_user(uid, tx=rtx)
+    assert target is not None and target["subject"] == DN
+    with get_store("service").write.user(tok_hash) as (tx, _row):
+        users.clear_user_fails(uid, tx=tx, account=target)
+    assert _counters() == {name_key: 0, dn_key: 0}
+    assert _unlock_events() == before + 1
     again = c.post("/api/auth/login", json={"username": "alice", "password": "AD-Password-2026!"})
     assert again.status_code == 200, again.text
 
@@ -1243,7 +1273,7 @@ def test_y1_kit_api_five_in_flight_from_one_address_never_refuse_a_clean_network
 
 def test_y1_ldap_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatch):
     """The directory path: an LDAP administrator's right password from a clean network gets in past the queue."""
-    _ldap_on()
+    _ldap_on(admins_local_only=False)       # a directory administrator: off, as a new policy has it on
     pol = policy.load_policy()
     pol["ldap"]["jit_provision"] = False
     policy.save_policy(pol)
@@ -1411,7 +1441,7 @@ def test_d15_console_known_network_admin_goes_right_after_the_verification_in_pr
 
 
 def test_d15_ldap_known_network_admin_goes_right_after_the_verification_in_progress(api_app, monkeypatch):
-    _ldap_on()
+    _ldap_on(admins_local_only=False)       # a directory administrator: off, as a new policy has it on
     pol = policy.load_policy()
     pol["ldap"]["jit_provision"] = False
     policy.save_policy(pol)

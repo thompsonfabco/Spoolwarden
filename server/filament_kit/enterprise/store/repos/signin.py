@@ -178,6 +178,18 @@ def proof_take(tx: Tx, ref_hash: bytes) -> SigninProofRow | None:
     )
 
 
+def proof_user(tx: Tx, ref_hash: bytes) -> str | None:
+    """The account a live helper sign-in proof was verified for, without consuming it; None if missing or expired.
+    Handle: HW."""
+    h = _require_hash32(ref_hash, "ref_hash")
+    tx.cur.execute(
+        "SELECT user_id FROM auth.signin_proof WHERE ref_hash = %s AND expires_at > statement_timestamp()",
+        (h,),
+    )
+    row = tx.cur.fetchone()
+    return str(row[0]) if row is not None else None
+
+
 def lookup_account(
     tx: Tx,
     *,
@@ -204,4 +216,27 @@ def lookup_account(
         "admin_class": bool(row[5]),
         "credential_types": frozenset(str(c) for c in (row[6] or ())),
         "second_factor_required": bool(row[7]),
+    }
+
+
+def lookup_account_by_subject(tx: Tx, source: str, issuer: str, subject: str) -> dict[str, Any] | None:
+    """Look up one federated account by its exact `(source, issuer, subject)` key via api.signin_account_by_subject.
+    Handle: W (task `signin`).
+
+    Returns only id, source, active, role_id, admin_class and credential_types: the subject is an input, never an
+    answer."""
+    tx.cur.execute(
+        "SELECT * FROM api.signin_account_by_subject(%s, %s, %s)",
+        (source, issuer, subject),
+    )
+    row = tx.cur.fetchone()
+    if row is None:
+        return None
+    return {
+        "id": str(row[0]),
+        "source": str(row[1]),
+        "active": bool(row[2]),
+        "role_id": str(row[3]),
+        "admin_class": bool(row[4]),
+        "credential_types": frozenset(str(c) for c in (row[5] or ())),
     }

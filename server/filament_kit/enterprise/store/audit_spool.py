@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import stat
+import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
@@ -63,6 +64,13 @@ _SPOOL_FILE_RE = re.compile(
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _BAD_CHARS = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _OPEN_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+REFUSED_SUFFIX = ".refused"     # a spool file the store refused, set aside under a name the drain never lists
+
+# The service drains its own spool (design 10.3): after a write of its own reached the database again, and on the
+# scheduler's tick. True at start, since files may be left from before this process started.
+_service_drain_due = True
+_service_drain_lock = threading.Lock()
+_service_drain_thread: threading.Thread | None = None
 
 
 def spool_dir(source: Literal["root", "service"]) -> Path:
@@ -468,6 +476,9 @@ def spool_event(
             last_spooled_hash=entry_hash,
         )
 
+    if source == "service":
+        _mark_service_drain_due()
+
     if source == "root":
         kv = " ".join(f"{k}={v}" for k, v in sorted(clean_data.items()))
         _ROOT_JOURNAL_LOG.warning(
@@ -528,6 +539,31 @@ def _emit_spool_broken(
         )
 
 
+def _emit_spool_broken_kept(store: Any, **kw: Any) -> None:
+    """`_emit_spool_broken` for a file the drain sets aside: a store that refuses this event too is logged and the
+    drain goes on (an unreachable store still stops it)."""
+    from .errors import StoreError, StoreUnavailable
+
+    try:
+        _emit_spool_broken(store, **kw)
+    except StoreUnavailable:
+        raise
+    except StoreError as exc:
+        log.error("audit spool (%s): audit.spool_broken for %s could not be written: %s",
+                  kw.get("source"), kw.get("filename"), exc)
+
+
+def _quarantine_file(path: Path) -> None:
+    """Set a refused spool file aside in its own folder as `<name>.refused`: kept for the operator, never drained
+    again, so it cannot hold up the files after it."""
+    dest = path.with_name(path.name + REFUSED_SUFFIX)
+    if safe_fs.supported():
+        safe_fs.rename(path, dest)
+        safe_fs.fsync_dir(path.parent)
+    else:
+        os.replace(path, dest)
+
+
 def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
     """Drain spooled events in order into PostgreSQL via `api.event_append`.
 
@@ -535,6 +571,8 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
     - Each file is deleted only after its database transaction commits.
     - `audit.spool_seen` guarantees idempotency across crashes/re-drains.
     - Broken local chains or corrupt files emit a high-severity `audit.spool_broken` event.
+    - A file the store refuses (any store error but "unavailable") is set aside as `<name>.refused` with an
+      `audit.spool_broken` event (reason `refused:<error>`), and the drain goes on with the next file.
     """
     if source not in _VALID_SOURCES:
         raise ValueError(f"unknown spool source: {source!r}")
@@ -554,6 +592,7 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
             return (0, 0)
 
         from . import get as get_store
+        from .errors import StoreError, StoreUnavailable
         from .repos import events as events_repo
 
         store = get_store("helper" if source == "root" else "service")
@@ -609,22 +648,38 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
             subj = (ev["subject"]["type"], ev["subject"]["id"], ev["subject"]["name"])
             act = (ev["actor"]["type"], ev["actor"]["id"], ev["actor"]["name"])
 
-            with _open_drain_tx(store, source) as tx:
-                event_id = events_repo.append_via_api(
-                    tx,
-                    at=ev["at"],
-                    kind=ev["kind"],
-                    severity=ev["severity"],
-                    subject=subj,
-                    actor=act,
-                    condition=ev["condition"],
-                    undo_of=ev["undo_of"],
-                    data=out_data,
-                    spool_id=ev["spool_id"],
+            try:
+                with _open_drain_tx(store, source) as tx:
+                    event_id = events_repo.append_via_api(
+                        tx,
+                        at=ev["at"],
+                        kind=ev["kind"],
+                        severity=ev["severity"],
+                        subject=subj,
+                        actor=act,
+                        condition=ev["condition"],
+                        undo_of=ev["undo_of"],
+                        data=out_data,
+                        spool_id=ev["spool_id"],
+                    )
+            except StoreUnavailable:
+                raise
+            except StoreError as exc:
+                # The store refuses this one event: set it aside, record that, and go on with the rest.
+                broken_count += 1
+                _quarantine_file(path)
+                _emit_spool_broken_kept(
+                    store,
+                    source=source,
+                    reason=f"refused:{type(exc).__name__}",
+                    filename=name,
+                    spool_id=ev["spool_id_str"],
                 )
-
-            # Commit succeeded; remove file and advance chain anchor.
-            _unlink_file(path)
+                event_id = None
+            else:
+                # Commit succeeded; remove the file.
+                _unlink_file(path)
+            # Advance the chain anchor past this file either way.
             if event_id is not None:
                 drained_count += 1
             if _HEX64_RE.match(ev["hash"]):
@@ -660,3 +715,49 @@ def backlog_count(*, source: Literal["root", "service", "all"] = "all") -> int:
     if source not in _VALID_SOURCES:
         raise ValueError(f"unknown spool source: {source!r}")
     return len(_list_spool_files(spool_dir(source)))
+
+
+def _mark_service_drain_due() -> None:
+    global _service_drain_due
+    _service_drain_due = True
+
+
+def drain_service_spool() -> tuple[int, int]:
+    """Drain the service's own spool now, in this thread (the scheduler's tick). One drain at a time: while one is
+    running this returns `(0, 0)`. A drain that fails leaves the spool due, so the next write or tick tries again."""
+    global _service_drain_due
+    if not _service_drain_lock.acquire(blocking=False):
+        return (0, 0)
+    try:
+        _service_drain_due = False
+        try:
+            return drain(source="service")
+        except BaseException:
+            _service_drain_due = True
+            raise
+    finally:
+        _service_drain_lock.release()
+
+
+def _service_drain_worker() -> None:
+    try:
+        drained, broken = drain_service_spool()
+        if drained or broken:
+            log.info("audit spool (service): drained %d event(s), %d broken", drained, broken)
+    except Exception as exc:  # noqa: BLE001 - the spool stays due; the next write or tick tries again
+        log.warning("audit spool (service) could not be drained: %s", exc)
+
+
+def after_service_write() -> None:
+    """A write of the service reached the database: when its spool may hold events (spooled while the store was
+    unreachable, or left from before this process started), drain it in the background. Never raises."""
+    global _service_drain_due, _service_drain_thread
+    if not _service_drain_due or _service_drain_lock.locked():
+        return
+    _service_drain_due = False          # one worker per due spool, however many writes end meanwhile
+    try:
+        worker = threading.Thread(target=_service_drain_worker, name="spoolwarden-audit-spool", daemon=True)
+        _service_drain_thread = worker
+        worker.start()
+    except Exception:  # noqa: BLE001 - the spool stays due
+        _service_drain_due = True

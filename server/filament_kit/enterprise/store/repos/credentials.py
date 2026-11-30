@@ -219,12 +219,13 @@ def update_totp_step(tx: Tx, credential_id: str, last_step: int) -> None:
 def begin_pending_totp(
     tx: Tx,
     user_id: str,
-    seed_enc: str,
+    seed_enc: str | Callable[[str], str],
     *,
     name: str = "",
     ttl_s: int = 600,
 ) -> tuple[str, datetime]:
-    """Create a pending TOTP enrolment credential, replacing any prior pending TOTP. Handle: HW."""
+    """Create a pending TOTP enrolment credential, replacing any prior pending TOTP. `seed_enc` may be a function of
+    the new credential's id, so the seed is sealed to that credential. Handle: HW."""
     if ttl_s < 1:
         raise ValueError("ttl_s must be positive")
     tx.cur.execute(
@@ -249,6 +250,8 @@ def begin_pending_totp(
         pk_constraints=("credential_pkey", "credential_id_pk"),
     )
 
+    if callable(seed_enc):
+        seed_enc = seed_enc(cred_id)
     tx.cur.execute(
         "INSERT INTO identity.credential_totp (credential_id, seed_enc, last_step) "
         "VALUES (%s, %s, 0)",

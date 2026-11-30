@@ -103,7 +103,7 @@ def _kinds() -> dict[str, Kind]:
     add("auth.denied", "warn", ("method", "path", "required", "ip", "user"))     # user: whom the web unit names
     add("auth.mfa_enrolled", "info", ("username", "method"))
     add("auth.mfa_failed", "warn", ("username", "method", "ip", "reason"))
-    add("enterprise.user_changed", "info", ("target", "action", "role"))
+    add("enterprise.user_changed", "info", ("target", "action", "role", "old_role", "active", "ip"))
     add("enterprise.policy_changed", "info", ("setting", "state", "changes"))
     add("enterprise.role_changed", "info", ("role", "action"))
     add("enterprise.session_revoked", "info", ("target", "session_id", "reason"))

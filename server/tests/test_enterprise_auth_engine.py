@@ -158,6 +158,7 @@ class _InMemoryHarness:
         self.revoked_sessions: list[str] = []
         self.revoked_user_calls: list[tuple[str, str | None]] = []
         self.touched_logins: list[str] = []
+        self.dummy_verifies = 0
         self.validated_rows: dict[bytes, _FakeUserRow] = {}
         self.pkce_next_result: _FakePkceResult = _FakePkceResult(status="invalid")
         self.store_down = False
@@ -228,7 +229,9 @@ class _InMemoryHarness:
         monkeypatch.setattr(signin, "_permission_denied_exc", lambda: _FakePermissionDenied)
         monkeypatch.setattr(signin, "_load_policy", lambda: harness.policy)
         monkeypatch.setattr(signin, "_effective_permissions", lambda role_id: {"enterprise.users": 2} if role_id == "administrator" else {"spools.inventory": 2})
-        monkeypatch.setattr(password_hash, "dummy_verify", lambda _s="": None)
+        # counted, not silenced: a test can see the engine pay the equal-time verify where an account is unknown
+        monkeypatch.setattr(password_hash, "dummy_verify", lambda _s="": setattr(harness, "dummy_verifies",
+                                                                                   harness.dummy_verifies + 1))
 
         from filament_kit.enterprise import sessions as ent_sessions
 
@@ -381,6 +384,27 @@ class _InMemoryHarness:
             )
             return new_fails
 
+        def _lookup_account(_tx: Any, *, user_id: str | None = None, username: str | None = None) -> dict[str, Any] | None:
+            """`repos.signin.lookup_account` as production answers it (api.signin_account_lookup): exactly one key,
+            and these eight fields only, so the engine meets the account the way production does."""
+            if (user_id is None) == (username is None) or (user_id or username) == "":
+                return None
+            rec = harness.users.get(user_id) if user_id is not None else next(
+                (u for u in harness.users.values() if u.username.lower() == str(username).lower()), None)
+            if rec is None:
+                return None
+            return {
+                "id": rec.id,
+                "username": rec.username,
+                "source": rec.source,
+                "active": bool(rec.active),
+                "role_id": rec.role_id,
+                "admin_class": bool(rec.admin_class),
+                "credential_types": frozenset(c.type for c in harness.creds.get(rec.id, []) if c.state == "active"),
+                "second_factor_required": bool(harness.second_factor_required_map.get(rec.id, False)),
+            }
+
+        signin_repo.lookup_account = _lookup_account  # type: ignore[attr-defined]
         signin_repo.pending_put = _pending_put  # type: ignore[attr-defined]
         signin_repo.pending_get = lambda _tx, rh: harness.pending_rows.get(rh)  # type: ignore[attr-defined]
         signin_repo.pending_add_satisfied = _pending_add_satisfied  # type: ignore[attr-defined]
@@ -1089,3 +1113,47 @@ def test_continue_step_resolves_a_proof_named_account_before_reserving_and_verif
     assert "boss" not in verified
     again = signin.continue_step(ch2.pending_ref, "dummy_first", {"username": "boss", "secret": "good"}, _client(ip="192.0.2.50"))
     assert again.error_code == "invalid_pending_ref"
+
+
+def _lookup_account_return_keys(tree: ast.AST) -> set[str]:
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "lookup_account")
+    return {k.value for node in ast.walk(fn) if isinstance(node, ast.Dict) for k in node.keys if isinstance(k, ast.Constant)}
+
+
+def test_the_harness_meets_an_account_as_production_does(monkeypatch: pytest.MonkeyPatch):
+    """The engine reads an account only through `repos.signin.lookup_account`; this harness answers it with exactly
+    the fields the production repository returns, and signin.py keeps no test-only path that loads more."""
+    repo_src = Path(signin.__file__).resolve().parents[1] / "store" / "repos" / "signin.py"
+    production = _lookup_account_return_keys(ast.parse(repo_src.read_text(encoding="utf-8")))
+    assert production == {"id", "username", "source", "active", "role_id", "admin_class", "credential_types",
+                          "second_factor_required"}, production
+    h = _InMemoryHarness()
+    h.add_user(_FakeUserRec(id="usr_0000000000000031", username="carol", display_name="Carol",
+                            email="carol@example.test", source="local", issuer=None, subject=None,
+                            role_id="operator", admin_class=False, active=True, must_change_password=True))
+    h.install(monkeypatch)
+    repo = sys.modules["filament_kit.enterprise.store.repos.signin"]
+    got = repo.lookup_account(None, username="CAROL")
+    assert set(got) == production and got["id"] == "usr_0000000000000031"
+    assert repo.lookup_account(None, user_id="usr_0000000000000031", username="carol") is None   # one key only
+    engine = ast.parse(Path(signin.__file__).read_text(encoding="utf-8"))
+    lookup = next(n for n in ast.walk(engine) if isinstance(n, ast.FunctionDef) and n.name == "_lookup_account_with_creds")
+    called = {n.func.attr for n in ast.walk(lookup) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+    assert "lookup_account" in called and not called & {"get_by_id", "get_by_username"}, called
+
+
+def test_a_disabled_account_pays_the_equal_time_verify(isolated_registry, monkeypatch: pytest.MonkeyPatch):
+    """A disabled account found by its name is refused as a wrong password is, after the same dummy verify; the
+    harness counts the verify instead of silencing it."""
+    h = _InMemoryHarness()
+    h.add_user(_FakeUserRec(id="usr_0000000000000032", username="dora", display_name="Dora",
+                            email="dora@example.test", source="local", issuer=None, subject=None,
+                            role_id="operator", admin_class=False, active=False),
+               cred_types=("dummy_first_cred",))
+    h.install(monkeypatch)
+    isolated_registry.register(_DummyProvider("dummy_first", kind=Kind.KNOWLEDGE, roles=frozenset({"first"}),
+                                              credential_type="dummy_first_cred", expected_secret="good"))
+    out = signin.begin("dummy_first", {"username": "dora", "secret": "good"}, _client())
+    assert (out.state, out.error_code, out.http_status) == ("REFUSED", "invalid_credentials", 401)
+    assert h.dummy_verifies == 1
+    assert h.mint_calls == []

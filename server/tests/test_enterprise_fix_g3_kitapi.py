@@ -195,8 +195,9 @@ class _ClientKit(slots.KitApi):
         super().__init__("https://127.0.0.1:1")
         self.client, self.tok = client, token
 
-    def _call(self, method, path, body=None):
-        r = self.client.request(method, path, json=body, headers=_h(self.tok))
+    def _call(self, method, path, body=None, headers=None, *, bearer=None):
+        # as KitApi._call: a signed-in user's own session token goes instead of the pairing's
+        r = self.client.request(method, path, json=body, headers={**_h(bearer or self.tok), **(headers or {})})
         if r.status_code >= 400:
             err = r.json()
             raise slots.SlotError(err.get("message") or "refused", code=err.get("error"), http=r.status_code)
@@ -790,9 +791,9 @@ def test_module_off_the_web_token_and_the_connector_keep_their_base_behaviour(sm
     asked: list = []
 
     class _Recording(_ClientKit):
-        def _call(self, method, path, body=None):
+        def _call(self, method, path, body=None, headers=None, *, bearer=None):
             asked.append((method, path))
-            return super()._call(method, path, body)
+            return super()._call(method, path, body, headers, bearer=bearer)
     tools = mcp_tools.Tools(sm, kit_api=_Recording(c, web), kit_writes=True)
     fake = _FakeMcp()
     mcp_tools.register(fake, tools)

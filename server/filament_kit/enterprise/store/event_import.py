@@ -291,6 +291,26 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             new_last_id = max(db_last_id, file_last_id, max_imported_id)
             chained_imported = [e for e in to_import if e.get("entry_hash")]
 
+            # first enable of a file trail whose oldest events were pruned: its first chained event follows a hash
+            # the database never holds, so record it as a prune (prune_log, the chain head, and a chained
+            # audit.pruned event appended below: the only record the verifier trusts)
+            first_prev = str(chained_imported[0].get("prev_hash") or "") if chained_imported else ""
+            files_pruned_below = 0
+            if db_last_id == 0 and _HEX64.match(first_prev) and first_prev != events.ZERO_HASH:
+                files_pruned_below = int(chained_imported[0]["id"]) - 1
+                below_id = files_pruned_below
+                anchor = bytes.fromhex(first_prev)
+                cur.execute(
+                    "INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
+                    "VALUES ('events-files', %s, %s, 0, 0)",
+                    (below_id, anchor),
+                )
+                cur.execute(
+                    "UPDATE audit.chain_head SET pruned_below = greatest(pruned_below, %s), "
+                    "pruned_anchor_hash = coalesce(pruned_anchor_hash, %s)",
+                    (below_id, anchor),
+                )
+
             needs_merge = bool(
                 db_chain_id > 0
                 and chained_imported
@@ -374,7 +394,43 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
                     (new_last_id, new_chain_id, new_chain_hash),
                 )
 
+            if files_pruned_below:
+                _append_files_pruned(cur, files_pruned_below, first_prev, ensured_months, backup_role)
+
     return len(to_import)
+
+
+def _append_files_pruned(
+    cur: Any, below_id: int, anchor_hex: str, ensured_months: set, backup_role: str | None
+) -> None:
+    """Append the chained `audit.pruned` event (partition `events-files`) recording where an imported file trail
+    starts, on the chain head, as the owner's retention job does for a dropped partition."""
+    cur.execute("SELECT last_id, chain_hash FROM audit.chain_head FOR UPDATE")
+    last_id, chain_hash = cur.fetchone()
+    nid = int(last_id) + 1
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    if (at.year, at.month) not in ensured_months:
+        _ensure_event_month_partition(cur, at, backup_role)
+    values_map = {"anchor_hash": anchor_hex, "below_id": str(below_id), "keep_days": "0", "partition": "events-files",
+                  "removed": "0"}
+    names = sorted(values_map)
+    vals = [values_map[k] for k in names]
+    subject, actor = ["hub", "audit", "audit"], ["hub", "import", "import"]
+    cur.execute(
+        "SELECT sha256(%s || audit.payload_v2(%s, %s, 'audit.pruned', 'info', %s, %s, NULL, NULL, %s, %s))",
+        (bytes(chain_hash), nid, at, subject, actor, names, vals),
+    )
+    new_hash = bytes(cur.fetchone()[0])
+    cur.execute(
+        "INSERT INTO audit.event ("
+        "id, stored_at, at, kind, severity, subject_type, subject_id, subject_name, "
+        "actor_type, actor_id, actor_name, actor_user_id, condition_key, condition_state, "
+        "undo_of, security, value_names, value_values, chain_version, prev_hash, hash"
+        ") VALUES (%s, %s, %s, 'audit.pruned', 'info', %s, %s, %s, %s, %s, %s, NULL, NULL, NULL, NULL, true, "
+        "%s, %s, 2, %s, %s)",
+        (nid, at, at, *subject, *actor, names, vals, bytes(chain_hash), new_hash),
+    )
+    cur.execute("UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s", (nid, nid, new_hash))
 
 
 def carry_to_files(*, conn: Any | None = None, events_dir: Path | None = None) -> int:

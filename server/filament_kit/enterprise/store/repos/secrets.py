@@ -43,6 +43,15 @@ def delete_config_secret(tx: Tx, name: str) -> bool:
     return tx.cur.rowcount > 0
 
 
+def list_encrypted(tx: Tx) -> list[str]:
+    """Every stored ciphertext the master key protects (policy.config_secret, ops.acme_account). Handle: HR / HW."""
+    tx.cur.execute("SELECT value_enc FROM policy.config_secret")
+    out = [str(r[0]) for r in tx.cur.fetchall()]
+    tx.cur.execute("SELECT key_enc FROM ops.acme_account")
+    out.extend(str(r[0]) for r in tx.cur.fetchall())
+    return out
+
+
 def rotate_all_encrypted(
     tx: Tx,
     reencrypt_fn: Callable[[str], str],

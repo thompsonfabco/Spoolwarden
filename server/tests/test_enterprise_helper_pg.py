@@ -188,10 +188,11 @@ def _seed_local_user(pg_store, username: str, password: str, role_id: str = "adm
 def _seed_totp(pg_store, user_id: str) -> tuple[str, str, list[str]]:
     from filament_kit.enterprise.store import repos
     secret = mfa.generate_totp_secret()
-    seed_enc = setup_helper._seal_totp_seed(user_id, secret)
     plain, hashes = mfa.generate_recovery_codes(10)
     with pg_store["helper"].write.helper() as tx:
-        cid, _ = repos.credentials.begin_pending_totp(tx, user_id, seed_enc)
+        cid, _ = repos.credentials.begin_pending_totp(
+            tx, user_id, lambda c: setup_helper._seal_totp_seed(user_id, secret, c),
+        )
         meta, _ = repos.credentials.confirm_pending_totp(tx, user_id, cid, 0, hashes)
         return meta.id, secret, plain
 
@@ -343,8 +344,11 @@ def test_factor_begin_and_verify_password_totp_recovery_and_gate(pg_helper_env):
                      proof={"code": code_now})
     assert r_replay["ok"] is False and r_replay["status"] == 401
 
-    # Single-use recovery code works once, then fails
+    # Single-use recovery code works once, then fails (after the password: the helper takes the account from the
+    # pending sign-in's proof, never from the service's user_id)
     ref2 = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref2, provider="password", username="alice",
+                 proof={"password": USER_PW})["ok"] is True
     r_rec = _call("enterprise_factor_verify", pending_ref=ref2, provider="recovery", user_id=uid,
                   proof={"code": recovery_codes[0]})
     assert r_rec["ok"] is True and r_rec["verified"] is True and r_rec["amr"] == ["recovery"]
@@ -603,3 +607,92 @@ def test_store_unavailable_maps_to_503_ent_db_unavailable(pg_helper_env, monkeyp
     monkeypatch.setattr(setup_helper, "_store", restore_pending)
     r2 = _call("enterprise_factor_begin", pending_ref="abc", provider="password")
     assert r2["ok"] is False and r2["status"] == 503 and r2.get("code") == "restore_incomplete"
+
+
+# ---------------------------------------------------------------- provider-neutral helper (RF-040)
+
+
+def test_rf040_helper_takes_the_account_from_the_proof_not_from_the_service(pg_helper_env):
+    """Before: the helper checked a second factor against whatever `user_id` the service sent, with no first factor
+    on the pending sign-in, and a password against `user_id` over the typed name. Now the account is the one the
+    pending sign-in's proof holds (or, for a first factor, the typed name); a `user_id` that disagrees is refused."""
+    alice = _seed_local_user(pg_helper_env, "alice", USER_PW, "viewer")
+    _seed_local_user(pg_helper_env, "bob", MGR_PW, "viewer")
+    _cid, secret, codes = _seed_totp(pg_helper_env, alice)
+
+    # a second factor with no first factor on this pending sign-in: the service's user_id names nobody here
+    ref = secrets.token_urlsafe(24)
+    r_totp = _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=alice,
+                   proof={"code": mfa.totp_code(secret)})
+    assert r_totp["ok"] is False and r_totp["status"] == 401, r_totp
+    r_rec = _call("enterprise_factor_verify", pending_ref=ref, provider="recovery", user_id=alice,
+                  proof={"code": codes[0]})
+    assert r_rec["ok"] is False and r_rec["status"] == 401, r_rec
+
+    # the typed name decides a first factor; a user_id naming another account is refused, not checked
+    r_pw = _call("enterprise_factor_verify", pending_ref=secrets.token_urlsafe(24), provider="password",
+                 username="bob", user_id=alice, proof={"password": USER_PW})
+    assert r_pw["ok"] is False and r_pw["status"] == 403, r_pw
+
+    # bob's pending sign-in: alice's user_id and her own valid code are refused
+    ref_b = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref_b, provider="password", username="bob",
+                 proof={"password": MGR_PW})["ok"] is True
+    r_mix = _call("enterprise_factor_verify", pending_ref=ref_b, provider="recovery", user_id=alice,
+                  proof={"code": codes[0]})
+    assert r_mix["ok"] is False and r_mix["status"] == 403, r_mix
+
+    # none of those spent alice's recovery code: after her own password it works, once
+    ref_a = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref_a, provider="password", username="alice",
+                 proof={"password": USER_PW})["ok"] is True
+    ok = _call("enterprise_factor_verify", pending_ref=ref_a, provider="recovery", proof={"code": codes[0]})
+    assert ok["ok"] is True and ok["user_id"] == alice and ok["amr"] == ["recovery"], ok
+
+
+def test_rf040_builtin_factors_are_checked_by_their_providers(pg_helper_env, monkeypatch):
+    """Before: the helper's own password, TOTP and recovery code ran and the providers were never called. Now each
+    built-in factor, at sign-in and at step-up, is its registered provider's `verify`, run as root."""
+    from filament_kit.enterprise.auth.providers import PasswordProvider, RecoveryProvider, TotpProvider
+
+    calls: list[str] = []
+    for cls in (PasswordProvider, TotpProvider, RecoveryProvider):
+        real = cls._verify_in_helper
+
+        def _spy(self, *a, _real=real, **kw):
+            calls.append(self.id)
+            return _real(self, *a, **kw)
+
+        monkeypatch.setattr(cls, "_verify_in_helper", _spy)
+
+    uid = _seed_local_user(pg_helper_env, "carol", USER_PW, "viewer")
+    _cid, secret, codes = _seed_totp(pg_helper_env, uid)
+    ref = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="password", username="carol",
+                 proof={"password": USER_PW})["ok"] is True
+    # the kit also names the account (user_id); the helper only checks it against the proof's
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=uid,
+                 proof={"code": mfa.totp_code(secret)})["ok"] is True
+    ref2 = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref2, provider="password", username="carol",
+                 proof={"password": USER_PW})["ok"] is True
+    assert _call("enterprise_factor_verify", pending_ref=ref2, provider="recovery", user_id=uid,
+                 proof={"code": codes[0]})["ok"] is True
+    assert calls == ["password", "totp", "password", "recovery"], calls
+
+    # a wrong code keeps its try; a refusal before any check (no code) gives it back
+    from filament_kit.enterprise.store import repos
+    def _recent() -> int:
+        with pg_helper_env["helper"].write.helper() as tx:
+            _aid, recent = repos.credentials.helper_attempt_reserve(tx, uid, 3600, 1000, 900)
+            repos.credentials.helper_attempt_refund(tx, _aid)
+        return int(recent)
+    before = _recent()
+    ref3 = secrets.token_urlsafe(24)
+    assert _call("enterprise_factor_verify", pending_ref=ref3, provider="password", username="carol",
+                 proof={"password": USER_PW})["ok"] is True
+    r_bad = _call("enterprise_factor_verify", pending_ref=ref3, provider="totp", proof={"code": "000000"})
+    assert r_bad["ok"] is False and r_bad["status"] == 401 and r_bad["error"] == "invalid MFA code", r_bad
+    r_empty = _call("enterprise_factor_verify", pending_ref=ref3, provider="totp", proof={})
+    assert r_empty["ok"] is False and r_empty["status"] == 400, r_empty
+    assert _recent() == before + 1

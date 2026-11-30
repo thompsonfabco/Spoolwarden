@@ -189,8 +189,9 @@ def _mock_provider_proofs(
             }
         monkeypatch.setattr(saml_auth, "process_acs_response", fake_saml)
         if in_response_to:
-            # the ACS answer to a challenge: the request id comes back as the browser's nonce
-            return {"saml_response": "ZHVtbXk=", "cookie_nonce": in_response_to}
+            # the ACS answer to a challenge: the IdP echoes the request id, which the server works out for itself
+            # from the pending sign-in (no client-sent nonce)
+            return {"saml_response": "ZHVtbXk="}
         return {"SAMLResponse": "ZHVtbXk=", "RelayState": ""}
     if provider_id == "oidc":
         def fake_oidc(code, state, cfg, **kw):
@@ -379,6 +380,7 @@ def test_provider_pending_ttl_and_single_use(env, provider_id):
 
 @pytest.mark.parametrize("provider_id", _provider_ids())
 def test_provider_lockout_reserve_and_refund_conformance(env, provider_id):
+    """The store's counter itself: three reservations fill a window of three, a refund with its key frees it."""
     st = get_store("service")
     assert st.write is not None
     key = f"conformance:{provider_id}:acct"
@@ -401,6 +403,87 @@ def test_provider_lockout_reserve_and_refund_conformance(env, provider_id):
     with st.write.task("signin") as tx:
         after = lockout_repos.attempt_reserve(tx, key, window_s=300, max_attempts=3)
     assert after.reservation is not None
+
+
+@pytest.mark.parametrize("provider_id", _provider_ids())
+def test_provider_lockout_through_the_engine(env, monkeypatch, provider_id):
+    """Each provider's failures go through the sign-in engine's one counter (policy lock_max = 3):
+    - a provider whose proof names an account (password, LDAP, and the second factors on a password account): three
+      refused proofs lock that account, so the right proof is refused next, through the same provider;
+    - a federated assertion that fails names no account, so its failures lock none: the right assertion still
+      completes after three refused ones.
+    A success refunds what the failures before it counted. The repository-level test above checks the counter alone;
+    this one goes through `signin.begin` / `continue_step`, as every sign-in surface does."""
+    registry.ensure_builtins_loaded()
+    p = registry.get(provider_id)
+    ctx = _client_ctx(ip="198.51.100.77")
+    pw = "Conf-Pass-Strong-91!"
+
+    if "second" in p.roles and "first" not in p.roles:
+        user = users.create_user(f"lk_{provider_id}", "operator", password=pw)
+        account = (user["id"], user["username"])
+        totp_secret, codes = enterprise_seal.enrol_totp(user["id"])
+
+        def attempt(succeed: bool):
+            step1 = signin.begin("password", {"username": user["username"], "password": pw}, ctx)
+            if step1.state != "NEED":
+                return step1
+            proof = _mock_provider_proofs(provider_id, monkeypatch, succeed=succeed, totp_secret=totp_secret,
+                                          recovery_code=codes.pop() if succeed else "")
+            return signin.continue_step(step1.pending_ref, provider_id, proof, ctx)
+        names_an_account = True
+    else:
+        if provider_id == "password":
+            pol = policy.load_policy()
+            pol["toggles"]["mfa_enabled"] = False
+            policy.save_policy(pol)
+            account = (users.create_user("lk_password", "operator", password=pw)["id"], "lk_password")
+            uname = "lk_password"
+        else:
+            uname = f"lk_{provider_id}"
+
+        def attempt(succeed: bool):
+            if provider_id != "saml":
+                proof = _mock_provider_proofs(provider_id, monkeypatch, succeed=succeed, username=uname, password=pw)
+                return signin.begin(provider_id, proof, ctx)
+            ch = signin.begin(provider_id, {}, ctx)
+            assert ch.state == "CHALLENGE" and ch.pending_ref, ch
+            proof = _mock_provider_proofs(provider_id, monkeypatch, succeed=succeed, username=uname,
+                                          in_response_to=str(ch.challenge.data["request_id"]))
+            return signin.continue_step(ch.pending_ref, provider_id, proof, ctx)
+        names_an_account = provider_id in ("password", "ldap")
+        if provider_id == "ldap":
+            assert attempt(True).state == "COMPLETE"        # the directory account exists before it is guessed at
+
+    if provider_id == "ldap":
+        keys = [users.lockout_key_for_name(f"ldap_{uname}"),
+                users.lockout_key_for_dn(f"uid=ldap_{uname},ou=users,dc=example,dc=test")]
+    elif names_an_account:
+        keys = [users.lockout_key_for_account(account[0]), users.lockout_key_for_name(account[1])]
+    else:
+        keys = []
+
+    def counted() -> int:
+        with get_store("service").write.task("signin") as tx:
+            return max((lockout_repos.attempt_count(tx, k, 300) for k in keys), default=0)
+
+    # two failures count on the account; a success refunds them
+    for _ in range(2):
+        assert attempt(False).state == "REFUSED"
+    assert counted() == (2 if names_an_account else 0), (provider_id, counted())
+    assert attempt(True).state == "COMPLETE", provider_id
+    assert counted() == 0, (provider_id, counted())
+
+    # three failures in a row: an account they name is locked, even to the right proof
+    for _ in range(3):
+        assert attempt(False).state == "REFUSED"
+    if not names_an_account:
+        assert counted() == 0 and attempt(True).state == "COMPLETE", provider_id
+        return
+    assert counted() >= 3, (provider_id, counted())
+    if provider_id != "totp":           # the right TOTP code was spent above; a second use is refused as a replay
+        after = attempt(True)
+        assert after.state == "REFUSED" and after.http_status in (401, 429), (provider_id, after)
 
 
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 Private to the enterprise CLI. Wired into `cli.py` under `spoolwarden enterprise`:
 - `enterprise db {status, start, migrate, maintain, restore, drill, upgrade, rotate-context-key}`
 - `enterprise break-glass clear`
-- `enterprise audit export`
+- `enterprise audit {export, verify}`
 - `enterprise policy set admins_local_only on|off`
 
 Contains zero SQL and zero `psycopg` imports; delegates all DB operations to `enterprise.store.*`.
@@ -92,11 +92,15 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     add_yes(db_rk)
 
     ent_bg = entsub.add_parser("break-glass", help="manage the Enterprise break-glass override (root)")
-    bgsub = ent_bg.add_subparsers(dest="break_glass_cmd", required=True)
+    ent_bg.add_argument("--network-open", action="store_true", dest="network_open",
+                        help="turn login off and also drop client certificates, the admin allow-list and the trusted "
+                             "proxies while the database is unreachable (root)")
+    add_yes(ent_bg)
+    bgsub = ent_bg.add_subparsers(dest="break_glass_cmd", required=False)
     bg_cl = bgsub.add_parser("clear", help="clear the break-glass override and resume normal login enforcement (root)")
     add_yes(bg_cl)
 
-    ent_au = entsub.add_parser("audit", help="export the Enterprise PostgreSQL audit trail (root)")
+    ent_au = entsub.add_parser("audit", help="export or verify the Enterprise PostgreSQL audit trail (root)")
     ausub = ent_au.add_subparsers(dest="audit_cmd", required=True)
     au_ex = ausub.add_parser("export",
                              help="export audit.event from PostgreSQL as root, even when Enterprise is off (root)")
@@ -109,6 +113,23 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     au_ex.add_argument("--kind", default=None, metavar="PREFIX", help="filter to kinds starting with PREFIX")
     au_ex.add_argument("--security-only", action="store_true", help="export security events only")
     au_ex.add_argument("--limit", type=int, default=None, metavar="N", help="maximum number of events to export")
+    au_vf = ausub.add_parser("verify",
+                             help="verify the whole kept audit hash chain in PostgreSQL as root, even when Enterprise "
+                                  "is off (root)",
+                             description="Verify the whole kept audit hash chain. Exit 0: verified; exit 1: "
+                                         "verification failed. Without --anchors it still exits 0 when the chain is "
+                                         "consistent, but warns that the start of the chain is unproven: only the "
+                                         "SIEM's anchors (with the times the SIEM holds for them) prove the start "
+                                         "and that a prune removed only events older than the retention period. "
+                                         "Pass every anchor the SIEM holds. A partial export (audit export --since) "
+                                         "checked on its own can report a false failure at an audit.chain_merge "
+                                         "whose base event lies before the export's first event; this command "
+                                         "checks the whole trail and has no such false failure.")
+    au_vf.add_argument("--anchors", default=None, metavar="FILE",
+                       help="also check the chain heads the SIEM received: JSON or JSON lines of head_id, head_hash "
+                            "and the SIEM's time, or the forwarded siem.anchor events. Prefer received_at (the "
+                            "SIEM's own receipt time; when present only it is used) over at; a time later than now "
+                            "plus one day, or earlier than a lower anchor's, is not used")
 
     ent_pol = entsub.add_parser("policy", help="change Enterprise policy settings (root)")
     polsub = ent_pol.add_subparsers(dest="policy_cmd", required=True)
@@ -586,6 +607,38 @@ def _cmd_db_rotate_context_key(
     return 0
 
 
+def _cmd_break_glass_network_open(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+) -> int:
+    from .store import break_glass
+
+    stop = confirm(
+        "Turn Enterprise login off and open the network controls (no client certificates, no admin allow-list, no "
+        "trusted proxies) while the database is unreachable?",
+        "opening the network controls under break-glass",
+        yes=bool(getattr(args, "yes", False)),
+    )
+    if stop is not None:
+        return stop
+
+    who = _cli_actor_name()
+    try:
+        break_glass.set_login_off(reason="network_open", actor=who, network_open=True)
+    except OSError as exc:
+        err_line(f"could not write the break-glass override: {exc}")
+        return 1
+
+    output.emit({"ok": True, "break_glass": True, "network_open": True})
+    output.result(
+        "Enterprise break-glass is on with the network controls open. "
+        "Clear it once the database is back: sudo spoolwarden enterprise break-glass clear"
+    )
+    return 0
+
+
 def _cmd_break_glass_clear(
     args: Any,
     *,
@@ -665,6 +718,48 @@ def _cmd_audit_export(args: Any, *, err_line: Callable[[str], None]) -> int:
 
     sys.stdout.write(res.text)
     sys.stdout.flush()
+    return 0
+
+
+def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
+    from .store import admin_ops
+    from .store.errors import StoreError
+
+    anchors_arg = getattr(args, "anchors", None)
+    try:
+        anchors = admin_ops.read_anchors_file(Path(anchors_arg)) if anchors_arg else []
+        res = admin_ops.audit_verify(anchors=anchors)
+    except (admin_ops.AdminOpError, StoreError, ValueError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    output.emit(
+        {
+            "ok": res.ok,
+            "count": res.count,
+            "first_id": res.first_id,
+            "last_id": res.last_id,
+            "anchors": res.anchors,
+            "pruned_below": res.pruned_below,
+            "prune_log_unmatched": res.prune_log_unmatched,
+            "start_proven": res.start_proven,
+        }
+    )
+    span = f"ids {res.first_id} to {res.last_id}" if res.count else "no chained events"
+    if not res.ok:
+        why = "An event was changed, removed or added outside the chain, or an anchor does not match."
+        if res.prune_log_unmatched:
+            why += f" {res.prune_log_unmatched} prune record(s) have no chained audit.pruned event."
+        err_line(
+            f"Audit chain verification FAILED: {res.count} chained event(s) ({span}), {res.anchors} anchor(s). {why}"
+        )
+        return 1
+    output.result(f"Audit chain verified: {res.count} chained event(s) ({span}), {res.anchors} anchor(s) matched.")
+    if not res.start_proven:
+        # exit 0, but never silent (not even with --quiet): only the SIEM's anchors prove the start and every prune
+        output.err(
+            "Warning: no SIEM anchors were checked, so the start of the chain is UNPROVEN: the oldest events (or the "
+            "whole trail) may have been removed with a forged prune. Run again with --anchors FILE."
+        )
     return 0
 
 
@@ -766,6 +861,8 @@ def dispatch(
         return output.USAGE
 
     if sub == "break-glass":
+        if getattr(args, "network_open", False) and not args.break_glass_cmd:
+            return _cmd_break_glass_network_open(args, confirm=confirm, err_line=err_line)
         if args.break_glass_cmd == "clear":
             return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line)
         return output.USAGE
@@ -773,6 +870,8 @@ def dispatch(
     if sub == "audit":
         if args.audit_cmd == "export":
             return _cmd_audit_export(args, err_line=err_line)
+        if args.audit_cmd == "verify":
+            return _cmd_audit_verify(args, err_line=err_line)
         return output.USAGE
 
     if sub == "policy":

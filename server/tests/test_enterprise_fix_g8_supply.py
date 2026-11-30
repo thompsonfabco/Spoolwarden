@@ -365,9 +365,11 @@ LDAP_DIT = {
     "cn=svc,dc=corp,dc=example": {"objectClass": ["person"], "cn": "svc", "userPassword": "svc-pw"},
     "uid=alice,ou=people,dc=corp,dc=example": {
         "objectClass": ["person"], "uid": "alice", "cn": "Alice A", "displayName": "Alice",
-        "mail": "alice@corp.example", "userPassword": "alice-pw", "memberOf": ["cn=admins,dc=corp,dc=example"]},
+        "mail": "alice@corp.example", "userPassword": "alice-pw", "memberOf": ["cn=admins,dc=corp,dc=example"],
+        "entryUUID": "8a1f5e2c-3d4b-4c6a-9e7f-2b1c0d9e8f7a"},
     "uid=bob,ou=people,dc=corp,dc=example": {
-        "objectClass": ["person"], "uid": "bob", "cn": "Bob B", "userPassword": "bob-pw"},
+        "objectClass": ["person"], "uid": "bob", "cn": "Bob B", "userPassword": "bob-pw",
+        "entryUUID": "5c4b3a29-1e0f-4d8c-b7a6-9f8e7d6c5b4a"},
 }
 
 
@@ -392,8 +394,9 @@ def real_ldap(monkeypatch):
 def test_ldap_service_bind_search_and_user_bind_with_the_real_library(real_ldap):
     from filament_kit.enterprise import ldap_auth
     info = ldap_auth.authenticate_ldap("alice", "alice-pw", dict(LDAP_CFG), bind_pw="svc-pw")
-    # keyed on the directory plus the DN (F-120)
-    assert info["issuer"] == "ldap:dc.corp.example" and info["subject"] == "uid=alice,ou=people,dc=corp,dc=example"
+    # keyed on the directory plus the entry's stable id (F-120, ldap.id_attribute auto); the DN is the bind hint
+    assert info["issuer"] == "ldap:dc.corp.example"
+    assert info["subject"] == "entryUUID:8a1f5e2c-3d4b-4c6a-9e7f-2b1c0d9e8f7a"
     assert info["dn"] == "uid=alice,ou=people,dc=corp,dc=example"
     assert info["groups"] == ["cn=admins,dc=corp,dc=example"]
     assert users.federated_role_for_groups(LDAP_CFG, info["groups"]) == "administrator"

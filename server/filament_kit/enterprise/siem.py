@@ -20,6 +20,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import ssl
 import threading
@@ -79,9 +80,13 @@ class SiemError(RuntimeError):
     """Raised when synchronous SIEM delivery or configuration fails."""
 
 
+class CursorUnreadable(SiemError):
+    """The cursor kept in the database could not be read: not the same as "no cursor", so nothing may act on it."""
+
+
 def dropped_count() -> int:
     """The number of events the SIEM never got (each reported by a `siem.gap` event), kept in the cursor."""
-    return _load_cursor()["gaps"]
+    return _load_cursor(strict=False)["gaps"]
 
 
 def _int(v, default: int | None = 0) -> int | None:
@@ -120,7 +125,11 @@ def _empty_cursor() -> dict:
     }
 
 
-def _load_cursor() -> dict:
+def _load_cursor(*, strict: bool = True) -> dict:
+    """The forwarding cursor. A database cursor that cannot be read raises CursorUnreadable: read as "no cursor" it
+    would start forwarding over (or, switching on, skip what was written while it was off) without a `siem.gap`.
+    `strict=False` (the status views only) shows an empty cursor instead."""
+    global _cursor_error
     if _mem_cursor is not None:             # the cursor could not be saved: the position held in memory is newer
         return dict(_mem_cursor)
     if events._use_pg():
@@ -139,7 +148,10 @@ def _load_cursor() -> dict:
                         rows.append(rec)
         except Exception as exc:  # noqa: BLE001
             log.warning("SIEM cursor could not be read from database: %s", exc)
-            return _empty_cursor()
+            if not strict:
+                return _empty_cursor()
+            _cursor_error = f"cursor unreadable: {exc}"[:200]
+            raise CursorUnreadable(str(exc)) from exc
         if not rows:
             return _empty_cursor()
         # Use the most conservative (lowest) last_id across active targets so no target skips events.
@@ -626,7 +638,11 @@ def _pump(upto: int | None = None) -> bool:
         if cfg is None:
             return False
         store = events.store()
-        st = _load_cursor()
+        try:
+            st = _load_cursor()
+        except CursorUnreadable:             # not "no cursor": send nothing and report no gap; try again later
+            _retry_at = time.monotonic() + _POLL_S
+            return False
         top = store.last_id()
         _since_hint = None
         if st["last"] is None or st["last"] > top:   # no cursor (removed, damaged) or another store's: the last safe
@@ -704,7 +720,10 @@ def _maybe_anchor() -> None:
     ev = event_sink.emit_stored("siem.anchor", {"type": "hub", "id": "siem"},
                                 {"head_id": head["id"], "head_hash": head["hash"]}, actor=event_sink.HUB)
     with _PUMP_LOCK:
-        st = _load_cursor()
+        try:
+            st = _load_cursor()
+        except CursorUnreadable:             # the anchor event is sent; its place in the cursor waits for a read
+            return
         st["anchored"] = head["id"]
         st["anchored_at"] = datetime.now(timezone.utc)
         st["anchor_event"] = (ev or {}).get("id", 0)
@@ -812,7 +831,8 @@ def flush(upto: int | None = None, timeout: float = FLUSH_TIMEOUT_S) -> bool:
         return False
 
 
-POLICY_SECTIONS = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")
+POLICY_SECTIONS = ("toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices",
+                   "step_up", "sso")
 
 
 class SectionError(ValueError):
@@ -956,7 +976,7 @@ def status() -> dict:
     pol = policy.load_policy()
     on = bool((pol.get("toggles") or {}).get("siem_forwarding", False))
     cfg = pol.get("siem") or {}
-    st = _load_cursor()
+    st = _load_cursor(strict=False)
     top = events.store().last_id()
     waiting = max(top - st["last"], 0) if (on and st["last"] is not None) else 0
     warnings = []
@@ -1016,7 +1036,7 @@ def _safe_url(v) -> str:
 DELIVERY_POLICY_FIELDS = ("siem.syslog_host", "siem.syslog_port", "siem.syslog_tls", "siem.webhook_url", "siem.format",
                           "siem.allow_private_ip", "siem.retention_days", "network.egress_proxy")
 AUDIT_SWITCH_FIELDS = ("toggles.siem_forwarding", "toggles.activity_audit")
-NON_DELIVERY_SECTIONS = ("sessions", "password", "ldap", "saml", "oidc", "acme", "devices")
+NON_DELIVERY_SECTIONS = ("sessions", "password", "ldap", "saml", "oidc", "acme", "devices", "step_up", "sso")
 NON_DELIVERY_POLICY_FIELDS = (
     "toggles.multiuser_login", "toggles.setup_code_fallback", "toggles.rbac", "toggles.local_accounts",
     "toggles.ldap_sso", "toggles.saml_sso", "toggles.cert_management", "toggles.allow_legacy_device_tokens",
@@ -1378,14 +1398,92 @@ def _verify_one_row(r: dict) -> tuple[bool, dict | None]:
     return True, r
 
 
-def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
+_SIEM_SLACK = timedelta(days=1)     # clock and heartbeat slack when comparing SIEM times with retention
+
+
+def anchor_time(a: dict) -> datetime | None:
+    """The SIEM's time for an anchor: `received_at` when the anchor has one (the SIEM's own receipt time; then only
+    that), else `at` (the time of the forwarded `siem.anchor` event as the SIEM holds it), as UTC; None when it does
+    not parse."""
+    key = "received_at" if a.get("received_at") else "at"
+    return iso_time.parse_utc(str(a[key])) if a.get(key) else None
+
+
+def usable_anchor_times(anchors: list[dict], now: datetime | None = None) -> list[datetime | None]:
+    """`anchor_time` of each anchor (same order), or None where it cannot be used: later than the verification time
+    plus the slack (a database writer can plant a chained `siem.anchor` row with any `at`, and the forwarder sends it
+    as stored), or out of order (earlier than a usable time of an anchor with a lower `head_id`)."""
+    limit = (now or datetime.now(timezone.utc)) + _SIEM_SLACK
+    times: list[datetime | None] = [None] * len(anchors)
+    latest: datetime | None = None
+    for i in sorted(range(len(anchors)), key=lambda j: _int(anchors[j].get("head_id"), -1)):
+        t = anchor_time(anchors[i])
+        if t is None or t > limit or (latest is not None and t < latest):
+            continue
+        times[i] = latest = t
+    return times
+
+
+def _partition_end(part: str) -> datetime:
+    m = _AUDIT_PART_RE.match(part)
+    year, month = int(m.group(1)), int(m.group(2))
+    return datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=timezone.utc)
+
+
+_AUDIT_PART_RE = re.compile(r"^audit\.event_y(\d{4})m(\d{2})$")
+AUDIT_KEEP_FLOOR_DAYS = 365         # the Enterprise retention floor (health.effective_audit_keep_days)
+
+
+def _prune_holds(rid: int, body: dict, rows: list[dict]) -> bool:
+    """A verified chained `audit.pruned` event is a prune the retention rule allows: a monthly `audit.event` partition
+    that had ended at least `keep_days` (>= the Enterprise floor) before the event's own time, the time not in the
+    future; or the record of an imported file trail (`events-files`), written before any database-chained event the
+    rows hold."""
+    data = body.get("data") or {}
+    part = str(data.get("partition") or "")
+    if part == "events-files":
+        return not any(int(r["id"]) < rid and not _is_file_row(r) for r in rows)
+    m = _AUDIT_PART_RE.match(part)
+    keep = _int(data.get("keep_days"), 0) or 0
+    at = iso_time.parse_utc(str(body.get("at") or ""))
+    if m is None or keep < AUDIT_KEEP_FLOOR_DAYS or at is None:
+        return False
+    year, month = int(m.group(1)), int(m.group(2))
+    if not 1 <= month <= 12:
+        return False
+    month_end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=timezone.utc)
+    return month_end + timedelta(days=keep) <= at <= datetime.now(timezone.utc) + timedelta(days=1)
+
+
+def _is_file_row(r: dict) -> bool:
+    """A row the file store chained (chain_version 1): the only rows an honest `audit.chain_merge` branch holds."""
+    ver = r.get("chain_version")
+    return ver in (None, "") or _int(ver, 0) == 1
+
+
+def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: bool = False) -> bool:
     """Check exported or stored chained events across chain_version 1 (file store), chain_version 2 (PostgreSQL
     `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges.
 
     Every row's `entry_hash` must match its `prev_hash` and payload, every row must link to the preceding chained row
     (or open a branch closed by a verified `audit.chain_merge` committing both heads), every anchor (`head_id`,
     `head_hash`) in range must match its row, and any exported shown columns must match `export_cells(body)` with no
-    uncovered columns. False on any mismatch."""
+    uncovered columns. False on any mismatch.
+
+    A merge's branch holds only file-store rows (chain_version 1: the events written while the database was away),
+    and its base is a hash the rows hold (at the id the merge names), the hash the first row follows, or, for the
+    whole trail, an id a verified prune says was removed. Nothing the database alone can write (the chain head,
+    `audit.prune_log`) is trusted. A verified prune is a chained `audit.pruned` event the retention rule allows
+    (`_prune_holds`): a monthly partition that ended `keep_days` (at least the Enterprise floor) before the event,
+    or an imported file trail's start written before any database-chained event.
+
+    `whole=True` (`enterprise audit verify`: the rows are the whole kept trail) also ties the start of the chain: the
+    first row follows the zero genesis hash or the `anchor_hash` of a verified prune. With anchors the SIEM is the
+    authority on time (`usable_anchor_times`: capped at now plus the slack, rising with the id): a prune counts only when an anchor the rows still hold covers its event, and
+    that anchor's SIEM time is past the partition's retention; every anchored id the rows no longer hold was removed
+    by such a retention prune (never an imported file trail's record) at a SIEM time when that anchor was already
+    older than keep_days. Without anchors nothing proves the start (the caller says so). Without `whole` (a partial
+    export) the start is not checked and earlier anchors are skipped."""
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
     if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
         return False                                # an always-chained kind with its hash taken off
@@ -1408,9 +1506,47 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
         if body.get("kind") == "audit.chain_merge":
             merges.append((rid, r, body))
 
+    first = int(rows[0]["id"])
+    first_prev = rows[0].get("prev_hash", "")
+    rows_by_id = {int(r["id"]): r for r in rows}
+    anchor_list = list(anchors or [])
+    a_times = usable_anchor_times(anchor_list)
+    # the anchors the rows still hold with the anchored hash, by id: (head_id, the SIEM's usable time for it or None)
+    held = sorted((_int(a.get("head_id"), -1), a_times[i]) for i, a in enumerate(anchor_list)
+                  if _int(a.get("head_id"), -1) in rows_by_id
+                  and rows_by_id[_int(a.get("head_id"), -1)].get("entry_hash") == a.get("head_hash"))
+    siem_checked = whole and bool(anchor_list)
+    # what a verified chained prune the retention rule allows says it removed: the hash the kept chain follows and the
+    # highest id removed. Checked against the SIEM (anchors given): the prune counts only once the SIEM was told of it,
+    # at the time the SIEM gives the first anchor at or after it (prunes: (event id, below_id, keep_days, that time,
+    # imported file trail))
+    pruned_below = 0
+    start_hashes = {events.ZERO_HASH}
+    prunes: list[tuple[int, int, int, datetime | None, bool]] = []
+    for rid, body in verified_bodies.items():
+        if body.get("kind") != "audit.pruned":
+            continue
+        p_data = body.get("data") or {}
+        below = _int(p_data.get("below_id"), 0) or 0
+        if not (0 < below < first and _prune_holds(rid, body, rows)):
+            continue
+        files = str(p_data.get("partition") or "") == "events-files"
+        keep = max(_int(p_data.get("keep_days"), 0) or 0, AUDIT_KEEP_FLOOR_DAYS)
+        told = next((t for h, t in held if h >= rid and t is not None), None)
+        if siem_checked:
+            if told is None:
+                continue                            # the SIEM holds no time for a head that covers this prune
+            if not files and _partition_end(str(p_data.get("partition"))) + timedelta(days=keep) > told + _SIEM_SLACK:
+                continue                            # by the SIEM's clock the partition was not yet past retention
+        prunes.append((rid, below, keep, told, files))
+        pruned_below = max(pruned_below, below)
+        if p_data.get("anchor_hash"):
+            start_hashes.add(str(p_data["anchor_hash"]))
+    if whole and first_prev not in start_hashes:
+        return False                                # the oldest kept row follows nothing the trail accounts for
+
     by_id: dict[int, dict] = {}
     seen_hashes: dict[str, int] = {events.ZERO_HASH: 0}
-    first = int(rows[0]["id"])
     prev = None
     pending_merge: tuple[int, dict, dict] | None = None
     consumed_merges: set[int] = set()
@@ -1433,7 +1569,13 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
                         and m_data.get("file_base_hash") == r_prev
                     ):
                         base_id = _int(m_data.get("file_base_id"), 0) or 0
-                        if r_prev in seen_hashes or (base_id > 0 and base_id < first):
+                        if r_prev in seen_hashes:
+                            based = base_id <= 0 or seen_hashes[r_prev] in (0, base_id)
+                        else:
+                            # a base the rows no longer hold: the hash every kept row follows, or (whole trail) an
+                            # id a verified prune removed; never a hash the database alone could name
+                            based = r_prev == first_prev or (whole and 0 < base_id <= pruned_below)
+                        if based:
                             matched = (m_id, m_row, m_body)
                             break
                 if matched is None:
@@ -1445,6 +1587,8 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
             if prev is None or r_prev != prev["entry_hash"] or m_data.get("file_head_hash") != prev["entry_hash"]:
                 return False
             pending_merge = None
+        elif pending_merge is not None and not _is_file_row(r):
+            return False                            # a branch of database rows: a merge cannot account for it
         by_id[rid] = r
         seen_hashes[r["entry_hash"]] = rid
         prev = r
@@ -1453,13 +1597,27 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
         return False
 
     last = int(rows[-1]["id"])
-    for a in anchors or []:
+    for a in anchor_list:
         head = _int(a.get("head_id"), -1)
         if head < first:
-            continue                                # anchored before what the rows cover
+            continue                                # judged below: removed only by a prune the SIEM's times allow
         if head > last:
             return False                            # the chain ends before an event the SIEM was told of
         row = by_id.get(head)
         if row is None or row["entry_hash"] != a.get("head_hash"):
             return False
+    if whole:
+        # an anchored id the rows no longer hold was removed by a retention prune (never an imported file trail's
+        # record) that the SIEM was told of, at a SIEM time when that anchor was already older than keep_days: a prune
+        # anchored only by a later heartbeat cannot remove events the SIEM anchored within retention
+        for i, a in enumerate(anchor_list):
+            head = _int(a.get("head_id"), -1)
+            if head >= first:
+                continue
+            a_at = a_times[i]
+            if a_at is None or not any(
+                not files and below >= head and told is not None and a_at + timedelta(days=keep) <= told + _SIEM_SLACK
+                for _p_id, below, keep, told, files in prunes
+            ):
+                return False
     return True

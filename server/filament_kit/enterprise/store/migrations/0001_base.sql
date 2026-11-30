@@ -179,7 +179,7 @@ CREATE TABLE policy.document (
   document text NOT NULL CHECK (octet_length(document) <= 1048576),
   document_sha256 bytea NOT NULL CHECK (octet_length(document_sha256) = 32),
   toggles_on text[] NOT NULL,
-  admins_local_only boolean NOT NULL DEFAULT false,
+  admins_local_only boolean NOT NULL DEFAULT true,
   password_max_age_days integer NOT NULL DEFAULT 0 CHECK (password_max_age_days BETWEEN 0 AND 3650),
   browser_idle_s integer NOT NULL CHECK (browser_idle_s > 0),
   browser_abs_s integer NOT NULL CHECK (browser_abs_s > 0),
@@ -190,6 +190,7 @@ CREATE TABLE policy.document (
   max_sessions_per_user integer NOT NULL CHECK (max_sessions_per_user BETWEEN 1 AND 1000),
   manager_min_aal smallint NOT NULL DEFAULT 1 CHECK (manager_min_aal BETWEEN 1 AND 3),
   admin_min_aal smallint NOT NULL DEFAULT 1 CHECK (admin_min_aal BETWEEN 1 AND 3),
+  auditor_min_aal smallint NOT NULL DEFAULT 1 CHECK (auditor_min_aal BETWEEN 1 AND 3),
   audit_keep_days integer NOT NULL CHECK (audit_keep_days BETWEEN 365 AND 3650)
 );
 
@@ -216,7 +217,10 @@ CREATE TABLE policy.group_rule (
 
 CREATE TABLE policy.function (
   name text PRIMARY KEY CHECK (name ~ '^[a-z]+\.[a-z_]+$'),
-  section text NOT NULL CHECK (section ~ '^[a-z]+$')
+  section text NOT NULL CHECK (section ~ '^[a-z]+$'),
+  -- a table's manager scope (manifest manager-scope, written by render.apply_manifest): only these reach the
+  -- manager tier (ctx._at_least_p) and so list other accounts (ctx.visible_users)
+  manager_scope boolean NOT NULL DEFAULT false
 );
 
 CREATE TABLE policy.role (
@@ -275,6 +279,8 @@ CREATE TABLE identity.app_user (
   last_login_at timestamptz,
   disabled_at timestamptz,
   disabled_by text NOT NULL DEFAULT '',
+  -- created or changed by SCIM: SCIM is the role's only source, and a sign-in never maps it from groups again
+  scim_managed boolean NOT NULL DEFAULT false,
   written_by name NOT NULL DEFAULT session_user,
   CHECK ((source = 'local') = (issuer IS NULL AND subject IS NULL)),
   CHECK (source = 'local' OR webauthn_handle IS NULL)
@@ -541,7 +547,16 @@ CREATE TABLE federation.scim_token (
 -- ---------------------------------------------------------------- audit (8 tables)
 CREATE TABLE audit.kind (
   name text PRIMARY KEY CHECK (name ~ '^[a-z][a-z0-9_.]{0,63}$'),
-  security boolean NOT NULL
+  security boolean NOT NULL,
+  -- who may append it through api.event_append: any writer, the root helper only, or nobody (the owner writes it
+  -- directly: chain merges, prunes, restores)
+  writer text NOT NULL DEFAULT 'any' CHECK (writer IN ('any', 'helper', 'owner')),
+  -- the condition the kind raises or clears (event_kinds.py) and the key base it owns; a clearing kind with no base
+  -- names its key in a value (condition.cleared)
+  condition text CHECK (condition IN ('raises', 'clears')),
+  condition_base text,
+  CHECK (condition IS NOT NULL OR condition_base IS NULL),
+  CHECK (condition_base IS NOT NULL OR condition IS DISTINCT FROM 'raises')
 );
 
 CREATE FUNCTION audit.values_ok(n text[], v text[]) RETURNS boolean
@@ -549,6 +564,7 @@ LANGUAGE sql IMMUTABLE
 SET search_path = pg_catalog, pg_temp AS $$
   SELECT cardinality(n) = cardinality(v)
      AND cardinality(n) <= 32
+     AND cardinality(n) = (SELECT count(DISTINCT x) FROM unnest(n) x)
      AND coalesce((SELECT bool_and(x ~ '^[a-z][a-z0-9_]{0,40}$') FROM unnest(n) x), true)
      AND coalesce((SELECT bool_and(length(x) <= 4000) FROM unnest(v) x), true)
 $$;
@@ -623,9 +639,12 @@ CREATE TABLE audit.chain_start (
 );
 
 CREATE TABLE audit.spool_seen (
-  spool_id uuid PRIMARY KEY,
+  spool_id uuid NOT NULL,
   event_id bigint NOT NULL,
-  drained_at timestamptz NOT NULL DEFAULT now()
+  drained_at timestamptz NOT NULL DEFAULT now(),
+  -- spool ids are per writer: one writer cannot claim another's id first
+  written_by name NOT NULL DEFAULT session_user,
+  PRIMARY KEY (spool_id, written_by)
 );
 
 CREATE TABLE audit.prune_log (
@@ -826,10 +845,13 @@ CREATE TRIGGER role_raise_ends_sessions
   FOR EACH ROW
   EXECUTE FUNCTION policy.trg_role_raise_ends_sessions();
 
--- 6. user_role_ends_sessions: role change or deactivation ends account sessions (seals cascade)
+-- 6. user_role_ends_sessions: role change or deactivation ends account sessions (seals cascade). The account's mint
+--    lock (auth.session_mint takes it before it reads the account) orders this against a mint in flight: the mint
+--    either reads the new role, or commits first and its session is deleted here.
 CREATE FUNCTION identity.trg_user_role_ends_sessions() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('sw.session_mint:' || NEW.id, 0));
   DELETE FROM auth.session WHERE user_id = NEW.id;
   RETURN NULL;
 END $$;
@@ -1486,6 +1508,36 @@ INSERT INTO audit.kind (name, security) VALUES
   ('enterprise.db_config_missing',  true),
   ('enterprise.break_glass',        true),
   ('enterprise.context_key_rotated', true);
+
+-- writers (api.event_append): the owner's own kinds, and the kinds only root writes (directly or from its spool)
+UPDATE audit.kind SET writer = 'owner' WHERE name IN ('audit.chain_merge', 'audit.pruned', 'audit.restored');
+UPDATE audit.kind SET writer = 'helper'
+ WHERE name IN ('enterprise.break_glass', 'enterprise.context_key_rotated', 'enterprise.db_drill',
+                'enterprise.db_upgraded');
+
+-- conditions (event_kinds.py): each kind raises or clears only the keys of its own base
+UPDATE audit.kind k SET condition = c.condition, condition_base = c.base
+  FROM (VALUES
+    ('print.paused',      'raises', 'print-paused'),
+    ('print.runout',      'raises', 'print-paused'),
+    ('print.resumed',     'clears', 'print-paused'),
+    ('print.finished',    'clears', 'print-paused'),
+    ('print.failed',      'clears', 'print-paused'),
+    ('printer.offline',   'raises', 'printer-offline'),
+    ('printer.online',    'clears', 'printer-offline'),
+    ('spool.low',         'raises', 'spool-low'),
+    ('spool.ok',          'clears', 'spool-low'),
+    ('storage.low',       'raises', 'storage-low'),
+    ('storage.ok',        'clears', 'storage-low'),
+    ('condition.cleared', 'clears', NULL),
+    ('device.down',       'raises', 'device-down'),
+    ('device.up',         'clears', 'device-down'),
+    ('humidity.high',     'raises', 'humidity-high'),
+    ('humidity.ok',       'clears', 'humidity-high'),
+    ('check.failed',      'raises', 'check'),
+    ('check.ok',          'clears', 'check')
+  ) AS c(name, condition, base)
+ WHERE k.name = c.name;
 
 -- ---------------------------------------------------------------- indexes (Q1-Q34)
 CREATE UNIQUE INDEX session_token_hash_uq ON auth.session (token_hash);

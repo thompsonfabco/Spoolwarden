@@ -114,6 +114,13 @@ def _multiuser_on():
     policy.save_policy(pol)
 
 
+def _federated_admins_allowed() -> None:
+    """For a test about a directory or SSO administrator: admins_local_only off, as a new policy has it on."""
+    pol = policy.load_policy()
+    pol["toggles"]["admins_local_only"] = False
+    policy.save_policy(pol)
+
+
 def _signed_in(client: TestClient, user: dict, **kw) -> TestClient:
     tok, _ = enterprise_seal.mint_test_session(
         users.get_user(user["id"]), kind="browser", auth_method=kw.pop("auth_method", "local"), **kw
@@ -155,6 +162,7 @@ def _patch_inactive() -> dict:
 
 
 def test_scim_deactivates_admin_sso_user_and_ends_sessions():
+    _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     u = _federated_user("saml", "nameid-carol", "carol", "operator")
     users.update_user(u["id"], role="administrator")          # promoted by an admin in the console
@@ -350,6 +358,7 @@ def test_helper_subset_check_refuses_admin_role_for_non_administrator():
 
 
 def test_sso_login_keeps_last_admin_role():
+    _federated_admins_allowed()
     u = _federated_user("oidc", "https://idp.example|sub-ann", "ann", "operator")
     users.update_user(u["id"], role="administrator")
     again = users.upsert_external_user("oidc", "https://idp.example|sub-ann", "ann", "operator")
@@ -532,8 +541,8 @@ def test_scheduler_treats_reused_username_as_removed(monkeypatch):
     assert sessions.validate_session(tok) is None
 
 
-@pytest.mark.parametrize("attrs", [{"nsAccountLock": ["TRUE"]}, {"pwdAccountLockedTime": ["20261129010000Z"]},
-                                   {"userAccountControl": ["514"]}])
+@pytest.mark.parametrize("attrs", [{"nsAccountLock": ["TRUE"]}, {"pwdAccountLockedTime": ["000001010000Z"]},
+                                   {"pwdAccountLockedTime": ["29991129010000Z"]}, {"userAccountControl": ["514"]}])
 def test_ldap_sync_sees_disabled_accounts_on_non_ad_directories(monkeypatch, attrs):
     _fake_ldap3(monkeypatch, [_Entry("uid=lee,dc=example,dc=test", {"memberOf": [], **attrs})])
     res = ldap_auth.sync_user_status("lee", _LDAP_CFG)
@@ -554,6 +563,7 @@ def test_ldap_connection_refuses_referrals_and_checks_hostname(monkeypatch):
 
 
 def test_policy_without_admin_login_path_is_refused():
+    _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pol = policy.load_policy()
     pol["toggles"].update({"multiuser_login": True, "local_accounts": False, "setup_code_fallback": False,
@@ -748,6 +758,7 @@ def test_oidc_bare_record_is_claimed_by_the_configured_issuer(pg_role_conn):
 
 @pytest.mark.parametrize("source", ["oidc", "saml"])
 def test_issuer_switch_never_hands_a_bare_admin_record_to_the_new_idp(pg_role_conn, source):
+    _federated_admins_allowed()
     old_iss, new_iss = "https://idp-a.example.com", "https://idp-b.example.com"
     _set_issuer(source, old_iss)
     boss = _bare_federated_record(source, "sub-1", "boss", role="administrator")    # the only administrator
@@ -826,6 +837,7 @@ def test_service_account_create_route_records_owner():
 
 
 def test_scim_cannot_reactivate_an_admin_disabled_on_the_hub():
+    _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     u = _federated_user("saml", "https://idp.example|nid-carol", "carol", "operator")
     users.update_user(u["id"], role="administrator")
@@ -906,6 +918,7 @@ def _sso_only_policy():
 
 
 def test_accepted_sso_only_policy_keeps_its_sso_admin_after_sign_in():
+    _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)       # local bootstrap admin
     adm = _federated_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(adm["id"], role="administrator")
@@ -918,6 +931,7 @@ def test_accepted_sso_only_policy_keeps_its_sso_admin_after_sign_in():
 
 
 def test_user_changes_may_not_remove_the_last_admin_login_path():
+    _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     adm = _federated_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(adm["id"], role="administrator")
@@ -932,6 +946,7 @@ def test_user_changes_may_not_remove_the_last_admin_login_path():
 
 
 def test_ldap_sync_keeps_a_hub_given_admin_role(monkeypatch):
+    _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pol = policy.load_policy()
     pol["toggles"]["ldap_sso"] = True
@@ -1016,6 +1031,7 @@ def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles()
 
 
 def test_scim_deprovision_of_the_last_sso_admin_goes_through_and_raises_the_alarm(emitted):
+    _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     adm = _federated_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(adm["id"], role="administrator")
@@ -1028,6 +1044,7 @@ def test_scim_deprovision_of_the_last_sso_admin_goes_through_and_raises_the_alar
 
 
 def test_scim_delete_of_the_last_admin_goes_through():
+    _federated_admins_allowed()
     adm = _federated_user("oidc", "https://idp.example|s-only", "only", "viewer")
     users.update_user(adm["id"], role="administrator")
     tok, _ = enterprise_seal.mint_test_session(users.get_user(adm["id"]), kind="client", auth_method="oidc")
@@ -1036,6 +1053,7 @@ def test_scim_delete_of_the_last_admin_goes_through():
 
 
 def test_ldap_sync_removal_of_the_last_ldap_admin_goes_through(monkeypatch, emitted):
+    _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pol = policy.load_policy()
     pol["toggles"].update({"multiuser_login": True, "local_accounts": False, "setup_code_fallback": False,

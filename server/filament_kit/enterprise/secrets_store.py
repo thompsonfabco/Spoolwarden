@@ -447,11 +447,17 @@ def commit_new_kek(new_path: Path) -> None:
 
 def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
     """Rotate the enterprise master key and re-encrypt all PostgreSQL `policy.config_secret` and `ops.acme_account`
-    rows in a single helper transaction."""
+    rows in a single helper transaction.
+
+    Without `tx` the new key replaces the old one after that transaction commits. With the caller's `tx` the new key
+    stays in `master.key.new` (which `decrypt_secret` also tries) and the caller, once its transaction has ended, calls
+    `finish_key_rotation(committed=...)`: the key file is never replaced before the rows that need it are committed.
+    A rotation an earlier crash left half done is finished first."""
     from . import store
     from .store.repos import secrets as secrets_repo
 
     _check_rotatable()
+    finish_key_rotation(committed=False)
     new_kek, new_path = prepare_new_kek()
 
     def _reencrypt(first: str, second: str | None = None) -> str:
@@ -469,10 +475,9 @@ def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
 
     try:
         if tx is not None:
-            count = secrets_repo.rotate_all_encrypted(tx, _reencrypt, updated_by)
-        else:
-            with store.get("helper").write.helper() as wtx:
-                count = secrets_repo.rotate_all_encrypted(wtx, _reencrypt, updated_by)
+            return secrets_repo.rotate_all_encrypted(tx, _reencrypt, updated_by)
+        with store.get("helper").write.helper() as wtx:
+            count = secrets_repo.rotate_all_encrypted(wtx, _reencrypt, updated_by)
         commit_new_kek(new_path)
     except BaseException:
         try:
@@ -481,6 +486,77 @@ def rotate_all_secrets(*, updated_by: str = "cli", tx: Any = None) -> int:
             pass
         raise
     return count
+
+
+def _opens_with(kek: bytes, stored: str) -> bool:
+    """True when the `enc:v1:` value `stored` decrypts under `kek` for one of the names it can be stored under."""
+    payload = stored[len(ENC_PREFIX):]
+    padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
+    try:
+        if "-" in payload or "_" in payload:
+            blob = base64.urlsafe_b64decode(padded.encode("ascii"))
+        else:
+            blob = base64.b64decode(padded.encode("ascii"), validate=True)
+    except (binascii.Error, ValueError, UnicodeEncodeError):
+        return False
+    if len(blob) < _NONCE_LEN + 16:
+        return False
+    aes = AESGCM(kek)
+    for name in (*sorted(CONFIG_SECRET_NAMES), "acme_account_key"):
+        try:
+            aes.decrypt(blob[:_NONCE_LEN], blob[_NONCE_LEN:], name.encode("utf-8"))
+            return True
+        except InvalidTag:
+            continue
+    return False
+
+
+def _stored_ciphertexts() -> list[str]:
+    from . import store
+    from .store.repos import secrets as secrets_repo
+
+    with store.get("helper").read.helper() as rtx:
+        return [v for v in secrets_repo.list_encrypted(rtx) if isinstance(v, str) and v.startswith(ENC_PREFIX)]
+
+
+def finish_key_rotation(*, committed: bool) -> bool:
+    """End a rotation whose new key waits in `master.key.new`: the stored secrets decide which key is kept. Secrets
+    that open only with the new key (the rotation committed, even when the process died before this) promote it to
+    `master.key`; secrets that open only with the old key (the transaction rolled back) remove it. With nothing
+    encrypted stored, `committed` decides. Both kinds at once: SecretsError and nothing is changed (both files stay,
+    and `decrypt_secret` keeps opening either). True when the new key became the master key."""
+    new_path = _new_master_key_path()
+    with _KEY_LOCK:
+        new_raw = _read_root_file(new_path)
+        cur_raw = _read_root_file(_master_key_path())
+    if not new_raw.strip():
+        return False
+    new_kek = _parse_kek_bytes(new_raw, str(new_path))
+    cur_kek = _parse_kek_bytes(cur_raw, str(_master_key_path())) if cur_raw.strip() else None
+    on_new = on_old = False
+    for stored in _stored_ciphertexts():
+        opens_new = _opens_with(new_kek, stored)
+        opens_old = cur_kek is not None and _opens_with(cur_kek, stored)
+        on_new = on_new or (opens_new and not opens_old)
+        on_old = on_old or (opens_old and not opens_new)
+    if on_new and on_old:
+        raise SecretsError(
+            f"Stored secrets open with {_master_key_path()} and with {new_path}; nothing was changed "
+            "(re-enter the secrets that do not open, then rotate again)"
+        )
+    if on_new or (committed and not on_old):
+        commit_new_kek(new_path)
+        return True
+    _drop_new_kek()
+    return False
+
+
+def _drop_new_kek() -> None:
+    with _KEY_LOCK:
+        try:
+            _new_master_key_path().unlink()
+        except FileNotFoundError:
+            pass
 
 
 def rotate_master_key(secrets_dict: dict[str, str]) -> dict[str, str]:

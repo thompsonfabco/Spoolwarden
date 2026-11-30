@@ -508,6 +508,8 @@ def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
         )
 
     monkeypatch.setattr(signin, "exchange_pkce", fake_exchange)
+    # the route's store check reads the public policy before the exchange: a store that answers it
+    monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store())
     with TestClient(app) as client:
         r_ok = client.post("/api/auth/exchange", json={"code": "good", "code_verifier": "ver_123"})
         assert r_ok.status_code == 200
@@ -530,6 +532,14 @@ def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
         r_down = client.post("/api/auth/exchange", json={"code": "dbdown", "code_verifier": "v"})
         assert r_down.status_code == 503
         assert r_down.json()["error"] == "ent_db_unavailable"
+
+        # a store that does not answer the policy read: 503 before any code is exchanged
+        tries = len(seen_args)
+        monkeypatch.setattr("filament_kit.enterprise.store.get",
+                            lambda proc="service": _fake_store(read_error=StoreUnavailable("pg down")))
+        r_unread = client.post("/api/auth/exchange", json={"code": "good", "code_verifier": "ver_123"})
+        assert r_unread.status_code == 503 and r_unread.json()["error"] == "ent_db_unavailable"
+        assert len(seen_args) == tries
 
 
 # ---------- 5. Generic factor routes (Invariant 9) & B-02 / enrol-code / LDAP text ----------

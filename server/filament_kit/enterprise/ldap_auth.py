@@ -5,6 +5,7 @@ import datetime as dt
 import logging
 import secrets
 import ssl
+import uuid
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -13,6 +14,12 @@ from .. import demo
 log = logging.getLogger(__name__)
 
 LDAP_SYNC_SNAPSHOT_TTL_S = 3600
+
+# What an LDAP account is keyed on (policy `ldap.id_attribute`): `auto` is the entry's stable id, entryUUID or else
+# objectGUID, so a renamed DN keeps its account and a reused DN never lands on the old one; `dn` keys on the DN (the
+# documented off switch); any other value names the attribute to read. The DN stays the lookup and bind hint.
+ID_ATTRIBUTE_DEFAULT = "auto"
+_AUTO_ID_ATTRIBUTES = ("entryUUID", "objectGUID")
 
 
 class LdapError(Exception):
@@ -359,6 +366,78 @@ def _entry_attr(entry, name: str) -> list[str]:
     return [str(v) for v in val if v is not None]
 
 
+def _id_attributes(cfg: dict) -> tuple[str, ...]:
+    """The attributes an account's subject is read from (`ID_ATTRIBUTE_DEFAULT`); () when it is keyed on the DN."""
+    mode = str(cfg.get("id_attribute") or ID_ATTRIBUTE_DEFAULT).strip()
+    if mode.lower() == "dn":
+        return ()
+    if mode.lower() == "auto":
+        return _AUTO_ID_ATTRIBUTES
+    return (mode,)
+
+
+def _id_text(raw) -> str:
+    """One stable-id value as text: a 16-byte GUID (objectGUID, read without a schema) in its usual form."""
+    if isinstance(raw, (bytes, bytearray)):
+        if len(raw) == 16:
+            return str(uuid.UUID(bytes_le=bytes(raw)))
+        try:
+            raw = bytes(raw).decode("utf-8")
+        except UnicodeDecodeError:
+            return bytes(raw).hex()
+    text = str(raw).strip()
+    try:
+        return str(uuid.UUID(text.strip("{}")))
+    except ValueError:
+        return text
+
+
+def _entry_id_values(entry, name: str) -> list[str]:
+    try:
+        attr = entry[name]
+    except Exception:
+        return []
+    raw = getattr(attr, "raw_values", None)
+    vals = raw if raw else (getattr(attr, "values", None) or [])
+    if not vals:
+        one = getattr(attr, "value", None)
+        vals = [one] if one is not None else []
+    out = [_id_text(v) for v in vals if v is not None]
+    return [v for v in out if v]
+
+
+def entry_subject(entry, user_dn: str, cfg: dict) -> str:
+    """The subject an LDAP account is keyed on, from its directory entry: `<attribute>:<stable id>`, or the DN when
+    `id_attribute` is `dn`. An entry without the stable attribute is refused (LdapError), never keyed on its DN."""
+    names = _id_attributes(cfg)
+    if not names:
+        return user_dn
+    for name in names:
+        vals = _entry_id_values(entry, name)
+        if vals:
+            return f"{name}:{vals[0]}"
+    raise LdapError(
+        "LDAP entry has no stable id (" + " or ".join(names) + "); set the LDAP id attribute, or dn to key on the DN"
+    )
+
+
+def is_entry_id(subject: str, cfg: dict | None = None) -> bool:
+    """True when `subject` is a stable id `entry_subject` made (`<attribute>:<id>`, the attribute one it reads), not a
+    DN or another source's id."""
+    head, sep, rest = str(subject or "").partition(":")
+    names = {n.casefold() for n in (*_AUTO_ID_ATTRIBUTES, *_id_attributes(cfg or {}))}
+    return bool(sep and rest and head.casefold() in names)
+
+
+def _id_filter(subject: str) -> str:
+    """The search filter that finds the entry a stable-id subject names."""
+    name, _sep, value = subject.partition(":")
+    if name.lower() == "objectguid":
+        raw = uuid.UUID(value).bytes_le
+        return "(objectGUID=" + "".join(f"\\{b:02x}" for b in raw) + ")"
+    return f"({name}={_escape_filter_chars(value)})"
+
+
 def _resolve_groups(conn, entry, user_dn: str, base_dn: str, cfg: dict) -> list[str]:
     group_attr = (cfg.get("group_attr") or "memberOf").strip()
     groups = _entry_attr(entry, group_attr)
@@ -391,8 +470,9 @@ def authenticate_ldap(
 ) -> dict:
     """Authenticate a user via LDAP service bind -> search -> user re-bind -> group mapping.
 
-    `before_bind(user_dn)` runs once the entry is resolved and before its password is tried; it may raise (the
-    caller's lockout on the resolved entry) to stop the attempt.
+    `before_bind(user_dn, subject)` runs once the entry is resolved and before its password is tried; it may raise
+    (the caller's lockout on the resolved entry) to stop the attempt. `subject` is what the account is keyed on
+    (`entry_subject`).
     """
     demo.stop()
     clean_user = (username or "").strip()
@@ -411,7 +491,7 @@ def authenticate_ldap(
     user_filter_tpl = cfg.get("user_filter") or "(&(objectClass=person)(uid={username}))"
     search_filter = user_filter_tpl.replace("{username}", _escape_filter_chars(clean_user))
     group_attr = (cfg.get("group_attr") or "memberOf").strip()
-    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail"]))
+    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", *_id_attributes(cfg)]))
 
     try:
         conn = _open_connection(
@@ -437,6 +517,7 @@ def authenticate_ldap(
             if not user_dn:
                 log.warning("LDAP authentication failed for %r: bad credentials (empty DN)", clean_user)
                 raise LdapError("Invalid username or password")
+            subject = entry_subject(entry, user_dn, cfg)
             groups = _resolve_groups(conn, entry, user_dn, base_dn, cfg)
         finally:
             conn.unbind()
@@ -446,7 +527,7 @@ def authenticate_ldap(
         raise LdapError(f"LDAP search failed: {exc}") from exc
 
     if before_bind is not None:
-        before_bind(user_dn)
+        before_bind(user_dn, subject)
     try:
         user_conn = _open_connection(
             ldap3,
@@ -467,7 +548,7 @@ def authenticate_ldap(
 
     return {
         "issuer": server_identity(cfg),
-        "subject": user_dn,
+        "subject": subject,
         "dn": user_dn,
         "username": clean_user,
         "display_name": display_vals[0] if display_vals else clean_user,
@@ -483,9 +564,38 @@ def _normalize_dn(dn: str) -> str:
     return ",".join(part.strip() for part in (dn or "").strip().lower().split(","))
 
 
-def _entry_disabled(entry) -> bool:
+# OpenLDAP ppolicy: an administrator's lock with no end (the account stays locked until the value is removed)
+PPOLICY_PERMANENT_LOCK = "000001010000Z"
+
+
+def _lock_time_holds(value: str, now: dt.datetime | None = None) -> bool:
+    """Whether one `pwdAccountLockedTime` value still locks the account: the permanent value, or a time still to
+    come. ppolicy leaves a past time in place after `pwdLockoutDuration` until the next bind, so a past time (a
+    password spray an hour ago) is not a lock. A value that cannot be read counts as a lock."""
+    raw = (value or "").strip()
+    if not raw:
+        return False
+    if raw.upper() == PPOLICY_PERMANENT_LOCK:
+        return True
+    now = now or dt.datetime.now(dt.timezone.utc)
+    text = raw[:-1] + "+0000" if raw.upper().endswith("Z") else raw
+    for fmt in ("%Y%m%d%H%M%S%z", "%Y%m%d%H%M%S.%f%z", "%Y%m%d%H%M%z"):
+        try:
+            return dt.datetime.strptime(text, fmt) > now
+        except ValueError:
+            continue
+    try:
+        when = dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return True
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.timezone.utc)
+    return when > now
+
+
+def _entry_disabled(entry, now: dt.datetime | None = None) -> bool:
     """True when the directory marks the account disabled: AD `userAccountControl` bit 2, 389-DS/FreeIPA
-    `nsAccountLock`, or OpenLDAP ppolicy `pwdAccountLockedTime`."""
+    `nsAccountLock`, or an OpenLDAP ppolicy `pwdAccountLockedTime` that still holds (`_lock_time_holds`)."""
     uac_vals = _entry_attr(entry, "userAccountControl")
     if uac_vals:
         try:
@@ -495,7 +605,7 @@ def _entry_disabled(entry) -> bool:
             pass
     if any(v.strip().lower() == "true" for v in _entry_attr(entry, "nsAccountLock")):
         return True
-    return any(v.strip() for v in _entry_attr(entry, "pwdAccountLockedTime"))
+    return any(_lock_time_holds(v, now) for v in _entry_attr(entry, "pwdAccountLockedTime"))
 
 
 def lookup_only(username: str, cfg: dict, bind_pw: str = "", ca_pem: str = "") -> None:
@@ -537,6 +647,7 @@ def sync_user_status(
     ca_pem: str = "",
     *,
     user_dn: str = "",
+    entry_id: str = "",
 ) -> dict | None:
     """Check if an LDAP user still exists and is enabled, returning updated profile/role or None if removed.
 
@@ -544,6 +655,8 @@ def sync_user_status(
     at sign-in). A search that fails (busy, unavailable, a limit, no access, a referral) raises LdapError, and so does
     a name that finds nothing when no DN is stored; the caller keeps the account as it is. When the name finds no
     entry, or another one (a reused username), the stored DN itself is read: the account follows its entry.
+    `entry_id`: the stable id the account is keyed on (`entry_subject`) in place of a DN; the entry is the one that
+    carries it, wherever it now sits, and a directory that answers no entry with it says the entry is gone.
     """
     demo.stop()
     clean_user = (username or "").strip()
@@ -562,7 +675,8 @@ def sync_user_status(
     user_filter_tpl = cfg.get("user_filter") or "(&(objectClass=person)(uid={username}))"
     search_filter = user_filter_tpl.replace("{username}", _escape_filter_chars(clean_user))
     group_attr = (cfg.get("group_attr") or "memberOf").strip()
-    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", *_LOCKED_ATTRS]))
+    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", *_LOCKED_ATTRS,
+                                *((entry_id.partition(":")[0],) if entry_id else ())]))
 
     try:
         conn = _open_connection(
@@ -576,7 +690,19 @@ def sync_user_status(
         )
         try:
             entries = _search(conn, search_base=base_dn, search_filter=search_filter, attributes=attrs)
-            if user_dn:
+            if entry_id:
+                id_name = entry_id.partition(":")[0]
+                mine = [e for e in entries if f"{id_name}:{(_entry_id_values(e, id_name) or [''])[0]}" == entry_id]
+                if not mine:
+                    if entries:
+                        log.warning("LDAP sync: %r now names a different entry; finding the stored id", clean_user)
+                    mine = _search(conn, search_base=base_dn, search_filter=_id_filter(entry_id), attributes=attrs)
+                    if not mine:
+                        return None
+                if len(mine) > 1:
+                    raise LdapError("Ambiguous LDAP entry id match")
+                entry = mine[0]
+            elif user_dn:
                 mine = [e for e in entries if _normalize_dn(str(e.entry_dn or "")) == _normalize_dn(user_dn)]
                 if mine:
                     entry = mine[0]

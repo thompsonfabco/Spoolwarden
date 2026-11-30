@@ -68,13 +68,14 @@ function entAuthErrorText(err) {
   const code = (err && err.data && (err.data.code || err.data.error)) || (err && err.message) || "";
   if (code === "ent_db_unavailable") return SW.t("ent_db_unavailable_banner");
   if (code === "admins_local_only") return SW.t("ent_auth_admins_local_only_denied");
+  if (code === "step_up_unavailable") return SW.t("ent_auth_step_up_unavailable");
   return (err && err.message) || SW.t("ent_signin_failed");
 }
 
 function entStepUpDialog(errData) {
   const opts = Array.isArray(errData && errData.options) ? errData.options : [];
   const firstOpt = opts[0] || { id: "totp", ui: { prompt_key: "ent_auth_provider_totp_prompt" } };
-  const promptKey = (firstOpt.ui && firstOpt.ui.prompt_key) || "ent_auth_provider_totp_prompt";
+  const promptKey = (firstOpt.ui && firstOpt.ui.prompt_key) || firstOpt.prompt_key || "ent_auth_provider_totp_prompt";
   const codeField = SW.field({ label: SW.t(promptKey), name: "step_up_code", mono: true });
   return SW.ask({
     title: SW.t("ent_auth_step_up_title"),
@@ -85,7 +86,7 @@ function entStepUpDialog(errData) {
       const val = codeField._control.value.trim();
       if (!val) return false;
       try {
-        const provider = firstOpt.id || "totp";
+        const provider = firstOpt.id || firstOpt.provider_id || "totp";
         const proof = provider === "recovery" ? { recovery_code: val } : { code: val };
         await api("auth/step-up/verify", { provider, proof });
         return true;

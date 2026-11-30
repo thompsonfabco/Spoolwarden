@@ -553,7 +553,23 @@ def _wheel_builder() -> bool:
     if shutil.which("uv") or (sys.platform == "win32" and shutil.which("uv.cmd")):
         return True
     py = shutil.which("python3")
-    return bool(py) and subprocess.run([py, "-c", "import build"], capture_output=True).returncode == 0
+    if not py:
+        return False
+    try:        # a python3 that cannot start (the WindowsApps alias with no one signed in) is no builder, not a crash
+        return subprocess.run([py, "-c", "import build"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def test_a_python3_that_cannot_start_is_no_wheel_builder(monkeypatch):
+    """The probe runs at collection: a python3 on PATH that fails to start (WinError 1920) skips the tarball test
+    instead of aborting the collection of the whole suite."""
+    monkeypatch.setattr(shutil, "which", lambda name: "C:\\WindowsApps\\python3.exe" if name == "python3" else None)
+
+    def cannot_start(*_a, **_kw):
+        raise OSError(1920, "The file cannot be accessed by the system")
+    monkeypatch.setattr(subprocess, "run", cannot_start)
+    assert _wheel_builder() is False
 
 
 @pytest.mark.skipif(not _git_bash(), reason="needs bash (Git Bash on Windows)")

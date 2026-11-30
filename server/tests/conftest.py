@@ -7,7 +7,9 @@ import sys
 
 import pytest
 
-from fakes import spoolman_fake
+from fakes import loopback_pair, spoolman_fake
+
+loopback_pair.install()     # Windows: a socketpair whose wait is bounded, so a used-up loopback cannot hang a worker
 # a skip, skipif or xfail in test_enterprise_*.py fails the run (enterprise_no_skip.py)
 from enterprise_no_skip import (  # noqa: F401
     pytest_make_collect_report,
@@ -374,3 +376,13 @@ def _no_running_kit_server(monkeypatch):
     whatever kit may run on this machine: no server, unless the test sets up its own."""
     from filament_kit import cli
     monkeypatch.setattr(cli, "_server_api", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_trusted_proxy_cache():
+    """setup_page caches the trusted proxies for a few seconds; each test starts with none cached (only when a test
+    before it imported setup_page: importing it here would change what the base-install tests see loaded)."""
+    import sys
+    mod = sys.modules.get("filament_kit.setup_page")
+    if mod is not None:
+        mod._proxy_cache.update({"until": 0.0, "gen": -1, "nets": None, "last": None})

@@ -140,7 +140,7 @@ def _write_atomic_xml(path: Path, payload: bytes) -> None:
         raise
 
 
-def _read_xml_bytes(path: Path) -> bytes | None:
+def _read_xml_bytes(path: Path, max_bytes: int = MAX_FILE_BYTES) -> bytes | None:
     flags = os.O_RDONLY | _OPEN_FLAGS
     try:
         if safe_fs.supported():
@@ -157,12 +157,12 @@ def _read_xml_bytes(path: Path) -> bytes | None:
         if not stat.S_ISREG(st.st_mode):
             log.warning("break-glass path %s is not a regular file", path)
             return None
-        if st.st_size > MAX_FILE_BYTES:
-            log.warning("break-glass file %s exceeds %d bytes", path, MAX_FILE_BYTES)
+        if st.st_size > max_bytes:
+            log.warning("break-glass file %s exceeds %d bytes", path, max_bytes)
             return None
         with os.fdopen(fd, "rb") as fh:
             fd = -1
-            return fh.read(MAX_FILE_BYTES + 1)
+            return fh.read(max_bytes + 1)
     except OSError as exc:
         log.warning("break-glass file %s read error: %s", path, exc)
         return None
@@ -201,6 +201,7 @@ def read_state() -> dict[str, str] | None:
     return {
         "version": BREAK_GLASS_VERSION,
         "login": "off",
+        "network": "open" if (el.get("network") or "").strip().lower() == "open" else "",
         "set_at": str(el.get("set_at") or ""),
         "set_by": str(el.get("set_by") or ""),
         "reason": str(el.get("reason") or ""),
@@ -211,6 +212,14 @@ def is_active() -> bool:
     """Return True iff `break-glass.xml` is present, valid XML, and sets `login="off"`."""
     state = read_state()
     return state is not None and state.get("login") == "off"
+
+
+def network_open() -> bool:
+    """True iff break-glass is active and root also opened the network controls (`break-glass --network-open`): while
+    the store is unavailable, mTLS, the admin allow-list and the trusted proxies then fall back to the open defaults
+    instead of the last known network policy (network_lkg.py)."""
+    state = read_state()
+    return state is not None and state.get("network") == "open"
 
 
 def overlay_toggles(toggles: dict[str, bool]) -> dict[str, bool]:
@@ -229,10 +238,13 @@ def _emit_break_glass_event(
     reason: str,
     severity: str,
     at: datetime,
+    network: str = "",
 ) -> None:
     subject = {"type": "hub", "id": "break_glass", "name": "break-glass"}
     actor_obj = {"type": "cli", "id": actor, "name": actor}
     data: dict[str, str] = {"state": state, "login": "off" if state == "on" else "restored"}
+    if network:
+        data["network"] = network
     if reason:
         data["reason"] = reason
 
@@ -278,22 +290,23 @@ def _emit_break_glass_event(
         log.error("break-glass event could not be spooled: %s", exc)
 
 
-def set_login_off(*, reason: str, actor: str) -> None:
-    """Write `/etc/filament-kit/enterprise/break-glass.xml` with `login="off"` and audit it."""
+def set_login_off(*, reason: str, actor: str, network_open: bool = False) -> None:
+    """Write `/etc/filament-kit/enterprise/break-glass.xml` with `login="off"` and audit it. `network_open`: also open
+    the network controls while the store is unavailable (`break-glass --network-open`, root only)."""
     now = datetime.now(timezone.utc)
     clean_actor = _clean_text(actor, limit=MAX_ACTOR_LEN, default="cli")
     clean_reason = _clean_text(reason, limit=MAX_REASON_LEN, default="emergency unlock")
 
-    el = ET.Element(
-        "break-glass",
-        {
-            "version": BREAK_GLASS_VERSION,
-            "login": "off",
-            "set_at": _format_utc(now),
-            "set_by": clean_actor,
-            "reason": clean_reason,
-        },
-    )
+    attrs = {
+        "version": BREAK_GLASS_VERSION,
+        "login": "off",
+        "set_at": _format_utc(now),
+        "set_by": clean_actor,
+        "reason": clean_reason,
+    }
+    if network_open:
+        attrs["network"] = "open"
+    el = ET.Element("break-glass", attrs)
     payload = ET.tostring(el, encoding="utf-8", xml_declaration=False) + b"\n"
     _write_atomic_xml(break_glass_path(), payload)
     _emit_break_glass_event(
@@ -302,6 +315,7 @@ def set_login_off(*, reason: str, actor: str) -> None:
         reason=clean_reason,
         severity="warn",
         at=now,
+        network="open" if network_open else "",
     )
 
 

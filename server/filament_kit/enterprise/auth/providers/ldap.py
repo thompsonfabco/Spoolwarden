@@ -23,30 +23,25 @@ from ..types import (
 
 
 def _reserve_dn(
-    user_dn: str, ldap_cfg: dict[str, Any], policy: dict[str, Any], client: ClientContext,
-    account: AccountRef | None = None,
+    subject: str, ldap_cfg: dict[str, Any], policy: dict[str, Any], client: ClientContext,
 ) -> tuple[str, Any]:
-    """Count one try on the directory entry `user_dn` (`users.lockout_key_for_dn`) before its password is tried, as
-    an administrator's tiers when the entry is an administrator's account. Refused while that entry is locked: the
-    wrong-password answer. `account` is the directory account the engine found by the typed name; a `signin` task
-    reads accounts only through `api.signin_account_lookup` (by id or name), so the entry's own row is looked up only
-    when the name found none."""
+    """Count one try on the directory entry the search resolved, before its password is tried, as an administrator's
+    tiers when the entry is an administrator's account. Refused while that entry is locked: the wrong-password answer.
+
+    `subject` is what the entry's account is keyed on (`ldap_auth.entry_subject`: its stable id, or its DN when
+    `id_attribute` is `dn`), taken from the service's own directory search. Its key is `users.lockout_key_for_dn` of
+    that subject, the one an unlock clears; the account is found by that subject (`api.signin_account_by_subject`),
+    never by the typed name, so every alias of an administrator's entry counts on the administrator's tiers."""
     from ... import ldap_auth, users
     from ...store import get as get_store
-    from ...store.repos import users as users_repo
+    from ...store.repos import signin as signin_repo
 
-    dn_key = users.lockout_key_for_dn(user_dn)
+    dn_key = users.lockout_key_for_dn(subject)
     with get_store("service").write.task("signin") as tx:
         acct_id, admin = None, False
-        if (
-            account is not None and account.source == "ldap"
-            and (not account.subject or str(account.subject).strip().casefold() == user_dn.strip().casefold())
-        ):
-            acct_id, admin = account.id, bool(account.admin_class)
-        else:
-            rec = users_repo.get_by_federated(tx, "ldap", ldap_auth.server_identity(ldap_cfg), user_dn)
-            if rec is not None:
-                acct_id, admin = rec.id, bool(rec.admin_class)
+        found = signin_repo.lookup_account_by_subject(tx, "ldap", ldap_auth.server_identity(ldap_cfg), subject)
+        if found is not None:
+            acct_id, admin = found["id"], bool(found["admin_class"])
         try:
             # an administrator's entry keeps its account's known addresses and devices (they are under its id)
             reservation = users.reserve_attempt(
@@ -151,10 +146,10 @@ class LdapProvider:
         bind_pw, ca_pem = ldap_auth.get_ldap_secrets()
         dn_held: list[tuple[str, Any]] = []
 
-        def _before_bind(user_dn: str) -> None:
+        def _before_bind(user_dn: str, subject: str = "") -> None:
             # every name that resolves to one directory entry (alice, alice@corp, CORPlice) shares that entry's
-            # lockout: the try is counted on its DN before the password is sent, and refused while the DN is locked
-            dn_held.append(_reserve_dn(user_dn, ldap_cfg, policy, client, account))
+            # lockout: the try is counted on the entry before the password is sent, and refused while it is locked
+            dn_held.append(_reserve_dn(subject or user_dn, ldap_cfg, policy, client))
 
         try:
             info = ldap_auth.authenticate_ldap(
