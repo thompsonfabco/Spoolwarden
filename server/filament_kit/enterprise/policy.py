@@ -1341,7 +1341,8 @@ def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: An
             )
         if not builtin_exists:
             raise PolicyError(
-                "Cannot enable admins_local_only without at least one active local built-in administrator"
+                "Cannot enable admins_local_only without at least one active local administrator holding the "
+                "built-in administrator role"
             )
 
     if toggles["multiuser_login"]:
