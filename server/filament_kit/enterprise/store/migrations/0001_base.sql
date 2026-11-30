@@ -624,9 +624,12 @@ CREATE TABLE audit.chain_start (
 );
 
 CREATE TABLE audit.spool_seen (
-  spool_id uuid PRIMARY KEY,
+  spool_id uuid NOT NULL,
   event_id bigint NOT NULL,
-  drained_at timestamptz NOT NULL DEFAULT now()
+  drained_at timestamptz NOT NULL DEFAULT now(),
+  -- spool ids are per writer: one writer cannot claim another's id first
+  written_by name NOT NULL DEFAULT session_user,
+  PRIMARY KEY (spool_id, written_by)
 );
 
 CREATE TABLE audit.prune_log (

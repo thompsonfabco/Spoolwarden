@@ -118,7 +118,9 @@ BEGIN
     v_cond_state := p_condition[2];
   END IF;
 
-  IF p_spool_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id) THEN
+  IF p_spool_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id AND written_by = session_user
+  ) THEN
     RETURN NULL;
   END IF;
 
@@ -134,7 +136,9 @@ BEGIN
 
   SELECT * INTO h FROM audit.chain_head FOR UPDATE;
 
-  IF p_spool_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id) THEN
+  IF p_spool_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id AND written_by = session_user
+  ) THEN
     RETURN NULL;
   END IF;
 
