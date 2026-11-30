@@ -2,9 +2,9 @@
 
 The table holds one row per Security setting; the Hub page and the phone web app read shared_static/security_table.js and the
 app reads ui/settings/SecurityTable.kt. These tests check the schema, the ids, the bounds, the keys and that the generated files
-are up to date. The catalogue keys of the rows come from the Hub page and app packages: while `settings_group_security` is not
-in strings/en.json those keys are skipped (reason: they land with the Hub page and app packages); once it is, every row with a
-`where` must have its label, explain and warn keys.
+are up to date. A row with a `where` is built: its catalogue keys exist in strings/en.json, the `hub` rows are the rows the Hub
+page marks with data-row, and the app rows use the keys of the app's Kotlin. A row with an empty `where` may name keys that are
+not in the catalogue yet; the generated files write those as 0 (Kotlin) and null (JavaScript).
 """
 import json
 import re
@@ -12,8 +12,6 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = ROOT / "server" / "filament_kit" / "security_table.xml"
@@ -39,7 +37,7 @@ LINK_TARGETS = {"backups", "features", "enterprise"}
 PENDING_HELPER_KEYS = {
     "security.require_code", "security.code_tries", "security.device_idle_days", "security.passphrase_required",
     "security.login_tries", "security.connector_days", "security.private_only", "security.mdns", "trusted.days",
-    "web.public_changes", "web.push", "updates.schedule",
+    "web.push", "updates.schedule",
 }
 
 
@@ -64,7 +62,7 @@ def number(row, name):
 def test_the_table_is_read_with_every_contract_id_in_order():
     ids = [r["id"] for r in rows()]
     assert ids[:len(CONTRACT_IDS)] == CONTRACT_IDS
-    assert any(i.startswith("always_") for i in ids) and "enterprise_link" in ids
+    assert any(i.startswith("always_") for i in ids) and "enterprise" in ids
 
 
 def test_ids_are_unique_and_plain():
@@ -83,7 +81,7 @@ def test_every_row_has_the_schema():
         assert r.get("needs_module", "web") in MODULES, r["id"]
         assert set(r["where"].split()) <= INTERFACES, r["id"]
         for name in ("label", "explain", "warn"):
-            assert re.fullmatch(r"settings_(app_)?security_[a-z0-9_]+", r.get(name, "settings_security_x")), (r["id"], name)
+            assert re.fullmatch(r"settings_(app_security|security|hub)_[a-z0-9_]+", r.get(name, "settings_security_x")), (r["id"], name)
 
 
 def test_defaults_are_within_min_and_max():
@@ -133,7 +131,7 @@ def test_the_interim_choices_sit_in_the_table():
     assert by_id["require_code"]["self_guard"] == "off-asks-once"                     # Q1
     assert by_id["app_update_check"]["default"] == "true" and by_id["app_update_github"]["default"] == "true"   # Q5
     assert all(r["kind"] == "info" and r["where"] == "" for r in rows() if r["id"].startswith("always_"))     # Q2
-    assert by_id["enterprise_link"]["kind"] == "link" and by_id["enterprise_link"]["needs_module"] == "enterprise"  # Q3
+    assert by_id["enterprise"]["kind"] == "link" and by_id["enterprise"]["needs_module"] == "enterprise"  # Q3
     assert [r["id"] for r in rows() if r["where"] == "app"] == ["app_fingerprint", "app_update_check", "app_update_github"]
 
 
@@ -164,11 +162,40 @@ def test_app_rows_use_app_keys_and_hub_rows_do_not():
 
 def test_catalogue_keys_of_built_rows_exist():
     catalogue = json.loads(STRINGS.read_text(encoding="utf-8"))
-    if "settings_group_security" not in catalogue:
-        pytest.skip("settings_group_security is not in strings/en.json: the row texts land with the Hub page and app packages")
     missing = [f"{r['id']}: {r[name]}" for r in rows() if r["where"] for name in ("label", "explain", "warn")
-               if name in r and r[name] not in catalogue]
+               if r.get(name) and r[name] not in catalogue]
     assert not missing, "\n".join(missing)
+
+
+def test_the_hub_rows_are_the_rows_the_hub_page_marks():
+    page = (ROOT / "server" / "filament_kit" / "setup_static" / "setup_settings.js").read_text(encoding="utf-8")
+    page = page[page.index("const secRow"):page.index("// ----- Filament Catalog")]
+    marked = set(re.findall(r'\), "([a-z_]+)"\)', page))               # the end of each secRow(element, "id") call
+    hub = {r["id"] for r in rows() if "hub" in r["where"].split()}
+    assert hub == marked, (sorted(hub - marked), sorted(marked - hub))
+
+
+def test_the_app_rows_use_the_keys_the_app_uses():
+    kotlin = ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "thompsonfabco" / "filamentkit" / "ui" / "settings"
+    used = (kotlin / "UpdatesSettings.kt").read_text(encoding="utf-8") + (kotlin / "HubSettings.kt").read_text(encoding="utf-8")         + (kotlin / "AppSecuritySettings.kt").read_text(encoding="utf-8")
+    for r in rows():
+        if "app" in r["where"].split():
+            for name in ("label", "explain", "warn"):
+                if r.get(name):
+                    assert f"R.string.{r[name]}" in used, (r["id"], r[name])
+
+
+def test_a_catalogue_key_missing_from_en_json_is_written_as_zero_and_null():
+    catalogue = json.loads(STRINGS.read_text(encoding="utf-8"))
+    unbuilt = [r for r in rows() if not r["where"] and r.get("label") and r["label"] not in catalogue]
+    assert unbuilt
+    kt = (ROOT / "android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt").read_text(encoding="utf-8")
+    js = (ROOT / "server/filament_kit/shared_static/security_table.js").read_text(encoding="utf-8")
+    for r in unbuilt:
+        assert f"R.string.{r['label']}" not in kt, r["id"]
+        assert f'"label": "{r["label"]}"' not in js, r["id"]
+    used = set(re.findall(r"R\.string\.([a-z0-9_]+)", kt))
+    assert used and used <= set(catalogue), sorted(used - set(catalogue))
 
 
 def test_generated_files_are_up_to_date():

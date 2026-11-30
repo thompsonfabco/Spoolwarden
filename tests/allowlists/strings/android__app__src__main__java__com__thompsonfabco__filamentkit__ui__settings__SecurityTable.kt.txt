@@ -22,5 +22,5 @@ android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTabl
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | trusted.days | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | updates.schedule | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | web.lan | not text: a config key or policy name from security_table.xml
-android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | web.public_changes | not text: a config key or policy name from security_table.xml
+android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | web.printer_changes | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | web.push | not text: a config key or policy name from security_table.xml

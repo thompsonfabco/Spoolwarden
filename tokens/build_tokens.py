@@ -512,6 +512,9 @@ SECURITY_KINDS = ("bool", "int", "choice", "list", "action", "link", "info")
 SECURITY_INTERFACES = ("hub", "cli", "web", "app")
 
 
+SECURITY_TEXT_ATTRS = ("label", "explain", "warn")
+
+
 def load_security(path):
     """The rows of security_table.xml as dicts of the attributes present. The standard parser reads no external entity."""
     out = []
@@ -535,7 +538,8 @@ def security_value(row, name):
     return v
 
 
-def generate_security_js(rows):
+def generate_security_js(rows, strings):
+    """A catalogue key (label, explain, warn) that strings/en.json does not hold yet is written as null."""
     lines = [f"// {SECURITY_HEADER}", "window.SW_SECURITY = Object.freeze(["]
     for row in rows:
         parts = []
@@ -546,6 +550,8 @@ def generate_security_js(rows):
                 value = security_value(row, name)
             elif name == "where":
                 value = row[name].split()
+            elif name in SECURITY_TEXT_ATTRS and row[name] and row[name] not in strings:
+                value = None
             else:
                 value = row[name]
             parts.append(f"{json.dumps(name)}: {json.dumps(value)}")
@@ -563,7 +569,7 @@ def security_kt_literals(rows):
     return sorted({row[name] for row in rows for name in ("key", "enterprise") if row.get(name)})
 
 
-def generate_security_kt(rows):
+def generate_security_kt(rows, strings):
     def col(name):
         return sorted({row[name] for row in rows if row.get(name)})
     enums = [("SecurityKind", SECURITY_KINDS), ("SecurityGroup", col("group")), ("SecurityEffect", ("restart", "apply")),
@@ -573,7 +579,7 @@ def generate_security_kt(rows):
     for name, values in enums:
         lines.append(f"internal enum class {name} {{ None, " + ", ".join(kt_enum_name(v) for v in values) + " }")
     lines += ["", "/** One row of the Security settings. A value that does not apply is null; lowersAt is 1 or 0 for an on/off row,",
-              " *  else the number that weakens protection. A catalogue id is 0 while the row is not built yet. */",
+              " *  else the number that weakens protection. A catalogue id is 0 while its key is not in en.json. */",
               "internal class SecurityRow(",
               "    val id: SecurityId, val key: String, val kind: SecurityKind, val group: SecurityGroup,",
               "    val defaultOn: Boolean?, val defaultNumber: Int?, val min: Int?, val max: Int?, val off: Int?, val lowersAt: Int?,",
@@ -583,10 +589,8 @@ def generate_security_kt(rows):
     lines.append("internal enum class SecurityId { " + ", ".join(kt_enum_name(r["id"]) for r in rows) + " }")
     lines += ["", "internal val SECURITY_TABLE: List<SecurityRow> = listOf("]
     for row in rows:
-        built = bool(row.get("where"))
-
         def res(name):
-            return f"R.string.{row[name]}" if built and row.get(name) else "0"
+            return f"R.string.{row[name]}" if row.get(name) in strings else "0"
 
         def num(name):
             v = security_value(row, name)
@@ -752,8 +756,8 @@ def main():
     ]
     sources = {path: STRINGS_SRC.parent.name + "/" + STRINGS_SRC.name for path in (STRINGS_JS_PATH, STRINGS_XML_PATH)}
     security = load_security(SECURITY_SRC)
-    for path, text, label in ((SECURITY_JS_PATH, generate_security_js(security), "shared_static/security_table.js"),
-                              (SECURITY_KT_PATH, generate_security_kt(security), "ui/settings/SecurityTable.kt"),
+    for path, text, label in ((SECURITY_JS_PATH, generate_security_js(security, strings), "shared_static/security_table.js"),
+                              (SECURITY_KT_PATH, generate_security_kt(security, strings), "ui/settings/SecurityTable.kt"),
                               (SECURITY_ALLOW_PATH, generate_security_allowlist(security), "allowlists/strings/SecurityTable.kt.txt")):
         outputs.append((path, text, label))
         sources[path] = SECURITY_SRC.name
