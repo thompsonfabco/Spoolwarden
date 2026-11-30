@@ -152,6 +152,21 @@ def get_by_federated(tx: Tx, source: str, issuer: str, subject: str) -> UserReco
     return _row_to_user(row) if row is not None else None
 
 
+def lock_active_builtin_admins(tx: Tx, *, local_only: bool = False) -> int:
+    """Lock the rows of the active accounts holding the built-in `administrator` role (FOR UPDATE) and count them,
+    in the helper write transaction that is about to change one: a concurrent change of another waits. Handle: HW."""
+    if local_only:
+        tx.cur.execute(
+            "SELECT id FROM identity.app_user WHERE active AND role_id = 'administrator' AND source = 'local' "
+            "ORDER BY id FOR UPDATE"
+        )
+    else:
+        tx.cur.execute(
+            "SELECT id FROM identity.app_user WHERE active AND role_id = 'administrator' ORDER BY id FOR UPDATE"
+        )
+    return len(tx.cur.fetchall())
+
+
 def count_active_admins(tx: Tx, *, local_only: bool = False, builtin_only: bool = False) -> int:
     """Count active administrator-class accounts (with `builtin_only`, those holding the built-in `administrator`
     role). Consistency: R(fresh) / HR."""

@@ -715,10 +715,10 @@ def routes(page) -> list[tuple]:
             return
         if not await anyio.to_thread.run_sync(rbac.is_subset_of, target.get("role", ""), caller.get("role", "")):
             raise Refused(403, "cannot modify a user with higher permissions than your own")
-        if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(
-            rbac.is_admin_role, target.get("role", "")
-        ):
-            raise Refused(403, "only an administrator may manage an administrator-class account")
+        # the helper's rule (ctx.may_manage): an account holding the built-in administrator role is the built-in
+        # administrator's; any other account whose role is a subset of the caller's may be managed
+        if caller.get("role") != "administrator" and (target.get("role") or "").strip().lower() == "administrator":
+            raise Refused(403, "only the built-in administrator may manage an account holding the administrator role")
 
     # ---------- users ----------
     async def users_list(request, body):
@@ -953,15 +953,8 @@ def routes(page) -> list[tuple]:
             if target_sess is not None and target_sess.get("user_id"):
                 await _check_target_user_subset(request, target_sess["user_id"])
         await page.code_grant(request)              # checked before the helper changes anything
-        # F-002: the root seal of that session goes first (while the caller's own session still stands), or a
-        # rewritten record would regain root operations
+        # one helper op, one transaction: the root seal (F-002), the session and its event
         await page._helper({"op": "session_seals_drop", "session_ids": [sid], "code": body.get("code", "")})
-        await page.code_tx(request, lambda tx: sessions.revoke_session(sid, tx=tx))
-        _emit(
-            "enterprise.session_revoked",
-            {"type": "hub", "id": sid},
-            {"target": sid, "session_id": sid, "reason": "admin_revoke"},
-        )
         page.audit(request, f"enterprise session {sid} revoked")
         return {"ok": True}
 
@@ -1657,12 +1650,7 @@ def routes(page) -> list[tuple]:
             req["expires_in_days"] = expires_days
         if raw_cidrs is not None:
             req["allowed_cidrs"] = raw_cidrs
-        r = await page._helper(req)
-        _emit(
-            "enterprise.service_account_changed",
-            {"type": "hub", "id": name},
-            {"target": name, "action": "created", "role": role},
-        )
+        r = await page._helper(req)                 # the helper wrote the key and its event in one transaction
         page.audit(request, f"service account {name} created")
         return {"ok": True, **r}
 
@@ -1685,12 +1673,7 @@ def routes(page) -> list[tuple]:
             "action": "revoke",
             "code": body.get("code", ""),
             "sa_id": sa_id,
-        })
-        _emit(
-            "enterprise.service_account_changed",
-            {"type": "hub", "id": sa_id},
-            {"target": sa_id, "action": "revoked", "role": ""},
-        )
+        })                                          # the helper revoked the key and wrote its event
         page.audit(request, f"service account {sa_id} revoked")
         return {"ok": True}
 

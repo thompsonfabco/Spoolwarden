@@ -5433,6 +5433,7 @@
   "ent_auth_step_up_text": "Für diese Aktion ist eine aktuelle Bestätigung mit dem zweiten Faktor erforderlich.",
   "ent_auth_browser_signin_btn": "Im Browser anmelden",
   "ent_auth_admins_local_only_denied": "Administratorkonten müssen sich mit einem lokalen Konto anmelden.",
+  "ent_own_account_self_service": "Das eigene Konto wird auf der eigenen Kontoseite mit dem aktuellen Passwort oder zweiten Faktor geändert, nicht über die Benutzerverwaltung. Helfen kann ein anderer Administrator oder die Befehlszeile des Hubs.",
   "ent_auth_step_up_unavailable": "Diese Aktion verlangt einen zweiten Faktor, den ein Verzeichniskonto mit Passwortanmeldung nicht bieten kann. Wenden Sie sich an einen Administrator.",
   "ent_auth_step_up_reauth_text": "Diese Aktion verlangt eine aktuelle Mehrfaktor-Anmeldung bei Ihrem Identitätsanbieter. Melden Sie sich dort erneut an und versuchen Sie es dann noch einmal.",
   "ent_auth_step_up_reauth_btn": "Erneut anmelden",

@@ -1927,8 +1927,13 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                     )
                 if sa is not None and not _pg_role_is_subset(sa.role_id, caller_role):
                     return "cannot revoke service account whose role exceeds caller permissions"
-                if sa is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(sa.role_id):
-                    return "only an administrator may revoke an administrator-class service account"
+                if sa is not None and not _is_builtin_administrator(caller_role) and (
+                    _is_builtin_administrator(sa.role_id)
+                    or (not getattr(sa, "owner_id", None) and str(getattr(sa, "created_by", "") or "") == "cli")
+                ):
+                    # ctx.may_disable_service_account: a key holding the administrator role, or an ownerless key
+                    # made at the root command line, is the built-in administrator's
+                    return "only the built-in administrator may revoke this service account"
     elif op == "enterprise_role_op":
         raw_id = req.get("id") if req.get("id") is not None else req.get("role_id")
         role_id = raw_id.strip() if isinstance(raw_id, str) else ""
@@ -2097,28 +2102,72 @@ def _touches_builtin_administrator_role(op: str, req: dict) -> bool:
     return False
 
 
-def _manage_floor_violation(op: str, req: dict, row) -> str | None:
-    """Delegated management of one account (`ctx.may_manage`'s rule in the helper): a caller that is not the
-    built-in administrator acting on an account whose role is admin-class needs `sessions.admin_min_aal`; on any other
-    account, `sessions.manager_min_aal`. None when the floor is met."""
-    if _is_builtin_administrator(getattr(row, "role_id", "")):
-        return None
-    if op not in ("enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue"):
-        return None
+def _target_roles(op: str, req: dict) -> list[str]:
+    """The roles of the accounts (or service keys) an op acts on, for the assurance floors; [] when it acts on none."""
     if op == "enterprise_user_op" and req.get("action") not in ("update", "delete", "set_password"):
-        return None
-    target = _pg_resolve_target_user_optional(req)
-    if target is None:
+        return []
+    if op in ("enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_factor_revoke"):
+        target = _pg_resolve_target_user_optional(req)
+        return [target.role_id] if target is not None else []
+    if op == "session_seals_drop" and req.get("all") is not True:
+        ids = {s for s in (req.get("session_ids") or []) if isinstance(s, str) and s}
+        out: list[str] = []
+        with _store().read.helper() as tx:
+            for sess in _repos().sessions.list_sessions(tx):
+                if sess.id in ids and sess.user_id:
+                    u = _repos().users.get_by_id(tx, sess.user_id)
+                    if u is not None:
+                        out.append(u.role_id)
+        return out
+    if op == "enterprise_service_account_op" and req.get("action") == "revoke":
+        sa_id = req.get("sa_id")
+        with _store().read.helper() as tx:
+            sa = next((a for a in _repos().service_accounts.list_accounts(tx) if a.id == sa_id), None)
+        return [sa.role_id] if sa is not None else []
+    return []
+
+
+def _manage_floor_violation(op: str, req: dict, row) -> str | None:
+    """The one assurance-floor check of an op that acts on another account (`ctx.may_manage`'s floors in the helper):
+    the built-in administrator always needs `sessions.admin_min_aal` (as `ctx.is_builtin_admin`); any other caller
+    needs `admin_min_aal` when a target's role is admin-class, else `manager_min_aal`. None when the floor is met."""
+    roles = _target_roles(op, req)
+    if not roles:
         return None
     sess = _pg_load_policy().get("sessions") or {}
-    key = "admin_min_aal" if _pg_role_is_admin(target.role_id) else "manager_min_aal"
+    if _is_builtin_administrator(getattr(row, "role_id", "")) or any(_pg_role_is_admin(r) for r in roles):
+        key = "admin_min_aal"
+    else:
+        key = "manager_min_aal"
     try:
         floor = int(sess.get(key) or 1)
     except (TypeError, ValueError):
         floor = 1
     if int(getattr(row, "aal", 0) or 0) < floor:
-        return f"this account needs a sign-in at assurance level {floor} to be managed ({key})"
+        return f"this needs a sign-in at assurance level {floor} ({key})"
     return None
+
+
+# Nobody manages their own account through the administrator path (R11 addendum 6): password, factors, unlock,
+# role, active. Own changes go through the self-service path with the current factor; revoking one's own sessions
+# stays allowed. Root's command line is the recovery.
+OWN_ACCOUNT_CODE = "own_account_self_service"
+
+
+def _own_account_violation(op: str, req: dict, row) -> None:
+    if op == "enterprise_user_op":
+        action = req.get("action")
+        if action not in ("update", "delete", "set_password"):
+            return
+        if action == "update" and all(req.get(k) is None for k in ("role", "active", "enabled",
+                                                                      "must_change_password")):
+            return                          # one's own name or e-mail address: not a security attribute
+    elif op not in ("enterprise_mfa_reset", "enterprise_enrol_code_issue"):
+        return
+    target = _pg_resolve_target_user_optional(req)
+    if target is not None and row is not None and target.id == row.user_id:
+        raise Refused(403, "your own account is changed on your account page (with your current password or "
+                           "second factor), not through user management", code=OWN_ACCOUNT_CODE)
 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
@@ -2599,6 +2648,8 @@ def _access(req: dict) -> None:
                 denied = f"role {row.role_id!r} is not permitted to perform {op}"
             else:
                 denied = _enterprise_subset_violation(op, req, row.role_id)
+        if denied is None:
+            denied = _manage_floor_violation(op, req, row)
         if denied is not None:
             raise Refused(403, denied)
         if row.sealed:
@@ -2635,6 +2686,8 @@ def _access(req: dict) -> None:
                        or (op == "session_seals_drop" and req.get("all") is True))
         if isinstance(ent_tok, str) and ent_tok.strip():
             row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
+            if row is not None:
+                _own_account_violation(op, req, row)
             if row is not None and not row.restrictions:
                 denied = None
                 if not rbac_on:
@@ -2659,8 +2712,8 @@ def _access(req: dict) -> None:
                         "session_seals_drop",
                     ):
                         denied = _enterprise_subset_violation(op, req, row.role_id)
-                        if denied is None:
-                            denied = _manage_floor_violation(op, req, row)
+                if denied is None:
+                    denied = _manage_floor_violation(op, req, row)
                 if denied is None:
                     # the session id only from the seal (root-held), never from an unsealed session (F-090)
                     if row.sealed:
@@ -3369,6 +3422,10 @@ def _enterprise_user_op(req: dict) -> dict:
                 raise Refused(400, "cannot disable or demote the last active built-in administrator")
             disabled_by = (_CALLER.get("username") or _CALLER.get("user_id") or "root") if active is False else None
             with _helper_write_tx() as tx:
+                # counted again under row locks on the built-in administrators, in the transaction that writes: two
+                # requests disabling each other wait on each other's locks, and the second sees one left
+                if losing_builtin and _repos().users.lock_active_builtin_admins(tx, local_only=admins_local) <= 1:
+                    raise Refused(400, "cannot disable or demote the last active built-in administrator")
                 rec = _repos().users.update_user(
                     tx,
                     uid,
@@ -3410,6 +3467,10 @@ def _enterprise_user_op(req: dict) -> dict:
             ):
                 raise Refused(400, "cannot delete the last active built-in administrator")
             with _helper_write_tx() as tx:
+                if (target.active and _is_builtin_administrator(target.role_id)
+                        and (not admins_local or target.source == "local")
+                        and _repos().users.lock_active_builtin_admins(tx, local_only=admins_local) <= 1):
+                    raise Refused(400, "cannot delete the last active built-in administrator")
                 _disable_owned_service_accounts_helper(tx, uid, target.username)
                 _repos().sessions.clear_seals(tx, user_id=uid)
                 _delete_user_sessions_helper(tx, uid)                  # with the delete, in this transaction
@@ -4846,20 +4907,39 @@ def _enterprise_ldap_claim(req: dict) -> dict:
     return {"claimed_ids": list(claimed_ids)}
 
 
+def _seal_ids(req: dict) -> list[str]:
+    ids = req.get("session_ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 10000 or not all(isinstance(i, str) and i for i in ids):
+        raise Refused(400, "session_ids must be a list of session ids, or all: true", field="session_ids")
+    return ids
+
+
 def _session_seals_drop(req: dict) -> dict:
-    """The Hub page's session revocations: the seals of those sessions (or all) go too (F-002)."""
+    """The Hub page's session revocations, whole in one transaction: the seals of those sessions (F-002), the
+    sessions themselves and one `enterprise.session_revoked` event each. `all`: every seal (revoke-all has its own
+    op)."""
     with _helper_write_tx() as tx:
         if req.get("all") is True:
             return {"dropped": _repos().sessions.clear_seals(tx, all_seals=True)}
-        ids = req.get("session_ids")
-        if not isinstance(ids, list) or not ids or len(ids) > 10000 or not all(isinstance(i, str) and i for i in ids):
-            raise Refused(400, "session_ids must be a list of session ids, or all: true", field="session_ids")
-        return {"dropped": _repos().sessions.clear_seals(tx, session_ids=ids)}
+        ids = _seal_ids(req)
+        dropped = _repos().sessions.clear_seals(tx, session_ids=ids)
+        revoked = _repos().sessions.delete_sessions_by_id(tx, ids)
+        for sid in revoked:
+            tx.event(
+                "enterprise.session_revoked",
+                {"type": "hub", "id": sid},
+                _caller_actor(),
+                {"target": sid, "session_id": sid, "reason": "admin_revoke"},
+            )
+        return {"dropped": dropped, "revoked": len(revoked)}
 
 
 def _session_seals_forget(req: dict) -> dict:
     """The kit server's own removals (sessions.py: revoke, cap, expiry): their seals go. Takes nothing but ids."""
-    return _session_seals_drop(req)
+    with _helper_write_tx() as tx:
+        if req.get("all") is True:
+            return {"dropped": _repos().sessions.clear_seals(tx, all_seals=True)}
+        return {"dropped": _repos().sessions.clear_seals(tx, session_ids=_seal_ids(req))}
 
 
 def _session_unseal(req: dict) -> dict:
