@@ -2135,7 +2135,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return _gate_full(_err(401, "invalid_mfa_code", "invalid MFA code", code="invalid_mfa_code"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
-        return _format_api_outcome(outcome, legacy_mfa=True)
+        return _format_api_outcome(outcome, client_type="", legacy_mfa=True)   # the client the login named
 
     @_authed
     async def auth_mfa_enroll(request: Request):

@@ -1763,7 +1763,8 @@ def complete(
             raw_token, session_dict = ent_sessions._mint_session(
                 account=account,
                 kind=client.kind,
-                client_type=client.client_type,
+                # the session is the client's that began the sign-in (its login named it), not the later step's route
+                client_type=pending.client_type or client.client_type,
                 auth_method=auth_method,
                 amr=outcome.assurance.amr,
                 aal=outcome.assurance.aal,
