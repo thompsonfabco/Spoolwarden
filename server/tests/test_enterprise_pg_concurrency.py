@@ -568,11 +568,14 @@ def test_foreign_context_and_returning_leak_guards(pg_store: Any, pg_role_conn: 
     with svc.write.user(tok_mgr) as (tx, _):
         assert repos.sessions.revoke(tx, sid_admin) is False
         assert repos.sessions.revoke_user(tx, admin_u.id) == 0
-        with pytest.raises(Exception):
-            repos.sessions.revocation_note(tx, admin_u.id)
-        with pytest.raises(Exception):
-            repos.sessions.revocation_note(tx, "*")
-        # Manager CAN revoke non-admin member B's session.
+    # a refused statement aborts its transaction, so each refusal gets its own (in one, every later statement would
+    # fail as "current transaction is aborted" and prove nothing)
+    for subject in (admin_u.id, "*"):
+        with svc.write.user(tok_mgr) as (tx, _):
+            with pytest.raises(Exception):
+                repos.sessions.revocation_note(tx, subject)
+    # Manager CAN revoke non-admin member B's session.
+    with svc.write.user(tok_mgr) as (tx, _):
         assert repos.sessions.revoke(tx, sid_b) is True
 
     # Contextless sw_service_w calls to api.* are refused with 42501.
@@ -597,3 +600,47 @@ def test_foreign_context_and_returning_leak_guards(pg_store: Any, pg_role_conn: 
         assert sid_mgr in live_ids
         assert sid_a in live_ids
         assert sid_b not in live_ids
+
+
+# the internal helpers that take the array ctx._get() verified (0002_ctx_rls.sql): a caller that could run them
+# would hand them a forged context
+_CTX_P_HELPERS = (
+    ("ctx._has_p(text[], text, smallint)", "SELECT ctx._has_p(%s::text[], 'enterprise.users', 1::smallint)"),
+    ("ctx._is_admin_p(text[])", "SELECT ctx._is_admin_p(%s::text[])"),
+    ("ctx._at_least_p(text[], text, text)", "SELECT ctx._at_least_p(%s::text[], 'admin', NULL)"),
+    ("ctx._visible_users_p(text[], text)", "SELECT ctx._visible_users_p(%s::text[], 'enterprise.users')"),
+)
+_LOGIN_ROLES = ("sw_service_r", "sw_service_w", "sw_web_r", "sw_helper_r", "sw_helper_w", "sw_owner", "sw_backup")
+
+
+def test_ctx_p_helpers_are_executable_by_no_login_role(pg_role_conn: Any) -> None:
+    """No login role (and no definer role but their owner sw_ctx) may execute the ctx._*_p helpers, and a call with
+    a forged administrator array is refused with 42501."""
+    import psycopg
+
+    owner = pg_role_conn("sw_owner")
+    with owner.cursor() as cur:
+        for sig, _call in _CTX_P_HELPERS:
+            cur.execute("SELECT pg_catalog.pg_get_userbyid(p.proowner), "
+                        "       pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') "
+                        "  FROM pg_catalog.pg_proc p WHERE p.oid = %s::regprocedure", (sig,))
+            fn_owner, public_exec = cur.fetchone()
+            assert fn_owner == "sw_ctx", sig
+            assert public_exec is False, f"PUBLIC may execute {sig}"
+            for role in (*_LOGIN_ROLES, "sw_views", "sw_api", "sw_mint"):
+                cur.execute("SELECT pg_catalog.has_function_privilege(%s, %s::regprocedure, 'EXECUTE')", (role, sig))
+                assert cur.fetchone()[0] is False, f"{role} may execute {sig}"
+    # closed at once: sw_owner and sw_backup allow two connections each (bootstrap.sql)
+    owner.close()
+
+    forged = ["c1", "user", "usr_forged", "administrator", "2", "", "", "0", "0", "x", "0", "0", "00"]
+    for role in _LOGIN_ROLES:
+        conn = pg_role_conn(role)
+        try:
+            for sig, call in _CTX_P_HELPERS:
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    with conn.transaction():
+                        with conn.cursor() as cur:
+                            cur.execute(call, (forged,))
+        finally:
+            conn.close()

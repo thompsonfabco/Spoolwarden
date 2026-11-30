@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import enterprise_seal
+import fk_pg
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -43,11 +44,13 @@ _EXPORT_AUDIT = _export_audit()
 
 
 @pytest.fixture(autouse=True)
-def enterprise_env(tmp_path, monkeypatch, pg_store):
+def enterprise_env(tmp_path, monkeypatch, pg_cluster, pg_db, pg_store):
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    # the harness database.xml goes with FK_ETC: without it every store open fails closed
+    fk_pg.write_database_xml(tmp_path / "etc", pg_cluster, pg_db)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})

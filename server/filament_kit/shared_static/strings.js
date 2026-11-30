@@ -5024,6 +5024,7 @@ window.SW_TEXT = Object.freeze({
   "event_enterprise_db_drill_failed": "Enterprise restore drill failed",
   "event_enterprise_db_upgraded": "Enterprise database upgraded to PostgreSQL {major}",
   "event_enterprise_db_upgraded_anon": "Enterprise database upgraded",
+  "event_enterprise_db_config_missing": "Enterprise database configuration missing: Enterprise sign-in is closed ({process})",
   "event_enterprise_break_glass": "Enterprise break-glass {action}",
   "event_enterprise_break_glass_anon": "Enterprise break-glass changed",
   "event_enterprise_context_key_rotated": "Enterprise context key rotated",

@@ -13,6 +13,7 @@ import logging
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -156,10 +157,17 @@ def last_result() -> DrillResult | None:
     )
 
 
-def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, Path, int, bool]:
+def _loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, str, int, bool]:
     """Initialize, start, and bootstrap a private throwaway PostgreSQL cluster.
 
-    Returns ``(pgdata, sock_dir, port, as_postgres)``.
+    Returns ``(pgdata, host, port, as_postgres)``: ``host`` is the private socket folder, or on Windows (no Unix
+    socket folder, as in ``conninfo._local_host``) 127.0.0.1 on a free port.
     """
     pgdata = drill_dir / "pgdata"
     sock_dir = drill_dir / "sock"
@@ -199,27 +207,44 @@ def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, Path, int, bool
         label="initdb",
     )
 
-    port = 5432
+    if os.name == "nt":
+        # pg_ctl starts postgres through cmd.exe, which keeps the quotes of listen_addresses='' (postgres then
+        # cannot open the address "''" and stops)
+        host = "127.0.0.1"
+        port = _loopback_port()
+        listen = f"-c listen_addresses={host} "
+    else:
+        host = str(sock_dir)
+        port = 5432
+        listen = f"-c listen_addresses='' -c unix_socket_directories={sock_dir} "
     opts = (
-        f"-c listen_addresses='' "
-        f"-c unix_socket_directories={sock_dir} "
-        f"-c port={port} "
+        listen
+        + f"-c port={port} "
         f"-c fsync=off "
         f"-c synchronous_commit=off "
         f"-c full_page_writes=off "
         f"-c timezone=UTC"
     )
-    _run_pg_cmd(
-        [str(pg_ctl_bin), "-D", str(pgdata), "-l", str(pg_log), "-o", opts, "-w", "start"],
-        as_postgres=as_postgres,
-        label="pg_ctl start",
-    )
+    try:
+        _run_pg_cmd(
+            [str(pg_ctl_bin), "-D", str(pgdata), "-l", str(pg_log), "-o", opts, "-w", "start"],
+            as_postgres=as_postgres,
+            label="pg_ctl start",
+        )
+    except StoreError as exc:
+        try:
+            tail = pg_log.read_text(encoding="utf-8", errors="replace")[-2000:].strip()
+        except OSError:
+            tail = ""
+        if not tail:
+            raise
+        raise StoreError(f"{exc}\n{tail}") from exc
 
     # fed on stdin: postgres never has to read a file below the folder the kit was installed from
     _run_pg_cmd(
         [
             str(psql_bin),
-            "-h", str(sock_dir),
+            "-h", host,
             "-p", str(port),
             "-U", "postgres",
             "-d", "postgres",
@@ -231,7 +256,7 @@ def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, Path, int, bool
         label="bootstrap",
         input_text=bootstrap_sql.read_text(encoding="utf-8"),
     )
-    return pgdata, sock_dir, port, as_postgres
+    return pgdata, host, port, as_postgres
 
 
 def _stop_throwaway_cluster(pgdata: Path, *, as_postgres: bool) -> None:
@@ -314,9 +339,9 @@ def _drill(dump_path: Path | None) -> tuple[DrillResult, RestoreResult | None]:
                 raise StoreError(f"drill dump manifest sidecar not found: {sidecar}")
             manifest = restore.read_dump_manifest(sidecar)
 
-        pgdata, sock_dir, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir)
+        pgdata, host, port, as_postgres = _bootstrap_throwaway_cluster(drill_dir)
         target_conninfo = restore.make_conninfo(
-            host=str(sock_dir),
+            host=host,
             port=port,
             dbname="spoolwarden",
             user="sw_owner",
