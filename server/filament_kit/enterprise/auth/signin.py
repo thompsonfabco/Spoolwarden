@@ -1207,7 +1207,22 @@ def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcom
         chosen = next((prov for prov in candidates if prov.verifier == "helper"), None)
     if chosen is None:
         return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
-    return begin(chosen.id, proof_map, client)
+    outcome = begin(chosen.id, proof_map, client)
+    if (
+        outcome.state == "REFUSED"
+        and username
+        and chosen.verifier == "helper"
+        and any(prov.verifier == "kit" and prov.applicable(None, pol, client) for prov in candidates)
+    ):
+        # a refusal that stops at a local account spends the directory round trip a name it does not know costs, so
+        # the time taken never tells a local name apart
+        from .. import users
+
+        try:
+            users.directory_lookup_only(username, pol)
+        except Exception:  # noqa: BLE001 - timing filler only
+            pass
+    return outcome
 
 
 def continue_step(
