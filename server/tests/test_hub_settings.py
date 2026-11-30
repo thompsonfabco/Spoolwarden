@@ -1,6 +1,8 @@
-"""Settings on the Hub page (the design, Hub page), in a real headless browser: nine groups in a fixed order with
+"""Settings on the Hub page (the design, Hub page), in a real headless browser: ten groups in a fixed order with
 the sub-navigation, one Save per group that sends its changed keys in one request (N2), the unsaved marks and the leave
-guard, the restart question, and on a phone the list of groups and one group at a time. The AUT-5 audit passes on every
+guard, the restart question, and on a phone the list of groups and one group at a time. Security comes after Network: the
+fields that moved into it save through their old settings/general keys, and the old #settings/passphrase opens it (its
+own rows are in test_hub_security_group.py). The AUT-5 audit passes on every
 group at 320 and 1280 px, light and dark. The page is served with the data of test_hub_page_audit.py. The same skip rules
 as the page audit: no Node 22 or no browser is a skip (a failure with AUT5_REQUIRED=1)."""
 from __future__ import annotations
@@ -15,9 +17,9 @@ from test_hub_page_audit import _run, hub_app, hub_change  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401
 from test_setup_page import STATIC
 
-GROUPS = ["appearance", "general", "storage", "alerts", "label-reader", "backups", "network", "passphrase", "catalog", "voice"]
+GROUPS = ["appearance", "general", "storage", "alerts", "label-reader", "backups", "network", "security", "catalog", "voice"]
 NAMES = ["Appearance", "General", "Storage locations", "Alerts", "Label Reader", "Backups and restore", "Network and addresses",
-         "Web passphrase", "Filament Catalog", "Weigh Station voice"]
+         "Security", "Filament Catalog", "Weigh Station voice"]
 
 PRELUDE = """const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(look, what) { for (let i = 0; i < 300; i++) { const v = look(); if (v) return v; await sleep(100); } throw new Error("waited for " + what + "; the page shows: " + document.querySelector("main").innerText.slice(0, 300)); }
@@ -27,10 +29,12 @@ const shown = (el) => !!el && el.getClientRects().length > 0;
 const loaded = () => until(() => !$(".chip--lock .skeleton__line") && document.querySelectorAll(".settings__group").length === 10 && !$('main [aria-busy="true"]:not(button)') && $("#set-catalog"), "the groups to load");
 const type = (form, name, value) => { const c = form.elements[name]; c.value = value; c.dispatchEvent(new Event("input", { bubbles: true })); };
 // Unlocking makes the Backups group read its list with the code; a save sent at the same moment would write the lock's
-// file at the same time as that read does, which a Windows file system refuses, so the test waits for the list first
+// file at the same time as that read does, which a Windows file system refuses, so the test waits for the list first, and
+// for Security's read of the same list (whether backups are encrypted)
 const unlock = async () => {
   SW.setLock("unlocked", { code: "__CODE__" });
   await until(() => $('.settings__group[data-id="backups"] :is(.coll, p.muted, .result[data-state])'), "the backups list");
+  await until(() => $('#set-security [data-row="backup_password"][data-read]:not([data-read="locked"])'), "Security's backup line");
 };
 location.hash = "#settings";
 """
@@ -223,10 +227,10 @@ UNLOCK = WAIT_GROUPS + """(async () => {
 def test_the_audit_passes_on_the_groups_that_read_more_once_unlocked(hub_change, monkeypatch):
     _switch_on("ai_intake", "local_intake", "station", "remote", "web")
     fonts = ["--font-dir", os.environ["AUT5_FONT_DIR"]] if os.environ.get("AUT5_FONT_DIR") else []
-    run = _run("--url", hub_change, "--views", "#settings/backups,#settings/label-reader,#settings/network,#settings/voice,#settings/catalog",
+    run = _run("--url", hub_change, "--views", "#settings/backups,#settings/label-reader,#settings/network,#settings/security,#settings/voice,#settings/catalog",
                "--ready", UNLOCK, *fonts)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert json.loads(run.stdout)["views"] == 20 and json.loads(run.stdout)["failing"] == 0
+    assert json.loads(run.stdout)["views"] == 24 and json.loads(run.stdout)["failing"] == 0
 
 
 def test_a_second_submit_during_a_save_changes_nothing_and_the_save_reports_what_it_did(hub, monkeypatch, tmp_path):
@@ -460,3 +464,78 @@ async function scenario(replies) {
     assert out["ambiguous"]["results"][-1]["value"][-1]["href"] == target
     assert out["failed"]["navigate"] == [] and out["failed"]["results"][-1] == {"value": "job_failed", "state": False}
     assert all(row["requests"] == ["job", "job"] for row in out.values())
+
+
+def test_security_comes_after_network_and_the_moved_fields_save_through_their_old_keys(hub, monkeypatch, tmp_path):
+    """Home ranges, names for this page, Spoolman's ranges and printer changes moved from Network into Security: one Save
+    sends them to settings/general under the same keys and in the same shapes (lists of ranges), and the passphrase to
+    POST passphrase, as the Web passphrase group did."""
+    _switch_on("web")
+    seen: list = []
+    said: list = []
+    monkeypatch.setitem(setup_helper.OPS, "general_group",
+                        lambda req: seen.append(dict(req["values"])) or {"keys": sorted(req["values"]), "restarts": False, "applies": False})
+    monkeypatch.setitem(setup_helper.OPS, "passphrase_set", lambda req: said.append(req["passphrase"]) or {})
+    page = _drive(hub, tmp_path, PRELUDE + """
+await loaded();
+await unlock();
+const out = {};
+const order = [...document.querySelectorAll(".settings__group")].map((g) => g.dataset.id);
+out.after = order[order.indexOf("network") + 1];
+out.network = ["web.lan", "setup.hosts", "spoolman.allow", "web.printer_changes", "passphrase"].filter((n) => $("#set-network").elements[n]);
+const sec = $("#set-security");
+out.fields = ["web.lan", "setup.hosts", "spoolman.allow", "web.printer_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
+type(sec, "web.lan", "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12");
+type(sec, "setup.hosts", "hub.example  shop.example");
+type(sec, "spoolman.allow", "192.168.7.0/24");
+const chk = sec.elements["web.printer_changes"];
+out.was = chk.checked;
+chk.checked = !chk.checked;
+chk.dispatchEvent(new Event("change", { bubbles: true }));
+type(sec, "passphrase", "a long passphrase 1");
+type(sec, "again", "a long passphrase 1");
+$("#set-security [type=submit]").click();
+await until(() => $("#set-security") !== sec && text($("#set-security .group__foot .result__text")), "the saved result");
+out.left = $("#set-security").elements.passphrase.value;
+return out;
+""")
+    assert page["after"] == "security" and page["network"] == []
+    assert page["fields"] == ["web.lan", "setup.hosts", "spoolman.allow", "web.printer_changes", "passphrase", "again"]
+    # the keys saved as they are first, then the ones that apply, each with its old key and shape
+    assert seen == [{"setup.hosts": ["hub.example", "shop.example"], "web.printer_changes": not page["was"]},
+                    {"web.lan": ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"], "spoolman.allow": ["192.168.7.0/24"]}], seen
+    assert said == ["a long passphrase 1"]
+    assert page["left"] == ""
+
+
+def test_a_security_save_without_a_passphrase_is_not_held_up_by_the_empty_passphrase_fields(hub, monkeypatch, tmp_path):
+    _switch_on("web")
+    seen: list = []
+    said: list = []
+    monkeypatch.setitem(setup_helper.OPS, "general_group",
+                        lambda req: seen.append(dict(req["values"])) or {"keys": sorted(req["values"]), "restarts": False, "applies": False})
+    monkeypatch.setitem(setup_helper.OPS, "passphrase_set", lambda req: said.append(req["passphrase"]) or {})
+    page = _drive(hub, tmp_path, PRELUDE + """
+await loaded();
+await unlock();
+const sec = $("#set-security");
+type(sec, "setup.hosts", "hub.example");
+$("#set-security [type=submit]").click();
+await until(() => $("#set-security") !== sec && text($("#set-security .group__foot .result__text")), "the saved result");
+return { errors: [...document.querySelectorAll("#set-security .field__error")].filter((e) => !e.hidden).length };
+""")
+    assert seen == [{"setup.hosts": ["hub.example"]}] and said == [] and page["errors"] == 0
+
+
+def test_the_old_passphrase_address_opens_security(hub, tmp_path):
+    script = "location.hash = '#settings/passphrase';\n" + PRELUDE.replace('location.hash = "#settings";\n', "") + """
+await loaded();
+await until(() => location.hash === "#settings/security", "the new address");
+await until(() => $('[data-id="security"][aria-current="true"]'), "the group marked current");
+return { hash: location.hash, old: !!$('.settings__group[data-id="passphrase"]'), shown: [...document.querySelectorAll(".settings__group")].filter(shown).map((g) => g.dataset.id),
+  current: [...document.querySelectorAll('.subnav__link[aria-current="true"]')].map((a) => a.dataset.id) };
+"""
+    wide = _drive(hub, tmp_path, script)
+    assert wide["hash"] == "#settings/security" and wide["old"] is False and wide["current"] == ["security"]
+    phone = _drive(hub, tmp_path, script, width=320)
+    assert phone["hash"] == "#settings/security" and phone["shown"] == ["security"]

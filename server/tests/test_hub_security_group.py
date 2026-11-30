@@ -1,0 +1,267 @@
+"""Settings > Security on the Hub page, in a real headless browser: the rows in their sub-blocks with the row ids of the
+shared security table; the trusted-computer switch (GET trust, POST trust/enabled) and the question before it goes off,
+as on the Devices tab; the moved fields and the passphrase sent to their old routes; the web app rows only with Web access
+or Remote access on; backup encryption and automatic updates as states with their links; the folded "Always on" list from
+catalogue keys; and the Enterprise line only with an Enterprise feature on. The group is built by setup_settings.js
+(groupSecurity). The Hub's side is a stub here: the page's `api` is wrapped, so trust, trust/enabled, backups/list,
+settings/general and passphrase answer from the test, and the group is drawn with the Web access and Remote access states
+the test sets. The same skip rules as the page audit: no Node 22 or no browser is a skip (a failure with AUT5_REQUIRED=1)."""
+from __future__ import annotations
+
+import re
+
+from test_hub_page_audit import hub_app  # noqa: F401
+from test_hub_presets_ui import _drive, T, TEXTS, hub  # noqa: F401
+from test_hub_settings import PRELUDE
+from test_setup_page import STATIC
+
+
+HELPERS = r"""
+// the stub Hub: every request the group makes is recorded; the trust switch and the backup password are the test's
+const calls = [];
+const trust = { enabled: true };
+const plan = { web: true, remote: false, password: false, backupsFail: false, trustFail: false };
+const realApi = api;
+api = async (path, body) => {
+  if (path === "trust" && body === undefined) {
+    if (plan.trustFail) throw hubError(500, { error: "no answer" });
+    return { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null };
+  }
+  if (path === "trust/enabled") { const { code, ...rest } = body; calls.push(["trust/enabled", rest]); trust.enabled = rest.enabled; return {}; }
+  if (path === "backups/list") {
+    calls.push(["backups/list"]);
+    if (plan.backupsFail) throw hubError(500, { error: "no answer" });
+    return { backups: [], keep_days: 30, folder: "/var/backups", password_set: plan.password };
+  }
+  if (path === "settings/general" && body && body.values) { calls.push(["general", body.values]); return { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }; }
+  if (path === "passphrase") { const { code, ...rest } = body; calls.push(["passphrase", rest]); return {}; }
+  return realApi(path, body);
+};
+const entry = SET_GROUPS.find((x) => x[0] === "security");
+const draw = entry[3];
+entry[3] = (d) => draw({ ...d, g: { ...d.g, web_on: plan.web, remote_on: plan.remote } });
+const setModule = (name, on) => { S.modules = [...S.modules.filter((m) => m.name !== name), { name, title: name, description: "", needs: [], optional_ai: false, on }]; };
+const redraw = async () => {
+  await loadGroup("security", { fresh: true });
+  await until(() => $('#set-security [data-row="backup_password"][data-read]'), "the security group");
+  await sleep(100);
+};
+const grp = () => $("#set-security");
+const rows = () => [...document.querySelectorAll("#set-security [data-row]")].map((r) => r.dataset.row);
+const sw = () => $('#set-security [data-row="trusted"] input[role="switch"]');
+const ready = async () => { await loaded(); await unlock(); await redraw(); };
+"""
+
+
+def _drive_security(hub, tmp_path, body, before="", width=1280):
+    script = PRELUDE + HELPERS + before + "\nawait ready();\nconst out = {};\n" + body + "\nreturn out;\n"
+    return _drive(hub, tmp_path, script, width=width)
+
+
+def test_the_rows_are_in_their_sub_blocks_with_the_ids_of_the_security_table(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+out.title = text($("#set-security .group__title"));
+out.headings = [...document.querySelectorAll("#set-security .settings__heading")].map(text);
+out.rows = rows();
+out.trustedLink = $('#set-security a[href="#devices"]') ? text($('#set-security a[href="#devices"]')) : null;
+out.form = grp().tagName === "FORM";
+out.save = text($("#set-security .group__foot [type=submit]"));
+""")
+    assert page["title"] == T("settings_group_security")
+    assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("settings_security_web"), T("settings_security_backups")]
+    assert page["rows"] == ["trusted", "lan", "hosts", "spoolman_allow", "public_changes", "passphrase", "backup_password", "auto_updates"]
+    assert page["trustedLink"] == T("settings_security_trusted_see")
+    assert page["form"] is True and page["save"] == T("settings_security_save")
+
+
+def test_the_moved_fields_and_the_passphrase_go_to_their_old_routes(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp();
+type(sec, "web.lan", "192.168.0.0/16 10.0.0.0/8");
+type(sec, "setup.hosts", "hub.example");
+type(sec, "spoolman.allow", "10.1.0.0/16");
+const chk = sec.elements["web.printer_changes"];
+out.was = chk.checked;
+chk.click();
+type(sec, "passphrase", "twelve chars ok");
+type(sec, "again", "twelve chars ok");
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await until(() => calls.filter((c) => c[0] === "general").length === 2 && calls.some((c) => c[0] === "passphrase"), "the saves");
+await sleep(200);
+out.calls = calls.slice(before).filter((c) => c[0] !== "backups/list");
+""")
+    assert page["calls"] == [
+        ["general", {"setup.hosts": ["hub.example"], "web.printer_changes": not page["was"]}],
+        ["passphrase", {"passphrase": "twelve chars ok"}],
+        ["general", {"web.lan": ["192.168.0.0/16", "10.0.0.0/8"], "spoolman.allow": ["10.1.0.0/16"]}],
+    ]
+
+
+def test_a_short_or_mismatched_passphrase_sends_nothing(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const sec = grp();
+type(sec, "passphrase", "short");
+type(sec, "again", "short");
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await sleep(400);
+out.short = { calls: calls.length - before, error: text($(".field__error", sec.elements.passphrase.closest(".field"))) };
+type(sec, "passphrase", "long enough passphrase");
+type(sec, "again", "another long passphrase");
+$("#set-security [type=submit]").click();
+await sleep(400);
+out.mismatch = { calls: calls.length - before, error: text($(".field__error", sec.elements.again.closest(".field"))) };
+""")
+    assert page["short"] == {"calls": 0, "error": T("settings_passphrase_new_error", count=5)}
+    assert page["mismatch"] == {"calls": 0, "error": T("field_error_passphrase_mismatch")}
+
+
+def test_the_trusted_switch_asks_before_off_and_sends_trust_enabled(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+out.start = { checked: sw().checked, label: text($('#set-security [data-row="trusted"] .toggle__label')),
+  hint: text($('#set-security [data-row="trusted"] .toggle__hint')) };
+const before = calls.length;
+const trustCalls = () => calls.slice(before).filter((c) => c[0] === "trust/enabled");
+sw().click();
+let dlg = await until(() => $("dialog[open]"), "the question before off");
+out.ask = { title: text($(".dialog__title", dlg)), body: text($(".dialog__text", dlg)), confirm: text($('[data-action="confirm"]', dlg)) };
+$('[data-action="cancel"]', dlg).click();
+await until(() => !$("dialog[open]"), "the question to close");
+await sleep(200);
+out.cancelled = { checked: sw().checked, calls: trustCalls().length };
+sw().click();
+dlg = await until(() => $("dialog[open]"), "the question again");
+$('[data-action="confirm"]', dlg).click();
+await until(() => trustCalls().length === 1, "the switch off");
+await until(() => text($('#set-security [data-row="trusted"] .result__text')), "the result");
+out.off = { call: trustCalls()[0], checked: sw().checked, result: text($('#set-security [data-row="trusted"] .result__text')) };
+sw().click();
+await until(() => trustCalls().length === 2, "the switch on");
+await sleep(200);
+out.on = { call: trustCalls()[1], dialog: !!$("dialog[open]"), checked: sw().checked };
+""")
+    assert page["start"] == {"checked": True, "label": T("settings_security_trusted_label"), "hint": T("settings_security_trusted_explain")}
+    assert page["ask"] == {"title": T("devices_off_title"), "body": T("devices_off_body"), "confirm": T("common_turn_off")}
+    assert page["cancelled"] == {"checked": True, "calls": 0}
+    assert page["off"] == {"call": ["trust/enabled", {"enabled": False}], "checked": False, "result": T("devices_trusted_off_done")}
+    assert page["on"] == {"call": ["trust/enabled", {"enabled": True}], "dialog": False, "checked": True}
+
+
+def test_an_unread_trust_state_says_so_and_shows_no_switch(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+plan.trustFail = true;
+await redraw();
+out.row = text($('#set-security [data-row="trusted"]'));
+out.switch = !!sw();
+""")
+    assert page == {"row": T("settings_security_trusted_unknown"), "switch": False}
+
+
+def test_the_web_rows_show_only_with_web_access_or_remote_access_on(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const look = () => ({ rows: rows().filter((r) => r === "public_changes" || r === "passphrase"),
+  heading: [...document.querySelectorAll("#set-security .settings__heading")].map(text).includes(SW.t("settings_security_web")) });
+out.web = look();
+plan.web = false; plan.remote = false;
+await redraw();
+out.neither = look();
+plan.remote = true;
+await redraw();
+out.remote = look();
+""")
+    assert page["web"] == {"rows": ["public_changes", "passphrase"], "heading": True}
+    assert page["neither"] == {"rows": [], "heading": False}
+    assert page["remote"] == {"rows": ["passphrase"], "heading": True}        # printer changes need Web access itself
+
+
+def test_backup_encryption_and_automatic_updates_show_their_state_and_link_where_they_change(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const line = (id) => $(`#set-security [data-row="${id}"]`);
+const state = () => ({ read: line("backup_password").dataset.read, text: text($(".settings__sec-line", line("backup_password"))),
+  link: $("a", line("backup_password")).getAttribute("href") });
+out.plain = state();
+plan.password = true;
+await redraw();
+out.encrypted = state();
+plan.backupsFail = true;
+await redraw();
+out.failed = state();
+setModule("updates", false);
+await redraw();
+out.updatesOff = { text: text($(".settings__sec-line", line("auto_updates"))), link: $("a", line("auto_updates")).getAttribute("href") };
+setModule("updates", true);
+await redraw();
+out.updatesOn = text($(".settings__sec-line", line("auto_updates")));
+""")
+    label = T("settings_security_backup_password_label")
+    assert page["plain"] == {"read": "off", "text": label + " " + T("settings_security_backup_off"), "link": "#settings/backups"}
+    assert page["encrypted"] == {"read": "on", "text": label + " " + T("settings_security_backup_on"), "link": "#settings/backups"}
+    assert page["failed"]["read"] == "error" and page["failed"]["text"] == label + " " + T("settings_security_backup_unknown")
+    assert page["updatesOff"] == {"text": T("settings_security_auto_updates_label") + " " + T("status_off"), "link": "#features/updates"}
+    assert page["updatesOn"] == T("settings_security_auto_updates_label") + " " + T("status_on")
+
+
+def test_while_locked_backup_encryption_is_not_read_and_says_to_unlock(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+SW.setLock("locked");
+await sleep(150);
+const before = calls.filter((c) => c[0] === "backups/list").length;
+await loadGroup("security", { fresh: true });
+await until(() => $('#set-security [data-row="backup_password"][data-read="locked"]'), "the locked line");
+await sleep(200);
+out.read = calls.filter((c) => c[0] === "backups/list").length - before;
+out.text = text($('#set-security [data-row="backup_password"] .settings__sec-line'));
+""")
+    assert page["read"] == 0
+    assert page["text"] == T("settings_security_backup_password_label") + " " + T("settings_security_backup_locked")
+
+
+def test_the_always_on_list_is_folded_and_every_line_is_a_catalogue_text(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const box = $("#set-security .settings__sec-always");
+out.open = box.open;
+out.summary = text($("summary", box));
+out.lines = [...box.querySelectorAll("li")].map((li) => [li.dataset.key, text(li)]);
+out.switches = box.querySelectorAll("input, select, button").length;
+""")
+    assert page["open"] is False and page["summary"] == T("settings_security_always")
+    assert len(page["lines"]) >= 7 and page["switches"] == 0
+    for key, words in page["lines"]:
+        assert key.startswith("settings_security_always_") and key in TEXTS and words == T(key), key
+    assert len({key for key, _ in page["lines"]}) == len(page["lines"])
+
+
+def test_the_enterprise_line_shows_only_with_the_enterprise_feature_on(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const line = () => $('#set-security [data-row="enterprise"]');
+out.none = !!line();
+setModule("enterprise", false);
+await redraw();
+out.off = !!line();
+setModule("enterprise", true);
+await redraw();
+out.on = line() ? { text: text($("span", line())), href: $("a", line()).getAttribute("href"), link: text($("a", line())) } : null;
+out.last = rows().at(-1);
+""")
+    assert page["none"] is False and page["off"] is False
+    assert page["on"] == {"text": T("settings_security_enterprise"), "href": "#enterprise", "link": T("settings_security_enterprise_open")}
+    assert page["last"] == "enterprise"
+
+
+def test_the_group_is_laid_out_without_sideways_scrolling_on_a_phone(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+location.hash = "#settings/security";
+await until(() => shown($('#set-security [data-row="lan"]')), "the security group on its own page");
+out.wide = document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+""", width=390)
+    assert page == {"wide": True}
+
+
+def test_the_catalogue_has_every_text_the_group_names():
+    """The keys the group reads, by name, are in en.json (the rest are shared keys of other groups)."""
+    src = (STATIC / "setup_settings.js").read_text(encoding="utf-8")
+    start, end = src.index("// ----- Security:"), src.index("// ----- Filament Catalog -----")
+    keys = set(re.findall(r'"((?:settings_security|settings_group_security)[a-z_]*)"', src[start:end]))
+    keys |= {"settings_group_security"}
+    assert len(keys) > 20 and not sorted(k for k in keys if k not in TEXTS), sorted(k for k in keys if k not in TEXTS)
