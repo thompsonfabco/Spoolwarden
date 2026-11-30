@@ -180,11 +180,12 @@ def test_browser_session_absolute_cap(pg_role_conn):
     u = users.create_user("eli", "operator", password="strong-secret-123!")
     tok, sess = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
 
-    # Even if idle expires_at is in the future, passing abs_expires_at expires the session
+    # Even if the session was just used (its idle time far away), passing abs_expires_at expires it; expires_at can
+    # never be later than abs_expires_at (CHECK in auth.session), so both move
     _age_session(
         pg_role_conn,
-        "UPDATE auth.session SET abs_expires_at = now() - interval '1 second', "
-        "expires_at = now() + interval '1 hour' WHERE id = %s",
+        "UPDATE auth.session SET last_seen_at = now(), abs_expires_at = now() - interval '1 second', "
+        "expires_at = now() - interval '1 second' WHERE id = %s",
         (sess["id"],),
     )
     assert sessions.validate_session(tok) is None
@@ -543,10 +544,11 @@ def test_client_abs_s_cap_max_sessions_and_revoke_all(pg_role_conn):
     assert v1 is not None
     assert v1["expires_at"] <= v1["abs_expires_at"] + 1.0
 
-    # Past abs_expires_at -> expired
+    # Past abs_expires_at -> expired (expires_at never later than abs_expires_at: CHECK in auth.session)
     _age_session(
         pg_role_conn,
-        "UPDATE auth.session SET abs_expires_at = now() - interval '1 second' WHERE id = %s",
+        "UPDATE auth.session SET abs_expires_at = now() - interval '1 second', "
+        "expires_at = now() - interval '1 second' WHERE id = %s",
         (s1["id"],),
     )
     assert sessions.validate_session(tok1) is None
