@@ -4,8 +4,8 @@ as on the Devices tab; the moved fields and the passphrase sent to their old rou
 or Remote access on; backup encryption and automatic updates as states with their links; the folded "Always on" list from
 catalogue keys; and the Enterprise line only with an Enterprise feature on. The group is built by setup_settings.js
 (groupSecurity). The Hub's side is a stub here: the page's `api` is wrapped, so trust, trust/enabled, backups/list,
-settings/general and passphrase answer from the test, and the group is drawn with the Web access and Remote access states
-the test sets. The same skip rules as the page audit: no Node 22 or no browser is a skip (a failure with AUT5_REQUIRED=1)."""
+settings/general, passphrase and backups/password answer from the test, the features the test sets stay in every fresh read
+of the state, and the group is drawn with the Web access and Remote access states the test sets. The same skip rules as the page audit: no Node 22 or no browser is a skip (a failure with AUT5_REQUIRED=1)."""
 from __future__ import annotations
 
 import re
@@ -20,9 +20,13 @@ HELPERS = r"""
 // the stub Hub: every request the group makes is recorded; the trust switch and the backup password are the test's
 const calls = [];
 const trust = { enabled: true };
-const plan = { web: true, remote: false, password: false, backupsFail: false, trustFail: false };
+const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false };
+const modules = {};          // the features the test switched; a fresh read of the state (loadGroup fresh) keeps them
+const withModules = (list) => [...list.filter((m) => !(m.name in modules)), ...Object.entries(modules).map(([name, on]) =>
+  ({ name, title: name, description: "", needs: [], optional_ai: false, on }))];
 const realApi = api;
 api = async (path, body) => {
+  if (path === "state" && body === undefined) { const s = await realApi(path); return { ...s, modules: withModules(s.modules) }; }
   if (path === "trust" && body === undefined) {
     if (plan.trustFail) throw hubError(500, { error: "no answer" });
     return { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null };
@@ -30,17 +34,19 @@ api = async (path, body) => {
   if (path === "trust/enabled") { const { code, ...rest } = body; calls.push(["trust/enabled", rest]); trust.enabled = rest.enabled; return {}; }
   if (path === "backups/list") {
     calls.push(["backups/list"]);
+    if (plan.backupsLocked) throw hubError(403, { error: "wrong code", field: "code" });
     if (plan.backupsFail) throw hubError(500, { error: "no answer" });
     return { backups: [], keep_days: 30, folder: "/var/backups", password_set: plan.password };
   }
   if (path === "settings/general" && body && body.values) { calls.push(["general", body.values]); return { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }; }
+  if (path === "backups/password") { calls.push(["backups/password"]); plan.password = true; return {}; }
   if (path === "passphrase") { const { code, ...rest } = body; calls.push(["passphrase", rest]); return {}; }
   return realApi(path, body);
 };
 const entry = SET_GROUPS.find((x) => x[0] === "security");
 const draw = entry[3];
 entry[3] = (d) => draw({ ...d, g: { ...d.g, web_on: plan.web, remote_on: plan.remote } });
-const setModule = (name, on) => { S.modules = [...S.modules.filter((m) => m.name !== name), { name, title: name, description: "", needs: [], optional_ai: false, on }]; };
+const setModule = (name, on) => { modules[name] = on; S.modules = withModules(S.modules); };
 const redraw = async () => {
   await loadGroup("security", { fresh: true });
   await until(() => $('#set-security [data-row="backup_password"][data-read]'), "the security group");
@@ -202,6 +208,33 @@ out.updatesOn = text($(".settings__sec-line", line("auto_updates")));
     assert page["updatesOn"] == T("settings_security_auto_updates_label") + " " + T("status_on")
 
 
+def test_a_backup_password_set_in_backups_turns_the_security_line_to_encrypted(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const line = () => $('#set-security [data-row="backup_password"]');
+out.before = line().dataset.read;
+const form = await until(() => $("#set-backups-password"), "the backup password form");
+type(form, "backup_password", "a long backup password");
+type(form, "backup_password_again", "a long backup password");
+form.requestSubmit();
+await until(() => line() && line().dataset.read === "on", "the security line to follow the backup password");
+out.after = { read: line().dataset.read, text: text($(".settings__sec-line", line())), set: calls.filter((c) => c[0] === "backups/password").length };
+""")
+    assert page["before"] == "off"
+    assert page["after"] == {"read": "on", "text": T("settings_security_backup_password_label") + " " + T("settings_security_backup_on"), "set": 1}
+
+
+def test_a_refused_code_on_the_backup_read_locks_the_page_instead_of_saying_unknown(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+plan.backupsLocked = true;
+await loadGroup("security", { fresh: true });
+await until(() => SW.lock.state === "locked", "the page to lock");
+await until(() => $('#set-security [data-row="backup_password"][data-read="locked"]'), "the locked line");
+out.lock = SW.lock.state;
+out.read = $('#set-security [data-row="backup_password"]').dataset.read;
+""")
+    assert page == {"lock": "locked", "read": "locked"}
+
+
 def test_while_locked_backup_encryption_is_not_read_and_says_to_unlock(hub, tmp_path):
     page = _drive_security(hub, tmp_path, r"""
 SW.setLock("locked");
@@ -247,6 +280,40 @@ out.last = rows().at(-1);
     assert page["none"] is False and page["off"] is False
     assert page["on"] == {"text": T("settings_security_enterprise"), "href": "#enterprise", "link": T("settings_security_enterprise_open")}
     assert page["last"] == "enterprise"
+
+
+def test_on_a_phone_the_list_shows_the_security_state_and_opens_the_group_alone(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const state = () => text($('.settings__row[data-id="security"] .settings__state'));
+out.list = { shown: shown($(".settings__list")), name: text($('.settings__row[data-id="security"] .settings__name')), state: state() };
+trust.enabled = false;
+await redraw();
+out.off = state();
+$('.settings__row[data-id="security"]').click();
+await until(() => location.hash === "#settings/security" && shown($('.settings__group[data-id="security"]')), "the Security group");
+out.open = { list: shown($(".settings__list")), visible: [...document.querySelectorAll(".settings__group")].filter(shown).map((g) => g.dataset.id) };
+""", width=320)
+    assert page["list"] == {"shown": True, "name": T("settings_group_security"), "state": T("settings_security_state_trusted_on")}
+    assert page["off"] == T("settings_security_state_trusted_off")
+    assert page["open"] == {"list": False, "visible": ["security"]}
+
+
+def test_with_only_remote_access_on_the_passphrase_saves_without_printer_changes(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+plan.web = false; plan.remote = true;
+await redraw();
+const sec = grp();
+out.fields = ["web.printer_changes", "passphrase", "again"].filter((n) => sec.elements[n]);
+type(sec, "passphrase", "remote only phrase");
+type(sec, "again", "remote only phrase");
+const before = calls.length;
+$("#set-security [type=submit]").click();
+await until(() => calls.some((c) => c[0] === "passphrase"), "the passphrase save");
+await sleep(300);
+out.calls = calls.slice(before).filter((c) => c[0] !== "backups/list");
+""")
+    assert page["fields"] == ["passphrase", "again"]
+    assert page["calls"] == [["passphrase", {"passphrase": "remote only phrase"}]]
 
 
 def test_the_group_is_laid_out_without_sideways_scrolling_on_a_phone(hub, tmp_path):
