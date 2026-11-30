@@ -696,7 +696,7 @@ def test_signin_two_factor_browser_seals_and_client_does_not(isolated_registry, 
     # Browser 2FA flow -> sealed=True, aal=2
     step1 = signin.begin("dummy_first", {"username": "alice", "secret": "pw1"}, _client("browser", "hub"))
     assert step1.state == "NEED"
-    assert step1.pending_ref.startswith("pnd_")
+    assert step1.pending_ref.startswith(pending_mod.PENDING_PREFIX)
     assert len(step1.options) == 1
     assert step1.options[0]["provider_id"] == "dummy_second"
 

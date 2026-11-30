@@ -9,7 +9,8 @@ from typing import Any
 
 from .types import ClientContext, ClientKind
 
-PENDING_PREFIX = "pnd_"
+# a pending sign-in reference is the `mfa_token` both login routes have always answered, so it keeps that prefix
+PENDING_PREFIX = "mfa_"
 DEFAULT_PENDING_TTL_S = 300
 MAX_PENDING_FAILS = 5
 
