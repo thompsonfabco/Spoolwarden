@@ -2843,6 +2843,9 @@ def _auth_endpoints(page) -> list[tuple]:
         denied = _admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
         if denied is not None:
             return denied
+        if getattr(principal, "source", "local") != "local":
+            # the legacy MFA routes' answer for a directory or SSO account, as they have always given it
+            raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         try:
             body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -2879,6 +2882,9 @@ def _auth_endpoints(page) -> list[tuple]:
         denied = _admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
         if denied is not None:
             return denied
+        if getattr(principal, "source", "local") != "local":
+            # the legacy MFA routes' answer for a directory or SSO account, as they have always given it
+            raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         try:
             body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
         except http_body.BodyTooLarge:

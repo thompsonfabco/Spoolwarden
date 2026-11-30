@@ -188,13 +188,14 @@ def test_c1_mfa_enroll_required_enforced_and_disable_blocked(spoolman_url):
     r_mod_after = sc.post("/setup/api/modules", headers=origin_hdr, json={})
     assert r_mod_after.status_code != 403
 
-    # Mandatory MFA blocks mfa_disable_post (403)
+    # Mandatory MFA blocks mfa_disable_post: the last second factor stays (CONTRACT 8.1: 409 last_factor_required)
     r_disable = sc.post(
         "/setup/api/auth/mfa/disable",
         headers=origin_hdr,
         json={"code": code, "password": "correct-horse-battery-1"},
     )
-    assert r_disable.status_code == 403
+    assert r_disable.status_code == 409
+    assert r_disable.json()["code"] == "last_factor_required"
 
 
 # ---------------------------------------------------------------------------

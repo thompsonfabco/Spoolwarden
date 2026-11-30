@@ -2121,6 +2121,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         user = getattr(request.state, "user", None)
         if principal is None or getattr(principal, "type", None) != "user" or user is None or not user.get("session_id"):
             return _err(403, "forbidden", "enterprise user session required")
+        if getattr(principal, "source", "local") != "local":
+            # the legacy MFA routes' answer for a directory or SSO account, as they have always given it
+            return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
         from . import http_body
         try:
             body = await http_body.read_json_object(request, http_body.DEFAULT_JSON_CAP, allow_empty=True)
@@ -2164,6 +2167,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         user = getattr(request.state, "user", None)
         if principal is None or getattr(principal, "type", None) != "user" or user is None or not user.get("session_id"):
             return _err(403, "forbidden", "enterprise user session required")
+        if getattr(principal, "source", "local") != "local":
+            # the legacy MFA routes' answer for a directory or SSO account, as they have always given it
+            return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
         body = await _json(request)
         if body.get("secret") is not None:
             raise BadRequest("secret must not be supplied by client", "secret")
