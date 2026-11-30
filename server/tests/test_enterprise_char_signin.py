@@ -610,7 +610,9 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     monkeypatch.setattr(
         oidc_auth,
         "build_auth_url",
-        lambda cfg, redir, ca_pem="", client="": ("https://idp.example.test/authorize?state=oidc-st-1", {"state": "oidc-st-1"}),
+        lambda cfg, redir, ca_pem="", client="", pending_ref=None: (
+            "https://idp.example.test/authorize?state=oidc-st-1", {"state": "oidc-st-1"}
+        ),
     )
     monkeypatch.setattr(
         oidc_auth,

@@ -147,6 +147,12 @@ def _fake_store(pub: PublicPolicyRow | None = None, *, device_role: str = "devic
         def device(self, kind):
             return _Ctx(device_role)
 
+        def task(self, name, **kw):
+            # a store that is down fails every read transaction (the policy read included), as the database would
+            if read_error is not None:
+                raise read_error
+            raise AttributeError("the fake store opens no task transaction")
+
     class _Store:
         read = _Read()
         write = MagicMock()

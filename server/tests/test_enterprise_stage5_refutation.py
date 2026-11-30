@@ -30,7 +30,7 @@ from filament_kit.enterprise.auth.providers import (
     recovery as recovery_provider,
     totp as totp_provider,
 )
-from filament_kit.enterprise.auth.pending import PendingSignIn
+from filament_kit.enterprise.auth.pending import PendingSignIn, hash_ref
 from filament_kit.enterprise.auth.types import AccountRef, ClientContext, CredentialMeta
 from filament_kit.enterprise.store import break_glass, render
 from filament_kit.enterprise.store.errors import (
@@ -65,14 +65,23 @@ def _sample_account(*, active: bool = True) -> AccountRef:
 
 def _sample_pending() -> PendingSignIn:
     now = datetime.now(timezone.utc)
+    ref = "pend_stage5test000001"
     return PendingSignIn(
-        ref="pend_stage5test000001",
-        account_id="usr_stage5test000001",
-        kind="browser",
+        ref=ref,
+        ref_hash=hash_ref(ref),
+        user_id="usr_stage5test000001",
+        client_kind="browser",
         client_type="hub",
-        satisfied=(),
+        client_ip="192.0.2.10",
+        network="",
+        pkce_challenge="",
+        redirect_uri="",
+        first_method=None,
         amr=(),
-        auth_time=now,
+        phishing_resistant=False,
+        satisfied=(),
+        fails=0,
+        created_at=now,
         expires_at=now,
     )
 
@@ -388,9 +397,12 @@ def test_enterprise_factor_revoke_excludes_recovery_codes_from_remaining_second(
         restrictions=(),
     )
     creds = [
-        CredentialMeta(id="crd_pw", user_id=caller_row.user_id, type="password", state="active", name="Password"),
-        CredentialMeta(id="crd_totp", user_id=caller_row.user_id, type="totp", state="active", name="Authenticator"),
-        CredentialMeta(id="crd_rec", user_id=caller_row.user_id, type="recovery_codes", state="active", name="Recovery codes"),
+        CredentialMeta(id="crd_pw", user_id=caller_row.user_id, type="password", state="active", name="Password",
+                       created_at=now, changed_at=now, last_used_at=None, expires_at=None),
+        CredentialMeta(id="crd_totp", user_id=caller_row.user_id, type="totp", state="active", name="Authenticator",
+                       created_at=now, changed_at=now, last_used_at=None, expires_at=None),
+        CredentialMeta(id="crd_rec", user_id=caller_row.user_id, type="recovery_codes", state="active", name="Recovery codes",
+                       created_at=now, changed_at=now, last_used_at=None, expires_at=None),
     ]
 
     class _FakeStore:
