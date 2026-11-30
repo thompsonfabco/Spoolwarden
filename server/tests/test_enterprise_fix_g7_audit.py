@@ -369,7 +369,11 @@ def _enterprise_subcommands():
 
 
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
+    from filament_kit.enterprise import store as ent_store
+
     monkeypatch.setattr(cli, "_is_root", lambda: True)
+    # as root the command line writes its events through the helper role (the only writer of the command-line actor)
+    monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: ent_store.get("helper").write.helper()))
     monkeypatch.setattr(cli, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setattr(cli.secret_input, "ask", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setenv("SUDO_USER", "opsadmin")
