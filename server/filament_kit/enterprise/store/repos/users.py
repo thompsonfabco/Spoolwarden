@@ -152,6 +152,19 @@ def get_by_federated(tx: Tx, source: str, issuer: str, subject: str) -> UserReco
     return _row_to_user(row) if row is not None else None
 
 
+def lock_for_share(tx: Tx, user_ids: list[str]) -> dict[str, tuple[str, bool]]:
+    """`{id: (role_id, active)}` of the accounts `user_ids`, their rows held FOR SHARE until `tx` ends (a concurrent
+    role change, disable or delete waits). Handle: HW."""
+    ids = sorted({u for u in user_ids if isinstance(u, str) and u})
+    if not ids:
+        return {}
+    tx.cur.execute(
+        "SELECT id, role_id, active FROM identity.app_user WHERE id = ANY(%s) ORDER BY id FOR SHARE",
+        (ids,),
+    )
+    return {str(r[0]): (str(r[1]), bool(r[2])) for r in tx.cur.fetchall()}
+
+
 def lock_active_builtin_admins(tx: Tx, *, local_only: bool = False) -> int:
     """Lock the rows of the active accounts holding the built-in `administrator` role (FOR UPDATE) and count them,
     in the helper write transaction that is about to change one: a concurrent change of another waits. Handle: HW."""
