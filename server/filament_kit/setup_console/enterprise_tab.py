@@ -108,14 +108,20 @@ def _db_unavailable_text() -> str:
     )
 
 
-def _store_sso_ui_meta(key: str, meta: dict, ttl_s: float = 600.0) -> None:
+def _store_sso_ui_meta(key: str, meta: dict, ttl_s: float = 600.0, *, client: str = "") -> None:
+    """Keep a pending SSO sign-in's page state. A full table drops the oldest entry of the client holding the most
+    (`pending_cap.pending_victim`), so a flood from many addresses costs the flooders their own, never a newcomer's."""
     now = time.time()
     with _SSO_UI_LOCK:
         for k in [k for k, v in _SSO_UI_META.items() if v.get("exp", 0) <= now]:
             del _SSO_UI_META[k]
         while len(_SSO_UI_META) >= _MAX_PENDING_STATES:
-            del _SSO_UI_META[next(iter(_SSO_UI_META))]
-        _SSO_UI_META[key] = {**meta, "exp": now + ttl_s}
+            aged = [(float(v.get("exp", 0)), k, str(v.get("_client") or "")) for k, v in _SSO_UI_META.items()]
+            victim = pending_cap.pending_victim(aged, client)
+            if victim is None:      # the caller alone holds the most: it pays with its own oldest
+                victim = min((a for a in aged if a[2] == client), default=min(aged))[1]
+            del _SSO_UI_META[victim]
+        _SSO_UI_META[key] = {**meta, "exp": now + ttl_s, "_client": client}
 
 
 def _pop_sso_ui_meta(key: str) -> dict:
@@ -2635,7 +2641,8 @@ def _auth_endpoints(page) -> list[tuple]:
         if not url:
             raise Refused(400, "SAML sign-in could not start")
         cookie_val = outcome.pending_ref or str(ch_data.get("request_id") or "")
-        _store_sso_ui_meta(cookie_val, {"next_path": next_path, "pkce": pkce_params, "request_id": ch_data.get("request_id", "")})
+        _store_sso_ui_meta(cookie_val, {"next_path": next_path, "pkce": pkce_params, "request_id": ch_data.get("request_id", "")},
+                           client=page._client_key(request))
         resp = RedirectResponse(url, status_code=302)
         resp.set_cookie(
             _SSO_NONCE_COOKIE,
@@ -3005,7 +3012,7 @@ def _auth_endpoints(page) -> list[tuple]:
             "next_path": next_path,
             "pkce": pkce_params,
             "oidc_redirect": str(ch_data.get("redirect_uri") or default_oidc_redirect),
-        })
+        }, client=page._client_key(request))
         resp = RedirectResponse(url, status_code=302)
         resp.set_cookie(
             _SSO_NONCE_COOKIE,
