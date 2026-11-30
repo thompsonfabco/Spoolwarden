@@ -2693,6 +2693,15 @@ def step_up_requirement(
         )
         required_aal = max(required_aal, mgr_min)
         max_age_s = max(max_age_s, mgr_max_age)
+    if fn_key == "enterprise.audit" and int(level) >= 1:
+        # the auditor tier's floor, which ctx._at_least_p applies to the security events in the database
+        aud_min = int(
+            policy.get("auditor_min_aal")
+            or sessions_cfg.get("auditor_min_aal")
+            or step_up_cfg.get("auditor_min_aal")
+            or 1
+        )
+        required_aal = max(required_aal, aud_min)
 
     if required_aal <= 1 and max_age_s <= 0:
         return None

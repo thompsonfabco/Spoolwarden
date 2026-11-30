@@ -101,7 +101,7 @@ def _seed_perf_dataset(owner_conn) -> dict[str, Any]:
                 "  expires_at, abs_expires_at, idle_s, sliding_s"
                 ") "
                 "SELECT 'ses_p' || lpad(((u - 1) * 5 + s)::text, 10, '0'), "
-                "       sha256(convert_to('perf-tok-' || u::text || '-' || s::text, 'UTF8')), "
+                "       sha256(sha256(convert_to('perf-tok-' || u::text || '-' || s::text, 'UTF8'))), "
                 "       'usr_perf' || lpad(u::text, 8, '0'), "
                 "       'browser', 'web', 'local', ARRAY['pwd','otp'], 2, false, "
                 "       %s, %s, %s, %s, %s, 1800, 0 "
@@ -117,7 +117,7 @@ def _seed_perf_dataset(owner_conn) -> dict[str, Any]:
                 ") "
                 "SELECT 'sa_perf' || lpad(i::text, 8, '0'), "
                 "       'perf-sa-' || i::text, "
-                "       sha256(convert_to('perf-sa-tok-' || i::text, 'UTF8')), "
+                "       sha256(sha256(convert_to('perf-sa-tok-' || i::text, 'UTF8'))), "
                 "       'operator', 'usr_perf00000001', 'cli', %s, true "
                 "  FROM generate_series(1, 50) AS g(i)",
                 (now + timedelta(days=30),),

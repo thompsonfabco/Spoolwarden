@@ -2920,6 +2920,7 @@ def _pg_save_policy(tx, norm_pol: dict, *, actor_type: str, actor_id: str, actor
         ),
         "manager_min_aal": int(sess_cfg.get("manager_min_aal") or 1),
         "admin_min_aal": int(sess_cfg.get("admin_min_aal") or 1),
+        "auditor_min_aal": int(sess_cfg.get("auditor_min_aal") or 1),
         "audit_keep_days": eff_keep,
     }
     source_settings: list[dict] = []
@@ -5354,10 +5355,7 @@ def _verify_scim_auth_pg(auth: str) -> bool:
     if not raw:
         return False
     with _store().read.helper() as tx:
-        stored_hash = _repos().federation.scim_token_get_hash(tx)
-    if not stored_hash or len(stored_hash) != 32:
-        return False
-    return hmac.compare_digest(_sha256_bytes(raw), stored_hash)
+        return _repos().federation.scim_token_matches(tx, _sha256_bytes(raw))
 
 
 def _enterprise_scim_op(req: dict) -> dict:

@@ -115,12 +115,13 @@ BEGIN
   LOOP
     v_tries := v_tries + 1;
     BEGIN
+      -- token_hash holds sha256 of the presented hash, which ctx.begin_user hashes again (0002_ctx_rls.sql)
       INSERT INTO auth.session (
         token_hash, user_id, kind, client_type, auth_method, amr, aal, phishing_resistant,
         auth_time, idp_acr, client_ip, user_agent, expires_at, abs_expires_at, idle_s, sliding_s,
         saml_name_id, saml_session_index, oidc_sid
       ) VALUES (
-        p_token_hash, v_user.id, p_kind, left(coalesce(p_client_type, ''), 32), p_auth_method,
+        sha256(p_token_hash), v_user.id, p_kind, left(coalesce(p_client_type, ''), 32), p_auth_method,
         p_amr, p_aal, p_phishing_resistant, p_auth_time, left(coalesce(p_idp_acr, ''), 256),
         p_client_ip, left(coalesce(p_user_agent, ''), 512),
         least(v_exp, v_now + make_interval(secs => v_abs_s)),
@@ -323,7 +324,7 @@ BEGIN
     auth_method, amr, aal, phishing_resistant, auth_time, idp_acr,
     saml_name_id, saml_session_index, oidc_sid, expires_at
   ) VALUES (
-    p_code_hash, p_user_id, coalesce(p_client_type, ''), p_code_challenge, p_redirect_uri,
+    sha256(p_code_hash), p_user_id, coalesce(p_client_type, ''), p_code_challenge, p_redirect_uri,
     p_auth_method, p_amr, 1::smallint, false, v_auth_time, left(coalesce(p_idp_acr, ''), 256),
     coalesce(p_saml_name_id, ''), coalesce(p_saml_session_index, ''), coalesce(p_oidc_sid, ''),
     v_now + make_interval(secs => p_ttl_s)
@@ -371,7 +372,7 @@ BEGIN
   END IF;
 
   -- Check helper-minted rows first WITHOUT deleting them.
-  SELECT pc.* INTO v_row FROM auth.pkce_code pc WHERE pc.code_hash = p_code_hash;
+  SELECT pc.* INTO v_row FROM auth.pkce_code pc WHERE pc.code_hash = sha256(p_code_hash);
   IF NOT FOUND THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text, NULL::text,
                         NULL::text[], NULL::smallint, NULL::boolean, NULL::timestamptz, NULL::text;
@@ -387,7 +388,7 @@ BEGIN
     RETURN;
   END IF;
 
-  DELETE FROM auth.pkce_code pc WHERE pc.code_hash = p_code_hash RETURNING pc.* INTO v_row;
+  DELETE FROM auth.pkce_code pc WHERE pc.code_hash = sha256(p_code_hash) RETURNING pc.* INTO v_row;
   IF NOT FOUND THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text, NULL::text,
                         NULL::text[], NULL::smallint, NULL::boolean, NULL::timestamptz, NULL::text;

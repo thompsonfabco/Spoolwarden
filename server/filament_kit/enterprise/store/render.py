@@ -62,9 +62,13 @@ _VIEW_SCHEMAS: dict[str, str] = {
     "auditor": "v_auditor",
     "admin": "v_admin",
 }
+# The manager scope of an owned table without a manifest manager-scope; only declared scopes (render writes them to
+# policy.function.manager_scope) reach the manager tier in ctx._at_least_p.
+_DEFAULT_MANAGER_SCOPE = "enterprise.users"
 
 _INTERNAL_CTX_FUNCS: frozenset[tuple[str, str]] = frozenset({
     ("ctx", "_mac"),
+    ("ctx", "_txn"),
     ("ctx", "_set"),
     ("ctx", "_get"),
     # the helpers that take the array ctx._get() verified (0002_ctx_rls.sql)
@@ -657,7 +661,7 @@ def _create_policy(
 
 
 def _owned_read_expr(sql: Any, tbl: _TableEntry, cols: list[str]) -> Any:
-    scope = tbl.manager_scope or "enterprise.users"
+    scope = tbl.manager_scope or _DEFAULT_MANAGER_SCOPE
     owner_col = tbl.owner_column
     if owner_col is None:
         if "user_id" in cols:
@@ -1420,7 +1424,7 @@ def _view_where_clause(sql: Any, tbl: _TableEntry, cols: list[str], level: str) 
         return sql.SQL("(SELECT ctx.kind()) IS NOT NULL")
 
     if level == "manager":
-        scope = tbl.manager_scope or "enterprise.users"
+        scope = tbl.manager_scope or _DEFAULT_MANAGER_SCOPE
         return sql.SQL("(SELECT ctx.at_least('manager', {}))").format(sql.Literal(scope))
     if level == "auditor":
         return sql.SQL("(SELECT ctx.at_least('auditor', NULL))")
@@ -1976,6 +1980,68 @@ def _render_partitions(
                 )
 
 
+def _declared_manager_scopes(manifest: _Manifest) -> list[str]:
+    """The manager scopes the manifest declares: each table's manager-scope, and the default of tables without one."""
+    scopes = {tbl.manager_scope for tbl in manifest.tables.values() if tbl.manager_scope}
+    scopes.add(_DEFAULT_MANAGER_SCOPE)
+    return sorted(scopes)
+
+
+def _render_manager_scopes(cur: Any, manifest: _Manifest, *, additive: bool) -> None:
+    """Write the declared manager scopes to policy.function.manager_scope, the only functions ctx._at_least_p admits
+    at the manager tier (so ctx.visible_users lists other accounts for these alone). Additive mode only adds."""
+    if "manager_scope" not in _table_columns(cur, "policy", "function"):
+        return
+    scopes = _declared_manager_scopes(manifest)
+    if additive:
+        cur.execute(
+            "UPDATE policy.function SET manager_scope = true WHERE name = ANY(%s) AND NOT manager_scope",
+            (scopes,),
+        )
+        return
+    cur.execute(
+        "UPDATE policy.function SET manager_scope = (name = ANY(%s)) "
+        "WHERE manager_scope IS DISTINCT FROM (name = ANY(%s))",
+        (scopes, scopes),
+    )
+
+
+_CREATE_POLICY_RE = re.compile(r'^CREATE POLICY ("(?:[^"]|"")+"|[a-z_][a-z0-9_]*) ON ')
+
+
+class _PolicyRecorder:
+    """A cursor stand-in for check_rls_gate: _render_table_grants_and_rls runs against it to name the policies it would
+    create. Catalogue reads (plain SELECT text) go to the real cursor; every other statement is recorded, never run."""
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+        self.policy_names: set[str] = set()
+
+    def execute(self, query: Any, params: Any = None) -> None:
+        if isinstance(query, str):
+            if query.lstrip().upper().startswith("SELECT"):
+                self._cur.execute(query, params)
+            return
+        m = _CREATE_POLICY_RE.match(query.as_string(self._cur))
+        if m:
+            name = m.group(1)
+            if name.startswith('"'):
+                name = name[1:-1].replace('""', '"')
+            self.policy_names.add(name)
+
+    def fetchall(self) -> list[Any]:
+        return self._cur.fetchall()
+
+
+def _expected_policy_names(
+    cur: Any, sql: Any, manifest: _Manifest, tbl: _TableEntry, cols: list[str], roles: dict[str, str],
+) -> set[str]:
+    """The policy names apply_manifest (non-additive) creates on `tbl`."""
+    rec = _PolicyRecorder(cur)
+    _render_table_grants_and_rls(rec, sql, manifest, tbl, cols, roles, {}, additive=False)
+    return rec.policy_names
+
+
 def ensure_partitions(conn: Any) -> None:
     """Create monthly partitions (current + 3 months ahead) and enforce strict partition ACLs."""
     from psycopg import sql
@@ -2051,6 +2117,9 @@ def apply_manifest(conn: Any, *, additive: bool = False) -> None:
         # Autovacuum tuning on churn tables
         _render_autovacuum(cur, sql, manifest, base_tables)
 
+        # The declared manager scopes (ctx._at_least_p)
+        _render_manager_scopes(cur, manifest, additive=additive)
+
     # Monthly partitions and strict partition ACLs
     ensure_partitions(conn)
 
@@ -2085,8 +2154,11 @@ def check_rls_gate(conn: Any) -> None:
     manifest = _load_manifest()
     violations: list[str] = []
 
+    from . import remote
+
     with conn.cursor() as cur:
         roles = _resolve_roles(cur)
+        base_tables_now = _existing_base_tables(cur)
         owner_role = roles["owner"]
         backup_role = roles["backup"]
         views_role = roles["views"]
@@ -2186,6 +2258,58 @@ def check_rls_gate(conn: Any) -> None:
             bad = [g for g in (grantees or []) if g != ctx_role]
             if bad:
                 violations.append(f"internal function {nsp}.{fname} granted to {sorted(bad)}")
+
+        # 5. Every table carries exactly the policies apply_manifest renders: a missing one, or one added by hand
+        from psycopg import sql
+
+        for key, tbl in manifest.tables.items():
+            if key not in base_tables_now:
+                continue
+            expected = _expected_policy_names(cur, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles)
+            actual = _existing_policies(cur, key[0], key[1])
+            for name in sorted(expected - actual):
+                violations.append(f"missing RLS policy {name} on {key[0]}.{key[1]}")
+            for name in sorted(actual - expected):
+                violations.append(f"unexpected RLS policy {name} on {key[0]}.{key[1]}")
+
+        # 6. The manager scopes in policy.function are exactly the manifest's (ctx._at_least_p admits no other)
+        if "manager_scope" in _table_columns(cur, "policy", "function"):
+            cur.execute("SELECT name FROM policy.function WHERE manager_scope")
+            marked = {row[0] for row in cur.fetchall()}
+            declared = set(_declared_manager_scopes(manifest))
+            for name in sorted(declared - marked):
+                violations.append(f"manager scope {name} not marked in policy.function")
+            for name in sorted(marked - declared):
+                violations.append(f"undeclared manager scope {name} in policy.function")
+        else:
+            violations.append("policy.function has no manager_scope column")
+
+        # 7. No login role (nor PUBLIC) may take advisory locks or touch large objects, but the transaction-scoped lock
+        #    the helper takes (remote.render_catalog_acl)
+        login_roles = sorted({roles[k] for k in _LOGIN_KEYS})
+        cur.execute(
+            "SELECT p.oid::regprocedure::text, 'PUBLIC' "
+            "  FROM pg_catalog.pg_proc p "
+            " WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = ANY(%s) "
+            "   AND pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') "
+            "UNION ALL "
+            "SELECT p.oid::regprocedure::text, r.rolname::text "
+            "  FROM pg_catalog.pg_proc p, pg_catalog.pg_roles r "
+            " WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = ANY(%s) "
+            "   AND r.rolname = ANY(%s) "
+            "   AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE') "
+            "   AND NOT (r.rolname = %s AND p.oid = %s::regprocedure) "
+            " ORDER BY 1, 2",
+            (
+                list(remote.CATALOG_REVOKED_FUNCTIONS),
+                list(remote.CATALOG_REVOKED_FUNCTIONS),
+                login_roles,
+                roles["helper_w"],
+                remote.XACT_LOCK_FUNCTION,
+            ),
+        )
+        for fn_sig, grantee in cur.fetchall():
+            violations.append(f"{grantee} may execute {fn_sig}")
 
     if violations:
         raise RoleCheckError("RLS gate failed: " + "; ".join(violations))

@@ -499,9 +499,10 @@
     <function schema="ops"   name="new_id"           args="text"              owner="sw_owner" execute="sw_owner sw_mint sw_api sw_helper_w"/>
     <function schema="audit" name="values_ok"        args="text[], text[]"    owner="sw_owner" execute="sw_owner sw_api sw_helper_w"/>
 
-    <!-- Owned by sw_ctx (ctx._mac, ctx._set, ctx._get and the ctx._*_p helpers NEVER granted) -->
+    <!-- Owned by sw_ctx (ctx._mac, ctx._txn, ctx._set, ctx._get and the ctx._*_p helpers NEVER granted) -->
     <function schema="ctx"  name="public_policy"         args=""                                                        owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="_mac"                  args="bytea"                                                   owner="sw_ctx" execute=""/>
+    <function schema="ctx"  name="_txn"                  args=""                                                        owner="sw_ctx" execute=""/>
     <function schema="ctx"  name="_set"                  args="text, text, text, smallint, text, text, boolean, boolean" owner="sw_ctx" execute=""/>
     <function schema="ctx"  name="_get"                  args=""                                                        owner="sw_ctx" execute=""/>
     <function schema="ctx"  name="_has_p"                args="text[], text, smallint"                                  owner="sw_ctx" execute=""/>

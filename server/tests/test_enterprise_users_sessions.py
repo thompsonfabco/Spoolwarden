@@ -258,7 +258,7 @@ def test_pkce_s256_exchange_replay_wrong_verifier_and_expiry(pg_role_conn):
 
     # Expired PKCE row rejected
     code3 = enterprise_seal.create_test_pkce_code(u, "android", challenge, "spoolwarden://callback")
-    code3_hash = hashlib.sha256(code3.encode("utf-8")).digest()
+    code3_hash = hashlib.sha256(hashlib.sha256(code3.encode("utf-8")).digest()).digest()   # as stored
     with pg_role_conn("sw_owner") as conn:
         conn.execute(
             "UPDATE auth.pkce_code SET expires_at = now() - interval '10 seconds' WHERE code_hash = %s",

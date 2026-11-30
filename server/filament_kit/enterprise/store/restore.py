@@ -911,7 +911,7 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
                 "document, document_sha256, toggles_on, admins_local_only, password_max_age_days, "
                 "browser_idle_s, browser_abs_s, client_sliding_s, client_abs_s, "
                 "sso_client_sliding_s, sso_client_abs_s, max_sessions_per_user, "
-                "manager_min_aal, admin_min_aal, audit_keep_days "
+                "manager_min_aal, admin_min_aal, audit_keep_days, auditor_min_aal "
                 "FROM policy.document ORDER BY version DESC LIMIT 1"
             )
             pol_row = cur.fetchone()
@@ -934,7 +934,7 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
                 "document", "document_sha256", "toggles_on", "admins_local_only", "password_max_age_days",
                 "browser_idle_s", "browser_abs_s", "client_sliding_s", "client_abs_s",
                 "sso_client_sliding_s", "sso_client_abs_s", "max_sessions_per_user",
-                "manager_min_aal", "admin_min_aal", "audit_keep_days",
+                "manager_min_aal", "admin_min_aal", "audit_keep_days", "auditor_min_aal",
             )
             pol_ver = int(pol_row[0])
             pol_el = ET.SubElement(root, "policy")
@@ -1393,10 +1393,10 @@ def _apply_never_wider(
             "toggles_on, admins_local_only, password_max_age_days, "
             "browser_idle_s, browser_abs_s, client_sliding_s, client_abs_s, "
             "sso_client_sliding_s, sso_client_abs_s, max_sessions_per_user, "
-            "manager_min_aal, admin_min_aal, audit_keep_days"
+            "manager_min_aal, admin_min_aal, audit_keep_days, auditor_min_aal"
             ") VALUES ("
             "'restore', 'restore', 'restore', 'restore: live policy carried', "
-            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s"
+            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s"
             ") RETURNING version",
             (
                 live_doc["document"],
@@ -1414,6 +1414,7 @@ def _apply_never_wider(
                 live_doc["manager_min_aal"],
                 live_doc["admin_min_aal"],
                 live_doc["audit_keep_days"],
+                live_doc.get("auditor_min_aal", 1),
             ),
         )
         carried_ver = int(cur.fetchone()[0])

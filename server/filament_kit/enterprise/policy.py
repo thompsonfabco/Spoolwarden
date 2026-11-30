@@ -94,6 +94,8 @@ DEFAULTS: dict = {
         # how recent (seconds) the factor behind a sealed session must be for the root helper's security-critical
         # ops (setup_helper._needs_fresh_proof); 0 turns that check off
         "root_op_max_age_s": 900,
+        # the auditor tier's floor (security events): 1 changes nothing; a task `siem` context is exempt
+        "auditor_min_aal": 1,
     },
     "password": {
         "min_length": 12,
@@ -356,7 +358,7 @@ def _normalize_policy(data: dict | None) -> dict:
     if isinstance(raw_sessions, dict):
         for key, default in DEFAULTS["sessions"].items():
             if key in raw_sessions:
-                if key in ("manager_min_aal", "admin_min_aal"):
+                if key in ("manager_min_aal", "admin_min_aal", "auditor_min_aal"):
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=3)
                 elif key == "root_op_max_age_s":
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=0, maximum=ROOT_OP_MAX_AGE_LIMIT_S)
@@ -683,7 +685,8 @@ def _render_xml(pol: dict) -> bytes:
         f'sso_client_abs_s={quoteattr(str(int(s["sso_client_abs_s"])))} '
         f'manager_min_aal={quoteattr(str(int(s.get("manager_min_aal", 1))))} '
         f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 1))))} '
-        f'root_op_max_age_s={quoteattr(str(int(s.get("root_op_max_age_s", DEFAULTS["sessions"]["root_op_max_age_s"]))))}/>'
+        f'root_op_max_age_s={quoteattr(str(int(s.get("root_op_max_age_s", DEFAULTS["sessions"]["root_op_max_age_s"]))))} '
+        f'auditor_min_aal={quoteattr(str(int(s.get("auditor_min_aal", 1))))}/>'
     )
 
     p = pol["password"]
@@ -830,6 +833,7 @@ def _extract_pg_rows(pol: dict) -> tuple[dict[str, Any], list[dict[str, Any]], l
         "max_sessions_per_user": int(pol["sessions"]["max_sessions_per_user"]),
         "manager_min_aal": int(pol["sessions"].get("manager_min_aal", 1)),
         "admin_min_aal": int(pol["sessions"].get("admin_min_aal", 1)),
+        "auditor_min_aal": int(pol["sessions"].get("auditor_min_aal", 1)),
         "audit_keep_days": int(keep_days),
     }
 

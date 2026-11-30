@@ -57,8 +57,9 @@ def test_create_list_verify_expiry_revoke_and_cidr(enterprise_env, pg_role_conn)
     assert pub["role"] == "operator"
     assert "token_hash" not in pub
 
-    # PostgreSQL stores SHA-256 bytea digest, never raw token, and zero XML file exists
-    expected_digest = hashlib.sha256(raw_tok.encode("utf-8")).digest()
+    # PostgreSQL stores sha256 of the presented SHA-256 digest (never the raw token, nor the digest the kit
+    # presents), and zero XML file exists
+    expected_digest = hashlib.sha256(hashlib.sha256(raw_tok.encode("utf-8")).digest()).digest()
     with pg_role_conn("sw_owner") as conn:
         row = conn.execute(
             "SELECT token_hash FROM identity.service_account WHERE id = %s",

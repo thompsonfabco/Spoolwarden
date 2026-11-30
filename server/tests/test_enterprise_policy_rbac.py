@@ -86,9 +86,10 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "sso_client_sliding_s": 3600,
             "sso_client_abs_s": 86400,
             # typed policy.document columns too (storage design, policy.document): the AAL floors for managers
-            # and administrators
+            # and administrators, and the auditor tier's
             "manager_min_aal": 1,
             "admin_min_aal": 1,
+            "auditor_min_aal": 1,
         },
         "password": {
             "min_length": 16,
