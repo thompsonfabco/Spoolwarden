@@ -7,10 +7,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+import shutil
+import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import fk_pg
 import pytest
 
 from filament_kit.enterprise.store import remote, render
@@ -377,12 +381,71 @@ def test_ctx_has_honours_the_restricted_flag_and_the_write_floor(pg_role_conn):
             assert cur.fetchone() == (False, False)          # restricted: no function at all
 
 
+def test_administrator_reads_follow_the_built_in_role_not_admin_class(pg_role_conn):
+    """R11 addendum 3: ctx.is_admin and v_admin follow the built-in administrator role (or an admin-level setup-code
+    context), not admin-class. A role with only system.logs RW (admin-class) reads no other account or session; a
+    custom manager of enterprise.users still reads the accounts through v_manager; the built-in administrator and an
+    admin-level setup code read everything."""
+    owner = pg_role_conn("sw_owner")
+    grant = secrets.token_bytes(32)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur)
+            _seed_role(cur, "logs_rw", {"system.logs": 2})
+            _seed_role(cur, "user_mgr", {"enterprise.users": 2})
+            cur.execute("SELECT admin_class FROM policy.role WHERE id = 'logs_rw'")
+            assert cur.fetchone() == (True,)                   # admin-class, yet no administrator reads
+            others = {_seed_user(cur, f"other{i}", "operator") for i in range(3)}
+            for uid in others:
+                _seed_session(cur, uid)
+            uid_logs = _seed_user(cur, "logs", "logs_rw")
+            tok_logs = _seed_session(cur, uid_logs)
+            tok_mgr = _seed_session(cur, _seed_user(cur, "mgr", "user_mgr"))
+            uid_adm = _seed_user(cur, "boss", "administrator")
+            tok_adm = _seed_session(cur, uid_adm)
+            cur.execute(
+                "INSERT INTO auth.code_grant (ref_hash, client, admin_level, created_at, expires_at) "
+                "VALUES (%s, 'hub', true, now(), now() + interval '45 seconds')",
+                (_sha256(grant),),
+            )
+
+    def reads(cur):
+        cur.execute("SELECT ctx.is_admin()")
+        admin = cur.fetchone()[0]
+        cur.execute("SELECT id FROM v_admin.app_user")
+        adm_users = {r[0] for r in cur.fetchall()}
+        cur.execute("SELECT user_id FROM v_admin.session")
+        adm_sessions = {r[0] for r in cur.fetchall()}
+        cur.execute("SELECT id FROM v_manager.app_user")
+        mgr_users = {r[0] for r in cur.fetchall()}
+        return admin, adm_users, adm_sessions, mgr_users
+
+    svc_r = pg_role_conn("sw_service_r")
+    with svc_r.transaction():
+        with svc_r.cursor() as cur:
+            cur.execute("SELECT ctx.begin_user(%s)", (tok_logs,))
+            admin, adm_users, adm_sessions, mgr_users = reads(cur)
+            assert (admin, adm_users, adm_sessions, mgr_users) == (False, set(), set(), set())
+            cur.execute("SELECT ctx.begin_user(%s)", (tok_mgr,))
+            admin, adm_users, adm_sessions, mgr_users = reads(cur)
+            assert admin is False and adm_users == set() and adm_sessions == set()
+            assert others <= mgr_users and uid_adm not in mgr_users    # delegated user management
+            cur.execute("SELECT ctx.begin_user(%s)", (tok_adm,))
+            admin, adm_users, adm_sessions, mgr_users = reads(cur)
+            assert admin is True and others | {uid_logs, uid_adm} <= adm_users and others <= adm_sessions
+            cur.execute("SELECT ctx.begin_setup_code(%s)", (grant,))
+            admin, adm_users, adm_sessions, mgr_users = reads(cur)
+            assert admin is True and others | {uid_logs, uid_adm} <= adm_users and others <= adm_sessions
+
+
 # ---------------------------------------------------------------- the context MAC is bound to the transaction
 
 
-def test_context_mac_covers_this_transactions_virtual_id(pg_role_conn):
-    """The MAC covers the transaction's virtual id: a context signed over the stored text alone (what a context saved in
-    another transaction that started in the same microsecond carries) is refused."""
+def test_context_mac_covers_this_transactions_id(pg_role_conn):
+    """RF-080: the MAC covers the transaction's id (assigned by the opener, also in a read-only transaction): a context
+    signed over the stored text alone (what a context saved in another transaction that started in the same
+    microsecond carries), or over another transaction's id, is refused; one saved in this transaction and replayed in
+    the next is refused."""
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
         with owner.cursor() as cur:
@@ -403,19 +466,22 @@ def test_context_mac_covers_this_transactions_virtual_id(pg_role_conn):
             parts = cur.fetchone()[0].split("|")
             assert len(parts) == 13
             body = "|".join(parts[:12])
-            cur.execute(
-                "SELECT virtualxid FROM pg_catalog.pg_locks "
-                "WHERE locktype = 'virtualxid' AND pid = pg_backend_pid() AND mode = 'ExclusiveLock' AND granted"
-            )
-            vxid = cur.fetchone()[0]
-            assert parts[12] == mac(body + "|" + vxid)
-            for forged in (mac(body), mac(body + "|" + "999/1")):
+            cur.execute("SELECT current_setting('transaction_read_only'), pg_current_xact_id_if_assigned()::text")
+            read_only, xid = cur.fetchone()
+            assert read_only == "on" and xid is not None
+            assert parts[12] == mac(body + "|" + xid)
+            for forged in (mac(body), mac(body + "|" + str(int(xid) - 1))):
                 cur.execute("SELECT set_config('app.ctx', %s, true)", (body + "|" + forged,))
                 cur.execute("SELECT ctx.kind()")
                 assert cur.fetchone() == (None,)
             cur.execute("SELECT set_config('app.ctx', %s, true)", ("|".join(parts),))
             cur.execute("SELECT ctx.kind()")
             assert cur.fetchone() == ("user",)
+    with svc_r.transaction():
+        with svc_r.cursor() as cur:
+            cur.execute("SELECT set_config('app.ctx', %s, true)", ("|".join(parts),))
+            cur.execute("SELECT ctx.kind()")
+            assert cur.fetchone() == (None,)
 
 
 # ---------------------------------------------------------------- the RLS gate checks every generated policy
@@ -490,10 +556,7 @@ def test_notify_is_bounded_and_its_function_form_closed(pg_role_conn, pg_cluster
     """NOTIFY takes no privilege: the cluster configuration bounds its queue (max_notify_queue_pages, PostgreSQL 17+),
     and pg_notify / pg_logical_emit_message are closed to login roles. A listener that never reads fills the bounded
     queue in about 8 MB, then NOTIFY is refused."""
-    import sys
-
     from filament_kit.enterprise.store import cluster as pg_conf
-    import fk_pg
 
     for role in _LOGIN_ROLES:
         conn = pg_role_conn(role)
@@ -504,25 +567,39 @@ def test_notify_is_bounded_and_its_function_form_closed(pg_role_conn, pg_cluster
     for major in (17, 18):
         assert "max_notify_queue_pages = 1024" in pg_conf.render_cluster_conf(major=major)
 
-    if pg_cluster.major < 17 or sys.platform.startswith("win") or pg_cluster.run_as:
-        pytest.skip("the queue bound needs PostgreSQL 17+ run as this user on Linux")
     import psycopg
 
-    data_dir = tmp_path / "pgdata"
-    sock = Path(__import__("tempfile").mkdtemp(prefix="fkpg-nq-"))
+    with psycopg.connect(pg_cluster.conninfo(), autocommit=True) as su:
+        known = su.execute("SELECT count(*) FROM pg_catalog.pg_settings WHERE name = 'max_notify_queue_pages'").fetchone()
+    if pg_cluster.major < 17:
+        assert known == (0,)          # PostgreSQL 16: no such bound exists (the documented residual); nothing to fill
+        return
+    assert known == (1,)
+
+    # a throwaway cluster with the rendered setting, started like fk_pg's own (TCP on Windows, a socket elsewhere)
+    is_windows = sys.platform.startswith("win")
+    data_root = fk_pg.pg_data_root("nq", tmp_path) if is_windows else Path(tempfile.mkdtemp(prefix="fkpg-nq-"))
+    sock = data_root if is_windows else Path(tempfile.mkdtemp(prefix="fkpg-nqs-"))
+    if pg_cluster.run_as:
+        for d in (data_root, sock):
+            fk_pg._chown_postgres(d)
+    data_dir = data_root / "pgdata"
     fk_pg._run_pg_cmd(
         [str(fk_pg._exe(pg_cluster.bin_dir, "initdb")), "-D", str(data_dir), "-U", "postgres", "--auth=trust",
          "--no-sync", "-E", "UTF8", "--locale=C"],
-        timeout=60, check=True,
+        run_as=pg_cluster.run_as, timeout=60, check=True,
     )
     conf = data_dir / "postgresql.conf"
     port = fk_pg._free_port()
     since = [f"{k} = {v}" for k, v, first in pg_conf.CLUSTER_CONFIG_SINCE if pg_cluster.major >= first]
+    listen = "'127.0.0.1'" if is_windows else "''"
+    sockets = "''" if is_windows else f"'{sock.as_posix()}'"
     with conf.open("a", encoding="utf-8") as fh:
-        fh.write(chr(10).join(["", f"port = {port}", "listen_addresses = ''", f"unix_socket_directories = '{sock}'",
-                            "fsync = off", *since, ""]))
+        fh.write(chr(10).join(["", f"port = {port}", f"listen_addresses = {listen}",
+                               f"unix_socket_directories = {sockets}", "fsync = off", *since, ""]))
     nq = fk_pg.PgCluster(socket_dir=sock, port=port, bin_dir=pg_cluster.bin_dir, major=pg_cluster.major,
-                         log_path=tmp_path / "nq.log", data_dir=data_dir)
+                         log_path=data_root / "nq.log", data_dir=data_dir,
+                         host="127.0.0.1" if is_windows else "", run_as=pg_cluster.run_as)
     nq = fk_pg._start_on_a_free_port(nq, conf)
     try:
         listener = psycopg.connect(nq.conninfo(), autocommit=True)
@@ -540,7 +617,7 @@ def test_notify_is_bounded_and_its_function_form_closed(pg_role_conn, pg_cluster
         sender.close()
     finally:
         nq.stop(mode="immediate", timeout=15)
-        import shutil
+        shutil.rmtree(data_root, ignore_errors=True)
         shutil.rmtree(sock, ignore_errors=True)
 
 
