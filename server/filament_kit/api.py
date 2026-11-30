@@ -2156,11 +2156,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         try:
             ch = await run_in_threadpool(_run)
         except HelperRefused as exc:
-            # the helper's refusal of the enrolment code keeps the route's own answers
-            if exc.status == 403 and not exc.code and exc.extra.get("field") == "enrol_code":
-                if not enrol_code.strip():
-                    return _err(403, "enrol_code_required", "an enrolment code from an administrator is required")
-                return _err(403, "invalid_enrol_code", "invalid or expired enrolment code")
+            # the helper's refusal of the enrolment code keeps the route's own answers (no `code` key in the body)
+            if exc.status == 403 and exc.code in ("enrol_code_required", "invalid_enrol_code"):
+                return _err(403, exc.code, exc.error)
             return _map_factor_exception(exc)
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
@@ -2210,7 +2208,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         try:
             await run_in_threadpool(_run)
         except HelperRefused as exc:
-            # the helper's refusal of the code (or of a pending enrolment gone after its failures) is a wrong code
+            # the helper answers a wrong code `invalid_mfa_code`; a pending enrolment gone after its failures (no
+            # code) reads the same
             if exc.status == 400 and not exc.code:
                 return _err(400, "invalid_mfa_code", "invalid TOTP verification code", code="invalid_mfa_code")
             return _map_factor_exception(exc)

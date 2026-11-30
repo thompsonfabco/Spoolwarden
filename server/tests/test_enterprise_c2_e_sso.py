@@ -809,14 +809,16 @@ def _ipv6_lan_saml():
 
 
 def test_f086_twenty_starts_from_one_ipv6_address_keep_a_neighbours_login():
-    """Reviewer B's case: before, the whole /64 was one client and the neighbour's pending login was evicted."""
+    """Reviewer B's case: before, the whole /64 was one client and the neighbour's pending login was evicted. The
+    store refuses an address past its cap rather than evicting anyone's (storage design, the pending caps)."""
     _ipv6_lan_saml()
     victim = _client("fd00:1::1")
     assert victim.get("/auth/saml/login", follow_redirects=False).status_code == 302
     victim_id = victim.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
     attacker = _client("fd00:1::2")
-    for _ in range(saml_auth.MAX_PENDING_PER_CLIENT + 5):
-        assert attacker.get("/auth/saml/login", follow_redirects=False).status_code == 302
+    for n in range(saml_auth.MAX_PENDING_PER_CLIENT + 5):
+        want = 302 if n < saml_auth.MAX_PENDING_PER_CLIENT else 429
+        assert attacker.get("/auth/saml/login", follow_redirects=False).status_code == want
     assert saml_auth._consume_request_id(victim_id, time.time()) is True
 
 
@@ -835,7 +837,11 @@ def test_f086_the_pkce_and_oidc_stores_key_on_the_address_too(monkeypatch):
     now = time.time()
     oidc_auth._store_flow("victim", "n", "v", "r", now, "fd00:1::1")
     for n in range(oidc_auth.MAX_PENDING_PER_CLIENT + 5):
-        oidc_auth._store_flow(f"a{n}", "n", "v", "r", now + n * 1e-3, "fd00:1::2")
+        if n < oidc_auth.MAX_PENDING_PER_CLIENT:
+            oidc_auth._store_flow(f"a{n}", "n", "v", "r", now + n * 1e-3, "fd00:1::2")
+        else:                                                    # refused past the cap, never evicting
+            with pytest.raises(oidc_auth.PendingLimit):
+                oidc_auth._store_flow(f"a{n}", "n", "v", "r", now + n * 1e-3, "fd00:1::2")
     assert oidc_auth._pop_flow("victim", now) is not None
 
 
@@ -1349,8 +1355,8 @@ def test_r2_f120_a6_claim_from_the_page_and_the_command_line(monkeypatch):
     assert r.status_code == 403
     r = _signed_in(_client(helper=_helper_call), boss).post("/setup/api/enterprise/ldap/claim", headers=ORIGIN,
                                                             json={"from_host": "dir.example.test"})
-    # the root helper re-keys the accounts and names them by id (helper op `enterprise_ldap_claim` -> `claimed_ids`)
-    assert r.status_code == 200 and r.json()["claimed"] == [a["id"]], r.text
+    # the root helper re-keys the accounts by id; the page names them by username, as the command line does
+    assert r.status_code == 200 and r.json()["claimed"] == ["kim"], r.text
     assert users.get_user(a["id"])["external_id"] == f"ldap:dc2.example.test|{KIM_DN}"
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     assert cli._main(["enterprise", "ldap-claim", "ldaps://old3.example.test:636", "--yes"]) == 0

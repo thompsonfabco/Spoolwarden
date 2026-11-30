@@ -503,7 +503,8 @@ def test_event_store_security_hash_chain_interleaved_and_audit_isolation():
 
 
 def test_event_store_conditions_carry_and_write_many_dedup():
-    """Conditions use 'raised'/'cleared', carry() advances high-water IDs, and write_many deduplicates."""
+    """Conditions use 'raised'/'cleared', carry() advances the file store's high-water IDs, and write_many
+    deduplicates."""
     store = events.store()
     ts = datetime(2026, 11, 29, 12, 10, 0, tzinfo=timezone.utc)
 
@@ -539,8 +540,18 @@ def test_event_store_conditions_carry_and_write_many_dedup():
     second_ids = store.write_many([item])
     assert first_ids == second_ids
 
-    # carry() moves the high-water mark so future IDs continue strictly above it.
-    store.carry(500)
-    after = store.write("hub.started", {"type": "hub", "id": "hub"}, {"type": "hub"}, {"version": "1.0.1"}, now=ts)
-    assert after["id"] > 500
-    assert store.last_id() == after["id"]
+    # Storage design section 3.4: carry() is a file-store operation. The file store moves its high-water mark so
+    # its ids continue strictly above it; the PostgreSQL store takes its ids from audit.chain_head, so a carried
+    # id raises the file store's mark (the ids after a disable) and leaves the database's sequence as it was.
+    if isinstance(store, events.PgEventStore):
+        before = store.last_id()
+        store.carry(500)
+        after = store.write("hub.started", {"type": "hub", "id": "hub"}, {"type": "hub"}, {"version": "1.0.1"}, now=ts)
+        assert after["id"] == before + 1
+        assert store.last_id() == after["id"]
+        assert events.EventStore().last_id() >= 500
+    else:
+        store.carry(500)
+        after = store.write("hub.started", {"type": "hub", "id": "hub"}, {"type": "hub"}, {"version": "1.0.1"}, now=ts)
+        assert after["id"] > 500
+        assert store.last_id() == after["id"]
