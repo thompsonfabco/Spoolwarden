@@ -310,9 +310,13 @@ def test_f121_create_as_disabled_is_one_write(monkeypatch):
 
 def test_f121_a_restart_or_job_that_does_not_go_through_is_a_stored_event(monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD")
+    real_run = subprocess.run
 
     def slow(*a, **kw):
-        raise subprocess.TimeoutExpired(a[0], 30)
+        cmd = a[0] if a else kw.get("args")
+        if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]).endswith("systemctl"):
+            raise subprocess.TimeoutExpired(cmd, 30)
+        return real_run(*a, **kw)           # anything else (the test cluster's pg_ctl at teardown) runs as before
 
     monkeypatch.setattr(subprocess, "run", slow)
     setup_helper._REPLY_EVENTS.clear()
@@ -365,7 +369,8 @@ def _next_code(secret: str) -> str:
     return mfa.totp_code(secret, time.time() + 30)
 
 
-def _password_only_session(username: str, password: str) -> tuple[str, dict]:
+def _password_only_mint(username: str, password: str) -> dict:
+    """The helper's answer to minting a local session on the password alone."""
     ref = secrets.token_urlsafe(24)
     r = _call(
         "enterprise_factor_verify",
@@ -383,21 +388,30 @@ def _password_only_session(username: str, password: str) -> tuple[str, dict]:
         client_ip="127.0.0.1",
         user_agent="pytest",
     )
+    return m
+
+
+def _password_only_session(username: str, password: str) -> tuple[str, dict]:
+    m = _password_only_mint(username, password)
     assert m.get("ok"), m
     return m["token"], m
 
 
+def _assert_password_alone_mints_nothing(username: str, password: str) -> None:
+    """An account holding a second factor gets no session on the password alone: an AAL-1 record of it would be
+    refused at every use (storage design 5.2.1), so the helper refuses to mint it (no token, no seal)."""
+    m = _password_only_mint(username, password)
+    assert m.get("ok") is False and m["status"] == 403 and m.get("code") == "mfa_required", m
+    assert not m.get("token") and not m.get("sealed")
+
+
 def test_f066_password_alone_seals_nothing_for_an_enrolled_administrator():
-    """Right password, no second factor: session is AAL 1 and unsealed; helper refuses privileged ops."""
+    """Right password, no second factor: no session and no seal; with no session the helper refuses privileged ops."""
     _enrolled_admin()
-    tok, minted = _password_only_session("boss", ADMIN_PW)
-    assert minted.get("sealed") is False
-    sess = sessions.validate_session(tok, touch=False)
-    assert sess is None or not sess.get("sealed")
+    _assert_password_alone_mints_nothing("boss", ADMIN_PW)
     with pytest.raises(setup_helper.Refused):
-        setup_helper._access({"op": "enterprise_role_op", "action": "list", "enterprise_session": tok,
-                              "client": "loopback"})
-    r = _call("enterprise_policy_set", tok, toggles={"mfa_require_admins": False})
+        setup_helper._access({"op": "enterprise_role_op", "action": "list", "client": "loopback"})
+    r = _call("enterprise_policy_set", toggles={"mfa_require_admins": False})
     assert r.get("ok") is False
     assert policy.get_toggles()["mfa_require_admins"] is True
 
@@ -903,10 +917,9 @@ def test_r1_a1_service_user_cannot_read_seed_or_mint_local_seal(pg_role_conn):
         with pytest.raises(Exception):
             sw.execute("INSERT INTO auth.session_seal (session_id, aal, factor_count) VALUES ('ses_fake', 2, 2)")
         sw.rollback()
-    # Password-only local session is never sealed
-    tok, minted = _password_only_session("boss", ADMIN_PW)
-    assert minted.get("sealed") is False
-    p = _call("enterprise_policy_set", tok, toggles={"mfa_require_admins": False})
+    # Password-only local session is never minted, so never sealed
+    _assert_password_alone_mints_nothing("boss", ADMIN_PW)
+    p = _call("enterprise_policy_set", toggles={"mfa_require_admins": False})
     assert p.get("ok") is False
 
 
