@@ -190,7 +190,7 @@
   "settings_updates_unchecked": "App {app_version}",
   "settings_app_security_this_phone": "Dieses Telefon",
   "settings_app_security_update_check": "Selbstständig nach App-Updates suchen",
-  "settings_app_security_update_check_help": "Die App prüft einmal täglich; ist die Option aus, prüft sie nur, wenn Sie auf „Nach Updates suchen“ tippen.",
+  "settings_app_security_update_check_help": "Die App prüft beim Start, wenn sie den Hub wieder erreicht, und einmal täglich; ist die Option aus, prüft sie nur, wenn Sie auf „Nach Updates suchen“ tippen.",
   "settings_app_security_update_github": "GitHub verwenden, wenn der Hub nicht antwortet",
   "settings_app_security_update_github_help": "Aus: Die App bezieht Updates nur von Ihrem Hub und kontaktiert nie GitHub.",
   "settings_licences_line": "{product} ist freie Software unter GPL-3.0-or-later und wird ohne Gewährleistung bereitgestellt.",

@@ -64,8 +64,8 @@ These rows are kept on that phone only and need no setup code.
   address** (on). Pairing by address then shows the Hub's certificate fingerprint for you to compare first. Turning it
   off asks first, and the row then shows that it needs a look.
 - **Settings**, **App updates**:
-  - **Look for app updates by itself** (on). The app looks once a day. Off: it looks only when you tap **Check for
-    updates**.
+  - **Look for app updates by itself** (on). The app looks when it starts, when it reaches the Hub again and once a
+    day. Off: it looks only when you tap **Check for updates**.
   - **Use GitHub when the Hub can't answer** (on). Off: the app gets updates only from your Hub and never contacts
     GitHub.
 

@@ -194,7 +194,7 @@
   "settings_updates_unchecked": "Приложение {app_version}",
   "settings_app_security_this_phone": "Этот телефон",
   "settings_app_security_update_check": "Самостоятельно искать обновления приложения",
-  "settings_app_security_update_check_help": "Приложение проверяет раз в день; если выключено, проверка идёт только по нажатию «Проверить обновления».",
+  "settings_app_security_update_check_help": "Приложение проверяет при запуске, при новом подключении к хабу и раз в день; если выключено, проверка идёт только по нажатию «Проверить обновления».",
   "settings_app_security_update_github": "Использовать GitHub, если хаб не отвечает",
   "settings_app_security_update_github_help": "Выкл.: приложение получает обновления только от вашего хаба и никогда не обращается к GitHub.",
   "settings_licences_line": "{product} — свободное ПО под лицензией GPL-3.0-or-later. Поставляется без каких-либо гарантий.",

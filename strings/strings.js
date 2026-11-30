@@ -185,7 +185,7 @@ window.SW_TEXT = Object.freeze({
   "settings_updates_unchecked": "App {app_version}",
   "settings_app_security_this_phone": "This phone",
   "settings_app_security_update_check": "Look for app updates by itself",
-  "settings_app_security_update_check_help": "The app checks once a day; off, it checks only when you tap Check for updates.",
+  "settings_app_security_update_check_help": "The app checks when it starts, when it reaches the Hub again and once a day; off, it checks only when you tap Check for updates.",
   "settings_app_security_update_github": "Use GitHub when the Hub can't answer",
   "settings_app_security_update_github_help": "Off: the app gets updates only from your Hub and never contacts GitHub.",
   "settings_licences_line": "Spoolwarden is free software under GPL-3.0-or-later. It comes with no warranty.",
