@@ -5416,7 +5416,8 @@ def _enterprise_approver_check(req: dict) -> dict:
     return {"approver": ok}
 
 
-_LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id")
+_LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id",
+                     "disabled_by", "admin_class")
 
 
 def _enterprise_ldap_sync_op(req: dict) -> dict:
@@ -5442,10 +5443,11 @@ def _enterprise_ldap_sync_op(req: dict) -> dict:
         for ch in changes:
             groups = ch.get("groups")
             if (not isinstance(ch.get("user_id"), str)
-                    or (ch.get("deactivate") is not True and not (isinstance(groups, list)
-                                                                 and all(isinstance(g, str) for g in groups)))):
-                raise Refused(400, "each change is {user_id, deactivate: true} or {user_id, groups: [...]}",
-                              field="changes")
+                    or ch.get("reason") not in (None, "disabled")
+                    or (ch.get("deactivate") is not True and ch.get("reactivate") is not True
+                        and not (isinstance(groups, list) and all(isinstance(g, str) for g in groups)))):
+                raise Refused(400, "each change is {user_id, deactivate: true}, {user_id, reactivate: true} or "
+                                   "{user_id, groups: [...]}", field="changes")
         return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes)}
     raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
 
@@ -5522,6 +5524,8 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
                "enterprise_sso_status",           # one boolean: is a SCIM token set (asked on every SSO page load)
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
+# the ones of the base install; every other one is Enterprise's and is refused while the module is off
+BASE_NO_CODE_OPS = ("trust_status", "backup_last")
 
 
 def _with_events(reply: dict) -> dict:
@@ -5672,6 +5676,9 @@ def _handle(req) -> dict:
         with demo.real_paths():
             if op not in NO_CODE_OPS:
                 _access(req)
+            elif op not in BASE_NO_CODE_OPS and not _is_enterprise_request():
+                # an Enterprise op without the code: with the module off it never reaches the store
+                raise Refused(409, "the Enterprise Feature is off")
             if op in LOCKED_OPS:
                 with _job_lock():
                     reply = {"ok": True, "status": 200, **OPS[op](req)}

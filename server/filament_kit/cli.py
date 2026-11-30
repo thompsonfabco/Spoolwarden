@@ -6690,8 +6690,10 @@ def _cmd_enterprise_core(args) -> int:
                                                                f"{res['gone']}/{res['checked']}"})
         output.emit(res)
         if res["stopped"]:
-            output.result(f"LDAP sync: {res['gone']} of {res['checked']} entries are gone, more than the guard allows; "
-                          "nobody was removed. Check the directory, then run with --confirm.")
+            output.result(f"LDAP sync: {res['gone']} gone, {res['disabled']} disabled by the directory and "
+                          f"{res['role_changes']} role changes of {res['checked']} accounts; "
+                          f"{len(res['held_ids'])} of these changes are more than the guard allows and were not "
+                          "made. Check the directory, then run with --confirm.")
         else:
             output.result(f"LDAP sync: {res['checked']} checked, {res['removed']} removed, {res['disabled']} disabled "
                           "by the directory.")

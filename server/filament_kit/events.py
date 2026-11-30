@@ -1148,15 +1148,29 @@ class EventStore:
 _pg_cond = threading.Condition()
 
 
+_USE_PG_LAST: list[bool] = []      # this process's last answer, kept for a settings read that fails
+
+
 def _use_pg() -> bool:
-    """True when the Enterprise module is enabled (and demo mode is off), dispatching `events.store()` to PG."""
+    """True when the Enterprise module is enabled (and demo mode is off), dispatching `events.store()` to PG.
+
+    A settings read that fails never sends an event to the file store by itself (a security event would leave the
+    chain): the process keeps the store it last found; a process that never read them uses the file store only when no
+    Enterprise database is configured (the base install), and otherwise refuses the event."""
     if demo.is_on():
         return False
+    from . import modules
     try:
-        from . import modules
-        return "enterprise" in modules.enabled(config.load())
-    except Exception:  # noqa: BLE001
-        return False
+        on = "enterprise" in modules.enabled(config.load())
+    except Exception as exc:  # noqa: BLE001 - any failure to read the settings
+        if _USE_PG_LAST:
+            log.warning("the settings could not be read (%s); events stay in the store this process used", exc)
+            return _USE_PG_LAST[-1]
+        if not (config.paths().etc / "enterprise" / "database.xml").exists():
+            return False
+        raise EventError(f"the settings could not be read ({exc}), so the event store is not known") from exc
+    _USE_PG_LAST[:] = [on]
+    return on
 
 
 def _fmt_pg_at(dt: datetime) -> str:

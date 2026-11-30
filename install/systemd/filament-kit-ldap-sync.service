@@ -26,3 +26,8 @@ LockPersonality=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
 LimitCORE=0
+# enterprise egress (I8) as the kit service: loopback (the database socket needs none) and the home network; the
+# directory's own addresses, and a remote database's pinned one, come from the drop-in apply writes from the policy
+# (filament-kit-ldap-sync.service.d/20-enterprise-egress.conf), never every address
+IPAddressDeny=any
+IPAddressAllow=localhost 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fe80::/10 fc00::/7

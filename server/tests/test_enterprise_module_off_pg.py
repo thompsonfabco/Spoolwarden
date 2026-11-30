@@ -3,10 +3,14 @@
 Proves that when the Enterprise module is OFF:
 1. A clean subprocess starting the Starlette app, serving `/api/hub` and `/api/info`, and running a
    scheduler/events pass never imports `psycopg`, `psycopg_pool`, or `jwt`.
-2. When a PostgreSQL test cluster is running, `pg_stat_activity` shows zero `spoolwarden-*` connections
-   opened by the Module-OFF subprocess.
-3. `apply.plan(...)` emits zero PostgreSQL apt packages, zero `enterprise_db` actions, zero PG systemd
-   drop-ins (`40-enterprise-db.conf`, `41-enterprise-db-remote.conf`), and zero `filament-kit-db-maint.timer`.
+2. With the module turned off after use (the key `enterprise: false`, a `database.xml` naming a live PostgreSQL test
+   cluster), a subprocess serving the kit API and the setup page, writing events, running the Enterprise scheduler's
+   pass and the `modules apply` steps of its plan connects to nothing: no socket reaches the cluster, and
+   `pg_stat_activity` shows zero `spoolwarden-*` connections.
+3. `apply.plan(...)` of a never-configured module emits zero PostgreSQL apt packages, zero `enterprise_db` actions,
+   zero PG systemd drop-ins (`40-enterprise-db.conf`, `41-enterprise-db-remote.conf`), and zero
+   `filament-kit-db-maint.timer`; with the explicit `enterprise: false` its one `enterprise_db off` step carries
+   nothing after the apply that turned the module off.
 4. The base-install `setup_helper.store_reply_events` / `ReplySink` path stays completely intact and
    writes helper events into the base-install XML file store without touching PostgreSQL.
 """
@@ -90,12 +94,15 @@ print(json.dumps(out))
 
 
 def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cluster):
-    """With a PostgreSQL cluster live, a Module-OFF Hub subprocess opens zero `spoolwarden-*` connections."""
+    """With a PostgreSQL cluster live and named by database.xml (the module was on once), a Module-OFF subprocess
+    opens zero connections to it, whatever it serves or runs."""
     import psycopg
+    from fk_pg import write_database_xml
 
     for name in ("etc", "state", "opt", "backups"):
         (tmp_path / name).mkdir(exist_ok=True)
     pairing.make_cert("fkhost", [], tmp_path / "etc")
+    write_database_xml(tmp_path / "etc", pg_cluster, "postgres")
 
     env = dict(os.environ)
     env["FK_ETC"] = str(tmp_path / "etc")
@@ -105,20 +112,41 @@ def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cl
     env["FK_NO_SYSTEMD"] = "1"
     env["PYTHONPATH"] = str(SERVER_DIR) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
 
+    env["FK_TEST_APPLY_ROOT"] = str(tmp_path / "root")
+    # libpq connects below Python's socket layer, so the proof is that its driver is never loaded: with no psycopg
+    # in the process, nothing in it can have connected to the cluster that database.xml names
     script = r"""
-import sys
+import json, os, sys
+from pathlib import Path
 from starlette.testclient import TestClient
-from filament_kit import api, config, events, pairing
+from filament_kit import api, apply, config, events, pairing, setup_helper, setup_page
+from filament_kit.enterprise import scheduler
 config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
 tok = pairing.redeem_code(pairing.issue("test-hub").code)
 c = TestClient(api.create_app())
 assert c.get("/api/hub", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
 assert c.get("/api/info").json()["enterprise"]["enabled"] is False
+page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
+from starlette.applications import Starlette
+s = TestClient(Starlette(routes=page.routes()), base_url="https://workshop-hub:8710")
+assert s.get("/setup").status_code < 500
 events.write("hub.started", {"type": "hub"}, {"type": "hub"})
+assert scheduler.run_once() == {"skipped": "module_off"}
 assert "psycopg" not in sys.modules
+ex = apply._Exec(lambda cmd: None, Path("."), Path(os.environ["FK_TEST_APPLY_ROOT"]))
+ex.dry = False
+steps = [a for a in apply.plan(config.load()) if a.kind in ("enterprise_db", "enterprise_egress_dropin")]
+assert ("enterprise_db", "off") in [(a.kind, a.arg) for a in steps], steps
+for _ in range(2):
+    for a in steps:
+        apply._step(ex, a)
+print(json.dumps({"psycopg_loaded": sorted(m for m in sys.modules
+                                            if m.split(".")[0] in ("psycopg", "psycopg_c", "psycopg_binary"))}))
 """
-    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    (tmp_path / "root").mkdir(exist_ok=True)
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip().splitlines()[-1])["psycopg_loaded"] == [], proc.stdout
 
     conninfo = f"host={pg_cluster.connect_host} port={pg_cluster.port} user=postgres dbname=postgres"
     with psycopg.connect(conninfo) as conn:
@@ -148,6 +176,30 @@ def test_module_off_apply_plan_has_zero_pg_actions_packages_or_units(tmp_path, m
         assert "filament-kit-db-maint" not in combined, f"unexpected db-maint timer when Enterprise OFF: {a}"
         assert "40-enterprise-db" not in combined, f"unexpected PG drop-in when Enterprise OFF: {a}"
         assert "41-enterprise-db-remote" not in combined, f"unexpected remote PG drop-in when Enterprise OFF: {a}"
+
+
+def test_module_off_explicit_false_key_plans_one_off_step_that_carries_nothing_later(tmp_path, monkeypatch):
+    """`enterprise: false` (turned off once) keeps one `enterprise_db off` step in every plan; only the apply that
+    turned the module off (its database drop-ins still there) carries the events."""
+    from filament_kit.enterprise.store import cluster
+    for name in ("etc", "state", "opt"):
+        d = tmp_path / name
+        d.mkdir(exist_ok=True)
+        monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "spoolman": True, "enterprise": False}})
+    (tmp_path / "etc" / "enterprise").mkdir()
+    (tmp_path / "etc" / "enterprise" / "database.xml").write_text('<enterprise-database version="1"/>\n',
+                                                                    encoding="utf-8")
+    actions = apply.plan(config.load())
+    assert [(a.kind, a.arg) for a in actions if a.kind == "enterprise_db"] == [("enterprise_db", "off")]
+    carried: list[int] = []
+    monkeypatch.setattr(cluster, "carry_events_to_files", lambda **kw: carried.append(1) or 0)
+    monkeypatch.setattr(cluster, "cluster_info", lambda **kw: None)
+    ex = apply._Exec(lambda cmd: None, tmp_path, tmp_path / "root")
+    ex.dry = False
+    apply._enterprise_db(ex, "off")
+    assert carried == []
 
 
 def test_module_off_store_reply_events_remains_intact(tmp_path, monkeypatch):

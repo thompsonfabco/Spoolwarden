@@ -532,8 +532,8 @@ def test_scheduler_treats_reused_username_as_removed(monkeypatch):
     assert sessions.validate_session(tok) is None
 
 
-@pytest.mark.parametrize("attrs", [{"nsAccountLock": ["TRUE"]}, {"pwdAccountLockedTime": ["20261129010000Z"]},
-                                   {"userAccountControl": ["514"]}])
+@pytest.mark.parametrize("attrs", [{"nsAccountLock": ["TRUE"]}, {"pwdAccountLockedTime": ["000001010000Z"]},
+                                   {"pwdAccountLockedTime": ["29991129010000Z"]}, {"userAccountControl": ["514"]}])
 def test_ldap_sync_sees_disabled_accounts_on_non_ad_directories(monkeypatch, attrs):
     _fake_ldap3(monkeypatch, [_Entry("uid=lee,dc=example,dc=test", {"memberOf": [], **attrs})])
     res = ldap_auth.sync_user_status("lee", _LDAP_CFG)

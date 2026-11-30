@@ -211,7 +211,15 @@ def test_config_audit_module_off_uses_public_policy_and_skips_when_enterprise_of
     )
     cfg2 = config.load()
     cfg2["modules"]["enterprise"] = False
+    # no database.xml: nothing can be forwarding, and nothing may open the store
     config.save(cfg2)
+    assert called == {"pub": 0, "siem": 0}
+
+    from filament_kit.enterprise.store import conninfo
+    conninfo.database_xml_path().parent.mkdir(parents=True, exist_ok=True)
+    conninfo.database_xml_path().write_text('<enterprise-database version="1"/>\n', encoding="utf-8")
+    config.save(cfg)                                  # Enterprise on again
+    config.save(cfg2)                                 # and off: the one notice, read through the public policy
     assert called["pub"] == 1
     assert called["siem"] == 1
 
