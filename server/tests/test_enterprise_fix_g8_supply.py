@@ -727,6 +727,8 @@ def test_the_egress_proxy_is_a_policy_field_checked_and_kept(pg_store):
 
 def test_a_saved_change_of_the_endpoints_starts_the_apply_that_rewrites_the_drop_in(env, pg_store):  # noqa: F811
     applied = env
+    # a new policy keeps administrators local, and a save needs a local administrator for that
+    users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     setup_helper._enterprise_policy_set({"toggles": {"ldap_sso": True}, "ldap": {"url": "ldaps://10.1.2.3"}})
     assert applied == [True]
     setup_helper._enterprise_policy_set({"sessions": {"browser_idle_s": 3600}})

@@ -612,7 +612,7 @@ def test_pg_policy_roles_users_sessions_secrets_forwarded_sa_acme_cutover(pg_sto
     policy.save_policy(_pol(toggles={"local_accounts": True, "multiuser_login": False}), actor_type="cli")
     loaded = policy.load_policy()
     assert loaded["toggles"]["local_accounts"] is True
-    assert loaded["toggles"]["admins_local_only"] is False
+    assert loaded["toggles"]["admins_local_only"] is True       # a new policy keeps administrators local
     pub = policy.public_policy()
     assert pub.version >= 1
     assert "local_accounts" in pub.toggles_on

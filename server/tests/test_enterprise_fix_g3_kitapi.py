@@ -519,6 +519,8 @@ def test_the_devices_policy_section_round_trips_and_refuses_a_bad_role_id():
 
 def test_the_setup_page_saves_the_devices_section_through_the_helper(monkeypatch):
     monkeypatch.setattr(setup_helper, "_emit_enterprise_event", lambda *a, **k: None)
+    # a new policy keeps administrators local, and a save needs a local administrator for that
+    users.create_user("boss", "administrator", password=ADMIN_PW)
     saved = setup_helper._enterprise_policy_set({"devices": {"legacy_role": "viewer"}})
     assert saved["policy"]["devices"]["legacy_role"] == "viewer"
     assert policy.load_policy()["devices"]["legacy_role"] == "viewer"

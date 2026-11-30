@@ -78,6 +78,7 @@ def test_scim_deactivating_the_only_sso_admin_raises_the_alarm_under_the_default
 
 def test_policy_turning_local_accounts_off_with_only_a_local_admin_is_refused_under_the_default_fallback():
     users.create_user("boss", "administrator", password=ADMIN_PW)
+    _sso_admins_allowed()           # the policy below has an SSO login path only
     pol = _local_off_saml_on()
     with pytest.raises(policy.PolicyError, match="no active administrator can sign in"):
         policy.validate_policy_change(pol, users.list_users())

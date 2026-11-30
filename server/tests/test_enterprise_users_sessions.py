@@ -283,7 +283,7 @@ def test_api_info_enterprise_block_on_and_off(sm):
     assert r.json()["enterprise"] == {
         "enabled": True,
         "login_required": False,
-        "admins_local_only": False,
+        "admins_local_only": True,          # on for a new policy
         "methods": ["local"],
     }
 
