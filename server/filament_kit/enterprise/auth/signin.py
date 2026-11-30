@@ -1764,6 +1764,11 @@ def exchange_pkce(
         return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
 
 
+_FEDERATED_PKCE_KEYS = frozenset(
+    {"auth_method", "amr", "idp_acr", "auth_time", "saml_name_id", "saml_session_index", "oidc_sid"}
+)
+
+
 def create_pkce_handoff(
     user: dict[str, Any],
     *,
@@ -1808,13 +1813,16 @@ def create_pkce_handoff(
 
     from .. import sessions as ent_sessions
 
+    # the federated code carries what the sign-in proved (method, amr, the provider's acr, time, logout binding);
+    # api.pkce_put_federated sets its assurance itself (aal 1), so a caller's aal or mfa flag never reaches it
+    fed_kw = {k: v for k, v in kw.items() if k in _FEDERATED_PKCE_KEYS}
     try:
         return ent_sessions.create_federated_pkce_code(
             user,
             client_type,
             code_challenge,
             redirect_uri,
-            **kw,
+            **fed_kw,
         )
     except ent_sessions.SessionError as exc:
         raise FactorError(str(exc), code="bad_request", http_status=400) from exc
