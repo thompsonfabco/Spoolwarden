@@ -14,12 +14,14 @@ const SET_GROUPS = [
   ["label-reader", "settings_group_label_reader", "camera", groupLabelReader, "general"],
   ["backups", "settings_group_backups", "download", (d) => backupsGroup(d), null],
   ["network", "settings_group_network", "plug", groupNetwork, "general"],
-  ["passphrase", "settings_group_passphrase", "lock", groupPassphrase, null],
+  ["security", "settings_group_security", "lock", groupSecurity, "security"],     // the Web passphrase is in it now
   ["catalog", "settings_group_catalog", "tag", groupCatalog, "library"],
   ["voice", "settings_group_voice", "scale", (d) => voiceGroup(d), "general"],   // setup_voice.js
 ];
 const SET_KEY = Object.fromEntries(SET_GROUPS.map((g) => [g[0], g[1]]));
 const SET_ICON = Object.fromEntries(SET_GROUPS.map((g) => [g[0], g[2]]));
+// the address of a group that went into another one opens that one
+const SET_MOVED = { passphrase: "security" };
 
 const SET_STUB = {
   settings_reader_cert_fp: "Certificate fingerprint",
@@ -87,7 +89,7 @@ const setT = (key, vars) => {
 
 let setEl = null;                 // the section's region, kept while Settings stays open
 let setGeneral = null;            // the one read of settings/general
-const setSeen = { g: null, lib: null, st: null, al: null, cw: null };      // cw: the corrections waiting (setup_corrections.js)
+const setSeen = { g: null, lib: null, st: null, al: null, cw: null, tr: null };      // cw: the corrections waiting (setup_corrections.js); tr: GET trust
 let setHashMove = false;          // the address moved inside Settings: the groups are not read again
 let setScrollOn = false;
 const FRESH_MS = 5000;
@@ -99,6 +101,7 @@ const settingsGroupName = () => (setGroupId() ? SW.t(SET_KEY[setGroupId()]) : ""
 function setGroupId() {
   let id = "";
   try { id = decodeURIComponent(location.hash.slice(1).split("/")[1] || ""); } catch { /* a broken address opens the list */ }
+  id = SET_MOVED[id] || id;
   return SET_KEY[id] ? id : "";
 }
 
@@ -248,7 +251,7 @@ function settingsTab() {
     return setEl;
   }
   setGeneral = null;
-  setSeen.g = setSeen.lib = setSeen.st = setSeen.al = setSeen.cw = null;
+  setSeen.g = setSeen.lib = setSeen.st = setSeen.al = setSeen.cw = setSeen.tr = null;
   const link = ([id, key]) => h("li", {}, h("a", { class: "subnav__link", href: "#settings/" + id, "data-id": id, on: { click: jump } },
     SW.t(key), SW.status("needs_look", { small: true, cls: "subnav__dirty", text: SW.t("common_unsaved") })));
   const row = ([id, key]) => h("li", {}, h("a", { class: "settings__row", href: "#settings/" + id, "data-id": id },
@@ -294,6 +297,10 @@ function loadGroup(id, o = {}) {
       if (def[4] === "library") data.lib = setSeen.lib = await api("library");
       if (def[4] === "storage") data.st = setSeen.st = await loadStorage();       // setup_storage.js
       if (def[4] === "alerts") data.al = setSeen.al = await loadAlerts();         // setup_alerts.js
+      if (def[4] === "security") {
+        data.g = setSeen.g = await readGeneral(o.fresh);
+        try { data.trust = setSeen.tr = await api("trust"); } catch { data.trust = setSeen.tr = null; }   // the group says it could not read it
+      }
       if (o.quiet && (dirtyIn(wrap) || wrap._hold || !wrap.isConnected)) { paintList(); return; }
       wrap._readAt = Date.now();
       const had = wrap.contains(document.activeElement), keep = o.quiet && !o.result ? capture(wrap) : null, el = def[3](data, o);
@@ -333,7 +340,7 @@ function listState(id) {
   const g = setSeen.g, v = g && g.values, lib = setSeen.lib;
   if (id === "appearance") return SW.t("settings_state_appearance", { mode: SW.t("appearance_" + appearanceNow()),
     theme: SW.t("theme_" + (document.documentElement.getAttribute("data-look") || "console") + "_name") });
-  if (id === "passphrase") return SW.t(S.passphrase.set ? "status_set" : "status_not_set");
+  if (id === "security") return setSeen.tr ? SW.t(setSeen.tr.enabled ? "settings_security_state_trusted_on" : "settings_security_state_trusted_off") : "";
   if (id === "network") return S.web.public_set ? SW.t("status_set") : SW.t("settings_state_no_public");
   if (id === "backups") return S.backup && S.backup.last ? SW.t("settings_state_backups", { time: S.backup.last })
     : SW.lock.state === "locked" ? SW.t("common_unlock_to_show") : SW.t("common_none");
@@ -393,6 +400,7 @@ function jump(e) {
 // the phone shows the list or one group; the wide layouts show them all (the CSS decides by the width)
 function applyHash() {
   const id = setGroupId();
+  if (id && SET_MOVED[location.hash.slice(1).split("/")[1]]) history.replaceState(null, "", "#settings/" + id);     // #settings/passphrase: #settings/security
   if (id) setEl.dataset.open = id; else delete setEl.dataset.open;
   for (const w of setEl.querySelectorAll(".settings__group")) w.toggleAttribute("data-shown", w.dataset.id === id);
   if (id) markCurrent(id);
@@ -915,27 +923,20 @@ function openPortDialog(curPort, remoteOn, opener, portBox) {
   });
 }
 
+// Home ranges, names for this page, Spoolman's ranges and printer changes from the public address are in Security
 function groupNetwork({ g }) {
-  const v = g.values, web = !!g.web_on, curPort = Number(g.port) || 8710, portBox = sbox();
-  const cidrs = (x) => x.split(/[\s,]+/).filter(Boolean);
+  const web = !!g.web_on, curPort = Number(g.port) || 8710, portBox = sbox();
   const fields = [
     plainField({ name: "web.public_url", mono: true, label: SW.t("settings_network_public"), value: S.web.public_url || "", placeholder: SW.t("settings_network_public_placeholder"),
       hint: SW.t(web ? "settings_network_public_hint" : "settings_network_public_hint_off"), effect: "applies" }),
-    plainField({ name: "web.lan", mono: true, label: SW.t("settings_network_lan"), value: (v["web.lan"] || []).join(" "), placeholder: SW.t("settings_network_lan_placeholder"),
-      hint: SW.t("settings_network_lan_hint"), effect: "applies" }),
-    plainField({ name: "spoolman.allow", mono: true, label: SW.t("settings_network_spoolman_allow"), value: (v["spoolman.allow"] || []).join(" "), placeholder: SW.t("settings_network_spoolman_allow_placeholder"),
-      hint: SW.t("settings_network_spoolman_allow_hint"), effect: "applies" }),
     plainField({ name: "station.url", mono: true, label: SW.t("settings_network_station"), value: S.station.url || "", placeholder: SW.t("settings_network_station_placeholder"),
       hint: SW.t("settings_network_station_hint"), effect: "applies" }),
-    plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_network_hosts"), value: (v["setup.hosts"] || []).join(" "), placeholder: SW.t("settings_network_hosts_placeholder"),
-      hint: SW.t("settings_network_hosts_hint") }),
     h("div", { class: "settings__port-row" },
       h("span", { class: "field__label", textContent: SW.t("port_row_label") }),
       h("span", { class: "mono settings__port-val", textContent: String(curPort) }),
       SW.btn(SW.t("port_change"), { action: "change-port", run: (e) => openPortDialog(curPort, !!g.remote_on, e.currentTarget, portBox) })),
     portBox,
   ];
-  if (web) fields.push(SW.check({ name: "web.printer_changes", label: SW.t("settings_network_changes"), desc: SW.t("settings_network_changes_hint"), checked: v["web.printer_changes"] === true }));
   fields.push(heading("settings_network_remote"), remoteBlock(g));
   const el = setGroup("network", { desc: SW.t("settings_network_desc"), save: SW.t("settings_network_save"), body: fields });
   const one = (key) => async (value) => {
@@ -943,8 +944,7 @@ function groupNetwork({ g }) {
     return { applies: true };
   };
   const o = { send: null };
-  o.send = sender(() => el, () => o.group, { "web.public_url": one("web.public_url"), "station.url": one("station.url") },
-    { "setup.hosts": cidrs, "web.lan": cidrs, "spoolman.allow": (x) => { const a = cidrs(x); return a.length ? a : null; } });
+  o.send = sender(() => el, () => o.group, { "web.public_url": one("web.public_url"), "station.url": one("station.url") });
   wireGroup(el, "network", o);
   return el;
 }
@@ -958,22 +958,120 @@ function remoteBlock(g) {
         text: SW.t("settings_certificate_body"), confirm: SW.t("settings_network_certificate"), opener: e.currentTarget }) })), box, rules);
 }
 
-// ----- Web passphrase -----
-function groupPassphrase() {
-  const set = S.passphrase.set, one = SW.field({ row: true, type: "secret", name: "passphrase", label: SW.t("settings_passphrase_new"), hint: SW.t("settings_passphrase_new_hint"),
-    attrs: { autocomplete: "new-password", minlength: "12" }, check: (x) => (x.length >= 12 ? null : SW.t("settings_passphrase_new_error", { count: x.length })) });
-  const two = SW.field({ row: true, type: "secret", name: "again", label: SW.t("settings_passphrase_again"), attrs: { autocomplete: "new-password" },
-    check: (x) => (x === one._control.value ? null : SW.t("field_error_passphrase_mismatch")) });
-  const el = setGroup("passphrase", { desc: SW.t("settings_passphrase_desc"), save: SW.t(set ? "settings_passphrase_replace" : "settings_passphrase_set"),
-    badges: [SW.status(set ? "set" : "not_set", { small: true })],
-    body: [S.passphrase.web ? null : h("p", {}, SW.status("note", { small: true }), " ", SW.t("settings_passphrase_web_off")), one, two] });
-  const o = { send: async (key, value) => {
-    if (key !== "passphrase") return {};
-    try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); }
-    return {};
-  }, done: () => SW.t("settings_passphrase_done") };
-  wireGroup(el, "passphrase", o);
+// ----- Security: the safeguards that already have a switch, in one group (the security section design, 4.2) -----
+// In order: changes on the Hub page; who can reach the Hub; the web app and remote access (only with Web access or
+// Remote access on); backups and updates; what is always on; the Enterprise line (only with that feature on). Home
+// ranges, names for this page, Spoolman's ranges and printer changes came from Network and save through the same
+// settings/general keys; the Web passphrase group is folded in (POST passphrase), and #settings/passphrase opens this
+// group (SET_MOVED). Each row carries its id in data-row, the ids of the shared security table.
+const secRow = (el, id) => { el.dataset.row = id; return el; };
+// "Always on": the safeguards without a switch, one catalogue line each. A new one is a line here and its text.
+const SEC_ALWAYS = ["settings_security_always_origin", "settings_security_always_signatures", "settings_security_always_certs",
+  "settings_security_always_tokens", "settings_security_always_pace", "settings_security_always_connector", "settings_security_always_files",
+  "settings_security_always_pairing", "settings_security_always_restore", "settings_security_always_secrets", "settings_security_always_audit",
+  "settings_security_always_sandbox", "settings_security_always_headers"];
+// the one check of whether the Enterprise feature is on: its line links to the Enterprise tab, which holds its own policy
+const secEnterpriseOn = () => !!(S.modules && S.modules.some((m) => m.name === "enterprise" && m.on));
+// the web app and remote access rows are shown only with Web access or Remote access on
+const secWebShown = (g) => !!(g.web_on || g.remote_on);
+
+function groupSecurity({ g, trust }) {
+  const v = g.values, cidrs = (x) => x.split(/[\s,]+/).filter(Boolean), body = [];
+  // 1. changes on the Hub page: trusted computers on or off, applied at once as on Devices; their list stays on Devices
+  body.push(heading("settings_security_changes"),
+    secRow(trust ? secTrust(trust) : h("p", { class: "muted", textContent: SW.t("settings_security_trusted_unknown") }), "trusted"),
+    h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_trusted_see") })));
+  // 2. who can reach the Hub
+  body.push(heading("settings_security_reach"),
+    secRow(plainField({ name: "web.lan", mono: true, label: SW.t("settings_security_lan_label"), value: (v["web.lan"] || []).join(" "),
+      placeholder: SW.t("settings_network_lan_placeholder"), hint: SW.t("settings_security_lan_explain"), effect: "applies" }), "lan"),
+    secRow(plainField({ name: "setup.hosts", mono: true, label: SW.t("settings_security_hosts_label"), value: (v["setup.hosts"] || []).join(" "),
+      placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
+    secRow(plainField({ name: "spoolman.allow", mono: true, label: SW.t("settings_security_spoolman_allow_label"), value: (v["spoolman.allow"] || []).join(" "),
+      placeholder: SW.t("settings_network_spoolman_allow_placeholder"), hint: SW.t("settings_security_spoolman_allow_explain"), effect: "applies" }), "spoolman_allow"));
+  // 4. the web app and remote access (3, paired devices, has no switch yet)
+  let pass = null;
+  if (secWebShown(g)) {
+    body.push(heading("settings_security_web"));
+    if (g.web_on) body.push(secRow(SW.check({ name: "web.printer_changes", label: SW.t("settings_security_public_changes_label"),
+      desc: SW.t("settings_security_public_changes_explain"), checked: v["web.printer_changes"] === true }), "public_changes"));
+    pass = secPassphrase();
+    body.push(pass.row);
+  }
+  // 5. backups and updates: their state, changed where they live
+  body.push(heading("settings_security_backups"), secBackup(), secUpdates());
+  // 6. always on, folded
+  body.push(h("details", { class: "settings__sec-always" }, h("summary", { textContent: SW.t("settings_security_always") }),
+    h("p", { class: "muted", textContent: SW.t("settings_security_always_hint") }),
+    h("ul", { class: "settings__lines" }, SEC_ALWAYS.map((k) => h("li", { "data-key": k, textContent: SW.t(k) })))));
+  // 7. Enterprise
+  if (secEnterpriseOn()) body.push(secRow(h("p", { class: "settings__sec-line" }, h("span", { textContent: SW.t("settings_security_enterprise") }), " ",
+    h("a", { href: "#enterprise", textContent: SW.t("settings_security_enterprise_open") })), "enterprise"));
+  const el = setGroup("security", { desc: SW.t("settings_security_desc"), save: SW.t("settings_security_save"), body });
+  const own = pass ? {
+    passphrase: async (value) => {
+      try { await api("passphrase", { passphrase: value, code: theCode() }); } catch (e) { throw setRefusal(el, Object.assign(e, { data: { ...(e.data || {}), field: "passphrase" } })); }
+      return {};
+    },
+    again: async () => ({}),                  // only checked on the page: it is the passphrase typed twice
+  } : {};
+  const o = { send: null };
+  o.send = sender(() => el, () => o.group, own,
+    { "setup.hosts": cidrs, "web.lan": cidrs, "spoolman.allow": (x) => { const a = cidrs(x); return a.length ? a : null; } });
+  wireGroup(el, "security", o);
   return el;
+}
+// the trusted-computer switch: the route, the question before off and the words of the Devices tab (setup_trust.js)
+function secTrust(trust) {
+  return SW.toggle({ label: SW.t("settings_security_trusted_label"), hint: SW.t("settings_security_trusted_explain"), checked: !!trust.enabled,
+    confirm: (on) => (on ? null : { ...destroy("devices_off_title", "devices_off_body", "common_turn_off") }),
+    apply: async (on) => {
+      try { await api("trust/enabled", { enabled: on, code: theCode() }); } catch (e) { throw new SW.HubError({ message: e.message, locked: e.locked }); }
+      await loadTrust();
+      setSeen.tr = { ...(setSeen.tr || {}), enabled: on };
+      paintList();
+      return SW.t(on ? "devices_trusted_on_done" : "devices_trusted_off_done");
+    } });
+}
+// the Web passphrase, set or replaced with this group's Save; left empty it is not sent
+function secPassphrase() {
+  const set = S.passphrase.set;
+  const one = SW.field({ row: true, type: "secret", name: "passphrase", label: SW.t("settings_passphrase_new"), hint: SW.t("settings_passphrase_new_hint"),
+    attrs: { autocomplete: "new-password", minlength: "12", "aria-required": "false" },
+    check: (x) => (!x || x.length >= 12 ? null : SW.t("settings_passphrase_new_error", { count: x.length })) });
+  const two = SW.field({ row: true, type: "secret", name: "again", label: SW.t("settings_passphrase_again"), attrs: { autocomplete: "new-password", "aria-required": "false" },
+    check: (x) => (x === one._control.value ? null : SW.t("field_error_passphrase_mismatch")) });
+  const row = secRow(h("div", { class: "settings__sec-pass" },
+    h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_passphrase_label") }), " ",
+      SW.status(set ? "set" : "not_set", { small: true })),
+    h("p", { class: "muted", textContent: SW.t("settings_security_passphrase_explain") }),
+    S.passphrase.web ? null : h("p", {}, SW.status("note", { small: true }), " ", SW.t("settings_passphrase_web_off")), one, two), "passphrase");
+  return { row };
+}
+// whether backups are encrypted: the backup list's answer, which needs the page unlocked; set in Backups
+function secBackup() {
+  const state = h("span", {}), line = secRow(h("div", { class: "settings__sec-info" },
+    h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_backup_password_label") }), " ", state),
+    h("p", { class: "muted", textContent: SW.t("settings_security_backup_password_explain") }),
+    h("p", {}, h("a", { href: "#settings/backups", textContent: SW.t("storage_use_where_backups") }))), "backup_password");
+  devWhenOpen(line, async (open) => {
+    if (!open) { state.replaceChildren(h("span", { class: "muted", textContent: SW.t("settings_security_backup_locked") })); line.dataset.read = "locked"; return; }
+    let r = null;
+    try { r = await api("backups/list", { code: theCode() }); } catch { /* said below; the Backups group says why */ }
+    state.replaceChildren(r ? SW.status(r.password_set ? "ok" : "needs_look", { small: true, text: SW.t(r.password_set ? "settings_security_backup_on" : "settings_security_backup_off") })
+      : h("span", { class: "muted", textContent: SW.t("settings_security_backup_unknown") }));
+    line.dataset.read = r ? (r.password_set ? "on" : "off") : "error";
+  });
+  return line;
+}
+// automatic updates: the feature's state, switched in Features
+function secUpdates() {
+  const on = !!(S.modules && S.modules.some((m) => m.name === "updates" && m.on));
+  return secRow(h("div", { class: "settings__sec-info" },
+    h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_auto_updates_label") }), " ",
+      SW.status(on ? "on" : "off", { small: true })),
+    h("p", { class: "muted", textContent: SW.t("settings_security_auto_updates_explain") }),
+    h("p", {}, h("a", { href: "#features/updates", textContent: SW.t("common_go_to_features") }))), "auto_updates");
 }
 
 // ----- Filament Catalog -----
