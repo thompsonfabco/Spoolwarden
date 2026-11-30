@@ -884,12 +884,33 @@ def test_r4_an_idle_expired_record_written_back_gets_no_root_access(pg_role_conn
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     sid = sessions.validate_session(tok, touch=False)["id"]
-    with pg_role_conn("helper_w") as conn:
-        conn.execute("UPDATE auth.session SET idle_expires_at = now() - interval '5 seconds' WHERE id = %s", (sid,))
+    with pg_role_conn("helper_w") as conn:      # last use past the idle time (last_seen_at may move either way)
+        conn.execute("UPDATE auth.session SET last_seen_at = now() - make_interval(secs => idle_s + 5) WHERE id = %s",
+                     (sid,))
         conn.commit()
     assert sessions.validate_session(tok, touch=False) is None            # idle-expired
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
+
+
+def _age_seal(pg_role_conn, sid: str, idle: int) -> None:
+    """The session's seal as if last used `idle` seconds ago. Its guard lets `last_used_at` only advance, so the
+    seal is written again as it was, with the earlier last use, together with its credentials (helper_w)."""
+    with pg_role_conn("helper_w") as conn:
+        creds = [r[0] for r in conn.execute(
+            "SELECT credential_id FROM auth.seal_credential WHERE session_id = %s", (sid,)).fetchall()]
+        row = conn.execute(
+            "DELETE FROM auth.session_seal WHERE session_id = %s "
+            "RETURNING token_hash, user_id, factor_count, aal, amr, sealed_at, idle_s, expires_at", (sid,)).fetchone()
+        assert row is not None, sid
+        conn.execute(
+            "INSERT INTO auth.session_seal (session_id, token_hash, user_id, factor_count, aal, amr, sealed_at, "
+            "last_used_at, idle_s, expires_at) VALUES (%s, %s, %s, %s, %s, %s, "
+            "least(%s, now() - make_interval(secs => %s)), now() - make_interval(secs => %s), %s, %s)",
+            (sid, row[0], row[1], row[2], row[3], row[4], row[5], idle, idle, row[6], row[7]))
+        for cid in creds:
+            conn.execute("INSERT INTO auth.seal_credential (session_id, credential_id) VALUES (%s, %s)", (sid, cid))
+        conn.commit()
 
 
 def test_r4b_the_helper_keeps_its_own_idle_time(pg_role_conn):
@@ -902,26 +923,11 @@ def test_r4b_the_helper_keeps_its_own_idle_time(pg_role_conn):
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     sid = sessions.validate_session(tok, touch=False)["id"]
-    with pg_role_conn("helper_w") as conn:
-        conn.execute(
-            "UPDATE auth.session_seal SET last_used_at = now() - interval '500 seconds' WHERE session_id = %s",
-            (sid,),
-        )
-        conn.commit()
+    _age_seal(pg_role_conn, sid, 500)
     assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok})["ok"] is True      # renews
-    with pg_role_conn("helper_w") as conn:
-        conn.execute(
-            "UPDATE auth.session_seal SET last_used_at = now() - interval '500 seconds' WHERE session_id = %s",
-            (sid,),
-        )
-        conn.commit()
+    _age_seal(pg_role_conn, sid, 500)
     assert _is_sealed(tok)                                                                            # 500 s idle
-    with pg_role_conn("helper_w") as conn:
-        conn.execute(
-            "UPDATE auth.session_seal SET last_used_at = now() - interval '700 seconds' WHERE session_id = %s",
-            (sid,),
-        )
-        conn.commit()
+    _age_seal(pg_role_conn, sid, 700)
     assert not _is_sealed(tok)                                                                        # 700 s idle
     assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok})["ok"] is False
 
