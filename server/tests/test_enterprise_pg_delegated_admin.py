@@ -469,6 +469,7 @@ def test_ones_own_lockout_counters_stay_and_ones_own_revoke_all_is_recorded_for_
     assert _as(svc, w["a2"], clear, ([f"acct:{peer}"], [f"adm_fail:{peer}:"]))[0] == ""   # another account: as before
 
     note = "SELECT api.revocation_note(%s)"
-    assert _as(svc, w["d1"], note, (w["deleg"],))[0] == ""             # its own revoke-all
-    assert _as(svc, w["a2"], note, (admin,))[0] == ""
     assert _as(svc, w["d1"], note, (w["wide"],))[0] == "42501"         # another account it may not manage
+    # last: each note ends the noting account's own sessions
+    assert _as(svc, w["a2"], note, (admin,))[0] == ""
+    assert _as(svc, w["d1"], note, (w["deleg"],))[0] == ""             # its own revoke-all
