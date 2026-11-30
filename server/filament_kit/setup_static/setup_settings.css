@@ -178,6 +178,6 @@
 .settings__sec-info > p, .settings__sec-pass > p { margin: 0; }
 .settings__sec-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .settings__sec-line > .field__label { margin: 0; }
-.settings__sec-always summary { cursor: pointer; font-size: var(--fs-m); font-weight: var(--fw-label); color: var(--text); }
+.settings__sec-always summary { min-height: calc(var(--ctl) + var(--s1)); align-content: center; cursor: pointer; font-size: var(--fs-m); font-weight: var(--fw-label); color: var(--text); }
 .settings__sec-always > p { margin: var(--s2) 0; }
 .settings__sec-always .settings__lines { display: grid; gap: var(--s1); }
