@@ -149,9 +149,10 @@ def test_may_manage_follows_the_rw_right_the_subset_rule_the_floors_and_never_th
     with owner.cursor() as cur:
         cur.execute(
             "SELECT count(*) FROM pg_catalog.pg_policies "
-            "WHERE qual LIKE '%%may_manage(%%' OR with_check LIKE '%%may_manage(%%'"
+            "WHERE (qual LIKE '%%may_manage(%%' OR with_check LIKE '%%may_manage(%%') "
+            "  AND roles <> '{sw_api}'::name[]"
         )
-        assert cur.fetchone()[0] == 0                              # no policy calls the public predicate
+        assert cur.fetchone()[0] == 0          # only sw_api's own policies (its session delete) call the predicate
         cur.execute(
             "SELECT count(*) FROM pg_catalog.pg_views "
             "WHERE schemaname LIKE 'v\\_%%' AND definition LIKE '%%may_manage(%%'"
