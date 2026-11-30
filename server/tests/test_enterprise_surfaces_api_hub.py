@@ -423,6 +423,8 @@ def test_client_login_json_consent_form_on_login_and_mfa_verify(monkeypatch):
     sess = _make_session_dict()
     prin = _make_principal()
     challenge = "B" * 43
+    # the engine is faked below, so the try waits in no account gate (the gate reads the store this fake lacks)
+    monkeypatch.setattr(signin, "gate_place", lambda ctx, **kw: signin.GatePlace())
 
     # 1) POST /auth/login completing a PKCE login returns 200 JSON consent form
     monkeypatch.setattr(
@@ -589,6 +591,8 @@ def test_generic_factor_routes_serve_newly_registered_provider_on_api_and_hub(mo
         sess = _make_session_dict()
         prin = _make_principal()
         monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: sess)
+        # the engine is faked below, so a try waits in no account gate (the gate reads the store this fake lacks)
+        monkeypatch.setattr(signin, "gate_place", lambda ctx, **kw: signin.GatePlace())
         monkeypatch.setattr(
             signin,
             "begin",

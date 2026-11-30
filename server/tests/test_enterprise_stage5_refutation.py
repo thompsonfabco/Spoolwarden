@@ -427,6 +427,9 @@ def test_enterprise_factor_revoke_excludes_recovery_codes_from_remaining_second(
         must_change_password=False,
         created_at=now,
         updated_at=now,
+        last_login_at=None,
+        disabled_at=None,
+        disabled_by="",
     )
     fake_repos = SimpleNamespace(
         credentials=SimpleNamespace(
