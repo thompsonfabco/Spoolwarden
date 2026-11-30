@@ -1570,7 +1570,9 @@ BEGIN
       RAISE EXCEPTION 'account is disabled' USING ERRCODE = '42501';
     END IF;
     SELECT r.admin_class INTO v_cur_admin FROM policy.role r WHERE r.id = v_user.role_id;
-    v_final_role := CASE WHEN coalesce(v_cur_admin, false) THEN v_user.role_id ELSE v_mapped_role END;
+    -- an admin-class role given on the Hub stays; so does the role of an account SCIM manages (SCIM is its source)
+    v_final_role := CASE WHEN coalesce(v_cur_admin, false) OR v_user.scim_managed
+                         THEN v_user.role_id ELSE v_mapped_role END;
 
     UPDATE identity.app_user u
        SET username = p_username,
@@ -1617,7 +1619,8 @@ BEGIN
             RAISE EXCEPTION 'account is disabled' USING ERRCODE = '42501';
           END IF;
           SELECT r.admin_class INTO v_cur_admin FROM policy.role r WHERE r.id = v_user.role_id;
-          v_final_role := CASE WHEN coalesce(v_cur_admin, false) THEN v_user.role_id ELSE v_mapped_role END;
+          v_final_role := CASE WHEN coalesce(v_cur_admin, false) OR v_user.scim_managed
+                               THEN v_user.role_id ELSE v_mapped_role END;
           UPDATE identity.app_user u
              SET username = p_username,
                  role_id = v_final_role,
@@ -1797,6 +1800,12 @@ BEGIN
 
   IF p_name IS NULL OR p_name !~ '^[a-z_]{1,40}$' OR length(coalesce(p_value, '')) > 200 THEN
     RAISE EXCEPTION 'bad note arguments' USING ERRCODE = '22023';
+  END IF;
+
+  -- Only the notes the service keeps itself: root maintenance trusts its own notes (db_last_drill, db_last_analyze,
+  -- db_disk_percent, db_bloat_percent), so the service may neither set them nor any name root might read later.
+  IF p_name NOT IN ('forwarded_loopback') THEN
+    RAISE EXCEPTION 'note not permitted' USING ERRCODE = '42501';
   END IF;
 
   INSERT INTO ops.note (name, at, value)

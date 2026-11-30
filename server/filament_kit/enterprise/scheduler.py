@@ -593,11 +593,27 @@ def run_once() -> dict:
     cert_alert = _check_cert_expiry()
     acme_renewed = _check_acme_renewal(pol)
     ldap_synced = _sync_ldap_users(pol)
+    spool_drained = _drain_service_spool()
     return {
         "cert_alert": cert_alert,
         "acme_renewed": acme_renewed,
         "ldap_synced": ldap_synced,
+        "spool_drained": spool_drained,
     }
+
+
+def _drain_service_spool() -> int:
+    """The service's own audit spool, drained on every tick (root drains its spool in `enterprise db maintain`);
+    the count of events drained. Never raises: the spool stays for the next write or tick."""
+    if _root():
+        return 0
+    try:
+        from .store import audit_spool
+        drained, _broken = audit_spool.drain_service_spool()
+        return drained
+    except Exception as exc:  # noqa: BLE001
+        log.warning("The service audit spool could not be drained: %s", exc)
+        return 0
 
 
 def _loop(interval_s: float) -> None:

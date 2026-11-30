@@ -436,8 +436,13 @@ def _emit_tx_event(
         tx.event(kind, subject, actor, clean_data)
         return
     try:
-        from ... import event_sink
+        from ... import event_kinds, event_sink
 
+        # the event store takes only the kind's own value names (a `provider` or `surface` the kind lacks would have
+        # it refused whole, and the username and address lost with it)
+        meta = event_kinds.get(kind)
+        if meta is not None:
+            clean_data = {k: v for k, v in clean_data.items() if k in meta.values}
         event_sink.emit(kind, subject, clean_data, actor=actor)
     except Exception:  # noqa: BLE001
         pass

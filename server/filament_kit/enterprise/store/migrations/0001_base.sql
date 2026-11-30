@@ -275,6 +275,8 @@ CREATE TABLE identity.app_user (
   last_login_at timestamptz,
   disabled_at timestamptz,
   disabled_by text NOT NULL DEFAULT '',
+  -- created or changed by SCIM: SCIM is the role's only source, and a sign-in never maps it from groups again
+  scim_managed boolean NOT NULL DEFAULT false,
   written_by name NOT NULL DEFAULT session_user,
   CHECK ((source = 'local') = (issuer IS NULL AND subject IS NULL)),
   CHECK (source = 'local' OR webauthn_handle IS NULL)

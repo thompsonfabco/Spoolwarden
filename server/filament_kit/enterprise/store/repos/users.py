@@ -272,15 +272,17 @@ def create_external(
     email: str,
     role_id: str,
     active: bool = True,
+    scim_managed: bool = False,
 ) -> UserRecord:
-    """Create an external (LDAP/SAML/OIDC/SCIM) account. Handle: HW."""
+    """Create an external (LDAP/SAML/OIDC/SCIM) account; `scim_managed`: SCIM is its role's only source. Handle: HW."""
     def _insert_user() -> str:
         tx.cur.execute(
             "INSERT INTO identity.app_user "
-            "(username, display_name, email, source, issuer, subject, role_id, active, must_change_password) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, false) "
+            "(username, display_name, email, source, issuer, subject, role_id, active, must_change_password, "
+            "scim_managed) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, false, %s) "
             "RETURNING id",
-            (username, display_name, email, source, issuer, subject, role_id, active),
+            (username, display_name, email, source, issuer, subject, role_id, active, bool(scim_managed)),
         )
         row = tx.cur.fetchone()
         return str(row[0])
@@ -313,6 +315,7 @@ def update_user(
     active: bool | None = None,
     must_change_password: bool | None = None,
     disabled_by: str | None = None,
+    scim_managed: bool | None = None,
 ) -> UserRecord:
     """Update mutable account attributes and return the updated record. Handle: HW."""
     sql = _pg_sql()
@@ -345,6 +348,9 @@ def update_user(
     if must_change_password is not None:
         assignments.append(sql.SQL("must_change_password = %s"))
         params.append(must_change_password)
+    if scim_managed is not None:
+        assignments.append(sql.SQL("scim_managed = %s"))
+        params.append(bool(scim_managed))
 
     params.append(user_id)
     query = sql.Composed([

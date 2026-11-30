@@ -1374,20 +1374,35 @@ class PgEventStore:
             return events_repo.oldest_id(tx)
 
     def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None, *,
-                      audit=None) -> list[dict]:
+                      audit=None, first: int | None = None, last: int | None = None, match=None) -> list[dict]:
+        """The events after `since` that `kinds`, `since_at` and `match` (a predicate on the event) let through, oldest
+        first. `first=N` stops at the oldest N of them, `last=N` reads back from the newest and keeps the newest N:
+        the database is asked for at most N rows a batch, never for the whole tail (a feed or the SIEM forwarder
+        reading from 0 costs one page). Neither: every one of them."""
         from . import audit_read
         from .enterprise.store.repos import events as events_repo
 
         sql_kinds = kinds if all(k.endswith(".") or k in event_kinds.KINDS for k in kinds) else ()
+        want = first if first is not None else last
+        batch_n = min(max(int(want), 1), LIMIT_MAX) if want is not None else LIMIT_MAX
         out: list[dict] = []
-        cursor = max(int(since or 0), 0)
+        since = max(int(since or 0), 0)
+        cursor = since
+        before: int | None = None
         st = self._store()
         with self._open_feed(st, audit, consistency="lagging") as tx:
             while True:
-                batch = events_repo.read(tx, since_id=cursor, kinds=sql_kinds, limit=LIMIT_MAX, order="asc")
+                if last is not None:
+                    batch = events_repo.read(tx, since_id=since, before_id=before, kinds=sql_kinds, limit=batch_n,
+                                             order="desc")
+                else:
+                    batch = events_repo.read(tx, since_id=cursor, kinds=sql_kinds, limit=batch_n, order="asc")
                 if not batch:
                     break
-                cursor = batch[-1].id
+                if last is not None:
+                    before = batch[-1].id
+                else:
+                    cursor = batch[-1].id
                 visible = audit_read.filter_records(batch, audit)
                 for rec in visible:
                     ev = _record_to_event_dict(rec)
@@ -1395,9 +1410,18 @@ class PgEventStore:
                         continue
                     if kinds and not ev["kind"].startswith(kinds):
                         continue
+                    if match is not None and not match(ev):
+                        continue
                     out.append(ev)
-                if len(batch) < LIMIT_MAX:
+                if want is not None and len(out) >= want:
                     break
+                if len(batch) < batch_n:
+                    break
+        if last is not None:
+            out = out[:last]
+            out.reverse()
+        elif first is not None:
+            out = out[:first]
         return out
 
     def all_events(self, since_at: datetime | str | None = None, *, audit=None) -> list[dict]:
@@ -1440,11 +1464,15 @@ class PgEventStore:
             top = self.last_id()
             if seen is None or top > seen:
                 seen = top
-                found = self._events_after(since, prefixes, at_text, audit=audit)
-                if activity or subject or actor:
-                    found = [e for e in found if EventStore._matches(e, activity, subject, actor)]
+                match = ((lambda e: EventStore._matches(e, activity, subject, actor))
+                         if (activity or subject or actor) else None)
+                # the limit goes to the database: one more than asked shows whether more follow
+                if newest is not None:
+                    found = self._events_after(since, prefixes, at_text, audit=audit, last=newest, match=match)
+                else:
+                    found = self._events_after(since, prefixes, at_text, audit=audit, first=limit + 1, match=match)
                 cut = newest is None and len(found) > limit
-                evs = copy.deepcopy(found[-newest:] if newest is not None else found[:limit])
+                evs = copy.deepcopy(found if newest is not None else found[:limit])
                 if evs:
                     if activity or include_undo:
                         from . import undo
