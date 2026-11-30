@@ -76,6 +76,9 @@ _DB_COUNTER = itertools.count(1)
 _RO_DB_COUNTER = itertools.count(1)
 _IDENT_DB_COUNTER = itertools.count(1)
 _DLL_DIR_HANDLES: list[object] = []
+# the cluster's own commands keep the real subprocess.run: a test that patches it (to fake a hung restart) must not
+# reach the fixtures' pg_ctl calls, which run in teardown before monkeypatch undoes the patch
+_SUBPROCESS_RUN = subprocess.run
 _REGISTERED_DLL_DIRS: set[str] = set()
 
 
@@ -101,7 +104,7 @@ def _parse_pg_major(version_text: str) -> int:
 def probe_pg_major(bin_dir: Path) -> int:
     initdb = _exe(bin_dir, "initdb")
     try:
-        proc = subprocess.run(
+        proc = _SUBPROCESS_RUN(
             [str(initdb), "--version"],
             capture_output=True,
             text=True,
@@ -237,7 +240,7 @@ def _run_pg_cmd(
         kwargs["stderr"] = subprocess.DEVNULL
     if run_as and not sys.platform.startswith("win"):
         kwargs["user"] = run_as
-    proc = subprocess.run(cmd, **kwargs)
+    proc = _SUBPROCESS_RUN(cmd, **kwargs)
     if check and proc.returncode != 0:
         detail = ((proc.stderr or "") or (proc.stdout or "")).strip()
         raise RuntimeError(f"command {' '.join(cmd)} failed ({proc.returncode}): {detail}")
