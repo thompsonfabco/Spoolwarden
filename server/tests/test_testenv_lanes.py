@@ -43,7 +43,8 @@ def _drives_a_browser() -> set[str]:
 
     def drives(name: str, seen: frozenset = frozenset()) -> bool:
         return direct[name] or any(drives(m, seen | {name}) for m in imports[name] if m not in seen)
-    return {mods[n].name for n in mods if n.startswith("test_") and drives(n)}
+    # this file names the pattern and drives nothing
+    return {mods[n].name for n in mods if n.startswith("test_") and n != Path(__file__).stem and drives(n)}
 
 
 def test_every_file_that_drives_a_browser_is_in_the_browser_lane():
