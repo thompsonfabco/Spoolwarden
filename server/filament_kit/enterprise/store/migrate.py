@@ -398,7 +398,8 @@ def _take_pre_migrate_dump(from_version: int, to_version: int) -> Path:
             os.chmod(dump_path, 0o600)
         except OSError:
             pass
-    return dump_path
+    # the backups folder is what operators copy off the host: sealed with the backup password, as backups are
+    return restore.seal_dump_at_rest(dump_path)
 
 
 def _tx_context(conn: Any):

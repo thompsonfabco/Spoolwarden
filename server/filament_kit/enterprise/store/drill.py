@@ -326,11 +326,17 @@ def run_drill(*, dump_path: Path | None = None) -> DrillResult:
     return _drill(dump_path)[0]
 
 
-def never_wider_preview(dump_path: Path) -> tuple[DrillResult, tuple[str, ...]]:
+def never_wider_preview(
+    dump_path: Path,
+    *,
+    live_state_xml: Path | None = None,
+    resuming: bool = False,
+) -> tuple[DrillResult, tuple[str, ...]]:
     """The drill on `dump_path` and the rows the never-wider rules removed in it: what `enterprise db restore
     --allow-wider` may bring back (revision 5 §11.5). The drill is recorded as any other. A failed drill gives no
-    list (the caller refuses then)."""
-    result, restored = _drill(dump_path)
+    list (the caller refuses then). `resuming`: the preview of an unfinished restore, on its saved dump, against
+    the live state its resume applies (`live_state_xml`, or the untouched live database when None)."""
+    result, restored = _drill(dump_path, live_state_xml=live_state_xml, check_pending=not resuming)
     if not result.ok or restored is None:
         return result, ()
     rows: list[str] = []
@@ -342,15 +348,32 @@ def never_wider_preview(dump_path: Path) -> tuple[DrillResult, tuple[str, ...]]:
     for item in restored.role_changes:
         if "->" in item and not item.startswith("role_"):
             rows.append(f"account role {item} (changed since the backup)")
+    # rows in both whose secrets changed since the backup: --allow-wider puts the backup's back
     for item in restored.kept_live_keys:
         if item.startswith("removed_sa:"):
             rows.append(f"service account {item[len('removed_sa:'):]} (deleted since the backup)")
+        elif item.startswith("sa_key_carried:"):
+            rows.append(f"service account {item[len('sa_key_carried:'):]}: its key from the backup (rotated since)")
+        elif item.startswith("sa_cidrs_carried:"):
+            rows.append(f"service account {item[len('sa_cidrs_carried:'):]}: its address limits from the backup "
+                        "(changed since)")
+        elif item.startswith("credentials_carried:"):
+            rows.append(f"account {item[len('credentials_carried:'):]}: its password and factors from the backup "
+                        "(changed or revoked since)")
+        elif item.startswith("account_carried:"):
+            rows.append(f"account {item[len('account_carried:'):]}: its name, sign-in source or must-change flag "
+                        "from the backup (changed since)")
     for tbl, cnt in sorted(result.removed_by_never_wider.items()):
         rows.append(f"{tbl}: {cnt} row(s)")
     return result, tuple(rows)
 
 
-def _drill(dump_path: Path | None) -> tuple[DrillResult, RestoreResult | None]:
+def _drill(
+    dump_path: Path | None,
+    *,
+    live_state_xml: Path | None = None,
+    check_pending: bool = True,
+) -> tuple[DrillResult, RestoreResult | None]:
     started = time.monotonic()
     now = _utc_now()
     prev = last_result()
@@ -368,6 +391,11 @@ def _drill(dump_path: Path | None) -> tuple[DrillResult, RestoreResult | None]:
     live_conninfo: str | None = None
     try:
         live_conninfo = restore.default_live_conninfo("backup")
+        # never on a half-restored database: the host marker or the database row (either one) means one is unfinished
+        if check_pending and (
+            restore.pending_marker() is not None or restore._restore_pending_row_state(live_conninfo) is True
+        ):
+            raise StoreError("a restore has not finished; no drill runs now")
 
         if dump_path is None:
             actual_dump = drill_dir / "drill.dump"
@@ -401,6 +429,7 @@ def _drill(dump_path: Path | None) -> tuple[DrillResult, RestoreResult | None]:
             live_conninfo=live_conninfo,
             marker_path=drill_marker,
             work_dir=drill_work,
+            live_state_xml=live_state_xml,
         )
         if not res.ok:
             raise StoreError(f"drill restore did not succeed: {res.details}")

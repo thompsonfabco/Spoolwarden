@@ -256,9 +256,13 @@ def open_owner_connection(
     """Open a direct psycopg connection as `sw_owner`.
 
     Refuses with `RestorePendingError` when `/etc/filament-kit/enterprise/restore-pending.xml`
-    exists unless `allow_restore_pending=True` (used by `db migrate --no-render`).
+    exists (an unreadable path counts as existing) or `restore_state.restore_pending` holds a row, unless
+    `allow_restore_pending=True` (used by `db migrate --no-render`). The row matters after a disaster-mode
+    `--abandon`, which removes the file and keeps the row.
     """
-    if not allow_restore_pending and restore_pending_path().exists():
+    from . import conninfo
+
+    if not allow_restore_pending and conninfo.read_restore_pending_file(restore_pending_path()) is not None:
         raise RestorePendingError("a restore has not finished")
     kwargs = _owner_connect_kwargs(database_xml)
     try:
@@ -266,9 +270,31 @@ def open_owner_connection(
     except ImportError as exc:
         raise StoreUnavailable(f"PostgreSQL driver is not installed: {exc}") from exc
     try:
-        return psycopg.connect(**kwargs)
+        conn = psycopg.connect(**kwargs)
     except Exception as exc:  # noqa: BLE001
         raise StoreUnavailable(f"cannot connect to Enterprise database as owner: {exc}") from exc
+    if allow_restore_pending:
+        return conn
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('restore_state.restore_pending') IS NOT NULL")
+            pending = False
+            if bool(cur.fetchone()[0]):
+                cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+                pending = bool(cur.fetchone()[0])
+        conn.rollback()
+    except Exception as exc:  # noqa: BLE001
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise StoreUnavailable(f"owner restore-pending check failed: {exc}") from exc
+    if pending:
+        conn.close()
+        raise RestorePendingError(
+            "a restore has not finished: sudo spoolwarden enterprise db restore --resume (or --abandon)"
+        )
+    return conn
 
 
 def run_db_migrate(
@@ -628,6 +654,8 @@ def db_upgrade(
             os.chmod(dump_path, 0o600)
         except OSError:
             pass
+    # the backups folder is what operators copy off the host: sealed with the backup password, as backups are
+    dump_path = restore.seal_dump_at_rest(dump_path)
 
     # Step 3: Run `pg_upgradecluster -v <new> <old> spoolwarden`.
     log_say(f"Running pg_upgradecluster -v {new_major} {old_major} {cluster_name}...")

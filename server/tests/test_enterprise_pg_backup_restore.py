@@ -304,6 +304,7 @@ def test_review3_4_abandon_in_disaster_mode_keeps_restore_pending_row_closed(
     with pytest.raises(_InjectedCrash):
         restore.run(
             dump_path,
+            disaster=True,
             target_conninfo=target_ci,
             live_conninfo=dead_live_ci,
             marker_path=marker,
@@ -321,6 +322,7 @@ def test_review3_4_abandon_in_disaster_mode_keeps_restore_pending_row_closed(
     # A subsequent clean restore completes and clears restore_state.restore_pending.
     res2 = restore.run(
         dump_path,
+        disaster=True,
         target_conninfo=target_ci,
         live_conninfo=dead_live_ci,
         marker_path=marker,
@@ -478,6 +480,7 @@ def test_allow_wider_and_disaster_mode(pg_cluster, pg_db, pg_role_conn, tmp_path
     dead_ci = restore.make_conninfo(host="/nonexistent-pg-socket", port=1, dbname="spoolwarden", user="sw_backup")
     res_dis = restore.run(
         dump_path,
+        disaster=True,
         target_conninfo=target_ci,
         live_conninfo=dead_ci,
         marker_path=tmp_path / "m-dis.xml",
@@ -562,6 +565,12 @@ def test_exclusions_enterprise_db_and_restore_pending(kit_env, tmp_path):
     assert "files/etc/filament-kit/enterprise/database.xml" in names
     assert not any("enterprise/db" in n for n in names)
     assert not any("restore-pending.xml" in n for n in names)
+
+    # An unfinished Enterprise database restore is never swapped away: the zip restore waits for it.
+    said: list[str] = []
+    assert backup.restore(z, yes=True, run=lambda _cmd: 0, out=said.append) == 1
+    assert (ent_dir / "restore-pending.xml").is_file() and "has not finished" in said[-1]
+    (ent_dir / "restore-pending.xml").unlink()
 
     # Restore carries host's enterprise/db/* across folder swap.
     assert backup.restore(z, yes=True, run=lambda _cmd: 0) == 0
