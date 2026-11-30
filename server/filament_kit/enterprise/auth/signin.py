@@ -231,7 +231,9 @@ def _reserve_attempt(
         eff_pol[pw_section] = sec_cfg
 
     is_admin = bool(account is not None and account.admin_class)
-    net = client.network or _client_network(client.client_ip)
+    # the engine's own administrator delay is per address: a host on the admin's /24 or /64 never holds the admin's
+    # other addresses there (F-068); the network-wide tiers, with their larger limits, are users.reserve_attempt's
+    net = client.address or str(client.client_ip or "")
     delay_key = f"adm_delay:{account.id}:{net}" if (is_admin and account is not None) else ""
     admin_res: UUID | None = None
     admin_delay_s = 0

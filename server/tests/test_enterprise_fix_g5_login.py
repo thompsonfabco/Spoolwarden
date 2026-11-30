@@ -286,10 +286,11 @@ def test_f011_full_login_clears_and_password_alone_does_not(api_app, pg_role_con
     for _ in range(2):
         c.post("/api/auth/login", json={"username": "fay", "password": "wrong-password-x"})
     tok = c.post("/api/auth/login", json={"username": "fay", "password": "Wd3-silver-canyon-58"}).json()["mfa_token"]
-    assert _attempt_count(pg_role_conn, u["id"]) == 2
+    # an ordinary account's sign-in attempts count on acct:<id> (the engine's account key)
+    assert _attempt_count(pg_role_conn, f"acct:{u['id']}") == 2
     ok = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": mfa.totp_code(secret)})
     assert ok.status_code == 200 and ok.json()["token"]
-    assert _attempt_count(pg_role_conn, u["id"]) == 0
+    assert _attempt_count(pg_role_conn, f"acct:{u['id']}") == 0
 
 
 def test_f059a_non_ascii_digits_are_a_wrong_code_not_a_500(api_app, pg_role_conn):
