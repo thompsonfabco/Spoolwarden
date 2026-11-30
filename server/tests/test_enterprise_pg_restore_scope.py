@@ -674,10 +674,7 @@ def _accounts_after_the_backup(pg_cluster, pg_db, pg_role_conn, tmp_path, name: 
     _seed_user(owner, "usr_nw64000000001", "alice")
     _seed_user(owner, "usr_nw64000000002", "bob")
     with owner.cursor() as cur:
-        # as the owner (the mint lock its trigger takes is not the owner's): no session exists here
-        cur.execute("ALTER TABLE identity.app_user DISABLE TRIGGER user_role_ends_sessions")
         cur.execute("UPDATE identity.app_user SET active = false, disabled_by = 'admin' WHERE id = 'usr_nw64000000002'")
-        cur.execute("ALTER TABLE identity.app_user ENABLE TRIGGER user_role_ends_sessions")
         cur.execute(
             "INSERT INTO identity.credential (user_id, type, state, name) VALUES ('usr_nw64000000001', 'totp', "
             "'active', 'phone') RETURNING id"

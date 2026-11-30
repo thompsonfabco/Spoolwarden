@@ -373,11 +373,8 @@ def test_never_wider_strict_order_policy_roles_accounts_and_continuous_ids(
         cur.execute("UPDATE policy.role_grant SET level = 1 WHERE role_id = 'custom_op' AND name = 'spools'")
         # Delete deleted_later, demote demoted_later, promote sso_user to administrator (allowed because live admins_local_only=false).
         cur.execute("DELETE FROM identity.app_user WHERE id = 'usr_nw00000000002'")
-        # as the owner, which may not take the mint lock user_role_ends_sessions takes: no session exists here
-        cur.execute("ALTER TABLE identity.app_user DISABLE TRIGGER user_role_ends_sessions")
         cur.execute("UPDATE identity.app_user SET role_id = 'viewer' WHERE id = 'usr_nw00000000003'")
         cur.execute("UPDATE identity.app_user SET role_id = 'administrator' WHERE id = 'usr_fed0000000001'")
-        cur.execute("ALTER TABLE identity.app_user ENABLE TRIGGER user_role_ends_sessions")
         # Rotate SA token and SCIM token.
         cur.execute("UPDATE identity.service_account SET token_hash = %s WHERE id = 'sa_nw000000000001'", (new_sa_hash,))
         cur.execute("UPDATE federation.scim_token SET token_hash = %s WHERE singleton", (new_scim_hash,))
