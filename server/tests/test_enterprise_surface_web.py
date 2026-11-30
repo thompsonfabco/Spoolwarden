@@ -170,7 +170,7 @@ class _FakeKit:
             "conditions": [],
         }
 
-    def get(self, path: str):
+    def get(self, path: str, *, bearer: str | None = None):
         if path.startswith("/api/events"):
             return {
                 "events": list(self.events_payload["events"]),

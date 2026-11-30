@@ -201,3 +201,66 @@ def test_the_store_shows_security_events_to_a_device_context_only_at_auditor_lev
     policy.save_policy(pol)
     kinds = [e["kind"] for e in events.read(since=0, limit=1000, audit=forged)["events"]]
     assert set(SECURITY) <= set(kinds), kinds
+
+
+# ---------------------------------------------------------------- the phone web app, a user signed in
+
+
+class _HubOverTestClient:
+    """The phone web app's kit API (slots.KitApi) against the kit API app in-process: this app's pairing, or the
+    signed-in user's own session when the feed relays it (`bearer`)."""
+
+    def __init__(self, client, pairing_token):
+        self.c, self.tok = client, pairing_token
+        self.bearers: list[str] = []
+
+    def get(self, path, *, bearer=None):
+        self.bearers.append(bearer or "")
+        r = self.c.get(path, headers={"Authorization": "Bearer " + (bearer or self.tok)})
+        assert r.status_code == 200, (path, r.status_code, r.text)
+        return r.json()
+
+
+def test_the_phone_web_app_relays_a_signed_in_users_session_so_the_feed_reads_in_their_context(spoolman_url,
+                                                                                            contexts):
+    from filament_kit.web.intake_app import IntakeApp
+
+    sm = Spoolman(spoolman_url)
+    sm.ensure_fields()
+    hub = _HubOverTestClient(TestClient(create_app(sm=sm)), _no_device_token_event(
+        lambda: pairing.redeem_code(pairing.issue("web (MCP)", role=pairing.WEB_ROLE).code)))
+    rbac.create_role("auditor", "Auditor", sections={"spools": rbac.RO, "recent": rbac.RO},
+                     functions={"enterprise.audit": rbac.RO})
+    users.create_user("vu", "viewer", password=VIEWER_PW)
+    users.create_user("aud", "auditor", password=ADMIN_PW)
+    _multiuser()
+    _audit_events()
+    vtok, _ = enterprise_seal.mint_test_session(users.get_by_username("vu"), kind="browser", auth_method="local")
+    atok, _ = enterprise_seal.mint_test_session(users.get_by_username("aud"), kind="browser", auth_method="local")
+
+    class _Tools:
+        def cfg(self):
+            return config.load()
+
+    phone = Starlette(routes=IntakeApp(_Tools(), public_url=None, lan_cidrs=["127.0.0.0/8"], kit_api=hub, push=False,
+                                       host_ok=lambda _r: True).routes())
+    for url in ("/intake/api/events", "/intake/api/activity"):
+        ic = TestClient(phone, client=("127.0.0.1", 1234), base_url=BASE)
+        ic.cookies.set(sessions.SESSION_COOKIE, vtok)
+        contexts.clear()
+        hub.bearers.clear()
+        r = ic.get(url)
+        assert r.status_code == 200 and "spool.moved" in r.text, (url, r.text)
+        assert not _security_in(r.text), (url, _security_in(r.text))
+        assert hub.bearers == [vtok], url                  # the viewer's own session, not the pairing
+        assert contexts and set(contexts) == {"user"}, (url, contexts)
+
+        ic.cookies.set(sessions.SESSION_COOKIE, atok)
+        contexts.clear()
+        hub.bearers.clear()
+        r = ic.get(url)
+        assert r.status_code == 200, (url, r.text)
+        assert hub.bearers == [atok], url
+        assert contexts and set(contexts) == {"user"}, (url, contexts)
+        # an auditor reads the security events in its own context: the Hub's v_auditor view, not the pairing's
+        assert "auth.login_failed" in r.text, (url, r.text)
