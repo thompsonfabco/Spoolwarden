@@ -46,7 +46,7 @@ def test_default_policy_toggles(enterprise_env):
         "scim_enabled": False,
         "acme_enabled": False,
         "mtls_enabled": False,
-        "admins_local_only": False,      # a toggle (and a policy.document column) since the PostgreSQL store
+        "admins_local_only": True,       # a toggle (and a policy.document column); on for a new policy
     }
     assert policy.DEFAULTS["toggles"] == expected_toggles
     loaded = policy.load_policy()
@@ -236,6 +236,7 @@ def test_validate_policy_change_anti_lockout_guards():
         active_admin,
     )
     # local accounts off needs an administrator on an enabled method: the setup code is no way in once one exists
+    # (a directory administrator: admins_local_only off, as a new policy has it on)
     policy.validate_policy_change(
         {
             "toggles": {
@@ -243,6 +244,7 @@ def test_validate_policy_change_anti_lockout_guards():
                 "local_accounts": False,
                 "ldap_sso": True,
                 "saml_sso": False,
+                "admins_local_only": False,
             }
         },
         [{"username": "alice", "role": "administrator", "active": True, "source": "ldap"}],
