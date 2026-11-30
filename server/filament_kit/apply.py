@@ -1471,6 +1471,8 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
         return
 
     print("\n==> Enterprise database")
+    # off to on: the drop-ins below are written only by this action and removed only by the off one
+    was_off = _enterprise_db_was_off(ex)
     try:
         db_cfg = cluster.read_database_config()
         if db_cfg is not None and db_cfg.get("mode") == "remote":
@@ -1482,7 +1484,7 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
                     raise ApplyError(f"cannot resolve remote PostgreSQL host {eff_cfg['host']!r}")
                 eff_cfg["hostaddr"] = addrs[0]
             remote_dropins = store_remote.render_remote_dropins(eff_cfg)
-            cluster.migrate_and_import_events(db_cfg=eff_cfg)
+            cluster.migrate_and_import_events(db_cfg=eff_cfg, end_sessions=was_off)
             _write_enterprise_db_dropins(ex, on=True, local=False, remote_dropins=remote_dropins)
             _regrant_web_access()
             return
@@ -1493,13 +1495,23 @@ def _enterprise_db(ex: _Exec, state: str | bool, *, resolve: Callable[[str], lis
             preexisting_packages=ex.pg_prep.get("preexisting_packages", ()),
             preexisting_main_clusters=ex.pg_prep.get("preexisting_main_clusters", ()),
         )
-        cluster.migrate_and_import_events()
+        cluster.migrate_and_import_events(end_sessions=was_off)
         _write_enterprise_db_dropins(ex, on=True, major=info.major, local=True)
         _regrant_web_access()
     except ApplyError:
         raise
     except RuntimeError as e:
         raise ApplyError(str(e)) from e
+
+
+def _enterprise_db_was_off(ex: _Exec) -> bool:
+    """Whether the Enterprise module is going from off to on: no unit has its Enterprise database drop-in, which
+    the "on" action writes and the "off" action removes (a first enable counts as well)."""
+    return not any(
+        _under(ex.root, tmpl.format(unit=unit)).exists()
+        for unit in ENTERPRISE_DB_UNITS
+        for tmpl in (ENTERPRISE_DB_DROPIN, ENTERPRISE_DB_REMOTE_DROPIN)
+    )
 
 
 def _enterprise_key_mode(ex: _Exec) -> bool:

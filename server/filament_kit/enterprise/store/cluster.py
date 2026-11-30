@@ -936,13 +936,30 @@ def _owner_connect_kwargs(db_cfg: dict[str, Any] | None = None) -> dict[str, Any
     return {**params, **kwargs}
 
 
+def end_all_sessions(conn: Any) -> None:
+    """Revoke everything signed in before now, as `sw_owner` in the caller's transaction: every seal and session
+    goes and a revoke-all row at now() refuses any grant issued before it."""
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM auth.session_seal")
+        cur.execute("DELETE FROM auth.session")
+        cur.execute(
+            "INSERT INTO auth.session_revocation (subject, at) VALUES ('*', statement_timestamp()) "
+            "ON CONFLICT (subject) DO UPDATE SET at = greatest(auth.session_revocation.at, EXCLUDED.at)"
+        )
+
+
 def migrate_and_import_events(
     *,
     db_cfg: dict[str, Any] | None = None,
     events_dir: Path | None = None,
     run_self_check: bool = True,
+    end_sessions: bool = False,
 ) -> tuple[int, int]:
     """Run migrations as sw_owner, import file-store events, and run the §7.7 start-up self-check.
+
+    `end_sessions` (the module going from off to on): every session and seal from before ends in the same
+    transaction, before any unit starts, so nothing minted while the module was last on, or brought back by a
+    restore made while it was off, is honoured again.
 
     Returns (schema_version, imported_event_count).
     """
@@ -953,6 +970,8 @@ def migrate_and_import_events(
     with psycopg.connect(**kwargs) as conn:
         version = migrate.run_migrations(conn)
         imported = event_import.import_from_files(conn, events_dir=events_dir)
+        if end_sessions:
+            end_all_sessions(conn)
     if run_self_check:
         from . import get as get_store
         st = get_store("helper")
