@@ -417,7 +417,9 @@ def test_ldap_sync_apply_writes_in_the_given_tx(env, monkeypatch):
     res = scheduler.ldap_sync_apply(POL, [(dora, None)], tx=tx)
     assert res["removed"] == 1
     names = {c[0] for c in env.db if c[1] is tx}
-    assert {"note_set", "revocation_note", "marker_delete_prefix", "revoke_user"} <= names
+    assert {"revocation_note", "marker_delete_prefix", "revoke_user"} <= names
+    # the pass's snapshot is a typed row (`ops.ldap_sync_snapshot`, written or cleared), no longer an ops note
+    assert names & {"ldap_snapshot_put", "ldap_snapshot_clear"}
     assert env.store.other_handles() == []
 
 
@@ -463,7 +465,7 @@ def test_ldap_sync_apply_after_a_database_error_goes_on_and_raises_at_the_end(en
     monkeypatch.setattr(scheduler.users, "get_user", lambda uid, **kw: by_id.get(uid))
     monkeypatch.setattr(scheduler.users, "update_user", lambda uid, **kw: updated.append(uid))
     env.revoke_raises = PermissionDenied("not permitted")
-    env.raise_on = {"revocation_note"}                    # the first in-tx revocation fails; the note_set before it works
+    env.raise_on = {"revocation_note"}                    # the first in-tx revocation fails; the snapshot write before it works
     tx = SimpleNamespace(kind="setup_code", read_only=False)
     with pytest.raises(PermissionDenied):
         # one entry gone, one disabled: within the share guard, so both are applied
