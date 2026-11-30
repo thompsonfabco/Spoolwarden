@@ -20,7 +20,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, event_sink, pairing, setup_helper, setup_page
+from filament_kit import audit_read, cli, config, event_sink, events, pairing, setup_helper, setup_page
 from filament_kit.enterprise import (
     ldap_auth,
     oidc_auth,
@@ -77,6 +77,13 @@ def emitted(monkeypatch):
 
     monkeypatch.setattr(event_sink, "emit", _rec)
     return seen
+
+
+def _stored_events() -> list[tuple[str, dict]]:
+    """The events in the database. With Enterprise on the root helper and the root command line write their own
+    there (`api.event_append`, storage design 8.6), not through the kit's event_sink or the helper's reply."""
+    evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
+    return [(e["kind"], dict(e.get("data") or {})) for e in evs]
 
 
 def _helper_call(req: dict) -> dict:
@@ -188,9 +195,13 @@ def test_ldap_sync_refuses_administrator_and_keeps_role(monkeypatch, emitted):
     pol["ldap"].update({"url": "ldaps://dir.example.test", "base_dn": "dc=example,dc=test", "sync_interval_s": 300})
     policy.save_policy(pol)
     u = users.upsert_external_user("ldap", "uid=dave,dc=example,dc=test", "dave", "viewer")
-    monkeypatch.setattr(ldap_auth, "sync_user_status",
-                        lambda name, cfg, bind_pw="", ca_pem="", **kw: {"active": True, "role": "administrator"})
-    assert scheduler._sync_ldap_users(policy.load_policy()) == 1
+    # the pass maps the directory's groups as sign-in does (users.federated_role_for_groups); a mapping that reaches
+    # an administrator-class role cannot be saved, so the pass is handed one directly
+    monkeypatch.setattr(ldap_auth, "sync_user_status", lambda name, cfg, bind_pw="", ca_pem="", **kw: {
+        "active": True, "groups": ["cn=it,dc=example,dc=test"]})
+    pol = policy.load_policy()
+    pol["ldap"]["group_map"] = {"cn=it,dc=example,dc=test": "administrator"}
+    assert scheduler._sync_ldap_users(pol) == 1
     assert users.get_user(u["id"])["role"] == "viewer"
     assert ("enterprise.user_changed", {"target": "dave", "action": "ldap_sync_admin_refused", "role": "administrator"}) in emitted
 
@@ -561,7 +572,7 @@ def test_cli_enable_local_accounts_break_glass(monkeypatch, emitted):
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     assert cli.main(["enterprise", "enable-local-accounts", "-y"]) == 0
     assert policy.load_policy()["toggles"]["local_accounts"] is True
-    assert ("enterprise.policy_changed", {"setting": "local_accounts", "state": "on"}) in emitted
+    assert ("enterprise.policy_changed", {"setting": "local_accounts", "state": "on"}) in _stored_events()
 
 
 # ---------------------------------------------------------------------------

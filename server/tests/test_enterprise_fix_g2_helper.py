@@ -72,6 +72,13 @@ def emitted(monkeypatch):
     return got
 
 
+def _stored_events() -> list[tuple[str, dict]]:
+    """The events in the database. With Enterprise on the root helper and the root command line write their own
+    there (`api.event_append`, storage design 8.6), not through the kit's event_sink or the helper's reply."""
+    evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
+    return [(e["kind"], dict(e.get("data") or {})) for e in evs]
+
+
 def _multiuser(**extra) -> None:
     pol = policy.load_policy()
     pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True, **extra})
@@ -233,9 +240,9 @@ def test_f006_break_glass_is_the_root_command_line_and_every_use_is_a_bad_event(
     _multiuser()
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     assert cli._main(["enterprise", "setup-code-fallback", "on", "--yes"]) == 0
-    assert ("enterprise.setup_code_fallback", {"state": "on"}) in emitted
+    assert ("enterprise.setup_code_fallback", {"state": "on"}) in _stored_events()
     assert setup_helper._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"}) is None
-    used = [e["data"] for e in setup_helper._REPLY_EVENTS if e["kind"] == "auth.setup_code_used"]
+    used = [d for k, d in _stored_events() if k == "auth.setup_code_used"]
     assert used and used[-1]["op"] == "enterprise_policy_set" and used[-1]["ip"] == "10.0.0.9"
     from filament_kit import event_kinds
     assert event_kinds.get("auth.setup_code_used").severity == "bad"
@@ -425,7 +432,7 @@ def test_f035_acme_install_takes_only_a_cert_for_roots_pending_key(emitted):
     ok = setup_helper.handle({"op": "acme_install", "cert": good_pem})
     assert ok.get("ok") is True, ok
     assert DOMAIN in certs.cert_info()["sans"]
-    assert any(e["kind"] == "cert.changed" and e["data"].get("action") == "acme_renewed" for e in ok.get("events", []))
+    assert any(k == "cert.changed" and d.get("action") == "acme_renewed" for k, d in _stored_events())
     # single use: the same certificate again finds no pending key
     again = setup_helper.handle({"op": "acme_install", "cert": good_pem})
     assert again.get("ok") is False and again["status"] == 409
@@ -799,17 +806,22 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
 
 
 def test_n2b_the_helper_reply_carries_its_security_events_and_the_kit_takes_only_those():
+    """With Enterprise on the helper stores its security event itself (storage design 8.6) and its reply carries
+    none for the kit to drop; a reply that does carry events (Enterprise off) still gives the kit security kinds only."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
     r = setup_helper.handle({"op": "check", "code": CODE, "client": "10.0.0.9"})
     assert r.get("ok") is True
-    assert [e["kind"] for e in r.get("events", [])] == ["auth.setup_code_used"]
-    assert r["events"][0]["data"]["ip"] == "10.0.0.9"
-    # the kit takes security kinds only (F-072: every security event the helper raises comes back this way)
+    used = [d for k, d in _stored_events() if k == "auth.setup_code_used"]
+    assert len(used) == 1 and used[0]["ip"] == "10.0.0.9"
+    assert not r.get("events")
+    # the kit takes security kinds only (F-072)
     forged = {"events": [{"kind": "spool.moved", "subject": {"type": "spool", "id": "x"}, "data": {}}]}
     assert setup_helper.store_reply_events(forged) == 0
-    assert setup_helper.store_reply_events(r) == 1
+    reply = {"events": [{"kind": "auth.setup_code_used", "subject": {"type": "hub", "id": ""},
+                         "data": {"op": "check", "ip": "10.0.0.9"}}]}
+    assert setup_helper.store_reply_events(reply) == 1
 
 
 # ---------------------------------------------------------------- fourth round: the helper owns each seal's lifetime
@@ -929,7 +941,7 @@ def test_r6_the_journal_line_survives_log_level_error():
         logging_cfg.apply_level("error")
         r = setup_helper.handle({"op": "check", "code": CODE, "client": "10.0.0.9"})
         assert r.get("ok"), r
-        assert any(e.get("kind") == "auth.setup_code_used" for e in r.get("events") or ()), r
+        assert any(k == "auth.setup_code_used" for k, _d in _stored_events()), r
     finally:
         lg.removeHandler(h)
         lg.setLevel(before)

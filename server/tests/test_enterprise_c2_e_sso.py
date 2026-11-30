@@ -22,7 +22,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, event_sink, pairing, setup_helper, setup_page
+from filament_kit import audit_read, config, event_sink, events, pairing, setup_helper, setup_page
 from filament_kit.enterprise import (
     ldap_auth,
     oidc_auth,
@@ -75,6 +75,13 @@ def emitted(monkeypatch):
 
     monkeypatch.setattr(event_sink, "emit", _rec)
     return seen
+
+
+def _stored_events() -> list[tuple[str, dict]]:
+    """The events in the database. With Enterprise on the root helper and the root command line write their own
+    there (`api.event_append`, storage design 8.6), not through the kit's event_sink or the helper's reply."""
+    evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
+    return [(e["kind"], dict(e.get("data") or {})) for e in evs]
 
 
 def _helper_call(req: dict) -> dict:
@@ -543,8 +550,6 @@ def _helper_ldap_configured():
 def test_f071_root_helper_refuses_a_retarget_without_a_fresh_password(change, monkeypatch):
     """X-e-01 / DECISIONS E7: the rule holds at the root boundary, whoever sends enterprise_policy_set."""
     _helper_ldap_configured()
-    emitted = []
-    monkeypatch.setattr(setup_helper, "_emit_enterprise_event", lambda kind, **data: emitted.append((kind, data)))
     before = policy.load_policy()["ldap"]
     with pytest.raises(setup_helper.Refused) as exc:
         setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": dict(change)})
@@ -552,7 +557,7 @@ def test_f071_root_helper_refuses_a_retarget_without_a_fresh_password(change, mo
     assert policy.load_policy()["ldap"] == before
     assert users.get_secret("ldap_bind_pw") == "stored-bind-secret"
     assert ("enterprise.policy_changed", {"setting": "ldap", "state": "refused",
-                                          "changes": "LDAP re-target without a fresh bind password"}) in emitted
+                                          "changes": "LDAP re-target without a fresh bind password"}) in _stored_events()
 
 
 def test_f071_root_helper_takes_a_retarget_with_a_fresh_password_and_other_edits():
@@ -1269,13 +1274,11 @@ def test_r2_f071_a7_a_ca_bundle_change_drops_the_stored_bind_password(monkeypatc
     re-target); the stored password is not sent under the new trust."""
     _helper_ldap_configured()
     monkeypatch.setattr(setup_helper, "_restart_kit", lambda: None)
-    emitted = []
-    monkeypatch.setattr(setup_helper, "_emit_enterprise_event", lambda kind, **data: emitted.append((kind, data)))
     out = setup_helper._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": _ca_pem()})
     assert out.get("ldap_bind_password_cleared") is True
     assert not users.get_secret("ldap_bind_pw")
     assert ("enterprise.policy_changed", {"setting": "ldap", "state": "bind_password_cleared",
-                                          "changes": "the CA bundle changed"}) in emitted
+                                          "changes": "the CA bundle changed"}) in _stored_events()
 
 
 def test_r2_f071_a7_a_fresh_password_with_the_ca_change_is_kept(monkeypatch):
