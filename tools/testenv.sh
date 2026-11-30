@@ -8,6 +8,12 @@
 # --lint shellcheck. PYTEST-ARGS go to the server suite (for example --durations=30). Every suite runs even after a failure, and
 # the last lines are each suite's counts and wall time; the exit code is non-zero if any of them failed.
 #
+# Timing: every pytest run passes --durations=60 first, so its 60 slowest test phases are listed (a --durations in PYTEST-ARGS
+# comes later and wins), and writes a junit XML (<run>.xml; a second try alone is <run>-again.xml) to FK_TESTENV_RESULTS, by
+# default results/ in the run folder under ~/.cache/filament-kit, which is kept when the rest of the run folder goes; the
+# summary's last line names it, and run folders older than 7 days are removed at the next start. Each run prints its clock time
+# at start and at end.
+#
 # CI splits the server suite into parallel jobs, because on a 4-core runner the whole of it outlasts any sensible time limit:
 # --shard I/N runs the not-browser_audit tests of shard I of N (1-based), a fixed split of the test files (tools/testenv_plugin/
 # fk_shard.py), and --shard audit runs the browser_audit tests alone. Both run the server suite only. Every file is in exactly one
@@ -128,11 +134,16 @@ export PIP_CACHE_DIR=$CACHE/pip
 [ -f "$VENV/.done" ] || { echo "error: could not build the test venv" >&2; exit 2; }
 
 # In the home folder: /tmp can be a small tmpfs shared with everything else on the machine.
+find "$CACHE" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -exec rm -rf {} + 2>/dev/null   # kept junit XML of old runs
 RUN=$(mktemp -d "$CACHE/run.XXXXXX")
+RESULTS=${FK_TESTENV_RESULTS:-$RUN/results}
+mkdir -p "$RESULTS"
 # shellcheck disable=SC2317,SC2329  # the trap below calls it (SC2317 is what shellcheck before 0.10 says)
 cleanup() {
     if [ "$WITH_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then sudo -n rm -rf "$RUN/t-root"; fi
-    rm -rf "$RUN"
+    # the junit XML stays; the rest of the run folder goes
+    find "$RUN" -mindepth 1 -maxdepth 1 ! -name results -exec rm -rf {} +
+    rmdir "$RUN/results" "$RUN" 2>/dev/null
 }
 trap cleanup EXIT
 export PYTHONPATH=$ROOT/server:$ROOT/pc-sync:$ROOT/tools/testenv_plugin
@@ -147,9 +158,10 @@ run() {
     FAILED_BEFORE=$FAILED
     if [ "${SUITE_NAME:-}" != "$name" ]; then SUITE_NAME=$name; SUITE_START=$start; fi
     echo
-    echo "==> $name"
+    echo "==> $name start $(date +%H:%M:%S)"
     (cd "$dir" && timeout "$SUITE_TIMEOUT" "$@") 2>&1 | tee "$RUN/$name.log"
     rc=${PIPESTATUS[0]}
+    echo "==> $name end $(date +%H:%M:%S), exit $rc"
     counts=$(grep -E '[0-9]+ (passed|failed|error|errors|skipped)' "$RUN/$name.log" | tail -n 1 | sed -E 's/^=+ *//; s/ *=+$//; s/ in [0-9.]+s.*$//')
     [ -n "$counts" ] || counts="$(grep -cE '^ok[: ]' "$RUN/$name.log") checks ok"
     [ "$rc" -eq 0 ] || FAILED=1
@@ -166,7 +178,7 @@ has_selector() {
     done
     return 1
 }
-PYTEST=("$VENV/bin/python" -m pytest -q -rfEs -p no:cacheprovider)
+PYTEST=("$VENV/bin/python" -m pytest -q -rfEs -p no:cacheprovider --durations=60)
 FLAKY=()
 
 OUTCOMES=("$VENV/bin/python" "$ROOT/tools/testenv_plugin/fk_outcomes.py")
@@ -177,7 +189,7 @@ parallel() {
     local name=$1 dir=$2 ids passed why kept first
     local first_out=$RUN/$name.outcomes again_out=$RUN/$name.outcomes-again
     shift 2
-    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$first_out" -n "$WORKERS" --dist=worksteal --basetemp="$RUN/t-$name" "$@"
+    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$first_out" --junitxml="$RESULTS/$name.xml" -n "$WORKERS" --dist=worksteal --basetemp="$RUN/t-$name" "$@"
     case "${LAST_RC:-0}:$RETRY" in 0:*|1:1) ;; *) return 0 ;; esac    # exit 0 must have reached every test as well
     if ! why=$("${OUTCOMES[@]}" complete "$first_out"); then     # what wasn't reached can't pass by what was: no second try
         FAILED=1
@@ -192,7 +204,7 @@ parallel() {
     FAILED=$first
     unset 'SUMMARY[-1]'
     kept=$LAST_COUNTS
-    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$again_out" --basetemp="$RUN/t-$name-again" "${ids[@]}"
+    run "$name" "$dir" "${PYTEST[@]}" -p fk_outcomes --fk-outcomes="$again_out" --junitxml="$RESULTS/$name-again.xml" --basetemp="$RUN/t-$name-again" "${ids[@]}"
     unset 'SUMMARY[-1]'
     mapfile -t passed < <("${OUTCOMES[@]}" passed "$again_out")
     [ -n "${passed[0]:-}" ] || passed=()
@@ -246,7 +258,7 @@ if wanted pc-sync; then
     parallel pc-sync "$ROOT/pc-sync"
 fi
 if wanted other; then
-    run other "$ROOT" "${PYTEST[@]}" --basetemp="$RUN/t-other" printer-pack/tests integrations/orca-spool-sync/tests reader/tools tests
+    run other "$ROOT" "${PYTEST[@]}" --junitxml="$RESULTS/other.xml" --basetemp="$RUN/t-other" printer-pack/tests integrations/orca-spool-sync/tests reader/tools tests
 fi
 if wanted get; then
     run get "$ROOT" "$VENV/bin/python" tools/test_get_e2e.py
@@ -264,7 +276,7 @@ if [ "$WITH_ROOT" -eq 1 ]; then
         "tests/test_enterprise_c2_a_rootfs.py::test_p1_modules_apply_steps_and_pairing_touch_service_folders_only_through_the_wrappers[real-root]"
         tests/test_enterprise_pg_root_install.py
     )
-    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" -p fk_pg --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
+    run root "$ROOT/server" "${SUDO[@]}" "${PYTEST[@]}" -p fk_pg --junitxml="$RESULTS/root.xml" --basetemp="$RUN/t-root" "${ROOT_TESTS[@]}"
 fi
 if [ "$WITH_KLIPPER" -eq 1 ]; then
     run klipper "$ROOT" bash tools/e2e/klipper.sh
@@ -278,4 +290,5 @@ echo
 echo "==> summary"
 printf '%s\n' "${SUMMARY[@]}"
 for t in "${FLAKY[@]}"; do echo "FLAKY $t"; done
+echo "junit XML: $RESULTS"
 exit "$FAILED"

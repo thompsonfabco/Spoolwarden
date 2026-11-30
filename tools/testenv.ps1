@@ -1,6 +1,6 @@
 # The test recipe on Windows, where the PC sync's DPAPI and file lock are real: the same idea as tools/testenv.sh.
 #
-#   powershell -ExecutionPolicy Bypass -File tools\testenv.ps1 [-Only pc-sync,server] [-Workers auto] [-AuditWorkers 8]
+#   powershell -ExecutionPolicy Bypass -File tools\testenv.ps1 [-Only pc-sync,server] [-Workers auto] [-AuditWorkers 8] [-PytestArgs a,b]
 #
 # The default is pc-sync, which is what Windows proves and what the Windows workflows run. The server runs on Linux; it can be added
 # with -Only pc-sync,server, where its golden build needs the Python CI uses (3.12). -Only tests runs the design checks of the
@@ -10,6 +10,11 @@
 # -AuditWorkers (default FK_TESTENV_AUDIT_WORKERS, else 8). A browser that times out starting DevTools fails its test, so a count
 # set too high shows as errors, never as a pass. The one command: testenv.ps1 -Only server
 # Every parallel run hands out tests with --dist=worksteal, as testenv.sh does: an idle worker takes queued tests from a busy one.
+# -PytestArgs go to every pytest run after the recipe's own, separated by commas as -Only is (-PytestArgs "-k,test_x"). Every run
+# passes --durations=60 first, so its 60 slowest test phases are listed; a --durations of your own comes later and wins. Each run
+# writes a junit XML (<suite>.xml, server-audit.xml) to FK_TESTENV_RESULTS, by default results\ in the run folder under
+# %LOCALAPPDATA%\filament-kit, which is kept when the rest of the run folder goes; the summary's last line names it. Each run
+# prints its clock time at start and at end.
 # Enterprise PostgreSQL store tests skip on Windows unless FK_PG_BIN points to a local PostgreSQL 16-18 bin folder.
 #
 # It reuses a venv under %LOCALAPPDATA%\filament-kit while server\pyproject.toml, pc-sync\pyproject.toml and the Python version
@@ -17,11 +22,13 @@
 param(
     [string[]]$Only = @("pc-sync"),
     [string]$Workers = "auto",
-    [string]$AuditWorkers = $(if ($env:FK_TESTENV_AUDIT_WORKERS) { $env:FK_TESTENV_AUDIT_WORKERS } else { "8" })
+    [string]$AuditWorkers = $(if ($env:FK_TESTENV_AUDIT_WORKERS) { $env:FK_TESTENV_AUDIT_WORKERS } else { "8" }),
+    [string[]]$PytestArgs = @()
 )
 $ErrorActionPreference = "Stop"
 # powershell -File hands "pc-sync,server" over as one string
 $Only = @($Only | ForEach-Object { $_ -split "," })
+$PytestArgs = @($PytestArgs | ForEach-Object { $_ -split "," } | Where-Object { $_ -ne "" })
 $root = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $env:LOCALAPPDATA "filament-kit"
 New-Item -ItemType Directory -Force $cache | Out-Null
@@ -76,21 +83,32 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 $py = Join-Path $venv "Scripts\python.exe"
 $run = Join-Path $cache ("run-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory $run | Out-Null
+$results = if ($env:FK_TESTENV_RESULTS) { $env:FK_TESTENV_RESULTS } else { Join-Path $run "results" }
+New-Item -ItemType Directory -Force $results | Out-Null
 $summary = @()
 $failed = $false
+# Invoke-Pytest NAME PYTEST-ARGS...: one pytest run, with its junit XML, the 60 slowest phases and its clock times; its exit code
+function Invoke-Pytest {
+    $name = $args[0]
+    $runArgs = @($args | Select-Object -Skip 1)
+    Write-Host ("==> {0} start {1:HH:mm:ss}" -f $name, (Get-Date))
+    # Out-Host: pytest's lines go to the console as they come, not into the return value
+    & $py -m pytest -q -rfEs -p no:cacheprovider --durations=60 "--junitxml=$results\$name.xml" @runArgs @PytestArgs | Out-Host
+    $code = $LASTEXITCODE
+    Write-Host ("==> {0} end {1:HH:mm:ss}, exit {2}" -f $name, (Get-Date), $code)
+    return $code
+}
 foreach ($suite in $Only) {
     Write-Host "`n==> $suite"
     $started = Get-Date
     Push-Location (Join-Path $root $suite)
     try {
         if ($suite -eq "server") {
-            & $py -m pytest -q -rfEs -p no:cacheprovider -p fk_pg -n $Workers --dist=worksteal -m "not browser_audit" "--basetemp=$run\$suite"
-            $rc = $LASTEXITCODE
-            & $py -m pytest -q -rfEs -p no:cacheprovider -p fk_pg -n $AuditWorkers --dist=worksteal -m browser_audit "--basetemp=$run\$suite-audit"
-            if ($LASTEXITCODE -ne 0) { $rc = $LASTEXITCODE }
+            $rc = Invoke-Pytest $suite -p fk_pg -n $Workers --dist=worksteal -m "not browser_audit" "--basetemp=$run\$suite"
+            $audit = Invoke-Pytest "$suite-audit" -p fk_pg -n $AuditWorkers --dist=worksteal -m browser_audit "--basetemp=$run\$suite-audit"
+            if ($audit -ne 0) { $rc = $audit }
         } else {
-            & $py -m pytest -q -rfEs -p no:cacheprovider -n $Workers --dist=worksteal "--basetemp=$run\$suite"
-            $rc = $LASTEXITCODE
+            $rc = Invoke-Pytest $suite -n $Workers --dist=worksteal "--basetemp=$run\$suite"
         }
     } finally {
         Pop-Location
@@ -99,8 +117,12 @@ foreach ($suite in $Only) {
     $word = if ($rc -eq 0) { "ok" } else { "FAIL" }
     $summary += "{0,-5} {1,-8} {2,5}s" -f $word, $suite, [int]((Get-Date) - $started).TotalSeconds
 }
-Remove-Item -Recurse -Force $run -ErrorAction SilentlyContinue
+# the junit XML stays; the rest of the run folder goes
+$kept = Join-Path $run "results"
+Get-ChildItem -Force $run | Where-Object { $_.FullName -ne $kept } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+if (-not (Get-ChildItem -Force $run)) { Remove-Item -Force $run -ErrorAction SilentlyContinue }
 Write-Host "`n==> summary"
 $summary | ForEach-Object { Write-Host $_ }
+Write-Host "junit XML: $results"
 if ($failed) { exit 1 }
 exit 0
