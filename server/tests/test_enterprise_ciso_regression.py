@@ -660,10 +660,12 @@ def _b64url_int(val: int) -> str:
 
 
 def test_round2_c4_upsert_external_user_no_username_rebind_and_oidc_email_verified(monkeypatch):
-    orig = users.upsert_external_user("oidc", "sub-alice", "alice", "viewer")
+    # a federated record is keyed on its issuer and subject: name the issuer, as an OIDC sign-in always has one
+    idp = "https://idp.example.com"
+    orig = users.upsert_external_user("oidc", "sub-alice", "alice", "viewer", issuer=idp, subject="sub-alice")
     with pytest.raises(users.UserError):
-        users.upsert_external_user("oidc", "sub-attacker", "alice", "viewer")
-    assert users.get_user(orig["id"])["external_id"] == "sub-alice"
+        users.upsert_external_user("oidc", "sub-attacker", "alice", "viewer", issuer=idp, subject="sub-attacker")
+    assert users.get_user(orig["id"])["external_id"] == users.federated_external_id(idp, "sub-alice")
 
     priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pub_nums = priv.public_key().public_numbers()
