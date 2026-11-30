@@ -5005,6 +5005,7 @@ window.SW_TEXT = Object.freeze({
   "ent_own_account_self_service": "Your own account is changed on your account page, with your current password or second factor, not through user management. Another administrator can help, or the Hub's command line.",
   "ent_auth_step_up_unavailable": "This action needs a second factor, which a directory account signing in with its password cannot provide. Ask an administrator.",
   "ent_auth_step_up_reauth_text": "This action needs a recent multi-factor sign-in at your identity provider. Sign in again there, then try once more.",
+  "ent_auth_step_up_sso_unavailable": "Your identity provider did not confirm a strong enough sign-in. Sign in again with your second factor, or ask an administrator.",
   "ent_auth_step_up_reauth_btn": "Sign in again",
   "ent_policy_admins_local_only": "Administrators must be local accounts",
   "ent_policy_admins_local_only_help": "Block administrator roles on LDAP, SAML, and OIDC accounts and refuse federated administrator sign-in.",

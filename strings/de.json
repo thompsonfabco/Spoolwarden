@@ -5436,6 +5436,7 @@
   "ent_own_account_self_service": "Das eigene Konto wird auf der eigenen Kontoseite mit dem aktuellen Passwort oder zweiten Faktor geändert, nicht über die Benutzerverwaltung. Helfen kann ein anderer Administrator oder die Befehlszeile des Hubs.",
   "ent_auth_step_up_unavailable": "Diese Aktion verlangt einen zweiten Faktor, den ein Verzeichniskonto mit Passwortanmeldung nicht bieten kann. Wenden Sie sich an einen Administrator.",
   "ent_auth_step_up_reauth_text": "Diese Aktion verlangt eine aktuelle Mehrfaktor-Anmeldung bei Ihrem Identitätsanbieter. Melden Sie sich dort erneut an und versuchen Sie es dann noch einmal.",
+  "ent_auth_step_up_sso_unavailable": "Ihr Identitätsanbieter hat keine ausreichend starke Anmeldung bestätigt. Melden Sie sich erneut mit Ihrem zweiten Faktor an oder wenden Sie sich an einen Administrator.",
   "ent_auth_step_up_reauth_btn": "Erneut anmelden",
   "ent_policy_admins_local_only": "Administratoren müssen lokale Konten sein",
   "ent_policy_admins_local_only_help": "Administratorrollen für LDAP-, SAML- und OIDC-Konten sperren und föderierte Administrator-Anmeldungen ablehnen.",
