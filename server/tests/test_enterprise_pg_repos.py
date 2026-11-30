@@ -734,7 +734,7 @@ def test_pkce_helper_required_and_real_auth_method(pg_store: Any) -> None:
             code_challenge=challenge,
             redirect_uri="spoolwarden://auth/callback",
             auth_method="saml",
-            amr=("fed", "otp"),
+            amr=("fed", "pwd", "otp"),
             idp_acr="urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport",
             auth_time=now,
             saml_name_id="name-id-1",
@@ -751,7 +751,7 @@ def test_pkce_helper_required_and_real_auth_method(pg_store: Any) -> None:
         )
         assert fres.status == "ok"
         assert fres.auth_method == "saml"
-        assert fres.aal == 2                  # the identity provider's "otp" (policy.federated_aal)
+        assert fres.aal == 2                  # "pwd" and "otp": two factor classes (policy.federated_aal)
         assert fres.phishing_resistant is False
 
 

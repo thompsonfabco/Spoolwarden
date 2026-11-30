@@ -211,9 +211,11 @@ $$;
 -- -------------------------------------------------------------------------
 
 -- -------------------------------------------------------------------------
--- policy.federated_aal: the assurance a federated sign-in carries. The identity provider's multi-factor methods
--- (RFC 8176 amr: mfa, otp, hwk, swk, sc), or an acr / AuthnContextClassRef the current policy names in
--- sso_mfa_contexts, make a SAML or OIDC sign-in 2; a directory password (ldap) is always 1.
+-- policy.federated_aal: the assurance a federated sign-in carries. A SAML or OIDC sign-in is 2 only on an asserted
+-- multi-factor sign-in: the amr (RFC 8176) holds mfa; or it holds methods from at least two distinct factor classes
+-- (knowledge pwd, pin, kba; possession otp, hwk, swk, sms, tel, sc; inherence fpt, face, iris, retina, vbm); or the
+-- acr / AuthnContextClassRef is one the current policy names in sso_mfa_contexts. Otherwise 1; a directory password
+-- (ldap), or any other method, is always 1.
 -- -------------------------------------------------------------------------
 
 CREATE FUNCTION policy.federated_aal(p_auth_method text, p_amr text[], p_idp_acr text)
@@ -222,8 +224,13 @@ LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT CASE
-    WHEN p_auth_method NOT IN ('saml', 'oidc') THEN 1::smallint
-    WHEN coalesce(p_amr, ARRAY[]::text[]) && ARRAY['mfa', 'otp', 'hwk', 'swk', 'sc']::text[] THEN 2::smallint
+    WHEN p_auth_method IS NULL OR p_auth_method NOT IN ('saml', 'oidc') THEN 1::smallint
+    WHEN 'mfa' = ANY (coalesce(p_amr, ARRAY[]::text[])) THEN 2::smallint
+    WHEN (SELECT count(*)
+            FROM (VALUES (ARRAY['pwd', 'pin', 'kba']::text[]),
+                         (ARRAY['otp', 'hwk', 'swk', 'sms', 'tel', 'sc']::text[]),
+                         (ARRAY['fpt', 'face', 'iris', 'retina', 'vbm']::text[])) AS factor_class (methods)
+           WHERE factor_class.methods && coalesce(p_amr, ARRAY[]::text[])) >= 2 THEN 2::smallint
     WHEN coalesce(p_idp_acr, '') <> ''
          AND p_idp_acr = ANY (coalesce(
            (SELECT d.sso_mfa_contexts FROM policy.document d ORDER BY d.version DESC LIMIT 1),
