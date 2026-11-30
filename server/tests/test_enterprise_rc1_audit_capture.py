@@ -3,7 +3,9 @@ operations, SCIM changes written by the helper, bounded feed reads, the SIEM cur
 from __future__ import annotations
 
 import hashlib
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import enterprise_seal
 import pytest
@@ -26,13 +28,14 @@ SCIM_TOKEN = "scim-token-rc1"
 @pytest.fixture
 def ent(pg_store, tmp_path, monkeypatch):
     """Enterprise on over the test database, the helper reached in-process, a baseline policy saved."""
-    for name in ("etc", "state", "opt"):
+    for name in ("state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    etc = Path(os.environ["FK_ETC"])            # where pg_db wrote database.xml (root maintenance reads it)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
-    pairing.make_cert("fkhost", [], tmp_path / "etc")
+    pairing.make_cert("fkhost", [], etc)
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     setup_code.write(CODE)
     secrets_store._load_or_create_kek(create=True)
@@ -211,12 +214,13 @@ def test_a_refused_audit_rejected_is_spooled_rather_than_lost(ent, monkeypatch):
         raise ConstraintViolation("no partition of relation \"event\" found for row", sqlstate="23514")
 
     monkeypatch.setattr(events_repo, "append_via_api", refuse_all)
-    monkeypatch.setattr(audit_spool, "after_service_write", lambda: None)
+    monkeypatch.setattr(audit_spool, "after_service_write", lambda: None, raising=False)
     event_sink.StoreSink().write("auth.login", {"type": "hub", "id": "dora"}, event_sink.HUB, {"method": "local"})
 
-    files = [p for p in audit_spool.spool_dir("service").iterdir() if p.name.endswith(".xml")
-             and not p.name.startswith(".")]
-    assert len(files) == 1
+    spool = audit_spool.spool_dir("service")
+    files = [p for p in spool.iterdir() if p.name.endswith(".xml") and not p.name.startswith(".")] \
+        if spool.is_dir() else []
+    assert len(files) == 1, "the refusal of a security event was neither stored nor spooled"
     text = files[0].read_text(encoding="utf-8")
     assert 'kind="enterprise.audit_rejected"' in text and "auth.login" in text
 
