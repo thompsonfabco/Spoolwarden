@@ -262,6 +262,16 @@ def _reserve_attempt(
     return True, _Reservation(tiers=reservation, admin=admin_res), admin_delay_s, delay_key
 
 
+def _holds_credential(provider: Any, account: AccountRef) -> bool:
+    """A second factor with a credential of its own is verified only for an account that holds one (`applicable`
+    says whether the account may have it at all, which is what enrolment asks). A first factor keeps its own rule:
+    its refusal must read like any wrong name or password."""
+    ctype = getattr(provider, "credential_type", None)
+    if ctype is None or "first" in provider.roles:
+        return True
+    return ctype in account.credential_types
+
+
 def _record_admin_delay(tx: Any, delay_key: str, delay_s: int) -> None:
     if not delay_key or delay_s <= 0:
         return
@@ -1176,7 +1186,7 @@ def continue_step(
                     )
                     return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
 
-            if not provider.applicable(account, pol, client):
+            if not provider.applicable(account, pol, client) or not _holds_credential(provider, account):
                 return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
             if isinstance(proof, dict) and proof.get("init_only"):
@@ -2179,7 +2189,7 @@ def step_up_verify(
                     },
                 )
                 return SignInOutcome(state="REFUSED", error_code="admin_ip_denied", http_status=403)
-            if not provider.applicable(account, pol, client):
+            if not provider.applicable(account, pol, client) or not _holds_credential(provider, account):
                 return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
             if raw_pref:
                 pend = pending_mod.get(tx, raw_pref)
