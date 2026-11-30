@@ -85,6 +85,7 @@ class AuditVerifyResult:
     anchors: int                    # SIEM anchors checked
     pruned_below: int               # the chain head's record (not trusted by the check)
     prune_log_unmatched: int        # audit.prune_log rows with no matching chained audit.pruned event
+    start_proven: bool = False      # SIEM anchors were checked: without them nothing proves the start or the prunes
 
 
 def database_xml_path() -> Path:
@@ -933,9 +934,13 @@ _ANCHORS_MAX_BYTES = 64 * 1024 * 1024
 
 def read_anchors_file(path: Path) -> list[dict[str, Any]]:
     """The SIEM's anchors from FILE: a JSON list (or `{"anchors": [...]}`) or JSON lines, each an anchor
-    `{"head_id", "head_hash"}` or a forwarded `siem.anchor` event carrying them in `data`. Refuses a link, an
-    oversized file and any entry that is not a positive id with a 64-hex hash (AdminOpError)."""
+    `{"head_id", "head_hash", "at"?, "received_at"?}` or a forwarded `siem.anchor` event carrying the head in `data`
+    and its time in `at`. The SIEM's times are kept (`received_at`, the SIEM's own receipt time, wins over `at`): they
+    decide which prunes may have removed anchored events. Refuses a link, an oversized file and any entry that is not
+    a positive id with a 64-hex hash, or whose time does not parse (AdminOpError)."""
     import re
+
+    from ... import iso_time
 
     if safe_fs.is_link(path):
         raise AdminOpError(f"{path} is a symbolic link; refusing to read it")
@@ -977,7 +982,14 @@ def read_anchors_file(path: Path) -> list[dict[str, Any]]:
         head_hash = str(src.get("head_hash") or "").lower()
         if head_id <= 0 or not hex64.match(head_hash):
             raise AdminOpError(f"{path}: anchor {n} needs a positive head_id and a 64-hex head_hash")
-        out.append({"head_id": head_id, "head_hash": head_hash})
+        anchor: dict[str, Any] = {"head_id": head_id, "head_hash": head_hash}
+        for key in ("received_at", "at"):
+            raw = (item.get(key) if isinstance(item, dict) else None) or src.get(key)
+            if raw:
+                if iso_time.parse_utc(str(raw)) is None:
+                    raise AdminOpError(f"{path}: anchor {n} has a {key} that is not a time")
+                anchor[key] = str(raw)
+        out.append(anchor)
     return out
 
 
@@ -1045,6 +1057,7 @@ def audit_verify(
     )
     ids = [int(r["id"]) for r in rows]
     return AuditVerifyResult(
+        start_proven=bool(checked),
         ok=bool(ok) and unmatched == 0,
         count=len(rows),
         first_id=min(ids) if ids else 0,

@@ -109,13 +109,18 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     au_vf = ausub.add_parser("verify",
                              help="verify the whole kept audit hash chain in PostgreSQL as root, even when Enterprise "
                                   "is off (root)",
-                             description="Verify the whole kept audit hash chain. A partial export (audit export "
-                                         "--since) checked on its own can report a false failure at an "
-                                         "audit.chain_merge whose base event lies before the export's first event; "
-                                         "this command checks the whole trail and has no such false failure.")
+                             description="Verify the whole kept audit hash chain. Exit 0: verified; exit 1: "
+                                         "verification failed. Without --anchors it still exits 0 when the chain is "
+                                         "consistent, but warns that the start of the chain is unproven: only the "
+                                         "SIEM's anchors (with the times the SIEM holds for them) prove the start "
+                                         "and that a prune removed only events older than the retention period. "
+                                         "Pass every anchor the SIEM holds. A partial export (audit export --since) "
+                                         "checked on its own can report a false failure at an audit.chain_merge "
+                                         "whose base event lies before the export's first event; this command "
+                                         "checks the whole trail and has no such false failure.")
     au_vf.add_argument("--anchors", default=None, metavar="FILE",
-                       help="also check the chain heads the SIEM received (JSON or JSON lines of head_id and "
-                            "head_hash, or the forwarded siem.anchor events)")
+                       help="also check the chain heads the SIEM received: JSON or JSON lines of head_id, head_hash "
+                            "and the SIEM's time (received_at, else at), or the forwarded siem.anchor events")
 
     ent_pol = entsub.add_parser("policy", help="change Enterprise policy settings (root)")
     polsub = ent_pol.add_subparsers(dest="policy_cmd", required=True)
@@ -654,6 +659,7 @@ def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
             "anchors": res.anchors,
             "pruned_below": res.pruned_below,
             "prune_log_unmatched": res.prune_log_unmatched,
+            "start_proven": res.start_proven,
         }
     )
     span = f"ids {res.first_id} to {res.last_id}" if res.count else "no chained events"
@@ -666,6 +672,12 @@ def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
         )
         return 1
     output.result(f"Audit chain verified: {res.count} chained event(s) ({span}), {res.anchors} anchor(s) matched.")
+    if not res.start_proven:
+        # exit 0, but never silent (not even with --quiet): only the SIEM's anchors prove the start and every prune
+        output.err(
+            "Warning: no SIEM anchors were checked, so the start of the chain is UNPROVEN: the oldest events (or the "
+            "whole trail) may have been removed with a forged prune. Run again with --anchors FILE."
+        )
     return 0
 
 
