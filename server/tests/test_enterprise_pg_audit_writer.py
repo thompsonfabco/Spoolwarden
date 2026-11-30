@@ -100,11 +100,14 @@ def _dba_append_merge(dba, data: dict[str, str]) -> int:
     return _dba_append_owner_event(dba, "audit.chain_merge", data)
 
 
+_OLD_PART = "audit.event_y2024m01"      # a monthly partition long past the 365-day retention floor
+
+
 def _prune_record(dba, below_id: int, anchor_hex: str) -> None:
     """What a database tamperer can write to fake a prune: a `prune_log` row and the chain head's prune fields."""
     with dba.cursor() as cur:
         cur.execute("INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
-                    "VALUES ('audit.event_test', %s, %s, %s, 365)", (below_id, bytes.fromhex(anchor_hex), below_id))
+                    "VALUES (%s, %s, %s, %s, 365)", (_OLD_PART, below_id, bytes.fromhex(anchor_hex), below_id))
         cur.execute("UPDATE audit.chain_head SET pruned_below = %s, pruned_anchor_hash = %s",
                     (below_id, bytes.fromhex(anchor_hex)))
 
@@ -115,7 +118,7 @@ def _honest_prune(dba, below_id: int, anchor_hex: str) -> None:
     dba.execute("DELETE FROM audit.event WHERE id <= %s", (below_id,))
     _prune_record(dba, below_id, anchor_hex)
     _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": anchor_hex, "below_id": str(below_id),
-                                                  "keep_days": "365", "partition": "audit.event_test",
+                                                  "keep_days": "365", "partition": _OLD_PART,
                                                   "removed": str(below_id)})
 
 
@@ -277,7 +280,7 @@ def test_audit_verify_command_checks_the_chain_start_and_anchors(pg_store, pg_ro
     _five_events(pg_role_conn)
     h = _hashes(pg_role_conn)
     res = admin_ops.audit_verify(helper_store=pg_store["helper"])
-    assert res.ok and res.count == 5 and (res.first_id, res.last_id) == (1, 5) and res.anchors == 1
+    assert res.ok and res.count == 5 and (res.first_id, res.last_id) == (1, 5) and res.anchors == 0
 
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
@@ -302,9 +305,13 @@ def test_audit_verify_command_checks_the_chain_start_and_anchors(pg_store, pg_ro
     fake = admin_ops.audit_verify(anchors=pruned, helper_store=pg_store["helper"])
     assert not fake.ok and fake.prune_log_unmatched == 1
 
-    _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": h[2][1], "below_id": "2", "keep_days": "365",
-                                                  "partition": "audit.event_test", "removed": "2"})
-    assert admin_ops.audit_verify(anchors=pruned, helper_store=pg_store["helper"]).ok
+    p_id = _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": h[2][1], "below_id": "2",
+                                                         "keep_days": "365", "partition": _OLD_PART, "removed": "2"})
+    # anchor 2 is gone: only a prune the SIEM was told of (an anchor at or after its event) accounts for it
+    assert not admin_ops.audit_verify(anchors=pruned, helper_store=pg_store["helper"]).ok
+    p_hash = _hashes(pg_role_conn)[p_id][1]
+    told = [*pruned, {"head_id": p_id, "head_hash": p_hash}]
+    assert admin_ops.audit_verify(anchors=told, helper_store=pg_store["helper"]).ok
     assert cli.main(["enterprise", "audit", "verify", "--anchors", str(good)]) == 0
 
 
@@ -401,3 +408,36 @@ def test_a_security_event_with_its_hash_taken_off_fails(pg_store, pg_role_conn):
     dba.execute("UPDATE audit.event SET security = false, prev_hash = NULL, hash = NULL WHERE id = 5")
     dba.execute("UPDATE audit.chain_head SET chain_id = 4, chain_hash = %s", (bytes.fromhex(h[4][1]),))
     assert not admin_ops.audit_verify(helper_store=pg_store["helper"]).ok
+
+
+@pytest.mark.parametrize("with_anchors", [False, True])
+@pytest.mark.parametrize("k", [2, 3])
+def test_the_chain_head_is_no_start_for_the_chain(pg_store, pg_role_conn, k, with_anchors):
+    """Deleting ids 1 to k and setting the chain head to row k (no prune record, no audit.pruned) must fail, with and
+    without the SIEM's anchors: the chain head is written by the database alone."""
+    _five_events(pg_role_conn)
+    h = _hashes(pg_role_conn)
+    dba = _dba(pg_role_conn)
+    dba.execute("DELETE FROM audit.event WHERE id <= %s", (k,))
+    dba.execute("UPDATE audit.chain_head SET chain_id = %s, chain_hash = %s", (k, bytes.fromhex(h[k][1])))
+    anchors = [{"head_id": i, "head_hash": h[i][1]} for i in (4, 5)] if with_anchors else []
+    assert not admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"]).ok
+
+
+@pytest.mark.parametrize("partition, with_anchors", [(_OLD_PART, True), ("audit.event_y2026m11", False)])
+def test_a_forged_prune_does_not_remove_anchored_or_recent_events(pg_store, pg_role_conn, partition, with_anchors):
+    """Ids 1 to 4 deleted (2 and 4 anchored at the SIEM), with a prune_log row and a forged chained audit.pruned dated
+    now: a prune appended after the anchors cannot remove anchored ids, and a prune of a partition younger than the
+    retention floor is no prune."""
+    _five_events(pg_role_conn)
+    h = _hashes(pg_role_conn)
+    dba = _dba(pg_role_conn)
+    dba.execute("DELETE FROM audit.event WHERE id <= 4")
+    with dba.cursor() as cur:
+        cur.execute("INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
+                    "VALUES (%s, 4, %s, 4, 365)", (partition, bytes.fromhex(h[4][1])))
+    _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": h[4][1], "below_id": "4", "keep_days": "365",
+                                                  "partition": partition, "removed": "4"})
+    anchors = [{"head_id": i, "head_hash": h[i][1]} for i in (2, 4, 5)] if with_anchors else []
+    res = admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"])
+    assert not res.ok and res.prune_log_unmatched == 0
