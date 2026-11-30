@@ -138,12 +138,14 @@ def _mock_provider_proofs(
     password: str = "Conf-Pass-Strong-91!",
     totp_secret: str = "",
     recovery_code: str = "",
+    in_response_to: str = "",
 ) -> dict[str, Any]:
     """Return a proof dict for `provider_id` and install transport fakes for external IdP providers."""
     if provider_id == "password":
         return {"username": username, "password": password if succeed else "wrong-password-999!"}
     if provider_id == "totp":
-        good = mfa.totp_code(totp_secret) if totp_secret else "123456"
+        # the next time step: enrolment confirmed the current one, and a used step is refused as a replay
+        good = mfa.totp_code(totp_secret, time.time() + 30) if totp_secret else "123456"
         bad = "000000" if good != "000000" else "999999"
         return {"code": good if succeed else bad}
     if provider_id == "recovery":
@@ -180,11 +182,15 @@ def _mock_provider_proofs(
                 "email": f"saml_{username}@example.test",
                 "groups": ["operators"],
                 "session_index": "idx_conf_1",
+                "in_response_to": in_response_to,
                 "amr": ["pwd"],
                 "acr": "urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport",
                 "auth_time": datetime.now(timezone.utc),
             }
         monkeypatch.setattr(saml_auth, "process_acs_response", fake_saml)
+        if in_response_to:
+            # the ACS answer to a challenge: the request id comes back as the browser's nonce
+            return {"saml_response": "ZHVtbXk=", "cookie_nonce": in_response_to}
         return {"SAMLResponse": "ZHVtbXk=", "RelayState": ""}
     if provider_id == "oidc":
         def fake_oidc(code, state, cfg, **kw):
@@ -435,18 +441,36 @@ def test_provider_signin_session_attributes_audit_and_revocation(env, monkeypatc
     else:
         # First-factor provider
         if provider_id == "password":
-            # Use a fresh local user without 2FA so password alone completes at AAL 1
+            # Use a fresh local user without 2FA so password alone completes at AAL 1; mfa_enabled demands a second
+            # factor of every local account (auth.second_factor_required, storage design 5.2), so it is off here
             plain_user = users.create_user("u_pw_only", "operator", password=local_pw)
             uname = plain_user["username"]
+            pol = policy.load_policy()
+            pol["toggles"]["mfa_enabled"] = False
+            policy.save_policy(pol)
         else:
             uname = f"u_{provider_id}"
 
-        bad_proof = _mock_provider_proofs(provider_id, monkeypatch, succeed=False, username=uname, password=local_pw)
-        failed = signin.begin(provider_id, bad_proof, ctx)
+        def _first_factor(succeed: bool):
+            if provider_id != "saml":
+                proof = _mock_provider_proofs(
+                    provider_id, monkeypatch, succeed=succeed, username=uname, password=local_pw
+                )
+                return signin.begin(provider_id, proof, ctx)
+            # SAML is challenge-first (providers/saml.py): begin hands out the AuthnRequest and its pending reference,
+            # and the ACS answer continues that pending sign-in, as the Hub's ACS route does
+            ch = signin.begin(provider_id, {}, ctx)
+            assert ch.state == "CHALLENGE" and ch.pending_ref and ch.challenge is not None, ch
+            proof = _mock_provider_proofs(
+                provider_id, monkeypatch, succeed=succeed, username=uname,
+                in_response_to=str(ch.challenge.data["request_id"]),
+            )
+            return signin.continue_step(ch.pending_ref, provider_id, proof, ctx)
+
+        failed = _first_factor(False)
         assert failed.state == "REFUSED" and failed.http_status in (401, 403, 429)
 
-        good_proof = _mock_provider_proofs(provider_id, monkeypatch, succeed=True, username=uname, password=local_pw)
-        done = signin.begin(provider_id, good_proof, ctx)
+        done = _first_factor(True)
         assert done.state == "COMPLETE", done
         assert done.session_token and done.session is not None
         assert done.session["auth_method"] in VALID_AUTH_METHODS
