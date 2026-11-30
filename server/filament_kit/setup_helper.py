@@ -4975,6 +4975,9 @@ def _enterprise_factor_revoke(req: dict) -> dict:
             for code_id in orphan_codes:
                 _repos().credentials.revoke_credential(tx, uid, code_id)
             _repos().sessions.clear_seals(tx, user_id=uid)
+            # the account's sessions go with the factor, in this transaction; one's own revoke keeps the session
+            # asking (the factors left still meet the policy: the last required one is refused above)
+            _delete_user_sessions_helper(tx, uid, except_session_id=row.session_id if is_self else None)
             tx.event(
                 "auth.factor_revoked",
                 {"type": "hub", "id": uid, "name": target.username},
