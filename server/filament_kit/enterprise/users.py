@@ -153,6 +153,11 @@ class UserError(ValueError):
     """Raised on invalid user management operations."""
 
 
+class LastBuiltinAdministrator(UserError):
+    """Raised by `update_user(..., keep_builtin_admin=True)` when the change would leave no active built-in
+    administrator (a local one while `admins_local_only` is on)."""
+
+
 class AuthError(UserError):
     """Raised on authentication or lockout failures."""
 
@@ -1186,10 +1191,13 @@ def update_user(
     must_change_password: bool | None = None,
     disabled_by: str = "hub",
     deprovision: bool = False,
+    keep_builtin_admin: bool = False,
     tx: Any = None,
 ) -> dict:
     """Update user metadata or role in PostgreSQL; enforces last-admin, `admins_local_only` (§5.6(b) #5),
-    session revocation, and E22(a) device-marker revocation on P7 changes."""
+    session revocation, and E22(a) device-marker revocation on P7 changes. With `keep_builtin_admin`, a change that
+    would leave no active built-in administrator raises `LastBuiltinAdministrator`, counted under the same row locks
+    the helper's own user update and delete take, in the transaction that writes."""
     from . import policy as policy_mod
     from . import sessions, store
     from .store.errors import ConstraintViolation
@@ -1202,6 +1210,13 @@ def update_user(
 
     def _run(wtx: Any) -> dict:
         nonlocal admin_lost, deactivated, role_changed, target_dict
+        held = 0
+        local_only = False
+        if keep_builtin_admin:
+            # locked before the target is read: a concurrent removal of another built-in administrator waits, and
+            # whichever runs second counts what the first left
+            local_only = bool((load_policy(tx=wtx).get("toggles") or {}).get("admins_local_only"))
+            held = users_repo.lock_active_builtin_admins(wtx, local_only=local_only)
         found = users_repo.get_by_id(wtx, user_id)
         if found is None:
             raise UserError(f"User {user_id!r} not found")
@@ -1210,6 +1225,11 @@ def update_user(
         new_active = bool(active) if active is not None else bool(found.active)
         role_changed = new_role != found.role_id
         deactivated = bool(found.active) and not new_active
+
+        if (keep_builtin_admin and found.active and found.role_id == "administrator"
+                and not (new_active and new_role == "administrator")
+                and held - (1 if (not local_only or found.source == "local") else 0) <= 0):
+            raise LastBuiltinAdministrator("Cannot demote or disable the last active built-in administrator")
 
         if role_changed or new_active:
             try:
