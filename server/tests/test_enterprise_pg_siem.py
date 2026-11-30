@@ -20,10 +20,15 @@ def _utc(year=2026, month=11, day=29, hour=12, minute=0, second=0) -> datetime:
     return datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
 
 
-def test_siem_target_round_trip_and_context_enforcement(pg_store):
+def test_siem_target_round_trip_and_context_enforcement(pg_store, pg_role_conn):
     """audit.siem_target round-trips gaps, anchored_at, anchor_event_id, retry_at, stuck_id/n, last_error."""
     svc = pg_store["service"]
     hlp = pg_store["helper"]
+    # the cursor never names an id past the newest event: the chain holds 50
+    with pg_role_conn("sw_owner") as oconn:
+        with oconn.transaction():
+            with oconn.cursor() as cur:
+                cur.execute("UPDATE audit.chain_head SET last_id = 50")
     anc_at = _utc(hour=13, minute=30)
     ret_at = _utc(hour=13, minute=35)
 

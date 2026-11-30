@@ -1041,7 +1041,7 @@ def test_live_tx_event_queue_and_lock_timeout_rules(
 
         # 1. Normal commit appends both security and non-security events in order.
         with svc.write.task("maintenance") as tx:
-            tx.cur.execute("SELECT api.note_set(%s, %s)", ("store_core_ok", "v1"))
+            tx.cur.execute("SELECT api.note_set(%s, %s)", ("forwarded_loopback", "v1"))
             tx.event(
                 "settings.changed",
                 {"type": "hub", "id": "hub", "name": "Hub"},
@@ -1066,18 +1066,22 @@ def test_live_tx_event_queue_and_lock_timeout_rules(
             with pytest.raises(StoreUnavailable):
                 with svc.write.task("maintenance") as tx:
                     tx.cur.execute("SET LOCAL lock_timeout = '100ms'")
-                    tx.cur.execute("SELECT api.note_set(%s, %s)", ("store_core_sec_rb", "should_rollback"))
+                    tx.cur.execute("SELECT api.note_set(%s, %s)", ("forwarded_loopback", "should_rollback"))
                     tx.event(
                         "settings.changed",
                         {"type": "hub", "id": "hub", "name": "Hub"},
                         {"type": "hub", "id": "", "name": "Hub"},
                     )
             assert spooled == []
+            # the security rollback rolled back the note too (the service may set only its own note names)
+            with blocker.cursor() as ccur:
+                ccur.execute("SELECT value FROM ops.note WHERE name = 'forwarded_loopback'")
+                assert ccur.fetchone()[0] == "v1"
 
             # Non-security event with state change rolls back savepoint, spools, and commits state change.
             with svc.write.task("maintenance") as tx:
                 tx.cur.execute("SET LOCAL lock_timeout = '100ms'")
-                tx.cur.execute("SELECT api.note_set(%s, %s)", ("store_core_nonsec_ok", "committed"))
+                tx.cur.execute("SELECT api.note_set(%s, %s)", ("forwarded_loopback", "committed"))
                 tx.event(
                     "spool.moved",
                     {"type": "spool", "id": "9", "name": "PLA"},
@@ -1092,11 +1096,10 @@ def test_live_tx_event_queue_and_lock_timeout_rules(
         check_conn = pg_role_conn("sw_owner")
         with check_conn.cursor() as ccur:
             ccur.execute(
-                "SELECT name, value FROM ops.note WHERE name IN (%s, %s)",
-                ("store_core_sec_rb", "store_core_nonsec_ok"),
+                "SELECT name, value FROM ops.note WHERE name = %s",
+                ("forwarded_loopback",),
             )
             found = dict(ccur.fetchall())
-        assert "store_core_sec_rb" not in found
-        assert found.get("store_core_nonsec_ok") == "committed"
+        assert found.get("forwarded_loopback") == "committed"
     finally:
         store_pkg.reset_for_tests()
