@@ -1610,7 +1610,7 @@ def _pg_role_is_subset(sub_or_perms, sup_role_id: str) -> bool:
 
 def _is_builtin_administrator(role_id) -> bool:
     """The only predicate in this helper that grants access as an administrator: the immutable built-in
-    `administrator` role. It gates what removes or replaces the Enterprise security boundary (restoring an Enterprise
+    `administrator` role. It gates the boundary operations listed in the design, section 8.6 (restoring an Enterprise
     dump, dropping Enterprise, security-critical toggles and policy sections, key material, identity mapping, all
     sessions, the administrator role itself, the break-glass-class ops with a session, the setup-code grant's level,
     the subset rules on the caller's side). Connector approval is plain RBAC (`_connector_approver_role`).
