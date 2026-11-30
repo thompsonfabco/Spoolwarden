@@ -13,16 +13,16 @@ private val FINGERPRINT = Regex("[0-9a-fA-F]{64}")
  * Parses the pairing QR text. Values are form-encoded (the server builds them with `urlencode(..., doseq=True)`),
  * `ip` may repeat 0..n times; every other field must appear exactly once.
  *
- * @throws IllegalArgumentException if this is not a filament-kit pairing code or a field is missing or malformed.
+ * @throws IllegalArgumentException if this is not a Spoolwarden pairing code or a field is missing or malformed.
  */
 fun parsePairingUri(uri: String): PairingPayload {
     val parsed = try {
         URI(uri.trim())
     } catch (e: URISyntaxException) {
-        throw IllegalArgumentException("Not a filament-kit pairing code", e)
+        throw IllegalArgumentException("Not a Spoolwarden pairing code", e)
     }
     require(parsed.scheme.equals("fkit", ignoreCase = true) && parsed.host.equals("pair", ignoreCase = true)) {
-        "Not a filament-kit pairing code"
+        "Not a Spoolwarden pairing code"
     }
 
     val params = (parsed.rawQuery ?: "").split('&').filter { it.isNotEmpty() }.map { pair ->

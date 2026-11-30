@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Creates and manages the filament-kit Android release keystore.
+  Creates and manages the Spoolwarden Android release keystore.
 
 .DESCRIPTION
   Default (no switch): create %LOCALAPPDATA%\filament-kit\release.jks once, with a random
@@ -116,9 +116,9 @@ if ($Export) {
 if ($Import) {
     if ((Test-Path $jks) -or (Test-Path $pwFile)) { throw 'A keystore already exists here; refusing to overwrite (use -Forget first).' }
     $raw = [IO.File]::ReadAllBytes($Import)
-    if ($raw.Length -lt 38) { throw 'Not a filament-kit keystore backup.' }
+    if ($raw.Length -lt 38) { throw 'Not a Spoolwarden keystore backup.' }
     $magic = [Text.Encoding]::ASCII.GetString($raw, 0, 5)
-    if ($magic -ne 'FKKS2' -and $magic -ne 'FKKS1') { throw 'Not a filament-kit keystore backup.' }
+    if ($magic -ne 'FKKS2' -and $magic -ne 'FKKS1') { throw 'Not a Spoolwarden keystore backup.' }
     if ($magic -eq 'FKKS2' -and $raw.Length -lt 70) { throw 'Wrong passphrase or corrupted backup.' }
     $salt = [byte[]]$raw[5..20]; $iv = [byte[]]$raw[21..36]
     $pass = Read-Passphrase 'Backup passphrase'

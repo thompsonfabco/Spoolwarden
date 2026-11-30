@@ -3,7 +3,7 @@
 The Spoolwarden app is how you add spools, look them up, load them into printer slots and see your printers
 from an Android phone. It talks only to your own Hub at home.
 
-> **Beta.** The app is not in the Google Play Store or F-Droid. It comes as a file, `filament-kit.apk`, on the
+> **Beta.** The app is not in the Google Play Store or F-Droid. It comes as a file, `spoolwarden.apk`, on the
 > project's GitHub Releases page. See [Known gaps](known-gaps.md).
 
 ## What you need
@@ -20,7 +20,7 @@ from an Android phone. It talks only to your own Hub at home.
 Use either way:
 
 - **From GitHub:** on the phone, open the project's GitHub **Releases** page in Chrome and tap
-  `filament-kit.apk` under **Assets** of the newest release.
+  `spoolwarden.apk` under **Assets** of the newest release.
 - **From your Hub:** a Hub installed from a release also has the app. On the phone, open
   `https://<computer name>.local/app.apk` (for example `https://my-server.local/app.apk`; on a Hub that kept port 8710,
   `https://my-server.local:8710/app.apk`). Chrome warns
@@ -31,7 +31,8 @@ Chrome may say the file can be harmful. Tap **Download anyway**.
 
 ## 2. Install it
 
-1. Open the downloaded file: tap the notification, or open **Files** → **Downloads** → `filament-kit.apk`.
+1. Open the downloaded file: tap the notification, or open **Files** → **Downloads** → `spoolwarden.apk`
+   (`filament-kit.apk` when it came from your Hub).
 2. Android asks to allow apps from this source. Tap **Settings**, turn on **Allow from this source** for Chrome
    (or Files), and go back.
 3. Tap **Install**.

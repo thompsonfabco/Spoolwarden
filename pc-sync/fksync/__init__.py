@@ -1,3 +1,3 @@
-"""filament-kit PC sync."""
+"""Spoolwarden PC sync."""
 
 __version__ = "0.6.12"

@@ -38,7 +38,7 @@ Deviation from the scanner (1): the scanner wrote Spoolman only once the setting
 send is a kit load, which updates Spoolman when the printer takes the write. If all MAX_TRIES fail to stick,
 Spoolman already shows the spool in that slot (logged); a later tap or load corrects it.
 
-Reader tokens: `filament-kit reader token [--name X]` (root) prints a new one once, for the reader's secrets.h;
+Reader tokens: `spoolwarden reader token [--name X]` (root) prints a new one once, for the reader's secrets.h;
 only its sha256 is kept, in FK_STATE/web/reader_tokens (XML, 0600, the service user's; the root's `next-id` keeps
 ids monotonic, so a revoked id is never reused), `reader tokens` lists them and `reader revoke <id|name>` removes
 one. A token file that does not validate accepts no token (and is never

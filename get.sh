@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# filament-kit one-command install for Ubuntu 24.04 or newer, piped or downloaded first (both work the same):
+# Spoolwarden one-command install for Ubuntu 24.04 or newer, piped or downloaded first (both work the same):
 #
 #   curl -fsSL https://github.com/thompsonfabco/Spoolwarden/releases/latest/download/get.sh | sudo bash
 #
@@ -108,7 +108,7 @@ fk_outer_tty() {
     done
 }
 
-# An existing install: refuse while a printer is mapping slots or loading a spool, as `filament-kit update` does
+# An existing install: refuse while a printer is mapping slots or loading a spool, as `spoolwarden update` does
 # (updates.printers_idle). Every printer's mapping.lock is held (exclusive, not waiting) until this script ends,
 # so neither can start while install.sh stops and replaces the services. A fresh install has no printers yet.
 fk_hold_printers() {
@@ -167,15 +167,15 @@ fk_main() {
     chmod 700 "$tmp"
 
     cat > "$tmp/fk_release.py" <<'FK_RELEASE_PY'
-"""Signed releases: find, download, verify and unpack a filament-kit release (spec R sections 2.2 and 2.5).
+"""Signed releases: find, download, verify and unpack a Spoolwarden release (spec R sections 2.2 and 2.5).
 
 Standard library only, no package imports: get.sh carries this file verbatim (between its FK_RELEASE_PY lines,
 kept in step by `tools/sign_release.py sync-get`) and runs it with the system python3 before anything is
 installed; the updater (`filament_kit.updates`) imports it.
 
-A release holds the tarball `filament-kit-<version>.tar.gz`, `SHA256SUMS` (sha256sum lines for every asset) and
-`SHA256SUMS.sig` (base64 of the ed25519 signature of SHA256SUMS, made by release CI with the secret
-FK_RELEASE_KEY). The signature is checked with PUBKEY below before the tarball is downloaded, then the tarball's
+A release holds the tarball `spoolwarden-<version>.tar.gz` (`filament-kit-<version>.tar.gz` up to 0.6.12, still
+read), `SHA256SUMS` (sha256sum lines for every asset) and `SHA256SUMS.sig` (base64 of the ed25519 signature of
+SHA256SUMS, made by release CI with the secret FK_RELEASE_KEY). The signature is checked with PUBKEY below before the tarball is downloaded, then the tarball's
 hash against the signed list; anything that does not match is deleted and nothing is unpacked.
 
 A GitHub token (private repos; `--token-file` or FK_GITHUB_TOKEN) is sent only over https to TOKEN_HOSTS and
@@ -324,14 +324,16 @@ def parse_version(text: str) -> tuple[int, int, int]:
 
 
 def tarball_name(version: str) -> str:
+    """The name releases after 0.6.12 publish their tarball under (and its top folder, without .tar.gz)."""
     parse_version(version)
-    return f"filament-kit-{version}.tar.gz"
+    return f"spoolwarden-{version}.tar.gz"
 
 
 def tarball_names(version: str) -> tuple[str, str]:
-    """The names a release may carry its tarball under: the one the kit publishes, then the one after the rename."""
+    """The names a release may carry its tarball under: the one published since the rename, then the one of
+    0.6.12 and older (a pinned version or a rollback to such a release)."""
     parse_version(version)
-    return f"filament-kit-{version}.tar.gz", f"spoolwarden-{version}.tar.gz"
+    return f"spoolwarden-{version}.tar.gz", f"filament-kit-{version}.tar.gz"
 
 
 def parse_sums(data: bytes) -> dict[str, str]:
@@ -394,7 +396,7 @@ def verify_sums(sums: bytes, sig_text: bytes, pubkey_b64: str | None = None) -> 
         sig = b""
     if len(sig) != 64 or not ed25519_verify(key, sums, sig):
         raise ReleaseError(f"the signature {SIG} does not match {SUMS}: this release was not signed with the "
-                           "filament-kit release key (or was changed); nothing was installed")
+                           "Spoolwarden release key (or was changed); nothing was installed")
     return parse_sums(sums)
 
 
@@ -469,7 +471,7 @@ class Fetcher:
         self.timeout = timeout
 
     def request(self, url: str, accept: str) -> urllib.request.Request:
-        req = urllib.request.Request(url, headers={"User-Agent": "filament-kit-get", "Accept": accept})
+        req = urllib.request.Request(url, headers={"User-Agent": "spoolwarden-get", "Accept": accept})
         if self._token and _host_ok_for_token(url):
             req.add_unredirected_header("Authorization", f"Bearer {self._token}")
         return req
@@ -580,13 +582,13 @@ def _member_ok(m: tarfile.TarInfo, top: str) -> bool:
 
 def extract(tarball: Path, version: str, dest: Path) -> Path:
     """Unpack a verified tarball into `dest`; returns the folder holding install.sh. Only plain files and
-    folders under filament-kit-<version>/ (or spoolwarden-<version>/) are accepted."""
+    folders under spoolwarden-<version>/ (or filament-kit-<version>/, 0.6.12 and older) are accepted."""
     dest = Path(dest)
     with tarfile.open(tarball, "r:gz") as tf:
         members = tf.getmembers()
         first = PurePosixPath(members[0].name).parts[:1] if members else ()
-        top = (first[0] if first and first[0] in (f"filament-kit-{version}", f"spoolwarden-{version}")
-               else f"filament-kit-{version}")
+        top = (first[0] if first and first[0] in (f"spoolwarden-{version}", f"filament-kit-{version}")
+               else f"spoolwarden-{version}")
         bad = [m.name for m in members if not _member_ok(m, top)]
         if bad:
             raise ReleaseError(f"the tarball holds an unexpected entry {bad[0]!r}; nothing was installed")
@@ -655,7 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     except ReleaseError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    print(f"verified filament-kit {ver}", file=sys.stderr)
+    print(f"verified Spoolwarden {ver}", file=sys.stderr)
     print(root)
     return 0
 

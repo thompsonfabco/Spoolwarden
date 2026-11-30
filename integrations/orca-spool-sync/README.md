@@ -3,8 +3,8 @@ This project will forever be free - but if you want to give me money, I'll take 
 # Spool Sync (OrcaSlicer plugin)
 
 Selects the filament presets in OrcaSlicer's slots from the spools loaded on a Klipper printer: every slot from
-Moonraker's `lane_data` (filament-kit publishes it for toolchangers; AFC writes it too), or slot 1 from Moonraker's
-active spool on a one-tool printer. It prefers the preset filament-kit names for the lane, then a preset whose notes
+Moonraker's `lane_data` (Spoolwarden publishes it for toolchangers; AFC writes it too), or slot 1 from Moonraker's
+active spool on a one-tool printer. It prefers the preset Spoolwarden names for the lane, then a preset whose notes
 list the Spoolman filament id, then the best vendor + type match.
 
 Install: copy `spool_sync.py` into `%APPDATA%\OrcaSlicer\orca_plugins\spool_sync\` (Windows) and enable it in

@@ -1027,7 +1027,7 @@ class _Fetcher:
     def get(self, url: str, name: str, limit: int) -> bytes:
         timeout = max(1.0, min(TIMEOUT, self.remaining()))
         budget = TOTAL_LIMIT - self.total
-        headers = {"User-Agent": "filament-kit", **_auth_headers(url)}
+        headers = {"User-Agent": "spoolwarden", **_auth_headers(url)}
         req = urllib.request.Request(url, headers=headers)
         try:
             with self.opener(req, timeout=timeout) as r:

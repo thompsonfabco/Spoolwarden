@@ -1,4 +1,4 @@
-"""The Presets tab: `filament-kit profiles` on the page. Add or accept only: nothing here replaces a preset in a slicer but
+"""The Presets tab: `spoolwarden profiles` on the page. Add or accept only: nothing here replaces a preset in a slicer but
 an accept the owner asked for, and the PC sync writes that after its backup, exactly as the command.
 
     GET  presets                               last build, problems, the lines (no device id; no file names)

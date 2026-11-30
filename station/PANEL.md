@@ -9,7 +9,7 @@ Front panel for the intake station: an ESP32-C3 Super Mini on the station PC's U
 
 The C3 is a thin I/O board. The station service (`filament_kit.station`) owns all the logic: it sends the screen
 text and makes the speech, so behaviour changes never need a reflash. A USB webcam on the station PC photographs new
-spools for recognition. The station is installed as the `station` module (`filament-kit modules`) and runs as
+spools for recognition. The station is installed as the `station` module (`spoolwarden modules`) and runs as
 `filament-kit-station.service`.
 
 Panels built on a Wemos D1 mini (ESP8266, firmware 9 and older) still work: the station uses them as they are but
@@ -18,8 +18,8 @@ never reflashes them. Everything below describes firmware 11 on the C3.
 ## Wiring and parts
 
 The parts list, pin table, wiring, board, enclosure and bench checks for the panel are in the
-[intake-panel guide](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices/intake-panel) of the
-[filament-kit-hardware](https://github.com/thompsonfabco/filament-kit-hardware) repository. What the station software does with the hardware stays here:
+[intake-panel guide](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices/intake-panel) of the
+[Spoolwarden-Hardware](https://github.com/thompsonfabco/Spoolwarden-Hardware) repository. What the station software does with the hardware stays here:
 
 - **NFC reader (optional, firmware 11).** A PN532 in I2C mode (address 0x24) on the panel is looked for at boot and
   every 5 s after, so it can be plugged in later. The USB PN532 reader keeps working, alone or together with
@@ -70,7 +70,7 @@ Red cancels at any step (except in `camera` with photos taken, where a short red
 - The camera picture is at `/photo` (listed in `/state` as `photo`). `STATION_CAMERA` is a `/dev/video*` path,
   `auto` (the first USB camera) or `off`.
 - The display's bottom line is the panel's own: room air, always shown, even with the station offline.
-- The station calls the kit server it was paired with (`sudo filament-kit station pair`, which restarts the station itself when it needs to):
+- The station calls the kit server it was paired with (`sudo spoolwarden station pair`, which restarts the station itself when it needs to):
   by IP, over TLS with the server's certificate pinned, with the pairing token. Every answer can carry `display`, a
   list of OLED lines (a 16-character title and two 21-character lines; rows 3-4 are the station's own).
 
@@ -253,7 +253,7 @@ flashes it.
 PC and run:
 
 ```
-sudo filament-kit station flash-panel
+sudo spoolwarden station flash-panel
 ```
 
 It stops the station, lists the C3 ports that give no HELLO, and asks before flashing each one. After each flash it
@@ -266,15 +266,15 @@ To ship a firmware change:
    (bootloader, partition table and application at 0x0) as `panel/firmware/intake-panel.bin`. It needs esptool 5.6.0;
    see the header of `build.sh`.
 3. Commit the source and the refreshed `panel/firmware/` together; a release carries them. After
-   `sudo filament-kit update` on the station, the service restarts and reflashes the panel within seconds. The journal
+   `sudo spoolwarden update` on the station, the service restarts and reflashes the panel within seconds. The journal
    shows `flashing button panel on /dev/ttyACMn with firmware N`, then `button panel on /dev/ttyACMn (firmware N)`.
 
-`modules apply` (run by `install.sh`, and by `filament-kit modules enable station` when the station module is switched
+`modules apply` (run by `install.sh`, and by `spoolwarden modules enable station` when the station module is switched
 on later) installs piper-tts (the `[station-tts]` extra) and the Piper voice wherever the station module is on: into
 `/opt/filament-kit/resources/voice` (60-80 MB), from one pinned piper-voices commit and checked against the pinned
-hashes, skipped when offline (run `sudo filament-kit modules apply` again later). A file that doesn't match is a
+hashes, skipped when offline (run `sudo spoolwarden modules apply` again later). A file that doesn't match is a
 warning, never a failed install: espeak-ng speaks. Nothing is downloaded with `station.speech` off, with `station.tts`
-set to `espeak` (`sudo filament-kit config`, then **7) Station voice**), or with `FK_STATION_TTS=espeak`. It also
+set to `espeak` (`sudo spoolwarden config`, then **7) Station voice**), or with `FK_STATION_TTS=espeak`. It also
 installs espeak-ng and ffmpeg and gives the service the `video` group for the webcam.
 
 Offline tests (Linux / WSL):

@@ -1,7 +1,7 @@
 <?xml version="1.0" standalone='no'?>
 <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
 <service-group>
-  <name replace-wildcards="yes">filament-kit on %h</name>
+  <name replace-wildcards="yes">Spoolwarden on %h</name>
   <service>
     <type>_filamentkit._tcp</type>
     <port>8710</port>

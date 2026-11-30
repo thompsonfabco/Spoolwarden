@@ -118,7 +118,8 @@ PUBLIC_DOCS = ["README.md", "THIRD-PARTY.md", "reader/README.md"] + sorted(
 # the repository paths: filament-kit (README, get.sh), the filament-library repo that release.yml builds from, the app's
 # package name, and the owner's support link: the one allowed mention of the owner's account
 ALLOWED_REPO_PATHS = ("github.com/thompsonfabco/Spoolwarden", "-R thompsonfabco/Spoolwarden",
-                      "thompsonfabco/Spoolwarden", "github.com/thompsonfabco/filament-kit-hardware",
+                      "thompsonfabco/Spoolwarden", "github.com/thompsonfabco/Spoolwarden-Hardware",
+                      "thompsonfabco/Spoolwarden-Hardware", "github.com/thompsonfabco/filament-kit-hardware",
                       "thompsonfabco/filament-kit-hardware", "github.com/thompsonfabco/filament-kit",
                       "-R thompsonfabco/filament-kit", "thompsonfabco/filament-kit",
                       "github.com/thompsonfabco/filament-library",

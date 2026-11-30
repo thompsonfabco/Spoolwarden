@@ -1,8 +1,8 @@
-// filament-kit reader — ESP32-C3 NFC tag reader for any printer, any slot layout
+// Spoolwarden reader — ESP32-C3 NFC tag reader for any printer, any slot layout
 // -----------------------------------------------------------------------------
 // Thin client. Reads an NFC tag UID over I2C (PN532), lets you pick a printer and
 // one of its slots with a rotary encoder (shown on an SSD1306 OLED), and POSTs
-// {uid, printer, slot} to the filament-kit server's reader API. The server does
+// {uid, printer, slot} to the Spoolwarden server's reader API. The server does
 // the Spoolman lookup + printer command and returns the result, which we beep
 // and show. The printer and slot lists come from the server, so a new
 // printer or AMS layout needs no firmware change. API contract: README.md.
@@ -48,7 +48,7 @@ using namespace reader;
 
 // ======================= CONFIG (edit me) ====================================
 // Wi-Fi, the server's base URL, the reader token, the OTA public key and the
-// buzzer's trigger are written into the reader over USB by `filament-kit reader
+// buzzer's trigger are written into the reader over USB by `spoolwarden reader
 // setup` or the setup page (settings.h: the FK-SET line) and kept in flash. A
 // build with secrets.h copies its values in (again whenever they change). Everything the reader calls
 // hangs off the base URL:

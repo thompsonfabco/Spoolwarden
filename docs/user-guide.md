@@ -128,7 +128,7 @@ The older names still work wherever a Setup name is asked for: `server` for `hub
 
 ## Install the app and pair your phone
 
-Step by step: [Install the app](install-android-app.md). In short: install `filament-kit.apk` from the
+Step by step: [Install the app](install-android-app.md). In short: install `spoolwarden.apk` from the
 Releases page (or from your Hub at `https://<computer name>.local/app.apk`; `:8710` after the name on a Hub that kept that port), run `sudo spoolwarden pair`
 on the Hub, and scan the QR code it prints, or pick the Hub in the app, compare the fingerprint, tap
 **It matches** and type the 6-digit code. (If you type the address, leave **Port** empty: the app tries 443 and then 8710.) The code expires after about 10 minutes and works once;
@@ -147,7 +147,7 @@ list to the Hub and installs the Slicer presets the Hub builds. One Hub works wi
 first PC that syncs is the one. To move to another PC, remove the first one with `sudo spoolwarden devices forget <device>`
 (see [Everyday commands](#everyday-commands)); the next PC that syncs then starts fresh, like a first install.
 
-1. On the PC, download `filament-kit-sync-setup-<version>.exe` from the same GitHub Releases page and run it.
+1. On the PC, download `spoolwarden-sync-setup-<version>.exe` from the same GitHub Releases page and run it.
    It does not need administrator rights. Windows may first show **Windows protected your PC** and say it
    prevented an unrecognized app from starting. That is because the program is not code-signed. If you downloaded
    it from the project's Releases page, click **More info**, then **Run anyway**. To check that the download is
@@ -155,7 +155,7 @@ first PC that syncs is the one. To move to another PC, remove the first one with
    file in the release's `SHA256SUMS`:
 
    ```
-   Get-FileHash .\filament-kit-sync-setup-<version>.exe -Algorithm SHA256
+   Get-FileHash .\spoolwarden-sync-setup-<version>.exe -Algorithm SHA256
    ```
 
    That check only shows the file arrived whole; it does not show who made it.
@@ -266,12 +266,12 @@ Slicer Sync also runs on Linux (x86_64) with Bambu Studio and Orca Slicer, wheth
 AppImage or from Flathub. It installs for your user only, without root. The Hub side is the same as above: one
 Hub works with one Slicer Sync PC.
 
-**Install.** Download `filament-kit-sync-linux-x86_64-<version>.tar.gz` from the release (check it against the
+**Install.** Download `spoolwarden-sync-linux-x86_64-<version>.tar.gz` from the release (check it against the
 release's `SHA256SUMS`), then:
 
 ```
-tar -xzf filament-kit-sync-linux-x86_64-<version>.tar.gz
-bash filament-kit-sync-linux-x86_64-<version>/install.sh
+tar -xzf spoolwarden-sync-linux-x86_64-<version>.tar.gz
+bash spoolwarden-sync-linux-x86_64-<version>/install.sh
 ```
 
 This puts the program in `~/.local/opt/filament-kit-sync`, links `~/.local/bin/filament-kit-sync`, and turns on a
@@ -1254,7 +1254,7 @@ the `station` Feature, on the Hub computer (Hub with Weigh Station) or on a seco
   Module V3 in I2C mode, firmware 11), or both. With both, the same tag seen by the two within 2 seconds counts as
   one tap; a quick second tap of the same tag on the same reader inside those 2 seconds is merged as well.
 - Optional: the **button panel** (Hold and Discard buttons, lamps, an OLED, a buzzer and a speaker, on an ESP32-C3 Super Mini). How
-  to build it: the [Weigh Station display guide](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices/intake-panel). What the Weigh Station does with it:
+  to build it: the [Weigh Station display guide](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices/intake-panel). What the Weigh Station does with it:
   [station/PANEL.md](../station/PANEL.md).
 - Optional, with the panel: **the panel over Wi-Fi** instead of the USB cable (panel firmware 14 or later). It is off
   until you turn it on: plug the panel into the Weigh Station's computer by USB once and run
@@ -1265,12 +1265,12 @@ the `station` Feature, on the Hub computer (Hub with Weigh Station) or on a seco
 - Optional: a speaker (USB or the computer's headphone socket) for the scan beep when there is no panel.
 - Optional, with the panel: a **BME280** sensor for room temperature and humidity, a small speaker on the panel
   (it says things like "1042 grams. Hold yellow to save.") and a **USB webcam** that takes a picture of the spool when you press
-  Hold. How to build them is in the [hardware guides](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices); the Weigh Station's side is in
+  Hold. How to build them is in the [hardware guides](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices); the Weigh Station's side is in
   [station/PANEL.md](../station/PANEL.md). The Weigh Station installs `espeak-ng` and `ffmpeg` for
   the speech and the picture, and its user joins the `video` group to read the camera.
 
 Build guides, wiring diagrams and enclosures for the Weigh Station's devices are kept in the
-[`filament-kit-hardware`](https://github.com/thompsonfabco/filament-kit-hardware) repository.
+[`Spoolwarden-Hardware`](https://github.com/thompsonfabco/Spoolwarden-Hardware) repository.
 [station/PANEL.md](../station/PANEL.md) keeps the panel's behaviour, serial protocol and speech format. This guide keeps the list of supported devices above, and the Hub flashes a C3 panel
 itself when it runs other firmware than the one it carries.
 
@@ -1319,7 +1319,7 @@ hand: `sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid
   `sudo spoolwarden weigh-station flash-display`: it stops the Weigh Station, lists the C3 ports that give no answer, asks before
   flashing each one, checks the display answers afterwards and restarts the Weigh Station.
 - **Buttons and lamps the other way round (v0.4.0).** If your panel's yellow and red buttons and lamps are wired the
-  opposite way to the C3 pin table in the [Weigh Station display hardware guide](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices/intake-panel) (the button you press for yellow acts as red, and the lamps are
+  opposite way to the C3 pin table in the [Weigh Station display hardware guide](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices/intake-panel) (the button you press for yellow acts as red, and the lamps are
   swapped too), set `"panel_swap": true` under `"station"` in `/etc/filament-kit/config.json`, then run
   `sudo spoolwarden features apply`. The default is `false`. This needs firmware 9 or later. A C3 panel already runs
   firmware 10 or later. An ESP8266 panel on older firmware has to be reflashed by hand, because the Weigh Station never reflashes
@@ -1785,7 +1785,7 @@ token in a file only root can read and set `"updates": {"token_file": "/etc/fila
 
 **Updating from v0.3.0 to v0.4.0 with Slicer Sync (in this order).**
 1. Update the Hub: `sudo spoolwarden update`.
-2. Update Slicer Sync: run the new `filament-kit-sync-setup-<version>.exe` (Windows) or the new Linux `install.sh`.
+2. Update Slicer Sync: run the new `spoolwarden-sync-setup-<version>.exe` (Windows) or the new Linux `install.sh`.
 3. Close Bambu Studio, so Slicer Sync can run.
 4. On the Hub, see what the updates would change: `sudo spoolwarden presets updates --all`, then
    accept the ones you want: `sudo spoolwarden presets accept-updates --all`. These go to the primary Bambu Studio folder;
@@ -1804,7 +1804,7 @@ filament-kit-sync apply-updates --folder BambuStudioBeta-1234567890 --all
 
 Use `--dry-run` first to see what would be written. New Slicer presets still arrive in that folder by themselves.
 
-By hand: download the newer `filament-kit-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
+By hand: download the newer `spoolwarden-<version>.tar.gz`, unpack it and run `sudo ./install.sh` again.
 
 **Going back from v0.4.1 to v0.4.0.** `sudo spoolwarden update --rollback` goes back to the release it replaced. The
 Spoolman allow-list (`/etc/systemd/system/spoolman.service.d/kit.conf`) stays in place after the rollback, and v0.4.0

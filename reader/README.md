@@ -1,9 +1,9 @@
 This project will forever be free - but if you want to give me money, I'll take it. https://ko-fi.com/thompsonfabco
 
-# filament-kit Printer Station (ESP32-C3)
+# Spoolwarden Printer Station (ESP32-C3)
 
 A small box next to the printer: tap a spool's NFC tag, pick the printer and slot with a knob, and the
-filament-kit server links that spool to the slot (Spoolman location + the printer's filament setting). It
+Spoolwarden server links that spool to the slot (Spoolman location + the printer's filament setting). It
 works with any printer and any AMS layout the server knows: the printer list and the slot list come from the
 server, so a new printer or an added AMS unit needs no firmware change.
 
@@ -12,8 +12,8 @@ It has no hard-coded slots or URLs.
 ## Hardware
 
 An ESP32-C3 Super Mini with a PN532 NFC board, an SSD1306 OLED, a rotary encoder and a buzzer. The parts list, pins,
-wiring, board and case are in the [Printer Station guide](https://github.com/thompsonfabco/filament-kit-hardware/tree/main/devices/printer-station) of the
-[filament-kit-hardware](https://github.com/thompsonfabco/filament-kit-hardware) repository. Pins and polarities in the firmware are in the CONFIG block at the top of
+wiring, board and case are in the [Printer Station guide](https://github.com/thompsonfabco/Spoolwarden-Hardware/tree/main/devices/printer-station) of the
+[Spoolwarden-Hardware](https://github.com/thompsonfabco/Spoolwarden-Hardware) repository. Pins and polarities in the firmware are in the CONFIG block at the top of
 `src/main.cpp`.
 
 ## Using it
@@ -45,9 +45,9 @@ long high beeps mean the I2C bus is stuck (a PN532 left mid-transfer): unplug th
 
 ## Server API
 
-The reader talks to the filament-kit Hub on the home network. `READER_BASE` (in `src/secrets.h`) is the API's base URL,
+The reader talks to the Spoolwarden Hub on the home network. `READER_BASE` (in `src/secrets.h`) is the API's base URL,
 for example `https://hub.local:8443/reader`. Every request carries the reader token in the
-`X-Auth-Token` header (`filament-kit reader token` makes one). HTTPS, server certificate checked against the
+`X-Auth-Token` header (`spoolwarden reader token` makes one). HTTPS, server certificate checked against the
 pinned root (ISRG Root X1 unless `READER_ROOT_CA` is set). When the host of the base is a `.local` name
 (`https://<hub>.local:<port>/reader`, what the setup page writes), the reader looks it up by mDNS for up to 2 s and,
 if that finds nothing, connects to the settings' `hub_ip` (the Hub's home address at setup time); the certificate is
@@ -104,7 +104,7 @@ and token; one built without holds no settings, and the reader keeps the ones it
 
 Plug the Printer Station into the kit server's USB port with a data cable and run:
 
-    sudo filament-kit reader setup
+    sudo spoolwarden reader setup
 
 Or open the kit's setup page, tab **Flash a device**: it does the same with the board plugged into the server,
 or writes it from the computer you sit at (Chrome or Edge, over Web Serial).
@@ -141,7 +141,7 @@ takes over; settings the kit writes over USB later win until a build with other 
    time only; updates go over Wi-Fi).
 
 **Or let the kit build and flash it:** on the kit server, with the reader plugged in by USB and PlatformIO installed,
-`sudo filament-kit reader setup --name printer-station --source <checkout>/reader --ota-pubkey <key.pem>` makes the token,
+`sudo spoolwarden reader setup --name printer-station --source <checkout>/reader --ota-pubkey <key.pem>` makes the token,
 works out `READER_BASE` (the Hub's own `https://<hub>.local:<port>/reader`), asks you to confirm the USB board to flash (`[y/N]`; pass `--port` to skip the question, and a script that pipes the Wi-Fi name in must do that or answer it first), asks the Wi-Fi name and password, and builds and flashes a private copy
 of this folder (the checkout never holds `secrets.h`). Install PlatformIO as yourself, not with sudo
 (`python3 -m pip install --user platformio`): under sudo the build and flash run as you, with your PlatformIO, and
@@ -157,7 +157,7 @@ firmware with the example secrets.
 
 ## Updates over Wi-Fi (OTA)
 
-A reader set up with `sudo filament-kit reader setup` and no `--ota-pubkey` refuses every update over Wi-Fi: to update
+A reader set up with `sudo spoolwarden reader setup` and no `--ota-pubkey` refuses every update over Wi-Fi: to update
 it, run `reader setup` again with it plugged into the server (it keeps its settings and writes the kit's newer
 firmware). A reader built with a `secrets.h` copies those settings into its flash on its first start with this
 firmware (and again after a build whose compiled settings changed), so a later image without them keeps working; one still on firmware from before that needs `reader setup`
@@ -180,10 +180,10 @@ once before it takes such an image, or it starts as "Not set up yet".
 ## Moving from the H2D-only reader
 
 One USB flash. In `src/secrets.h`: keep `WIFI_SSID`/`WIFI_PASS`, replace `AUTH_TOKEN` by `READER_TOKEN` (a new
-token from `filament-kit reader token`), add `READER_BASE`, and set `OTA_PUBKEY` (the old public key from the old
+token from `spoolwarden reader token`), add `READER_BASE`, and set `OTA_PUBKEY` (the old public key from the old
 `main.cpp` still works with the old signing key: pass `--key` with its path). The saved slot index of the old
 firmware is dropped; the reader starts on the first slot of the first printer once.
 
 ## License
 
-GPL-3.0, like the rest of filament-kit.
+GPL-3.0, like the rest of Spoolwarden.

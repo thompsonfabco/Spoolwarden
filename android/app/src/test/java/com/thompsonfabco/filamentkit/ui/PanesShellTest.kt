@@ -19,7 +19,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.input.InputModeManager
-import com.thompsonfabco.filamentkit.FilamentKitApp
+import com.thompsonfabco.filamentkit.SpoolwardenApp
 import com.thompsonfabco.filamentkit.R
 import com.thompsonfabco.filamentkit.nav.Tab
 import com.thompsonfabco.filamentkit.session.AppViewModel
@@ -44,7 +44,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * S6.9 rework: the whole shell ([FilamentKitApp]) in Panes at phone width. The list page is the only page (the screens under it
+ * S6.9 rework: the whole shell ([SpoolwardenApp]) in Panes at phone width. The list page is the only page (the screens under it
  * are out of reach and only the list's own top-bar actions show), a section opens with its Back arrow, and Back goes to the
  * list and then to the system. A screen's own top-bar action stands in for the Printers overflow (which needs a paired Hub).
  */
@@ -68,7 +68,7 @@ class PanesShellTest {
         inputMode = LocalInputModeManager.current
         SpoolwardenTheme(Look.Panes, Appearance.Light) {
             CompositionLocalProvider(LocalToast provides toast, LocalTopBarActions provides actions) {
-                FilamentKitApp(app, true, Appearance.Light, Look.Panes, toast, actions)
+                SpoolwardenApp(app, true, Appearance.Light, Look.Panes, toast, actions)
                 // what the Printers screen puts in the top bar, from a screen that is composed under the list
                 ScreenTopBarActions { Text(screenAction) }
             }

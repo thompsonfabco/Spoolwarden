@@ -1,7 +1,7 @@
 ; Inno Setup 6 script: per-user installer for the Spoolwarden Slicer Sync (no admin rights needed).
 ; Build (from the repo root, after `pyinstaller --noconfirm pc-sync/fksync.spec`):
 ;   ISCC /DAppVersion=0.2.0 pc-sync\installer\filament-kit-sync.iss
-; Output: dist\filament-kit-sync-setup-<AppVersion>.exe
+; Output: dist\spoolwarden-sync-setup-<AppVersion>.exe
 ; Relative paths below are relative to this file's folder.
 
 #ifndef AppVersion
@@ -36,7 +36,7 @@ UsePreviousAppDir=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutDir}
-OutputBaseFilename=filament-kit-sync-setup-{#AppVersion}
+OutputBaseFilename=spoolwarden-sync-setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

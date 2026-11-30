@@ -1,10 +1,10 @@
-"""lasttag: read-only HTTP view of nfc2klipper's last NFC tag, for the filament-kit server (its tag sources).
+"""lasttag: read-only HTTP view of nfc2klipper's last NFC tag, for the Spoolwarden server (its tag sources).
 
 GET /last-tag -> {"status": "ok", "nfc_id": "...", "spool_id": ..., "read_at": "<ISO local time>", "read_at_unix": ...,
                   "age_seconds": ...}   (nfc2klipper's IPC get_state, nothing else; read_at is null until a tap
                   after the backend started, or if the backend lacks the local read_at patch)
 Answers only the addresses listed in the `allow` file next to this script (one per line; written by the
-filament-kit printer pack). No writes, no other routes. Runs as the lasttag systemd service on port 5002
+Spoolwarden printer pack). No writes, no other routes. Runs as the lasttag systemd service on port 5002
 (LASTTAG_PORT changes it) with nfc2klipper's venv Python (for its lib.ipc client); lives outside ~/nfc2klipper so
 updates don't touch it.
 

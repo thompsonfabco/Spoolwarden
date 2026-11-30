@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Daily filament-kit backup (run by filament-kit-backup.service as root).
+# Daily Spoolwarden backup (run by filament-kit-backup.service as root).
 # Writes /var/backups/filament-kit/<date>.tar.gz with a consistent copy of the
 # Spoolman database, /etc/filament-kit and /var/lib/filament-kit; keeps backup.keep_days days (default 14).
-# The setup page offers each as the same zip `filament-kit backup create` writes (filament_kit/backup.py).
+# The setup page offers each as the same zip `spoolwarden backup create` writes (filament_kit/backup.py).
 set -euo pipefail
 umask 077
 

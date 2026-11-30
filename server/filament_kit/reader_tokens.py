@@ -94,7 +94,7 @@ def parse_tokens(data: bytes, where: str = "reader_tokens") -> tuple[list[dict],
 
 def render_tokens(tokens: list[dict], next_id: int = 1) -> bytes:
     lines = ['<?xml version="1.0" encoding="utf-8"?>',
-             "<!-- filament-kit reader tokens: sha256 of each token (the tokens themselves are not kept). "
+             "<!-- Spoolwarden reader tokens: sha256 of each token (the tokens themselves are not kept). "
              "Change with: spoolwarden reader token | tokens | revoke -->",
              f'<reader-tokens version="1" next-id="{int(next_id)}">']
     for t in tokens:
@@ -355,7 +355,7 @@ class SeenStore:
     @staticmethod
     def _render(rows: dict[str, dict]) -> bytes:
         lines = ['<?xml version="1.0" encoding="utf-8"?>',
-                 "<!-- filament-kit: the build and last call of each Tag Reader (handed over by the web unit) -->",
+                 "<!-- Spoolwarden: the build and last call of each Tag Reader (handed over by the web unit) -->",
                  '<reader-seen version="1">']
         for tid in sorted(rows, key=lambda t: int(t[1:])):
             r = rows[tid]

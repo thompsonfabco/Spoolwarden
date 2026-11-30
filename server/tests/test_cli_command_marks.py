@@ -38,7 +38,7 @@ CLAUSE = re.compile(r"""(?:"[^"]*"|'[^']*'|.)*?""" +
                     r"(?=[),;`]| \(|\.(?: |$)|:(?: |$)|  | (?:on|then|installs|tries|showed|first|again|now|and|or|needs|does|makes|"
                     r"to|for|is|with|so|in)\b|$)")
 # text that is no message: what is written into a file, not shown by the command
-NOT_SHOWN = ("written by filament-kit mcp-route", "<!-- filament-kit reader tokens", "curl -fsSLo ", 'echo "')
+NOT_SHOWN = ("written by filament-kit mcp-route", "<!-- Spoolwarden reader tokens", "curl -fsSLo ", 'echo "')
 BARE = ("need_sudo", "_sudo_command")     # the command on a line of its own, nothing around it: it is copied whole as it is
 
 

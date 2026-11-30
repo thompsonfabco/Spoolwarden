@@ -1,4 +1,4 @@
-"""Streamed Scrypt + AES-256-GCM chunked encryption for Filament Kit backups (.enc).
+"""Streamed Scrypt + AES-256-GCM chunked encryption for Spoolwarden backups (.enc).
 
 Format (header + 0 or more framed chunks, at least 1 chunk for 0-byte input):
   Header (35 bytes):

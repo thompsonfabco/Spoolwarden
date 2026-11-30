@@ -1,5 +1,5 @@
 #!/bin/sh
-# certbot hooks for the filament-kit router (installed as /usr/local/sbin/filament-kit-acme-hook).
+# certbot hooks for the Spoolwarden router (installed as /usr/local/sbin/filament-kit-acme-hook).
 # This script never touches the firewall: opening port 80 for the run is the owner's job, and certbot
 # (standalone) binds :80 itself, so nginx steps aside for the run and comes back after.
 #   pre     stop nginx so certbot can bind :80

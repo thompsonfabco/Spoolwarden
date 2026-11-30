@@ -356,7 +356,7 @@ class MainActivity : ComponentActivity() {
                 val topBarActions = remember { TopBarActions() }
                 LookedAppFrame(appearance, start, app.settings.lookChoice, app.settings.hubLook) { look ->
                     CompositionLocalProvider(LocalToast provides toast, LocalTopBarActions provides topBarActions) {
-                        FilamentKitApp(app, start.paired, appearance, look, toast, topBarActions)
+                        SpoolwardenApp(app, start.paired, appearance, look, toast, topBarActions)
                     }
                 }
             }
@@ -386,7 +386,7 @@ class MainActivity : ComponentActivity() {
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun FilamentKitApp(
+internal fun SpoolwardenApp(
     app: AppViewModel, paired: Boolean, appearance: Appearance, look: Look, toast: SwToastState, topBarActions: TopBarActions,
 ) {
     // API 37: every LAN socket needs ACCESS_LOCAL_NETWORK. Asked once at start; the session waits for it.

@@ -293,9 +293,9 @@ def _manifest(raw: bytes, version: str) -> dict:
         try:
             have = _kit_version()
         except release.ReleaseError:
-            raise InstallError("the installed filament-kit version is not a release version") from None
+            raise InstallError("the installed Spoolwarden version is not a release version") from None
         if have < need:
-            raise InstallError(f"this reader release needs filament-kit {kit_min} or later: update the kit first")
+            raise InstallError(f"this reader release needs Spoolwarden {kit_min} or later: update the kit first")
     for t, d in m["tiers"].items():
         if not isinstance(d, dict) or not isinstance(d.get("assets"), list) or \
                 not all(isinstance(a, str) and _plain_name(a) for a in d["assets"]):
@@ -446,7 +446,7 @@ def _signed(fetcher: release.Fetcher, s: dict, version: str | None):
         sig = fetcher.get(rel["assets"][release.SIG], release.LIMIT_SIG)
         table = release.verify_sums(sums, sig, s["pubkey"])
     except release.ReleaseError as e:
-        raise InstallError(str(e).replace("filament-kit release", "reader release")) from None
+        raise InstallError(str(e).replace("Spoolwarden release", "reader release")) from None
     return rel, table, sums, sig
 
 

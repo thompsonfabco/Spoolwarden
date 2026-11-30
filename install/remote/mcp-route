@@ -1,10 +1,10 @@
 #!/bin/sh
-# mcp-route: manage routes on the filament-kit router.
+# mcp-route: manage routes on the Spoolwarden router.
 #   mcp-route add <name> <port>   route https://<host>/<name>/... to 127.0.0.1:<port>
 #   mcp-route rm <name>           remove a route this tool made (other files are left alone)
 #   mcp-route ls
 # The backend must listen on 127.0.0.1:<port> and trust X-Forwarded-For from 127.0.0.1 only.
-# <host> is the single line in /etc/mcp-router/host (written by `filament-kit modules apply`).
+# <host> is the single line in /etc/mcp-router/host (written by `spoolwarden modules apply`).
 set -e
 HOST=$(cat /etc/mcp-router/host)
 DIR=/etc/nginx/mcp.d

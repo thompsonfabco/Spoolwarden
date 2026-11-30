@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the release tarball dist/filament-kit-<version>.tar.gz.
+# Build the release tarball dist/spoolwarden-<version>.tar.gz (top folder spoolwarden-<version>/; up to 0.6.12 both
+# were filament-kit-<version>, and every updater since 0.6.1 reads either).
 # Works on Linux and on the Windows dev PC under Git Bash.
 # Contents: install.sh, uninstall.sh, install/ (units, avahi, helper scripts),
 # the filament_kit wheel, and app/filament-kit.apk + app/version.txt (signed Android release build).
@@ -16,7 +17,7 @@ mkdir -p "$dist"
 version=$(sed -n 's/^__version__ = "\(.*\)"\r\{0,1\}$/\1/p' server/filament_kit/__init__.py)
 [ -n "$version" ] || { echo "error: no __version__ in server/filament_kit/__init__.py" >&2; exit 1; }
 
-name="filament-kit-$version"
+name="spoolwarden-$version"
 stage_root="$dist/stage"
 stage="$stage_root/$name"
 rm -rf "$stage_root"
@@ -148,7 +149,7 @@ cp server/filament_kit/bridge/klipper/klipper_hardware.xml "$dist/klipper_hardwa
 echo "built $dist/klipper_hardware.xml"
 
 # ---------- Klipper printer pack ----------
-# fk-printer-pack.tar.gz unpacks to fk-printer-pack/ on a printer (`filament-kit klipper pack` prints the command);
+# fk-printer-pack.tar.gz unpacks to fk-printer-pack/ on a printer (`spoolwarden klipper pack` prints the command);
 # run with sh, so no file needs an exec bit.
 tar -czf "$dist/fk-printer-pack.tar.gz" --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w'     --exclude=tests --exclude=__pycache__ --transform='s,^printer-pack,fk-printer-pack,' printer-pack
 echo "built $dist/fk-printer-pack.tar.gz"
