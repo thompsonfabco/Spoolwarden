@@ -75,7 +75,9 @@ def test_the_file_overrides_the_settings_value_by_value():
 
 
 @pytest.mark.parametrize("raw", [b"", b"not xml at all", b"<other/>", b"<voice speed='1", b"\xff\xfe",
-                                 b'<!DOCTYPE v [<!ENTITY a "b">]><voice speed="&a;"/>', b"<voice " + b"x" * 70000])
+                                 b'<!DOCTYPE v [<!ENTITY a "b">]><voice speed="&a;"/>', b"<voice " + b"x" * 70000],
+                         # short ids: the 70000-byte value as an id would exceed the Windows environment limit
+                         ids=["empty", "not-xml", "other-root", "cut-off", "bad-utf8", "entity", "oversized"])
 def test_a_broken_file_reads_as_the_defaults(raw):
     _file().parent.mkdir(parents=True, exist_ok=True)
     _file().write_bytes(raw)
