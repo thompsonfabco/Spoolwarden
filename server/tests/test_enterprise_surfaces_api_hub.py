@@ -629,8 +629,9 @@ def test_generic_factor_routes_serve_newly_registered_provider_on_api_and_hub(mo
         )
 
         with TestClient(app) as client:
-            # Kit API generic factor routes
-            avail = client.get("/api/auth/factors/available")
+            # Kit API generic factor routes; the provider list needs a session
+            assert client.get("/api/auth/factors/available").status_code == 401
+            avail = client.get("/api/auth/factors/available", headers={"Authorization": "Bearer fks_custom_tok"})
             assert avail.status_code == 200
             assert any(p["id"] == "custom_key_test" for p in avail.json()["providers"])
 

@@ -2215,7 +2215,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         return _format_api_outcome(outcome, exchange_shape=True)
 
     # ---------- generic factor routes (Invariant 9) ----------
-    @_handle
+    # the provider list is for a signed-in caller (enrolment, step-up): no public route names the sign-in methods
+    @_authed
     async def auth_factors_available(request: Request):
         if (refused := await _refuse_web_token(request)) is not None:
             return refused
