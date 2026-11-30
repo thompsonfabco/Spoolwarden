@@ -5,7 +5,8 @@ private 0700 socket directory (no TCP on Linux, ``fsync=off`` for speed), bootst
 Enterprise roles from ``enterprise/store/bootstrap.sql``, and builds ``sw_template`` once per
 worker via ``enterprise.store.render.build_template_db(conn)``. Each test that writes gets a
 fresh database ``t_<n>`` cloned with ``STRATEGY FILE_COPY`` and dropped on teardown (never
-``TRUNCATE``).
+``TRUNCATE``). ``FK_PG_CLONE_STRATEGY=WAL_LOG`` clones with ``STRATEGY WAL_LOG`` instead (no
+checkpoint per clone); any other value fails the clone, so a typo cannot pass for a measurement.
 
 ``t_<n>`` databases use trust auth, so the (non-root) test process can open every role and
 stands in for root there. ``pg_ident_db`` databases (``i_<n>``) use the production ``peer``
@@ -71,6 +72,8 @@ IDENT_DB_PREFIX = "i_"
 IDENT_MAP = "spoolwarden"
 # the production pg_ident system users that the test process plays (cluster.py _PG_IDENT_TEXT)
 _KIT_OS_USERS = ("filament-kit", "filament-kit-web")
+
+CLONE_STRATEGIES = ("FILE_COPY", "WAL_LOG")
 
 _DB_COUNTER = itertools.count(1)
 _RO_DB_COUNTER = itertools.count(1)
@@ -441,12 +444,22 @@ def _store_package_dir() -> Path:
     return Path(filament_kit.__file__).resolve().parent / "enterprise" / "store"
 
 
+def clone_strategy() -> str:
+    """``CREATE DATABASE ... STRATEGY`` for the clones: ``FK_PG_CLONE_STRATEGY``, ``FILE_COPY`` when unset."""
+    value = (os.environ.get("FK_PG_CLONE_STRATEGY") or "").strip().upper() or "FILE_COPY"
+    if value not in CLONE_STRATEGIES:
+        raise ValueError(f"FK_PG_CLONE_STRATEGY must be one of {', '.join(CLONE_STRATEGIES)}, not {value!r}")
+    return value
+
+
 def _clone_database(cluster: PgCluster, template_db: str, dbname: str, psycopg: Any, sql: Any) -> None:
+    strategy = clone_strategy()
     with psycopg.connect(cluster.conninfo(dbname="postgres", user="postgres"), autocommit=True) as conn:
         conn.execute(
-            sql.SQL("CREATE DATABASE {} TEMPLATE {} STRATEGY FILE_COPY OWNER sw_owner").format(
+            sql.SQL("CREATE DATABASE {} TEMPLATE {} STRATEGY {} OWNER sw_owner").format(
                 sql.Identifier(dbname),
                 sql.Identifier(template_db),
+                sql.SQL(strategy),
             )
         )
         conn.execute(sql.SQL("ALTER DATABASE {} SET timezone = 'UTC'").format(sql.Identifier(dbname)))
@@ -694,7 +707,7 @@ def pg_db(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[str]:
-    """Per-test database ``t_<n>`` cloned from ``sw_template`` via ``STRATEGY FILE_COPY``."""
+    """Per-test database ``t_<n>`` cloned from ``sw_template`` (``STRATEGY FILE_COPY`` unless ``FK_PG_CLONE_STRATEGY``)."""
     psycopg, sql = _import_psycopg()
     dbname = f"t_{next(_DB_COUNTER)}"
     _clone_database(pg_cluster, pg_template_db, dbname, psycopg, sql)
