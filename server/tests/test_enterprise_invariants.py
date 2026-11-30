@@ -222,7 +222,7 @@ def test_invariant_9_helper_accepts_registered_helper_providers_only(monkeypatch
 
 
 def test_client_proofs_merged_with_the_session_are_sanitized_first():
-    """REF-A-01: wherever a surface merges a client proof with the caller's session token, the client part went
+    """Wherever a surface merges a client proof with the caller's session token, the client part went
     through `_sanitize_proof` (no override keys, no underscore keys, no forged enterprise_session)."""
     sites: list[str] = []
     bad: list[str] = []

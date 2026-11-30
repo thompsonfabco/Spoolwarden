@@ -989,7 +989,7 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
     assert su.principal is not None
     assert su.principal.assurance.aal == 2
     assert [r["op"] for r in step_up_reqs] == ["enterprise_factor_step_up"]
-    # REF-A-01: the helper receives only the fields the provider declares
+    # The helper receives only the fields the provider declares
     assert step_up_reqs[0]["proof"] == {"secret": "654321"}
     assert signin.step_up_requirement("enterprise.users", 2, su.principal, {"admin_min_aal": 2, "admin_step_up_max_age_s": 900}) is None
 
@@ -1043,7 +1043,7 @@ def test_begin_identify_picks_the_knowledge_provider_from_the_account(isolated_r
 
 
 def test_continue_step_resolves_a_proof_named_account_before_reserving_and_verifying(isolated_registry, monkeypatch: pytest.MonkeyPatch):
-    """REF-A-03: a sign-in begun without a proof (no account yet) and continued with a username must count on the
+    """A sign-in begun without a proof (no account yet) and continued with a username must count on the
     account's own lockout key and run the administrator allow-list before the factor is verified."""
     h = _InMemoryHarness()
     h.policy["network"] = {"admin_allowlist": ["10.0.0.0/8"]}
