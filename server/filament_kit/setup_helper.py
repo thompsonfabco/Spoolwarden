@@ -4662,7 +4662,8 @@ def _registered_factor_step_up(prov, row, req: dict, proof: dict) -> dict:
     new_amr = tuple(dict.fromkeys((*row.amr, *factor_amr)))
     new_aal = max(int(row.aal), 2 if len(kinds) >= 2 else 1)
     new_phr = bool(row.phishing_resistant or (prov.phishing_resistant and result.phishing_resistant))
-    auth_time = max(row.auth_time, _utc_now())
+    # only a second-class factor moves auth_time: a password (knowledge) step-up never does, at any aal
+    auth_time = max(row.auth_time, _utc_now()) if kind in ("possession", "inherence") else row.auth_time
     with _helper_write_tx() as tx:
         _refund_helper_attempt(tx, attempt_id)
         added: list[str] = []
