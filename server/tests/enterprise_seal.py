@@ -12,6 +12,7 @@ import base64
 import contextlib
 import hashlib
 import secrets
+import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
@@ -60,13 +61,19 @@ def clear_helper_transport() -> None:
     helper_client.set_transport(None)
 
 
+def _spent_code(secret: str) -> str:
+    """The code of the previous time step, which the confirm accepts within its skew. The confirm spends the step it
+    matches, so a test's next `mfa.totp_code(secret)` (this step) is not refused as a replay of the enrolment's."""
+    return mfa.totp_code(secret, time.time() - 30)
+
+
 def root_factor(user_id: str) -> tuple[str, list[str]]:
     """The account's root-held factor (seed, unused recovery codes); enrolled in PostgreSQL on first use."""
     key = _cache_key(user_id)
     known = _FACTORS.get(key)
     if known is None or not root_mfa.enrolled(user_id):
         secret, codes = root_mfa.begin(user_id)
-        assert root_mfa.confirm(user_id, mfa.totp_code(secret))
+        assert root_mfa.confirm(user_id, _spent_code(secret))
         known = _FACTORS[key] = (secret, list(codes))
     return known
 
@@ -74,7 +81,7 @@ def root_factor(user_id: str) -> tuple[str, list[str]]:
 def enrol_totp(user_id: str) -> tuple[str, list[str]]:
     """Enrol a fresh TOTP + recovery codes credential for `user_id` in PostgreSQL and return `(secret, codes)`."""
     secret, codes = root_mfa.begin(user_id)
-    assert root_mfa.confirm(user_id, mfa.totp_code(secret))
+    assert root_mfa.confirm(user_id, _spent_code(secret))
     _FACTORS[_cache_key(user_id)] = (secret, list(codes))
     return secret, list(codes)
 
