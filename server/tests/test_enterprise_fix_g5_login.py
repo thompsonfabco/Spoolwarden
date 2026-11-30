@@ -100,7 +100,12 @@ def _enrol(uid: str) -> str:
     return secret
 
 
-def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = "local") -> str:
+def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = "local",
+                      client_ip: str = "127.0.0.1") -> str:
+    """A pending sign-in that passed its password, as the engine leaves it. It counts against `client_ip`'s cap of
+    pending sign-ins (and its IPv6 /64's), so a test that needs many gives each its own client address."""
+    from filament_kit.enterprise import pending_cap
+
     ref, ref_hash = auth_pending.new_ref()       # the reference and its SHA-256, as the engine makes them
     st = get_store("service")
     assert st.write is not None
@@ -111,8 +116,8 @@ def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = 
             user_id=user["id"],
             client_kind=kind,
             client_type="browser" if kind == "browser" else "client",
-            client_ip="127.0.0.1",
-            network="lan",
+            client_ip=client_ip,
+            network=pending_cap.network_of(client_ip),
             pkce_challenge="",
             redirect_uri="",
             first_method=first_method,
@@ -153,6 +158,13 @@ def _wrong_code(secret: str) -> str:
     return next(c for c in ("000000", "111111", "222222", "333333") if c not in good)
 
 
+def _ldap_reply(cfg: dict, dn: str, uname: str, display_name: str) -> dict:
+    """The shape `ldap_auth.authenticate_ldap` returns: the account is keyed on (source, issuer, subject), the issuer
+    being the configured directory and the subject its DN."""
+    return {"issuer": ldap_auth.server_identity(cfg), "subject": dn, "dn": dn, "username": uname,
+            "display_name": display_name, "email": "", "groups": []}
+
+
 def _fake_ldap(directory: dict, calls: list | None = None, delay: float = 0.0):
     """A directory: typed name -> (DN, password). Calls `before_bind` like the real client."""
 
@@ -169,7 +181,7 @@ def _fake_ldap(directory: dict, calls: list | None = None, delay: float = 0.0):
             time.sleep(delay)
         if password != pw:
             raise ldap_auth.LdapError("Invalid username or password")
-        return {"external_id": dn, "username": uname, "role": "operator", "display_name": "Alice", "email": ""}
+        return _ldap_reply(cfg, dn, uname, "Alice")
 
     return fake
 
@@ -198,7 +210,9 @@ def test_f010_ldap_user_not_made_to_enrol_and_api_enrol_refused(api_app, monkeyp
 def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
     """Before: a JIT SAML user's validated session had mfa_enroll_required True and the console enrolled it."""
     _toggles(mfa_enabled=True, saml_sso=True)
-    u = users.upsert_external_user("saml", "nameid-alice", "alice", "operator")
+    # a federated record is keyed on its issuer and subject: name the issuer, as an SSO sign-in always has one
+    u = users.upsert_external_user("saml", "nameid-alice", "alice", "operator",
+                                   issuer="https://idp.example/metadata", subject="nameid-alice")
     tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="saml")
     assert sessions.validate_session(tok)["mfa_enroll_required"] is False
     c = _setup_client()
@@ -214,7 +228,9 @@ def test_f010_local_accounts_still_need_their_factor():
     u = users.create_user("carol", "operator", password="Kx4-orchid-harbor-52")
     tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     assert sessions.validate_session(tok)["mfa_enroll_required"] is True
-    ldap_admin = users.upsert_external_user("ldap", DN, "carol-ldap", "administrator")
+    # an administrator from the directory is made by an administrator, never by sign-in (JIT refuses admin roles)
+    ldap_admin = users.create_user("carol-ldap", "administrator", source="ldap", issuer="ldap:dir.example.test",
+                                   subject=DN)
     ltok, _ = enterprise_seal.mint_test_session(ldap_admin, kind="browser", auth_method="ldap")
     assert sessions.validate_session(ltok)["mfa_enroll_required"] is False
 
@@ -270,10 +286,11 @@ def test_f011_full_login_clears_and_password_alone_does_not(api_app, pg_role_con
     for _ in range(2):
         c.post("/api/auth/login", json={"username": "fay", "password": "wrong-password-x"})
     tok = c.post("/api/auth/login", json={"username": "fay", "password": "Wd3-silver-canyon-58"}).json()["mfa_token"]
-    assert _attempt_count(pg_role_conn, u["id"]) == 2
+    # an ordinary account's sign-in attempts count on acct:<id> (the engine's account key)
+    assert _attempt_count(pg_role_conn, f"acct:{u['id']}") == 2
     ok = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": mfa.totp_code(secret)})
     assert ok.status_code == 200 and ok.json()["token"]
-    assert _attempt_count(pg_role_conn, u["id"]) == 0
+    assert _attempt_count(pg_role_conn, f"acct:{u['id']}") == 0
 
 
 def test_f059a_non_ascii_digits_are_a_wrong_code_not_a_500(api_app, pg_role_conn):
@@ -661,7 +678,8 @@ def test_r1_typed_name_keys_are_capped_and_expire(api_app, monkeypatch, pg_role_
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", _fake_ldap({}))
     for i in range(25):
         _api_client(api_app, f"192.168.2.{i + 1}").post("/api/auth/login", json={"username": f"spray{i}", "password": "x"})
-    with pg_role_conn("helper_w") as conn:
+    # the test clock writes the stale attempt directly: no service or helper role holds a grant on the table itself
+    with pg_role_conn("postgres") as conn:
         conn.execute(
             "INSERT INTO auth.attempt (key, at) VALUES ('name:stale', now() - interval '2 hours')"
         )
@@ -915,9 +933,11 @@ def test_d10d_create_and_rename_refuse_names_over_the_login_cap():
     long_name = "a" * 65
     with pytest.raises(users.UserError):
         users.create_user(long_name, "operator", password="Mf3-garnet-shoal-71")
-    users.upsert_external_user("saml", "nameid-x", "xavier", "operator")
+    # a federated record is keyed on its issuer and subject: name the issuer, as an SSO sign-in always has one
+    idp = "https://idp.example/metadata"
+    users.upsert_external_user("saml", "nameid-x", "xavier", "operator", issuer=idp, subject="nameid-x")
     with pytest.raises(users.UserError):
-        users.upsert_external_user("saml", "nameid-x", long_name, "operator")
+        users.upsert_external_user("saml", "nameid-x", long_name, "operator", issuer=idp, subject="nameid-x")
 
 
 # ---------------------------------------------------------------------------
@@ -1211,7 +1231,7 @@ def test_y1_ldap_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatc
             held.wait(20)
         if password != "Dir-Password-2026!":
             raise ldap_auth.LdapError("Invalid username or password")
-        return {"external_id": dn, "username": uname, "role": "operator", "display_name": "L", "email": ""}
+        return _ldap_reply(cfg, dn, uname, "L")
 
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", fake)
     clean, _ = _run_lane_attack(api_app, "/api/auth/login", "10.203.0.1",
@@ -1378,7 +1398,7 @@ def test_d15_ldap_known_network_admin_goes_right_after_the_verification_in_progr
             held.wait(20)
         if password != "Dir-Password-2027!":
             raise ldap_auth.LdapError("Invalid username or password")
-        return {"external_id": dn, "username": uname, "role": "operator", "display_name": "L", "email": ""}
+        return _ldap_reply(cfg, dn, uname, "L")
 
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", fake)
     clean, _, _ = _run_spray(api_app, "/api/auth/login", _fresh_networks("mix60"),
@@ -1415,7 +1435,7 @@ def test_d15_mfa_known_network_admin_goes_right_after_the_verification_in_progre
     pub = users.get_user(admin["id"])
     ips = _fresh_networks("mix60" if route == "api" else "lan60")
     kind = "client" if route == "api" else "browser"
-    tokens = [_make_pending_mfa(pub, kind=kind) for _ in range(len(ips) + 1)]
+    tokens = [_make_pending_mfa(pub, kind=kind, client_ip=ip) for ip in [*ips, admin_ip]]
     if route == "api":
         app, path, hdr = api_app, "/api/auth/mfa/verify", {}
     else:

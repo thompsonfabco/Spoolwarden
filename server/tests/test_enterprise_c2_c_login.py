@@ -927,12 +927,30 @@ def _password_try(username: str, password: str, client: str) -> signin.SignInOut
     )
 
 
-def test_f067_wrong_passwords_share_the_same_ceiling():
+class _MonoClock:
+    """`time` for the per-address sign-in rate limiter (`sessions.check_ip_rate_limit`) with a settable monotonic
+    clock; everything else is the real module."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
+def test_f067_wrong_passwords_share_the_same_ceiling(monkeypatch):
     """Before (A): the same budget held for passwords: about 5,000 a day from 17 networks. The tries the engine let
     through to the password check are the ones its counters hold."""
     admin = users.create_user("chief_b", "administrator", password=ADMIN_PW)
     _toggles()
+    # one try every 30 s, as the attack paces them: each address tries once in 510 s, inside its own rate limit
+    mono = _MonoClock()
+    monkeypatch.setattr(sessions, "time", mono)
     for step in range(6 * 3600 // 30):
+        mono.now = 1_000.0 + step * 30
         out = _password_try("chief_b", "wrong-password-1", f"198.51.{step % 17}.7")
         assert out.state == "REFUSED" and out.error_code == "invalid_credentials", out
     accepted = sum(len(stamps) for key, stamps in _lockouts().items() if admin["id"] in key)

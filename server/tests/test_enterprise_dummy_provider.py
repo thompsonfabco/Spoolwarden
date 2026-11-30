@@ -118,6 +118,8 @@ class DummyFirstFactorProvider:
         input_kind="custom",
         surfaces=frozenset({"hub", "api", "web_intake", "web_relay", "client_browser"}),
         fields=("username", "assertion"),
+        # it answers a nonce first: a begin that names only the account is a start, not a proof to verify
+        challenge_first=True,
     )
 
     def applicable(self, account: AccountRef | None, pol: dict[str, Any], client: ClientContext) -> bool:

@@ -283,10 +283,16 @@ def test_provider_applicability_respects_policy_and_r10(env, provider_id):
     if "second" in p.roles and p.credential_type is not None:
         for ext_src in ("ldap", "saml", "oidc", "scim"):
             assert p.applicable(_sample_account(ext_src, frozenset()), pol, ctx) is False
-        # Local account without that credential is not applicable for verification
-        assert p.applicable(_sample_account("local", frozenset({"password"})), pol, ctx) is False
-        # Local account holding that credential IS applicable
-        assert p.applicable(_sample_account("local", frozenset({"password", p.credential_type})), pol, ctx) is True
+        # A local account without that credential may have it (so it can enrol its first one), but the engine never
+        # offers or verifies it at sign-in (CONTRACT.md, sign-in engine lines: applicable() = active local account,
+        # continue_step and step_up_verify refuse a second factor whose credential the account does not hold)
+        without = _sample_account("local", frozenset({"password"}))
+        assert p.applicable(without, pol, ctx) is True
+        assert signin._holds_credential(p, without) is False
+        # Local account holding that credential is applicable and verifiable
+        holding = _sample_account("local", frozenset({"password", p.credential_type}))
+        assert p.applicable(holding, pol, ctx) is True
+        assert signin._holds_credential(p, holding) is True
 
     # Disabling every auth toggle must make first-factor providers inapplicable
     disabled_pol = policy.load_policy()

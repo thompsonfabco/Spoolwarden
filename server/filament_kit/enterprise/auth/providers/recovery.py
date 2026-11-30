@@ -68,6 +68,7 @@ class RecoveryProvider:
         enrol_kind="auth.mfa_enrolled",
         revoke_kind="auth.factor_revoked",
         fail_reasons=frozenset({"invalid_code", "not_enrolled", "rate_limited"}),
+        wrong_proof_reason="bad_code",
     )
     ui: UiDescriptor = UiDescriptor(
         label_key="ent_auth_provider_recovery_label",

@@ -188,13 +188,14 @@ def test_c1_mfa_enroll_required_enforced_and_disable_blocked(spoolman_url):
     r_mod_after = sc.post("/setup/api/modules", headers=origin_hdr, json={})
     assert r_mod_after.status_code != 403
 
-    # Mandatory MFA blocks mfa_disable_post (403)
+    # Mandatory MFA blocks mfa_disable_post: the last second factor stays (CONTRACT 8.1: 409 last_factor_required)
     r_disable = sc.post(
         "/setup/api/auth/mfa/disable",
         headers=origin_hdr,
         json={"code": code, "password": "correct-horse-battery-1"},
     )
-    assert r_disable.status_code == 403
+    assert r_disable.status_code == 409
+    assert r_disable.json()["code"] == "last_factor_required"
 
 
 # ---------------------------------------------------------------------------
@@ -659,10 +660,12 @@ def _b64url_int(val: int) -> str:
 
 
 def test_round2_c4_upsert_external_user_no_username_rebind_and_oidc_email_verified(monkeypatch):
-    orig = users.upsert_external_user("oidc", "sub-alice", "alice", "viewer")
+    # a federated record is keyed on its issuer and subject: name the issuer, as an OIDC sign-in always has one
+    idp = "https://idp.example.com"
+    orig = users.upsert_external_user("oidc", "sub-alice", "alice", "viewer", issuer=idp, subject="sub-alice")
     with pytest.raises(users.UserError):
-        users.upsert_external_user("oidc", "sub-attacker", "alice", "viewer")
-    assert users.get_user(orig["id"])["external_id"] == "sub-alice"
+        users.upsert_external_user("oidc", "sub-attacker", "alice", "viewer", issuer=idp, subject="sub-attacker")
+    assert users.get_user(orig["id"])["external_id"] == users.federated_external_id(idp, "sub-alice")
 
     priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pub_nums = priv.public_key().public_numbers()

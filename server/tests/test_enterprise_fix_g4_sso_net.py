@@ -503,7 +503,7 @@ def test_f051_fifty_flooding_addresses_cannot_stop_a_new_sign_in(flow, oidc_endp
         assert oidc_auth._pop_flow(first_id, time.time()) is not None
 
 
-def test_f051_an_ipv6_host_counts_once_per_64():
+def test_f051_an_ipv6_host_counts_once_per_64(pg_role_conn):
     _saml_policy()
     cfg = config.load()
     cfg.setdefault("web", {})["lan"] = ["192.168.0.0/16", "10.0.0.0/8", "fd00:1::/64"]
@@ -518,11 +518,13 @@ def test_f051_an_ipv6_host_counts_once_per_64():
             statuses.append(fake.get("/auth/saml/login", follow_redirects=False).status_code)
     # revision 5 §6.4 (caps): the /64 holds at most its network cap; past it a start is refused, never evicting
     assert set(statuses) <= {302, 429} and statuses.count(302) == pending_cap.MAX_PENDING_PER_NETWORK
-    st = get_store("helper")
-    with st.read.helper() as tx:
+    # the test reads the table itself as the superuser: no kit or helper role holds a grant on it (revision 5)
+    with pg_role_conn("postgres") as conn:
         in_net = [
-            row[0]
-            for row in tx.cur.execute("SELECT client FROM federation.saml_request WHERE client LIKE 'fd00:1::%'").fetchall()
+            str(row[0])
+            for row in conn.execute(
+                "SELECT client FROM federation.saml_request WHERE client LIKE 'fd00:1::%'"
+            ).fetchall()
         ]
     assert len(in_net) <= pending_cap.MAX_PENDING_PER_NETWORK
     assert in_net and max(in_net.count(o) for o in set(in_net)) <= saml_auth.MAX_PENDING_PER_CLIENT

@@ -257,6 +257,8 @@ PUBLIC = {("GET", "/api/info"), ("POST", "/api/pair"), ("POST", "/api/auth/login
           ("POST", "/api/auth/mfa/verify"),             # the second step of a login: no session yet
           # the one sign-in engine's generic steps (any registered provider): login and mfa/verify for every factor
           ("POST", "/api/auth/factor/begin"), ("POST", "/api/auth/factor/verify"),
+          # the policy's first factors, the same list /api/info publishes; a session only adds its own account's
+          ("GET", "/api/auth/factors/available"),
           ("POST", "/api/station/pair-request"), ("GET", "/api/station/pair-request/{request_id}"),
           ("POST", "/api/station/pair-request/{request_id}/reveal"),     # a station with no token yet
           # SAML sign-in, the setup page's routes (enterprise_tab.auth_routes) under its own guard: no session yet

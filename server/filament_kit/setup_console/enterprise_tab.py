@@ -62,7 +62,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 from .. import alerts_api, config, demo, event_sink, events, http_body, modules, pairing, redact
-from ..enterprise import certs, ldap_auth, pending_cap, policy, rbac, saml_auth, sessions, users
+from ..enterprise import certs, ldap_auth, login_gate, pending_cap, policy, rbac, saml_auth, sessions, users
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +133,24 @@ def _pop_sso_ui_meta(key: str) -> dict:
     if not entry or entry.get("exp", 0) <= now:
         return {}
     return entry
+
+
+async def _in_account_gate(place, fn):
+    """Run the engine call `fn` in a worker thread inside the account's `login_gate.account_gate` (waited for on the
+    event loop, in the try's lane), sleeping an administrator's slow-down there first; a try the cheap refusal
+    already answers, or one that names no account, runs at once. `login_gate.GateFull` is the caller's to answer."""
+    if not place.name or place.refuse:
+        return await anyio.to_thread.run_sync(fn)
+    async with login_gate.account_gate(place.name, place.network, lane=place.lane):
+        if place.lane != "proven":   # a network that signed in before carries no account-wide slow-down
+            await login_gate.slow_down(place.name, place.slow_down_s)
+        return await anyio.to_thread.run_sync(fn)
+
+
+def _gate_full_reply(message: str) -> JSONResponse:
+    """A try refused because too many already wait for its account: the wrong-secret answer, plus when to retry."""
+    return JSONResponse({"error": message}, 401, headers={
+        "Retry-After": str(max(1, int(-(-users.ADMIN_TARPIT_CAP_S // 1)))), "Cache-Control": "no-store"})
 
 
 def _check_rate_limit(page, request: Request, bucket: str) -> JSONResponse | None:
@@ -410,9 +428,10 @@ def _admit_pending(store: dict, client: str, now: float, exp_at: int) -> bool:
     return True
 
 
-def _serialize_provider(prov) -> dict:
+def _serialize_provider(prov, *, enrolled: bool | None = None) -> dict:
+    # `enrolled` is a session-only field: only a signed-in caller's own list carries it
     ui = prov.ui
-    return {
+    out = {
         "id": prov.id,
         "kind": prov.kind.value if hasattr(prov.kind, "value") else str(prov.kind),
         "roles": sorted(prov.roles),
@@ -424,6 +443,9 @@ def _serialize_provider(prov) -> dict:
             "fields": list(ui.fields),
         },
     }
+    if enrolled is not None:
+        out["enrolled"] = bool(enrolled)
+    return out
 
 
 def _serialize_credential(cred) -> dict:
@@ -1140,10 +1162,24 @@ def routes(page) -> list[tuple]:
             raise Refused(403, "Administrator role required")
         from_host = _str_field(body, "from_host", required=True, max_len=512) or ""
         r = await page._helper({"op": "enterprise_ldap_claim", "code": body.get("code", ""), "old_host": from_host})
-        claimed = list(r.get("claimed_ids") or [])
-        for uid in claimed:
-            _emit("enterprise.user_changed", {"type": "hub", "id": str(uid)},
-                  {"target": str(uid), "action": "ldap_claimed", "role": ""})
+        claimed_ids = [str(uid) for uid in (r.get("claimed_ids") or [])]
+        token = request.cookies.get(SESSION_COOKIE) or ""
+
+        def _names() -> list[str]:
+            # the page has always named the claimed accounts by username, as the command line does
+            out = []
+            for uid in claimed_ids:
+                try:
+                    rec = users.get_user(uid, session_token=token)
+                except Exception:  # noqa: BLE001 - an account this session cannot read keeps its id
+                    rec = None
+                out.append(str((rec or {}).get("username") or uid))
+            return out
+
+        claimed = await anyio.to_thread.run_sync(_names) if claimed_ids else []
+        for name in claimed:
+            _emit("enterprise.user_changed", {"type": "hub", "id": name},
+                  {"target": name, "action": "ldap_claimed", "role": ""})
         page.audit(request, f"enterprise LDAP accounts of {from_host} claimed for the configured directory")
         return {"ok": True, "claimed": claimed}
 
@@ -2322,14 +2358,15 @@ def _auth_endpoints(page) -> list[tuple]:
         pkce_params = _extract_pkce_from_body_or_query(request, body)
         pid = "password" if provider == "local" else provider
 
+        from ..enterprise.auth import signin
+        ctx = await anyio.to_thread.run_sync(lambda: _hub_client_ctx(
+            request,
+            kind="browser",
+            surface="hub",
+            client_type=(pkce_params["client_type"] if pkce_params else "hub"),
+        ))
+
         def _run():
-            from ..enterprise.auth import signin
-            ctx = _hub_client_ctx(
-                request,
-                kind="browser",
-                surface="hub",
-                client_type=(pkce_params["client_type"] if pkce_params else "hub"),
-            )
             return signin.begin(
                 pid,
                 {"username": username, "password": password},
@@ -2338,7 +2375,11 @@ def _auth_endpoints(page) -> list[tuple]:
                 redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
             )
 
-        outcome = await anyio.to_thread.run_sync(_run)
+        try:
+            place = await anyio.to_thread.run_sync(lambda: signin.gate_place(ctx, username=username))
+            outcome = await _in_account_gate(place, _run)
+        except login_gate.GateFull:
+            return _gate_full_reply(_LOGIN_REFUSED)
         if outcome.state == "NEED" and pkce_params is not None and outcome.pending_ref:
             _store_sso_ui_meta(outcome.pending_ref, {"pkce": pkce_params})
         if outcome.state in ("COMPLETE", "RESTRICTED"):
@@ -2564,6 +2605,15 @@ def _auth_endpoints(page) -> list[tuple]:
         denied = _admin_login_denied(request, pol, user_view, sess.get("auth_method") or "session")
         if denied is not None:
             return denied
+        # the validated view leaves out the IdP logout binding: take it from the stored session, so the client's
+        # session ends with the browser's at a SAML or OIDC logout
+        binding = {"saml_name_id": "", "saml_session_index": "", "oidc_sid": ""}
+        if str(sess.get("source") or "local") != "local":
+            stored = await anyio.to_thread.run_sync(
+                lambda: sessions.list_sessions(sess["user_id"], session_token=token)
+            )
+            own = next((r for r in stored if str(r.get("id") or "") == str(sess.get("id") or "")), None) or {}
+            binding = {k: str(own.get(k) or sess.get(k) or "") for k in binding}
         return _pkce_consent_reply(
             user_view,
             client_type,
@@ -2576,9 +2626,9 @@ def _auth_endpoints(page) -> list[tuple]:
             phishing_resistant=bool(sess.get("phishing_resistant")),
             auth_time=sess.get("auth_time"),
             idp_acr=str(sess.get("idp_acr") or ""),
-            saml_name_id=str(sess.get("saml_name_id") or ""),
-            saml_session_index=str(sess.get("saml_session_index") or ""),
-            oidc_sid=str(sess.get("oidc_sid") or ""),
+            saml_name_id=binding["saml_name_id"],
+            saml_session_index=binding["saml_session_index"],
+            oidc_sid=binding["oidc_sid"],
             source_session=str(sess.get("id") or ""),
             source_token=token if isinstance(token, str) else "",
             mfa_satisfied=bool(sess.get("mfa_satisfied")),
@@ -2816,6 +2866,9 @@ def _auth_endpoints(page) -> list[tuple]:
         denied = _admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
         if denied is not None:
             return denied
+        if getattr(principal, "source", "local") != "local":
+            # the legacy MFA routes' answer for a directory or SSO account, as they have always given it
+            raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         try:
             body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -2852,6 +2905,9 @@ def _auth_endpoints(page) -> list[tuple]:
         denied = _admin_login_denied(request, pol, sess, sess.get("auth_method") or "session")
         if denied is not None:
             return denied
+        if getattr(principal, "source", "local") != "local":
+            # the legacy MFA routes' answer for a directory or SSO account, as they have always given it
+            raise Refused(403, "MFA for this account is handled by its identity provider", code="mfa_handled_by_idp")
         try:
             body = await http_body.read_json_object(request, MAX_BODY, allow_empty=True)
         except http_body.BodyTooLarge:
@@ -2892,18 +2948,23 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "code or recovery_code is required", field="code")
         pkce_params = _extract_pkce_from_body_or_query(request, body) or _pop_sso_ui_meta(mfa_token).get("pkce")
 
+        from ..enterprise.auth import signin
+        ctx = await anyio.to_thread.run_sync(lambda: _hub_client_ctx(
+            request,
+            kind="browser",
+            surface="hub",
+            client_type=(pkce_params["client_type"] if pkce_params else "hub"),
+        ))
+
         def _run():
-            from ..enterprise.auth import signin
-            ctx = _hub_client_ctx(
-                request,
-                kind="browser",
-                surface="hub",
-                client_type=(pkce_params["client_type"] if pkce_params else "hub"),
-            )
             provider_id, proof = signin.legacy_mfa_step(code, recovery_code)
             return signin.continue_step(mfa_token, provider_id, proof, ctx)
 
-        outcome = await anyio.to_thread.run_sync(_run)
+        try:
+            place = await anyio.to_thread.run_sync(lambda: signin.gate_place(ctx, pending_ref=mfa_token))
+            outcome = await _in_account_gate(place, _run)
+        except login_gate.GateFull:
+            return _gate_full_reply("invalid MFA code")
         if outcome.state in ("COMPLETE", "RESTRICTED"):
             u = _outcome_user_dict(outcome)
             page.audit(request, f"user {u.get('username') or ''} signed in (MFA)")
@@ -3137,20 +3198,47 @@ def _auth_endpoints(page) -> list[tuple]:
         return Response(status_code=200, headers=no_store)
 
     # ---------- generic factor & step-up routes (Invariant 9) ----------
+    # anonymous: the policy's first factors only (the `/api/info` methods), whatever role or name is asked for;
+    # a valid user session, restricted ones included, gets its own account's list in role first, second or all
     async def factors_available_get(request: Request):
-        role_filter = request.query_params.get("role") or None
-        if role_filter not in (None, "first", "second"):
-            raise Refused(400, "role must be first or second", field="role")
-
         def _run():
-            from ..enterprise.auth import registry
-            registry.ensure_builtins_loaded()
-            pol = policy.load_policy()
+            from ..enterprise.auth import signin
+            principal = None
+            raw_sess = request.cookies.get(SESSION_COOKIE)
+            if isinstance(raw_sess, str) and raw_sess:
+                sess = sessions.validate_session(raw_sess)
+                if sess:
+                    role_id = str(sess.get("role") or "")
+                    perms = rbac.effective_permissions(role_id) if role_id else {}
+                    principal = _principal_from_session_dict(sess, perms)
+            role_filter = None
+            if principal is not None:
+                role_filter = request.query_params.get("role") or None
+                if role_filter == "all":
+                    role_filter = None
+                if role_filter not in (None, "first", "second"):
+                    raise Refused(400, "role must be first, second or all", field="role")
             ctx = _hub_client_ctx(request, kind="browser", surface="hub")
-            provs = registry.available(None, pol, ctx, role=role_filter)
-            return {"providers": [_serialize_provider(p) for p in provs]}
+            pairs = signin.available_factors(principal, ctx, role=role_filter)
+            return {"providers": [_serialize_provider(p, enrolled=e) for p, e in pairs]}
 
         return JSONResponse(await anyio.to_thread.run_sync(_run), headers={"Cache-Control": "no-store"})
+
+    async def _gated(request: Request, pkce_params, fn, *, username: str = "", pending_ref: str = ""):
+        """`fn` inside the account's login gate, as the login and MFA routes run; None when the gate is full."""
+        from ..enterprise.auth import signin
+        if not username and not pending_ref:
+            return await anyio.to_thread.run_sync(fn)
+        ctx = await anyio.to_thread.run_sync(lambda: _hub_client_ctx(
+            request, kind="browser", surface="hub", client_type=(pkce_params["client_type"] if pkce_params else "hub"),
+        ))
+        place = await anyio.to_thread.run_sync(
+            lambda: signin.gate_place(ctx, username=username, pending_ref=pending_ref)
+        )
+        try:
+            return await _in_account_gate(place, fn)
+        except login_gate.GateFull:
+            return None
 
     async def factor_begin_post(request: Request):
         demo.stop()
@@ -3186,7 +3274,9 @@ def _auth_endpoints(page) -> list[tuple]:
                 redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
             )
 
-        outcome = await anyio.to_thread.run_sync(_run)
+        outcome = await _gated(request, pkce_params, _run, username=str(proof_or_init.get("username") or "").strip())
+        if outcome is None:
+            return _gate_full_reply(_LOGIN_REFUSED)
         if outcome.state in ("CHALLENGE", "NEED") and pkce_params is not None and outcome.pending_ref:
             _store_sso_ui_meta(outcome.pending_ref, {"pkce": pkce_params})
         return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)
@@ -3222,7 +3312,9 @@ def _auth_endpoints(page) -> list[tuple]:
             )
             return signin.continue_step(pending_ref, provider_id, proof, ctx)
 
-        outcome = await anyio.to_thread.run_sync(_run)
+        outcome = await _gated(request, pkce_params, _run, pending_ref=pending_ref)
+        if outcome is None:
+            return _gate_full_reply(_LOGIN_REFUSED)
         return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)
 
     async def factors_list_get(request: Request):

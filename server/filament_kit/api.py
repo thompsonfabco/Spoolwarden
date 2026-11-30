@@ -85,6 +85,14 @@ def _admins_local_only_message() -> str:
     )
 
 
+# the engine's refusal codes as POST /api/auth/mfa/verify has always answered them
+_LEGACY_MFA_CODES = {
+    "invalid_credentials": "invalid_mfa_code",
+    "invalid_pending_ref": "invalid_mfa_token",
+    "too_many_attempts": "invalid_mfa_token",
+}
+
+
 def _store_error_response(e: Exception) -> JSONResponse | None:
     """Translate PostgreSQL store and helper refusal exceptions (never 401 on DB outage)."""
     try:
@@ -431,17 +439,25 @@ def _web_printer_changes_ok(device: str) -> bool:
     return any(d["id"] == device and d["name"] == INTAKE_DEVICE for d in pairing.devices())
 
 
-def _enterprise_info(cfg: dict, on: frozenset[str]) -> dict:
-    """Enterprise auth capabilities for `GET /api/info`."""
+def _enterprise_info(cfg: dict, on: frozenset[str], client=None) -> dict:
+    """Enterprise auth capabilities for `GET /api/info`. `methods` comes from the same call as the anonymous factor
+    list (`registry.first_factors`), named as sign-in methods (`registry.sign_in_method`), so the two always agree."""
     if "enterprise" not in on:
         return {"enabled": False, "login_required": False, "methods": []}
+    from .enterprise import policy as ent_policy
     from .enterprise import store as ent_store
+    from .enterprise.auth import registry
+    from .enterprise.auth.types import ClientContext
     from .enterprise.store import break_glass
     from .enterprise.store.errors import StoreUnavailable
+    if client is None:
+        client = ClientContext(kind="client", surface="api", client_type="api", client_ip="")
     try:
         pub = ent_store.get("service").read.public_policy()
         toggles = set(pub.toggles_on)
         admins_local_only = bool(pub.admins_local_only)
+        registry.ensure_builtins_loaded()
+        first = registry.first_factors(ent_policy.load_policy(), client)
     except StoreUnavailable:
         if break_glass.is_active():
             return {"enabled": True, "login_required": False, "admins_local_only": False, "methods": []}
@@ -449,14 +465,10 @@ def _enterprise_info(cfg: dict, on: frozenset[str]) -> dict:
     overlay = break_glass.overlay_toggles({k: True for k in toggles})
     toggles = {k for k, v in overlay.items() if v}
     methods: list[str] = []
-    if "local_accounts" in toggles:
-        methods.append("local")
-    if "ldap_sso" in toggles:
-        methods.append("ldap")
-    if "saml_sso" in toggles:
-        methods.append("saml")
-    if "oidc_sso" in toggles:
-        methods.append("oidc")
+    for prov in first:
+        name = registry.sign_in_method(prov)
+        if name not in methods:
+            methods.append(name)
     return {
         "enabled": True,
         "login_required": "multiuser_login" in toggles,
@@ -682,6 +694,18 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     if not SetupPage._admin_ip_allowed(request, allowlist):
         return _err(403, "admin_ip_denied", "admin IP not allowed")
     return None
+
+
+async def _in_account_gate(login_gate, place, fn):
+    """Run the engine call `fn` in a worker thread inside the account's `login_gate.account_gate` (waited for on the
+    event loop, in the try's lane), sleeping an administrator's slow-down there first; a try the cheap refusal
+    already answers, or one that names no account, runs at once. `login_gate.GateFull` is the caller's to answer."""
+    if not place.name or place.refuse:
+        return await run_in_threadpool(fn)
+    async with login_gate.account_gate(place.name, place.network, lane=place.lane):
+        if place.lane != "proven":   # a network that signed in before carries no account-wide slow-down
+            await login_gate.slow_down(place.name, place.slow_down_s)
+        return await run_in_threadpool(fn)
 
 
 def _gate_full(resp: JSONResponse) -> JSONResponse:
@@ -1824,23 +1848,27 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
     def rules() -> dict:  # sync: call it from inside the threadpool
         return storage.current()
 
-    def info_body() -> dict:
+    def info_body(request: Request | None = None) -> dict:
         c = config.load()
+        client = _client_ctx(request, client_type="api", surface="api") if request is not None and "enterprise" in on else None
         return {"name": c["server_name"], "version": __version__, "api": API_VERSION,
                 "apk_version": _apk_version(), "modules": sorted(on),
                 "look": config.look(c),
                 "hub_id": pairing.hub_id(),
-                "enterprise": _enterprise_info(c, on)}
+                "enterprise": _enterprise_info(c, on, client)}
 
     @_handle
     async def info(request: Request):
-        return JSONResponse(await run_in_threadpool(info_body))
+        return JSONResponse(await run_in_threadpool(info_body, request))
 
     def _client_ctx(request: Request, *, client_type: str = "api", surface: str = "api"):
         from . import enterprise
         from .enterprise.auth.types import ClientContext
         from .setup_page import SetupPage
-        client_ip = SetupPage._effective_client_ip(request)
+        # the web unit's administrator sign-in for a connector carries the approving browser's address as one more
+        # vouched-for hop (`_web_unit_hop_address`; "" when the walk finds none, which every allow-list refuses)
+        hop = _web_unit_hop_address(request)
+        client_ip = hop if hop is not None else SetupPage._effective_client_ip(request)
         device_marker = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
         net = enterprise.users.client_network(client_ip) if client_ip else ""
         return ClientContext(
@@ -1854,9 +1882,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             origin=request.headers.get("origin", ""),
         )
 
-    def _serialize_provider(prov) -> dict:
+    def _serialize_provider(prov, *, enrolled: bool | None = None) -> dict:
+        # `enrolled` is a session-only field: only a signed-in caller's own list carries it
         ui = prov.ui
-        return {
+        out = {
             "id": prov.id,
             "kind": prov.kind.value if hasattr(prov.kind, "value") else str(prov.kind),
             "roles": sorted(prov.roles),
@@ -1868,6 +1897,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 "fields": list(ui.fields),
             },
         }
+        if enrolled is not None:
+            out["enrolled"] = bool(enrolled)
+        return out
 
     def _serialize_credential(cred) -> dict:
         return {
@@ -1894,6 +1926,12 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 "invalid_mfa_code" if legacy_mfa else
                 "invalid_credentials"
             )
+            if legacy_mfa:
+                # the legacy MFA route keeps its own answers: a wrong code, a spent or unknown challenge, and an
+                # account that no longer holds the factor (its MFA was reset meanwhile) is 401 mfa_not_enabled
+                code = _LEGACY_MFA_CODES.get(code, code)
+                if code == "factor_not_applicable":
+                    status, code = 401, "mfa_not_enabled"
             if status == 503 or code == "ent_db_unavailable":
                 return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
             if code == "admins_local_only":
@@ -1910,6 +1948,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 return resp
             default_msg = (
                 "invalid or expired authorization code" if exchange_shape else
+                "invalid or expired MFA challenge" if legacy_mfa and code == "invalid_mfa_token" else
                 "invalid MFA code" if legacy_mfa else
                 "Invalid username or password"
             )
@@ -2025,10 +2064,12 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if len(username) > enterprise.users.MAX_USERNAME_LEN:
             raise BadRequest("username is too long", "username")
 
+        from .enterprise import login_gate
+        from .enterprise.auth import signin
+        ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type=client, surface="api"))
+
         def _run():
             # a compatibility form of the generic factor routes: the engine picks the provider unless one is named
-            from .enterprise.auth import signin
-            ctx = _client_ctx(request, client_type=client, surface="api")
             proof = {"username": username.strip(), "password": password}
             if raw_provider:
                 pid = "password" if raw_provider == "local" else raw_provider
@@ -2036,7 +2077,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return signin.begin_identify(proof, ctx)
 
         try:
-            outcome = await run_in_threadpool(_run)
+            place = await run_in_threadpool(lambda: signin.gate_place(ctx, username=username.strip()))
+            outcome = await _in_account_gate(login_gate, place, _run)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password", code="invalid_credentials"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         return _format_api_outcome(outcome, client_type=client)
@@ -2058,14 +2102,19 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if not has_code and not has_recovery:
             raise BadRequest("code or recovery_code is required", "code")
 
+        from .enterprise import login_gate
+        from .enterprise.auth import signin
+        ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type="api", surface="api"))
+
         def _run():
-            from .enterprise.auth import signin
-            ctx = _client_ctx(request, client_type="api", surface="api")
             provider_id, proof = signin.legacy_mfa_step(code if has_code else "", recovery_code if has_recovery else "")
             return signin.continue_step(mfa_token.strip(), provider_id, proof, ctx)
 
         try:
-            outcome = await run_in_threadpool(_run)
+            place = await run_in_threadpool(lambda: signin.gate_place(ctx, pending_ref=mfa_token.strip()))
+            outcome = await _in_account_gate(login_gate, place, _run)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_mfa_code", "invalid MFA code", code="invalid_mfa_code"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         return _format_api_outcome(outcome, legacy_mfa=True)
@@ -2078,6 +2127,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         user = getattr(request.state, "user", None)
         if principal is None or getattr(principal, "type", None) != "user" or user is None or not user.get("session_id"):
             return _err(403, "forbidden", "enterprise user session required")
+        if getattr(principal, "source", "local") != "local":
+            # the legacy MFA routes' answer for a directory or SSO account, as they have always given it
+            return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
         from . import http_body
         try:
             body = await http_body.read_json_object(request, http_body.DEFAULT_JSON_CAP, allow_empty=True)
@@ -2100,8 +2152,16 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             }
             return signin.enrol_begin(principal, "totp", req_data, ctx)
 
+        from .enterprise.auth.helper_client import HelperRefused
         try:
             ch = await run_in_threadpool(_run)
+        except HelperRefused as exc:
+            # the helper's refusal of the enrolment code keeps the route's own answers
+            if exc.status == 403 and not exc.code and exc.extra.get("field") == "enrol_code":
+                if not enrol_code.strip():
+                    return _err(403, "enrol_code_required", "an enrolment code from an administrator is required")
+                return _err(403, "invalid_enrol_code", "invalid or expired enrolment code")
+            return _map_factor_exception(exc)
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         data = dict(ch.data or {})
@@ -2121,6 +2181,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         user = getattr(request.state, "user", None)
         if principal is None or getattr(principal, "type", None) != "user" or user is None or not user.get("session_id"):
             return _err(403, "forbidden", "enterprise user session required")
+        if getattr(principal, "source", "local") != "local":
+            # the legacy MFA routes' answer for a directory or SSO account, as they have always given it
+            return _err(403, "mfa_handled_by_idp", "MFA for this account is handled by its identity provider")
         body = await _json(request)
         if body.get("secret") is not None:
             raise BadRequest("secret must not be supplied by client", "secret")
@@ -2143,11 +2206,18 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 proof["credential_id"] = cred_id
             return signin.enrol_finish(principal, "totp", proof, ctx)
 
+        from .enterprise.auth.helper_client import HelperRefused
         try:
-            cred = await run_in_threadpool(_run)
+            await run_in_threadpool(_run)
+        except HelperRefused as exc:
+            # the helper's refusal of the code (or of a pending enrolment gone after its failures) is a wrong code
+            if exc.status == 400 and not exc.code:
+                return _err(400, "invalid_mfa_code", "invalid TOTP verification code", code="invalid_mfa_code")
+            return _map_factor_exception(exc)
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
-        return JSONResponse({"ok": True, "credential": _serialize_credential(cred)}, headers={"Cache-Control": "no-store"})
+        # the legacy route's reply is unchanged; the generic enrol/confirm route answers the credential
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     @_authed
     async def auth_change_password(request: Request):
@@ -2217,27 +2287,43 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         return _format_api_outcome(outcome, exchange_shape=True)
 
     # ---------- generic factor routes (Invariant 9) ----------
-    # the provider list is for a signed-in caller (enrolment, step-up): no public route names the sign-in methods
-    @_authed
+    # anonymous: the policy's first factors only (the `/api/info` methods), whatever role or name is asked for;
+    # a valid user session, restricted ones included, gets its own account's list in role first, second or all
+    @_handle
     async def auth_factors_available(request: Request):
         if (refused := await _refuse_web_token(request)) is not None:
             return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
+        header = request.headers.get("authorization", "")
+        scheme, _, tok = header.partition(" ")
+        raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else ""
 
         def _run():
-            from . import enterprise
-            from .enterprise.auth import registry
-            registry.ensure_builtins_loaded()
-            pol = enterprise.policy.load_policy()
+            from .enterprise.auth import signin
+            principal = None
+            if raw_tok:
+                _user, found, _code = _verify_enterprise_token(raw_tok)
+                if found is not None and getattr(found, "type", None) == "user":
+                    principal = found
+            role_filter = None
+            if principal is not None:
+                role_filter = request.query_params.get("role") or None
+                if role_filter == "all":
+                    role_filter = None
+                if role_filter not in (None, "first", "second"):
+                    raise BadRequest("role must be first, second or all", "role")
             ctx = _client_ctx(request, client_type="api", surface="api")
-            role_filter = request.query_params.get("role") or None
-            if role_filter not in (None, "first", "second"):
-                raise BadRequest("role must be first or second", "role")
-            provs = registry.available(None, pol, ctx, role=role_filter)
-            return {"providers": [_serialize_provider(p) for p in provs]}
+            pairs = signin.available_factors(principal, ctx, role=role_filter)
+            return {"providers": [_serialize_provider(p, enrolled=e) for p, e in pairs]}
 
-        return JSONResponse(await run_in_threadpool(_run), headers={"Cache-Control": "no-store"})
+        try:
+            body = await run_in_threadpool(_run)
+        except BadRequest:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     @_handle
     async def auth_factor_begin(request: Request):
@@ -2257,11 +2343,12 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         }
         proof_or_init = _sanitize_proof(raw_proof)
 
+        from .enterprise import login_gate
+        from .enterprise.auth import registry, signin
+
         def _run():
-            from .enterprise.auth import registry, signin
             registry.ensure_builtins_loaded()
             registry.get(provider_id.strip())
-            ctx = _client_ctx(request, client_type=client, surface="api")
             return signin.begin(
                 provider_id.strip(),
                 proof_or_init,
@@ -2271,7 +2358,13 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             )
 
         try:
-            outcome = await run_in_threadpool(_run)
+            ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type=client, surface="api"))
+            # a proof that names an account waits in that account's gate, as /api/auth/login does
+            typed = str(proof_or_init.get("username") or "").strip() if isinstance(proof_or_init, dict) else ""
+            place = await run_in_threadpool(lambda: signin.gate_place(ctx, username=typed)) if typed else signin.GatePlace()
+            outcome = await _in_account_gate(login_gate, place, _run)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password", code="invalid_credentials"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         return _format_api_outcome(outcome, client_type=client)
@@ -2294,15 +2387,20 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         }
         proof = _sanitize_proof(raw_proof)
 
+        from .enterprise import login_gate
+        from .enterprise.auth import registry, signin
+
         def _run():
-            from .enterprise.auth import registry, signin
             registry.ensure_builtins_loaded()
             registry.get(provider_id.strip())
-            ctx = _client_ctx(request, client_type="api", surface="api")
             return signin.continue_step(pending_ref.strip(), provider_id.strip(), proof, ctx)
 
         try:
-            outcome = await run_in_threadpool(_run)
+            ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type="api", surface="api"))
+            place = await run_in_threadpool(lambda: signin.gate_place(ctx, pending_ref=pending_ref.strip()))
+            outcome = await _in_account_gate(login_gate, place, _run)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password", code="invalid_credentials"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         return _format_api_outcome(outcome)

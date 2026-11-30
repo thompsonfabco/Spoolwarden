@@ -231,7 +231,9 @@ def _reserve_attempt(
         eff_pol[pw_section] = sec_cfg
 
     is_admin = bool(account is not None and account.admin_class)
-    net = client.network or _client_network(client.client_ip)
+    # the engine's own administrator delay is per address: a host on the admin's /24 or /64 never holds the admin's
+    # other addresses there (F-068); the network-wide tiers, with their larger limits, are users.reserve_attempt's
+    net = client.address or str(client.client_ip or "")
     delay_key = f"adm_delay:{account.id}:{net}" if (is_admin and account is not None) else ""
     admin_res: UUID | None = None
     admin_delay_s = 0
@@ -320,6 +322,34 @@ def _clear_admin_markers(tx: Any, user_id: str) -> None:
     lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
 
 
+def _event_surface(client: ClientContext, client_type: str = "") -> str:
+    """The `surface` an auth event names, as both surfaces have always written it: `setup` for the Hub page, and the
+    client type (api, pc-sync, android, ...) for the kit API; `client_type` is the one a pending sign-in began with."""
+    if client.surface == "hub":
+        return "setup"
+    return str(client_type or client.client_type or client.surface)
+
+
+def _event_method(provider_id: str) -> str:
+    """The `method` an auth event names for a provider (`registry.sign_in_method`); an unknown id is its own name."""
+    try:
+        return registry.sign_in_method(registry.get(provider_id))
+    except KeyError:
+        return str(provider_id)
+
+
+def _helper_refusal_reason(provider: Any, client: ClientContext, exc: HelperRefused) -> str:
+    """The reason a failure event records for a helper refusal. A refused proof (401 with no code of its own or the
+    generic one) is the provider's `events.wrong_proof_reason` (`bad_password`, `bad_code`), as the routes always
+    recorded it; the Hub page has always recorded a refused first factor as `bad_credentials`."""
+    code = str(getattr(exc, "code", "") or "")
+    if int(getattr(exc, "status", 0)) == 401 and code in ("", "invalid_credentials"):
+        if client.surface == "hub" and "first" in provider.roles:
+            return "bad_credentials"
+        return str(getattr(provider.events, "wrong_proof_reason", "") or "bad_credentials")
+    return code or "bad_credentials"
+
+
 def _emit_tx_event(
     tx: Any | None,
     kind: str,
@@ -327,6 +357,10 @@ def _emit_tx_event(
     actor: dict[str, str],
     data: dict[str, Any],
 ) -> None:
+    data = dict(data)
+    if data.get("provider") and "method" not in data:
+        # every auth event names its method, as the routes always did (`local`, `ldap`, `totp`, `recovery`, ...)
+        data["method"] = _event_method(str(data["provider"]))
     clean_data = {str(k): str(v) for k, v in data.items() if v is not None}
     if tx is not None and hasattr(tx, "event"):
         tx.event(kind, subject, actor, clean_data)
@@ -588,6 +622,53 @@ def _constraint_violation_exc():
     return getattr(store_errors, "ConstraintViolation", ValueError)
 
 
+@dataclass(frozen=True)
+class GatePlace:
+    """Where a sign-in try waits in `login_gate.account_gate` before the engine verifies it (see `gate_place`)."""
+
+    name: str = ""            # the account the gate is keyed on; "" = the try waits in no gate
+    network: str = ""
+    lane: str = "unknown"     # proven, known or unknown (`users.login_precheck`)
+    refuse: bool = False      # the cheap refusal holds: the engine answers at once, the try never queues
+    slow_down_s: float = 0.0  # outside the proven lane, the administrator's account-wide slow-down
+
+
+def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = "") -> GatePlace:
+    """The account, network and lane a login (`username`) or an MFA verification (`pending_ref`) waits in. The
+    surfaces hold `login_gate.account_gate` around the engine call on the event loop, so one verification at a time
+    runs per account and a queue at one account never holds the thread pool. Read-only: what it decides, the engine
+    decides again when the try is counted."""
+    from .. import users
+    from ..store.repos import lockout as lockout_repo
+
+    name = str(username or "").strip()
+    network = client.network or _client_network(client.client_ip)
+    pol = _load_policy()
+    with _store().write.task("signin") as tx:
+        if pending_ref:
+            pend = pending_mod.get(tx, pending_ref)
+            found = _lookup_account(tx, user_id=pend.user_id) if pend is not None and pend.user_id else None
+            if found is None:
+                return GatePlace()
+        elif name:
+            found = _lookup_account(tx, username=name)
+        else:
+            return GatePlace()
+        user_id, admin = "", False
+        if found is not None:
+            acct = found[0]
+            name, user_id, admin = acct.username, acct.id, bool(acct.admin_class)
+        refuse, lane = users.login_precheck(
+            name=name, user_id=user_id, client=client.client_ip, policy=pol, device=client.device_marker,
+            admin=admin if user_id else None, tx=tx,
+        )
+        slow_down_s = 0.0
+        if admin and lane != "proven":
+            lock_max, lock_window_s = _lock_params(pol)
+            slow_down_s = float(users._tarpit_s(lockout_repo.attempt_count(tx, user_id, lock_window_s), lock_max))
+    return GatePlace(name=name.lower(), network=network, lane=lane, refuse=bool(refuse), slow_down_s=slow_down_s)
+
+
 def begin(
     provider_id: str,
     proof_or_init: dict[str, Any],
@@ -629,7 +710,7 @@ def begin(
                     "username": str(proof_or_init.get("username") or ""),
                     "provider": provider.id,
                     "ip": client.client_ip,
-                    "surface": client.surface,
+                    "surface": _event_surface(client),
                     "reason": "rate_limited",
                 },
             )
@@ -709,7 +790,7 @@ def begin(
                         "username": username or account.username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "account_disabled",
                     },
                 )
@@ -730,7 +811,7 @@ def begin(
                         "username": account.username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "admins_local_only",
                     },
                 )
@@ -747,7 +828,7 @@ def begin(
                         "username": account.username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "admin_ip_denied",
                     },
                 )
@@ -773,7 +854,7 @@ def begin(
                             "username": username or (account.username if account else ""),
                             "provider": provider.id,
                             "ip": client.client_ip,
-                            "surface": client.surface,
+                            "surface": _event_surface(client),
                             "reason": "locked",
                         },
                     )
@@ -802,7 +883,7 @@ def begin(
                         "username": username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "not_found",
                     },
                 )
@@ -835,8 +916,8 @@ def begin(
                         "username": username or (account.username if account else ""),
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
-                        "reason": exc.code or "bad_credentials",
+                        "surface": _event_surface(client),
+                        "reason": _helper_refusal_reason(provider, client, exc),
                     },
                 )
             return helper_client.map_refusal_to_outcome(exc)
@@ -857,7 +938,7 @@ def begin(
                         "username": username or (account.username if account else ""),
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": reason,
                     },
                 )
@@ -883,7 +964,7 @@ def begin(
                         "username": username or (account.username if account else ""),
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "verify_error",
                     },
                 )
@@ -906,7 +987,7 @@ def begin(
                         "username": username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": err_code,
                     },
                 )
@@ -942,7 +1023,7 @@ def begin(
                             "username": account.username,
                             "provider": provider.id,
                             "ip": client.client_ip,
-                            "surface": client.surface,
+                            "surface": _event_surface(client),
                             "reason": "locked",
                         },
                     )
@@ -964,7 +1045,7 @@ def begin(
                         "username": account.username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "admin_ip_denied",
                     },
                 )
@@ -1024,7 +1105,7 @@ def begin(
                         "username": account.username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": eval_outcome.refusal_code or "refused",
                     },
                 )
@@ -1066,13 +1147,22 @@ def begin(
 _TOTP_CODE_RE = re.compile(r"^[0-9]{6}$")
 
 
+def _second_factor_for_field(field: str) -> str:
+    """The registered second factor whose one proof field is `field`: a legacy MFA body names fields, not providers,
+    so the engine finds the provider by what it asks for (no provider id is written in core)."""
+    for prov in registry.all_providers():
+        if "second" in prov.roles and tuple(prov.ui.fields) == (field,):
+            return prov.id
+    raise FactorError("no second factor takes this code", code="factor_not_applicable", http_status=400)
+
+
 def legacy_mfa_step(code: str, recovery_code: str) -> tuple[str, dict[str, str]]:
     """The provider and proof of a legacy MFA-verify body (`code` and/or `recovery_code`). A `code` that is not six
     ASCII digits is a recovery code typed into the code field, which has always been accepted there."""
     code = str(code or "").strip()
     if code and _TOTP_CODE_RE.fullmatch(code):
-        return "totp", {"code": code}
-    return "recovery", {"recovery_code": code or str(recovery_code or "").strip()}
+        return _second_factor_for_field("code"), {"code": code}
+    return _second_factor_for_field("recovery_code"), {"recovery_code": code or str(recovery_code or "").strip()}
 
 
 def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcome:
@@ -1117,7 +1207,22 @@ def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcom
         chosen = next((prov for prov in candidates if prov.verifier == "helper"), None)
     if chosen is None:
         return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
-    return begin(chosen.id, proof_map, client)
+    outcome = begin(chosen.id, proof_map, client)
+    if (
+        outcome.state == "REFUSED"
+        and username
+        and chosen.verifier == "helper"
+        and any(prov.verifier == "kit" and prov.applicable(None, pol, client) for prov in candidates)
+    ):
+        # a refusal that stops at a local account spends the directory round trip a name it does not know costs, so
+        # the time taken never tells a local name apart
+        from .. import users
+
+        try:
+            users.directory_lookup_only(username, pol)
+        except Exception:  # noqa: BLE001 - timing filler only
+            pass
+    return outcome
 
 
 def continue_step(
@@ -1202,7 +1307,7 @@ def continue_step(
                             "username": account.username,
                             "provider": provider.id,
                             "ip": client.client_ip,
-                            "surface": client.surface,
+                            "surface": _event_surface(client),
                             "reason": "account_disabled",
                         },
                     )
@@ -1222,7 +1327,7 @@ def continue_step(
                             "username": account.username,
                             "provider": provider.id,
                             "ip": client.client_ip,
-                            "surface": client.surface,
+                            "surface": _event_surface(client),
                             "reason": "admin_ip_denied",
                         },
                     )
@@ -1270,7 +1375,7 @@ def continue_step(
                             "username": target_name,
                             "provider": provider.id,
                             "ip": client.client_ip,
-                            "surface": client.surface,
+                            "surface": _event_surface(client),
                             "reason": "locked",
                         },
                     )
@@ -1298,8 +1403,8 @@ def continue_step(
                         "username": account.username if account else "",
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
-                        "reason": exc.code or "bad_code",
+                        "surface": _event_surface(client),
+                        "reason": _helper_refusal_reason(provider, client, exc),
                     },
                 )
             return helper_client.map_refusal_to_outcome(exc)
@@ -1322,7 +1427,7 @@ def continue_step(
                         "username": account.username if account else "",
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": reason,
                     },
                 )
@@ -1350,7 +1455,7 @@ def continue_step(
                         "username": account.username if account else "",
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "verify_error",
                     },
                 )
@@ -1373,7 +1478,7 @@ def continue_step(
                         "username": account.username if account else "",
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": err_code,
                     },
                 )
@@ -1409,7 +1514,7 @@ def continue_step(
                             "username": account.username,
                             "provider": provider.id,
                             "ip": client.client_ip,
-                            "surface": client.surface,
+                            "surface": _event_surface(client),
                             "reason": "locked",
                         },
                     )
@@ -1431,7 +1536,7 @@ def continue_step(
                         "username": account.username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "admin_ip_denied",
                     },
                 )
@@ -1555,7 +1660,7 @@ def complete(
                         "username": account.username,
                         "provider": _provider_id or account.source,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "admin_ip_denied",
                     },
                 )
@@ -1649,7 +1754,7 @@ def complete(
                     "amr": " ".join(outcome.assurance.amr),
                     "aal": str(outcome.assurance.aal),
                     "ip": client.client_ip,
-                    "surface": client.surface,
+                    "surface": _event_surface(client, pending.client_type),
                 },
             )
 
@@ -1727,7 +1832,7 @@ def exchange_pkce(
                     "auth.login_failed",
                     {"type": "hub", "id": "pkce"},
                     {"type": "hub", "id": "", "name": ""},
-                    {"ip": client.client_ip, "surface": client.surface, "reason": "invalid_code"},
+                    {"ip": client.client_ip, "surface": _event_surface(client), "reason": "invalid_code"},
                 )
             return SignInOutcome(state="REFUSED", error_code="invalid_code", http_status=401)
 
@@ -1779,7 +1884,7 @@ def exchange_pkce(
                         "username": principal.username,
                         "method": principal.auth_method,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "admin_ip_denied",
                     },
                 )
@@ -1796,7 +1901,7 @@ def exchange_pkce(
                     "amr": " ".join(principal.assurance.amr),
                     "aal": str(principal.assurance.aal),
                     "ip": client.client_ip,
-                    "surface": client.surface,
+                    "surface": _event_surface(client),
                 },
             )
 
@@ -1875,6 +1980,40 @@ def create_pkce_handoff(
         )
     except ent_sessions.SessionError as exc:
         raise FactorError(str(exc), code="bad_request", http_status=400) from exc
+
+
+def available_factors(
+    principal: Principal | None,
+    client: ClientContext,
+    *,
+    role: str | None = None,
+) -> tuple[tuple[AuthenticatorProvider, bool | None], ...]:
+    """The factor list both surfaces serve, as `(provider, enrolled)` pairs.
+
+    No session (`principal` None): the policy's first factors (`registry.first_factors`), whatever `role` asks for,
+    with `enrolled` None. A user session, restricted ones included: the providers for its own account in `role`
+    (`first`, `second`, or None for all), with whether the account holds each one's credential. An account's
+    second-factor choices during a sign-in come only from the NEED outcome, never from this list."""
+    registry.ensure_builtins_loaded()
+    pol = _load_policy()
+    if principal is None:
+        return tuple((p, None) for p in registry.first_factors(pol, client))
+    if principal.type != "user" or not principal.id:
+        raise FactorError("user session required", code="forbidden", http_status=403)
+    if role not in (None, "first", "second"):
+        raise FactorError("role must be first, second or all", code="bad_request", http_status=400)
+    with _store().write.task("signin") as tx:
+        found = _lookup_account(tx, user_id=principal.id)
+    if found is None or not found[0].active:
+        raise FactorError("account unavailable", code="forbidden", http_status=403)
+    account = found[0]
+    if account.admin_class and not _ip_in_allowlist(client.client_ip, pol):
+        raise FactorError("admin IP denied", code="admin_ip_denied", http_status=403)
+    out: list[tuple[AuthenticatorProvider, bool | None]] = []
+    for p in registry.available(account, pol, client, role=role):
+        ctype = getattr(p, "credential_type", None)
+        out.append((p, ctype is None or ctype in account.credential_types))
+    return tuple(out)
 
 
 def enrol_begin(
@@ -2001,10 +2140,13 @@ def enrol_finish(
         "client_ip": client.client_ip,
     }
     meta = provider.enrol_finish(account, ctx, proof_map, pol)
+    if provider.verifier == "helper":
+        # the root helper wrote the credential, ended the other sessions and recorded the enrolment in that same
+        # transaction: a second event here would record it twice
+        return meta
 
     with st.write.task("maintenance") as tx:
-        if provider.verifier != "helper":
-            sessions_repo.revoke_user(tx, principal.id, except_session_id=principal.session_id)
+        sessions_repo.revoke_user(tx, principal.id, except_session_id=principal.session_id)
         _emit_tx_event(
             tx,
             provider.events.enrol_kind,
@@ -2014,7 +2156,7 @@ def enrol_finish(
                 "provider": provider.id,
                 "credential_id": meta.id,
                 "ip": client.client_ip,
-                "surface": client.surface,
+                "surface": _event_surface(client),
             },
         )
     return meta
@@ -2144,7 +2286,7 @@ def revoke_credential(
                 "provider": provider.id,
                 "credential_id": credential_id,
                 "ip": client.client_ip,
-                "surface": client.surface,
+                "surface": _event_surface(client),
             },
         )
 
@@ -2273,7 +2415,7 @@ def step_up_verify(
                         "username": account.username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": "admin_ip_denied",
                     },
                 )
@@ -2318,7 +2460,7 @@ def step_up_verify(
                         "username": account.username,
                         "provider": provider.id,
                         "ip": client.client_ip,
-                        "surface": client.surface,
+                        "surface": _event_surface(client),
                         "reason": reason_str,
                     },
                 )
@@ -2375,7 +2517,7 @@ def step_up_verify(
                     "aal": str(new_aal),
                     "amr": " ".join(new_amr),
                     "ip": client.client_ip,
-                    "surface": client.surface,
+                    "surface": _event_surface(client),
                 },
             )
 

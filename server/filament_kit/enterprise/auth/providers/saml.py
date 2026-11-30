@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..helper_client import HelperRefused
-from ..pending import PendingSignIn
+from ..pending import PENDING_PREFIX, PendingSignIn
 from ..types import (
     AccountRef,
     Challenge,
@@ -117,7 +117,7 @@ class SamlProvider:
         has_cookie_nonce = "cookie_nonce" in proof_map
         cookie_nonce = str(proof_map.get("cookie_nonce") or "").strip()
         expect_cookie_nonce = has_cookie_nonce or (
-            client.surface in ("hub", "api") and pending.ref.startswith("pnd_")
+            client.surface in ("hub", "api") and pending.ref.startswith(PENDING_PREFIX)
         )
         if expect_cookie_nonce and not cookie_nonce:
             raise FactorError(

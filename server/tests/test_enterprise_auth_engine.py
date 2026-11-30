@@ -39,6 +39,7 @@ from filament_kit.enterprise.auth.types import (
     Principal,
     UiDescriptor,
 )
+from filament_kit.enterprise.store import errors as real_store_errors
 
 # Forbidden built-in provider ID literals under Invariant 3 (never allowed in core auth files).
 _FORBIDDEN_PROVIDER_IDS = frozenset({"password", "totp", "recovery", "ldap", "saml", "oidc"})
@@ -271,6 +272,9 @@ class _InMemoryHarness:
         errors_mod = pytypes.ModuleType("filament_kit.enterprise.store.errors")
         errors_mod.StoreUnavailable = _FakeStoreUnavailable  # type: ignore[attr-defined]
         errors_mod.PermissionDenied = _FakePermissionDenied  # type: ignore[attr-defined]
+        # the real cap-refusal type and translation: pending.create maps a database cap refusal through them
+        errors_mod.ConstraintViolation = real_store_errors.ConstraintViolation  # type: ignore[attr-defined]
+        errors_mod.translate_db_error = real_store_errors.translate_db_error  # type: ignore[attr-defined]
 
         users_repo = pytypes.ModuleType("filament_kit.enterprise.store.repos.users")
         users_repo.get_by_id = lambda _tx, uid: harness.users.get(uid)  # type: ignore[attr-defined]
@@ -692,7 +696,7 @@ def test_signin_two_factor_browser_seals_and_client_does_not(isolated_registry, 
     # Browser 2FA flow -> sealed=True, aal=2
     step1 = signin.begin("dummy_first", {"username": "alice", "secret": "pw1"}, _client("browser", "hub"))
     assert step1.state == "NEED"
-    assert step1.pending_ref.startswith("pnd_")
+    assert step1.pending_ref.startswith(pending_mod.PENDING_PREFIX)
     assert len(step1.options) == 1
     assert step1.options[0]["provider_id"] == "dummy_second"
 

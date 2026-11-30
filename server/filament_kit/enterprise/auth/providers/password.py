@@ -57,6 +57,7 @@ class PasswordProvider:
         enrol_kind="auth.factor_enrolled",
         revoke_kind="auth.factor_revoked",
         fail_reasons=frozenset({"invalid_credentials", "account_disabled", "password_expired", "rate_limited"}),
+        wrong_proof_reason="bad_password",
     )
     ui: UiDescriptor = UiDescriptor(
         label_key="ent_auth_provider_password_label",
