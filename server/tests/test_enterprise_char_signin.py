@@ -619,7 +619,7 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     monkeypatch.setattr(
         oidc_auth,
         "exchange_and_verify",
-        lambda code, state, cfg, client_secret="", redirect_uri="", ca_pem="": {
+        lambda code, state, cfg, client_secret="", redirect_uri="", ca_pem="", pending_ref=None: {
             "issuer": "https://idp.example.test",
             "subject": "sub-oidc-1",
             "username": "oidc_user",
@@ -655,16 +655,19 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     assert _audit_events("auth.login")[-1]["data"]["method"] == "oidc"
 
     # SAML login -> ACS (plus missing nonce refusal).
-    monkeypatch.setattr(
-        saml_auth,
-        "build_authn_request",
-        lambda cfg, relay_state="", client="": ("https://idp.example.test/sso?SAMLRequest=abc", "saml-req-1"),
-    )
+    # the request id is the sign-in's own (saml_auth.request_id_for its pending reference): the IdP echoes it back
+    sent_ids: list[str] = []
+
+    def _build(cfg, relay_state="", client="", request_id=""):
+        sent_ids.append(request_id)
+        return "https://idp.example.test/sso?SAMLRequest=abc", request_id
+
+    monkeypatch.setattr(saml_auth, "build_authn_request", _build)
     monkeypatch.setattr(
         saml_auth,
         "process_acs_response",
         lambda resp_b64, cfg: {
-            "in_response_to": "saml-req-1",
+            "in_response_to": sent_ids[-1] if sent_ids else "saml-req-1",
             "issuer": "https://idp.example.test/saml",
             "subject": "nid-saml-1",
             "username": "saml_user",

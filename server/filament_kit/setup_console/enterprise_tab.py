@@ -1980,6 +1980,7 @@ def routes(page) -> list[tuple]:
 
 _FORBIDDEN_PROOF_KEYS = frozenset({
     "jwks_override", "ca_pem", "client_secret", "bind_pw", "opener", "before_bind", "enterprise_session",
+    "cookie_nonce",
 })
 
 
@@ -2767,11 +2768,7 @@ def _auth_endpoints(page) -> list[tuple]:
             return signin.continue_step(
                 cookie_nonce,
                 "saml",
-                {
-                    "saml_response": saml_response.strip(),
-                    "relay_state": relay_state,
-                    "cookie_nonce": str(ui_meta.get("request_id") or cookie_nonce),
-                },
+                {"saml_response": saml_response.strip(), "relay_state": relay_state},
                 ctx,
             )
 

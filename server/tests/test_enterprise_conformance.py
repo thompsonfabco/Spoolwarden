@@ -189,8 +189,9 @@ def _mock_provider_proofs(
             }
         monkeypatch.setattr(saml_auth, "process_acs_response", fake_saml)
         if in_response_to:
-            # the ACS answer to a challenge: the request id comes back as the browser's nonce
-            return {"saml_response": "ZHVtbXk=", "cookie_nonce": in_response_to}
+            # the ACS answer to a challenge: the IdP echoes the request id, which the server works out for itself
+            # from the pending sign-in (no client-sent nonce)
+            return {"saml_response": "ZHVtbXk="}
         return {"SAMLResponse": "ZHVtbXk=", "RelayState": ""}
     if provider_id == "oidc":
         def fake_oidc(code, state, cfg, **kw):

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..helper_client import HelperRefused
-from ..pending import PENDING_PREFIX, PendingSignIn
+from ..pending import PendingSignIn
 from ..types import (
     AccountRef,
     Challenge,
@@ -49,7 +49,8 @@ class SamlProvider:
     )
 
     def applicable(self, account: AccountRef | None, policy: dict[str, Any], client: ClientContext) -> bool:
-        _ = client
+        if client.surface not in self.ui.surfaces:
+            return False
         toggles = (policy or {}).get("toggles") or {}
         if not toggles.get("saml_sso"):
             return False
@@ -78,6 +79,7 @@ class SamlProvider:
                 saml_cfg,
                 relay_state=pending.ref,
                 client=client.client_ip,
+                request_id=saml_auth.request_id_for(pending.ref),
             )
         except saml_auth.PendingLimit as exc:
             raise FactorError(
@@ -113,19 +115,19 @@ class SamlProvider:
         from ...store.errors import ConstraintViolation, PermissionDenied
         from ...store.repos import users as users_repo
 
+        _ = client
         proof_map = proof if isinstance(proof, dict) else {}
-        has_cookie_nonce = "cookie_nonce" in proof_map
-        cookie_nonce = str(proof_map.get("cookie_nonce") or "").strip()
-        expect_cookie_nonce = has_cookie_nonce or (
-            client.surface in ("hub", "api") and pending.ref.startswith(PENDING_PREFIX)
-        )
-        if expect_cookie_nonce and not cookie_nonce:
+        # the request this pending sign-in sent, worked out on the server from the reference its client holds: a
+        # response answers only that one, whoever presents it (nothing the client sends names the expected id)
+        try:
+            expected_request_id = saml_auth.request_id_for(pending.ref)
+        except saml_auth.SamlError as exc:
             raise FactorError(
                 "SAML request nonce missing",
                 code="nonce_missing",
                 reason="nonce_missing",
                 http_status=401,
-            )
+            ) from exc
 
         saml_cfg = (policy or {}).get("saml") or {}
         saml_response = str(proof_map.get("saml_response") or proof_map.get("SAMLResponse") or "").strip()
@@ -156,14 +158,13 @@ class SamlProvider:
             ) from exc
 
         in_response_to = str(info.get("in_response_to") or "").strip()
-        if expect_cookie_nonce or cookie_nonce:
-            if not in_response_to or not hmac.compare_digest(cookie_nonce, in_response_to):
-                raise FactorError(
-                    "SAML InResponseTo does not match session nonce",
-                    code="nonce_mismatch",
-                    reason="nonce_mismatch",
-                    http_status=401,
-                )
+        if not in_response_to or not hmac.compare_digest(expected_request_id, in_response_to):
+            raise FactorError(
+                "SAML InResponseTo does not match this sign-in",
+                code="nonce_mismatch",
+                reason="nonce_mismatch",
+                http_status=401,
+            )
 
         idp_amr = oidc_auth.filter_rfc8176_amr(info.get("idp_amr") or ())
         amr = ("fed", *idp_amr)

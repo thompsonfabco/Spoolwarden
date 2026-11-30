@@ -710,8 +710,12 @@ def exchange_and_verify(
     *,
     opener=None,
     jwks_override: dict | None = None,
+    pending_ref: bytes | None = None,
 ) -> dict:
-    """Exchange authorization code for tokens, verify ID token via PyJWT, and return normalized claims."""
+    """Exchange authorization code for tokens, verify ID token via PyJWT, and return normalized claims.
+
+    `pending_ref`: the SHA-256 of the pending sign-in the caller continues. A flow started for a pending sign-in
+    completes only that one, so a leaked code and state are worth nothing without the starter's pending reference."""
     if not code or not state:
         raise OidcError("Missing OIDC authorization code or state")
 
@@ -723,6 +727,10 @@ def exchange_and_verify(
     flow = _pop_flow(state, now)
     if flow is None:
         raise OidcError("Invalid or expired OIDC state")
+    flow_ref = flow.get("pending_ref")
+    if flow_ref is not None or pending_ref is not None:
+        if flow_ref is None or pending_ref is None or not hmac.compare_digest(bytes(flow_ref), bytes(pending_ref)):
+            raise OidcError("OIDC state does not belong to this sign-in")
 
     allow_private_ip = bool(cfg.get("allow_private_ip", False))
     token_endpoint = str(cfg.get("token_endpoint") or "").strip()

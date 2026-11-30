@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import logging
 import secrets
 import time
@@ -28,6 +29,7 @@ XENC_NS = "http://www.w3.org/2001/04/xmlenc#"
 XENC11_NS = "http://www.w3.org/2009/xmlenc11#"
 BINDING_REDIRECT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
 BINDING_POST = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
+NAMEID_TRANSIENT = "urn:oasis:names:tc:SAML:2.0:nameid-format:transient"
 SIG_ALG_RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 
 REQUEST_TTL_S = 600
@@ -386,9 +388,21 @@ def _build_redirect_url(
     return f"{target_url}{sep}{query}"
 
 
-def build_authn_request(cfg: dict, relay_state: str = "", *, client: str = "") -> tuple[str, str]:
+def request_id_for(pending_ref: str) -> str:
+    """The AuthnRequest id of the pending sign-in `pending_ref`: derived from the reference its client holds, so the
+    response's InResponseTo names the one sign-in it may complete. The database holds only the reference's plain
+    SHA-256, from which this id cannot be worked out."""
+    if not isinstance(pending_ref, str) or not pending_ref:
+        raise SamlError("SAML request needs a pending sign-in")
+    return "fk_" + hashlib.sha256(b"saml-request:" + pending_ref.encode("utf-8")).hexdigest()[:32]
+
+
+def build_authn_request(
+    cfg: dict, relay_state: str = "", *, client: str = "", request_id: str = ""
+) -> tuple[str, str]:
     """Generate a SAML AuthnRequest redirect URL and store its `req_id` with a 600s TTL, held for `client` (the
-    caller's address; raises PendingLimit when every slot is another client's)."""
+    caller's address; raises PendingLimit when every slot is another client's). `request_id`: the id to use (a
+    sign-in's own, `request_id_for`); a fresh random one when empty."""
     entity_id, acs_url, _ = _sp_urls(cfg)
     idp_sso_url = (cfg.get("idp_sso_url") or "").strip()
     if not idp_sso_url:
@@ -396,7 +410,7 @@ def build_authn_request(cfg: dict, relay_state: str = "", *, client: str = "") -
     idp_sso_url = _require_https_url(idp_sso_url, "idp_sso_url")
 
     now = time.time()
-    req_id = f"fk_{secrets.token_hex(16)}"
+    req_id = request_id or f"fk_{secrets.token_hex(16)}"
     issue_instant = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     _record_request_id(req_id, now, client)
 
@@ -830,6 +844,9 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
     name_id = name_id_el.text.strip() if name_id_el is not None and name_id_el.text else ""
     if not name_id:
         raise SamlError("SAML NameID missing")
+    # an account is keyed on the NameID: a transient one changes at every sign-in and would make a new account each time
+    if (name_id_el.attrib.get("Format") or "").strip() == NAMEID_TRANSIENT:
+        raise SamlError("SAML transient NameID cannot identify an account")
 
     authn_stmt = assertion.find(f"{{{SAML_NS}}}AuthnStatement")
     session_index = authn_stmt.attrib.get("SessionIndex", "").strip() if authn_stmt is not None else ""

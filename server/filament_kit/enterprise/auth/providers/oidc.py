@@ -48,7 +48,8 @@ class OidcProvider:
     )
 
     def applicable(self, account: AccountRef | None, policy: dict[str, Any], client: ClientContext) -> bool:
-        _ = client
+        if client.surface not in self.ui.surfaces:
+            return False
         toggles = (policy or {}).get("toggles") or {}
         if not toggles.get("oidc_sso"):
             return False
@@ -73,7 +74,8 @@ class OidcProvider:
 
         oidc_cfg = (policy or {}).get("oidc") or {}
         _, ca_pem = oidc_auth.get_oidc_secrets()
-        redirect_uri = str(oidc_cfg.get("redirect_uri") or pending.redirect_uri or "").strip()
+        # the provider answers the Hub's own callback only: a client's PKCE redirect is never the IdP's redirect
+        redirect_uri = str(oidc_cfg.get("redirect_uri") or "").strip()
         try:
             auth_url, meta = oidc_auth.build_auth_url(
                 oidc_cfg,
@@ -111,7 +113,7 @@ class OidcProvider:
         policy: dict[str, Any],
         client: ClientContext,
     ) -> FactorResult:
-        _ = (pending, client)
+        _ = client
         from ... import oidc_auth
         from ...store import get as get_store
         from ...store.errors import ConstraintViolation, PermissionDenied
@@ -138,6 +140,7 @@ class OidcProvider:
                 client_secret=client_secret,
                 redirect_uri=str(oidc_cfg.get("redirect_uri") or "").strip(),
                 ca_pem=ca_pem,
+                pending_ref=pending.ref_hash,
             )
         except oidc_auth.PendingLimit as exc:
             raise FactorError(

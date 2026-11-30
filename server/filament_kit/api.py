@@ -1817,6 +1817,7 @@ def _intake_web_app(cfg: dict, sm: Spoolman, claude, hosts=None) -> list:
 
 _FORBIDDEN_PROOF_KEYS = frozenset({
     "jwks_override", "ca_pem", "client_secret", "bind_pw", "opener", "before_bind", "enterprise_session",
+    "cookie_nonce",
 })
 
 
