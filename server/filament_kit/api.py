@@ -650,15 +650,25 @@ def _emit_auth_denied(path: str, method: str, required: str, actor: dict) -> Non
 
 
 WEB_UNIT_HOP = "x-spoolwarden-web-unit"   # the web unit's own token, on its administrator sign-in for a connector
+APPROVAL_CLIENT = "mcp-approval"           # the `client` the web unit's approval sign-in names (web.app)
+# the routes of that sign-in (web.app.hub_admin_approval): its login (with `client` = APPROVAL_CLIENT), the second
+# factor, the check of the session it made and that session's end. The hop counts on these and nowhere else.
+_WEB_UNIT_HOP_PATHS = frozenset({"/api/auth/login", "/api/auth/mfa/verify", "/api/auth/me", "/api/auth/logout"})
 
 
-def _web_unit_hop_address(request: Request) -> str | None:
+def _web_unit_hop_address(request: Request, *, client_type: str = "") -> str | None:
     """The approving browser's address, when the web unit signs an administrator in to approve a connector
     (web.app.hub_admin_check): a call from the loopback that carries the web unit's own pairing token in
     X-Spoolwarden-Web-Unit is one more trusted proxy hop for setup_page's one X-Forwarded-For walk
-    (`_effective_client_ip`). "" (no address: refused) when the walk finds none; None for every other request."""
+    (`_effective_client_ip`). "" (no address: refused) when the walk finds none; None for every other request,
+    including every route outside that sign-in and a login that names another client (`client_type`)."""
     tok = request.headers.get(WEB_UNIT_HOP, "").strip()
     if not tok:
+        return None
+    path = request.url.path
+    if path not in _WEB_UNIT_HOP_PATHS:
+        return None
+    if path == "/api/auth/login" and client_type != APPROVAL_CLIENT:
         return None
     from .setup_page import SetupPage
     try:
@@ -1889,7 +1899,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         from .setup_page import SetupPage
         # the web unit's administrator sign-in for a connector carries the approving browser's address as one more
         # vouched-for hop (`_web_unit_hop_address`; "" when the walk finds none, which every allow-list refuses)
-        hop = _web_unit_hop_address(request)
+        hop = _web_unit_hop_address(request, client_type=client_type)
         client_ip = hop if hop is not None else SetupPage._effective_client_ip(request)
         device_marker = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
         net = enterprise.users.client_network(client_ip) if client_ip else ""
