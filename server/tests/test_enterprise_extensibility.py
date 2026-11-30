@@ -25,7 +25,7 @@ import fk_pg
 import pytest
 
 from filament_kit import config, pairing
-from filament_kit.enterprise.store import drill, health, render, restore
+from filament_kit.enterprise.store import drill, health, migrate, render, restore
 from filament_kit.enterprise.store.repos import users as user_repos
 
 STORE_DIR = Path(render.__file__).resolve().parent
@@ -253,6 +253,24 @@ def _patch_manifest(tmp_path: Path, monkeypatch, extra_xml: str) -> Path:
     return out
 
 
+def _add_migration(tmp_path: Path, monkeypatch, name: str, sql_text: str) -> Path:
+    """Ship `sql_text` as the next numbered migration after the bundled ones and point `migrate` at that folder:
+    a restore (and so the drill) rebuilds the schema from the migrations (revision 5 §11.5 step 2), so a table
+    created outside them could not come back."""
+    mig_dir = tmp_path / "migrations"
+    mig_dir.mkdir(exist_ok=True)
+    bundled = sorted(migrate.MIGRATIONS_DIR.glob("*.sql"))
+    for src in bundled:
+        shutil.copyfile(src, mig_dir / src.name)
+    filename = f"{len(bundled) + 1:04d}_{name}.sql"
+    lines = sql_text.lstrip("\n").splitlines()
+    assert lines and "kind:" in lines[0], "a migration starts with its kind header"
+    lines[0] = f"-- {filename}   kind: expand"
+    (mig_dir / filename).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(migrate, "MIGRATIONS_DIR", mig_dir)
+    return mig_dir / filename
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch, pg_cluster, pg_db, pg_store):
     for name in ("etc", "state", "opt", "backups"):
@@ -393,7 +411,8 @@ def test_extensibility_usage_spool_checkout_catalogue_backup_restore_drill_and_p
         before = _snapshot_catalogue(owner)
         _patch_manifest(env, monkeypatch, USAGE_MANIFEST_FRAGMENT)
 
-        owner.execute(USAGE_MIGRATION_SQL)
+        _add_migration(env, monkeypatch, "spool_checkout", USAGE_MIGRATION_SQL)
+        migrate.run_migrations(owner, render=False, pre_dump=False)
         render.apply_manifest(owner)
         render.check_rls_gate(owner)
         owner.commit()
