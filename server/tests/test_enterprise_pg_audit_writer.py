@@ -131,11 +131,11 @@ def test_forged_chain_merge_hides_an_altered_security_event(pg_store, pg_role_co
 
     merge = {"db_head_hash": db_head, "file_base_hash": before[4][0], "file_base_id": "1",
              "file_head_hash": before[5][1]}
-    # the service may not append the owner's kind
-    _refused(svc, "42501", "audit.chain_merge", names=sorted(merge), values=[merge[k] for k in sorted(merge)])
-    # the tamperer writes it directly; the verifier must still refuse a base it cannot see
+    # the tamperer writes the merge; the verifier must still refuse a base it cannot see
     _dba_append_merge(dba, merge)
     assert not siem.verify_chain(_export(pg_store, since_id=1).events, anchors)
+    # and the service may not append the owner's kind at all
+    _refused(svc, "42501", "audit.chain_merge", names=sorted(merge), values=[merge[k] for k in sorted(merge)])
     assert not admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"]).ok
 
 
@@ -235,8 +235,9 @@ def test_csv_export_of_database_events_verifies(pg_store):
                                        severity="info", subject=("hub", f"u{i}", f"User {i}"),
                                        actor=("hub", "", ""), data={"method": "local", "surface": "hub"})
     rows = list(csv.DictReader(io.StringIO(_export(pg_store, fmt="csv").text)))
-    assert len(rows) == 3 and all(".000000Z" not in r["at"] for r in rows)
+    assert len(rows) == 3
     assert siem.verify_chain(rows)
+    assert all(".000000Z" not in r["at"] for r in rows)
     assert siem.verify_chain(_export(pg_store).events)
 
 
