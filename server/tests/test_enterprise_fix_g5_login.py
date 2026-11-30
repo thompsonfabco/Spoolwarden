@@ -533,10 +533,16 @@ def test_f047_api_first_enrolment_needs_an_issued_code(api_app, pg_role_conn):
     assert cf.status_code == 200, cf.text
 
 
-def test_f047_expired_code_is_refused(monkeypatch):
+def test_f047_expired_code_is_refused(pg_role_conn):
+    """The code's expiry is its identity.enrol_code row's (root_mfa issues it with root_mfa.ENROL_CODE_TTL_S); the
+    row is aged past it here, as the clock would."""
     u = users.create_user("max", "operator", password="Ej4-quartz-heron-53")
-    monkeypatch.setattr(mfa, "ENROL_CODE_TTL_S", -1)
     code, _ = mfa.issue_enrol_code(u["id"])
+    with pg_role_conn("postgres") as conn:
+        conn.execute("SET LOCAL session_replication_role = replica")
+        conn.execute("UPDATE identity.enrol_code SET issued_at = now() - interval '16 minutes', "
+                     "expires_at = now() - interval '1 minute' WHERE user_id = %s", (u["id"],))
+        conn.commit()
     assert mfa.consume_enrol_code(u["id"], code) is False
 
 

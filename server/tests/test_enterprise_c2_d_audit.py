@@ -321,9 +321,14 @@ def test_f072_the_helpers_refused_change_event_comes_back_in_its_reply_with_a_re
 
 
 def test_f072_the_helpers_settings_events_come_back_too_and_name_the_sessions_user(monkeypatch):
-    """Events emitted inside the helper name the session's user and are persisted into PG audit.event."""
-    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
-    tok, _ = enterprise_seal.mint_test_session(boss, kind="browser", auth_method="local")
+    """Events emitted inside the helper name the session's user and are persisted into PG audit.event. The helper
+    knows the user from the session its access check took (a NO_CODE_OPS op skips that check and so names nobody):
+    the probe is a settings op, under multi-user login, with the user's sealed console session."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    pol = policy.load_policy()
+    pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True})
+    policy.save_policy(pol)
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
 
     def op(req):
         setup_helper._emit_settings_changed(group="web", names="passphrase")
@@ -331,8 +336,8 @@ def test_f072_the_helpers_settings_events_come_back_too_and_name_the_sessions_us
 
     monkeypatch.setitem(setup_helper.OPS, "_c2d_probe", op)
     monkeypatch.setitem(setup_helper._SCHEMAS, "_c2d_probe", {})
-    monkeypatch.setattr(setup_helper, "NO_CODE_OPS", (*setup_helper.NO_CODE_OPS, "_c2d_probe"))
-    r = setup_helper.handle({"op": "_c2d_probe", "enterprise_session": tok})
+    monkeypatch.setitem(setup_helper._ENTERPRISE_OP_PERMS, "_c2d_probe", setup_helper._ENTERPRISE_OP_PERMS["general_group"])
+    r = setup_helper.handle({"op": "_c2d_probe", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is True
     if r.get("events"):
         setup_helper.store_reply_events(r)
@@ -726,7 +731,7 @@ def test_f078_r2_an_unwritable_cursor_reports_once_holds_its_place_and_fails_the
     monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
     siem._pump()
     rows = {r.key: r for r in status.siem_rows()}
-    assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state in (status.FAIL, status.WARN)
+    assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state == status.FAIL      # status has no warn state
 
 
 def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_chain(monkeypatch, pg_role_conn):

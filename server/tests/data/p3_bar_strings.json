@@ -275,6 +275,12 @@
    "|net:"
   ]
  },
+ "enterprise/users.py::_known_device_key": {
+  "reason": "remembered-device marker key (known:<account>|dev:<sha256>), not a federated id",
+  "values": [
+   "|dev:"
+  ]
+ },
  "enterprise/users.py::_known_key": {
   "reason": "lockout counter key (account|net:...), never an external id",
   "values": [
@@ -341,6 +347,12 @@
   "reason": "prefix of a remembered-network marker key (known:<account>|...), not a federated id",
   "values": [
    "|"
+  ]
+ },
+ "events.py::<module>": {
+  "reason": "prefix of the audit.payload_v2 text (V2_PAYLOAD_PREFIX), not a federated id",
+  "values": [
+   "sw-event-v2|"
   ]
  },
  "firstrun.py::_main": {

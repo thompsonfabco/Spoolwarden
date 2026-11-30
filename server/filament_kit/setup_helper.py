@@ -394,7 +394,7 @@ _SCHEMAS: dict[str, dict] = {
                            "overrides": _n_obj},
     "enterprise_secret_set": {"name": _n_secret_name, "value": _n_raw(), "delete": _n_flag},
     "enterprise_factor_begin": {"pending_ref": _n_raw(256), "provider": _n_text(64),
-                                "username": _n_text(128), "client_ip": _n_text(128)},
+                                "username": _n_text(128), "user_id": _n_text(128), "client_ip": _n_text(128)},
     "enterprise_factor_verify": {"pending_ref": _n_raw(256), "provider": _n_text(64), "proof": _n_obj,
                                  "username": _n_text(128), "user_id": _n_text(128), "client_ip": _n_text(128)},
     "enterprise_session_create_local": {"pending_ref": _n_raw(256), "kind": _n_choice("browser", "client"),
@@ -4042,7 +4042,8 @@ def _enterprise_session_create_local(req: dict) -> dict:
     if not toggles.get("local_accounts", True):
         raise Refused(403, "Local account authentication is disabled", code="forbidden")
 
-    raw_token = secrets.token_urlsafe(32)
+    from .enterprise import sessions as ent_sessions
+    raw_token = ent_sessions.new_session_token()
     token_hash = _sha256_bytes(raw_token)
     auth_time = _utc_now()
     with _helper_write_tx() as tx:
@@ -4142,7 +4143,8 @@ def _enterprise_pkce_exchange(req: dict) -> dict:
     user_agent = str(req.get("user_agent") or "")[:512]
     code_hash = _sha256_bytes(raw_code.strip())
     verifier_s256 = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
-    raw_token = secrets.token_urlsafe(32)
+    from .enterprise import sessions as ent_sessions
+    raw_token = ent_sessions.new_session_token()
     token_hash = _sha256_bytes(raw_token)
     with _helper_write_tx() as tx:
         res = _repos().sessions.pkce_exchange_local(

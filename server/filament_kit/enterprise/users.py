@@ -1,4 +1,4 @@
-"""Enterprise user accounts, OWASP PHC scrypt password hashing, PostgreSQL-backed lockout & server-signed
+"""Enterprise user accounts, OWASP PHC scrypt password hashing, PostgreSQL-backed lockout & server-issued
 device markers (F-067 / E22a), and secret delegation."""
 from __future__ import annotations
 
@@ -134,11 +134,11 @@ MAX_KNOWN_NETWORKS_PER_USER = 32
 MAX_KNOWN_ADDRESSES_PER_USER = 8
 MAX_USERNAME_LEN = 64
 
-# E22(a) server-signed device marker (P9, F-067 / F-068): bound to user_id via HMAC-SHA256 and revoked on P7 changes.
+# E22(a) device marker (P9, F-067 / F-068): an opaque 256-bit random token the server issues; it counts as known only
+# while its SHA-256 row `known:<user_id>|dev:<hex>` is live in auth.network_marker, and P7 changes delete that row.
 DEVICE_COOKIE = "__Host-fk_device"
 DEVICE_HEADER = "x-spoolwarden-device"
 _DEVICE_RE = re.compile(r"[A-Za-z0-9_.-]{16,96}")
-_SIGNED_DEVICE_RE = re.compile(r"^([A-Za-z0-9_-]{16,48})\.([A-Za-z0-9_-]{16,48})$")
 
 _DUMMY_HASH_LOCK = threading.Lock()
 _DUMMY_HASH: str | None = None
@@ -147,8 +147,6 @@ _AUTH_USER_LOCKS_GUARD = threading.Lock()
 _AUTH_USER_LOCKS: dict[str, threading.Lock] = {}
 _SLOT_LOCKS_GUARD = threading.Lock()
 _SLOT_LOCKS: dict[str, threading.Lock] = {}
-_FALLBACK_DEVICE_KEY_LOCK = threading.Lock()
-_FALLBACK_DEVICE_KEY: bytes | None = None
 
 
 class UserError(ValueError):
@@ -381,51 +379,17 @@ def _enrich_user(tx: Any, rec: Any) -> dict:
     return _record_to_dict(rec, mfa_enrolled=mfa_enrolled, password_changed_at=pw_changed_at)
 
 
-# ---------- E22(a) Server-Signed Device Markers (F-067 / F-068) ----------
+# ---------- E22(a) Server-Issued Device Markers (F-067 / F-068) ----------
 
-def _device_signing_key() -> bytes:
-    """Derive a dedicated 32-byte HMAC key for E22(a) device markers from the enterprise master KEK."""
-    global _FALLBACK_DEVICE_KEY
-    try:
-        kek = secrets_store._load_or_create_kek(create=True)
-        return hmac.new(kek, b"spoolwarden:device-marker:v1", hashlib.sha256).digest()
-    except (secrets_store.SecretsError, OSError):
-        with _FALLBACK_DEVICE_KEY_LOCK:
-            if _FALLBACK_DEVICE_KEY is None:
-                _FALLBACK_DEVICE_KEY = secrets.token_bytes(32)
-            return _FALLBACK_DEVICE_KEY
-
-
-def sign_device_marker(user_id: str, nonce: str | None = None) -> str:
-    """Create a server-signed device marker `<nonce>.<sig>` bound to `user_id` (E22a, F-067)."""
-    if not user_id:
-        raise ValueError("user_id is required to sign a device marker")
-    raw_nonce = nonce if (isinstance(nonce, str) and re.fullmatch(r"[A-Za-z0-9_-]{16,48}", nonce)) else secrets.token_urlsafe(18)
-    mac = hmac.new(_device_signing_key(), f"{user_id}:{raw_nonce}".encode("utf-8"), hashlib.sha256).digest()[:18]
-    sig = base64.urlsafe_b64encode(mac).decode("ascii").rstrip("=")
-    return f"{raw_nonce}.{sig}"
-
-
-def verify_device_marker(user_id: str, raw: object) -> str:
-    """Verify a server-signed device marker `<nonce>.<sig>` for `user_id`; returns marker if valid, else `""`."""
-    if not user_id or not isinstance(raw, str):
-        return ""
-    m = _SIGNED_DEVICE_RE.fullmatch(raw)
-    if not m:
-        return ""
-    nonce, got_sig = m.group(1), m.group(2)
-    mac = hmac.new(_device_signing_key(), f"{user_id}:{nonce}".encode("utf-8"), hashlib.sha256).digest()[:18]
-    expected_sig = base64.urlsafe_b64encode(mac).decode("ascii").rstrip("=")
-    if not hmac.compare_digest(got_sig, expected_sig):
-        return ""
-    return raw
+def issue_device_marker() -> str:
+    """Issue a fresh device marker (E22a): 256-bit random from the server, never a value the client chose."""
+    return secrets.token_urlsafe(32)
 
 
 def new_device_marker(user_id: str = "") -> str:
-    """Issue a device marker for a client after a full sign-in (signed with `user_id` when supplied, E22a)."""
-    if user_id:
-        return sign_device_marker(user_id)
-    return secrets.token_urlsafe(24)
+    """Issue a device marker for a client after a full sign-in (E22a); `user_id` is not part of the marker."""
+    _ = user_id
+    return issue_device_marker()
 
 
 def clean_device_marker(raw: object) -> str:
@@ -505,8 +469,19 @@ def _known_addr_key(user_id: str, client: str) -> str:
     return "known:" + _addr_key(user_id, client)
 
 
-def _known_device_key(user_id: str, device: str) -> str:
-    return "known:" + _device_key(user_id, device)
+def _known_device_key(user_id: str, marker: str) -> str:
+    """The remembered-device row of `marker` for `user_id`; only the marker's SHA-256 is stored."""
+    return f"known:{user_id}|dev:" + hashlib.sha256(str(marker or "").encode("utf-8")).hexdigest()
+
+
+def device_marker_known(tx: Any, user_id: str, raw: object) -> bool:
+    """True when `raw` is a well-formed device marker whose row for `user_id` is live (E22a). Handle: W."""
+    from .store.repos import lockout as lockout_repo
+
+    marker = clean_device_marker(raw)
+    if not user_id or not marker:
+        return False
+    return lockout_repo.marker_live(tx, _known_device_key(user_id, marker)) is not None
 
 
 def _known_lane_key(acct: str) -> str:
@@ -574,24 +549,22 @@ def _admin_known_lane(client: str, policy: dict | None = None) -> bool:
 
 
 def remember_network(user_id: str, client: str, device: str = "", *, tx: Any = None) -> str:
-    """Record that `user_id` completed a full sign-in from `client` (and optionally `device`) in PostgreSQL
-    `auth.network_marker`. Returns the server-signed device marker if `device` was supplied."""
+    """Record that `user_id` completed a full sign-in from `client` in PostgreSQL `auth.network_marker`, and
+    remember its device. The presented `device` marker is kept only when it is already known for `user_id`;
+    otherwise a fresh server-issued marker is recorded instead. Returns the marker now remembered."""
     if not user_id or not client:
         return ""
     from . import store
     from .store.repos import lockout as lockout_repo
 
     until = _now_utc() + dt.timedelta(seconds=KNOWN_NETWORK_TTL_S)
-    signed_device = ""
-    if device:
-        signed_device = verify_device_marker(user_id, device) or sign_device_marker(user_id, clean_device_marker(device) or None)
 
     def _run(wtx: Any) -> str:
+        marker = device if device_marker_known(wtx, user_id, device) else issue_device_marker()
         lockout_repo.marker_set(wtx, _known_key(user_id, client), until)
         lockout_repo.marker_set(wtx, _known_addr_key(user_id, client), until)
-        if signed_device:
-            lockout_repo.marker_set(wtx, _known_device_key(user_id, signed_device), until)
-        return signed_device
+        lockout_repo.marker_set(wtx, _known_device_key(user_id, marker), until)
+        return marker
 
     if tx is not None:
         return _run(tx)
@@ -613,11 +586,7 @@ def _admin_backoff_tiers(
     """Return `(tiers, known_here, net_known, known_lane)` for an administrator lockout check."""
     from .store.repos import lockout as lockout_repo
 
-    verified_dev = verify_device_marker(account_key, device)
-    device_known = (
-        bool(verified_dev)
-        and lockout_repo.marker_live(wtx, _known_device_key(account_key, verified_dev)) is not None
-    )
+    device_known = device_marker_known(wtx, account_key, device)
     addr_known = lockout_repo.marker_live(wtx, _known_addr_key(account_key, client)) is not None
     net_known = lockout_repo.marker_live(wtx, _known_key(account_key, client)) is not None
     known_here = device_known or addr_known
@@ -625,7 +594,7 @@ def _admin_backoff_tiers(
 
     tiers: list[tuple[str, int]] = [(_addr_key(key, client), lock_max)]
     if device_known:
-        tiers.append((_device_key(key, verified_dev), lock_max))
+        tiers.append((_device_key(key, device), lock_max))
     if not known_here:
         tiers.append((_net_key(key, client), lock_max * ADMIN_PREFIX_FACTOR))
     if count_account and known_lane and not (known_here or net_known):
@@ -699,7 +668,7 @@ def reserve_attempt(
 ) -> UUID | tuple[UUID, ...]:
     """Reserve a provisional authentication attempt in PostgreSQL (`auth.attempt` / `auth.attempt_counter`).
 
-    For administrators, enforces multi-tier exponential backoff (per-address, server-signed device marker,
+    For administrators, enforces multi-tier exponential backoff (per-address, server-issued device marker,
     per-network, known-lane ceiling) and the account-wide outside ceiling (< 720/day for F-067). Raises
     `AuthError(..., reason='locked')` with `wait_s` if any tier refuses.
     """
@@ -1272,7 +1241,7 @@ def set_password(
         sessions.revoke_user_sessions(user_id, except_session_id=keep_session_id)
     except Exception:  # noqa: BLE001
         pass
-    # P7 / F-067 (E22a): password change invalidates all remembered server-signed device markers.
+    # P7 / F-067 (E22a): password change invalidates all remembered server-issued device markers.
     revoke_device_markers(user_id)
 
 

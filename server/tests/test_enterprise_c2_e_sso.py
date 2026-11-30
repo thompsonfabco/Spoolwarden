@@ -22,7 +22,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, event_sink, pairing, setup_helper, setup_page
+from filament_kit import audit_read, config, event_sink, events, pairing, setup_helper, setup_page
 from filament_kit.enterprise import (
     ldap_auth,
     oidc_auth,
@@ -75,6 +75,13 @@ def emitted(monkeypatch):
 
     monkeypatch.setattr(event_sink, "emit", _rec)
     return seen
+
+
+def _stored_events() -> list[tuple[str, dict]]:
+    """The events in the database. With Enterprise on the root helper and the root command line write their own
+    there (`api.event_append`, storage design 8.6), not through the kit's event_sink or the helper's reply."""
+    evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
+    return [(e["kind"], dict(e.get("data") or {})) for e in evs]
 
 
 def _helper_call(req: dict) -> dict:
@@ -209,12 +216,22 @@ def _ldap_on(**ldap) -> dict:
     return policy.load_policy()
 
 
+def _stored_federated_user(source: str, external_id: str, username: str, role: str = "viewer") -> dict:
+    """An account an earlier sign-in stored under an issuer the policy no longer names (another directory or IdP).
+    Sign-in itself cannot make one now: `api.user_upsert_federated` takes only the policy's issuer (storage design
+    4.3), so the record is written as the helper writes accounts."""
+    return users.create_user(username, role, source=source, external_id=external_id)
+
+
 def _ldap_user(dn: str = KIM_DN, username: str = "kim", cfg: dict | None = None) -> tuple[dict, str]:
     """A directory account as sign-in stores it: keyed on the directory plus the DN (F-120). On a tree from before
     that fix (no server_identity) the DN alone, as sign-in stored it then, so the F-070 tests fail there for F-070."""
     ident = getattr(ldap_auth, "server_identity", None)
     ext = users.federated_external_id(ident(cfg or LDAP_CFG), dn) if ident else dn
-    u = users.upsert_external_user("ldap", ext, username, "viewer")
+    if ident and ident(cfg or LDAP_CFG) != users.configured_issuer("ldap"):
+        u = _stored_federated_user("ldap", ext, username)
+    else:
+        u = users.upsert_external_user("ldap", ext, username, "viewer")
     tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
     return u, tok
 
@@ -430,6 +447,9 @@ def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory()
     users.update_user(old["id"], role="administrator")
     other = {**LDAP_CFG, "url": "ldaps://new-dir.example.test"}
     new_ext = users.federated_external_id(ldap_auth.server_identity(other), KIM_DN)
+    pol = policy.load_policy()
+    pol["ldap"].update(other)                       # the policy now signs in through the other directory
+    policy.save_policy(pol)
     with pytest.raises(users.UserError):            # same name, other directory: refused, never the admin account
         users.upsert_external_user("ldap", new_ext, "kim", "viewer")
     newcomer = users.upsert_external_user("ldap", new_ext, "kim2", "viewer")
@@ -440,8 +460,8 @@ def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory()
 def test_f120_bare_dn_record_is_claimed_by_the_configured_directory():
     _ldap_on()
     legacy = users.create_user("ola", "viewer", source="ldap", external_id="ldap:old.example.test|uid=ola,dc=example,dc=test")
-    claimed = users.claim_ldap_accounts("old.example.test")
-    assert claimed and legacy["id"] in claimed or "ola" in claimed
+    claimed = users.claim_ldap_accounts("old.example.test")             # the claimed account records
+    assert legacy["id"] in {c["id"] for c in claimed}
     assert users.get_user(legacy["id"])["external_id"] == "ldap:dir.example.test|uid=ola,dc=example,dc=test"
 
 
@@ -530,8 +550,6 @@ def _helper_ldap_configured():
 def test_f071_root_helper_refuses_a_retarget_without_a_fresh_password(change, monkeypatch):
     """X-e-01 / DECISIONS E7: the rule holds at the root boundary, whoever sends enterprise_policy_set."""
     _helper_ldap_configured()
-    emitted = []
-    monkeypatch.setattr(setup_helper, "_emit_enterprise_event", lambda kind, **data: emitted.append((kind, data)))
     before = policy.load_policy()["ldap"]
     with pytest.raises(setup_helper.Refused) as exc:
         setup_helper._enterprise_policy_set({"op": "enterprise_policy_set", "ldap": dict(change)})
@@ -539,7 +557,7 @@ def test_f071_root_helper_refuses_a_retarget_without_a_fresh_password(change, mo
     assert policy.load_policy()["ldap"] == before
     assert users.get_secret("ldap_bind_pw") == "stored-bind-secret"
     assert ("enterprise.policy_changed", {"setting": "ldap", "state": "refused",
-                                          "changes": "LDAP re-target without a fresh bind password"}) in emitted
+                                          "changes": "LDAP re-target without a fresh bind password"}) in _stored_events()
 
 
 def test_f071_root_helper_takes_a_retarget_with_a_fresh_password_and_other_edits():
@@ -756,7 +774,7 @@ def _scim_on() -> dict:
 
 def test_f085_scim_answers_404_for_a_local_account_and_groups_omit_it():
     boss = users.create_user("boss", "administrator", password=ADMIN_PW, email="boss@example.test")
-    sso = users.upsert_external_user("saml", "https://idp.example|nid-1", "sam", "viewer")
+    sso = _stored_federated_user("saml", "https://idp.example|nid-1", "sam")
     auth = _scim_on()
     c = _client()
     assert c.get(f"/scim/v2/Users/{boss['id']}", headers=auth).status_code == 404
@@ -964,8 +982,9 @@ def test_f042_logout_token_for_sub_and_sid_ends_that_provider_session(idp, emitt
     assert idp.fetched == [f"discovery {ISS}", f"{ISS}/jwks"]
     assert sessions.validate_session(b1) is None and sessions.validate_session(c1) is None
     assert sessions.validate_session(b2) is not None                # another provider session of the same user
+    # the target is the token's sub: the logout looks up no account without a session (CONTRACT.md 6, logout route)
     assert ("enterprise.session_revoked",
-            {"target": "ann", "session_id": "sid-1", "reason": "oidc_backchannel_logout"}) in emitted
+            {"target": "sub-ann", "session_id": "sid-1", "reason": "oidc_backchannel_logout"}) in emitted
 
 
 def test_f042_logout_token_for_sub_alone_ends_every_session_of_the_user(idp):
@@ -987,6 +1006,7 @@ def test_f042_a_subject_of_another_account_ends_nothing(idp):
 
 
 def test_f042_client_token_from_pkce_carries_the_sid():
+    _set_oidc_issuer(ISS)
     ann = users.upsert_external_user("oidc", users.federated_external_id(ISS, "sub-ann"), "ann", "viewer")
     verifier = "v" * 43
     code = enterprise_seal.create_test_pkce_code(
@@ -1018,8 +1038,12 @@ def test_f042_id_token_sid_reaches_the_browser_session(idp, monkeypatch):
     assert c.get("/auth/oidc/login", follow_redirects=False).status_code == 302
     r = c.get("/auth/oidc/callback", params={"code": "c", "state": "st-1"}, follow_redirects=False)
     assert r.status_code == 302, r.text
-    sess = sessions.validate_session(c.cookies.get(sessions.SESSION_COOKIE))
-    assert sess is not None and sess["oidc_sid"] == "sid-7"
+    tok = c.cookies.get(sessions.SESSION_COOKIE)
+    sess = sessions.validate_session(tok)
+    assert sess is not None
+    # the sid is on the stored session row; the per-request SessionDict carries no provider fields (CONTRACT.md 3)
+    row = next(s for s in sessions.list_sessions(sess["user_id"], session_token=tok) if s["id"] == sess["id"])
+    assert row["oidc_sid"] == "sid-7"
     assert _post_logout(_client(), _logout_token(idp, sid="sid-7")).status_code == 200
     assert sessions.validate_session(c.cookies.get(sessions.SESSION_COOKIE)) is None
 
@@ -1161,7 +1185,11 @@ def test_r2_f042_a3_consent_from_the_oidc_callback_is_dropped_too(idp, monkeypat
     assert _post_logout(_client(), _logout_token(idp, sid="sid-5")).status_code == 200
     r2 = c.post("/auth/client-login/consent", content=urlencode({"id": rec_id}), headers={**FORM, **ORIGIN},
                 follow_redirects=False)
-    assert r2.status_code == 403
+    # the logout ended the browser session with its sid too, so the page refuses before it looks at the consent
+    # (401, as test_r2_f042_a3_consent_needs_its_browser_session_alive); either way nothing is minted
+    assert r2.status_code in (401, 403) and "code=" not in r2.headers.get("location", "")
+    with get_store("helper").read.helper() as tx:
+        assert tx.cur.execute("SELECT count(*) FROM auth.pkce_code WHERE oidc_sid = 'sid-5'").fetchone()[0] == 0
 
 
 def test_r2_f042_a3_consent_needs_its_browser_session_alive():
@@ -1197,18 +1225,23 @@ def test_r2_f042_a4_keys_are_cached(idp):
 
 
 def test_r2_f042_a4_a_failed_revoke_leaves_the_token_retryable(idp, monkeypatch):
+    """The revocation runs in the jti claim's own signin transaction (oidc_auth.process_backchannel_logout): when it
+    fails, the claim rolls back with it, the route answers 503 and the provider's retry is no replay."""
+    from filament_kit.enterprise.store.errors import StoreUnavailable
+    from filament_kit.enterprise.store.repos import sessions as sessions_repo
     ann, b1, c1, b2 = _oidc_sessions()
     token = _logout_token(idp)
-    real = sessions.revoke_sessions_by_oidc
+    real = sessions_repo.revoke_by_subject
     calls = []
 
-    def flaky(user_id="", sid=""):
+    def flaky(tx, issuer, subject, sid=""):
         calls.append(sid)
         if len(calls) == 1:
-            raise OSError("sessions store busy")
-        return real(user_id, sid)
-    monkeypatch.setattr(sessions, "revoke_sessions_by_oidc", flaky)
-    assert _post_logout(_client(), token).status_code == 500
+            raise StoreUnavailable("sessions store busy")
+        return real(tx, issuer, subject, sid)
+    monkeypatch.setattr(sessions_repo, "revoke_by_subject", flaky)
+    assert _post_logout(_client(), token).status_code == 503
+    assert sessions.validate_session(b1) is not None
     assert _post_logout(_client(), token).status_code == 200          # the provider's retry is no replay
     assert sessions.validate_session(b1) is None
     assert _post_logout(_client(), token).status_code == 400          # now it is
@@ -1255,13 +1288,11 @@ def test_r2_f071_a7_a_ca_bundle_change_drops_the_stored_bind_password(monkeypatc
     re-target); the stored password is not sent under the new trust."""
     _helper_ldap_configured()
     monkeypatch.setattr(setup_helper, "_restart_kit", lambda: None)
-    emitted = []
-    monkeypatch.setattr(setup_helper, "_emit_enterprise_event", lambda kind, **data: emitted.append((kind, data)))
     out = setup_helper._cert_ca_bundle({"op": "cert_ca_bundle", "bundle": _ca_pem()})
     assert out.get("ldap_bind_password_cleared") is True
     assert not users.get_secret("ldap_bind_pw")
     assert ("enterprise.policy_changed", {"setting": "ldap", "state": "bind_password_cleared",
-                                          "changes": "the CA bundle changed"}) in emitted
+                                          "changes": "the CA bundle changed"}) in _stored_events()
 
 
 def test_r2_f071_a7_a_fresh_password_with_the_ca_change_is_kept(monkeypatch):
@@ -1310,8 +1341,8 @@ def test_r2_f120_a6_claim_from_the_page_and_the_command_line(monkeypatch):
     pol = policy.load_policy()
     pol["ldap"].update({**LDAP_CFG, "url": "ldaps://dc2.example.test"})
     policy.save_policy(pol)
-    a = users.upsert_external_user("ldap", f"ldap:dir.example.test|{KIM_DN}", "kim", "viewer")
-    b = users.upsert_external_user("ldap", "ldap:old3.example.test|uid=lee,dc=example,dc=test", "lee", "viewer")
+    a = _stored_federated_user("ldap", f"ldap:dir.example.test|{KIM_DN}", "kim")
+    b = _stored_federated_user("ldap", "ldap:old3.example.test|uid=lee,dc=example,dc=test", "lee")
     r = _signed_in(_client(helper=_helper_call), viewer).post("/setup/api/enterprise/ldap/claim", headers=ORIGIN,
                                                               json={"from_host": "dir.example.test"})
     assert r.status_code == 403
@@ -1365,7 +1396,8 @@ def test_r3_b1_the_generic_secret_op_never_writes_the_ca_bundle():
         assert exc.value.status == 400 and "unknown enterprise secret" in exc.value.message
     assert not users.get_secret("ca_bundle") and users.get_secret("ldap_bind_pw") == "stored-bind-secret"
     setup_helper._enterprise_secret_set({"op": "enterprise_secret_set", "name": "scim_token", "value": "t-123"})
-    assert users.get_secret("scim_token") == "t-123"                    # the other names still go through
+    # the other names still go through; the SCIM token is kept only as its SHA-256 (storage design 3.3)
+    assert users.get_secret("scim_token") == hashlib.sha256(b"t-123").hexdigest()
 
 
 def test_r3_b2_directory_disabled_accounts_are_always_disabled(monkeypatch):

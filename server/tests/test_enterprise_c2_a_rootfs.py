@@ -403,14 +403,15 @@ def test_f077_set_password_fails_when_root_gives_up_on_the_sessions_lock(kit, mo
     admin = users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
     tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local")
     assert sessions.validate_session(tok) is not None
-    # Simulate store outage during password rotation: must raise, never silently succeed
-    monkeypatch.setattr(
-        "filament_kit.enterprise.store.get",
-        lambda *_a, **_kw: (_ for _ in ()).throw(store_errors.StoreUnavailable("db down")),
-    )
-    with pytest.raises(store_errors.StoreUnavailable):
-        users.set_password(admin["id"], "Another-long-pass-77")
-    monkeypatch.undo()
+    # Simulate store outage during password rotation: must raise, never silently succeed. Only the outage is undone
+    # afterwards (monkeypatch.undo() would also undo the fixtures' patches, the harness's root process among them)
+    with monkeypatch.context() as m:
+        m.setattr(
+            "filament_kit.enterprise.store.get",
+            lambda *_a, **_kw: (_ for _ in ()).throw(store_errors.StoreUnavailable("db down")),
+        )
+        with pytest.raises(store_errors.StoreUnavailable):
+            users.set_password(admin["id"], "Another-long-pass-77")
     # Session remained intact because the write did not silently succeed; real set_password revokes it
     users.set_password(admin["id"], "Another-long-pass-77")
     assert sessions.validate_session(tok) is None

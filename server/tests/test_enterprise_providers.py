@@ -470,7 +470,9 @@ def test_saml_provider_emits_fed_amr_acr_auth_time_and_pg_replay_protection(pg_s
     assertion_id = f"id_{secrets.token_hex(12)}"
     resp_xml = (
         f'<samlp:Response xmlns:samlp="{saml_auth.SAMLP_NS}" xmlns:saml="{saml_auth.SAML_NS}" '
-        f'ID="resp_1" Version="2.0" IssueInstant="{issue_str}" InResponseTo="{req_id}">'
+        f'ID="resp_1" Version="2.0" IssueInstant="{issue_str}" InResponseTo="{req_id}" '
+        # a signed Response names its ACS (SAML 2.0 Bindings 3.5.5.2; saml_auth.process_acs_response checks it)
+        f'Destination="{saml_cfg["sp_base_url"]}/auth/saml/acs">'
         f'<saml:Issuer>{saml_cfg["idp_entity_id"]}</saml:Issuer>'
         f'<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>'
         f'<saml:Assertion ID="{assertion_id}" Version="2.0" IssueInstant="{issue_str}">'
