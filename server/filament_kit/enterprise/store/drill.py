@@ -57,6 +57,11 @@ def _parse_dt(text: str | None) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+# Windows applies mode 0o700 as an owner-only ACL, which initdb's restricted token cannot enter; there the folders
+# inherit the drill base folder's ACL instead (the chmod calls below are POSIX only as well)
+_PRIVATE_DIR_MODE = 0o700 if os.name != "nt" else 0o777
+
+
 def _drill_base_dir() -> Path:
     override = os.environ.get("FK_DRILL_TMP")
     if override:
@@ -159,8 +164,8 @@ def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, Path, int, bool
     pgdata = drill_dir / "pgdata"
     sock_dir = drill_dir / "sock"
     pg_log = drill_dir / "postgres.log"
-    sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    pgdata.mkdir(mode=0o700, parents=True, exist_ok=True)
+    sock_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+    pgdata.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
 
     pg_ids = _postgres_uid_gid()
     as_postgres = pg_ids is not None
@@ -287,7 +292,7 @@ def _drill(dump_path: Path | None) -> tuple[DrillResult, RestoreResult | None]:
 
     base = _drill_base_dir()
     drill_dir = base / f"spoolwarden-drill-{secrets.token_hex(8)}"
-    drill_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+    drill_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=False)
 
     pgdata: Path | None = None
     as_postgres = False
