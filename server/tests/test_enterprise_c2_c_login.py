@@ -1321,10 +1321,15 @@ def test_f068_ldap_administrator_keeps_its_known_address(monkeypatch):
     admin, pol = _ldap_admin(monkeypatch)
     clock = _Clock()
     monkeypatch.setattr(users, "time", clock)
+    # the per-address sign-in rate limit (sessions.check_ip_rate_limit) runs on the same simulated day: the admin's
+    # one try every 600 s is far inside it, as on a real day
+    mono = _MonoClock()
+    monkeypatch.setattr(sessions, "time", mono)
     users.remember_network(admin["id"], "192.0.2.10")
     start, admin_in = clock.now, 0
     for step in range(0, 86400, 30):
         clock.now = start + step
+        mono.now = 1_000.0 + step
         _ldap_try(pol, "192.0.2.9")
         if step % 600 == 0:
             admin_in += _ldap_try(pol, "192.0.2.10", LDAP_PW) == "in"
