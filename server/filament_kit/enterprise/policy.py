@@ -1226,6 +1226,16 @@ def admin_login_path_exists(toggles: dict, users: list[dict], *, tx: Any = None)
     )
 
 
+def leaves_no_admin_who_signs_in(toggles: dict, users: list[dict], user_id: str) -> bool:
+    """The last-administrator rule: True when the account `user_id` in `users` is an active built-in administrator
+    and, once it stops being one (is deleted, deactivated or given another role), no active built-in administrator
+    who can sign in under `toggles` (`admin_login_path_exists`) remains. One definition for user ops, role changes,
+    SCIM and LDAP sync."""
+    own = any(u.get("id") == user_id and u.get("active", True) is True and _user_is_builtin_admin(u) for u in users)
+    rest = [u for u in users if u.get("id") != user_id]
+    return own and not admin_login_path_exists(toggles, rest)
+
+
 def admin_login_lost(toggles: dict, users: list[dict], *, tx: Any = None) -> bool:
     """True when multi-user login is on and no active built-in administrator in `users` could sign in under
     `toggles`."""

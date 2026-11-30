@@ -155,7 +155,8 @@ class UserError(ValueError):
 
 class LastBuiltinAdministrator(UserError):
     """Raised by `update_user(..., keep_builtin_admin=True)` when the change would leave no active built-in
-    administrator (a local one while `admins_local_only` is on)."""
+    administrator (a local one while `admins_local_only` is on), and by every account removal (deprovisions too)
+    that would leave no active built-in administrator who can sign in (`policy.leaves_no_admin_who_signs_in`)."""
 
 
 class AuthError(UserError):
@@ -1004,15 +1005,24 @@ def _admin_login_path_lost(remaining: list[dict], *, tx: Any = None) -> bool:
     return admin_login_lost(load_policy(tx=tx)["toggles"], remaining, tx=tx)
 
 
+def _leaves_no_admin_who_signs_in(target: dict, merged: list[dict], *, tx: Any = None) -> bool:
+    from .policy import leaves_no_admin_who_signs_in
+
+    return leaves_no_admin_who_signs_in(load_policy(tx=tx)["toggles"], merged, target["id"])
+
+
 def _check_admin_removal(target: dict, merged: list[dict], deprovision: bool, *, deleting: bool, tx: Any = None) -> bool:
     remaining = [u for u in merged if u["id"] != target["id"]]
+    if not deprovision and _active_admin_count(merged, exclude_id=target["id"]) == 0:
+        raise UserError(
+            "Cannot delete the last active administrator"
+            if deleting
+            else "Cannot demote or disable the last active administrator"
+        )
+    # the last-administrator rule holds for a deprovision (SCIM, LDAP sync) too
+    if _leaves_no_admin_who_signs_in(target, merged, tx=tx):
+        raise LastBuiltinAdministrator("Cannot leave no active administrator who can sign in with an enabled method")
     if not deprovision:
-        if _active_admin_count(merged, exclude_id=target["id"]) == 0:
-            raise UserError(
-                "Cannot delete the last active administrator"
-                if deleting
-                else "Cannot demote or disable the last active administrator"
-            )
         if _admin_login_path_lost(remaining, tx=tx):
             raise UserError("Cannot leave no active administrator who can sign in with an enabled method")
         return False

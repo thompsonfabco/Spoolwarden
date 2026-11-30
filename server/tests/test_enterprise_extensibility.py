@@ -438,6 +438,11 @@ def test_extensibility_usage_spool_checkout_catalogue_backup_restore_drill_and_p
             "INSERT INTO identity.app_user (username, display_name, email, source, role_id, active) "
             "VALUES ('shop_op', 'Shop Operator', 'op@example.test', 'local', 'operator', true) RETURNING id"
         ).fetchone()[0]
+        # a built-in administrator who can sign in, in the dump and live: the restore below keeps one
+        hw.execute(
+            "INSERT INTO identity.app_user (username, display_name, email, source, role_id, active) "
+            "VALUES ('keeper', 'Keeper', 'keeper@example.test', 'local', 'administrator', true)"
+        )
         raw_tok = "fks_" + secrets.token_urlsafe(32)
         tok_hash = hashlib.sha256(raw_tok.encode("utf-8")).digest()
         hw.execute(

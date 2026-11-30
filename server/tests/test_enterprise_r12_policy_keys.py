@@ -200,7 +200,9 @@ def test_rc5_the_predicate_counts_a_local_one_only_under_admins_local_only():
     assert policy.builtin_admin_exists([custom], admins_local_only=False) is False
 
 
-def test_rc5_the_scim_alarm_treats_a_custom_admin_class_role_as_no_administrator(env, emitted):
+def test_rc5_the_scim_refusal_treats_a_custom_admin_class_role_as_no_administrator(env, emitted):
+    """Before: the deactivation went through with the enterprise.admin_login_lost alarm. The last-administrator rule
+    refuses it: the custom admin-class account who can sign in does not count."""
     pol = policy.load_policy()
     pol["toggles"].update({"admins_local_only": False, "multiuser_login": True, "local_accounts": True,
                            "saml_sso": True, "setup_code_fallback": False})
@@ -210,9 +212,10 @@ def test_rc5_the_scim_alarm_treats_a_custom_admin_class_role_as_no_administrator
     adm = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm")
     users.update_user(adm["id"], role="administrator")
     patch = {"schemas": [scim.SCIM_PATCH_SCHEMA], "Operations": [{"op": "replace", "value": {"active": False}}]}
-    scim.patch_user_from_scim(adm["id"], patch)
-    assert users.get_user(adm["id"])["active"] is False
-    assert ("enterprise.admin_login_lost", {"target": "adm", "reason": "scim"}) in emitted
+    with pytest.raises(scim.ScimError, match="who can sign in"):
+        scim.patch_user_from_scim(adm["id"], patch)
+    assert users.get_user(adm["id"])["active"] is True
+    assert not [k for k, _ in emitted if k == "enterprise.admin_login_lost"]
 
 
 # ---------------------------------------------------------------- W-11: the live SCIM flag survives a restore

@@ -1038,29 +1038,36 @@ def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles()
 # ---------------------------------------------------------------------------
 
 
-def test_scim_deprovision_of_the_last_sso_admin_goes_through_and_raises_the_alarm(emitted):
+def test_scim_deprovision_of_the_last_sso_admin_who_can_sign_in_is_refused(emitted):
+    """Before: the deactivation went through and raised enterprise.admin_login_lost. Now the last-administrator rule
+    refuses it (boss cannot sign in: local accounts are off): nothing changed, no alarm."""
     _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     adm = _federated_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_sso_only_policy())
     tok, _ = enterprise_seal.mint_test_session(users.get_user(adm["id"]), kind="client", auth_method="saml")
-    scim.patch_user_from_scim(adm["id"], _patch_inactive())
-    assert users.get_user(adm["id"])["active"] is False
-    assert sessions.validate_session(tok) is None
-    assert ("enterprise.admin_login_lost", {"target": "adm", "reason": "scim"}) in emitted
+    with pytest.raises(scim.ScimError, match="who can sign in"):
+        scim.patch_user_from_scim(adm["id"], _patch_inactive())
+    assert users.get_user(adm["id"])["active"] is True
+    assert sessions.validate_session(tok) is not None
+    assert not [k for k, _ in emitted if k == "enterprise.admin_login_lost"]
 
 
-def test_scim_delete_of_the_last_admin_goes_through():
+def test_scim_delete_of_the_last_admin_is_refused():
+    """Before: the delete of the only built-in administrator went through. Now it is refused, nothing changed."""
     _federated_admins_allowed()
     adm = _federated_user("oidc", "https://idp.example|s-only", "only", "viewer")
     users.update_user(adm["id"], role="administrator")
     tok, _ = enterprise_seal.mint_test_session(users.get_user(adm["id"]), kind="client", auth_method="oidc")
-    assert scim.delete_user_from_scim(adm["id"]) is True
-    assert users.get_user(adm["id"]) is None and sessions.validate_session(tok) is None
+    with pytest.raises(scim.ScimError, match="who can sign in"):
+        scim.delete_user_from_scim(adm["id"])
+    assert users.get_user(adm["id"]) is not None and sessions.validate_session(tok) is not None
 
 
-def test_ldap_sync_removal_of_the_last_ldap_admin_goes_through(monkeypatch, emitted):
+def test_ldap_sync_removal_of_the_last_ldap_admin_who_can_sign_in_is_refused(monkeypatch, emitted):
+    """Before: the sync deactivated lea and raised enterprise.admin_login_lost. Now the deactivation is refused
+    (boss cannot sign in: local accounts are off); the pass records that it could not disable lea."""
     _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pol = policy.load_policy()
@@ -1073,9 +1080,9 @@ def test_ldap_sync_removal_of_the_last_ldap_admin_goes_through(monkeypatch, emit
     tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
     monkeypatch.setattr(ldap_auth, "sync_user_status", lambda name, cfg, bind_pw="", ca_pem="", **kw: None)
     scheduler._sync_ldap_users(policy.load_policy())
-    assert users.get_user(u["id"])["active"] is False
-    assert sessions.validate_session(tok) is None
-    assert ("enterprise.admin_login_lost", {"target": "lea", "reason": "ldap_sync"}) in emitted
+    assert users.get_user(u["id"])["active"] is True
+    assert ("enterprise.user_changed", {"target": "lea", "action": "ldap_sync_disable_failed", "role": ""}) in emitted
+    assert not [k for k, _ in emitted if k == "enterprise.admin_login_lost"]
 
 
 def test_all_rw_role_cannot_create_an_admin_service_account():

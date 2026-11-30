@@ -63,17 +63,20 @@ def _sso_admins_allowed() -> None:
     policy.save_policy(pol)
 
 
-def test_scim_deactivating_the_only_sso_admin_raises_the_alarm_under_the_default_fallback(emitted):
+def test_scim_deactivating_the_only_sso_admin_is_refused_under_the_default_fallback(emitted):
+    """Before: the deactivation went through and raised enterprise.admin_login_lost. The last-administrator rule
+    refuses it, nothing changed and no alarm."""
     users.create_user("boss", "administrator", password=ADMIN_PW)       # local admin, cannot sign in: local off
     _sso_admins_allowed()
     adm = _saml_sign_in("nid-adm", "adm")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_local_off_saml_on())
     assert policy.setup_code_fallback_effective() is False
-    scim.patch_user_from_scim(adm["id"], {"schemas": [scim.SCIM_PATCH_SCHEMA],
-                                          "Operations": [{"op": "replace", "value": {"active": False}}]})
-    assert users.get_user(adm["id"])["active"] is False
-    assert ("enterprise.admin_login_lost", {"target": "adm", "reason": "scim"}) in emitted
+    with pytest.raises(scim.ScimError, match="who can sign in"):
+        scim.patch_user_from_scim(adm["id"], {"schemas": [scim.SCIM_PATCH_SCHEMA],
+                                              "Operations": [{"op": "replace", "value": {"active": False}}]})
+    assert users.get_user(adm["id"])["active"] is True
+    assert not [k for k, _ in emitted if k == "enterprise.admin_login_lost"]
 
 
 def test_policy_turning_local_accounts_off_with_only_a_local_admin_is_refused_under_the_default_fallback():

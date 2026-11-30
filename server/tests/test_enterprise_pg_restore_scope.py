@@ -73,8 +73,15 @@ def _release(conn, timeout: float = 30.0) -> None:
 
 
 def _seed_policy(conn, *, toggles_on=("multiuser_login", "local_accounts")) -> int:
+    """The policy, and `keeper`: a local built-in administrator in every dump and live database here, so a restore
+    leaves an administrator who can sign in (the last-administrator rule refuses one that does not)."""
     doc = "<enterprise-policy version='1'/>"
     with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO identity.app_user (id, username, display_name, email, source, role_id, active) "
+            "VALUES ('usr_keeper00000001', 'keeper', 'keeper', 'keeper@example.test', 'local', 'administrator', true) "
+            "ON CONFLICT (id) DO NOTHING"
+        )
         cur.execute(
             "INSERT INTO policy.document ("
             "actor_type, actor_id, actor_name, reason, document, document_sha256, "
@@ -213,8 +220,8 @@ def test_rf002_a_dump_carrying_session_data_is_refused_and_plants_no_administrat
     assert any(e["kind"] == "audit.restored" and e["data"].get("outcome") == "refused" for e in spooled), spooled
     check = pg_role_conn("sw_owner")
     with check.cursor() as cur:
-        cur.execute("SELECT username FROM identity.app_user")
-        assert [r[0] for r in cur.fetchall()] == ["boss"]       # the database was not touched
+        cur.execute("SELECT username FROM identity.app_user ORDER BY username")
+        assert [r[0] for r in cur.fetchall()] == ["boss", "keeper"]     # the database was not touched
     check.close()
 
 
@@ -486,7 +493,7 @@ def test_rf002_a_dump_the_server_refuses_changes_nothing(pg_cluster, pg_db, pg_r
     assert not (tmp_path / f"{case}.xml").exists()
     assert not (tmp_path / f"work-{case}").exists()
     assert not restore._has_restore_pending_row(_ci(pg_cluster, pg_db))
-    assert _users(pg_role_conn) == ["alice"]
+    assert _users(pg_role_conn) == ["alice", "keeper"]
 
 
 def test_rf021_a_dump_with_an_unreadable_manifest_leaves_nothing_behind(pg_cluster, pg_db, pg_role_conn, tmp_path):

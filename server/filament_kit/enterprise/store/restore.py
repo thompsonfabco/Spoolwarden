@@ -29,6 +29,9 @@ in-place restore with never-wider rules, disaster mode, --resume, --abandon, and
    refuses a load that left rows in a ``schema-only`` table.
 6. Disaster mode runs only when the caller asks for it (``disaster=True``); any
    error while reading the live state aborts before step 2 and changes nothing.
+7. A same-host restore that would leave no active built-in administrator who
+   can sign in under the live policy is refused before step 2, nothing changed,
+   unless run with ``disaster=True``; step 4 checks the rows it wrote again.
 """
 from __future__ import annotations
 
@@ -2482,6 +2485,119 @@ def _has_restore_pending_row(conninfo_str: str) -> bool:
         conn.close()
 
 
+# ---------------------------------------------------------------- the last-administrator rule (same-host restore)
+
+_NO_ADMIN_LEFT = (
+    "the restore would leave no active built-in administrator who can sign in under the live policy; nothing was "
+    "changed (restore with --disaster to keep the dump's accounts as they are)"
+)
+_COPY_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
+def _live_toggles(live: dict[str, Any]) -> dict[str, bool]:
+    """The live policy's toggles (the policy a same-host restore carries), as `policy.admin_login_path_exists`
+    reads them."""
+    doc = (live.get("policy") or {}).get("document") or {}
+    toggles = {str(name): True for name in (doc.get("toggles_on") or [])}
+    toggles["admins_local_only"] = bool(doc.get("admins_local_only"))
+    return toggles
+
+
+def _admin_signs_in(live: dict[str, Any], accounts: list[dict[str, Any]]) -> bool:
+    """The last-administrator rule: an active built-in administrator in `accounts` (`id`, `source`, `active`,
+    `role`) can sign in under the live policy (`policy.admin_login_path_exists`, the one definition)."""
+    from .. import policy
+
+    return policy.admin_login_path_exists(_live_toggles(live), accounts)
+
+
+def _copy_text_field(raw: bytes) -> str | None:
+    """One field of a COPY text row: NULL is a backslash and N; other backslash escapes as COPY writes them."""
+    if raw == b"\\N":
+        return None
+    text = raw.decode("utf-8")
+    if "\\" not in text:
+        return text
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text):
+            out.append(_COPY_ESCAPES.get(text[i + 1], text[i + 1]))
+            i += 2
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def _dump_accounts(
+    pg_restore_bin: Path, dump_path: Path, list_path: Path, tables: set[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The dump's accounts (`id`, `source`, `active`, `role_id`), read from the text pg_restore makes of the load
+    (``_restore_script_events``; nothing reaches a server)."""
+    accounts: list[dict[str, Any]] = []
+    cols: list[str] | None = None
+    for kind, a, b in _restore_script_events(pg_restore_bin, dump_path, list_path, tables):
+        if kind == "copy":
+            cols = list(b) if a == ("identity", "app_user") else None
+        elif kind == "row" and cols is not None:
+            row = dict(zip(cols, (_copy_text_field(f) for f in a[:-1].split(b"\t"))))
+            accounts.append({
+                "id": str(row.get("id") or ""),
+                "source": str(row.get("source") or ""),
+                "active": row.get("active") == "t",
+                "role_id": str(row.get("role_id") or ""),
+            })
+        elif kind == "end":
+            cols = None
+    return accounts
+
+
+def _accounts_after_never_wider(
+    dump_accounts: list[dict[str, Any]], live: dict[str, Any], *, allow_wider: bool
+) -> list[dict[str, Any]]:
+    """The accounts `_apply_never_wider`'s account rules leave of `dump_accounts` (`id`, `source`, `active`,
+    `role`), worked out before step 2 changes anything; step 4 checks the rows it wrote again."""
+    live_roles = {str(r["id"]): r for r in (live.get("roles") or [])}
+    live_admin_role_ids = {rid for rid, r in live_roles.items() if bool(r.get("admin_class"))}
+    live_users = {str(u["id"]): u for u in (live.get("users") or [])}
+    live_doc = (live.get("policy") or {}).get("document")
+    live_admins_local_only = bool(live_doc["admins_local_only"]) if live_doc is not None else False
+    out: list[dict[str, Any]] = []
+    for d in dump_accounts:
+        lu = live_users.get(d["id"])
+        non_local = d["source"] != "local"
+        if not allow_wider:
+            if (lu is None or str(lu["role_id"]) not in live_roles
+                    or (live_admins_local_only and non_local and str(lu["role_id"]) in live_admin_role_ids)):
+                continue
+            out.append({"id": d["id"], "source": str(lu.get("source") or d["source"]),
+                        "active": bool(d["active"]) and bool(lu["active"]), "role": str(lu["role_id"])})
+            continue
+        role = d["role_id"]
+        if role not in live_roles:
+            continue
+        if live_admins_local_only and non_local and role in live_admin_role_ids:
+            if lu is None or str(lu["role_id"]) not in live_roles or str(lu["role_id"]) in live_admin_role_ids:
+                continue
+            role = str(lu["role_id"])
+        out.append({"id": d["id"], "source": d["source"], "active": bool(d["active"]), "role": role})
+    return out
+
+
+def _refuse_no_admin_left(marker_path: Path, work_dir: Path, dump_sha256: str, target_conninfo: str) -> None:
+    """Before step 2: the restore is refused with nothing changed. A fresh one (no restore row) leaves no marker and
+    no work files behind, as a refused dump does."""
+    if _restore_pending_row_state(target_conninfo) is False:
+        try:
+            _unlink_path(marker_path)
+        except OSError:
+            pass
+        _remove_work_dir(work_dir)
+    _record_refused_restore(_NO_ADMIN_LEFT, dump_sha256)
+    raise StoreError(_NO_ADMIN_LEFT)
+
+
 def _execute_steps_2_to_5(
     *,
     restore_id: str,
@@ -2497,12 +2613,23 @@ def _execute_steps_2_to_5(
     owner_role: str,
     result_mode_override: str | None = None,
     disaster: bool = False,
+    keep_admin: bool = False,
 ) -> RestoreResult:
+    """Steps 2 to 5. With `keep_admin` (a same-host restore in place, not disaster mode) the last-administrator rule
+    holds: a restore after which no active built-in administrator could sign in is refused before step 2, nothing
+    changed, and checked again on the rows step 4 wrote."""
     _psycopg_mod, sql, _ts = _psycopg()
     pg_restore_bin = find_pg_binary("pg_restore")
     # Only the manifest's data tables are loaded, and nothing else the dump may hold runs (checked before step 2).
     list_path, toc_tables = _prepare_restore_load(pg_restore_bin, dump_file, work_dir)
     dump_ver, dump_manifest = _infer_dump_version(dump_file, pg_restore_bin)
+    keep_admin = keep_admin and not disaster and result_mode_override is None
+    if keep_admin:
+        live_before = _read_live_state(live_xml)
+        if live_before["mode"] == "same_host" and not _admin_signs_in(live_before, _accounts_after_never_wider(
+                _dump_accounts(pg_restore_bin, dump_file, list_path, toc_tables), live_before,
+                allow_wider=allow_wider)):
+            _refuse_no_admin_left(marker_path, work_dir, dump_sha256, target_conninfo)
 
     # The file says `schema` before step 2 commits: a crash after the commit never sends --resume back to step 1
     # (which would read the emptied database as the live state).
@@ -2649,6 +2776,16 @@ def _execute_steps_2_to_5(
                 )
                 role_changes.extend(nw_role_changes)
                 kept_live_keys = kept_live_keys + _carry_live_sets(cur, live)
+                if keep_admin:
+                    cur.execute("SELECT id, source, active, role_id FROM identity.app_user")
+                    left = [{"id": str(r[0]), "source": str(r[1]), "active": bool(r[2]), "role": str(r[3])}
+                            for r in cur.fetchall()]
+                    if not _admin_signs_in(live, left):
+                        raise StoreError(
+                            "the restore would leave no active built-in administrator who can sign in under the live "
+                            "policy; step 4 was rolled back (--abandon puts the pre-restore database back, "
+                            "or restore with --disaster to keep the dump's accounts as they are)"
+                        )
             else:
                 kept_live_keys = _apply_disaster_invalidation(cur)
             _revoke_all_restored_sessions(cur)
@@ -3050,6 +3187,7 @@ def run(
             target_conninfo=t_conninfo,
             owner_role=owner_role,
             disaster=was_disaster,
+            keep_admin=l_conninfo == t_conninfo,
         )
 
     # ---------------- Fresh restore (steps 0 -> 5)
@@ -3175,6 +3313,7 @@ def run(
         target_conninfo=t_conninfo,
         owner_role=owner_role,
         disaster=disaster,
+        keep_admin=l_conninfo == t_conninfo,
     )
 
 

@@ -292,8 +292,8 @@ def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool =
     `{"user_id", "groups": [...]}`. Deactivation of a leaver is never refused (the cycle-2 rule; update_user raises
     the admin-login-lost alarm), except for an account holding `administrator`: that one only when the caller is the
     built-in administrator (`caller_builtin`: root's own pass, the setup code, or that role's session), and never when
-    it is the last active built-in administrator (admin_refused, nothing changed). Groups give the role
-    `api.user_upsert_federated` would: the mapped role
+    it is the last active built-in administrator, or the last one who can sign in (admin_refused, nothing changed).
+    Groups give the role `api.user_upsert_federated` would: the mapped role
     (`users.federated_role_for_groups`), an administrator-class mapping refused, an existing administrator-class role
     kept. Only active LDAP accounts of the configured directory; a reactivation only for an inactive one this sync
     disabled because the directory marked it disabled (`LDAP_SYNC_DIRECTORY_DISABLED`). Returns
