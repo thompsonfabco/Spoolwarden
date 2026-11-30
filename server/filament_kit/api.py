@@ -58,8 +58,9 @@ class BadRequest(ValueError):
         self.field = field
 
 
-def _err(status: int, code: str, message: str, **extra) -> JSONResponse:
-    return JSONResponse({"error": code, "message": message, **extra}, status_code=status)
+def _err(status: int, error: str, message: str, **extra) -> JSONResponse:
+    # `error` is positional so callers may also put a `code` key in the body (`_err(s, c, m, code=c)`)
+    return JSONResponse({"error": error, "message": message, **extra}, status_code=status)
 
 
 def _http_error(e: HTTPException) -> JSONResponse:
