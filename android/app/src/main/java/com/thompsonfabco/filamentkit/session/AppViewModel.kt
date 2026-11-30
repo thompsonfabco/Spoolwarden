@@ -266,15 +266,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Settings → Updates → the two switches; the next check reads them. */
-    fun setUpdateCheck(on: Boolean) {
-        viewModelScope.launch { appSecurity.setUpdateCheck(on) }
-    }
-
-    fun setUpdateGitHub(on: Boolean) {
-        viewModelScope.launch { appSecurity.setUpdateGitHub(on) }
-    }
-
     /** Settings → Forget server: the Hub revokes this phone's token first (best effort), then this phone forgets it. */
     fun forget(then: () -> Unit) {
         viewModelScope.launch {
