@@ -955,7 +955,7 @@ def test_the_assurance_floors_hold_on_every_op_on_another_account(enterprise_env
     from filament_kit.enterprise import sessions as ent_sessions
     helpdesk, peer = _helpdesk_and_peer()
     enterprise_seal.root_factor(peer["id"])
-    peer_tok, _ = enterprise_seal.mint_test_session(peer)
+    peer_tok, _ = enterprise_seal.mint_test_session(peer, mfa_satisfied=True)
     sid = ent_sessions.validate_session(peer_tok, touch=False)["id"]
     with get_store("helper").read.helper() as rtx:
         cids = [m.id for m in cred_repos.list_meta(rtx, peer["id"], state="active") if m.type != "password"]
@@ -974,69 +974,57 @@ def test_the_assurance_floors_hold_on_every_op_on_another_account(enterprise_env
     assert ent_sessions.validate_session(peer_tok, touch=False) is not None
 
 
-def test_two_builtin_administrators_disabling_each_other_at_once_leave_one(enterprise_env, monkeypatch):
-    """The race: both requests pass the early count (two built-in administrators), then write. The write
-    transaction counts again under row locks, so the second waits for the first and sees one left: one 200, one 400,
-    and one active built-in administrator remains."""
+def test_two_builtin_administrators_disabling_each_other_at_once_leave_one(enterprise_env, pg_role_conn):
+    """The race, on two real helper connections (production serves each request in its own helper process): A locks
+    the built-in administrators and disables boss2 without committing; B's count under the same lock waits for A,
+    then sees one left, so B's disable of boss is refused."""
     import threading
-    from collections.abc import MutableMapping
-
-    class _PerThread(MutableMapping):                  # the helper serves one request per process; here, per thread
-        def __init__(self):
-            self._local = threading.local()
-
-        def _d(self) -> dict:
-            if not hasattr(self._local, "d"):
-                self._local.d = {}
-            return self._local.d
-
-        def __getitem__(self, k):
-            return self._d()[k]
-
-        def __setitem__(self, k, v):
-            self._d()[k] = v
-
-        def __delitem__(self, k):
-            del self._d()[k]
-
-        def __iter__(self):
-            return iter(self._d())
-
-        def __len__(self):
-            return len(self._d())
-
-    monkeypatch.setattr(setup_helper, "_CALLER", _PerThread())
+    from types import SimpleNamespace
+    from filament_kit.enterprise.store.repos import users as users_repo
     a = users.create_user("boss", "administrator", password=ADMIN_PW)
     b = users.create_user("boss2", "administrator", password=ADMIN_PW)
-    _multiuser()
-    tok_a, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
-    tok_b, _ = enterprise_seal.seal_local_browser_session("boss2", ADMIN_PW)
+    conn_a = pg_role_conn("helper_w")
+    conn_b = pg_role_conn("helper_w")
+    tx_a = SimpleNamespace(cur=conn_a.cursor())
+    assert users_repo.lock_active_builtin_admins(tx_a) == 2
+    tx_a.cur.execute("UPDATE identity.app_user SET active = false WHERE id = %s", (b["id"],))
+    seen: dict[str, int] = {}
+
+    def b_counts():
+        seen["b"] = users_repo.lock_active_builtin_admins(SimpleNamespace(cur=conn_b.cursor()))
+        conn_b.rollback()
+
+    t = threading.Thread(target=b_counts)
+    t.start()
+    t.join(2)
+    assert t.is_alive(), "B did not wait for A's lock"
+    conn_a.commit()
+    t.join(30)
+    assert seen.get("b") == 1                          # B refuses: the last active built-in administrator stays
+    assert users.get_user(a["id"])["active"] is True
+
+
+def test_the_helper_counts_and_writes_under_one_lock(enterprise_env, monkeypatch):
+    """The helper's disable counts the built-in administrators under that lock in the transaction that writes."""
     from filament_kit.enterprise.store.repos import users as users_repo
-    real_count = users_repo.count_active_admins
-    barrier = threading.Barrier(2, timeout=30)
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    b = users.create_user("boss2", "administrator", password=ADMIN_PW)
+    seen: list[tuple[str, int]] = []
+    real_lock, real_update = users_repo.lock_active_builtin_admins, users_repo.update_user
 
-    def count_then_wait(tx, **kw):
-        n = real_count(tx, **kw)
-        if kw.get("builtin_only"):
-            barrier.wait()                            # both have counted two before either writes
-        return n
+    def lock(tx, **kw):
+        seen.append(("lock", id(tx)))
+        return real_lock(tx, **kw)
 
-    monkeypatch.setattr(users_repo, "count_active_admins", count_then_wait)
-    results: dict[str, dict] = {}
+    def update(tx, *args, **kw):
+        seen.append(("update", id(tx)))
+        return real_update(tx, *args, **kw)
 
-    def run(name, tok, target):
-        results[name] = _call("enterprise_user_op", tok, action="update", user_id=target, active=False)
-
-    ta = threading.Thread(target=run, args=("a", tok_a, b["id"]))
-    tb = threading.Thread(target=run, args=("b", tok_b, a["id"]))
-    ta.start()
-    tb.start()
-    ta.join(60)
-    tb.join(60)
-    statuses = sorted(r["status"] for r in results.values())
-    assert statuses == [200, 400], results
-    with get_store("helper").read.helper() as rtx:
-        assert real_count(rtx, builtin_only=True) == 1
+    monkeypatch.setattr(users_repo, "lock_active_builtin_admins", lock)
+    monkeypatch.setattr(users_repo, "update_user", update)
+    r = _call("enterprise_user_op", action="update", user_id=b["id"], active=False, code=CODE)
+    assert r.get("ok") is True, r
+    assert [k for k, _ in seen] == ["lock", "update"] and seen[0][1] == seen[1][1], seen
 
 
 # ---------------------------------------------------------------- nobody manages their own account (R11 add. 6)
@@ -1078,7 +1066,7 @@ def test_own_sessions_may_still_be_revoked_and_root_still_recovers(enterprise_en
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
-    other, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"))
+    other, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), mfa_satisfied=True)
     sid = ent_sessions.validate_session(other, touch=False)["id"]
     assert _call("session_seals_drop", tok, session_ids=[sid]).get("ok") is True
     assert ent_sessions.validate_session(other, touch=False) is None
