@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import logging
 import math
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,7 @@ ADMIN_ACCOUNT_MAX_FAILS = 64
 # the cap gets no reservation but still reports `recent` and the delay stays at its ceiling (never a hard lock)
 ADMIN_FAIL_COUNT_CAP = 10_000
 
+_PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _CHALLENGE_PROOF_KEYS = frozenset({"callback", "assertion", "response", "code", "proof"})
 _ADMIN_PERM_PREFIXES = ("enterprise.", "system.")
 _ADMIN_PERM_EXACT = frozenset({"devices.paired"})
@@ -1661,6 +1663,10 @@ def exchange_pkce(
         return SignInOutcome(state="REFUSED", error_code="bad_request", http_status=400)
     if not isinstance(code_verifier, str) or not code_verifier.strip():
         return SignInOutcome(state="REFUSED", error_code="bad_request", http_status=400)
+    if not _PKCE_VERIFIER_RE.fullmatch(code_verifier):
+        # RFC 7636 §4.1: 43 to 128 unreserved characters, for local and federated codes alike (the root helper
+        # holds local codes to the same rule)
+        return SignInOutcome(state="REFUSED", error_code="invalid_code", http_status=401)
 
     store_unavail = _store_unavailable_exc()
     try:
