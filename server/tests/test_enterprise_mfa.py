@@ -137,20 +137,20 @@ def test_mfa_enrollment_verify_and_disable_lifecycle():
     assert totp_row[1].startswith("enc:v2:")
 
     # Same TOTP code in same step is rejected (replay protection from confirm)
-    assert root_mfa.verify(uid, code)[0] is False
+    assert root_mfa.verify(uid, code) is False
 
     # Recovery code works once
     rec0 = rec_codes[0]
-    assert root_mfa.verify(uid, rec0)[0] is True
-    assert root_mfa.verify(uid, rec0)[0] is False
+    assert root_mfa.verify(uid, rec0) is True
+    assert root_mfa.verify(uid, rec0) is False
 
     # Wrong code fails
-    assert root_mfa.verify(uid, "000000")[0] is False
+    assert root_mfa.verify(uid, "000000") is False
 
     # Disable clears second factors in PostgreSQL
     root_mfa.clear(uid)
     assert root_mfa.enrolled(uid) is False
-    assert root_mfa.verify(uid, rec_codes[1])[0] is False
+    assert root_mfa.verify(uid, rec_codes[1]) is False
 
 
 # ---------------------------------------------------------------------------

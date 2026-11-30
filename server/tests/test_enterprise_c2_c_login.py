@@ -524,7 +524,7 @@ def _sc_recovery(change: str) -> str:
     u = _user("r_reset")
     _, codes = enterprise_seal.enrol_totp(u["id"])
     _apply(change, u)
-    return "refused" if not root_mfa.verify(u["id"], codes[0])[0] else "kept"
+    return "refused" if not root_mfa.verify(u["id"], codes[0]) else "kept"
 
 
 def _sc_enrol_code(change: str, app) -> str:
