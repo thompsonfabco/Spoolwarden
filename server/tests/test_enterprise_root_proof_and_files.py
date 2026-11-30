@@ -42,6 +42,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
         moved.parent.mkdir(parents=True, exist_ok=True)
         moved.write_bytes(db_xml_bytes)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
     monkeypatch.delenv("SPOOLWARDEN_SECRETS_KEY", raising=False)
