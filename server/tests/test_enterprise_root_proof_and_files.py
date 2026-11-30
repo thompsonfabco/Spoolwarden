@@ -776,18 +776,35 @@ def test_no_console_or_api_handler_writes_an_account_twice():
     second_writes = {"revoke_user_sessions", "clear_user_fails", "account_unlock", "attempt_clear",
                      "account_markers_clear", "revoke_session"}
     offenders = []
+
+    def own_nodes(fn):
+        """The nodes of `fn` itself, not of the handlers defined inside it (a routes() factory holds many)."""
+        out, todo = [], list(ast.iter_child_nodes(fn))
+        while todo:
+            n = todo.pop()
+            out.append(n)
+            if not isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef)):
+                todo.extend(ast.iter_child_nodes(n))
+        return out
+
     for rel in ("setup_console/enterprise_tab.py", "api.py"):
         tree = ast.parse((pkg / rel).read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
                 continue
-            consts = {n.value for n in ast.walk(fn) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+            nodes = own_nodes(fn)
+            # a lambda or local helper inside the handler counts as the handler's own
+            for n in list(nodes):
+                if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef)) and n is not fn:
+                    if not any(isinstance(m, (ast.AsyncFunctionDef, ast.FunctionDef)) for m in ast.walk(n) if m is not n):
+                        nodes.extend(ast.walk(n))
+            consts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
             asks_helper = bool(consts & account_ops) or (
-                any(isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "ask" for n in ast.walk(fn))
+                any(isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "ask" for n in nodes)
                 and bool(consts & {"delete", "patch"}))
             if not asks_helper:
                 continue
-            for n in ast.walk(fn):
+            for n in nodes:
                 if not isinstance(n, ast.Call):
                     continue
                 name = n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", "")

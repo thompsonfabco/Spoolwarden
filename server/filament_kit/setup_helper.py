@@ -3381,8 +3381,7 @@ def _enterprise_user_op(req: dict) -> dict:
                     _repos().sessions.clear_seals(tx, user_id=uid)
                     _disable_owned_service_accounts_helper(tx, uid, target.username)
                 if active is False or (new_role is not None and new_role != target.role_id):
-                    from .enterprise import sessions as ent_sessions
-                    ent_sessions.revoke_user_sessions(uid, tx=tx)      # with the change, in this transaction
+                    _delete_user_sessions_helper(tx, uid)              # with the change, in this transaction
                 tx.event(
                     "enterprise.user_changed",
                     {"type": "hub", "id": rec.id, "name": rec.username},
@@ -3408,11 +3407,10 @@ def _enterprise_user_op(req: dict) -> dict:
                 and active_builtin <= 1
             ):
                 raise Refused(400, "cannot delete the last active built-in administrator")
-            from .enterprise import sessions as ent_sessions
             with _helper_write_tx() as tx:
                 _disable_owned_service_accounts_helper(tx, uid, target.username)
                 _repos().sessions.clear_seals(tx, user_id=uid)
-                ent_sessions.revoke_user_sessions(uid, tx=tx)          # with the delete, in this transaction
+                _delete_user_sessions_helper(tx, uid)                  # with the delete, in this transaction
                 _repos().users.delete_user(tx, uid)
                 tx.event(
                     "enterprise.user_changed",
@@ -3435,14 +3433,13 @@ def _enterprise_user_op(req: dict) -> dict:
         new_phc = _hash_password_phc(pw)
         # F-090: only the caller's own session (as _access resolved it) may be kept
         keep_session_id = _caller_session_or_none(req.get("keep_session_id"))
-        from .enterprise import sessions as ent_sessions, users as ent_users
+        from .enterprise import users as ent_users
         with _helper_write_tx() as tx:
-            # the whole reset in one transaction: password, unlock (attempts, markers, delays), sessions, one event
+            # the whole reset in one transaction: password, sessions (with their hand-off codes, known-device
+            # markers and, revoking all, the revocation note), unlock (attempts, markers, delays), one event
             _repos().credentials.set_password(tx, uid, new_phc, history_keep=history_keep, clear_must_change=True)
             _repos().sessions.clear_seals(tx, user_id=uid)
             _delete_user_sessions_helper(tx, uid, except_session_id=keep_session_id)
-            if keep_session_id is None:
-                ent_sessions.revoke_user_sessions(uid, tx=tx)          # the revocation note, device markers
             ent_users.clear_account_lockout(uid, tx=tx)
             tx.event(
                 "enterprise.user_changed",
@@ -3615,13 +3612,12 @@ def _enterprise_mfa_reset(req: dict) -> dict:
         target = _resolve_enterprise_user_pg(req, tx=rtx)
     uid = target.id
     demo.stop()
-    from .enterprise import sessions as ent_sessions, users as ent_users
+    from .enterprise import users as ent_users
     with _helper_write_tx() as tx:
-        # the whole reset in one transaction: factors, unlock, sessions, one event
+        # the whole reset in one transaction: factors, sessions (and the revocation note), unlock, one event
         _repos().credentials.clear_second_factors(tx, uid)
         _repos().sessions.clear_seals(tx, user_id=uid)
         _delete_user_sessions_helper(tx, uid)
-        ent_sessions.revoke_user_sessions(uid, tx=tx)
         ent_users.clear_account_lockout(uid, tx=tx)
         tx.event(
             "enterprise.user_changed",
