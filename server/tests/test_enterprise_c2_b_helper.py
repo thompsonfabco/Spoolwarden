@@ -558,16 +558,36 @@ def test_e11_a_kit_api_enrolment_goes_through_the_helper():
 
 
 def test_f066_helper_slows_down_password_guessing_through_the_socket():
-    """Helper-side attempt gate (identity.helper_attempt) slows password guessing through the socket."""
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    """Helper-side attempt gate (identity.helper_attempt) slows password guessing through the socket: a growing delay,
+    not a lock (I9, as the file-backed gate had it). Right after a counted failure past FREE_FAILS even the
+    right password waits; once the delay has run, it is checked and signs in."""
+    admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
+    statuses = []
     for i in range(25):
         r = _call("enterprise_factor_verify", pending_ref=f"p{i}", provider="password",
                   username="boss", proof={"password": f"wrong-{i}"})
         assert r["status"] in (401, 429)
+        statuses.append(r["status"])
+    assert statuses[:root_mfa.FREE_FAILS] == [401] * root_mfa.FREE_FAILS and 429 in statuses, statuses
+    st = get_store("helper")
+
+    def age(seconds):
+        with st.write.helper() as tx:
+            tx.cur.execute("UPDATE identity.helper_attempt SET at = at - make_interval(secs => %s) "
+                           "WHERE user_id = %s", (seconds, admin["id"]))
+
+    age(setup_helper._HELPER_DELAY_CAP_S)                 # whatever delay ran, it is over: the next try is counted
+    r = _call("enterprise_factor_verify", pending_ref="p_more", provider="password",
+              username="boss", proof={"password": "wrong-more"})
+    assert r["status"] == 401, r
     r = _call("enterprise_factor_verify", pending_ref="p_final", provider="password",
               username="boss", proof={"password": ADMIN_PW})
-    assert r.get("ok") is False and r["status"] in (401, 429), r
+    assert r.get("ok") is False and r["status"] == 429 and int(r.get("wait_s") or 0) > 0, r
+    age(setup_helper._HELPER_DELAY_CAP_S)
+    r = _call("enterprise_factor_verify", pending_ref="p_after", provider="password",
+              username="boss", proof={"password": ADMIN_PW})
+    assert r.get("ok") is True, r
 
 
 def test_f066_parallel_tries_each_count():
@@ -584,6 +604,43 @@ def test_f066_parallel_tries_each_count():
     with st.write.helper() as tx:
         capped, _ = cred_repos.helper_attempt_reserve(tx, admin["id"], window_s=300, max_attempts=root_mfa.FREE_FAILS)
     assert capped is None
+
+
+def test_f066_helper_gate_is_a_growing_delay_not_a_lock():
+    """I9: past FREE_FAILS a try waits min(DELAY_CAP_S, 2 ** (fails - FREE_FAILS)) after the latest failure and is
+    then checked again; the gate never refuses for the whole failure window."""
+    admin = users.create_user("boss", "administrator", password=ADMIN_PW)
+    st = get_store("helper")
+    assert st.write is not None
+
+    def reserve():
+        with st.write.helper() as tx:
+            return cred_repos.helper_attempt_reserve(tx, admin["id"], window_s=int(root_mfa.FAIL_WINDOW_S),
+                                                     max_attempts=root_mfa.FREE_FAILS, delay_cap_s=10)
+
+    def age_latest(seconds):
+        with st.write.helper() as tx:
+            tx.cur.execute("UPDATE identity.helper_attempt SET at = at - make_interval(secs => %s) "
+                           "WHERE user_id = %s", (seconds, admin["id"]))
+
+    for _ in range(root_mfa.FREE_FAILS):
+        att_id, _ = reserve()
+        assert att_id is not None
+    assert reserve()[0] is None                           # inside the first 1 s delay
+    age_latest(2)
+    att_id, recent = reserve()                            # the delay ran: one more try is checked
+    assert att_id is not None and recent == root_mfa.FREE_FAILS + 1
+    age_latest(1)
+    assert reserve()[0] is None                           # 11 failures: 2 s after the latest, 1 s gone
+    age_latest(2)
+    assert reserve()[0] is not None
+    for _ in range(4):                                    # the delay is capped at delay_cap_s, never a lock
+        age_latest(11)
+        assert reserve()[0] is not None
+    age_latest(9)
+    assert reserve()[0] is None
+    age_latest(2)
+    assert reserve()[0] is not None
 
 
 def test_f066_helper_slows_down_code_guessing():

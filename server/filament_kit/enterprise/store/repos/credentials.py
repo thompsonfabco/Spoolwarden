@@ -458,10 +458,15 @@ def helper_attempt_reserve(
     user_id: str,
     window_s: int,
     max_attempts: int,
+    delay_cap_s: int = 900,
 ) -> tuple[int | None, int]:
-    """Reserve a helper-side attempt slot for user_id, returning (attempt_id or None, recent_count). Handle: HW."""
-    if window_s < 1 or max_attempts < 1:
-        raise ValueError("window_s and max_attempts must be positive")
+    """Reserve a helper-side attempt slot for user_id, returning (attempt_id or None, recent_count). Handle: HW.
+
+    A growing delay, never a hard lock (I9): `max_attempts` unrefunded failures in the window are free; past them each
+    further try waits min(delay_cap_s, 2 ** (recent - max_attempts)) seconds after the latest failure, and is refused
+    (None) only while that delay runs. Failures older than the window are forgotten."""
+    if window_s < 1 or max_attempts < 1 or delay_cap_s < 1:
+        raise ValueError("window_s, max_attempts and delay_cap_s must be positive")
 
     tx.cur.execute(
         "SELECT pg_catalog.pg_advisory_xact_lock("
@@ -474,14 +479,20 @@ def helper_attempt_reserve(
         (user_id,),
     )
     tx.cur.execute(
-        "SELECT count(*)::integer FROM identity.helper_attempt "
+        "SELECT count(*)::integer, "
+        "COALESCE(EXTRACT(EPOCH FROM statement_timestamp() - max(at)), 0)::double precision "
+        "FROM identity.helper_attempt "
         "WHERE user_id = %s AND NOT refunded "
         "AND at > statement_timestamp() - make_interval(secs => %s)",
         (user_id, window_s),
     )
-    recent = int(tx.cur.fetchone()[0])
+    count_row = tx.cur.fetchone()
+    recent = int(count_row[0])
+    since_last_s = float(count_row[1] or 0.0)
     if recent >= max_attempts:
-        return None, recent
+        delay_s = min(float(delay_cap_s), 2.0 ** min(recent - max_attempts, 30))
+        if since_last_s < delay_s:
+            return None, recent
 
     tx.cur.execute(
         "INSERT INTO identity.helper_attempt (user_id, at) "

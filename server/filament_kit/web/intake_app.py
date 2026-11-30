@@ -1246,6 +1246,23 @@ class IntakeApp:
         except SlotError as e:
             return self._kit_refusal(e)
 
+    async def _hub_get_as_user(self, request: Request, path: str):
+        """`_hub_get` for a feed: a signed-in user's own session goes to the Hub in place of this app's pairing, so the
+        Hub's read opens in that user's context (v_auditor.event at auditor level, else v_self.event); nobody signed
+        in, the pairing as before. The Hub refusing the session answers 401 with its code."""
+        tok = None
+        if getattr(request.state, "user", None) is not None:
+            from ..enterprise.sessions import SESSION_COOKIE
+            tok = request.cookies.get(SESSION_COOKIE) or None
+        if tok is None:
+            return await self._hub_get(path)
+        try:
+            return await anyio.to_thread.run_sync(lambda: self.kit.get(path, bearer=tok))
+        except SlotError as e:
+            if e.http == 401:
+                return JSONResponse({"error": e.code or "session_expired", "message": str(e)}, 401)
+            return self._kit_refusal(e)
+
     async def _filter_audit_events(self, request: Request, res):
         """With the Enterprise module on, strip the security events unless the signed-in user's role holds
         enterprise.audit read (audit_read.may_read), whatever the toggles: without multi-user login nobody is signed
@@ -1270,7 +1287,7 @@ class IntakeApp:
             q["wait"] = f"{wait:g}"
         except (KeyError, ValueError):
             pass
-        res = await self._hub_get("/api/events" + ("?" + urlencode(q) if q else ""))
+        res = await self._hub_get_as_user(request, "/api/events" + ("?" + urlencode(q) if q else ""))
         return await self._filter_audit_events(request, res)
 
     async def alerts_twin(self, request: Request):
@@ -1310,7 +1327,7 @@ class IntakeApp:
             if "limit" in q and not q["limit"].isdigit():
                 return self._refuse("bad_request", "activity_limit_number")
             q["limit"] = str(min(int(q.get("limit") or 50), 200))
-        res = await self._hub_get("/api/events?" + urlencode({"activity": "1", **q}))
+        res = await self._hub_get_as_user(request, "/api/events?" + urlencode({"activity": "1", **q}))
         return await self._filter_audit_events(request, res)
 
     async def undo_twin(self, request: Request):

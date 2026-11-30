@@ -817,7 +817,8 @@ def clear_reservations(reservations: list[tuple[str, Any]], client: str = "") ->
 
 
 def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
-    """Clear lockout counters for all users (`user_id is None`, helper write) or markers for one user."""
+    """Clear lockout counters for all users (`user_id is None`, helper write) or one user's counters, delays and
+    markers."""
     from . import store
     from .store.repos import lockout as lockout_repo
 
@@ -830,24 +831,48 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
     removed = revoke_device_markers(user_id, tx=tx)
     if tx is None:
         removed += _clear_account_counters(user_id)
+    else:
+        removed += _clear_account_counters_in(tx, user_id)
+    return removed
+
+
+def _account_counter_keys(tx: Any, user_id: str) -> list[str]:
+    """Every lockout counter key one account's sign-in tries count on: its account key, an administrator's bare id,
+    the typed name and a directory account's DN."""
+    from .store.repos import users as users_repo
+
+    rec = users_repo.get_by_id(tx, user_id)
+    keys = [lockout_key_for_account(user_id), user_id]
+    if rec is not None:
+        keys.append(lockout_key_for_name(rec.username))
+        if rec.source == "ldap" and rec.subject:
+            keys.append(lockout_key_for_dn(rec.subject))
+    return list(dict.fromkeys(keys))
+
+
+def _clear_account_counters_in(tx: Any, user_id: str) -> int:
+    """Unlock one account inside the caller's administrator transaction (the Setup Console password reset under its
+    setup-code grant): its counters, the engine's per-network administrator failure counts, and its back-off delays
+    go in the same transaction as its markers (`api.attempt_clear`, `api.marker_delete_prefix`)."""
+    from .store.repos import lockout as lockout_repo
+
+    keys = _account_counter_keys(tx, user_id)
+    removed = lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
+    removed += lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
+    removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
     return removed
 
 
 def _clear_account_counters(user_id: str) -> int:
-    """Unlock one account: clear every lockout counter its sign-in tries count on (its account key, an administrator's
-    bare id, the typed name and a directory account's DN) and lift its back-off delays, in a `signin` transaction.
-    A counter is cleared the way a successful sign-in clears it: one reservation on the key, refunded with the key."""
+    """Unlock one account: clear every lockout counter its sign-in tries count on (`_account_counter_keys`) and lift
+    its back-off delays, in a `signin` transaction. A counter is cleared the way a successful sign-in clears it: one
+    reservation on the key, refunded with the key."""
     from . import store
-    from .store.repos import lockout as lockout_repo, users as users_repo
+    from .store.repos import lockout as lockout_repo
 
     with store.get("service").write.task("signin") as wtx:
-        rec = users_repo.get_by_id(wtx, user_id)
-        keys = [lockout_key_for_account(user_id), user_id]
-        if rec is not None:
-            keys.append(lockout_key_for_name(rec.username))
-            if rec.source == "ldap" and rec.subject:
-                keys.append(lockout_key_for_dn(rec.subject))
-        for key in dict.fromkeys(keys):
+        keys = _account_counter_keys(wtx, user_id)
+        for key in keys:
             res = lockout_repo.attempt_reserve(wtx, key, 1, 10000)
             if res.reservation is not None:
                 lockout_repo.attempt_refund(wtx, res.reservation, clear_key=True)

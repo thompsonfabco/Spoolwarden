@@ -135,6 +135,7 @@ def env(monkeypatch):
     from filament_kit.enterprise.store.repos import lockout as lockout_repo
     from filament_kit.enterprise.store.repos import ops as ops_repo
     from filament_kit.enterprise.store.repos import sessions as sessions_repo
+    from filament_kit.enterprise.store.repos import users as users_repo
     state.revoke_raises = None
     state.raise_on = set()                                # empty: every recorded call raises `revoke_raises`
 
@@ -151,6 +152,8 @@ def env(monkeypatch):
     monkeypatch.setattr(sessions_repo, "revocation_note", rec("revocation_note", None))
     monkeypatch.setattr(sessions_repo, "list_sessions", rec("list_sessions", []))
     monkeypatch.setattr(lockout_repo, "marker_delete_prefix", rec("marker_delete_prefix", 0))
+    monkeypatch.setattr(lockout_repo, "attempt_clear", rec("attempt_clear", 0))
+    monkeypatch.setattr(users_repo, "get_by_id", rec("get_by_id", None))
     monkeypatch.setattr(ops_repo, "note_set", rec("note_set", None))
     # the LDAP sync's snapshot note goes through the ops repository in the caller's tx
     monkeypatch.setattr(ops_repo, "ldap_snapshot_get", rec("ldap_snapshot_get", None))
@@ -201,7 +204,7 @@ CHANGE_ROUTES = [
     ("users_update", f"/setup/api/enterprise/users/{UID}", {"active": False}, "enterprise_user_op",
      ("revocation_note", "marker_delete_prefix", "revoke_user")),
     ("users_password", f"/setup/api/enterprise/users/{UID}/password", {"password": "Zx9-long-pass-word-77"},
-     "enterprise_user_op", ("revocation_note", "marker_delete_prefix", "revoke_user")),
+     "enterprise_user_op", ("revocation_note", "marker_delete_prefix", "revoke_user", "attempt_clear")),
     ("users_delete", f"/setup/api/enterprise/users/{UID}/delete", {}, "enterprise_user_op",
      ("revocation_note", "marker_delete_prefix", "revoke_user")),
     ("users_reset_mfa", f"/setup/api/enterprise/users/{UID}/reset-mfa", {}, "enterprise_mfa_reset",
@@ -228,9 +231,27 @@ def test_users_password_clears_markers_in_the_same_transaction(env):
                         json={"code": CODE, "password": "Zx9-long-pass-word-77"})
     assert r.status_code == 200, r.text
     markers = [c for c in env.db if c[0] == "marker_delete_prefix"]
-    assert len(markers) == 2                              # revoke_user_sessions and clear_user_fails
+    # revoke_user_sessions' and clear_user_fails' known-device markers, then the account's two back-off delays
+    assert sorted(a[0] for _n, _tx, a in markers) == sorted(
+        [f"known:{UID}|", f"known:{UID}|", f"delay:{UID}|", f"adm_delay:{UID}:"])
     assert len(env.store.write_txs()) == 1
     assert all(tx is env.store.write_txs()[0] for _n, tx, _a in markers)
+
+
+def test_users_password_clears_lockout_counters_in_the_same_transaction(env):
+    """An administrator's password reset unlocks the account: its lockout counters go in the reset's own
+    setup-code transaction (api.attempt_clear), as well as its markers."""
+    with TestClient(env.app) as client:
+        r = client.post(f"/setup/api/enterprise/users/{UID}/password",
+                        json={"code": CODE, "password": "Zx9-long-pass-word-77"})
+    assert r.status_code == 200, r.text
+    clears = [c for c in env.db if c[0] == "attempt_clear"]
+    assert len(clears) == 1
+    _n, tx, (keys, prefixes) = clears[0]
+    assert tx is env.store.write_txs()[0] and len(env.store.write_txs()) == 1
+    assert keys == [f"acct:{UID}", UID]                   # no account record in this store: no name or DN key
+    assert prefixes == [f"adm_fail:{UID}:"]
+    assert env.store.other_handles() == []                # no signin or maintenance handle opened beside it
 
 
 @pytest.mark.parametrize("name,path,extra,helper_op,db_calls", CHANGE_ROUTES, ids=[r[0] for r in CHANGE_ROUTES])
