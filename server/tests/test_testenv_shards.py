@@ -146,4 +146,4 @@ def test_the_four_shards_are_balanced_and_exact():
     ]
     assert max(loads) < 2 * min(loads), f"shard imbalance: {loads}"
     demo_shard = next(i for i, s in enumerate(shards) if "test_demo_sealed.py" in s)
-    assert not any(f.startswith("test_hub_") or f in fk_shard._BROWSER_FILES for f in shards[demo_shard])
+    assert not any(fk_shard._is_browser(f) for f in shards[demo_shard])

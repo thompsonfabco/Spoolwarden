@@ -17,7 +17,8 @@
 #
 # CI splits the server suite into parallel jobs, because on a 4-core runner the whole of it outlasts any sensible time limit:
 # --shard I/N runs the not-browser_audit tests of shard I of N (1-based), a fixed split of the test files (tools/testenv_plugin/
-# fk_shard.py), and --shard audit runs the browser_audit tests alone. Both run the server suite only. Every file is in exactly one
+# fk_shard.py), and --shard audit runs the browser_audit tests alone (every test of a browser lane file in fk_lanes.py carries the
+# mark, so the non-browser runs never start a browser). Both run the server suite only. Every file is in exactly one
 # shard and the audit group takes the marked tests of all of them, so the shards and the audit group together are the whole
 # suite (server/tests/test_testenv_shards.py proves that, and that the workflow runs every shard). --list prints a shard's files
 # and exits. No --shard: everything, as above.

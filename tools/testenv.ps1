@@ -8,7 +8,9 @@
 #
 # The server is two runs, as in testenv.sh: everything but the tests marked browser_audit on -Workers, then those (Node + Chrome) on
 # -AuditWorkers (default FK_TESTENV_AUDIT_WORKERS, else 8). A browser that times out starting DevTools fails its test, so a count
-# set too high shows as errors, never as a pass. The one command: testenv.ps1 -Only server
+# set too high shows as errors, never as a pass. Every test of a browser lane file (tools/testenv_plugin/fk_lanes.py: test_hub_*.py,
+# test_alerts_ui.py and the others named there) carries that mark, so none of them runs in the -Workers run. The one command:
+# testenv.ps1 -Only server
 # Every parallel run hands out tests with --dist=worksteal, as testenv.sh does: an idle worker takes queued tests from a busy one.
 # -PytestArgs go to every pytest run after the recipe's own, separated by commas as -Only is (-PytestArgs "-k,test_x"). Every run
 # passes --durations=60 first, so its 60 slowest test phases are listed; a --durations of your own comes later and wins. Each run

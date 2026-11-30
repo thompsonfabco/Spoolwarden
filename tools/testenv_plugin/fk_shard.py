@@ -4,33 +4,30 @@
 
 Every test_*.py in TESTDIR lands in exactly one shard. The split is greedy by line count (largest file first, into the lightest
 shard so far), with the name as the tie-break: line count, not bytes, so CRLF and LF checkouts agree. A file marked browser_audit
-as a whole weighs nothing: its own job runs it. The weight is a rough stand-in for run time; it only has to keep the shards in
+as a whole, or in the browser lane (fk_lanes.py), weighs nothing: the audit job runs its tests. The weight is a rough stand-in for run time; it only has to keep the shards in
 the same ballpark, and a file that grows moves to another shard by itself.
 """
 import sys
 from pathlib import Path
+
+from fk_lanes import is_browser_file
 
 
 def all_files(test_dir):
     return sorted(p.name for p in Path(test_dir).glob("test_*.py"))
 
 
-_BROWSER_FILES = {"test_alerts_ui.py", "test_menu_ui.py", "test_webapp_offline_marks.py"}
-
-
 def _weight(data, name: str = ""):
-    if b"\npytestmark = pytest.mark.browser_audit" in data:
+    if b"\npytestmark = pytest.mark.browser_audit" in data or is_browser_file(name):
         return 0
     lines = data.count(b"\n")
     if name == "test_demo_sealed.py":
         return lines + 20000
-    if name.startswith("test_hub_") or name in _BROWSER_FILES:
-        return lines + 2000
     return lines
 
 
 def _is_browser(name: str) -> bool:
-    return name.startswith("test_hub_") or name in _BROWSER_FILES
+    return is_browser_file(name)
 
 
 def shards(test_dir, n):
