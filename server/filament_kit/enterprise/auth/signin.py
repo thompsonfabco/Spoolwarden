@@ -47,8 +47,9 @@ ADMIN_ACCOUNT_MAX_FAILS = 64
 # the cap gets no reservation but still reports `recent` and the delay stays at its ceiling (never a hard lock)
 ADMIN_FAIL_COUNT_CAP = 10_000
 
-_PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _CHALLENGE_PROOF_KEYS = frozenset({"callback", "assertion", "response", "code", "proof"})
+_REDIRECT_PROOF_KEYS = _CHALLENGE_PROOF_KEYS | {"SAMLResponse", "saml_response"}
+_PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _ADMIN_PERM_PREFIXES = ("enterprise.", "system.")
 _ADMIN_PERM_EXACT = frozenset({"devices.paired"})
 
@@ -477,10 +478,9 @@ def _is_init_only(provider: AuthenticatorProvider, proof_or_init: dict[str, Any]
     if proof_or_init.get("init_only"):
         return True
     if provider.ui.input_kind == "redirect" or provider.ui.challenge_first:
-        # a proof in the first call (a SAML response under its form name, an OIDC code) is verified by the
-        # provider like any other, never dropped for a new challenge
-        proof_keys = {*_CHALLENGE_PROOF_KEYS, *provider.ui.fields, "saml_response"}
-        return not any(k in proof_or_init for k in proof_keys)
+        # a proof in the first call (an OIDC code, a SAML response under its form names) is verified by the
+        # provider like any other, never dropped for a new challenge; a bare `state` is the client's own echo value
+        return not any(k in proof_or_init for k in _REDIRECT_PROOF_KEYS)
     if provider.ui.fields:
         if not any(f in proof_or_init for f in provider.ui.fields) and "proof" not in proof_or_init:
             return True
