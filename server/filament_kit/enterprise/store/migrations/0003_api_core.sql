@@ -716,8 +716,10 @@ BEGIN
     RAISE EXCEPTION 'bad revocation subject' USING ERRCODE = '22023';
   END IF;
 
-  -- all sessions ('*') stay the built-in administrator's (or maintenance's); one account follows ctx.may_manage
+  -- all sessions ('*') stay the built-in administrator's (or maintenance's); one account follows ctx.may_manage;
+  -- a signed-in caller's own account is always allowed (it records the caller's own revoke-all)
   IF NOT v_is_admin_or_maint
+     AND NOT coalesce((SELECT ctx.kind()) = 'user' AND p_subject = (SELECT ctx.user_id()), false)
      AND (p_subject = '*' OR NOT coalesce((SELECT ctx.may_manage(p_subject, 'enterprise.users')), false)) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
@@ -1257,6 +1259,18 @@ BEGIN
      OR EXISTS (SELECT 1 FROM unnest(coalesce(p_prefixes, '{}'::text[])) p
                  WHERE p IS NULL OR length(p) NOT BETWEEN 8 AND 300) THEN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+
+  -- never a signed-in caller's own account, whatever its role (the built-in administrator included): no own key, and
+  -- no prefix that reaches one of them. Root and the helper clear directly, with no user context.
+  IF (SELECT ctx.kind()) = 'user' THEN
+    v_own := api._account_own_keys((SELECT ctx.user_id()))
+             || ARRAY['adm_fail:' || (SELECT ctx.user_id()) || ':'];
+    IF EXISTS (SELECT 1 FROM unnest(coalesce(p_keys, '{}'::text[])) k WHERE k = ANY (v_own))
+       OR EXISTS (SELECT 1 FROM unnest(coalesce(p_prefixes, '{}'::text[])) pr, unnest(v_own) o
+                   WHERE starts_with(o, pr) OR starts_with(pr, 'adm_fail:' || (SELECT ctx.user_id()) || ':')) THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   IF NOT coalesce((SELECT ctx.is_builtin_admin()), false) THEN

@@ -443,3 +443,33 @@ def test_a_direct_session_delete_follows_the_revoke_rule_not_reading_rights(pg_r
 
 class _Rollback(Exception):
     pass
+
+
+def test_ones_own_lockout_counters_stay_and_ones_own_revoke_all_is_recorded_for_every_role(pg_role_conn):
+    """Before: the built-in administrator could clear its own lockout counters through api.attempt_clear, and a
+    delegated role could not record its own revoke-all through api.revocation_note. Now attempt_clear refuses the
+    caller's own account (keys or a prefix reaching them) for every role, and revocation_note accepts the caller's own
+    account for every role; other accounts follow the rules as before."""
+    owner, w = _world(pg_role_conn)
+    admin = w["admin"]
+    with owner.transaction():
+        with owner.cursor() as cur:
+            cur.execute("INSERT INTO auth.attempt_counter (key) VALUES (%s), (%s), (%s)",
+                        (f"acct:{admin}", admin, f"adm_fail:{admin}:10.0.0.1"))
+    svc = pg_role_conn("sw_service_w")
+    clear = "SELECT api.attempt_clear(%s::text[], %s::text[])"
+    for keys, prefixes in (([f"acct:{admin}"], []), ([admin], []), ([], [f"adm_fail:{admin}:"]),
+                           ([], ["acct:usr_"]), ([], [f"adm_fail:{admin}:10."])):
+        assert _as(svc, w["a2"], clear, (keys, prefixes))[0] == "42501", (keys, prefixes)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            cur.execute("SELECT count(*) FROM auth.attempt_counter WHERE key LIKE %s", (f"%{admin}%",))
+            assert cur.fetchone()[0] == 3
+    peer = w["peer"]
+    assert _as(svc, w["a2"], clear, ([f"acct:{peer}"], [f"adm_fail:{peer}:"]))[0] == ""   # another account: as before
+
+    note = "SELECT api.revocation_note(%s)"
+    assert _as(svc, w["d1"], note, (w["wide"],))[0] == "42501"         # another account it may not manage
+    # last: each note ends the noting account's own sessions
+    assert _as(svc, w["a2"], note, (admin,))[0] == ""
+    assert _as(svc, w["d1"], note, (w["deleg"],))[0] == ""             # its own revoke-all
