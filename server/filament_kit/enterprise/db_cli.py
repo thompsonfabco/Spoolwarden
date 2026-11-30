@@ -92,7 +92,11 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     add_yes(db_rk)
 
     ent_bg = entsub.add_parser("break-glass", help="manage the Enterprise break-glass override (root)")
-    bgsub = ent_bg.add_subparsers(dest="break_glass_cmd", required=True)
+    ent_bg.add_argument("--network-open", action="store_true", dest="network_open",
+                        help="turn login off and also drop client certificates, the admin allow-list and the trusted "
+                             "proxies while the database is unreachable (root)")
+    add_yes(ent_bg)
+    bgsub = ent_bg.add_subparsers(dest="break_glass_cmd", required=False)
     bg_cl = bgsub.add_parser("clear", help="clear the break-glass override and resume normal login enforcement (root)")
     add_yes(bg_cl)
 
@@ -592,6 +596,38 @@ def _cmd_db_rotate_context_key(
     return 0
 
 
+def _cmd_break_glass_network_open(
+    args: Any,
+    *,
+    confirm: Callable[..., int | None],
+    err_line: Callable[[str], None],
+) -> int:
+    from .store import break_glass
+
+    stop = confirm(
+        "Turn Enterprise login off and open the network controls (no client certificates, no admin allow-list, no "
+        "trusted proxies) while the database is unreachable?",
+        "opening the network controls under break-glass",
+        yes=bool(getattr(args, "yes", False)),
+    )
+    if stop is not None:
+        return stop
+
+    who = _cli_actor_name()
+    try:
+        break_glass.set_login_off(reason="network_open", actor=who, network_open=True)
+    except OSError as exc:
+        err_line(f"could not write the break-glass override: {exc}")
+        return 1
+
+    output.emit({"ok": True, "break_glass": True, "network_open": True})
+    output.result(
+        "Enterprise break-glass is on with the network controls open. "
+        "Clear it once the database is back: sudo spoolwarden enterprise break-glass clear"
+    )
+    return 0
+
+
 def _cmd_break_glass_clear(
     args: Any,
     *,
@@ -807,6 +843,8 @@ def dispatch(
         return output.USAGE
 
     if sub == "break-glass":
+        if getattr(args, "network_open", False) and not args.break_glass_cmd:
+            return _cmd_break_glass_network_open(args, confirm=confirm, err_line=err_line)
         if args.break_glass_cmd == "clear":
             return _cmd_break_glass_clear(args, confirm=confirm, err_line=err_line)
         return output.USAGE

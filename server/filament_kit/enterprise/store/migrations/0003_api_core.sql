@@ -210,6 +210,25 @@ $$;
 -- Sessions & PKCE
 -- -------------------------------------------------------------------------
 
+-- -------------------------------------------------------------------------
+-- policy.federated_aal: the assurance a federated sign-in carries. The identity provider's multi-factor methods
+-- (RFC 8176 amr: mfa, otp, hwk, swk, sc) make it 2; a directory password (ldap) is always 1. The kit adds 'mfa' to
+-- the amr when the provider's acr is one of policy sso.mfa_contexts.
+-- -------------------------------------------------------------------------
+
+CREATE FUNCTION policy.federated_aal(p_auth_method text, p_amr text[])
+RETURNS smallint
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT CASE
+    WHEN p_auth_method IN ('saml', 'oidc')
+         AND coalesce(p_amr, ARRAY[]::text[]) && ARRAY['mfa', 'otp', 'hwk', 'swk', 'sc']::text[]
+      THEN 2::smallint
+    ELSE 1::smallint
+  END
+$$;
+
 CREATE FUNCTION api.session_from_federated(
   p_token_hash bytea,
   p_user_id text,
@@ -255,7 +274,7 @@ BEGIN
     p_client_type,
     p_auth_method,
     p_amr,
-    1::smallint,
+    policy.federated_aal(p_auth_method, p_amr),
     false,
     least(v_now, greatest(coalesce(p_auth_time, v_now), v_now - interval '24 hours')),
     left(coalesce(p_idp_acr, ''), 256),
@@ -325,7 +344,7 @@ BEGIN
     saml_name_id, saml_session_index, oidc_sid, expires_at
   ) VALUES (
     sha256(p_code_hash), p_user_id, coalesce(p_client_type, ''), p_code_challenge, p_redirect_uri,
-    p_auth_method, p_amr, 1::smallint, false, v_auth_time, left(coalesce(p_idp_acr, ''), 256),
+    p_auth_method, p_amr, policy.federated_aal(p_auth_method, p_amr), false, v_auth_time, left(coalesce(p_idp_acr, ''), 256),
     coalesce(p_saml_name_id, ''), coalesce(p_saml_session_index, ''), coalesce(p_oidc_sid, ''),
     v_now + make_interval(secs => p_ttl_s)
   );
@@ -395,7 +414,15 @@ BEGIN
     RETURN;
   END IF;
 
+  -- A revocation of the account's sessions (an administrator's, a password change's, '*') after the code was issued
+  -- ends the code too, as the helper's exchange does for local codes. A code lives at most 120 s
+  -- (pkce_put_federated), so it was issued no earlier than expires_at - 120 s.
   IF v_row.expires_at <= v_now
+     OR EXISTS (
+       SELECT 1 FROM auth.session_revocation v
+        WHERE v.subject IN (v_row.user_id, '*')
+          AND v.at >= v_row.expires_at - interval '120 seconds'
+     )
      OR p_verifier_s256 IS NULL
      OR sha256(convert_to(v_row.code_challenge, 'UTF8')) <> sha256(convert_to(p_verifier_s256, 'UTF8'))
      OR (p_redirect_uri IS NOT NULL AND v_row.redirect_uri <> p_redirect_uri) THEN
@@ -413,7 +440,7 @@ BEGIN
     v_row.client_type,
     v_row.auth_method,
     v_row.amr,
-    1::smallint,
+    v_row.aal,
     false,
     v_auth_time,
     v_row.idp_acr,
@@ -425,7 +452,7 @@ BEGIN
   );
 
   RETURN QUERY SELECT 'ok'::text, v_sid, v_row.user_id, v_row.auth_method,
-                      v_row.amr, 1::smallint, false, v_auth_time, v_row.client_type;
+                      v_row.amr, v_row.aal, false, v_auth_time, v_row.client_type;
 END
 $$;
 
@@ -639,6 +666,17 @@ BEGIN
           WHERE u.source = 'oidc'
             AND u.issuer IN (v_iss, v_iss || '/')
        );
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    -- the hand-off codes that sign-in issued end with it: a code outlives no logout
+    DELETE FROM auth.pkce_code pc
+     WHERE pc.auth_method = 'oidc'
+       AND pc.oidc_sid = v_sid
+       AND pc.user_id IN (
+         SELECT u.id
+           FROM identity.app_user u
+          WHERE u.source = 'oidc'
+            AND u.issuer IN (v_iss, v_iss || '/')
+       );
   ELSE
     DELETE FROM auth.session s
      WHERE s.user_id IN (
@@ -649,9 +687,18 @@ BEGIN
           AND u.subject = v_sub
      )
        AND (v_sid = '' OR s.oidc_sid IN (v_sid, ''));
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    DELETE FROM auth.pkce_code pc
+     WHERE pc.user_id IN (
+       SELECT u.id
+         FROM identity.app_user u
+        WHERE u.source = 'oidc'
+          AND u.issuer IN (v_iss, v_iss || '/')
+          AND u.subject = v_sub
+     )
+       AND (v_sid = '' OR pc.oidc_sid IN (v_sid, ''));
   END IF;
 
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows;
 END
 $$;
@@ -1091,10 +1138,13 @@ BEGIN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
+  -- no marker outlives the known-network lifetime (users.KNOWN_NETWORK_TTL_S, 30 days): trust a compromised service
+  -- plants ends on its own once the service is clean again
   INSERT INTO auth.network_marker (key, until)
-  VALUES (p_key, p_until)
+  VALUES (p_key, least(p_until, statement_timestamp() + interval '30 days'))
   ON CONFLICT (key) DO UPDATE
-     SET until = greatest(auth.network_marker.until, EXCLUDED.until);
+     SET until = least(greatest(auth.network_marker.until, EXCLUDED.until),
+                       statement_timestamp() + interval '30 days');
 END
 $$;
 
@@ -2080,6 +2130,7 @@ $$;
 
 -- All GRANT EXECUTE statements run under SET ROLE sw_api BEFORE RESET ROLE.
 GRANT EXECUTE ON FUNCTION policy.role_for_groups(text, text[]) TO sw_api;
+GRANT EXECUTE ON FUNCTION policy.federated_aal(text, text[]) TO sw_api;
 
 GRANT EXECUTE ON FUNCTION
   api.session_from_federated(bytea, text, text, text, text, text[], text, timestamptz, inet, text, text, text, text),

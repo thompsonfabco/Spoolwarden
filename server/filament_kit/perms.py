@@ -87,6 +87,7 @@ TABLE: tuple[tuple[str, Perm], ...] = (
     ("etc/enterprise/setup_code_fallback", _HUB_READS),
     ("etc/enterprise/database.xml", _HUB_READS),          # PG connection config (no secrets)
     ("etc/enterprise/break-glass.xml", _HUB_READS),       # root break-glass switch
+    ("etc/enterprise/network-lkg.xml", _HUB_READS),       # the last known network policy, for an outage
     ("etc/enterprise/restore-pending.xml", _HUB_READS),   # restore-in-progress host marker
     ("etc/enterprise/db", Perm(ROOT, ROOT, 0o700)),       # remote PG credentials (systemd LoadCredential)
     ("etc/enterprise/db/*", _ROOT_ONLY),

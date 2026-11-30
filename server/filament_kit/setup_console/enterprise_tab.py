@@ -641,7 +641,8 @@ def routes(page) -> list[tuple]:
         pol_arg = body.get("policy")
         sections_arg = {
             k: body[k]
-            for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices")
+            for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up",
+                      "sso")
             if k in body and body[k] is not None
         }
         if toggles is None and pol_arg is None and not sections_arg:
@@ -1996,6 +1997,7 @@ def routes(page) -> list[tuple]:
 
 _FORBIDDEN_PROOF_KEYS = frozenset({
     "jwks_override", "ca_pem", "client_secret", "bind_pw", "opener", "before_bind", "enterprise_session",
+    "cookie_nonce",
 })
 
 
@@ -2783,11 +2785,7 @@ def _auth_endpoints(page) -> list[tuple]:
             return signin.continue_step(
                 cookie_nonce,
                 "saml",
-                {
-                    "saml_response": saml_response.strip(),
-                    "relay_state": relay_state,
-                    "cookie_nonce": str(ui_meta.get("request_id") or cookie_nonce),
-                },
+                {"saml_response": saml_response.strip(), "relay_state": relay_state},
                 ctx,
             )
 

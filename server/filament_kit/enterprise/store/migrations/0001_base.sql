@@ -845,10 +845,13 @@ CREATE TRIGGER role_raise_ends_sessions
   FOR EACH ROW
   EXECUTE FUNCTION policy.trg_role_raise_ends_sessions();
 
--- 6. user_role_ends_sessions: role change or deactivation ends account sessions (seals cascade)
+-- 6. user_role_ends_sessions: role change or deactivation ends account sessions (seals cascade). The account's mint
+--    lock (auth.session_mint takes it before it reads the account) orders this against a mint in flight: the mint
+--    either reads the new role, or commits first and its session is deleted here.
 CREATE FUNCTION identity.trg_user_role_ends_sessions() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('sw.session_mint:' || NEW.id, 0));
   DELETE FROM auth.session WHERE user_id = NEW.id;
   RETURN NULL;
 END $$;
