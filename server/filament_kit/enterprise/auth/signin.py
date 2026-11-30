@@ -477,8 +477,10 @@ def _is_init_only(provider: AuthenticatorProvider, proof_or_init: dict[str, Any]
     if proof_or_init.get("init_only"):
         return True
     if provider.ui.input_kind == "redirect" or provider.ui.challenge_first:
-        if not any(k in proof_or_init for k in _CHALLENGE_PROOF_KEYS):
-            return True
+        # a proof in the first call (a SAML response under its form name, an OIDC code) is verified by the
+        # provider like any other, never dropped for a new challenge
+        proof_keys = {*_CHALLENGE_PROOF_KEYS, *provider.ui.fields, "saml_response"}
+        return not any(k in proof_or_init for k in proof_keys)
     if provider.ui.fields:
         if not any(f in proof_or_init for f in provider.ui.fields) and "proof" not in proof_or_init:
             return True
