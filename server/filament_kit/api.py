@@ -541,7 +541,10 @@ def _verify_service_account_token(token: str, client_ip: str) -> tuple[dict | No
             from .enterprise import service_accounts as sa_mod
         except ImportError:
             return None, None
-    sa = sa_mod.verify_token(token, client_ip=client_ip)
+    from .enterprise.auth.types import inet_or_none
+    # a client host that is no address (a name) is checked as no address: an allow-list then refuses it, and it
+    # never reaches the database as one
+    sa = sa_mod.verify_token(token, client_ip=inet_or_none(client_ip) or "")
     if sa is None:
         return None, None
     from .enterprise.auth.types import Principal
