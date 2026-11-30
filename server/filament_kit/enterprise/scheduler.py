@@ -586,6 +586,9 @@ def run_once() -> dict:
     """Execute one enterprise scheduler pass (cert expiry, ACME renewal, LDAP sync)."""
     if demo.is_on():
         return {"skipped": "demo"}
+    from .. import config, modules
+    if "enterprise" not in modules.enabled(config.load()):
+        return {"skipped": "module_off"}       # switched off while running: the store is not opened any more
     pol = policy.load_policy()
     cert_alert = _check_cert_expiry()
     acme_renewed = _check_acme_renewal(pol)

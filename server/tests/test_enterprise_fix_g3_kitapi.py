@@ -141,8 +141,10 @@ def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(
     users.create_user("boss", "administrator", password=ADMIN_PW)
     dev = _device()
     _toggles(multiuser_login=True, allow_legacy_device_tokens=True)
-    with pytest.raises(ConstraintViolation, match="device role cannot be administrator-class"):
+    # save_policy refuses with PolicyError (its callers' one error); the store's trigger is the cause
+    with pytest.raises(policy.PolicyError, match="device role cannot be administrator-class") as refused:
         _device_roles(legacy_role="administrator")
+    assert isinstance(refused.value.__cause__, ConstraintViolation), repr(refused.value.__cause__)
     assert policy.load_policy()["devices"]["legacy_role"] != "administrator"
     pol = policy.load_policy()
     pol["network"]["admin_allowlist"] = ["10.99.0.0/16"]
