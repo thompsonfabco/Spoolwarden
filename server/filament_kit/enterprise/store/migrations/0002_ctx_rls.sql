@@ -388,13 +388,14 @@ SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Whether this context may disable service account p_id: the built-in administrator; or a holder of enterprise.users
--- RW whose role covers the key's role, at admin_min_aal when the key's role is administrator-class, unless the key is
--- an ownerless command-line key or holds the built-in administrator role (both the built-in administrator's alone).
+-- RW whose role covers the key's role, at admin_min_aal when the key's role is administrator-class and manager_min_aal
+-- otherwise (the per-target floors of ctx.may_manage, as the helper applies them), unless the key is an ownerless
+-- command-line key or holds the built-in administrator role (both the built-in administrator's alone).
 CREATE FUNCTION ctx.may_disable_service_account(p_id text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
   WITH c AS (SELECT ctx._get() AS p),
-       d AS (SELECT admin_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+       d AS (SELECT admin_min_aal, manager_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
   SELECT CASE
     WHEN c.p IS NULL OR c.p[9] = '1' THEN false
     WHEN ctx._is_admin_p(c.p) THEN true
@@ -403,7 +404,8 @@ SET search_path = pg_catalog, pg_temp AS $$
       SELECT NOT (s.owner_id IS NULL AND s.created_by = 'cli')
              AND s.role_id <> 'administrator'
              AND ctx._has_p(c.p, 'enterprise.users', 2::smallint)
-             AND (NOT r.admin_class OR c.p[5]::smallint >= coalesce(d.admin_min_aal, 1::smallint))
+             AND c.p[5]::smallint >= CASE WHEN r.admin_class THEN coalesce(d.admin_min_aal, 1::smallint)
+                                          ELSE coalesce(d.manager_min_aal, 1::smallint) END
              AND ctx.role_is_subset(s.role_id, c.p[4])
         FROM identity.service_account s
         JOIN policy.role r ON r.id = s.role_id

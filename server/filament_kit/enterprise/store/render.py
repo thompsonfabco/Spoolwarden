@@ -1186,6 +1186,12 @@ def _render_table_grants_and_rls(
         elif key == ("auth", "session"):
             owned_expr = _owned_read_expr(sql, tbl, cols)
             sel_del_expr = owned_expr + sql.SQL(" OR ") + _task_in_expr(sql, api_tasks)
+            # a delete follows api.session_revoke's rule, never reading rights: the built-in administrator, the
+            # account's own session, an account the caller may manage (enterprise.users RW and the subset rule), a task
+            del_expr = sql.SQL(
+                "(SELECT ctx.is_builtin_admin()) OR user_id = (SELECT ctx.user_id()) "
+                "OR ctx.may_manage(user_id, 'enterprise.users') OR "
+            ) + _task_in_expr(sql, api_tasks)
             own_upd_expr = sql.SQL("id = (SELECT ctx.session_id()) AND user_id = (SELECT ctx.user_id())")
             _create_policy(
                 cur, sql, schema, table, f"{table}_api_select",
@@ -1199,7 +1205,7 @@ def _render_table_grants_and_rls(
             )
             _create_policy(
                 cur, sql, schema, table, f"{table}_api_delete",
-                "DELETE", [api_role], sel_del_expr, None,
+                "DELETE", [api_role], del_expr, None,
                 existing=existing_pols, additive=additive,
             )
         elif key == ("identity", "service_account_disable"):

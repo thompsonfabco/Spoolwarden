@@ -149,9 +149,10 @@ def test_may_manage_follows_the_rw_right_the_subset_rule_the_floors_and_never_th
     with owner.cursor() as cur:
         cur.execute(
             "SELECT count(*) FROM pg_catalog.pg_policies "
-            "WHERE qual LIKE '%%may_manage(%%' OR with_check LIKE '%%may_manage(%%'"
+            "WHERE (qual LIKE '%%may_manage(%%' OR with_check LIKE '%%may_manage(%%') "
+            "  AND roles <> '{sw_api}'::name[]"
         )
-        assert cur.fetchone()[0] == 0                              # no policy calls the public predicate
+        assert cur.fetchone()[0] == 0          # only sw_api's own policies (its session delete) call the predicate
         cur.execute(
             "SELECT count(*) FROM pg_catalog.pg_views "
             "WHERE schemaname LIKE 'v\\_%%' AND definition LIKE '%%may_manage(%%'"
@@ -300,9 +301,10 @@ def test_attempt_clear_one_account_form_follows_may_manage(pg_role_conn):
     assert _as(svc, w["a2"], clear, ([f"acct:{wide}", wide], [f"adm_fail:{wide}:"])) == ("", 3)
 
 
-def test_sa_disable_carries_no_assurance_floor(pg_role_conn):
-    """The service-account disable row has no aal floor: with manager_min_aal 2, an aal-1 holder of enterprise.users RW
-    whose role covers the key's still disables it."""
+def test_sa_disable_applies_the_manager_floor_to_other_keys(pg_role_conn):
+    """Before: the database applied no floor to a key whose role is not administrator-class, while the helper applied
+    manager_min_aal. Now both layers do: with manager_min_aal 2, an aal-1 holder of enterprise.users RW whose role
+    covers the key's is refused, and at aal 2 it disables the key."""
     owner, w = _world(pg_role_conn, manager_min_aal=2)
     future = datetime.now(timezone.utc) + timedelta(days=1)
     with owner.transaction():
@@ -315,7 +317,8 @@ def test_sa_disable_carries_no_assurance_floor(pg_role_conn):
             sa_id = cur.fetchone()[0]
     svc = pg_role_conn("sw_service_w")
     assert _as(pg_role_conn("sw_helper_w"), w["d1"], "SELECT ctx.may_manage(%s, 'enterprise.users')", (w["peer"],))[1] is False   # floor 2
-    assert _as(svc, w["d1"], "SELECT api.sa_disable(%s, 'test')", (sa_id,))[0] == ""
+    assert _as(svc, w["d1"], "SELECT api.sa_disable(%s, 'test')", (sa_id,))[0] == "42501"
+    assert _as(svc, w["d2"], "SELECT api.sa_disable(%s, 'test')", (sa_id,))[0] == ""
 
 
 def _sid(owner, presented: bytes) -> str:
@@ -389,3 +392,54 @@ def test_sa_disable_keeps_administrator_keys_for_the_builtin_administrator_and_t
     assert _as(svc, all1, dis, (ids["sa-adm-class"],))[0] == "42501"          # admin_min_aal is 2
     assert _as(svc, all2, dis, (ids["sa-adm-class"],))[0] == ""
     assert _as(svc, w["a2"], dis, (ids["sa-admin"],))[0] == ""
+
+
+def test_a_direct_session_delete_follows_the_revoke_rule_not_reading_rights(pg_role_conn):
+    """Before: the sw_api DELETE policy on auth.session admitted every row the caller could read (ctx.visible_users), so
+    a direct delete inside an api function bypassed api.session_revoke's rule. Now it admits the built-in administrator,
+    the account's own sessions, accounts the caller may manage, and the tasks (sign-in's back-channel logout among
+    them); reading still sees the rows."""
+    owner, w = _world(pg_role_conn)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_role(cur, "ro_mgr", {"spools.inventory": 2, "enterprise.users": 1})
+            ro = _seed_session(cur, _seed_user(cur, "ro_mgr", "ro_mgr"), aal=2)
+            peer_tok = _seed_session(cur, w["peer"])
+    peer_sid = _sid(owner, peer_tok)
+    su = pg_role_conn("postgres")
+
+    def direct(tok: bytes | None, task: str | None = None) -> tuple[int, int]:
+        """(rows the sw_api role sees, rows it deletes) for the peer's session, in `tok`'s user context or a task."""
+        with su.transaction():
+            with su.cursor() as cur:
+                cur.execute("SET LOCAL ROLE sw_service_w")
+                if task:
+                    cur.execute("SELECT ctx.begin_task(%s)", (task,))
+                else:
+                    cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (tok,))
+                assert cur.fetchone()[0]
+                cur.execute("SET LOCAL ROLE sw_api")
+                cur.execute("SELECT count(*) FROM auth.session WHERE id = %s", (peer_sid,))
+                seen = cur.fetchone()[0]
+                cur.execute("DELETE FROM auth.session WHERE id = %s", (peer_sid,))
+                deleted = cur.rowcount
+                raise _Rollback((seen, deleted))
+
+    def run(*args) -> tuple[int, int]:
+        try:
+            direct(*args)
+        except _Rollback as r:
+            return r.args[0]
+        raise AssertionError("unreachable")
+
+    assert run(ro) == (1, 0)                    # reads the session, may not delete it
+    assert run(w["d1"]) == (1, 1)               # may manage the peer
+    # a task context names the process of its login role: this test's superuser session stands in for the service
+    with su.transaction():
+        su.execute("UPDATE ops.process_role SET role = 'postgres' WHERE process = 'service_w'")
+    assert run(None, "signin") == (1, 1)        # the sign-in task (back-channel logout) keeps its delete
+    assert run(w["a2"]) == (1, 1)
+
+
+class _Rollback(Exception):
+    pass
