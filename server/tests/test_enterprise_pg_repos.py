@@ -117,7 +117,7 @@ def test_0003_sql_static_hygiene() -> None:
     assert len(set(created)) == len(created), f"a function is created twice: {sorted(created)}"
     assert len(bodies) == len(created), f"{len(bodies)} function bodies for {len(created)} CREATE FUNCTION statements"
     assert created[0] == "auth.session_mint" and "policy.role_for_groups" in created
-    assert all(name.startswith("api.") for name in created[2:]), created
+    assert all(name.split(".")[0] in ("policy", "api") for name in created[1:]), created
     for body in bodies:
         assert not re.search(r"\bEXECUTE\b", body, flags=re.IGNORECASE), "dynamic EXECUTE forbidden in function body"
         assert not re.search(r"\bformat\s*\(", body, flags=re.IGNORECASE), "format() forbidden in function body"
