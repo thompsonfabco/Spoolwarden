@@ -93,6 +93,86 @@ BEGIN
   RETURN p;
 END $$;
 
+-- ---------------------------------------------------------------- internal helpers on a verified context
+-- Internal only, like ctx._get: they take the array ctx._get() returned, so a public function verifies the
+-- context once and passes it down instead of each nested check calling ctx._get again. Never granted to any
+-- role, so no caller can hand them an array of its own. Not SECURITY DEFINER: they only run inside the sw_ctx
+-- functions below.
+
+CREATE FUNCTION ctx._has_p(p text[], p_fn text, p_level smallint) RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce(
+    (SELECT g.level >= p_level
+       FROM policy.role_grant g
+      WHERE g.role_id = p[4]
+        AND g.scope = 'function'
+        AND g.name = p_fn),
+    (SELECT g.level >= p_level
+       FROM policy.role_grant g
+      WHERE g.role_id = p[4]
+        AND g.scope = 'section'
+        AND g.name = split_part(p_fn, '.', 1)),
+    false
+  )
+$$;
+
+CREATE FUNCTION ctx._is_admin_p(p text[]) RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH d AS (SELECT admin_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  SELECT CASE
+    WHEN p IS NULL OR p[9] = '1' THEN false
+    WHEN p[2] = 'setup_code' THEN p[8] = '1'
+    WHEN p[2] IN ('user', 'service_account') THEN
+      EXISTS (SELECT 1 FROM policy.role r WHERE r.id = p[4] AND r.admin_class)
+      AND p[5]::smallint >= coalesce(d.admin_min_aal, 1::smallint)
+    ELSE false
+  END
+  FROM (SELECT 1) AS one LEFT JOIN d ON true
+$$;
+
+CREATE FUNCTION ctx._at_least_p(p text[], p_tier text, p_fn text) RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH d AS (SELECT manager_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  SELECT CASE
+    WHEN p IS NULL THEN false
+    WHEN p_tier = 'member' THEN true
+    WHEN ctx._is_admin_p(p) THEN true
+    WHEN p[9] = '1' THEN false
+    WHEN p_tier = 'manager' THEN
+      p[2] IN ('user', 'service_account')
+      AND p_fn IS NOT NULL
+      AND ctx._has_p(p, p_fn, 1::smallint)
+      AND p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)
+    WHEN p_tier = 'auditor' THEN
+      ctx._has_p(p, 'enterprise.audit', 1::smallint) OR p[7] = 'siem'
+    ELSE false
+  END
+  FROM (SELECT 1) AS one LEFT JOIN d ON true
+$$;
+
+CREATE FUNCTION ctx._visible_users_p(c text[], p_fn text) RETURNS SETOF text
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF c IS NULL THEN
+    RETURN;
+  END IF;
+  IF c[2] = 'user' THEN
+    RETURN NEXT c[3];
+  END IF;
+  IF ctx._at_least_p(c, 'manager', p_fn) THEN
+    RETURN QUERY
+      SELECT u.id
+        FROM identity.app_user u
+        JOIN policy.role r ON r.id = u.role_id
+       WHERE NOT r.admin_class
+         AND (c[2] <> 'user' OR u.id <> c[3]);
+  END IF;
+END $$;
+
 -- ---------------------------------------------------------------- context accessors
 
 CREATE FUNCTION ctx.kind() RETURNS text
@@ -137,84 +217,31 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce((ctx._get())[9] = '1', true)
 $$;
 
+-- The public checks verify the context once (ctx._get) and pass it to the internal helpers above.
+
 CREATE FUNCTION ctx.has(p_fn text, p_level smallint) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
-  WITH c AS (SELECT (ctx._get())[4] AS role_id)
-  SELECT coalesce(
-    (SELECT g.level >= p_level
-       FROM policy.role_grant g, c
-      WHERE g.role_id = c.role_id
-        AND g.scope = 'function'
-        AND g.name = p_fn),
-    (SELECT g.level >= p_level
-       FROM policy.role_grant g, c
-      WHERE g.role_id = c.role_id
-        AND g.scope = 'section'
-        AND g.name = split_part(p_fn, '.', 1)),
-    false
-  )
+  SELECT ctx._has_p(ctx._get(), p_fn, p_level)
 $$;
 
 CREATE FUNCTION ctx.is_admin() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
-  WITH c AS (SELECT ctx._get() AS p),
-       d AS (SELECT admin_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
-  SELECT CASE
-    WHEN c.p IS NULL OR c.p[9] = '1' THEN false
-    WHEN c.p[2] = 'setup_code' THEN c.p[8] = '1'
-    WHEN c.p[2] IN ('user', 'service_account') THEN
-      EXISTS (SELECT 1 FROM policy.role r WHERE r.id = c.p[4] AND r.admin_class)
-      AND c.p[5]::smallint >= coalesce(d.admin_min_aal, 1::smallint)
-    ELSE false
-  END
-  FROM c LEFT JOIN d ON true
+  SELECT ctx._is_admin_p(ctx._get())
 $$;
 
 CREATE FUNCTION ctx.at_least(p_tier text, p_fn text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
-  WITH c AS (SELECT ctx._get() AS p),
-       d AS (SELECT manager_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
-  SELECT CASE
-    WHEN c.p IS NULL THEN false
-    WHEN p_tier = 'member' THEN true
-    WHEN ctx.is_admin() THEN true
-    WHEN c.p[9] = '1' THEN false
-    WHEN p_tier = 'manager' THEN
-      c.p[2] IN ('user', 'service_account')
-      AND p_fn IS NOT NULL
-      AND ctx.has(p_fn, 1::smallint)
-      AND c.p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)
-    WHEN p_tier = 'auditor' THEN
-      ctx.has('enterprise.audit', 1::smallint) OR c.p[7] = 'siem'
-    ELSE false
-  END
-  FROM c LEFT JOIN d ON true
+  SELECT ctx._at_least_p(ctx._get(), p_tier, p_fn)
 $$;
 
 CREATE FUNCTION ctx.visible_users(p_fn text) RETURNS SETOF text
-LANGUAGE plpgsql STABLE SECURITY DEFINER
+LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  c text[] := ctx._get();
-BEGIN
-  IF c IS NULL THEN
-    RETURN;
-  END IF;
-  IF c[2] = 'user' THEN
-    RETURN NEXT c[3];
-  END IF;
-  IF ctx.at_least('manager', p_fn) THEN
-    RETURN QUERY
-      SELECT u.id
-        FROM identity.app_user u
-        JOIN policy.role r ON r.id = u.role_id
-       WHERE NOT r.admin_class
-         AND (c[2] <> 'user' OR u.id <> c[3]);
-  END IF;
-END $$;
+  SELECT ctx._visible_users_p(ctx._get(), p_fn)
+$$;
 
 -- ---------------------------------------------------------------- pre-sign-in policy & RBAC subset
 
@@ -562,12 +589,16 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------- function grants (under SET ROLE sw_ctx)
--- ctx._mac, ctx._set, and ctx._get receive NO grants to any role.
+-- ctx._mac, ctx._set, ctx._get and the ctx._*_p helpers receive NO grants to any role.
 
 REVOKE ALL ON FUNCTION
   ctx._mac(bytea),
   ctx._set(text, text, text, smallint, text, text, boolean, boolean),
-  ctx._get()
+  ctx._get(),
+  ctx._has_p(text[], text, smallint),
+  ctx._is_admin_p(text[]),
+  ctx._at_least_p(text[], text, text),
+  ctx._visible_users_p(text[], text)
   FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION

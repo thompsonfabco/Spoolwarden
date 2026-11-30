@@ -67,6 +67,11 @@ _INTERNAL_CTX_FUNCS: frozenset[tuple[str, str]] = frozenset({
     ("ctx", "_mac"),
     ("ctx", "_set"),
     ("ctx", "_get"),
+    # the helpers that take the array ctx._get() verified (0002_ctx_rls.sql)
+    ("ctx", "_has_p"),
+    ("ctx", "_is_admin_p"),
+    ("ctx", "_at_least_p"),
+    ("ctx", "_visible_users_p"),
 })
 
 _CTX_READ_TABLES: frozenset[tuple[str, str]] = frozenset({
@@ -2159,7 +2164,7 @@ def check_rls_gate(conn: Any) -> None:
             if "security_barrier=true" not in opts:
                 violations.append(f"view {nsp}.{rel} lacks security_barrier=true")
 
-        # 4. Internal ctx._mac / ctx._set / ctx._get must never be granted externally or to PUBLIC
+        # 4. Internal ctx._mac / ctx._set / ctx._get / ctx._*_p must never be granted externally or to PUBLIC
         cur.execute(
             "SELECT n.nspname::text, p.proname::text, "
             "       (p.proacl IS NULL) AS acl_is_null, "
@@ -2173,7 +2178,7 @@ def check_rls_gate(conn: Any) -> None:
             "  FROM pg_catalog.pg_proc p "
             "  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
             " WHERE n.nspname = 'ctx' AND p.proname = ANY(%s)",
-            (["_mac", "_set", "_get"],),
+            (sorted(name for nsp, name in _INTERNAL_CTX_FUNCS if nsp == "ctx"),),
         )
         for nsp, fname, acl_is_null, public_exec, grantees in cur.fetchall():
             if acl_is_null or public_exec:
