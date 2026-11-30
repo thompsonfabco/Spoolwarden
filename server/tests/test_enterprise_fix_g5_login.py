@@ -102,11 +102,21 @@ def _enrol(uid: str) -> str:
 
 def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = "local",
                       client_ip: str = "127.0.0.1") -> str:
-    """A pending sign-in that passed its password, as the engine leaves it. It counts against `client_ip`'s cap of
-    pending sign-ins (and its IPv6 /64's), so a test that needs many gives each its own client address."""
+    """A pending sign-in that passed its password, as the engine leaves it: the service's pending row and the root
+    helper's proof of the password, which the second factor's proof joins (without it a right code alone is one
+    factor, and the helper refuses the session `mfa_required`). It counts against `client_ip`'s cap of pending
+    sign-ins (and its IPv6 /64's), so a test that needs many gives each its own client address."""
     from filament_kit.enterprise import pending_cap
+    from filament_kit.enterprise.store.repos import credentials as cred_repos
 
     ref, ref_hash = auth_pending.new_ref()       # the reference and its SHA-256, as the engine makes them
+    helper_st = get_store("helper")
+    assert helper_st.write is not None
+    with helper_st.write.helper() as tx:
+        pw_row = cred_repos.get_password_phc(tx, user["id"])
+        assert pw_row is not None, "the account has no password"
+        signin_repos.proof_upsert(tx, ref_hash=ref_hash, user_id=user["id"], satisfied=("password",), amr=("pwd",),
+                                  credential_ids=(pw_row[0],), ttl_s=300)
     st = get_store("service")
     assert st.write is not None
     with st.write.task("signin") as tx:
@@ -148,9 +158,14 @@ def _signed_in(out: signin.SignInOutcome) -> bool:
 
 
 def _clear_delays(user_id: str) -> None:
-    """Lift the administrator's back-off delay markers (the delay is real time; the test does not wait it out)."""
+    """Lift the administrator's back-off delay markers (the delay is real time, kept by the database's clock; the test
+    does not wait it out): the engine's per-address delay and the lockout tiers' delays (`users.reserve_attempt`,
+    keyed on the administrator's id), which both hold the address that failed."""
+    from filament_kit.enterprise.store.repos import lockout as lockout_repo
+
     with get_store("service").write.task("signin") as tx:
         signin._clear_admin_markers(tx, user_id)
+        lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
 
 
 def _wrong_code(secret: str) -> str:
