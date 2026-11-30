@@ -223,6 +223,10 @@ CREATE FUNCTION api.siem_target_update(
 ) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_head bigint;
+  v_cur bigint;
+  v_last bigint;
 BEGIN
   IF coalesce((SELECT ctx.task()), '') NOT IN ('siem', 'maintenance') THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
@@ -239,12 +243,27 @@ BEGIN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
+  -- The cursor names an event the store holds or held: never past the newest id.
+  SELECT h.last_id INTO v_head FROM audit.chain_head h;
+  IF p_last_id > coalesce(v_head, 0) THEN
+    RAISE EXCEPTION 'cursor past the newest event' USING ERRCODE = '22023';
+  END IF;
+
+  -- It only moves forward, so retention is never held back by a cursor moved behind what was delivered. The one
+  -- way back: a cursor past the newest id (another store's, after a restore) starts again where the forwarder says.
+  SELECT t.last_id INTO v_cur FROM audit.siem_target t WHERE t.target = p_target FOR UPDATE;
+  IF v_cur IS NOT NULL AND v_cur <= coalesce(v_head, 0) THEN
+    v_last := greatest(p_last_id, v_cur);
+  ELSE
+    v_last := p_last_id;
+  END IF;
+
   INSERT INTO audit.siem_target (
     target, last_id, failures, gaps,
     anchored_at, anchor_event_id, retry_at,
     stuck_id, stuck_n, last_error, updated_at
   ) VALUES (
-    p_target, p_last_id, p_failures, p_gaps,
+    p_target, v_last, p_failures, p_gaps,
     p_anchored_at, p_anchor_event_id, p_retry_at,
     p_stuck_id, p_stuck_n, left(coalesce(p_last_error, ''), 300), statement_timestamp()
   )

@@ -239,6 +239,13 @@ class WriteHandle:
             if translated is not None and translated is not exc:
                 raise translated from exc
             raise
+        if self._process == "service":
+            # the store takes the service's writes again: events it spooled meanwhile go in now (design 10.3)
+            try:
+                from . import audit_spool
+                audit_spool.after_service_write()
+            except Exception:  # noqa: BLE001 - the write is committed; the next write or tick drains
+                pass
 
     @contextmanager
     def user(
