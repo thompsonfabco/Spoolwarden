@@ -921,7 +921,8 @@ def test_the_console_lets_a_superset_role_reset_an_admin_class_peer(enterprise_e
 def test_an_ownerless_command_line_key_is_the_builtin_administrators(enterprise_env):
     from filament_kit.enterprise import service_accounts
     helpdesk, _peer = _helpdesk_and_peer()
-    _raw, sa = service_accounts.create_service_account("cli-key", "viewer", created_by="cli")
+    rbac.create_role("logsro", "Logs read", sections={}, functions={"system.logs": rbac.RO})
+    _raw, sa = service_accounts.create_service_account("cli-key", "logsro", created_by="cli")   # a subset role
     r = _call("enterprise_service_account_op", helpdesk, action="revoke", sa_id=sa["id"])
     assert r.get("ok") is False and r["status"] == 403, r
     boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
