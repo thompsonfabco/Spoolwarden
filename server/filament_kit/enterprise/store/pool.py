@@ -468,7 +468,7 @@ class _PooledConnector:
                 yield conn
         except Exception as exc:
             translated = translate_db_error(exc)
-            if translated is not None:
+            if translated is not None and translated is not exc:
                 raise translated from exc
             raise
 
@@ -572,7 +572,7 @@ class _OnDemandConnector:
                 if getattr(conn, "closed", False) or getattr(conn, "broken", False):
                     self._conn = None
                 translated = translate_db_error(exc)
-                if translated is not None:
+                if translated is not None and translated is not exc:
                     raise translated from exc
                 raise
             finally:

@@ -80,7 +80,7 @@ class ReadHandle:
                             pass
         except Exception as exc:
             translated = translate_db_error(exc)
-            if translated is not None:
+            if translated is not None and translated is not exc:
                 raise translated from exc
             raise
 
@@ -225,7 +225,7 @@ class WriteHandle:
                         spool_source=self._spool_source,
                     )
                     try:
-                        yield cur, tx
+                        yield tx.cur, tx
                         tx._flush_events()
                         conn.commit()
                     except BaseException:
@@ -236,7 +236,7 @@ class WriteHandle:
                         raise
         except Exception as exc:
             translated = translate_db_error(exc)
-            if translated is not None:
+            if translated is not None and translated is not exc:
                 raise translated from exc
             raise
 

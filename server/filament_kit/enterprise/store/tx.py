@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -102,6 +104,50 @@ def _spool_queued(ev: _QueuedEvent, *, source: Literal["root", "service"]) -> No
     )
 
 
+class _TranslatingCursor:
+    """Cursor proxy that raises the store error at the statement that caused it.
+
+    A driver error inside a transaction arrives at the call as its StoreError (same mapping as translate_db_error),
+    so a caller inside the transaction can catch ConstraintViolation and the rest there. PostgreSQL still holds the
+    transaction aborted after such an error: a caller that catches and goes on must run the statement under
+    Tx.savepoint(). Errors raised at commit (deferred constraints) are still translated where the transaction ends.
+    """
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+
+    def _call(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        try:
+            out = getattr(self._cur, name)(*args, **kwargs)
+        except Exception as exc:
+            translated = translate_db_error(exc)
+            if translated is None or translated is exc:
+                raise
+            raise translated from exc
+        return self if out is self._cur else out
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return self._call("execute", *args, **kwargs)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> Any:
+        return self._call("executemany", *args, **kwargs)
+
+    def fetchone(self) -> Any:
+        return self._call("fetchone")
+
+    def fetchmany(self, *args: Any, **kwargs: Any) -> Any:
+        return self._call("fetchmany", *args, **kwargs)
+
+    def fetchall(self) -> Any:
+        return self._call("fetchall")
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self.fetchall())
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cur, name)
+
+
 class Tx:
     """Active database transaction holding a single cursor and commit-time event queue."""
 
@@ -113,12 +159,29 @@ class Tx:
         context_kind: str,
         spool_source: Literal["root", "service"] = "service",
     ) -> None:
-        self.cur = cur
+        self.cur = cur if isinstance(cur, _TranslatingCursor) else _TranslatingCursor(cur)
         self.read_only = read_only
         self.context_kind = context_kind
         self._spool_source: Literal["root", "service"] = spool_source
         self._queued: list[_QueuedEvent] = []
         self._flushed: bool = False
+
+    @contextmanager
+    def savepoint(self) -> Iterator[None]:
+        """Run a block under its own SAVEPOINT so a caller can catch a store error and keep the transaction.
+
+        An error in the block rolls back to the savepoint, which leaves the transaction usable, and propagates
+        unchanged. If the rollback itself fails, that error propagates and the whole transaction rolls back.
+        Nesting is safe: PostgreSQL resolves a repeated savepoint name to the most recent one.
+        """
+        self.cur.execute("SAVEPOINT sw_sp")
+        try:
+            yield
+        except BaseException:
+            self.cur.execute("ROLLBACK TO SAVEPOINT sw_sp")
+            self.cur.execute("RELEASE SAVEPOINT sw_sp")
+            raise
+        self.cur.execute("RELEASE SAVEPOINT sw_sp")
 
     def event(
         self,
@@ -243,7 +306,7 @@ class Tx:
                     _spool_queued(ev, source=self._spool_source)
                 return [None for _ in self._queued]
             translated = translate_db_error(exc)
-            if translated is not None:
+            if translated is not None and translated is not exc:
                 raise translated from exc
             raise
 
@@ -269,7 +332,7 @@ class Tx:
                             reason=str(getattr(exc, "sqlstate", None) or type(exc).__name__),
                         ) from exc
                     translated = translate_db_error(exc)
-                    if translated is not None:
+                    if translated is not None and translated is not exc:
                         raise translated from exc
                     raise
                 continue
