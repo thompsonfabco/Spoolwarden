@@ -32,6 +32,7 @@ strings/** text eol=lf
 web-shared/** text eol=lf
 tests/allowlists/** text eol=lf
 android/app/src/main/java/**/ui/theme/SpoolwardenTokens.kt text eol=lf
+android/app/src/main/java/**/ui/settings/SecurityTable.kt text eol=lf
 android/app/src/main/res/values/strings.xml text eol=lf
 android/app/src/main/res/values*/sw_window.xml text eol=lf
 android/app/src/main/res/drawable/sw_*.xml text eol=lf

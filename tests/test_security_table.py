@@ -218,7 +218,7 @@ def typed(row, name):
     v = row.get(name)
     if v is None:
         return None
-    if row["kind"] == "int":
+    if row["kind"] == "int" and name in ("default", "min", "max", "off", "lowers"):
         return v if name == "lowers" and v == "nonzero" else int(v)
     if row["kind"] == "bool" and name in ("default", "lowers"):
         return {"true": True, "false": False}[v]
