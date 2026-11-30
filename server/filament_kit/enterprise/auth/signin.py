@@ -2045,7 +2045,9 @@ def create_pkce_handoff(
     from .. import sessions as ent_sessions
 
     # the federated code carries what the sign-in proved (method, amr, the provider's acr, time, logout binding);
-    # api.pkce_put_federated sets its assurance itself (aal 1), so a caller's aal or mfa flag never reaches it
+    # api.pkce_put_federated sets its assurance itself (policy.federated_aal: aal 2 only for an asserted multi-factor
+    # sign-in, i.e. amr holds `mfa`, or methods of two factor classes, or the acr is in `sso.mfa_contexts`; else 1),
+    # so a caller's aal or mfa flag never reaches it
     fed_kw = {k: v for k, v in kw.items() if k in _FEDERATED_PKCE_KEYS}
     try:
         return ent_sessions.create_federated_pkce_code(

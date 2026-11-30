@@ -142,7 +142,10 @@ def _mint_session(
     - Local accounts mint via `helper_client.call("enterprise_session_create_local", ...)` (root helper runs
       `auth.session_mint` and seals browser sessions at `aal >= 2` only).
     - Federated accounts (`ldap`, `saml`, `oidc`, `scim`) mint via `repos.sessions.mint_federated`
-      (`api.session_from_federated`, which enforces `aal = 1`, `phishing_resistant = False`, and bounded `auth_time`).
+      (`api.session_from_federated`, which sets the aal by `policy.federated_aal`: 2 only for an asserted
+      multi-factor sign-in, that is amr `mfa`, or amr methods from two distinct factor classes, or an acr listed in
+      policy `sso.mfa_contexts`; otherwise 1, and LDAP always 1. It forces `phishing_resistant = False` and bounds
+      `auth_time`).
     """
     _ = aal, phishing_resistant, seal  # DB/helper enforces exact assurance & browser-only AAL-2 sealing
     if kind not in ("browser", "client"):
