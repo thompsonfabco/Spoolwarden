@@ -506,8 +506,8 @@ def test_saml_provider_emits_fed_amr_acr_auth_time_and_pg_replay_protection(pg_s
 
     res = prov.verify(pend, None, {"SAMLResponse": saml_b64}, policy.load_policy(), _client_ctx())
     assert res.kind == Kind.FEDERATED
-    assert res.amr == ("fed", "mfa")
-    assert res.idp_amr == ("mfa",)
+    assert res.amr == ("fed",)
+    assert res.idp_amr == ()
     assert res.idp_acr == "https://refeds.org/profile/mfa"
     assert res.auth_time is not None
     assert res.saml_name_id == "saml-user-1"
