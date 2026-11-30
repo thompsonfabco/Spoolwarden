@@ -1543,7 +1543,8 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         _carry_root_mfa(kept_root_mfa)
         _carry_enterprise_db(kept_enterprise_db)
         _revoke_sessions()
-        _audit_restore(audit_before)        # before the services start: to the SIEM that was set before
+        if ent_dump is None:                # before the services start: to the SIEM that was set before
+            _audit_restore(audit_before)
         if kept_password is not None:       # the folder swap took it away with the old etc/: put the same bytes back
             try:
                 _put_password_file(kept_password)
@@ -1598,8 +1599,12 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). "
                     "Finish or abandon with: sudo spoolwarden enterprise db restore --resume (or --abandon)")
                 return 1
+            # the policy in force now is the restored database's: compared with it, before the Hub starts again
+            _audit_restore(audit_before)
             if not _no_systemd() and hub_start_units:
                 run(["systemctl", "start", *hub_start_units])
+        elif ent_dump is not None:      # no database restored: the state the files put in place
+            _audit_restore(audit_before)
         if not _no_systemd():          # they started under the apply, perhaps before their files were theirs
             from . import apply
             services = sorted({f for n in m.modules if n in modules.MODULES for u in modules.MODULES[n].units
