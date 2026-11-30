@@ -401,6 +401,25 @@ class _PooledConnector:
         self._pool: Any = None
         self._closed = False
         self.self_check_info: SelfCheckInfo | None = None
+        self._checkout = threading.local()
+
+    def _check_checkout(self, conn: Any) -> None:
+        """The pool's check on every checkout, in the caller's thread: the liveness round trip also reads
+        `restore_state.restore_pending`, whose row (kept by an abandoned disaster restore without the host file)
+        closes the store as the start-up self-check does. Noted here, raised by `connection()`: a raising check only
+        makes the pool try other connections until it times out."""
+        prev = conn.autocommit
+        if not prev:
+            conn.autocommit = True
+        try:
+            row = conn.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1").fetchone()
+        finally:
+            if not prev:
+                try:
+                    conn.autocommit = False
+                except Exception:
+                    pass
+        self._checkout.pending = (str(row[0] or ""), str(row[1] or "unknown")) if row is not None else None
 
     def open(self) -> SelfCheckInfo:
         check_restore_pending_file()
@@ -436,7 +455,7 @@ class _PooledConnector:
             timeout=self._spec.timeout,
             max_idle=self._spec.max_idle,
             max_lifetime=self._spec.max_lifetime,
-            check=psycopg_pool.ConnectionPool.check_connection,
+            check=self._check_checkout,
             configure=lambda conn: run_self_check(conn, self._cfg, self._role_key),
             open=False,
         )
@@ -463,8 +482,17 @@ class _PooledConnector:
         if self._closed or self._pool is None:
             raise StoreUnavailable("connection pool is closed", reason="pool_closed")
         check_restore_pending_file()
+        self._checkout.pending = None
         try:
             with self._pool.connection(timeout=self._spec.timeout) as conn:
+                pending = getattr(self._checkout, "pending", None)
+                if pending is not None:
+                    raise RestorePendingError(
+                        f"a restore has not finished (step: {pending[1]}): "
+                        "sudo spoolwarden enterprise db restore --resume (or --abandon)",
+                        step=pending[1],
+                        restore_id=pending[0],
+                    )
                 yield conn
         except Exception as exc:
             translated = translate_db_error(exc)
@@ -521,7 +549,29 @@ class _OnDemandConnector:
         check_restore_pending_file()
 
         if self._conn is not None and not getattr(self._conn, "closed", False):
-            return self._conn
+            # a reused connection passed its self-check before any restore began: the row is read again
+            conn = self._conn
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT restore_id, step FROM restore_state.restore_pending LIMIT 1")
+                    row = cur.fetchone()
+                conn.rollback()
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+                row = None
+            else:
+                if row is not None:
+                    raise RestorePendingError(
+                        f"a restore has not finished (step: {row[1] or 'unknown'}): "
+                        "sudo spoolwarden enterprise db restore --resume (or --abandon)",
+                        step=str(row[1] or "unknown"),
+                        restore_id=str(row[0] or ""),
+                    )
+                return conn
 
         if self._conn is not None:
             try:

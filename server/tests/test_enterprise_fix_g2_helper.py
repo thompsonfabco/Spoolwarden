@@ -650,6 +650,25 @@ def test_a7_restore_job_needs_the_code_even_with_an_administrator_session():
     assert e.value.extra.get("field") == "code"
 
 
+def test_rf002_a_restore_job_needs_the_administrator_role_not_only_backups_rw():
+    """A restore puts back the Enterprise database: a role with system.backups RW, a sealed session and the code
+    is still refused unless it is the administrator."""
+    from filament_kit.enterprise import rbac
+
+    rbac.create_role("backupop", "Backup operator", {}, {"system.backups": rbac.RW})
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("ops", "backupop", password="Kx9-quartz-meadow-2026")
+    _multiuser()
+    tok = _sealed("ops", "Kx9-quartz-meadow-2026")
+    with pytest.raises(setup_helper.Refused) as e:
+        setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE,
+                              "client": "loopback"})
+    assert e.value.status == 403
+    # a backup the same role may still take
+    assert setup_helper._access({"op": "job", "name": "backup", "enterprise_session": tok, "code": CODE,
+                                 "client": "loopback"}) is None
+
+
 def test_i4_setup_code_use_is_an_alert_type_on_by_default():
     from filament_kit import alerts, alerts_api
     assert alerts.type_of("auth.setup_code_used") == "setup_code"

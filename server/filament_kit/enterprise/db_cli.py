@@ -67,6 +67,9 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
                         help="path to the database dump file (omit with --resume or --abandon)")
     db_res.add_argument("--allow-wider", action="store_true",
                         help="skip never-wider account, credential and service-account rules (policy and roles stay carried)")
+    db_res.add_argument("--disaster", action="store_true",
+                        help="disaster mode: do not read the live database; the dump's state stands, every service-account "
+                             "key and the SCIM token are invalidated, no pre-restore dump is taken")
     db_res_grp = db_res.add_mutually_exclusive_group()
     db_res_grp.add_argument("--resume", action="store_true",
                             help="resume an interrupted restore from its last safe step")
@@ -338,11 +341,16 @@ def _cmd_db_restore(
     allow_wider = bool(getattr(args, "allow_wider", False))
     resume = bool(getattr(args, "resume", False))
     abandon = bool(getattr(args, "abandon", False))
+    disaster = bool(getattr(args, "disaster", False))
     yes = bool(getattr(args, "yes", False))
 
     if allow_wider and abandon:
         output.error("--allow-wider cannot be combined with --abandon.",
                      "use --abandon alone to roll back an interrupted restore.")
+        return output.USAGE
+    if disaster and (allow_wider or resume or abandon):
+        output.error("--disaster applies to a fresh restore only and cannot be combined with --allow-wider.",
+                     "see: spoolwarden enterprise db restore -h")
         return output.USAGE
     if not resume and not abandon and not dump_arg:
         output.error("give a database dump file, or pass --resume or --abandon.",
@@ -355,6 +363,26 @@ def _cmd_db_restore(
         return 1
 
     wider_rows: tuple[str, ...] | None = None
+    if resume:
+        # an unfinished restore started with --allow-wider resumes only with it, after the list is shown again,
+        # drilled on the dump that restore saved (not on any file given here)
+        try:
+            pending = restore.pending_marker()
+        except StoreError as exc:
+            return _handle_store_error(exc, err_line=err_line)
+        if pending is not None and pending["allow_wider"] and not allow_wider:
+            err_line("this restore was started with --allow-wider: resume it with --allow-wider, "
+                     "which lists again what would come back")
+            return 1
+        if allow_wider:
+            if pending is None:
+                err_line("no unfinished restore to resume")
+                return 1
+            dump_path = Path(pending["dump_path"])
+            try:
+                resume_live = restore.resume_live_state(pending)
+            except StoreError as exc:
+                return _handle_store_error(exc, err_line=err_line)
     if abandon:
         question = "Abandon the interrupted Enterprise database restore and roll back to the pre-restore state?"
         doing = "abandoning the Enterprise database restore"
@@ -367,7 +395,10 @@ def _cmd_db_restore(
             output.error("--allow-wider needs the database dump file, to list what would come back.",
                          "see: spoolwarden enterprise db restore -h")
             return output.USAGE
-        preview, wider_rows = drill.never_wider_preview(dump_path)
+        if resume:
+            preview, wider_rows = drill.never_wider_preview(dump_path, live_state_xml=resume_live, resuming=True)
+        else:
+            preview, wider_rows = drill.never_wider_preview(dump_path)
         if not preview.ok:
             err_line(f"the --allow-wider preview drill failed ({preview.reason}); nothing was changed")
             return 1
@@ -381,10 +412,22 @@ def _cmd_db_restore(
             "Restore the Enterprise database WITH --allow-wider? Accounts, credentials and service accounts "
             "deleted or revoked since the backup may return (live policy and roles are still carried)."
         )
-        doing = "restoring the Enterprise database with --allow-wider"
+        doing = ("resuming the Enterprise database restore with --allow-wider" if resume
+                 else "restoring the Enterprise database with --allow-wider")
     elif resume:
         question = "Resume the interrupted Enterprise database restore?"
         doing = "resuming the Enterprise database restore"
+    elif disaster:
+        output.out("Disaster mode does not read the live database. It skips:")
+        output.out("  the never-wider rules: accounts, credentials, service accounts, roles and policy come back as "
+                   "the backup has them")
+        output.out("  the pre-restore dump: there is no way back to the database as it is now")
+        output.out("  every service-account key and the SCIM token: they are invalidated and must be issued again")
+        question = (
+            f"Restore the Enterprise database from {dump_path} in DISASTER MODE? "
+            "All active sessions will end and nothing of the live database is kept."
+        )
+        doing = "restoring the Enterprise database in disaster mode"
     else:
         question = (
             f"Restore the Enterprise database from {dump_path}? "
@@ -398,10 +441,11 @@ def _cmd_db_restore(
 
     try:
         res = restore.run(
-            dump_path,
+            None if resume else dump_path,
             allow_wider=allow_wider,
             resume=resume,
             abandon=abandon,
+            disaster=disaster,
         )
     except (StoreError, ValueError, OSError) as exc:
         return _handle_store_error(exc, err_line=err_line)

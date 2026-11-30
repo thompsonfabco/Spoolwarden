@@ -1440,7 +1440,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         except BackupError as e:
             out(f"error: {e}. Nothing was changed.")
             return 1
-        why = refusal(m)
+        why = refusal(m) or bio.enterprise_restore_unfinished("enterprise" in _modules_here())
         if why:
             out(f"error: {why}. Nothing was changed.")
             return 1

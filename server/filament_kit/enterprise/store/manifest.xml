@@ -32,7 +32,7 @@
     <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
   </table>
 
-  <table schema="ops" name="process" template="ops" backup="data">
+  <table schema="ops" name="process" template="ops" backup="schema-only">
     <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
   </table>
 
@@ -44,11 +44,11 @@
     <policy name="process_role_mint_select" command="select" roles="sw_mint" using="true"/>
   </table>
 
-  <table schema="ops" name="task" template="ops" backup="data">
+  <table schema="ops" name="task" template="ops" backup="schema-only">
     <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
   </table>
 
-  <table schema="ops" name="task_grant" template="ops" backup="data">
+  <table schema="ops" name="task_grant" template="ops" backup="schema-only">
     <read role="owner service_r service_w web_r helper_r helper_w backup" access="direct"/>
     <definer role="sw_ctx" ops="select"/>
   </table>
@@ -119,7 +119,7 @@
     <definer role="sw_ctx" ops="select"/>
   </table>
 
-  <table schema="policy" name="function" template="config" backup="data">
+  <table schema="policy" name="function" template="config" backup="schema-only">
     <write role="helper_w" access="direct" ops="select"/>
     <read role="service_r" access="views" levels="self" consistency="fresh"/>
     <read role="web_r" access="views" levels="self" consistency="fresh"/>
@@ -173,7 +173,7 @@
     <task name="ldap_sync" ops="select insert update"/>
   </table>
 
-  <table schema="identity" name="credential_type" template="config" backup="data">
+  <table schema="identity" name="credential_type" template="config" backup="schema-only">
     <write role="helper_w" access="direct" ops="select"/>
     <read role="service_r" access="views" levels="self" consistency="fresh"/>
     <read role="helper_r" access="direct"/>
@@ -413,7 +413,7 @@
   </table>
 
   <!-- ================================================================ audit (8 tables) -->
-  <table schema="audit" name="kind" template="config" backup="data">
+  <table schema="audit" name="kind" template="config" backup="schema-only">
     <read role="service_r" access="views" levels="self" consistency="fresh"/>
     <read role="helper_r" access="direct"/>
     <definer role="sw_api" ops="select"/>

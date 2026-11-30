@@ -2013,6 +2013,9 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
     if op == "session_seals_drop" and req.get("all") is True:
         return True
+    # a restore puts back the Enterprise database (accounts, roles, credentials, the audit trail): administrators only
+    if op == "job" and req.get("name") == "restore":
+        return True
     if op in (
         "enterprise_sessions_revoke_all",
         "enterprise_ldap_sync_op",

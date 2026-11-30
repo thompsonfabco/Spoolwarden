@@ -888,3 +888,21 @@ def enterprise_restore(dump_path: Path):
     """Run the 6-step crash-safe Enterprise PostgreSQL restore on `dump_path`."""
     from .enterprise.store import restore as pg_restore
     return pg_restore.run(dump_path)
+
+
+def enterprise_restore_unfinished(module_on: bool) -> str:
+    """Why a zip restore waits for an unfinished Enterprise database restore ('' when there is none): swapping etc/
+    would drop its marker, and a new restore would then measure never-wider against half-restored data. The marker
+    file is read whatever the modules (an unreadable path counts as present); the database row only with the module
+    on and database.xml present (nothing else opens the store)."""
+    from .enterprise.store import conninfo
+    if conninfo.read_restore_pending_file() is not None:
+        return ("an Enterprise database restore has not finished: sudo spoolwarden enterprise db restore --resume "
+                "(or --abandon)")
+    if not module_on or not is_file(conninfo.database_xml_path()):
+        return ""
+    from .enterprise.store import restore as pg_restore
+    if pg_restore.restore_pending_row() is True:
+        return ("an Enterprise database restore has not finished (the database still marks it): "
+                "sudo spoolwarden enterprise db restore --abandon, then restore the database again")
+    return ""

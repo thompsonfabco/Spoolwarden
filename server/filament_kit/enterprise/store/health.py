@@ -119,8 +119,10 @@ def _read_database_xml() -> dict[str, Any]:
 
 def _restore_pending_file_step() -> str | None:
     """Return the restore step if `/etc/filament-kit/enterprise/restore-pending.xml` exists."""
+    from . import conninfo
+
     path = _restore_pending_path()
-    if not path.exists():
+    if conninfo.read_restore_pending_file(path) is None:     # only "no such file" is absent (an unreadable path is not)
         return None
     try:
         root = DET.fromstring(path.read_bytes())
