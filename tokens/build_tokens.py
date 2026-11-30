@@ -527,13 +527,14 @@ def load_security(path):
 
 
 def security_value(row, name):
-    """default, min, max, off: a number for an int row, true or false for a bool default, else the text."""
+    """default, min, max, off, lowers: a number for an int row, true or false for a bool default or lowers, else the text.
+    An int row's lowers may be "nonzero" (any value but 0 weakens protection), which stays text."""
     v = row.get(name)
     if v is None:
         return None
     if row["kind"] == "int":
-        return int(v)
-    if row["kind"] == "bool" and name == "default":
+        return v if name == "lowers" and v == "nonzero" else int(v)
+    if row["kind"] == "bool" and name in ("default", "lowers"):
         return v == "true"
     return v
 
@@ -546,7 +547,7 @@ def generate_security_js(rows, strings):
         for name in SECURITY_ATTRS:
             if name not in row:
                 continue
-            if name in ("default", "min", "max", "off"):
+            if name in ("default", "min", "max", "off", "lowers"):
                 value = security_value(row, name)
             elif name == "where":
                 value = row[name].split()
@@ -579,7 +580,7 @@ def generate_security_kt(rows, strings):
     for name, values in enums:
         lines.append(f"internal enum class {name} {{ None, " + ", ".join(kt_enum_name(v) for v in values) + " }")
     lines += ["", "/** One row of the Security settings. A value that does not apply is null; lowersAt is 1 or 0 for an on/off row,",
-              " *  else the number that weakens protection. A catalogue id is 0 while its key is not in en.json. */",
+              " *  else the number that weakens protection, or -1 when any value but 0 does. A catalogue id is 0 while its key is not in en.json. */",
               "internal class SecurityRow(",
               "    val id: SecurityId, val key: String, val kind: SecurityKind, val group: SecurityGroup,",
               "    val defaultOn: Boolean?, val defaultNumber: Int?, val min: Int?, val max: Int?, val off: Int?, val lowersAt: Int?,",
@@ -595,8 +596,8 @@ def generate_security_kt(rows, strings):
         def num(name):
             v = security_value(row, name)
             return str(v) if isinstance(v, int) and not isinstance(v, bool) else "null"
-        lowers = row.get("lowers")
-        lowers_at = "null" if lowers is None else "0" if lowers in ("false", "0") else "1"
+        lowers = security_value(row, "lowers")
+        lowers_at = "null" if lowers is None else "-1" if lowers == "nonzero" else str(int(lowers))
         where = row.get("where", "").split()
         default_on = security_value(row, "default") if row["kind"] == "bool" else None
         lines.append(

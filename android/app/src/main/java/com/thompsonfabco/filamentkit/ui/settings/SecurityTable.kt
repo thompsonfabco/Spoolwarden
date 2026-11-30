@@ -9,7 +9,7 @@ internal enum class SecurityEffect { None, Restart, Apply }
 internal enum class SecurityModule { None, Enterprise, Web }
 
 /** One row of the Security settings. A value that does not apply is null; lowersAt is 1 or 0 for an on/off row,
- *  else the number that weakens protection. A catalogue id is 0 while its key is not in en.json. */
+ *  else the number that weakens protection, or -1 when any value but 0 does. A catalogue id is 0 while its key is not in en.json. */
 internal class SecurityRow(
     val id: SecurityId, val key: String, val kind: SecurityKind, val group: SecurityGroup,
     val defaultOn: Boolean?, val defaultNumber: Int?, val min: Int?, val max: Int?, val off: Int?, val lowersAt: Int?,
@@ -29,7 +29,7 @@ internal val SECURITY_TABLE: List<SecurityRow> = listOf(
     SecurityRow(SecurityId.PrivateOnly, "security.private_only", SecurityKind.Bool, SecurityGroup.Reach, true, null, null, null, null, 0, 0, 0, 0, SecurityEffect.Apply, SecurityModule.None, "", false, false, false, false),
     SecurityRow(SecurityId.Mdns, "security.mdns", SecurityKind.Bool, SecurityGroup.Reach, true, null, null, null, null, null, 0, 0, 0, SecurityEffect.Apply, SecurityModule.None, "", false, false, false, false),
     SecurityRow(SecurityId.SpoolmanAllow, "spoolman.allow", SecurityKind.List, SecurityGroup.Reach, null, null, null, null, null, null, R.string.settings_security_spoolman_allow_label, R.string.settings_security_spoolman_allow_explain, 0, SecurityEffect.Apply, SecurityModule.None, "", true, false, false, false),
-    SecurityRow(SecurityId.DeviceIdleDays, "security.device_idle_days", SecurityKind.Int, SecurityGroup.Devices, null, 0, 7, 730, 0, 1, 0, 0, 0, SecurityEffect.None, SecurityModule.None, "allow_legacy_device_tokens", false, false, false, false),
+    SecurityRow(SecurityId.DeviceIdleDays, "security.device_idle_days", SecurityKind.Int, SecurityGroup.Devices, null, 0, 7, 730, 0, -1, 0, 0, 0, SecurityEffect.None, SecurityModule.None, "allow_legacy_device_tokens", false, false, false, false),
     SecurityRow(SecurityId.PublicChanges, "web.printer_changes", SecurityKind.Bool, SecurityGroup.Web, false, null, null, null, null, 1, R.string.settings_security_public_changes_label, R.string.settings_security_public_changes_explain, 0, SecurityEffect.None, SecurityModule.Web, "", true, false, false, false),
     SecurityRow(SecurityId.Passphrase, "op:passphrase_set", SecurityKind.Action, SecurityGroup.Web, null, null, null, null, null, null, R.string.settings_security_passphrase_label, R.string.settings_security_passphrase_explain, 0, SecurityEffect.None, SecurityModule.Web, "", true, false, false, false),
     SecurityRow(SecurityId.PassphraseRequired, "security.passphrase_required", SecurityKind.Bool, SecurityGroup.Web, true, null, null, null, null, 0, 0, 0, 0, SecurityEffect.None, SecurityModule.Web, "", false, false, false, false),
