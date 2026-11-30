@@ -45,17 +45,21 @@ def routes(page) -> list[tuple]:
         client = (q.get("client") or "").strip()[:80]
         hide_enterprise_audit = False
         anonymous_check = False
+        decision = None
         user = getattr(request.state, "enterprise_user", None)
         principal = getattr(request.state, "principal", None)
         from .. import enterprise
 
         # F-016, F-076: security events only for the audit right, whatever the toggles, as on the activity feed: a
-        # signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code
+        # signed-in user whose role holds enterprise.audit read, or with no user the page unlocked with the code. A
+        # verified caller's feed is read in that caller's own database context (v_auditor.event or v_self.event)
         if enterprise.is_enabled():
+            who = audit_read.hub_caller(request)
             if user is not None:
-                hide_enterprise_audit = not await anyio.to_thread.run_sync(audit_read.may_read, user)
+                decision = await anyio.to_thread.run_sync(lambda: audit_read.decide(user, caller=who))
+                hide_enterprise_audit = not decision.allowed
             elif principal is not None and getattr(principal, "type", None) == "setup_code":
-                hide_enterprise_audit = False
+                decision = audit_read.decide(None, unlocked=True, caller=who)
             else:
                 anonymous_check = True
 
@@ -64,7 +68,8 @@ def routes(page) -> list[tuple]:
                                             kinds=q.get("kinds") or None, limit=number(q, "limit") or events.LIMIT_DEFAULT,
                                             alert=q.get("alert", "").lower() in ("1", "true", "yes"),
                                             callers=[f"client:{client}"] if client else [],
-                                            audit=audit_read.token("alerts-feed"))   # decided after, then stripped
+                                            # no verified caller: decided after, then stripped
+                                            audit=decision if decision is not None else audit_read.token("alerts-feed"))
         res = await anyio.to_thread.run_sync(run)
         if anonymous_check and isinstance(res, dict) and any(
             audit_read.hidden((ev or {}).get("kind")) for ev in [*(res.get("events") or ()), *(res.get("conditions") or ())]

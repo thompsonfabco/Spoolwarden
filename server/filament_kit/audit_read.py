@@ -69,6 +69,12 @@ def strip(res):
 # caller passes `audit=`: a Decision from `decide` (request handlers: it applies may_read), or a named token from
 # `token` for a reader with no caller to decide for. Nothing else decides it: not the request, the thread or the
 # process; a read moved to another thread or executor without `audit` hides them too.
+#
+# With the Enterprise module on, a Decision carries the caller's verified context (`caller`, a Caller): the store's
+# feed reads open that context in the database (ctx.begin_user, begin_service_account, begin_setup_code or
+# begin_device) for every read, so the database's views decide too (v_auditor.event at auditor level, else
+# v_self.event). The service's own task contexts are only for the named internal readers and for a request that has
+# no verified caller at all.
 
 _ISSUED = object()
 
@@ -85,13 +91,40 @@ INTERNAL_READERS: dict[str, str] = {
 }
 
 
+CALLER_KINDS = ("user", "service_account", "setup_code", "device")
+
+
+class Caller:
+    """The verified context a request's feed reads open: `kind` of CALLER_KINDS and its proof (the raw session token,
+    the raw `fka_` token with the client address, the setup-code grant, or the device kind's policy key). Kept in the
+    request's own memory for that request; every read verifies it again in the database."""
+
+    __slots__ = ("kind", "proof", "ip")
+
+    def __init__(self, kind: str, proof: str, ip: str | None = None):
+        if kind not in CALLER_KINDS:
+            raise ValueError(f"{kind!r} is not a caller kind")
+        self.kind, self.proof, self.ip = kind, str(proof or ""), ip
+
+    def __repr__(self) -> str:                  # the proof is a secret: never in a log line
+        return f"Caller({self.kind!r})"
+
+
+def caller(kind: str, proof: str | None, ip: str | None = None) -> Caller | None:
+    """A Caller, or None when there is no proof to open it with."""
+    if not isinstance(proof, str) or not proof:
+        return None
+    return Caller(kind, proof, ip)
+
+
 class Decision:
     """An audit decision for one caller: made only by `decide`."""
 
-    __slots__ = ("allowed", "_mark")
+    __slots__ = ("allowed", "_mark", "caller")
 
-    def __init__(self, allowed: bool, mark):
+    def __init__(self, allowed: bool, mark, caller: Caller | None = None):
         self.allowed, self._mark = bool(allowed), mark
+        self.caller = caller if isinstance(caller, Caller) else None
 
 
 class Token:
@@ -103,10 +136,32 @@ class Token:
         self.name, self._mark = name, mark
 
 
-def decide(user: dict | None, *, unlocked: bool = False, module_on: bool = True) -> Decision:
+def decide(user: dict | None, *, unlocked: bool = False, module_on: bool = True,
+           caller: Caller | None = None) -> Decision:
     """The decision a request handler passes as `audit=`: with the Enterprise module off everything is shown (as
-    before); else may_read."""
-    return Decision((not module_on) or may_read(user, unlocked=unlocked), _ISSUED)
+    before); else may_read, and the store reads in `caller`'s verified context."""
+    if not module_on:
+        return Decision(True, _ISSUED)
+    return Decision(may_read(user, unlocked=unlocked), _ISSUED, caller)
+
+
+def caller_of(audit) -> Caller | None:
+    """The verified caller a store read was given with its decision (None: a token, or no caller)."""
+    if isinstance(audit, Decision) and audit._mark is _ISSUED:
+        return audit.caller
+    return None
+
+
+def hub_caller(request) -> Caller | None:
+    """The Hub page request's verified caller: the signed-in user's session, else this request's setup-code grant
+    (the page unlocked with the code); None when it has neither."""
+    state = getattr(request, "state", None)
+    if state is None:
+        return None
+    if getattr(state, "enterprise_user", None) is not None:
+        from .enterprise import sessions
+        return caller("user", request.cookies.get(sessions.SESSION_COOKIE, ""))
+    return caller("setup_code", getattr(state, "setup_code_grant_ref", None))
 
 
 def token(name: str) -> Token:
