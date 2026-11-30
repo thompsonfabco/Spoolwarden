@@ -389,6 +389,11 @@ def test_web_app_hub_admin_approval_r5_relay_uses_sw_web_r(monkeypatch):
             return {"user": {"id": "usr_admin01", "username": "boss"}, "role": "administrator"}
         if path == "/api/auth/logout":
             return {"logged_out": True}
+        if path == "/api/auth/approver":
+            # the Hub's answer (POST /api/auth/approver -> the root helper's enterprise_approver_check): the
+            # administrator holds devices.paired RW and every permission of the web unit's role; others do not
+            uid = json.loads(req.data.decode("utf-8")).get("user_id")
+            return {"approver": uid == "usr_admin01"}
         raise AssertionError(path)
 
     monkeypatch.setattr(slots, "_http_json", fake_http)
@@ -407,6 +412,7 @@ def test_web_app_hub_admin_approval_r5_relay_uses_sw_web_r(monkeypatch):
         ("POST", "/api/auth/login"),
         ("POST", "/api/auth/mfa/verify"),
         ("GET", "/api/auth/me"),
+        ("POST", "/api/auth/approver"),
         ("POST", "/api/auth/logout"),
     ]
 
