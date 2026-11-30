@@ -884,9 +884,13 @@ def enterprise_dump_manifest_bytes(manifest) -> bytes:
     return ET.tostring(el, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
-def enterprise_restore(dump_path: Path):
-    """Run the 6-step crash-safe Enterprise PostgreSQL restore on `dump_path`."""
+def enterprise_restore(dump_path: Path, *, check_only: bool = False):
+    """Run the 6-step crash-safe Enterprise PostgreSQL restore on `dump_path`. With `check_only`, change nothing and
+    return why the last-administrator rule would refuse it ("" when it would not), for the zip restore to decide
+    before it swaps any file in."""
     from .enterprise.store import restore as pg_restore
+    if check_only:
+        return pg_restore.last_admin_refusal(dump_path)
     return pg_restore.run(dump_path)
 
 
@@ -900,7 +904,8 @@ def enterprise_restore_next_step() -> str:
                 "(or --abandon)")
     return ("The Enterprise database was not changed (the files of the backup are in place). Fix the cause above, "
             "then restore the database from a dump: sudo spoolwarden enterprise db restore FILE "
-            "(or with --disaster when the live database cannot be read)")
+            "(on the command line only: with --disaster when the live database cannot be read or the restore would "
+            "leave no administrator who can sign in)")
 
 
 def enterprise_restore_unfinished(module_on: bool) -> str:

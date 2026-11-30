@@ -1441,6 +1441,14 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
             out(f"error: {e}. Nothing was changed.")
             return 1
         why = refusal(m) or bio.enterprise_restore_unfinished("enterprise" in _modules_here())
+        if not why and m.enterprise_db is not None and "enterprise" in _modules_here():
+            # the last-administrator rule is decided before any file is swapped in (the database step comes last)
+            try:
+                with bio.open_zip(work_zip) as zf:
+                    bio.extract_member(zf, "enterprise/spoolwarden.dump", dec_dir / "check.dump")
+                why = bio.enterprise_restore(dec_dir / "check.dump", check_only=True)
+            except Exception as e:  # noqa: BLE001 - undecided here: the database step decides, before it changes it
+                log.warning("restore: the Enterprise database could not be checked first (%s)", type(e).__name__)
         if why:
             out(f"error: {why}. Nothing was changed.")
             return 1
