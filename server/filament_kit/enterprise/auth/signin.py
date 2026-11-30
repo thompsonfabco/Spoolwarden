@@ -2629,9 +2629,10 @@ def step_up_requirement(
 ) -> dict[str, Any] | None:
     """Return a 403 `step_up_required` challenge dict if `principal` lacks required AAL or freshness, else None.
 
-    A directory or SSO account cannot step up at the Hub: its session is aal 1 (an identity provider's acr and amr are
-    recorded, never counted), and freshness comes from signing in again at the provider. Short of a floor it gets
-    `step_up_unavailable`, unless policy `step_up.directory_exempt` lifts the floors for non-local accounts."""
+    A directory or SSO account cannot step up at the Hub: its assurance is what its sign-in carried (an identity
+    provider's multi-factor amr or a policy `sso.mfa_contexts` acr gives aal 2; an LDAP password is aal 1), and
+    freshness comes from signing in again at the provider. Short of a floor it gets `step_up_unavailable`, unless
+    policy `step_up.directory_exempt` lifts the floors for non-local accounts."""
     if principal.type != "user":
         return None
     if not isinstance(policy, dict):
