@@ -44,16 +44,9 @@ def _strip_ctrl(val: str | None) -> str:
 
 
 def _clean_ip(raw: str | None) -> str | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    try:
-        addr = ipaddress.ip_address(text.split("%", 1)[0])
-    except ValueError:
-        return None
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    return str(addr)
+    from .auth.types import inet_or_none
+
+    return inet_or_none(raw)
 
 
 def _utc(dt_val: datetime) -> datetime:

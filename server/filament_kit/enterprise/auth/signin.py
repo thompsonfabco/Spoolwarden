@@ -1657,7 +1657,7 @@ def exchange_pkce(
                 verifier_s256=verifier_s256,
                 redirect_uri=redirect_uri,
                 token_hash=token_hash,
-                client_ip=client.client_ip or None,
+                client_ip=client.address,
                 user_agent=client.user_agent,
             )
 

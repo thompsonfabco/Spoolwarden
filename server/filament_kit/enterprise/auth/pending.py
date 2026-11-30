@@ -102,7 +102,7 @@ def create(
         user_id=user_id,
         client_kind=client.kind,
         client_type=client.client_type,
-        client_ip=client.client_ip or None,
+        client_ip=client.address,
         network=client.network,
         pkce_challenge=pkce_challenge,
         redirect_uri=redirect_uri,
