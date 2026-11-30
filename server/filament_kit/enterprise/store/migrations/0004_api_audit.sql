@@ -115,6 +115,11 @@ BEGIN
     RAISE EXCEPTION 'bad actor' USING ERRCODE = '22023';
   END IF;
 
+  -- an actor type is one lower-case word, so 'CLI', 'cli ' or 'Cli' cannot pass for a different one
+  IF p_actor[1] !~ '^[a-z][a-z_]{0,31}$' THEN
+    RAISE EXCEPTION 'bad actor' USING ERRCODE = '22023';
+  END IF;
+
   IF p_actor[1] = 'cli' AND NOT v_helper THEN
     RAISE EXCEPTION 'actor not permitted for this writer' USING ERRCODE = '42501';
   END IF;
