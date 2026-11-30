@@ -79,9 +79,13 @@ class SiemError(RuntimeError):
     """Raised when synchronous SIEM delivery or configuration fails."""
 
 
+class CursorUnreadable(SiemError):
+    """The cursor kept in the database could not be read: not the same as "no cursor", so nothing may act on it."""
+
+
 def dropped_count() -> int:
     """The number of events the SIEM never got (each reported by a `siem.gap` event), kept in the cursor."""
-    return _load_cursor()["gaps"]
+    return _load_cursor(strict=False)["gaps"]
 
 
 def _int(v, default: int | None = 0) -> int | None:
@@ -120,7 +124,11 @@ def _empty_cursor() -> dict:
     }
 
 
-def _load_cursor() -> dict:
+def _load_cursor(*, strict: bool = True) -> dict:
+    """The forwarding cursor. A database cursor that cannot be read raises CursorUnreadable: read as "no cursor" it
+    would start forwarding over (or, switching on, skip what was written while it was off) without a `siem.gap`.
+    `strict=False` (the status views only) shows an empty cursor instead."""
+    global _cursor_error
     if _mem_cursor is not None:             # the cursor could not be saved: the position held in memory is newer
         return dict(_mem_cursor)
     if events._use_pg():
@@ -139,7 +147,10 @@ def _load_cursor() -> dict:
                         rows.append(rec)
         except Exception as exc:  # noqa: BLE001
             log.warning("SIEM cursor could not be read from database: %s", exc)
-            return _empty_cursor()
+            if not strict:
+                return _empty_cursor()
+            _cursor_error = f"cursor unreadable: {exc}"[:200]
+            raise CursorUnreadable(str(exc)) from exc
         if not rows:
             return _empty_cursor()
         # Use the most conservative (lowest) last_id across active targets so no target skips events.
@@ -626,7 +637,11 @@ def _pump(upto: int | None = None) -> bool:
         if cfg is None:
             return False
         store = events.store()
-        st = _load_cursor()
+        try:
+            st = _load_cursor()
+        except CursorUnreadable:             # not "no cursor": send nothing and report no gap; try again later
+            _retry_at = time.monotonic() + _POLL_S
+            return False
         top = store.last_id()
         _since_hint = None
         if st["last"] is None or st["last"] > top:   # no cursor (removed, damaged) or another store's: the last safe
@@ -704,7 +719,10 @@ def _maybe_anchor() -> None:
     ev = event_sink.emit_stored("siem.anchor", {"type": "hub", "id": "siem"},
                                 {"head_id": head["id"], "head_hash": head["hash"]}, actor=event_sink.HUB)
     with _PUMP_LOCK:
-        st = _load_cursor()
+        try:
+            st = _load_cursor()
+        except CursorUnreadable:             # the anchor event is sent; its place in the cursor waits for a read
+            return
         st["anchored"] = head["id"]
         st["anchored_at"] = datetime.now(timezone.utc)
         st["anchor_event"] = (ev or {}).get("id", 0)
@@ -956,7 +974,7 @@ def status() -> dict:
     pol = policy.load_policy()
     on = bool((pol.get("toggles") or {}).get("siem_forwarding", False))
     cfg = pol.get("siem") or {}
-    st = _load_cursor()
+    st = _load_cursor(strict=False)
     top = events.store().last_id()
     waiting = max(top - st["last"], 0) if (on and st["last"] is not None) else 0
     warnings = []
