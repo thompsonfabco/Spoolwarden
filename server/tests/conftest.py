@@ -31,6 +31,16 @@ from fk_pg import (  # noqa: E402, F401
     pg_store,
     pg_template_db,
 )
+from fk_lanes import is_browser_file  # noqa: E402
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    """Every test of a browser lane file (tools/testenv_plugin/fk_lanes.py) gets the browser_audit mark before `-m`
+    selects: the recipes run it on the browser workers, never in the big non-browser run."""
+    for item in items:
+        if is_browser_file(item.path.name):
+            item.add_marker(pytest.mark.browser_audit)
 
 
 @pytest.fixture(autouse=True)
