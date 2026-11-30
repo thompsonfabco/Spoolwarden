@@ -814,7 +814,8 @@ def refund_attempt(
             clear_this = bool(clear and (len(ids) == 1 or idx == 0))
             lockout_repo.attempt_refund(wtx, res_id, clear_key=clear_this)
         if clear and client:
-            lockout_repo.marker_delete_prefix(wtx, "delay:" + _addr_key(key, client))
+            # the one marker of this key on this address (a prefix delete is maintenance's)
+            lockout_repo.signin_address_delay_clear(wtx, "delay:" + _addr_key(key, client))
 
     if tx is not None:
         _run(tx)

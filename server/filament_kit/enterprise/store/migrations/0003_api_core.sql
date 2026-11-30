@@ -1233,7 +1233,6 @@ BEGIN
   RETURN v_own;
 END
 $$;
-REVOKE ALL ON FUNCTION api._account_own_keys(text) FROM PUBLIC;
 
 -- Attempt counters, named exactly or by an account-scoped prefix, go with their attempts (ON DELETE CASCADE). The
 -- built-in administrator may name any; a signed-in caller that may manage one account (ctx.may_manage,
@@ -1358,8 +1357,9 @@ BEGIN
 END
 $$;
 
--- One account's markers (known networks, delays, administrator delays), for a signed-in caller that may manage the
--- account (ctx.may_manage, enterprise.users), or maintenance. Any other prefix goes through api.marker_delete_prefix.
+-- One account's markers (known networks, delays, administrator delays), for a caller that may manage the account
+-- (ctx.may_manage, enterprise.users: an administrator-level setup code included), or maintenance. Any other prefix
+-- goes through api.marker_delete_prefix.
 CREATE FUNCTION api.account_markers_clear(p_user_id text)
 RETURNS integer
 LANGUAGE plpgsql
@@ -1374,7 +1374,7 @@ BEGIN
   END IF;
   IF NOT coalesce(
     (SELECT ctx.task()) = 'maintenance'
-    OR ((SELECT ctx.kind()) = 'user' AND (SELECT ctx.may_manage(p_user_id, 'enterprise.users'))),
+    OR (SELECT ctx.may_manage(p_user_id, 'enterprise.users')),
     false
   ) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
@@ -1408,6 +1408,29 @@ BEGIN
   END IF;
   DELETE FROM auth.network_marker m
    WHERE starts_with(m.key, 'adm_delay:' || p_user_id || ':' || p_address || '|');
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  RETURN v_rows;
+END
+$$;
+
+-- A sign-in's success lifts the back-off delay of one name or account key on the address that succeeded: exactly one
+-- marker, delay:<key>|net:a:<16 hex>, never a prefix. Task signin only.
+CREATE FUNCTION api.signin_address_delay_clear(p_key text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_rows integer;
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+  IF p_key IS NULL OR length(p_key) > 300 OR p_key !~ '^delay:[^|]+[|]net:a:[0-9a-f]{16}$' THEN
+    RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+  DELETE FROM auth.network_marker m WHERE m.key = p_key;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows;
 END
@@ -2304,6 +2327,7 @@ $$;
 
 -- All GRANT EXECUTE statements run under SET ROLE sw_api BEFORE RESET ROLE.
 GRANT EXECUTE ON FUNCTION policy.role_for_groups(text, text[]) TO sw_api;
+GRANT EXECUTE ON FUNCTION api._account_own_keys(text) TO sw_api;
 GRANT EXECUTE ON FUNCTION policy.federated_aal(text, text[], text) TO sw_api;
 
 GRANT EXECUTE ON FUNCTION
@@ -2332,6 +2356,7 @@ GRANT EXECUTE ON FUNCTION
   api.account_unlock(text, text[]),
   api.account_markers_clear(text),
   api.signin_admin_delay_clear(text, text),
+  api.signin_address_delay_clear(text),
   api.saml_request_put(text, text, text, integer),
   api.saml_request_take(text),
   api.saml_assertion_claim(text, timestamptz),

@@ -153,6 +153,7 @@ def env(monkeypatch):
     monkeypatch.setattr(sessions_repo, "revocation_note", rec("revocation_note", None))
     monkeypatch.setattr(sessions_repo, "list_sessions", rec("list_sessions", []))
     monkeypatch.setattr(lockout_repo, "marker_delete_prefix", rec("marker_delete_prefix", 0))
+    monkeypatch.setattr(lockout_repo, "account_markers_clear", rec("account_markers_clear", 0))
     monkeypatch.setattr(lockout_repo, "attempt_clear", rec("attempt_clear", 0))
     monkeypatch.setattr(users_repo, "get_by_id", rec("get_by_id", None))
     monkeypatch.setattr(ops_repo, "note_set", rec("note_set", None))
@@ -239,7 +240,8 @@ def test_an_account_change_is_the_helper_ops_alone(env, name, path, extra, helpe
     reads = env.store.setup_code_opens("read")
     assert reads and all(o == ("read", "setup_code", _hash(GRANT)) for o in reads)
     assert env.store.setup_code_opens("write") == []
-    writes = {"revoke", "revoke_user", "revocation_note", "marker_delete_prefix", "attempt_clear", "note_set"}
+    writes = {"revoke", "revoke_user", "revocation_note", "marker_delete_prefix", "account_markers_clear",
+              "attempt_clear", "note_set"}
     assert not [c for c in env.db if c[0] in writes] and env.store.other_handles() == []
     assert not [e for e in env.events if e[0] == "enterprise.user_changed"]
     assert not _denied(env)
@@ -439,7 +441,7 @@ def test_ldap_sync_apply_writes_in_the_given_tx(env, monkeypatch):
     res = scheduler.ldap_sync_apply(POL, [(dora, None)], tx=tx)
     assert res["removed"] == 1
     names = {c[0] for c in env.db if c[1] is tx}
-    assert {"revocation_note", "marker_delete_prefix", "revoke_user"} <= names
+    assert {"revocation_note", "account_markers_clear", "revoke_user"} <= names     # the account's own markers
     # the pass's snapshot is a typed row (`ops.ldap_sync_snapshot`, written or cleared), no longer an ops note
     assert names & {"ldap_snapshot_put", "ldap_snapshot_clear"}
     assert env.store.other_handles() == []

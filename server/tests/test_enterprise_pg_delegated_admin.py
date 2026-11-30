@@ -117,7 +117,7 @@ def _world(pg_role_conn, *, manager_min_aal: int = 1):
 def test_may_manage_follows_the_rw_right_the_subset_rule_the_floors_and_never_the_builtin_administrator(
         pg_role_conn):
     _owner, w = _world(pg_role_conn)
-    svc = pg_role_conn("sw_service_w")
+    svc = pg_role_conn("sw_helper_w")                        # ctx.may_manage: sw_api and the helper roles only
     q = "SELECT ctx.may_manage(%s, 'enterprise.users')"
     # aal 1: a non-administrator-class peer it covers, nothing else (administrator-class peers need admin_min_aal 2)
     assert [_as(svc, w["d1"], q, (w[t],))[1] for t in ("peer", "wide", "adm_peer", "boss2")] == [True, False, False, False]
@@ -314,7 +314,7 @@ def test_sa_disable_carries_no_assurance_floor(pg_role_conn):
             )
             sa_id = cur.fetchone()[0]
     svc = pg_role_conn("sw_service_w")
-    assert _as(svc, w["d1"], "SELECT ctx.may_manage(%s, 'enterprise.users')", (w["peer"],))[1] is False   # floor 2
+    assert _as(pg_role_conn("sw_helper_w"), w["d1"], "SELECT ctx.may_manage(%s, 'enterprise.users')", (w["peer"],))[1] is False   # floor 2
     assert _as(svc, w["d1"], "SELECT api.sa_disable(%s, 'test')", (sa_id,))[0] == ""
 
 
@@ -351,10 +351,11 @@ def test_may_manage_refuses_ones_own_account_for_every_role(pg_role_conn):
     administrator included."""
     owner, w = _world(pg_role_conn)
     svc = pg_role_conn("sw_service_w")
+    hw = pg_role_conn("sw_helper_w")                         # ctx.may_manage: sw_api and the helper roles only
     q = "SELECT ctx.may_manage(%s, 'enterprise.users')"
-    assert _as(svc, w["d2"], q, (w["deleg"],)) == ("", False)
-    assert _as(svc, w["a2"], q, (w["admin"],)) == ("", False)
-    assert _as(svc, w["a2"], q, (w["peer"],)) == ("", True)
+    assert _as(hw, w["d2"], q, (w["deleg"],)) == ("", False)
+    assert _as(hw, w["a2"], q, (w["admin"],)) == ("", False)
+    assert _as(hw, w["a2"], q, (w["peer"],)) == ("", True)
     assert _as(svc, w["a2"], "SELECT api.account_unlock(%s, %s::text[])", (w["admin"], []))[0] == "42501"
     assert _as(svc, w["a2"], "SELECT api.account_markers_clear(%s)", (w["admin"],))[0] == "42501"
     assert _as(svc, w["d2"], "SELECT api.account_unlock(%s, %s::text[])", (w["deleg"], []))[0] == "42501"

@@ -366,7 +366,7 @@
   </table>
 
   <table schema="auth" name="network_marker" template="capability" backup="schema-only">
-    <write role="service_w" access="api" functions="marker_set marker_delete_prefix account_unlock account_markers_clear signin_admin_delay_clear cleanup_expired_flows"/>
+    <write role="service_w" access="api" functions="marker_set marker_delete_prefix account_unlock account_markers_clear signin_admin_delay_clear signin_address_delay_clear cleanup_expired_flows"/>
     <write role="helper_w" access="direct" ops="select delete"/>
     <read role="service_w" access="api" functions="marker_live"/>
     <read role="helper_r" access="direct"/>
@@ -571,7 +571,8 @@
     <function schema="api"    name="account_unlock"         args="text, text[]"                                                                                                  owner="sw_api" execute="sw_service_w" context="manager|admin"/>
     <function schema="api"    name="account_markers_clear"  args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="manager|admin|task:maintenance"/>
     <function schema="api"    name="signin_admin_delay_clear" args="text, text"                                                                                                    owner="sw_api" execute="sw_service_w" context="task:signin"/>
-    <function schema="api"    name="_account_own_keys"      args="text"                                                                                                          owner="sw_api" execute=""/>
+    <function schema="api"    name="signin_address_delay_clear" args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="_account_own_keys"      args="text"                                                                                                          owner="sw_api" execute="sw_api"/>
     <function schema="api"    name="saml_request_put"       args="text, text, text, integer"                                                                                     owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="saml_request_take"      args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="saml_assertion_claim"   args="text, timestamptz"                                                                                             owner="sw_api" execute="sw_service_w" context="task:signin"/>
