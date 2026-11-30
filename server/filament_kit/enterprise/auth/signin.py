@@ -254,7 +254,7 @@ def _reserve_attempt(
     key = (
         account.id
         if (account is not None and is_admin)
-        else (f"acct:{account.id}" if account is not None else users.lockout_key_for_name(username))
+        else (users.lockout_key_for_account(account.id) if account is not None else users.lockout_key_for_name(username))
     )
     acct_id = account.id if account is not None else key
     gate_name = (account.username if account is not None else username) or acct_id

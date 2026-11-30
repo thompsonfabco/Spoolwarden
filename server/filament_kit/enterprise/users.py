@@ -488,6 +488,12 @@ def _known_lane_key(acct: str) -> str:
     return acct + _KNOWN_LANE_SUFFIX
 
 
+def lockout_key_for_account(user_id: str) -> str:
+    """The lockout key of a known non-administrator account. Administrators count on their bare id (the backoff
+    tiers); the sign-in engine and `login_precheck` both read and write this one."""
+    return f"acct:{user_id}"
+
+
 def lockout_key_for_name(name: str) -> str:
     """The pre-authentication lockout key of a typed directory login name (normalized, hashed)."""
     norm = _strip_ctrl(name).strip().casefold()
@@ -854,7 +860,7 @@ def login_precheck(
         refuse = False
         if user_id:
             if admin is False:
-                if lockout_repo.attempt_count(wtx, user_id, lock_window) >= lock_max:
+                if lockout_repo.attempt_count(wtx, lockout_key_for_account(user_id), lock_window) >= lock_max:
                     refuse = True
             elif client:
                 if _admin_refusal(wtx, user_id, client, pol, now, lock_max, device=device) is not None:
