@@ -76,12 +76,15 @@ def _call(op: str, tok: str = "", **fields) -> dict:
 
 def _age(pg_role_conn, tok: str, seconds: int) -> None:
     """The factor behind `tok` was verified `seconds` ago (what the clock does to a session left open)."""
+    h1 = hashlib.sha256(tok.encode("utf-8")).digest()
     with pg_role_conn("postgres") as conn:
         conn.execute("SET session_replication_role = replica")     # past the assurance guard trigger
-        conn.execute(
-            "UPDATE auth.session SET auth_time = auth_time - make_interval(secs => %s) WHERE token_hash = %s",
-            (seconds, hashlib.sha256(tok.encode("utf-8")).digest()),
+        cur = conn.execute(
+            "UPDATE auth.session SET auth_time = auth_time - make_interval(secs => %s) "
+            "WHERE token_hash IN (%s, %s)",                         # the stored hash: sha256 once, or of h1
+            (seconds, h1, hashlib.sha256(h1).digest()),
         )
+        assert cur.rowcount == 1
         conn.commit()
 
 
@@ -296,7 +299,7 @@ def test_one_administrator_predicate_admin_class_everywhere(enterprise_env):
     _multiuser(setup_code_fallback=False)
     secops = _role_user("secops", {"enterprise.sso": rbac.RW}, "sec")
     assert rbac.is_admin_role("secops") and setup_helper._is_administrator("secops")
-    r = _call("enterprise_secret_set", secops, key="siem_webhook_secret", value="whsec-x")
+    r = _call("enterprise_secret_set", secops, name="siem_webhook_secret", value="whsec-x")
     assert r.get("ok") is True, r                        # 04543c54a: 403 "administrator role required"
     plain = _role_user("plain", {"spools.inventory": rbac.RW}, "pl")
     assert not setup_helper._is_administrator("plain")

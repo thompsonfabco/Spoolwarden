@@ -117,6 +117,7 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "default_role": "operator",
             "jit_provision": False,
             "verify_tls": True,
+            "id_attribute": "auto",
         },
         "saml": {
             "sp_base_url": "https://hub.example.com",
