@@ -1657,6 +1657,102 @@ def _sync_identity_sequences(cur: Any) -> None:
         )
 
 
+def _read_builtin_roles(cur: Any) -> tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]]:
+    """The built-in ``policy.role`` rows and their ``policy.role_grant`` rows as the migrations seeded them:
+    ``(role columns, role rows, grant columns, grant rows)``."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    role_cols = _secret_table_cols(cur, "policy", "role")
+    grant_cols = _secret_table_cols(cur, "policy", "role_grant")
+    cur.execute(
+        sql.SQL("SELECT {} FROM policy.role WHERE builtin ORDER BY id").format(
+            sql.SQL(", ").join(sql.Identifier(c) for c in role_cols)
+        )
+    )
+    roles = [tuple(r) for r in cur.fetchall()]
+    cur.execute(
+        sql.SQL(
+            "SELECT {} FROM policy.role_grant WHERE role_id IN (SELECT id FROM policy.role WHERE builtin) "
+            "ORDER BY role_id, scope, name"
+        ).format(sql.SQL(", ").join(sql.Identifier(c) for c in grant_cols))
+    )
+    grants = [tuple(r) for r in cur.fetchall()]
+    return role_cols, roles, grant_cols, grants
+
+
+def _reset_builtin_roles(
+    cur: Any,
+    seed: tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]] | None,
+) -> list[str]:
+    """Step 4, before the role triggers are back on: the built-in roles and their grants become the shipped ones
+    (read in step 2), whatever the dump held; a role the dump calls built-in that is not becomes a custom role (so
+    the never-wider rules treat it as one). Returns ``builtin_role_reset:<id>`` for every role that differed."""
+    if seed is None:
+        raise StoreError("the shipped built-in roles were not read before the load")
+    _psycopg_mod, sql, _ts = _psycopg()
+    role_cols, seed_roles, grant_cols, seed_grants = seed
+    id_at = role_cols.index("id")
+    rid_at = grant_cols.index("role_id")
+    seed_ids = {str(r[id_at]) for r in seed_roles}
+    changes: list[str] = []
+
+    cur.execute("SELECT id FROM policy.role WHERE builtin")
+    for (rid,) in cur.fetchall():
+        if str(rid) not in seed_ids:
+            cur.execute("UPDATE policy.role SET builtin = false WHERE id = %s", (str(rid),))
+            changes.append(f"builtin_role_reset:{rid}")
+
+    def canon_rows(rows: list[tuple[Any, ...]]) -> set[tuple[Any, ...]]:
+        return {tuple(_canon(v) for v in r) for r in rows}
+
+    for role_row in seed_roles:
+        rid = str(role_row[id_at])
+        want_grants = [g for g in seed_grants if str(g[rid_at]) == rid]
+        cur.execute(
+            sql.SQL("SELECT {} FROM policy.role WHERE id = %s").format(
+                sql.SQL(", ").join(sql.Identifier(c) for c in role_cols)
+            ),
+            (rid,),
+        )
+        have_role = cur.fetchone()
+        cur.execute(
+            sql.SQL("SELECT {} FROM policy.role_grant WHERE role_id = %s").format(
+                sql.SQL(", ").join(sql.Identifier(c) for c in grant_cols)
+            ),
+            (rid,),
+        )
+        have_grants = [tuple(r) for r in cur.fetchall()]
+        role_same = have_role is not None and canon_rows([tuple(have_role)]) == canon_rows([role_row])
+        if role_same and canon_rows(have_grants) == canon_rows(want_grants):
+            continue
+        changes.append(f"builtin_role_reset:{rid}")
+        if have_role is None:
+            cur.execute(
+                sql.SQL("INSERT INTO policy.role ({}) VALUES ({})").format(
+                    sql.SQL(", ").join(sql.Identifier(c) for c in role_cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in role_cols),
+                ),
+                list(role_row),
+            )
+        elif not role_same:
+            cur.execute(
+                sql.SQL("UPDATE policy.role SET ({}) = ROW({}) WHERE id = %s").format(
+                    sql.SQL(", ").join(sql.Identifier(c) for c in role_cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in role_cols),
+                ),
+                [*role_row, rid],
+            )
+        cur.execute("DELETE FROM policy.role_grant WHERE role_id = %s", (rid,))
+        for g in want_grants:
+            cur.execute(
+                sql.SQL("INSERT INTO policy.role_grant ({}) VALUES ({})").format(
+                    sql.SQL(", ").join(sql.Identifier(c) for c in grant_cols),
+                    sql.SQL(", ").join(sql.Placeholder() for _ in grant_cols),
+                ),
+                list(g),
+            )
+    return changes
+
+
 def _refuse_schema_only_rows(cur: Any) -> None:
     """Step 4 refuses a load that left rows in a table whose data no dump carries (sessions, seals, codes...)."""
     _psycopg_mod, sql, _ts = _psycopg()
@@ -2399,11 +2495,17 @@ def _execute_steps_2_to_5(
         disaster=disaster,
     )
 
-    # ---------------- Step 2: drop ops + data/ctx/api/v_* schemas, rebuild from 0001 (RLS not forced)
+    # ---------------- Steps 2 and 3, one transaction: drop ops + data/ctx/api/v_* schemas, rebuild from 0001 (RLS not
+    # forced), load the data rows under COPY statements written here (no statement from the archive is sent) and set
+    # the row's step. A dump the server refuses (columns, rows) rolls all of it back: the database is not changed.
+    builtin_seed: tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]] | None = None
+    row_before: bool | None = None
     conn = _connect(target_conninfo, autocommit=False)
     try:
         with conn.cursor() as cur:
             _ensure_restore_state_table(cur)
+            cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+            row_before = bool(cur.fetchone()[0])
             cur.execute(
                 "INSERT INTO restore_state.restore_pending (singleton, restore_id, step, dump_sha256, started_at) "
                 "VALUES (true, %s, 'schema', %s, now()) "
@@ -2439,33 +2541,39 @@ def _execute_steps_2_to_5(
             # Create all partitions required by the dump's data and ranges.
             _ensure_restore_partitions(cur, toc_tables, dump_manifest)
 
-            # Delete migration-seeded rows so data-only pg_restore never hits duplicate keys.
+            # The built-in roles and their grants as the migrations ship them at the dump's version: step 4 puts them
+            # back over whatever the dump holds (their triggers are off until then).
+            builtin_seed = _read_builtin_roles(cur)
+
+            # Delete migration-seeded rows so the data load never hits duplicate keys.
             _delete_migration_seeded_rows(cur, toc_tables)
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
-    if _after_step_hook is not None:
-        _after_step_hook(2, restore_id)
-
-    # ---------------- Step 3: the data rows, under COPY statements written here, and the row's step, in one transaction
-    # (as the owner the target connection logs in as; no statement from the archive is sent)
-    conn = _connect(target_conninfo, autocommit=False)
-    try:
         _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
         with conn.cursor() as cur:
             cur.execute("UPDATE restore_state.restore_pending SET step = 'loaded' WHERE singleton")
         conn.commit()
     except BaseException as exc:
         conn.rollback()
-        if isinstance(exc, _psycopg_mod.Error):
-            raise StoreError(f"loading the dump's data failed: {exc}") from exc
+        refused = isinstance(exc, (StoreError, _psycopg_mod.Error))
+        if row_before is False and not isinstance(exc, _psycopg_mod.OperationalError):
+            # nothing in the database changed: this restore ends here, leaving no marker and no work files
+            try:
+                _unlink_path(marker_path)
+            except OSError:
+                pass
+            _remove_work_dir(work_dir)
+        if refused and not isinstance(exc, _psycopg_mod.OperationalError):
+            reason = f"the database refused the dump's data; nothing was changed: {exc}" if row_before is False \
+                else f"the database refused the dump's data: {exc}"
+            _record_refused_restore(reason, dump_sha256)
+            if isinstance(exc, _psycopg_mod.Error):
+                raise StoreError(reason) from exc
         raise
     finally:
         conn.close()
+
+    if _after_step_hook is not None:
+        _after_step_hook(2, restore_id)
 
     _write_marker(
         marker_path,
@@ -2493,9 +2601,15 @@ def _execute_steps_2_to_5(
     conn = _connect(target_conninfo, autocommit=False)
     try:
         with conn.cursor() as cur:
+            # Built-in roles and grants are the shipped ones, never the dump's (their triggers are still off here).
+            role_changes.extend(_reset_builtin_roles(cur, builtin_seed))
+
             # Re-enable user triggers disabled during step 2 seed deletion before step 4 runs.
             cur.execute("ALTER TABLE policy.role ENABLE TRIGGER USER")
             cur.execute("ALTER TABLE policy.role_grant ENABLE TRIGGER USER")
+            # admin_class is derived from the grants, never taken from the dump: an empty statement on role_grant runs
+            # the statement-level derivation over every role
+            cur.execute("DELETE FROM policy.role_grant WHERE false")
 
             # Nothing the dump never carries may have been loaded (sessions, seals, codes, attempts...).
             _refuse_schema_only_rows(cur)
@@ -2506,9 +2620,10 @@ def _execute_steps_2_to_5(
             _sync_identity_sequences(cur)
 
             if live_mode == "same_host":
-                removed_accounts, role_changes, kept_live_keys, policy_carried = _apply_never_wider(
+                removed_accounts, nw_role_changes, kept_live_keys, policy_carried = _apply_never_wider(
                     cur, live, allow_wider=allow_wider
                 )
+                role_changes.extend(nw_role_changes)
                 kept_live_keys = kept_live_keys + _carry_live_sets(cur, live)
             else:
                 kept_live_keys = _apply_disaster_invalidation(cur)
@@ -2668,15 +2783,18 @@ def seal_dump_at_rest(dump_path: Path) -> Path:
         log.warning("no backup password is set: %s stays unencrypted (owner only)", dump_path)
         return dump_path
     sealed = dump_path.with_name(dump_path.name + ".enc")
+    # the manifest goes beside the sealed file under its name (`<name>.enc.manifest.xml`), where the drill and run
+    # look, before anything is removed: written (and synced) first, the old name removed last, so a crash at any
+    # point leaves a manifest by each dump file that exists
+    plain_sidecar = manifest_sidecar_path(dump_path)
+    sidecar_bytes = (safe_fs.read_bytes(plain_sidecar) if safe_fs.supported() else plain_sidecar.read_bytes()) \
+        if plain_sidecar.is_file() else None
+    if sidecar_bytes is not None:
+        _atomic_write_bytes(manifest_sidecar_path(sealed), sidecar_bytes, 0o600)
     backup_crypt.encrypt_file(dump_path, sealed, password)
     _unlink_path(dump_path)
-    # the manifest stays beside the file under its name (`<name>.enc.manifest.xml`), where the drill and run look
-    plain_sidecar = manifest_sidecar_path(dump_path)
-    if plain_sidecar.is_file():
-        if safe_fs.supported():
-            safe_fs.rename(plain_sidecar, manifest_sidecar_path(sealed))
-        else:
-            os.replace(plain_sidecar, manifest_sidecar_path(sealed))
+    if sidecar_bytes is not None:
+        _unlink_path(plain_sidecar)
     return sealed
 
 
