@@ -138,10 +138,12 @@ def set_password(
         (user_id,),
     )
 
+    # changed_at from the clock, not the transaction start: a password set in the transaction that wrote the one it
+    # replaces is still the newest (get_password_history orders by changed_at; the ids are random)
     def _insert_cred() -> str:
         tx.cur.execute(
-            "INSERT INTO identity.credential (user_id, type, state) "
-            "VALUES (%s, 'password', 'active') RETURNING id",
+            "INSERT INTO identity.credential (user_id, type, state, changed_at) "
+            "VALUES (%s, 'password', 'active', clock_timestamp()) RETURNING id",
             (user_id,),
         )
         row = tx.cur.fetchone()
