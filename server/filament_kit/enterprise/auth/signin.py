@@ -39,6 +39,9 @@ ADMIN_BACKOFF_BASE_S = 2
 ADMIN_BACKOFF_CAP_S = 300
 ADMIN_ACCOUNT_WINDOW_S = 3 * 3600
 ADMIN_ACCOUNT_MAX_FAILS = 64
+# api.attempt_reserve takes p_max 1..10000; the administrators' failure count only feeds the delay, so a count at
+# the cap gets no reservation but still reports `recent` and the delay stays at its ceiling (never a hard lock)
+ADMIN_FAIL_COUNT_CAP = 10_000
 
 _CHALLENGE_PROOF_KEYS = frozenset({"callback", "assertion", "response", "code", "proof"})
 _ADMIN_PERM_PREFIXES = ("enterprise.", "system.")
@@ -223,7 +226,9 @@ def _reserve_attempt(
             return False, None, wait_s, delay_key
         # administrators are never hard-locked: each attempt past lock_max in the window grows the delay the next
         # failure arms (the `adm_delay:` marker); a success refunds and clears the count
-        counted = lockout_repo.attempt_reserve(tx, f"adm_fail:{account.id}:{net}", lock_window_s, 1_000_000)
+        counted = lockout_repo.attempt_reserve(
+            tx, f"adm_fail:{account.id}:{net}", lock_window_s, ADMIN_FAIL_COUNT_CAP
+        )
         admin_res = counted.reservation
         admin_delay_s = _admin_delay_seconds(int(counted.recent or 0), lock_max)
 
