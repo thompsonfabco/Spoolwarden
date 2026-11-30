@@ -1597,7 +1597,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 bio.enterprise_restore(ent_dump)
             except Exception as e:  # noqa: BLE001
                 out(f"error: Enterprise database restore failed ({type(e).__name__}: {e}). "
-                    "Finish or abandon with: sudo spoolwarden enterprise db restore --resume (or --abandon)")
+                    + bio.enterprise_restore_next_step())
                 return 1
             # the policy in force now is the restored database's: compared with it, before the Hub starts again
             _audit_restore(audit_before)

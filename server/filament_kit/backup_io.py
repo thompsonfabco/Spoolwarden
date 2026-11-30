@@ -890,6 +890,17 @@ def enterprise_restore(dump_path: Path):
     return pg_restore.run(dump_path)
 
 
+def enterprise_restore_next_step() -> str:
+    """What to do after the zip restore's Enterprise database restore failed: finish or abandon it when it left a
+    marker, else (it stopped before changing the database) restore the database again from a dump."""
+    from .enterprise.store import conninfo, restore as pg_restore
+    if conninfo.read_restore_pending_file() is not None or pg_restore.restore_pending_row() is True:
+        return "Finish or abandon with: sudo spoolwarden enterprise db restore --resume (or --abandon)"
+    return ("The Enterprise database was not changed (the files of the backup are in place). Fix the cause above, "
+            "then restore the database from a dump: sudo spoolwarden enterprise db restore FILE "
+            "(or with --disaster when the live database cannot be read)")
+
+
 def enterprise_restore_unfinished(module_on: bool) -> str:
     """Why a zip restore waits for an unfinished Enterprise database restore ('' when there is none): swapping etc/
     would drop its marker, and a new restore would then measure never-wider against half-restored data. The marker
