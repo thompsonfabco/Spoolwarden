@@ -1703,8 +1703,12 @@ def _reset_builtin_roles(
             cur.execute("UPDATE policy.role SET builtin = false WHERE id = %s", (str(rid),))
             changes.append(f"builtin_role_reset:{rid}")
 
-    def canon_rows(rows: list[tuple[Any, ...]]) -> set[tuple[Any, ...]]:
-        return {tuple(_canon(v) for v in r) for r in rows}
+    # only what grants anything is compared (timestamps and writer columns differ in every honest dump)
+    role_keys = [role_cols.index(c) for c in ("id", "builtin", "device", "admin_class") if c in role_cols]
+    grant_keys = [grant_cols.index(c) for c in ("role_id", "scope", "name", "level")]
+
+    def canon_rows(rows: list[tuple[Any, ...]], keys: list[int]) -> set[tuple[Any, ...]]:
+        return {tuple(_canon(r[i]) for i in keys) for r in rows}
 
     for role_row in seed_roles:
         rid = str(role_row[id_at])
@@ -1723,8 +1727,10 @@ def _reset_builtin_roles(
             (rid,),
         )
         have_grants = [tuple(r) for r in cur.fetchall()]
-        role_same = have_role is not None and canon_rows([tuple(have_role)]) == canon_rows([role_row])
-        if role_same and canon_rows(have_grants) == canon_rows(want_grants):
+        role_same = have_role is not None and canon_rows([tuple(have_role)], role_keys) == canon_rows(
+            [role_row], role_keys
+        )
+        if role_same and canon_rows(have_grants, grant_keys) == canon_rows(want_grants, grant_keys):
             continue
         changes.append(f"builtin_role_reset:{rid}")
         if have_role is None:
