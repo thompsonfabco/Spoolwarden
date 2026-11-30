@@ -19,28 +19,13 @@ SET ROLE sw_ctx;
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- ---------------------------------------------------------------- internal MAC & context storage
--- Internal only: ctx._mac, ctx._txn, ctx._set, and ctx._get are NEVER granted to any other role.
+-- Internal only: ctx._mac, ctx._set, and ctx._get are NEVER granted to any other role.
 
 CREATE FUNCTION ctx._mac(p bytea) RETURNS bytea
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
   SELECT sha256(k.okey || sha256(k.ikey || p))
     FROM ctx.key k
-$$;
-
--- This transaction's virtual transaction id (the lock every transaction holds on its own id, on a primary and on a
--- hot standby alike; it uses no transaction id). It goes into the MAC, not the stored text: a context saved in one
--- transaction never verifies in another, whatever the clock does.
-CREATE FUNCTION ctx._txn() RETURNS text
-LANGUAGE sql STABLE
-SET search_path = pg_catalog, pg_temp AS $$
-  SELECT l.virtualxid
-    FROM pg_catalog.pg_locks l
-   WHERE l.locktype = 'virtualxid'
-     AND l.pid = pg_backend_pid()
-     AND l.mode = 'ExclusiveLock'
-     AND l.granted
-   LIMIT 1
 $$;
 
 CREATE FUNCTION ctx._set(
@@ -58,12 +43,9 @@ SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   body text;
   mac bytea;
-  txn text;
 BEGIN
-  txn := ctx._txn();
-  IF txn IS NULL THEN
-    RAISE EXCEPTION 'no transaction id for the context' USING ERRCODE = '55000';
-  END IF;
+  -- bound to the login role, the backend and the transaction's start time; no transaction id, so contexts work on a
+  -- hot standby
   body := array_to_string(ARRAY[
     'c1',
     p_kind,
@@ -78,7 +60,7 @@ BEGIN
     pg_backend_pid()::text,
     ((extract(epoch FROM transaction_timestamp()) * 1000000)::bigint)::text
   ], '|');
-  mac := ctx._mac(convert_to(body || '|' || txn, 'UTF8'));
+  mac := ctx._mac(convert_to(body, 'UTF8'));
   IF mac IS NULL THEN
     RAISE EXCEPTION 'context key not initialised' USING ERRCODE = '55000';
   END IF;
@@ -93,7 +75,6 @@ DECLARE
   p text[];
   body text;
   mac bytea;
-  txn text;
 BEGIN
   IF raw IS NULL OR raw = '' THEN
     RETURN NULL;
@@ -102,12 +83,8 @@ BEGIN
   IF cardinality(p) <> 13 OR p[1] <> 'c1' THEN
     RETURN NULL;
   END IF;
-  txn := ctx._txn();
-  IF txn IS NULL THEN
-    RETURN NULL;
-  END IF;
   body := array_to_string(p[1:12], '|');
-  mac := ctx._mac(convert_to(body || '|' || txn, 'UTF8'));
+  mac := ctx._mac(convert_to(body, 'UTF8'));
   IF mac IS NULL
      OR sha256(convert_to(encode(mac, 'hex'), 'UTF8')) IS DISTINCT FROM sha256(convert_to(p[13], 'UTF8'))
      OR p[10] <> session_user::text
@@ -723,11 +700,10 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------- function grants (under SET ROLE sw_ctx)
--- ctx._mac, ctx._txn, ctx._set, ctx._get and the ctx._*_p helpers receive NO grants to any role.
+-- ctx._mac, ctx._set, ctx._get and the ctx._*_p helpers receive NO grants to any role.
 
 REVOKE ALL ON FUNCTION
   ctx._mac(bytea),
-  ctx._txn(),
   ctx._set(text, text, text, smallint, text, text, boolean, boolean),
   ctx._get(),
   ctx._has_p(text[], text, smallint),

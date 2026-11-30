@@ -68,7 +68,6 @@ _DEFAULT_MANAGER_SCOPE = "enterprise.users"
 
 _INTERNAL_CTX_FUNCS: frozenset[tuple[str, str]] = frozenset({
     ("ctx", "_mac"),
-    ("ctx", "_txn"),
     ("ctx", "_set"),
     ("ctx", "_get"),
     # the helpers that take the array ctx._get() verified (0002_ctx_rls.sql)
