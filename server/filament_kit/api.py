@@ -85,6 +85,14 @@ def _admins_local_only_message() -> str:
     )
 
 
+# the engine's refusal codes as POST /api/auth/mfa/verify has always answered them
+_LEGACY_MFA_CODES = {
+    "invalid_credentials": "invalid_mfa_code",
+    "invalid_pending_ref": "invalid_mfa_token",
+    "too_many_attempts": "invalid_mfa_token",
+}
+
+
 def _store_error_response(e: Exception) -> JSONResponse | None:
     """Translate PostgreSQL store and helper refusal exceptions (never 401 on DB outage)."""
     try:
@@ -1903,6 +1911,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 "invalid_mfa_code" if legacy_mfa else
                 "invalid_credentials"
             )
+            if legacy_mfa:
+                # the legacy MFA route keeps its own answers: a wrong code, and a spent or unknown challenge
+                code = _LEGACY_MFA_CODES.get(code, code)
             if status == 503 or code == "ent_db_unavailable":
                 return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
             if code == "admins_local_only":
@@ -1919,6 +1930,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 return resp
             default_msg = (
                 "invalid or expired authorization code" if exchange_shape else
+                "invalid or expired MFA challenge" if legacy_mfa and code == "invalid_mfa_token" else
                 "invalid MFA code" if legacy_mfa else
                 "Invalid username or password"
             )
@@ -2152,11 +2164,18 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 proof["credential_id"] = cred_id
             return signin.enrol_finish(principal, "totp", proof, ctx)
 
+        from .enterprise.auth.helper_client import HelperRefused
         try:
-            cred = await run_in_threadpool(_run)
+            await run_in_threadpool(_run)
+        except HelperRefused as exc:
+            # the helper's refusal of the code (or of a pending enrolment gone after its failures) is a wrong code
+            if exc.status == 400 and not exc.code:
+                return _err(400, "invalid_mfa_code", "invalid TOTP verification code", code="invalid_mfa_code")
+            return _map_factor_exception(exc)
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
-        return JSONResponse({"ok": True, "credential": _serialize_credential(cred)}, headers={"Cache-Control": "no-store"})
+        # the legacy route's reply is unchanged; the generic enrol/confirm route answers the credential
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     @_authed
     async def auth_change_password(request: Request):
