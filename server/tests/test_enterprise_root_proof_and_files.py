@@ -738,6 +738,65 @@ def test_a_delegated_superset_role_resets_a_peers_password_in_one_op(enterprise_
     assert len(after) == 1 and after[0].get("action") == "mfa_reset", after
 
 
+def _helper_gate_rows(pg_role_conn, uid: str) -> int:
+    with pg_role_conn("postgres") as conn:
+        return int(conn.execute("SELECT count(*) FROM identity.helper_attempt WHERE user_id = %s",
+                                (uid,)).fetchone()[0])
+
+
+def test_a_service_side_unlock_never_changes_the_helper_failure_gate(enterprise_env, pg_role_conn):
+    """api.account_unlock (users.clear_user_fails in a signed-in administrator's own transaction) is the service-side
+    half: it clears the counters and markers it controls, and identity.helper_attempt stays as it was."""
+    import hashlib as _hashlib
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    peer = users.create_user("peer3", "operator", password=OPS_PW)
+    _multiuser()
+    for _ in range(3):
+        setup_helper._reserve_helper_attempt(peer["id"])
+    marker = _lock_out(peer["id"])
+    gate = _helper_gate_rows(pg_role_conn, peer["id"])
+    assert gate == 3
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(boss["id"]), kind="browser", aal=2, amr=("pwd", "otp"))
+    tok_hash = _hashlib.sha256(tok.encode("utf-8")).digest()
+    with get_store("service").read.user(tok_hash) as (rtx, _row):
+        target = users.get_user(peer["id"], tx=rtx)
+    with get_store("service").write.user(tok_hash) as (tx, _row):
+        users.clear_user_fails(peer["id"], tx=tx, account=target)
+    assert _locked_state(peer["id"], marker) == (0, None)
+    assert _helper_gate_rows(pg_role_conn, peer["id"]) == gate
+
+
+def test_the_console_unlock_clears_the_helper_gate_and_the_service_counters_in_one_transaction(enterprise_env,
+                                                                                                   pg_role_conn,
+                                                                                                   monkeypatch):
+    """The console's unlock of a local account is the helper op (a password reset): the helper's failure gate and
+    the service counters go together, or neither does."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    peer = users.create_user("peer4", "operator", password=OPS_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    for _ in range(3):
+        setup_helper._reserve_helper_attempt(peer["id"])
+    marker = _lock_out(peer["id"])
+    # a failure after the unlock, inside the op: nothing of it stays
+    real = users.clear_account_lockout
+
+    def unlock_then_fail(uid, *, tx):
+        real(uid, tx=tx)
+        raise RuntimeError("a later step failed")
+
+    monkeypatch.setattr(users, "clear_account_lockout", unlock_then_fail)
+    r = _call("enterprise_user_op", tok, action="set_password", user_id=peer["id"], password="Peer4-new-pass-991")
+    assert r.get("ok") is False, r
+    assert _helper_gate_rows(pg_role_conn, peer["id"]) == 3
+    assert _locked_state(peer["id"], marker)[0] == 3
+    monkeypatch.setattr(users, "clear_account_lockout", real)
+    r = _call("enterprise_user_op", tok, action="set_password", user_id=peer["id"], password="Peer4-new-pass-991")
+    assert r.get("ok") is True, r
+    assert _helper_gate_rows(pg_role_conn, peer["id"]) == 0
+    assert _locked_state(peer["id"], marker) == (0, None)
+
+
 def test_a_peer_whose_role_is_not_a_subset_is_refused_and_unchanged(enterprise_env):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
