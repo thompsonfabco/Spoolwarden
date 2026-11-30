@@ -460,8 +460,8 @@ def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory()
 def test_f120_bare_dn_record_is_claimed_by_the_configured_directory():
     _ldap_on()
     legacy = users.create_user("ola", "viewer", source="ldap", external_id="ldap:old.example.test|uid=ola,dc=example,dc=test")
-    claimed = users.claim_ldap_accounts("old.example.test")
-    assert claimed and legacy["id"] in claimed or "ola" in claimed
+    claimed = users.claim_ldap_accounts("old.example.test")             # the claimed account records
+    assert legacy["id"] in {c["id"] for c in claimed}
     assert users.get_user(legacy["id"])["external_id"] == "ldap:dir.example.test|uid=ola,dc=example,dc=test"
 
 
@@ -982,8 +982,9 @@ def test_f042_logout_token_for_sub_and_sid_ends_that_provider_session(idp, emitt
     assert idp.fetched == [f"discovery {ISS}", f"{ISS}/jwks"]
     assert sessions.validate_session(b1) is None and sessions.validate_session(c1) is None
     assert sessions.validate_session(b2) is not None                # another provider session of the same user
+    # the target is the token's sub: the logout looks up no account without a session (CONTRACT.md 6, logout route)
     assert ("enterprise.session_revoked",
-            {"target": "ann", "session_id": "sid-1", "reason": "oidc_backchannel_logout"}) in emitted
+            {"target": "sub-ann", "session_id": "sid-1", "reason": "oidc_backchannel_logout"}) in emitted
 
 
 def test_f042_logout_token_for_sub_alone_ends_every_session_of_the_user(idp):
@@ -1037,8 +1038,12 @@ def test_f042_id_token_sid_reaches_the_browser_session(idp, monkeypatch):
     assert c.get("/auth/oidc/login", follow_redirects=False).status_code == 302
     r = c.get("/auth/oidc/callback", params={"code": "c", "state": "st-1"}, follow_redirects=False)
     assert r.status_code == 302, r.text
-    sess = sessions.validate_session(c.cookies.get(sessions.SESSION_COOKIE))
-    assert sess is not None and sess["oidc_sid"] == "sid-7"
+    tok = c.cookies.get(sessions.SESSION_COOKIE)
+    sess = sessions.validate_session(tok)
+    assert sess is not None
+    # the sid is on the stored session row; the per-request SessionDict carries no provider fields (CONTRACT.md 3)
+    row = next(s for s in sessions.list_sessions(sess["user_id"], session_token=tok) if s["id"] == sess["id"])
+    assert row["oidc_sid"] == "sid-7"
     assert _post_logout(_client(), _logout_token(idp, sid="sid-7")).status_code == 200
     assert sessions.validate_session(c.cookies.get(sessions.SESSION_COOKIE)) is None
 
@@ -1180,7 +1185,11 @@ def test_r2_f042_a3_consent_from_the_oidc_callback_is_dropped_too(idp, monkeypat
     assert _post_logout(_client(), _logout_token(idp, sid="sid-5")).status_code == 200
     r2 = c.post("/auth/client-login/consent", content=urlencode({"id": rec_id}), headers={**FORM, **ORIGIN},
                 follow_redirects=False)
-    assert r2.status_code == 403
+    # the logout ended the browser session with its sid too, so the page refuses before it looks at the consent
+    # (401, as test_r2_f042_a3_consent_needs_its_browser_session_alive); either way nothing is minted
+    assert r2.status_code in (401, 403) and "code=" not in r2.headers.get("location", "")
+    with get_store("helper").read.helper() as tx:
+        assert tx.cur.execute("SELECT count(*) FROM auth.pkce_code WHERE oidc_sid = 'sid-5'").fetchone()[0] == 0
 
 
 def test_r2_f042_a3_consent_needs_its_browser_session_alive():
@@ -1216,18 +1225,23 @@ def test_r2_f042_a4_keys_are_cached(idp):
 
 
 def test_r2_f042_a4_a_failed_revoke_leaves_the_token_retryable(idp, monkeypatch):
+    """The revocation runs in the jti claim's own signin transaction (oidc_auth.process_backchannel_logout): when it
+    fails, the claim rolls back with it, the route answers 503 and the provider's retry is no replay."""
+    from filament_kit.enterprise.store.errors import StoreUnavailable
+    from filament_kit.enterprise.store.repos import sessions as sessions_repo
     ann, b1, c1, b2 = _oidc_sessions()
     token = _logout_token(idp)
-    real = sessions.revoke_sessions_by_oidc
+    real = sessions_repo.revoke_by_subject
     calls = []
 
-    def flaky(user_id="", sid=""):
+    def flaky(tx, issuer, subject, sid=""):
         calls.append(sid)
         if len(calls) == 1:
-            raise OSError("sessions store busy")
-        return real(user_id, sid)
-    monkeypatch.setattr(sessions, "revoke_sessions_by_oidc", flaky)
-    assert _post_logout(_client(), token).status_code == 500
+            raise StoreUnavailable("sessions store busy")
+        return real(tx, issuer, subject, sid)
+    monkeypatch.setattr(sessions_repo, "revoke_by_subject", flaky)
+    assert _post_logout(_client(), token).status_code == 503
+    assert sessions.validate_session(b1) is not None
     assert _post_logout(_client(), token).status_code == 200          # the provider's retry is no replay
     assert sessions.validate_session(b1) is None
     assert _post_logout(_client(), token).status_code == 400          # now it is
