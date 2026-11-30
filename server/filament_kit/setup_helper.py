@@ -4755,7 +4755,7 @@ def _enterprise_change_password(req: dict) -> dict:
             raise Refused(403, "valid enterprise session required for password change")
         # a sealed session (the Hub's, which the service relays) changes the password only with a recent factor:
         # the current password alone is no fresh proof against a service that saw it at sign-in
-        if row.sealed and _needs_fresh_proof("enterprise_change_password", req):
+        if row.sealed and "enterprise_change_password" in _FRESH_PROOF_OPS:
             max_age = _root_op_max_age_s()
             if not _session_proof_fresh(row, max_age):
                 raise _step_up_refused(max_age)
