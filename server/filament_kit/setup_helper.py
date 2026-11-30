@@ -5216,19 +5216,21 @@ def _enterprise_scim_op(req: dict) -> dict:
         if action == "get":
             return {"user": scim.get_user_response(_text(req, "user_id", 128, word=True))}
         demo.stop()
+        # the change and its enterprise.user_changed event are written here, in one transaction (scim._audit_change)
+        client_ip = req["client"] if isinstance(req.get("client"), str) else ""
         if action == "create":
             payload = req.get("payload")
             if not isinstance(payload, dict):
                 raise Refused(400, "payload must be an object", field="payload")
-            return {"user": scim.create_user_from_scim(payload)}
+            return {"user": scim.create_user_from_scim(payload, client_ip=client_ip)}
         uid = _text(req, "user_id", 128, word=True)
         if action == "delete":
-            return {"deleted": scim.delete_user_from_scim(uid)}
+            return {"deleted": scim.delete_user_from_scim(uid, client_ip=client_ip)}
         payload = req.get("payload")
         if not isinstance(payload, dict):
             raise Refused(400, "payload must be an object", field="payload")
         before = scim.get_user_response(uid)
-        updated = scim.patch_user_from_scim(uid, payload)
+        updated = scim.patch_user_from_scim(uid, payload, client_ip=client_ip)
         role_changed = bool(before is not None and updated is not None
                             and before.get("roles") != updated.get("roles"))
         return {"user": updated, "role_changed": role_changed}
@@ -5460,6 +5462,30 @@ def _translate_store_error(exc: Exception) -> Refused | None:
     return None
 
 
+# refusals of who is asking (no session, a role without the right, a wrong setup code or step-up, a lockout): with
+# the Enterprise module on, each is a journal warning and an `auth.denied` event the helper writes itself
+_DENIED_STATUSES = frozenset({401, 403, 429})
+
+
+def _audit_refusal(op_label: str, req, e: Refused) -> None:
+    """Never raises: the refusal goes back to the caller whatever happens here."""
+    client = req.get("client") if isinstance(req, dict) else None
+    ip = client if isinstance(client, str) and client else "?"
+    user = str(_CALLER.get("username") or "")
+    _SECURITY_LOG.warning("setup helper: op=%s refused status=%d reason=%s ip=%s user=%s",
+                          op_label, e.status, e.message, ip, user)
+    try:
+        _helper_event(
+            "auth.denied",
+            {"type": "hub", "id": op_label},
+            {"method": "setup_helper", "path": op_label, "required": f"{e.status} {e.message}"[:200], "ip": ip,
+             "user": user},
+            _caller_actor(),
+        )
+    except Exception:  # noqa: BLE001 - the journal line above is written
+        log.exception("setup helper: could not record the refusal of %s", op_label)
+
+
 def _handle(req) -> dict:
     """`handle`; the reply never holds a value, except trust_add's new token and freshly minted session/PKCE/SA tokens."""
     t0 = time.monotonic()
@@ -5488,8 +5514,11 @@ def _handle(req) -> dict:
         log.debug("setup helper: op=%s status=200 elapsed_ms=%.1f", op_label, (time.monotonic() - t0) * 1000)
         return _with_events(reply)
     except Refused as e:
-        log.debug("setup helper: op=%s refused status=%d reason=%s elapsed_ms=%.1f",
-                  op_label, e.status, e.message, (time.monotonic() - t0) * 1000)
+        if e.status in _DENIED_STATUSES and _is_enterprise_request():
+            _audit_refusal(op_label, req, e)
+        else:
+            log.debug("setup helper: op=%s refused status=%d reason=%s elapsed_ms=%.1f",
+                      op_label, e.status, e.message, (time.monotonic() - t0) * 1000)
         return _with_events({"ok": False, "status": e.status, "error": e.message, **e.extra})
     except Exception as exc:  # noqa: BLE001 - translate store errors or log (without values) to journal
         mapped = _translate_store_error(exc)

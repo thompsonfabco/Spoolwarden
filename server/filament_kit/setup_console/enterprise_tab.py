@@ -3572,14 +3572,17 @@ def auth_routes(page) -> list[Route]:
         """The SCIM bearer token's requests, sent to the root helper (`enterprise_scim_op`): the token hash and the
         account rows are the helper role's (design 4.2), never read or written by the kit server itself."""
 
-        def __init__(self, auth: str) -> None:
+        def __init__(self, auth: str, client: str = "") -> None:
             self.auth = auth
+            self.client = client
 
         def ask(self, action: str, **fields) -> dict:
             import json
             from ..enterprise.auth import helper_client
             from ..setup_helper import MAX_REQUEST
             req = {"op": "enterprise_scim_op", "auth": self.auth, "action": action, **fields}
+            if self.client:
+                req["client"] = self.client     # the address the helper records with the change it makes
             if len(json.dumps(req)) + 64 > MAX_REQUEST:     # helper_client encodes it the same way (ASCII escapes)
                 raise helper_client.HelperRefused(413, "request too large")
             return helper_client.call("enterprise_scim_op", {k: v for k, v in req.items() if k != "op"})
@@ -3607,7 +3610,7 @@ def auth_routes(page) -> list[Route]:
                 return JSONResponse({"detail": "admin_ip_denied"}, 403)
             if not (pol.get("toggles") or {}).get("scim_enabled"):
                 return JSONResponse({"detail": "SCIM is disabled"}, 404)
-            helper = _ScimHelper(request.headers.get("authorization", ""))
+            helper = _ScimHelper(request.headers.get("authorization", ""), page._client_key(request))
             try:
                 await anyio.to_thread.run_sync(lambda: helper.ask("auth"))
             except HelperRefused as e:
@@ -3682,12 +3685,7 @@ def auth_routes(page) -> list[Route]:
                 return JSONResponse({"detail": e.error}, 400)
             created = r.get("user") or {}
             target = str(created.get("userName") or created.get("id") or "")
-            _emit(
-                "enterprise.user_changed",
-                {"type": "hub", "id": target},
-                {"target": target, "action": "scim_created", "role": ""},
-                actor=_SCIM_ACTOR,
-            )
+            # enterprise.user_changed is the helper's, written with the change (scim._audit_change)
             page.audit(request, f"SCIM created user {target}")
             return JSONResponse(created, status_code=201)
         except Refused as e:
@@ -3724,12 +3722,6 @@ def auth_routes(page) -> list[Route]:
                 if not r.get("deleted"):
                     return JSONResponse({"detail": "Not found"}, 404)
                 await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-                _emit(
-                    "enterprise.user_changed",
-                    {"type": "hub", "id": uid},
-                    {"target": uid, "action": "scim_deleted", "role": ""},
-                    actor=_SCIM_ACTOR,
-                )
                 page.audit(request, f"SCIM deleted user {uid}")
                 return Response(status_code=204)
             try:
@@ -3752,12 +3744,6 @@ def auth_routes(page) -> list[Route]:
                 return JSONResponse({"detail": "Not found"}, 404)
             if updated.get("active") is False or r.get("role_changed") is True:
                 await anyio.to_thread.run_sync(sessions.revoke_user_sessions, uid)
-            _emit(
-                "enterprise.user_changed",
-                {"type": "hub", "id": uid},
-                {"target": uid, "action": "scim_updated", "role": ""},
-                actor=_SCIM_ACTOR,
-            )
             page.audit(request, f"SCIM updated user {uid}")
             return JSONResponse(updated, status_code=200)
         except Refused as e:
