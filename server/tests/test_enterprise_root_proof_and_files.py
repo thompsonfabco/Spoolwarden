@@ -74,6 +74,7 @@ def _call(op: str, tok: str = "", **fields) -> dict:
 def _age(pg_role_conn, tok: str, seconds: int) -> None:
     """The factor behind `tok` was verified `seconds` ago (what the clock does to a session left open)."""
     with pg_role_conn("postgres") as conn:
+        conn.execute("SET session_replication_role = replica")     # past the assurance guard trigger
         conn.execute(
             "UPDATE auth.session SET auth_time = auth_time - make_interval(secs => %s) WHERE token_hash = %s",
             (seconds, hashlib.sha256(tok.encode("utf-8")).digest()),
@@ -333,6 +334,7 @@ def test_a_rotation_rolled_back_after_the_rows_were_reencrypted_keeps_the_secret
 def test_the_rotate_command_replaces_the_key_only_after_its_transaction_commits(enterprise_env, monkeypatch, capsys):
     users.set_secret("siem_webhook_secret", "whsec-2")
     before = _key_text()
+    real_queue = cli._queue_enterprise_event
 
     def boom(*_a, **_k):
         raise RuntimeError("the event append failed")
@@ -342,7 +344,7 @@ def test_the_rotate_command_replaces_the_key_only_after_its_transaction_commits(
         _run_cli(monkeypatch, capsys, ["enterprise", "rotate-master-key", "--yes"])
     assert _key_text() == before and not secrets_store._new_master_key_path().exists()
     assert secrets_store.get_config_secret("siem_webhook_secret") == "whsec-2"
-    monkeypatch.undo()
+    monkeypatch.setattr(cli, "_queue_enterprise_event", real_queue)
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "rotate-master-key", "--yes"])
     assert rc == 0, err
     assert _key_text() != before and not secrets_store._new_master_key_path().exists()
