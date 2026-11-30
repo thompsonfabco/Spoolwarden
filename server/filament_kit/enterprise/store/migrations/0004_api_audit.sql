@@ -114,6 +114,14 @@ BEGIN
        OR p_condition[2] NOT IN ('raised', 'cleared') THEN
       RAISE EXCEPTION 'bad condition' USING ERRCODE = '22023';
     END IF;
+    -- a kind raises or clears only the conditions of its own base (condition.cleared: any key, clearing only)
+    IF k.condition IS NULL
+       OR k.condition <> CASE p_condition[2] WHEN 'raised' THEN 'raises' ELSE 'clears' END
+       OR (k.condition_base IS NOT NULL
+           AND p_condition[1] <> k.condition_base
+           AND left(p_condition[1], length(k.condition_base) + 1) <> k.condition_base || ':') THEN
+      RAISE EXCEPTION 'condition not owned by this kind' USING ERRCODE = '22023';
+    END IF;
     v_cond_key := p_condition[1];
     v_cond_state := p_condition[2];
   END IF;

@@ -541,7 +541,13 @@ CREATE TABLE federation.scim_token (
 -- ---------------------------------------------------------------- audit (8 tables)
 CREATE TABLE audit.kind (
   name text PRIMARY KEY CHECK (name ~ '^[a-z][a-z0-9_.]{0,63}$'),
-  security boolean NOT NULL
+  security boolean NOT NULL,
+  -- the condition the kind raises or clears (event_kinds.py) and the key base it owns; a clearing kind with no base
+  -- names its key in a value (condition.cleared)
+  condition text CHECK (condition IN ('raises', 'clears')),
+  condition_base text,
+  CHECK (condition IS NOT NULL OR condition_base IS NULL),
+  CHECK (condition_base IS NOT NULL OR condition IS DISTINCT FROM 'raises')
 );
 
 CREATE FUNCTION audit.values_ok(n text[], v text[]) RETURNS boolean
@@ -1490,6 +1496,30 @@ INSERT INTO audit.kind (name, security) VALUES
   ('enterprise.db_config_missing',  true),
   ('enterprise.break_glass',        true),
   ('enterprise.context_key_rotated', true);
+
+-- conditions (event_kinds.py): each kind raises or clears only the keys of its own base
+UPDATE audit.kind k SET condition = c.condition, condition_base = c.base
+  FROM (VALUES
+    ('print.paused',      'raises', 'print-paused'),
+    ('print.runout',      'raises', 'print-paused'),
+    ('print.resumed',     'clears', 'print-paused'),
+    ('print.finished',    'clears', 'print-paused'),
+    ('print.failed',      'clears', 'print-paused'),
+    ('printer.offline',   'raises', 'printer-offline'),
+    ('printer.online',    'clears', 'printer-offline'),
+    ('spool.low',         'raises', 'spool-low'),
+    ('spool.ok',          'clears', 'spool-low'),
+    ('storage.low',       'raises', 'storage-low'),
+    ('storage.ok',        'clears', 'storage-low'),
+    ('condition.cleared', 'clears', NULL),
+    ('device.down',       'raises', 'device-down'),
+    ('device.up',         'clears', 'device-down'),
+    ('humidity.high',     'raises', 'humidity-high'),
+    ('humidity.ok',       'clears', 'humidity-high'),
+    ('check.failed',      'raises', 'check'),
+    ('check.ok',          'clears', 'check')
+  ) AS c(name, condition, base)
+ WHERE k.name = c.name;
 
 -- ---------------------------------------------------------------- indexes (Q1-Q34)
 CREATE UNIQUE INDEX session_token_hash_uq ON auth.session (token_hash);
