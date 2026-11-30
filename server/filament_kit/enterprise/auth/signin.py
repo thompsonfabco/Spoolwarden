@@ -2273,7 +2273,7 @@ def revoke_credential(
 
     pol = _load_policy()
     st = _store()
-    from ..store.repos import credentials as cred_repo, sessions as sessions_repo
+    from ..store.repos import credentials as cred_repo
 
     with st.write.task("signin") as tx:
         found = _lookup_account_with_creds(tx, user_id=target_user_id)
@@ -2353,9 +2353,8 @@ def revoke_credential(
             _refund_attempt(tx, reservation, clear_key=True)
             _clear_admin_delay(tx, account.id, client)
 
-    with st.write.task("maintenance") as tx:
-        keep_sid = principal.session_id if is_self else None
-        sessions_repo.revoke_user(tx, target_user_id, except_session_id=keep_sid)
+    # the helper's revoke ends the account's sessions in its own transaction; the kit ends none afterwards
+    with st.write.task("signin") as tx:
         _emit_tx_event(
             tx,
             provider.events.revoke_kind,
