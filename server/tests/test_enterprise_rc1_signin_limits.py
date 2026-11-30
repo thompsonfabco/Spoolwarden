@@ -489,9 +489,10 @@ def test_a_managers_transaction_unlocks_a_non_administrator_it_manages_and_nothi
     from filament_kit.enterprise.store.repos import roles as roles_repo
 
     with get_store("helper").write.helper() as tx:
+        # an account write needs enterprise.users RW and a role covering the target's (ctx.may_manage)
         roles_repo.create_role(tx, role_id="usermgr", name="User manager",
-                               sections=dict(rbac.BUILTIN_ROLES["viewer"]["sections"]),
-                               functions={"enterprise.users": rbac.RO})
+                               sections=dict(rbac.BUILTIN_ROLES["operator"]["sections"]),
+                               functions={"enterprise.users": rbac.RW})
     mgr = users.create_user("mona", "usermgr", password="Mn5-willow-garnet-34")
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     vic = users.create_user("victor", "operator", password="Wd8-cedar-lagoon-27")
@@ -533,13 +534,13 @@ def test_a_managers_transaction_unlocks_a_non_administrator_it_manages_and_nothi
         lockout_repo.account_unlock(tx, vic["id"], [foreign])
     assert _left([foreign]) == {foreign}
 
-    # an administrator target, the manager's own account, and a caller that manages nobody are refused
-    for caller_h, target_id in ((mgr_h, boss["id"]), (mgr_h, mgr["id"]), (_token(vera), vic["id"])):
+    # a built-in administrator target and a caller that manages nobody are refused (its own account is one it
+    # manages: the decision is per target account)
+    for caller_h, target_id in ((mgr_h, boss["id"]), (_token(vera), vic["id"])):
         with pytest.raises(PermissionDenied):
             with get_store("service").write.user(caller_h) as (tx, _row):
                 users.clear_user_fails(target_id, tx=tx)
-    assert _left([users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])]) == {
-        users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])}
+    assert _left([users.lockout_key_for_account(boss["id"])]) == {users.lockout_key_for_account(boss["id"])}
 
 
 def test_a_managers_unlock_never_clears_a_name_key_another_account_shares_by_case(pg_role_conn):
@@ -551,9 +552,10 @@ def test_a_managers_unlock_never_clears_a_name_key_another_account_shares_by_cas
     from filament_kit.enterprise.store.repos import roles as roles_repo
 
     with get_store("helper").write.helper() as tx:
+        # an account write needs enterprise.users RW and a role covering the target's (ctx.may_manage)
         roles_repo.create_role(tx, role_id="usermgr", name="User manager",
-                               sections=dict(rbac.BUILTIN_ROLES["viewer"]["sections"]),
-                               functions={"enterprise.users": rbac.RO})
+                               sections=dict(rbac.BUILTIN_ROLES["operator"]["sections"]),
+                               functions={"enterprise.users": rbac.RW})
     mgr = users.create_user("mona", "usermgr", password="Mn5-willow-garnet-34")
     users.create_user("boss", "administrator", password=ADMIN_PW)
     eva_admin = users.create_user("Éva", "administrator", password="Qz3-falcon-ember-61")

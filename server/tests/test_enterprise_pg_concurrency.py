@@ -567,7 +567,9 @@ def test_foreign_context_and_returning_leak_guards(pg_store: Any, pg_role_conn: 
     # Manager cannot revoke admin's session or record revocation_note for admin or '*'.
     with svc.write.user(tok_mgr) as (tx, _):
         assert repos.sessions.revoke(tx, sid_admin) is False
-        assert repos.sessions.revoke_user(tx, admin_u.id) == 0
+    with svc.write.user(tok_mgr) as (tx, _):
+        with pytest.raises(Exception):                 # an account it may not manage: refused (ctx.may_manage)
+            repos.sessions.revoke_user(tx, admin_u.id)
     # a refused statement aborts its transaction, so each refusal gets its own (in one, every later statement would
     # fail as "current transaction is aborted" and prove nothing)
     for subject in (admin_u.id, "*"):

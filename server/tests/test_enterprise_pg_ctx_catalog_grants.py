@@ -382,7 +382,7 @@ def test_ctx_has_honours_the_restricted_flag_and_the_write_floor(pg_role_conn):
 
 
 def test_administrator_reads_follow_the_built_in_role_not_admin_class(pg_role_conn):
-    """R11 addendum 3: ctx.is_admin and v_admin follow the built-in administrator role (or an admin-level setup-code
+    """Administrator reads: ctx.is_admin and v_admin follow the built-in administrator role (or an admin-level setup-code
     context), not admin-class. A role with only system.logs RW (admin-class) reads no other account or session; a
     custom manager of enterprise.users still reads the accounts through v_manager; the built-in administrator and an
     admin-level setup code read everything."""
@@ -442,10 +442,10 @@ def test_administrator_reads_follow_the_built_in_role_not_admin_class(pg_role_co
 
 
 def test_context_mac_covers_this_transactions_id(pg_role_conn):
-    """RF-080: the MAC covers the transaction's id (assigned by the opener, also in a read-only transaction): a context
-    signed over the stored text alone (what a context saved in another transaction that started in the same
-    microsecond carries), or over another transaction's id, is refused; one saved in this transaction and replayed in
-    the next is refused."""
+    """RF-080: the MAC covers the transaction's virtual id (no transaction id is used, so it works on a hot standby): a
+    context signed over the stored text alone (what a context saved in another transaction that started in the same
+    microsecond carries), or over another virtual id, is refused; one saved in this transaction and replayed in the
+    next is refused."""
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
         with owner.cursor() as cur:
@@ -466,11 +466,14 @@ def test_context_mac_covers_this_transactions_id(pg_role_conn):
             parts = cur.fetchone()[0].split("|")
             assert len(parts) == 13
             body = "|".join(parts[:12])
-            cur.execute("SELECT current_setting('transaction_read_only'), pg_current_xact_id_if_assigned()::text")
-            read_only, xid = cur.fetchone()
-            assert read_only == "on" and xid is not None
-            assert parts[12] == mac(body + "|" + xid)
-            for forged in (mac(body), mac(body + "|" + str(int(xid) - 1))):
+            cur.execute(
+                "SELECT pg_current_xact_id_if_assigned(), (SELECT virtualxid FROM pg_catalog.pg_locks "
+                " WHERE locktype = 'virtualxid' AND pid = pg_backend_pid() AND mode = 'ExclusiveLock' AND granted)"
+            )
+            xid, vxid = cur.fetchone()
+            assert xid is None                                    # opening a context uses no transaction id
+            assert parts[12] == mac(body + "|" + vxid)
+            for forged in (mac(body), mac(body + "|" + "999/1")):
                 cur.execute("SELECT set_config('app.ctx', %s, true)", (body + "|" + forged,))
                 cur.execute("SELECT ctx.kind()")
                 assert cur.fetchone() == (None,)
@@ -482,6 +485,124 @@ def test_context_mac_covers_this_transactions_id(pg_role_conn):
             cur.execute("SELECT set_config('app.ctx', %s, true)", ("|".join(parts),))
             cur.execute("SELECT ctx.kind()")
             assert cur.fetchone() == (None,)
+
+
+# ---------------------------------------------------------------- throwaway clusters (the queue bound, a hot standby)
+
+
+def _throwaway_pg(pg_cluster, slug: str, conf_lines: list[str], *, data_dir: Path | None = None,
+                  dirs: list[Path] | None = None):
+    """Start a throwaway cluster with pg_cluster's binaries, like fk_pg's own (TCP on Windows, a socket elsewhere, as
+    postgres when root). Runs initdb unless `data_dir` is given (a base backup). Returns (PgCluster, dirs to remove)."""
+    is_windows = sys.platform.startswith("win")
+    data_root = fk_pg.pg_data_root(slug, Path(tempfile.gettempdir())) if is_windows else \
+        Path(tempfile.mkdtemp(prefix=f"fkpg-{slug}-"))
+    sock = data_root if is_windows else Path(tempfile.mkdtemp(prefix=f"fkpg-{slug}s-"))
+    dirs = [*(dirs or []), data_root, sock]
+    if pg_cluster.run_as:
+        for d in (data_root, sock):
+            fk_pg._chown_postgres(d)
+    if data_dir is None:
+        data_dir = data_root / "pgdata"
+        fk_pg._run_pg_cmd(
+            [str(fk_pg._exe(pg_cluster.bin_dir, "initdb")), "-D", str(data_dir), "-U", "postgres", "--auth=trust",
+             "--no-sync", "-E", "UTF8", "--locale=C"],
+            run_as=pg_cluster.run_as, timeout=60, check=True,
+        )
+    conf = data_dir / "postgresql.conf"
+    port = fk_pg._free_port()
+    listen = "'127.0.0.1'" if is_windows else "''"
+    sockets = "''" if is_windows else f"'{sock.as_posix()}'"
+    with conf.open("a", encoding="utf-8") as fh:
+        fh.write(chr(10).join(["", f"port = {port}", f"listen_addresses = {listen}",
+                               f"unix_socket_directories = {sockets}", "fsync = off", *conf_lines, ""]))
+    cl = fk_pg.PgCluster(socket_dir=sock, port=port, bin_dir=pg_cluster.bin_dir, major=pg_cluster.major,
+                         log_path=data_root / f"{slug}.log", data_dir=data_dir,
+                         host="127.0.0.1" if is_windows else "", run_as=pg_cluster.run_as)
+    try:
+        return fk_pg._start_on_a_free_port(cl, conf), dirs
+    except BaseException:
+        for d in dirs:
+            shutil.rmtree(d, ignore_errors=True)
+        raise
+
+
+def _drop_throwaway(cl, dirs: list[Path]) -> None:
+    try:
+        cl.stop(mode="immediate", timeout=15)
+    finally:
+        for d in dirs:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_cluster):
+    """RF-080 on a replica: the context binding needs no transaction id, so ctx.begin_user opens a context on a hot
+    standby (design 12.5's lagging reads), and a context saved there is refused in the next transaction."""
+    import psycopg
+
+    from filament_kit.enterprise.store import render as pg_render
+
+    primary, pdirs = _throwaway_pg(pg_cluster, "prim", [])
+    standby = None
+    sdirs: list[Path] = []
+    try:
+        fk_pg._run_pg_cmd(
+            [str(fk_pg._exe(pg_cluster.bin_dir, "psql")), "-X", "-v", "ON_ERROR_STOP=1", "-h", primary.connect_host,
+             "-p", str(primary.port), "-U", "postgres", "-d", "postgres", "-f",
+             str(Path(remote.__file__).with_name("bootstrap.sql"))],
+            run_as=pg_cluster.run_as, timeout=120, check=True,
+        )
+        with psycopg.connect(primary.conninfo(dbname="spoolwarden", user="sw_owner")) as conn:
+            pg_render.build_template_db(conn)
+            conn.commit()
+            with conn.cursor() as cur:
+                _seed_policy(cur)
+                uid = _seed_user(cur, "replica_reader", "operator")
+            conn.commit()
+        h1 = secrets.token_bytes(32)
+        with psycopg.connect(primary.conninfo(dbname="spoolwarden", user="sw_helper_w")) as conn:
+            conn.execute(
+                "SELECT auth.session_mint(%s, %s, 'browser', 'web', 'local', ARRAY['pwd'], 1::smallint, false, "
+                "now(), '', NULL, '', '', '', '')",
+                (uid, h1),
+            )
+            conn.commit()
+
+        backup_root = fk_pg.pg_data_root("stby", Path(tempfile.gettempdir())) \
+            if sys.platform.startswith("win") else Path(tempfile.mkdtemp(prefix="fkpg-stbyd-"))
+        sdirs.append(backup_root)
+        if pg_cluster.run_as:
+            fk_pg._chown_postgres(backup_root)
+        sdata = backup_root / "pgdata"
+        fk_pg._run_pg_cmd(
+            [str(fk_pg._exe(pg_cluster.bin_dir, "pg_basebackup")), "-D", str(sdata), "-h", primary.connect_host,
+             "-p", str(primary.port), "-U", "postgres", "-X", "stream", "-R", "--no-sync", "-c", "fast"],
+            run_as=pg_cluster.run_as, timeout=120, check=True,
+        )
+        standby, sdirs = _throwaway_pg(pg_cluster, "stby", ["hot_standby = on"], data_dir=sdata, dirs=sdirs)
+
+        with psycopg.connect(standby.conninfo(dbname="spoolwarden", user="sw_service_r")) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_is_in_recovery()")
+                assert cur.fetchone() == (True,)
+                cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (h1,))
+                assert cur.fetchone() == (uid,)
+                cur.execute("SELECT ctx.kind(), ctx.user_id(), current_setting('app.ctx', true)")
+                kind, user_id, saved = cur.fetchone()
+                assert (kind, user_id) == ("user", uid)
+            conn.commit()
+            with conn.cursor() as cur:
+                cur.execute("SELECT set_config('app.ctx', %s, true)", (saved,))
+                cur.execute("SELECT ctx.kind(), ctx.user_id()")
+                assert cur.fetchone() == (None, None)
+            conn.rollback()
+    finally:
+        if standby is not None:
+            _drop_throwaway(standby, sdirs)
+        else:
+            for d in sdirs:
+                shutil.rmtree(d, ignore_errors=True)
+        _drop_throwaway(primary, pdirs)
 
 
 # ---------------------------------------------------------------- the RLS gate checks every generated policy
@@ -576,31 +697,9 @@ def test_notify_is_bounded_and_its_function_form_closed(pg_role_conn, pg_cluster
         return
     assert known == (1,)
 
-    # a throwaway cluster with the rendered setting, started like fk_pg's own (TCP on Windows, a socket elsewhere)
-    is_windows = sys.platform.startswith("win")
-    data_root = fk_pg.pg_data_root("nq", tmp_path) if is_windows else Path(tempfile.mkdtemp(prefix="fkpg-nq-"))
-    sock = data_root if is_windows else Path(tempfile.mkdtemp(prefix="fkpg-nqs-"))
-    if pg_cluster.run_as:
-        for d in (data_root, sock):
-            fk_pg._chown_postgres(d)
-    data_dir = data_root / "pgdata"
-    fk_pg._run_pg_cmd(
-        [str(fk_pg._exe(pg_cluster.bin_dir, "initdb")), "-D", str(data_dir), "-U", "postgres", "--auth=trust",
-         "--no-sync", "-E", "UTF8", "--locale=C"],
-        run_as=pg_cluster.run_as, timeout=60, check=True,
-    )
-    conf = data_dir / "postgresql.conf"
-    port = fk_pg._free_port()
+    # a throwaway cluster with the rendered setting
     since = [f"{k} = {v}" for k, v, first in pg_conf.CLUSTER_CONFIG_SINCE if pg_cluster.major >= first]
-    listen = "'127.0.0.1'" if is_windows else "''"
-    sockets = "''" if is_windows else f"'{sock.as_posix()}'"
-    with conf.open("a", encoding="utf-8") as fh:
-        fh.write(chr(10).join(["", f"port = {port}", f"listen_addresses = {listen}",
-                               f"unix_socket_directories = {sockets}", "fsync = off", *since, ""]))
-    nq = fk_pg.PgCluster(socket_dir=sock, port=port, bin_dir=pg_cluster.bin_dir, major=pg_cluster.major,
-                         log_path=data_root / "nq.log", data_dir=data_dir,
-                         host="127.0.0.1" if is_windows else "", run_as=pg_cluster.run_as)
-    nq = fk_pg._start_on_a_free_port(nq, conf)
+    nq, dirs = _throwaway_pg(pg_cluster, "nq", since)
     try:
         listener = psycopg.connect(nq.conninfo(), autocommit=True)
         listener.execute("LISTEN fill")
@@ -616,9 +715,7 @@ def test_notify_is_bounded_and_its_function_form_closed(pg_role_conn, pg_cluster
         listener.close()
         sender.close()
     finally:
-        nq.stop(mode="immediate", timeout=15)
-        shutil.rmtree(data_root, ignore_errors=True)
-        shutil.rmtree(sock, ignore_errors=True)
+        _drop_throwaway(nq, dirs)
 
 
 def test_role_grant_insert_and_delete_end_sessions_only_on_a_raise(pg_role_conn):

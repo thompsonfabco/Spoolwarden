@@ -28,13 +28,19 @@ SET search_path = pg_catalog, pg_temp AS $$
     FROM ctx.key k
 $$;
 
--- This transaction's id (64-bit, never reused in a cluster's life; NULL until one is assigned). ctx._set assigns one
--- (a read-only transaction may hold one), and it goes into the MAC, not the stored text: a context saved in one
--- transaction never verifies in another, whatever the clock does. A read costs no lock-table scan.
+-- This transaction's virtual transaction id (the lock every transaction holds on its own id, on a primary and on a
+-- hot standby alike; it uses no transaction id). It goes into the MAC, not the stored text: a context saved in one
+-- transaction never verifies in another, whatever the clock does.
 CREATE FUNCTION ctx._txn() RETURNS text
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp AS $$
-  SELECT pg_current_xact_id_if_assigned()::text
+  SELECT l.virtualxid
+    FROM pg_catalog.pg_locks l
+   WHERE l.locktype = 'virtualxid'
+     AND l.pid = pg_backend_pid()
+     AND l.mode = 'ExclusiveLock'
+     AND l.granted
+   LIMIT 1
 $$;
 
 CREATE FUNCTION ctx._set(
@@ -54,11 +60,6 @@ DECLARE
   mac bytea;
   txn text;
 BEGIN
-  -- a read-only transaction now ends with a commit record: it has nothing else to make durable, so it need not wait
-  IF current_setting('transaction_read_only') = 'on' THEN
-    PERFORM set_config('synchronous_commit', 'off', true);
-  END IF;
-  PERFORM pg_current_xact_id();
   txn := ctx._txn();
   IF txn IS NULL THEN
     RAISE EXCEPTION 'no transaction id for the context' USING ERRCODE = '55000';
@@ -216,6 +217,20 @@ BEGIN
        WHERE NOT r.admin_class
          AND (c[2] <> 'user' OR u.id <> c[3]);
   END IF;
+  -- a holder of p_fn RW (a declared manager scope) also sees every account it may manage, administrator-class peers
+  -- included (ctx._may_manage_p, below)
+  IF c[9] <> '1'
+     AND c[2] IN ('user', 'service_account')
+     AND EXISTS (SELECT 1 FROM policy.function f WHERE f.name = p_fn AND f.manager_scope)
+     AND ctx._has_p(c, p_fn, 2::smallint) THEN
+    RETURN QUERY
+      SELECT u.id
+        FROM identity.app_user u
+        JOIN policy.role r ON r.id = u.role_id
+       WHERE r.admin_class
+         AND (c[2] <> 'user' OR u.id <> c[3])
+         AND ctx._may_manage_p(c, u.id, p_fn);
+  END IF;
 END $$;
 
 -- ---------------------------------------------------------------- context accessors
@@ -350,6 +365,69 @@ SET search_path = pg_catalog, pg_temp AS $$
        WHERE coalesce(sub_fn.level, sub_sec.level, 0::smallint)
            > coalesce(sup_fn.level, sup_sec.level, 0::smallint)
     )
+$$;
+
+-- ---------------------------------------------------------------- delegated administration (per target account)
+-- ctx._may_manage_p is internal like the other ctx._*_p helpers: never granted.
+
+-- True for the built-in administrator (ctx._is_admin_p), or when the caller holds p_fn RW at manager_min_aal
+-- (admin_min_aal when the target's role is administrator-class), the target's role is a subset of the caller's, and
+-- the target does not hold the built-in administrator role. Never for a restricted context.
+CREATE FUNCTION ctx._may_manage_p(p text[], p_user_id text, p_fn text) RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH d AS (SELECT manager_min_aal, admin_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  SELECT CASE
+    WHEN p IS NULL OR p[9] = '1' THEN false
+    WHEN ctx._is_admin_p(p) THEN true
+    WHEN p[2] NOT IN ('user', 'service_account') OR p_user_id IS NULL OR p_fn IS NULL THEN false
+    ELSE coalesce((
+      SELECT u.role_id <> 'administrator'
+             AND ctx._has_p(p, p_fn, 2::smallint)
+             AND p[5]::smallint >= CASE WHEN tr.admin_class THEN coalesce(d.admin_min_aal, 1::smallint)
+                                        ELSE coalesce(d.manager_min_aal, 1::smallint) END
+             AND ctx.role_is_subset(u.role_id, p[4])
+        FROM identity.app_user u
+        JOIN policy.role tr ON tr.id = u.role_id
+       WHERE u.id = p_user_id), false)
+  END
+  FROM (SELECT 1) AS one LEFT JOIN d ON true
+$$;
+
+-- The built-in administrator role at admin_min_aal, or a setup-code context with admin level (the same predicate
+-- as ctx.is_admin, named for the writes that stay the built-in administrator's).
+CREATE FUNCTION ctx.is_builtin_admin() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT ctx._is_admin_p(ctx._get())
+$$;
+
+CREATE FUNCTION ctx.may_manage(p_user_id text, p_fn text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  SELECT ctx._may_manage_p(ctx._get(), p_user_id, p_fn)
+$$;
+
+-- Whether this context may disable service account p_id: the built-in administrator; or a holder of enterprise.users
+-- RW (manager_min_aal) whose role covers the key's role, unless the key is an ownerless command-line key.
+CREATE FUNCTION ctx.may_disable_service_account(p_id text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH c AS (SELECT ctx._get() AS p),
+       d AS (SELECT manager_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  SELECT CASE
+    WHEN c.p IS NULL OR c.p[9] = '1' THEN false
+    WHEN ctx._is_admin_p(c.p) THEN true
+    WHEN c.p[2] NOT IN ('user', 'service_account') THEN false
+    ELSE coalesce((
+      SELECT NOT (s.owner_id IS NULL AND s.created_by = 'cli')
+             AND ctx._has_p(c.p, 'enterprise.users', 2::smallint)
+             AND c.p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)
+             AND ctx.role_is_subset(s.role_id, c.p[4])
+        FROM identity.service_account s
+       WHERE s.id = p_id), false)
+  END
+  FROM c LEFT JOIN d ON true
 $$;
 
 -- ---------------------------------------------------------------- second-factor rule & context openers
@@ -656,7 +734,8 @@ REVOKE ALL ON FUNCTION
   ctx._ldap_exempt_p(text[]),
   ctx._is_admin_p(text[]),
   ctx._at_least_p(text[], text, text),
-  ctx._visible_users_p(text[], text)
+  ctx._visible_users_p(text[], text),
+  ctx._may_manage_p(text[], text, text)
   FROM PUBLIC;
 
 GRANT EXECUTE ON FUNCTION
@@ -674,8 +753,14 @@ GRANT EXECUTE ON FUNCTION
   ctx.has(text, smallint),
   ctx.is_admin(),
   ctx.at_least(text, text),
-  ctx.visible_users(text)
+  ctx.visible_users(text),
+  ctx.is_builtin_admin(),
+  ctx.may_manage(text, text)
   TO sw_views, sw_api, sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w;
+
+GRANT EXECUTE ON FUNCTION
+  ctx.may_disable_service_account(text)
+  TO sw_api;
 
 GRANT EXECUTE ON FUNCTION
   ctx.role_is_subset(text, text)
