@@ -1166,7 +1166,11 @@ def _use_pg() -> bool:
         if _USE_PG_LAST:
             log.warning("the settings could not be read (%s); events stay in the store this process used", exc)
             return _USE_PG_LAST[-1]
-        if not (config.paths().etc / "enterprise" / "database.xml").exists():
+        try:
+            configured = safe_fs.lstat(config.paths().etc / "enterprise" / "database.xml") is not None
+        except OSError:
+            configured = True               # cannot tell: as configured, so the event is refused, not misplaced
+        if not configured:
             return False
         raise EventError(f"the settings could not be read ({exc}), so the event store is not known") from exc
     _USE_PG_LAST[:] = [on]
