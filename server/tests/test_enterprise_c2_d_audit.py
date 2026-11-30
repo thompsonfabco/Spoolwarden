@@ -726,7 +726,7 @@ def test_f078_r2_an_unwritable_cursor_reports_once_holds_its_place_and_fails_the
     monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
     siem._pump()
     rows = {r.key: r for r in status.siem_rows()}
-    assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state in (status.FAIL, status.WARN)
+    assert "hub.siem-cursor" in rows and rows["hub.siem-cursor"].state == status.FAIL      # status has no warn state
 
 
 def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_chain(monkeypatch, pg_role_conn):

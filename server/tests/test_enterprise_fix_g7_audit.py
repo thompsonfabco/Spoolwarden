@@ -698,6 +698,7 @@ def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(colle
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
     config.save(cfg)
     _forwarding(False)
+    backup.write_password("restore-pw-1234")       # with Enterprise on a backup needs its password (storage design 11.3)
     z = backup.create()
     _forwarding(True)
     sent.clear()
