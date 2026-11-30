@@ -250,7 +250,8 @@ def test_pkce_s256_exchange_replay_wrong_verifier_and_expiry(pg_role_conn):
 
     # Wrong verifier rejection (and code is consumed on attempt)
     code2 = enterprise_seal.create_test_pkce_code(u, "android", challenge, "spoolwarden://callback")
-    bad = signin.exchange_pkce(code2, "wrong-verifier", "spoolwarden://callback", ctx)
+    # a well-formed wrong verifier (RFC 7636: 43-128 characters); a malformed one is refused before any lookup
+    bad = signin.exchange_pkce(code2, "wrong-verifier-" + "x" * 40, "spoolwarden://callback", ctx)
     assert bad.state == "REFUSED" and bad.http_status == 401
     after_bad = signin.exchange_pkce(code2, verifier, "spoolwarden://callback", ctx)
     assert after_bad.state == "REFUSED" and after_bad.http_status == 401
