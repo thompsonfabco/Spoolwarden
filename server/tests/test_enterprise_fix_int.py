@@ -56,8 +56,16 @@ def _saml_sign_in(subject: str, username: str) -> dict:
     return users.upsert_external_user("saml", f"{IDP}|{subject}", username)
 
 
+def _sso_admins_allowed() -> None:
+    """These tests are about an SSO administrator: admins_local_only off, as a new policy has it on."""
+    pol = policy.load_policy()
+    pol["toggles"]["admins_local_only"] = False
+    policy.save_policy(pol)
+
+
 def test_scim_deactivating_the_only_sso_admin_raises_the_alarm_under_the_default_fallback(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)       # local admin, cannot sign in: local off
+    _sso_admins_allowed()
     adm = _saml_sign_in("nid-adm", "adm")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_local_off_saml_on())
@@ -80,6 +88,7 @@ def test_policy_turning_local_accounts_off_with_only_a_local_admin_is_refused_un
 
 def test_hub_demoting_the_only_sso_admin_is_refused_under_the_default_fallback():
     users.create_user("boss", "administrator", password=ADMIN_PW)
+    _sso_admins_allowed()
     adm = _saml_sign_in("nid-adm", "adm")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_local_off_saml_on())

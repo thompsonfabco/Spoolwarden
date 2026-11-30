@@ -220,6 +220,39 @@ def test_invariant_9_helper_accepts_registered_helper_providers_only(monkeypatch
     assert setup_helper._compute_aal_from_satisfied(("password", "inv9_kit")) == 1
 
 
+# The root helper's sign-in and step-up decision code: every factor, the built-in ones included, is its provider's.
+HELPER_FACTOR_DECISION_FUNCS = (
+    "_helper_provider",
+    "_provider_kind",
+    "_registered_factor_verify",
+    "_helper_factor_dummy",
+    "_helper_signin_user",
+    "_enterprise_factor_begin",
+    "_enterprise_factor_verify",
+    "_registered_factor_step_up",
+    "_enterprise_factor_step_up",
+)
+
+
+def test_invariant_9_helper_factor_decisions_name_no_provider_and_trust_no_service_account():
+    """setup_helper.py decides a factor's begin, verify and step-up without naming a provider id (the password, TOTP
+    and recovery checks live in their providers), and resolves the account itself: none of these functions takes the
+    account from the service's `user_id` through the request resolver."""
+    tree = ast.parse((PKG / "setup_helper.py").read_text(encoding="utf-8"), filename="setup_helper.py")
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    for entry in ("_enterprise_factor_begin", "_enterprise_factor_verify", "_enterprise_factor_step_up"):
+        assert entry in funcs, f"missing helper function {entry}"
+    violations: list[str] = []
+    for name in (n for n in HELPER_FACTOR_DECISION_FUNCS if n in funcs):
+        for lineno, literal in _collect_executable_string_comparisons(funcs[name]):
+            if literal in BUILTIN_PROVIDER_IDS:
+                violations.append(f"setup_helper.py:{lineno} {name} compares against provider ID {literal!r}")
+        for node in ast.walk(funcs[name]):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_pg_resolve_target_user_optional":
+                violations.append(f"setup_helper.py:{node.lineno} {name} takes the account from the request")
+    assert violations == [], "invariant 9:\n" + "\n".join(violations)
+
+
 
 def test_client_proofs_merged_with_the_session_are_sanitized_first():
     """Wherever a surface merges a client proof with the caller's session token, the client part went

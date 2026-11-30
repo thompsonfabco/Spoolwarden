@@ -821,7 +821,8 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None, account: dic
     delays and markers.
 
     Unlocking one account runs only in the caller's own context, `tx`: an administrator's (or a setup-code grant's)
-    transaction, where the database's row rules decide, or root's helper write handle. A `signin` or `maintenance`
+    transaction, or a manager's for a non-administrator account it manages, where the database's row rules decide,
+    or root's helper write handle. A `signin` or `maintenance`
     task the service opens for itself is refused (PermissionDenied), and so is no `tx` at all: anonymous traffic can
     drive those, so an unlock there would be one nobody authorised. Each unlock is recorded in the same transaction
     (`enterprise.user_changed`, action `unlock`, with the number of keys cleared).
@@ -848,11 +849,16 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None, account: dic
     root = kind == "task" and lockout_repo.is_helper_writer(tx)
     if kind not in ("user", "setup_code") and not root:
         raise PermissionDenied(f"unlocking an account is refused in a {kind or 'missing'} context")
-    removed = revoke_device_markers(user_id, tx=tx)
     keys = _account_counter_keys(tx, user_id, account)
-    removed += lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
-    removed += lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
-    removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
+    if kind == "user":
+        # a signed-in caller: one database call, which lets an administrator unlock any account and a manager only
+        # a non-administrator account it manages (that account's own keys)
+        removed = lockout_repo.account_unlock(tx, user_id, keys)
+    else:
+        removed = revoke_device_markers(user_id, tx=tx)
+        removed += lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
+        removed += lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
+        removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
     if root:
         actor = {"type": "cli", "id": "root", "name": "root"}
     elif kind == "user":

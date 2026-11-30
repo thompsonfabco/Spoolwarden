@@ -25,9 +25,12 @@ from ..types import (
 from . import get_revoke_context, in_helper_context, parse_credential_meta, parse_utc_datetime
 
 _TOTP_ENC_PREFIX = "enc:v2:"
-_HELPER_ATTEMPT_WINDOW_S = 300
-_HELPER_ATTEMPT_MAX = 10
 _ALLOWED_PROOF_FIELDS = ("code", "totp_code", "recovery_code")
+# the code fields the root helper takes (the kit sends `code`; older callers name it otherwise)
+_HELPER_CODE_FIELDS = ("code", "mfa_code", "totp", "totp_code", "recovery_code")
+_WRONG_CODE = "invalid MFA code"
+_NO_ROOT_FACTOR = ("the Hub holds no second factor for this account: enrol the authenticator again to reach root "
+                   "operations")
 
 
 def _clean_proof(proof: Any, *, extra: tuple[str, ...] = ()) -> dict[str, Any]:
@@ -141,6 +144,8 @@ class TotpProvider:
         client: ClientContext,
     ) -> FactorResult:
         _ = policy
+        if in_helper_context():
+            return self._verify_in_helper(account, proof)
         if account is None or account.source != "local" or not account.active:
             raise HelperRefused(400, "TOTP is only applicable to active local accounts", code="factor_not_applicable")
         clean_proof = _clean_proof(proof)
@@ -173,40 +178,41 @@ class TotpProvider:
                 account_id=reply.get("user_id") or account.id,
             )
 
-        return self._verify_in_helper(account, code)
+        return self._verify_in_helper(account, proof)
 
-    def _verify_in_helper(self, account: AccountRef, code: str) -> FactorResult:
-        from ... import mfa
+    def _verify_in_helper(self, account: AccountRef | None, proof: dict[str, Any]) -> FactorResult:
+        """The root helper's TOTP check, on the account the helper resolved (`None`: one it cannot verify). The
+        helper's failure gate stands in front; a seed that cannot be opened is `FactorSecretUnusable`."""
+        from ... import mfa, root_mfa
         from ...store import get as get_store
         from ...store.repos import credentials as creds_repo
+        from ..types import FactorSecretUnusable
 
+        raw = proof if isinstance(proof, dict) else {}
+        code = next((raw[k] for k in _HELPER_CODE_FIELDS if raw.get(k)), "")
+        if not isinstance(code, str) or not code.strip():
+            raise HelperRefused(400, "code is required", code="bad_request")
+        if account is None or account.source != "local" or not account.active:
+            raise HelperRefused(401, _WRONG_CODE, code="invalid_credentials")
         st = get_store("helper")
         if st.write is None:
             raise HelperRefused(503, "Helper store write handle is unavailable", code="ent_db_unavailable")
         with st.write.helper() as tx:
-            attempt_id, _recent = creds_repo.helper_attempt_reserve(
-                tx, account.id, _HELPER_ATTEMPT_WINDOW_S, _HELPER_ATTEMPT_MAX
-            )
-            if attempt_id is None:
-                raise HelperRefused(
-                    429,
-                    "Too many verification attempts",
-                    code="rate_limited",
-                    extra={"wait_s": 60},
-                )
             row = creds_repo.get_totp_for_update(tx, account.id)
             if row is None:
-                raise HelperRefused(401, "TOTP is not enrolled", code="invalid_credentials")
+                raise HelperRefused(400, _NO_ROOT_FACTOR, code="factor_not_applicable")
             credential_id, seed_enc, last_step = row
             try:
-                secret_b32 = _decrypt_totp_seed(account.id, seed_enc, credential_id)
-            except Exception as exc:
-                raise HelperRefused(503, f"Unable to decrypt TOTP seed: {exc}", code="ent_db_unavailable") from exc
-            ok, matched_step = mfa.verify_totp(secret_b32, code, last_step=last_step)
+                if credential_id:
+                    secret_b32 = root_mfa.decrypt_seed(account.id, seed_enc, credential_id=credential_id)
+                else:
+                    secret_b32 = root_mfa.decrypt_seed(account.id, seed_enc)
+            except root_mfa.RootMfaError as exc:
+                raise FactorSecretUnusable(_WRONG_CODE, detail=str(exc)) from None
+            ok, matched_step = mfa.verify_totp(secret_b32, code.strip(), last_step=last_step)
             if not ok:
-                raise HelperRefused(401, "Invalid verification code", code="invalid_credentials")
+                raise HelperRefused(401, _WRONG_CODE, code="invalid_credentials")
             creds_repo.update_totp_step(tx, credential_id, matched_step)
-            creds_repo.helper_attempt_refund(tx, attempt_id)
             return FactorResult(
                 provider_id=self.id,
                 kind=self.kind,

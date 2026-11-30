@@ -819,13 +819,17 @@ def routes(page) -> list[tuple]:
                 from ..enterprise.store.errors import PermissionDenied
                 tok = request.cookies.get(SESSION_COOKIE) or ""
                 try:
+                    # the target as this caller reads it (its name and directory subject: the write context reads
+                    # no account views)
+                    account = users.get_user(uid, session_token=tok)
                     with ent_store.get("service").write.user(hashlib.sha256(tok.encode("utf-8")).digest()) as (
                         utx, _row,
                     ):
-                        users.clear_user_fails(uid, tx=utx)
+                        users.clear_user_fails(uid, tx=utx, account=account)
                 except PermissionDenied:
-                    # the database lets only an administrator clear lockout counters: the password is changed, the
-                    # account stays locked until an administrator (or root) unlocks it
+                    # the database lets an administrator, or a manager for a non-administrator account it manages,
+                    # clear lockout counters: for anyone else the password is changed and the account stays locked
+                    # until one of them (or root) unlocks it
                     log.warning("enterprise user %s: password changed; unlock refused for this caller's role", uid)
 
         await page.code_tx(request, _revoke)
