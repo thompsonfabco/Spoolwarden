@@ -588,7 +588,9 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     pol = _toggles(ldap_sso=True, oidc_sso=True, saml_sso=True, mfa_enabled=True)
     pol["ldap"].update({"url": "ldaps://dir.example.test", "base_dn": "dc=example,dc=test"})
     pol["oidc"].update({"issuer_url": "https://idp.example.test", "client_id": "sw-hub"})
-    pol["saml"].update({"idp_entity_id": "https://idp.example.test/saml", "idp_sso_url": "https://idp.example.test/sso"})
+    # the SAML provider offers itself only with the Hub's own base URL set (the AuthnRequest's ACS address)
+    pol["saml"].update({"idp_entity_id": "https://idp.example.test/saml", "idp_sso_url": "https://idp.example.test/sso",
+                        "sp_base_url": "https://workshop-hub:8710"})
     policy.save_policy(pol)
 
     # LDAP on Hub console.
@@ -618,7 +620,8 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
         oidc_auth,
         "exchange_and_verify",
         lambda code, state, cfg, client_secret="", redirect_uri="", ca_pem="": {
-            "external_id": "https://idp.example.test|sub-oidc-1",
+            "issuer": "https://idp.example.test",
+            "subject": "sub-oidc-1",
             "username": "oidc_user",
             "role": "operator",
             "display_name": "OIDC User",
@@ -641,10 +644,13 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     r_o2 = c_oidc.get("/auth/oidc/callback?code=abc&state=oidc-st-1", follow_redirects=False)
     assert r_o2.status_code == 302
     assert r_o2.headers["location"] == "/setup"
-    s_oidc = sessions.validate_session(c_oidc.cookies.get(sessions.SESSION_COOKIE), touch=False)
+    tok_oidc = c_oidc.cookies.get(sessions.SESSION_COOKIE)
+    s_oidc = sessions.validate_session(tok_oidc, touch=False)
     assert s_oidc is not None
     assert s_oidc["auth_method"] == "oidc"
-    assert s_oidc["oidc_sid"] == "oidc-sid-99"
+    # the sid is on the stored session row; the per-request SessionDict carries no provider fields (CONTRACT.md 3)
+    row_oidc = next(s for s in sessions.list_sessions(s_oidc["user_id"], session_token=tok_oidc) if s["id"] == s_oidc["id"])
+    assert row_oidc["oidc_sid"] == "oidc-sid-99"
     assert s_oidc["mfa_enroll_required"] is False
     assert _audit_events("auth.login")[-1]["data"]["method"] == "oidc"
 
@@ -659,7 +665,8 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
         "process_acs_response",
         lambda resp_b64, cfg: {
             "in_response_to": "saml-req-1",
-            "external_id": "https://idp.example.test/saml|nid-saml-1",
+            "issuer": "https://idp.example.test/saml",
+            "subject": "nid-saml-1",
             "username": "saml_user",
             "role": "operator",
             "display_name": "SAML User",
@@ -681,11 +688,13 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     r_s2 = c_saml.post("/auth/saml/acs", data={"SAMLResponse": saml_resp_b64, "RelayState": "/setup"}, follow_redirects=False)
     assert r_s2.status_code == 302
     assert r_s2.headers["location"] == "/setup"
-    s_saml = sessions.validate_session(c_saml.cookies.get(sessions.SESSION_COOKIE), touch=False)
+    tok_saml = c_saml.cookies.get(sessions.SESSION_COOKIE)
+    s_saml = sessions.validate_session(tok_saml, touch=False)
     assert s_saml is not None
     assert s_saml["auth_method"] == "saml"
-    assert s_saml["saml_name_id"] == "nid-saml-1"
-    assert s_saml["saml_session_index"] == "sidx-1"
+    row_saml = next(s for s in sessions.list_sessions(s_saml["user_id"], session_token=tok_saml) if s["id"] == s_saml["id"])
+    assert row_saml["saml_name_id"] == "nid-saml-1"
+    assert row_saml["saml_session_index"] == "sidx-1"
     assert s_saml["mfa_enroll_required"] is False
     assert _audit_events("auth.login")[-1]["data"]["method"] == "saml"
 
