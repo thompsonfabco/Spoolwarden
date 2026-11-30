@@ -611,7 +611,9 @@ def test_i15_account_enrolled_before_roots_copy_fails_closed():
                  proof={"password": ADMIN_PW}).get("ok")
     r_totp = _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=admin["id"],
                    proof={"code": "123456"})
-    assert r_totp.get("ok") is False and r_totp["status"] in (401, 409)
+    # An account without the factor is refused as factor_not_applicable (400), not a wrong code.
+    assert r_totp.get("ok") is False and r_totp["status"] == 400, r_totp
+    assert r_totp.get("code") == "factor_not_applicable", r_totp
     minted = _call("enterprise_session_create_local", pending_ref=ref, kind="browser", client_type="hub",
                    client_ip="127.0.0.1", user_agent="pytest")
     assert minted.get("ok") is True and minted.get("sealed") is False

@@ -827,7 +827,33 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
         _require_root("clearing every lockout counter")
         with store.get("helper").write.helper() as wtx:
             return lockout_repo.clear_all_counters(wtx)
-    return revoke_device_markers(user_id, tx=tx)
+    removed = revoke_device_markers(user_id, tx=tx)
+    if tx is None:
+        removed += _clear_account_counters(user_id)
+    return removed
+
+
+def _clear_account_counters(user_id: str) -> int:
+    """Unlock one account: clear every lockout counter its sign-in tries count on (its account key, an administrator's
+    bare id, the typed name and a directory account's DN) and lift its back-off delays, in a `signin` transaction.
+    A counter is cleared the way a successful sign-in clears it: one reservation on the key, refunded with the key."""
+    from . import store
+    from .store.repos import lockout as lockout_repo, users as users_repo
+
+    with store.get("service").write.task("signin") as wtx:
+        rec = users_repo.get_by_id(wtx, user_id)
+        keys = [lockout_key_for_account(user_id), user_id]
+        if rec is not None:
+            keys.append(lockout_key_for_name(rec.username))
+            if rec.source == "ldap" and rec.subject:
+                keys.append(lockout_key_for_dn(rec.subject))
+        for key in dict.fromkeys(keys):
+            res = lockout_repo.attempt_reserve(wtx, key, 1, 10000)
+            if res.reservation is not None:
+                lockout_repo.attempt_refund(wtx, res.reservation, clear_key=True)
+        lockout_repo.marker_delete_prefix(wtx, f"delay:{user_id}|")
+        lockout_repo.marker_delete_prefix(wtx, f"adm_delay:{user_id}:")
+    return len(keys)
 
 
 def login_precheck(

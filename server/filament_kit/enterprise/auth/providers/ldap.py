@@ -22,6 +22,40 @@ from ..types import (
 )
 
 
+def _reserve_dn(user_dn: str, ldap_cfg: dict[str, Any], policy: dict[str, Any], client: ClientContext) -> tuple[str, Any]:
+    """Count one try on the directory entry `user_dn` (`users.lockout_key_for_dn`) before its password is tried, as
+    an administrator's tiers when the entry is an administrator's account. Refused while that entry is locked: the
+    wrong-password answer."""
+    from ... import ldap_auth, users
+    from ...store import get as get_store
+    from ...store.repos import users as users_repo
+
+    dn_key = users.lockout_key_for_dn(user_dn)
+    with get_store("service").write.task("signin") as tx:
+        rec = users_repo.get_by_federated(tx, "ldap", ldap_auth.server_identity(ldap_cfg), user_dn)
+        try:
+            # an administrator's entry keeps its account's known addresses and devices (they are under its id)
+            reservation = users.reserve_attempt(
+                dn_key, admin=bool(rec is not None and rec.admin_class), policy=policy, client=client.client_ip,
+                sleep=False, device=client.device_marker, count_account=False, acct=rec.id if rec else None, tx=tx,
+            )
+        except users.AuthError as exc:
+            raise FactorError(
+                "Invalid username or password", code="invalid_credentials", reason="locked", http_status=401,
+            ) from exc
+    if reservation == ():
+        raise FactorError("Invalid username or password", code="invalid_credentials", reason="locked", http_status=401)
+    return dn_key, reservation
+
+
+def _refund_dn(dn_key: str, reservation: Any) -> None:
+    from ... import users
+    from ...store import get as get_store
+
+    with get_store("service").write.task("signin") as tx:
+        users.refund_attempt(dn_key, reservation, clear=True, tx=tx)
+
+
 class LdapProvider:
     """LDAP / Active Directory first-factor provider (`amr=('pwd',)`; carries no local second factors)."""
 
@@ -101,6 +135,12 @@ class LdapProvider:
             )
         ldap_cfg = (policy or {}).get("ldap") or {}
         bind_pw, ca_pem = ldap_auth.get_ldap_secrets()
+        dn_held: list[tuple[str, Any]] = []
+
+        def _before_bind(user_dn: str) -> None:
+            # every name that resolves to one directory entry (alice, alice@corp, CORPlice) shares that entry's
+            # lockout: the try is counted on its DN before the password is sent, and refused while the DN is locked
+            dn_held.append(_reserve_dn(user_dn, ldap_cfg, policy, client))
 
         try:
             info = ldap_auth.authenticate_ldap(
@@ -109,11 +149,14 @@ class LdapProvider:
                 ldap_cfg,
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
+                before_bind=_before_bind,
             )
         except ldap_auth.LdapError as exc:
             msg = str(exc).lower()
             code = "invalid_credentials" if ("invalid username or password" in msg or "required" in msg) else "directory_error"
             raise FactorError(str(exc), code=code, reason=code, http_status=401) from exc
+        for dn_key, reservation in dn_held:      # the directory took the password: no failure on that entry
+            _refund_dn(dn_key, reservation)
 
         groups = tuple(info.get("groups") or ())
         issuer = str(info.get("issuer") or "")

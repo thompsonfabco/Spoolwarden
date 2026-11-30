@@ -49,6 +49,14 @@ def _toggles(**kw) -> dict:
     return pol
 
 
+def _sso_issuer(source: str, issuer: str) -> None:
+    """Name `issuer` as the policy's `source` (saml or oidc): the store accepts a federated record only for the issuer
+    its configured source names (api.user_upsert_federated), as a sign-in through that source carries."""
+    pol = policy.load_policy()
+    pol[source]["idp_entity_id" if source == "saml" else "issuer_url"] = issuer
+    policy.save_policy(pol)
+
+
 def _ldap_on(**kw) -> None:
     pol = _toggles(ldap_sso=True, **kw)
     pol["ldap"].update({"url": "ldaps://dir.example.test", "base_dn": "dc=example,dc=test"})
@@ -102,11 +110,21 @@ def _enrol(uid: str) -> str:
 
 def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = "local",
                       client_ip: str = "127.0.0.1") -> str:
-    """A pending sign-in that passed its password, as the engine leaves it. It counts against `client_ip`'s cap of
-    pending sign-ins (and its IPv6 /64's), so a test that needs many gives each its own client address."""
+    """A pending sign-in that passed its password, as the engine leaves it: the service's pending row and the root
+    helper's proof of the password, which the second factor's proof joins (without it a right code alone is one
+    factor, and the helper refuses the session `mfa_required`). It counts against `client_ip`'s cap of pending
+    sign-ins (and its IPv6 /64's), so a test that needs many gives each its own client address."""
     from filament_kit.enterprise import pending_cap
+    from filament_kit.enterprise.store.repos import credentials as cred_repos
 
     ref, ref_hash = auth_pending.new_ref()       # the reference and its SHA-256, as the engine makes them
+    helper_st = get_store("helper")
+    assert helper_st.write is not None
+    with helper_st.write.helper() as tx:
+        pw_row = cred_repos.get_password_phc(tx, user["id"])
+        assert pw_row is not None, "the account has no password"
+        signin_repos.proof_upsert(tx, ref_hash=ref_hash, user_id=user["id"], satisfied=("password",), amr=("pwd",),
+                                  credential_ids=(pw_row[0],), ttl_s=300)
     st = get_store("service")
     assert st.write is not None
     with st.write.task("signin") as tx:
@@ -148,9 +166,14 @@ def _signed_in(out: signin.SignInOutcome) -> bool:
 
 
 def _clear_delays(user_id: str) -> None:
-    """Lift the administrator's back-off delay markers (the delay is real time; the test does not wait it out)."""
+    """Lift the administrator's back-off delay markers (the delay is real time, kept by the database's clock; the test
+    does not wait it out): the engine's per-address delay and the lockout tiers' delays (`users.reserve_attempt`,
+    keyed on the administrator's id), which both hold the address that failed."""
+    from filament_kit.enterprise.store.repos import lockout as lockout_repo
+
     with get_store("service").write.task("signin") as tx:
         signin._clear_admin_markers(tx, user_id)
+        lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
 
 
 def _wrong_code(secret: str) -> str:
@@ -209,6 +232,7 @@ def test_f010_ldap_user_not_made_to_enrol_and_api_enrol_refused(api_app, monkeyp
 
 def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
     """Before: a JIT SAML user's validated session had mfa_enroll_required True and the console enrolled it."""
+    _sso_issuer("saml", "https://idp.example/metadata")
     _toggles(mfa_enabled=True, saml_sso=True)
     # a federated record is keyed on its issuer and subject: name the issuer, as an SSO sign-in always has one
     u = users.upsert_external_user("saml", "nameid-alice", "alice", "operator",
@@ -304,7 +328,8 @@ def test_f059a_non_ascii_digits_are_a_wrong_code_not_a_500(api_app, pg_role_conn
     tok = c.post("/api/auth/login", json={"username": "gil", "password": "Hp5-amber-glacier-26"}).json()["mfa_token"]
     r = c.post("/api/auth/mfa/verify", json={"mfa_token": tok, "code": "١٢٣٤٥٦"})
     assert r.status_code == 401 and r.json()["error"] == "invalid_mfa_code"
-    assert _attempt_count(pg_role_conn, u["id"]) == 1
+    # the wrong code counts on the account's key, acct:<id>, as an ordinary account's tries do
+    assert _attempt_count(pg_role_conn, users.lockout_key_for_account(u["id"])) == 1
 
 
 def test_f011_ipv6_rate_limit_buckets_by_64():
@@ -680,6 +705,11 @@ def test_r1_typed_name_keys_are_capped_and_expire(api_app, monkeypatch, pg_role_
         _api_client(api_app, f"192.168.2.{i + 1}").post("/api/auth/login", json={"username": f"spray{i}", "password": "x"})
     # the test clock writes the stale attempt directly: no service or helper role holds a grant on the table itself
     with pg_role_conn("postgres") as conn:
+        # an attempt belongs to its key's counter row (auth.attempt_counter), as api.attempt_reserve writes them
+        conn.execute(
+            "INSERT INTO auth.attempt_counter (key, touched_at) VALUES ('name:stale', now() - interval '2 hours') "
+            "ON CONFLICT (key) DO NOTHING"
+        )
         conn.execute(
             "INSERT INTO auth.attempt (key, at) VALUES ('name:stale', now() - interval '2 hours')"
         )
@@ -935,6 +965,7 @@ def test_d10d_create_and_rename_refuse_names_over_the_login_cap():
         users.create_user(long_name, "operator", password="Mf3-garnet-shoal-71")
     # a federated record is keyed on its issuer and subject: name the issuer, as an SSO sign-in always has one
     idp = "https://idp.example/metadata"
+    _sso_issuer("saml", idp)
     users.upsert_external_user("saml", "nameid-x", "xavier", "operator", issuer=idp, subject="nameid-x")
     with pytest.raises(users.UserError):
         users.upsert_external_user("saml", "nameid-x", long_name, "operator", issuer=idp, subject="nameid-x")

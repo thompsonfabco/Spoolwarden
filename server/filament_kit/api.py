@@ -104,7 +104,10 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
     except ImportError:
         HelperRefused = ()  # type: ignore[assignment]
     if (StoreUnavailable and isinstance(e, StoreUnavailable)) or (RoleCheckError and isinstance(e, RoleCheckError)):
-        return _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
+        resp = _err(503, "ent_db_unavailable", _db_unavailable_message(), code="ent_db_unavailable")
+        resp.headers["Retry-After"] = "30"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
     if SchemaIncompatibleError and isinstance(e, SchemaIncompatibleError):
         return _err(503, "schema_incompatible", str(e) or "Enterprise database schema is incompatible", code="schema_incompatible")
     if PermissionDenied and isinstance(e, PermissionDenied):
@@ -2045,10 +2048,23 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return _err(400, "bad_request", str(exc), code="bad_request")
         raise exc
 
+    async def _store_down() -> JSONResponse | None:
+        """The store check of the anonymous sign-in routes (`signin.store_check`), made before they answer: 503
+        `ent_db_unavailable` while the store is unreachable or a restore is pending (break-glass off), else None."""
+        from .enterprise.auth import signin
+        from .enterprise.store.errors import StoreUnavailable
+        try:
+            await run_in_threadpool(signin.store_check)
+        except StoreUnavailable as exc:
+            return _store_error_response(exc)
+        return None
+
     @_handle
     async def auth_login(request: Request):
         if "enterprise" not in on:
             return _module_off("enterprise")
+        if (down := await _store_down()) is not None:
+            return down
         body = await _json(request)
         username = body.get("username")
         password = body.get("password")
@@ -2091,6 +2107,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
+        if (down := await _store_down()) is not None:
+            return down
         body = await _json(request)
         mfa_token = body.get("mfa_token") or body.get("pending_ref")
         code = body.get("code")
@@ -2117,7 +2135,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return _gate_full(_err(401, "invalid_mfa_code", "invalid MFA code", code="invalid_mfa_code"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
-        return _format_api_outcome(outcome, legacy_mfa=True)
+        return _format_api_outcome(outcome, client_type="", legacy_mfa=True)   # the client the login named
 
     @_authed
     async def auth_mfa_enroll(request: Request):
@@ -2263,6 +2281,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
     async def auth_exchange(request: Request):
         if "enterprise" not in on:
             return _module_off("enterprise")
+        if (down := await _store_down()) is not None:
+            return down
         body = await _json(request)
         code = body.get("code")
         verifier = body.get("code_verifier")
@@ -2294,6 +2314,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
+        if (down := await _store_down()) is not None:
+            return down
         header = request.headers.get("authorization", "")
         scheme, _, tok = header.partition(" ")
         raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else ""
@@ -2330,6 +2352,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
+        if (down := await _store_down()) is not None:
+            return down
         body = await _json(request)
         provider_id = body.get("provider")
         if not isinstance(provider_id, str) or not provider_id.strip():
@@ -2374,6 +2398,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
+        if (down := await _store_down()) is not None:
+            return down
         body = await _json(request)
         pending_ref = body.get("pending_ref") or body.get("mfa_token")
         provider_id = body.get("provider")

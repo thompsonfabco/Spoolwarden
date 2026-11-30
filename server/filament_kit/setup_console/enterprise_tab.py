@@ -1991,9 +1991,22 @@ def _sanitize_proof(raw: dict) -> dict:
 
 def _auth_endpoints(page) -> list[tuple]:
     """Auth endpoints mounted both at root (`/auth/*`) and under `/setup/api/auth/*`."""
-    from ..setup_page import BAD_HOST, HEADERS, HOME_ONLY, MAX_BODY, Refused, _principal_from_session_dict, _store_error_json
+    from ..setup_page import (
+        BAD_HOST,
+        DB_UNAVAILABLE_HEADERS,
+        HEADERS,
+        HOME_ONLY,
+        MAX_BODY,
+        Refused,
+        _principal_from_session_dict,
+        _store_error_json,
+        db_unavailable_reply,
+    )
 
-    def guard_auth(fn, *, check_origin: bool = False):
+    def guard_auth(fn, *, check_origin: bool = False, sign_in: bool = False, page_route: bool = False):
+        """`sign_in`: a sign-in surface, which checks the store (`signin.store_check`) before it answers and answers
+        503 `ent_db_unavailable` while the store is down; `page_route`: a browser opens it, so a browser gets the
+        503 as a plain page."""
         async def route(request: Request):
             try:
                 if request.url.path.startswith("/api/"):
@@ -2015,8 +2028,21 @@ def _auth_endpoints(page) -> list[tuple]:
                 cfg = await anyio.to_thread.run_sync(config.load)
                 if "enterprise" not in modules.enabled(cfg):
                     return JSONResponse({"error": "enterprise_disabled"}, 404)
+                request.state.store_break_glass = False
+                if sign_in:
+                    from ..enterprise.auth import signin as ent_signin
+                    from ..enterprise.store.errors import SchemaIncompatibleError, StoreUnavailable
+                    try:
+                        store_up = await anyio.to_thread.run_sync(ent_signin.store_check)
+                    except StoreUnavailable as exc:
+                        if isinstance(exc, SchemaIncompatibleError):
+                            raise
+                        return db_unavailable_reply(request, page=page_route)
+                    # break-glass login="off" with the store down: multi-user login is overlaid off, so the route
+                    # answers as it does then and reads no session
+                    request.state.store_break_glass = not store_up
                 raw_sess = request.cookies.get(SESSION_COOKIE)
-                if isinstance(raw_sess, str) and raw_sess:
+                if isinstance(raw_sess, str) and raw_sess and not request.state.store_break_glass:
                     sess = await anyio.to_thread.run_sync(sessions.validate_session, raw_sess)
                     if sess is not None:
                         pol = await anyio.to_thread.run_sync(policy.load_policy)
@@ -2055,7 +2081,7 @@ def _auth_endpoints(page) -> list[tuple]:
                     return JSONResponse(
                         {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": e.message or _db_unavailable_text()},
                         503,
-                        headers={"Cache-Control": "no-store"},
+                        headers=DB_UNAVAILABLE_HEADERS,
                     )
                 return JSONResponse({"error": e.message, **e.extra}, e.status, headers={"Cache-Control": "no-store"})
             except demo.DemoError as e:
@@ -2409,15 +2435,11 @@ def _auth_endpoints(page) -> list[tuple]:
         return JSONResponse(
             {
                 "authenticated": True,
+                # the answer's shape is the one the page and its clients have always read
                 "user": {
                     "id": sess["user_id"],
                     "username": sess["username"],
                     "role": sess["role"],
-                    "source": sess.get("source") or "local",
-                    "auth_method": sess.get("auth_method") or "local",
-                    "aal": int(sess.get("aal") or 1),
-                    "amr": list(sess.get("amr") or ()),
-                    "restrictions": restrictions,
                     "mfa_enroll_required": ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required")),
                     "must_change_password": ("change_password" in restrictions) or bool(sess.get("must_change_password")),
                 },
@@ -2576,6 +2598,8 @@ def _auth_endpoints(page) -> list[tuple]:
         if not isinstance(code_challenge, str) or not code_challenge.strip():
             raise Refused(400, "code_challenge is required", field="code_challenge")
         token = request.cookies.get(SESSION_COOKIE)
+        if getattr(request.state, "store_break_glass", False):
+            token = None
         sess = await anyio.to_thread.run_sync(sessions.validate_session, token) if isinstance(token, str) and token else None
         if not sess:
             next_qs = urlencode({k: v for k, v in q.items() if isinstance(v, str)})
@@ -2725,6 +2749,11 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "SAMLResponse is required", field="SAMLResponse")
         cookie_nonce = request.cookies.get(_SSO_NONCE_COOKIE) or ""
         if not cookie_nonce:
+            _emit(
+                "auth.login_failed",
+                {"type": "hub", "id": "saml"},
+                {"username": "", "method": "saml", "ip": page._client_key(request), "reason": "nonce_missing"},
+            )
             raise Refused(401, "SAML authentication failed")
         ui_meta = _pop_sso_ui_meta(cookie_nonce)
 
@@ -3094,6 +3123,11 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "code and state are required")
         cookie_nonce = request.cookies.get(_SSO_NONCE_COOKIE) or ""
         if not cookie_nonce or not secrets.compare_digest(cookie_nonce, oidc_state):
+            _emit(
+                "auth.login_failed",
+                {"type": "hub", "id": "oidc"},
+                {"username": "", "method": "oidc", "ip": page._client_key(request), "reason": "nonce_mismatch"},
+            )
             raise Refused(400, "invalid OIDC state cookie")
         ui_meta = _pop_sso_ui_meta(oidc_state)
         pending_ref = str(ui_meta.get("pending_ref") or oidc_state)
@@ -3475,18 +3509,18 @@ def _auth_endpoints(page) -> list[tuple]:
         return _format_hub_outcome(request, outcome, json_response=True)
 
     return [
-        ("/auth/login", guard_auth(login_page), "GET"),
-        ("/auth/login", guard_auth(login_post, check_origin=True), "POST"),
+        ("/auth/login", guard_auth(login_page, sign_in=True, page_route=True), "GET"),
+        ("/auth/login", guard_auth(login_post, check_origin=True, sign_in=True), "POST"),
         ("/auth/logout", guard_auth(logout_post, check_origin=True), "POST"),
         ("/auth/me", guard_auth(me_get), "GET"),
         ("/auth/change-password", guard_auth(change_password_post, check_origin=True), "POST"),
         ("/auth/mfa/enroll", guard_auth(mfa_enroll_post, check_origin=True), "POST"),
         ("/auth/mfa/confirm", guard_auth(mfa_confirm_post, check_origin=True), "POST"),
-        ("/auth/mfa/verify", guard_auth(mfa_verify_post, check_origin=True), "POST"),
+        ("/auth/mfa/verify", guard_auth(mfa_verify_post, check_origin=True, sign_in=True, page_route=True), "POST"),
         ("/auth/mfa/disable", guard_auth(mfa_disable_post, check_origin=True), "POST"),
-        ("/auth/factors/available", guard_auth(factors_available_get), "GET"),
-        ("/auth/factor/begin", guard_auth(factor_begin_post, check_origin=True), "POST"),
-        ("/auth/factor/verify", guard_auth(factor_verify_post, check_origin=True), "POST"),
+        ("/auth/factors/available", guard_auth(factors_available_get, sign_in=True), "GET"),
+        ("/auth/factor/begin", guard_auth(factor_begin_post, check_origin=True, sign_in=True), "POST"),
+        ("/auth/factor/verify", guard_auth(factor_verify_post, check_origin=True, sign_in=True), "POST"),
         ("/auth/factors", guard_auth(factors_list_get), "GET"),
         ("/auth/factors/enrol/begin", guard_auth(factor_enrol_begin_post, check_origin=True), "POST"),
         ("/auth/factors/enrol/confirm", guard_auth(factor_enrol_confirm_post, check_origin=True), "POST"),
@@ -3494,15 +3528,15 @@ def _auth_endpoints(page) -> list[tuple]:
         ("/auth/factors/{credential_id}/revoke", guard_auth(factor_revoke_post, check_origin=True), "POST"),
         ("/auth/step-up/begin", guard_auth(step_up_begin_post, check_origin=True), "POST"),
         ("/auth/step-up/verify", guard_auth(step_up_verify_post, check_origin=True), "POST"),
-        ("/auth/client-login", guard_auth(client_login), "GET"),
-        ("/auth/client-login/consent", guard_auth(consent_get), "GET"),
-        ("/auth/client-login/consent", guard_auth(consent_post, check_origin=True), "POST"),
-        ("/auth/oidc/login", guard_auth(oidc_login), "GET"),
-        ("/auth/oidc/callback", guard_auth(oidc_callback), "GET"),
+        ("/auth/client-login", guard_auth(client_login, sign_in=True, page_route=True), "GET"),
+        ("/auth/client-login/consent", guard_auth(consent_get, sign_in=True, page_route=True), "GET"),
+        ("/auth/client-login/consent", guard_auth(consent_post, check_origin=True, sign_in=True, page_route=True), "POST"),
+        ("/auth/oidc/login", guard_auth(oidc_login, sign_in=True, page_route=True), "GET"),
+        ("/auth/oidc/callback", guard_auth(oidc_callback, sign_in=True, page_route=True), "GET"),
         ("/auth/oidc/backchannel-logout", guard_auth(oidc_backchannel_logout), "POST"),
         ("/auth/saml/metadata.xml", guard_auth(saml_metadata), "GET"),
-        ("/auth/saml/login", guard_auth(saml_login), "GET"),
-        ("/auth/saml/acs", guard_auth(saml_acs, check_origin=False), "POST"),
+        ("/auth/saml/login", guard_auth(saml_login, sign_in=True, page_route=True), "GET"),
+        ("/auth/saml/acs", guard_auth(saml_acs, check_origin=False, sign_in=True, page_route=True), "POST"),
         ("/auth/saml/logout", guard_auth(saml_logout, check_origin=False), "GET"),
         ("/auth/saml/logout", guard_auth(saml_logout, check_origin=True), "POST"),
     ]
