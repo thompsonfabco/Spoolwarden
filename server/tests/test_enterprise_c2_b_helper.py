@@ -929,7 +929,9 @@ def test_r1_a3_unsealed_record_drops_every_seal_with_seals_drop():
     assert policy.setup_code_fallback_effective() is False
     sealed = _sealed("boss", ADMIN_PW)
     assert sessions.validate_session(sealed, touch=False)["sealed"] is True
-    forged, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local")
+    # an unsealed record that otherwise validates: boss holds a second factor, so it is at aal 2 (storage design 5.2.1)
+    forged, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local",
+                                                  aal=2)
     r = _call("session_seals_drop", forged, all=True)
     assert r.get("ok") is False
     assert sessions.validate_session(sealed, touch=False)["sealed"] is True
@@ -1038,7 +1040,8 @@ def test_r3_non_local_account_gets_no_credential_entry(pg_role_conn):
     """Non-local (LDAP/SAML/OIDC) accounts cannot enrol or hold any local second factor."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    ext = users.upsert_external_user("ldap", "ldap:dir.example.test|uid=x", "ldap-kit", "viewer")
+    # a directory account as the helper stores it (no directory configured here, so no sign-in could make one)
+    ext = users.create_user("ldap-kit", "viewer", source="ldap", external_id="ldap:dir.example.test|uid=x")
     tok, _ = enterprise_seal.mint_test_session(ext, kind="browser", auth_method="ldap")
     assert _call("enterprise_factor_enrol_begin", tok, provider="totp", user_id=ext["id"],
                  enrol_code="ABCD-EFGH-IJKL-MNOP")["status"] in (400, 403)

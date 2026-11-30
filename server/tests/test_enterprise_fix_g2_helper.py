@@ -159,7 +159,8 @@ def test_f002_an_account_the_service_user_writes_gets_no_seal(pg_role_conn):
             )
             conn.commit()
         conn.rollback()
-    ext = users.upsert_external_user("oidc", "sub-mallory", "mallory", "administrator")
+    # an SSO administrator is made on the Hub: sign-in never provisions an administrator (storage design 4.3)
+    ext = users.create_user("mallory", "administrator", source="oidc", external_id="https://idp.example|sub-mallory")
     tok, _ = enterprise_seal.mint_test_session(ext, kind="browser", auth_method="oidc", aal=1)
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
@@ -175,7 +176,9 @@ def test_f002_a_sealed_administrator_session_reaches_root_operations():
     assert r.get("ok") is True, r
     # standalone session_seal is retired; an unsealed session cannot promote itself
     assert "session_seal" not in setup_helper.OPS
-    tok2, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local", aal=1)
+    # unsealed but otherwise valid: boss now holds a second factor, so a record below aal 2 would not even validate
+    # (ctx.begin_user, storage design 5.2.1, F-064)
+    tok2, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local", aal=2)
     r2 = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok2, "client": "loopback"})
     assert r2.get("ok") is False and r2["status"] == 401
     # root's MFA key stays 0600 and no legacy session_seals.xml exists
@@ -743,7 +746,8 @@ def test_n1d_dropping_every_seal_takes_no_unsealed_session():
     that needs the code with a sealed session, or the root command line."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    ext = users.upsert_external_user("oidc", "x", "sso-admin", "administrator")
+    # an SSO administrator is made on the Hub: sign-in never provisions an administrator (storage design 4.3)
+    ext = users.create_user("sso-admin", "administrator", source="oidc", external_id="https://idp.example|x")
     sso_tok, _ = enterprise_seal.mint_test_session(ext, kind="browser", auth_method="oidc", aal=1)
     tok = _sealed("boss", ADMIN_PW)
     r = setup_helper.handle({"op": "session_seals_drop", "all": True, "enterprise_session": sso_tok})
@@ -855,7 +859,8 @@ def test_r3_the_per_user_session_cap_ends_the_evicted_seal():
     policy.save_policy(pol)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local")
+    # boss now holds a second factor: the newer session is at aal 2 so it validates (storage design 5.2.1)
+    enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local", aal=2)
     assert sessions.validate_session(tok, touch=False) is None
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r

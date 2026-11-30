@@ -209,12 +209,22 @@ def _ldap_on(**ldap) -> dict:
     return policy.load_policy()
 
 
+def _stored_federated_user(source: str, external_id: str, username: str, role: str = "viewer") -> dict:
+    """An account an earlier sign-in stored under an issuer the policy no longer names (another directory or IdP).
+    Sign-in itself cannot make one now: `api.user_upsert_federated` takes only the policy's issuer (storage design
+    4.3), so the record is written as the helper writes accounts."""
+    return users.create_user(username, role, source=source, external_id=external_id)
+
+
 def _ldap_user(dn: str = KIM_DN, username: str = "kim", cfg: dict | None = None) -> tuple[dict, str]:
     """A directory account as sign-in stores it: keyed on the directory plus the DN (F-120). On a tree from before
     that fix (no server_identity) the DN alone, as sign-in stored it then, so the F-070 tests fail there for F-070."""
     ident = getattr(ldap_auth, "server_identity", None)
     ext = users.federated_external_id(ident(cfg or LDAP_CFG), dn) if ident else dn
-    u = users.upsert_external_user("ldap", ext, username, "viewer")
+    if ident and ident(cfg or LDAP_CFG) != users.configured_issuer("ldap"):
+        u = _stored_federated_user("ldap", ext, username)
+    else:
+        u = users.upsert_external_user("ldap", ext, username, "viewer")
     tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="ldap")
     return u, tok
 
@@ -430,6 +440,9 @@ def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory()
     users.update_user(old["id"], role="administrator")
     other = {**LDAP_CFG, "url": "ldaps://new-dir.example.test"}
     new_ext = users.federated_external_id(ldap_auth.server_identity(other), KIM_DN)
+    pol = policy.load_policy()
+    pol["ldap"].update(other)                       # the policy now signs in through the other directory
+    policy.save_policy(pol)
     with pytest.raises(users.UserError):            # same name, other directory: refused, never the admin account
         users.upsert_external_user("ldap", new_ext, "kim", "viewer")
     newcomer = users.upsert_external_user("ldap", new_ext, "kim2", "viewer")
@@ -756,7 +769,7 @@ def _scim_on() -> dict:
 
 def test_f085_scim_answers_404_for_a_local_account_and_groups_omit_it():
     boss = users.create_user("boss", "administrator", password=ADMIN_PW, email="boss@example.test")
-    sso = users.upsert_external_user("saml", "https://idp.example|nid-1", "sam", "viewer")
+    sso = _stored_federated_user("saml", "https://idp.example|nid-1", "sam")
     auth = _scim_on()
     c = _client()
     assert c.get(f"/scim/v2/Users/{boss['id']}", headers=auth).status_code == 404
@@ -987,6 +1000,7 @@ def test_f042_a_subject_of_another_account_ends_nothing(idp):
 
 
 def test_f042_client_token_from_pkce_carries_the_sid():
+    _set_oidc_issuer(ISS)
     ann = users.upsert_external_user("oidc", users.federated_external_id(ISS, "sub-ann"), "ann", "viewer")
     verifier = "v" * 43
     code = enterprise_seal.create_test_pkce_code(
@@ -1310,8 +1324,8 @@ def test_r2_f120_a6_claim_from_the_page_and_the_command_line(monkeypatch):
     pol = policy.load_policy()
     pol["ldap"].update({**LDAP_CFG, "url": "ldaps://dc2.example.test"})
     policy.save_policy(pol)
-    a = users.upsert_external_user("ldap", f"ldap:dir.example.test|{KIM_DN}", "kim", "viewer")
-    b = users.upsert_external_user("ldap", "ldap:old3.example.test|uid=lee,dc=example,dc=test", "lee", "viewer")
+    a = _stored_federated_user("ldap", f"ldap:dir.example.test|{KIM_DN}", "kim")
+    b = _stored_federated_user("ldap", "ldap:old3.example.test|uid=lee,dc=example,dc=test", "lee")
     r = _signed_in(_client(helper=_helper_call), viewer).post("/setup/api/enterprise/ldap/claim", headers=ORIGIN,
                                                               json={"from_host": "dir.example.test"})
     assert r.status_code == 403

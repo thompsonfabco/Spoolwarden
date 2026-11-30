@@ -115,6 +115,29 @@ def _signed_in(client: TestClient, user: dict, **kw) -> TestClient:
     return client
 
 
+def _federated_user(source: str, external_id: str, username: str, role: str = "viewer") -> dict:
+    """A federated account as a sign-in provisions it, then given `role` on the Hub. `api.user_upsert_federated`
+    takes only the issuer the current policy names and computes the first role from the policy's mapping
+    (storage design 4.3), so the policy is pointed at the account's issuer first."""
+    issuer = external_id.split("|", 1)[0] if "|" in external_id else ""
+    pol = policy.load_policy()
+    if source == "ldap":
+        if not users.configured_issuer("ldap", pol):
+            pol["ldap"]["url"] = "ldaps://dir.example.test"
+            policy.save_policy(pol)
+    else:
+        key = "idp_entity_id" if source == "saml" else "issuer_url"
+        want = issuer or pol[source].get(key) or "https://idp.example"
+        if pol[source].get(key) != want:
+            pol[source][key] = want
+            policy.save_policy(pol)
+    u = users.upsert_external_user(source, external_id, username)
+    if u["role"] != role:
+        users.update_user(u["id"], role=role)
+        u = {**u, "role": role}
+    return u
+
+
 # ---------------------------------------------------------------------------
 # F-020: SCIM deprovisions an SSO user whatever role they hold
 # ---------------------------------------------------------------------------
@@ -126,7 +149,7 @@ def _patch_inactive() -> dict:
 
 def test_scim_deactivates_admin_sso_user_and_ends_sessions():
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    u = users.upsert_external_user("saml", "nameid-carol", "carol", "operator")
+    u = _federated_user("saml", "nameid-carol", "carol", "operator")
     users.update_user(u["id"], role="administrator")          # promoted by an admin in the console
     tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="saml")
     out = scim.patch_user_from_scim(u["id"], _patch_inactive())
@@ -138,7 +161,7 @@ def test_scim_deactivates_admin_sso_user_and_ends_sessions():
 def test_scim_deletes_sso_user_with_deleted_custom_role_and_ends_sessions():
     users.create_user("boss", "administrator", password=ADMIN_PW)
     rbac.create_role("temp_role", "Temp", {"spools": rbac.RO}, {})
-    u = users.upsert_external_user("oidc", "https://idp.example|sub-dan", "dan", "temp_role")
+    u = _federated_user("oidc", "https://idp.example|sub-dan", "dan", "temp_role")
     rbac.delete_role("temp_role")
     tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="oidc")
     assert scim.delete_user_from_scim(u["id"]) is True
@@ -147,7 +170,7 @@ def test_scim_deletes_sso_user_with_deleted_custom_role_and_ends_sessions():
 
 
 def test_scim_still_refuses_assigning_an_admin_role():
-    u = users.upsert_external_user("saml", "nameid-erin", "erin", "viewer")
+    u = _federated_user("saml", "nameid-erin", "erin", "viewer")
     with pytest.raises(scim.ScimError, match="administrator"):
         scim.patch_user_from_scim(u["id"], {"roles": [{"value": "administrator"}]})
     assert users.get_user(u["id"])["role"] == "viewer"
@@ -241,8 +264,8 @@ def test_ldap_test_needs_fresh_password_for_other_server(monkeypatch, emitted):
 
 def test_scim_filter_username_and_external_id_and_only_scim_users():
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    users.upsert_external_user("saml", "https://idp.example|nid-first", "first", "viewer")
-    second = users.upsert_external_user("saml", "https://idp.example|nid-second", "second", "viewer")
+    _federated_user("saml", "https://idp.example|nid-first", "first", "viewer")
+    second = _federated_user("saml", "https://idp.example|nid-second", "second", "viewer")
     res = scim.list_users_response(filter_expr='userName eq "second"')
     assert res["totalResults"] == 1 and res["Resources"][0]["id"] == second["id"]
     res = scim.list_users_response(filter_expr='externalId eq "nid-second"')
@@ -258,8 +281,8 @@ def test_scim_route_filter_and_invalid_filter():
     pol["toggles"]["scim_enabled"] = True
     policy.save_policy(pol)
     _set_scim_token("valid-scim-token")
-    users.upsert_external_user("oidc", "https://idp.example|s1", "first", "viewer")
-    second = users.upsert_external_user("oidc", "https://idp.example|s2", "second", "viewer")
+    _federated_user("oidc", "https://idp.example|s1", "first", "viewer")
+    second = _federated_user("oidc", "https://idp.example|s2", "second", "viewer")
     c = _setup_client()
     auth = {"Authorization": "Bearer valid-scim-token"}
     r = c.get("/scim/v2/Users", params={"filter": 'userName eq "second"'}, headers=auth)
@@ -313,7 +336,7 @@ def test_helper_subset_check_refuses_admin_role_for_non_administrator():
 
 
 def test_sso_login_keeps_last_admin_role():
-    u = users.upsert_external_user("oidc", "https://idp.example|sub-ann", "ann", "operator")
+    u = _federated_user("oidc", "https://idp.example|sub-ann", "ann", "operator")
     users.update_user(u["id"], role="administrator")
     again = users.upsert_external_user("oidc", "https://idp.example|sub-ann", "ann", "operator")
     assert again["role"] == "administrator"
@@ -335,7 +358,7 @@ def _pkce_pair() -> tuple[str, str]:
 
 
 def test_pkce_session_carries_saml_name_id_and_slo_ends_it():
-    u = users.upsert_external_user("saml", "https://idp.example|nid-fay", "fay", "viewer")
+    u = _federated_user("saml", "https://idp.example|nid-fay", "fay", "viewer")
     verifier, challenge = _pkce_pair()
     code = enterprise_seal.create_test_pkce_code(
         u, "android", challenge, "http://127.0.0.1:5000/cb",
@@ -351,7 +374,7 @@ def test_pkce_session_carries_saml_name_id_and_slo_ends_it():
 def test_client_login_route_carries_saml_name_id_from_browser_session():
     _multiuser_on()
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    u = users.upsert_external_user("saml", "https://idp.example|nid-gus", "gus", "viewer")
+    u = _federated_user("saml", "https://idp.example|nid-gus", "gus", "viewer")
     c = _signed_in(_setup_client(), u, auth_method="saml", saml_name_id="nid-gus", saml_session_index="idx-9")
     verifier, challenge = _pkce_pair()
     r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:5000/cb", "code_challenge": challenge,
@@ -379,7 +402,7 @@ def test_sso_client_tokens_take_the_sso_lifetime():
     pol["sessions"]["sso_client_abs_s"] = 3600
     policy.save_policy(pol)
     assert policy.load_policy()["sessions"]["sso_client_abs_s"] == 3600
-    ext = users.upsert_external_user("oidc", "https://idp.example|sub-hal", "hal", "viewer")
+    ext = _federated_user("oidc", "https://idp.example|sub-hal", "hal", "viewer")
     _, s_sso = enterprise_seal.mint_test_session(ext, kind="client", auth_method="oidc")
     assert abs(s_sso["abs_expires_at"] - s_sso["created_at"] - 3600) < 5
     assert abs(s_sso["expires_at"] - s_sso["created_at"] - 1800) < 5
@@ -525,7 +548,7 @@ def test_policy_without_admin_login_path_is_refused():
     with pytest.raises(policy.PolicyError, match="no active administrator can sign in"):
         policy.validate_policy_change(pol, users.list_users())
     # an SSO administrator on an enabled method is a sign-in path
-    sso_admin = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
+    sso_admin = _federated_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(sso_admin["id"], role="administrator")
     policy.validate_policy_change(pol, users.list_users())
 
@@ -625,6 +648,10 @@ def _oidc_login(cfg: dict, priv, jwk: dict, sub: str, username: str) -> dict:
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
 
+    pol = policy.load_policy()
+    if pol["oidc"].get("issuer_url") != cfg["issuer_url"]:        # the provider signed in through is the policy's
+        pol["oidc"]["issuer_url"] = cfg["issuer_url"]
+        policy.save_policy(pol)
     _, meta = oidc_auth.build_auth_url(cfg, cfg["redirect_uri"])
     now = int(time.time())
     header = {"alg": "RS256", "typ": "JWT", "kid": jwk["kid"]}
@@ -792,7 +819,7 @@ def test_service_account_create_route_records_owner():
 
 def test_scim_cannot_reactivate_an_admin_disabled_on_the_hub():
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    u = users.upsert_external_user("saml", "https://idp.example|nid-carol", "carol", "operator")
+    u = _federated_user("saml", "https://idp.example|nid-carol", "carol", "operator")
     users.update_user(u["id"], role="administrator")
     users.update_user(u["id"], active=False)                    # a Hub administrator turned her off
     with pytest.raises(scim.ScimError):
@@ -801,18 +828,18 @@ def test_scim_cannot_reactivate_an_admin_disabled_on_the_hub():
 
 
 def test_scim_cannot_reactivate_a_hub_disabled_user_but_can_undo_its_own():
-    a = users.upsert_external_user("saml", "https://idp.example|nid-a", "amy", "viewer")
+    a = _federated_user("saml", "https://idp.example|nid-a", "amy", "viewer")
     users.update_user(a["id"], active=False)
     with pytest.raises(scim.ScimError, match="disabled on the Hub"):
         scim.patch_user_from_scim(a["id"], {"active": True})
-    b = users.upsert_external_user("saml", "https://idp.example|nid-b", "bea", "viewer")
+    b = _federated_user("saml", "https://idp.example|nid-b", "bea", "viewer")
     scim.patch_user_from_scim(b["id"], _patch_inactive())
     assert scim.patch_user_from_scim(b["id"], {"active": True})["active"] is True
 
 
 def test_scim_deprovision_with_role_still_checks_the_role():
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    u = users.upsert_external_user("oidc", "https://idp.example|s-cy", "cy", "viewer")
+    u = _federated_user("oidc", "https://idp.example|s-cy", "cy", "viewer")
     with pytest.raises(scim.ScimError):
         scim.patch_user_from_scim(u["id"], {"active": False, "roles": [{"value": "administrator"}]})
     assert users.get_user(u["id"])["role"] == "viewer"
@@ -872,7 +899,7 @@ def _sso_only_policy():
 
 def test_accepted_sso_only_policy_keeps_its_sso_admin_after_sign_in():
     users.create_user("boss", "administrator", password=ADMIN_PW)       # local bootstrap admin
-    adm = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
+    adm = _federated_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(adm["id"], role="administrator")
     pol = _sso_only_policy()
     policy.validate_policy_change(pol, users.list_users())
@@ -884,7 +911,7 @@ def test_accepted_sso_only_policy_keeps_its_sso_admin_after_sign_in():
 
 def test_user_changes_may_not_remove_the_last_admin_login_path():
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    adm = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
+    adm = _federated_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_sso_only_policy())
     for change in (lambda: users.update_user(adm["id"], active=False),
@@ -913,7 +940,7 @@ def test_ldap_sync_keeps_a_hub_given_admin_role(monkeypatch):
 
 def test_scim_deprovision_disables_owned_service_accounts_with_etc_read_only(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    owner = users.upsert_external_user("saml", "https://idp.example|nid-ops", "ops", "operator")
+    owner = _federated_user("saml", "https://idp.example|nid-ops", "ops", "operator")
     tok, sa = service_accounts.create_service_account("ci", "viewer", created_by="ops", owner_id=owner["id"])
     assert not (config.paths().etc / "enterprise" / "service_accounts.xml").exists()
     scim.patch_user_from_scim(owner["id"], _patch_inactive())
@@ -982,7 +1009,7 @@ def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles()
 
 def test_scim_deprovision_of_the_last_sso_admin_goes_through_and_raises_the_alarm(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    adm = users.upsert_external_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
+    adm = _federated_user("saml", "https://idp.example/metadata|nid-adm", "adm", "viewer")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_sso_only_policy())
     tok, _ = enterprise_seal.mint_test_session(users.get_user(adm["id"]), kind="client", auth_method="saml")
@@ -993,7 +1020,7 @@ def test_scim_deprovision_of_the_last_sso_admin_goes_through_and_raises_the_alar
 
 
 def test_scim_delete_of_the_last_admin_goes_through():
-    adm = users.upsert_external_user("oidc", "https://idp.example|s-only", "only", "viewer")
+    adm = _federated_user("oidc", "https://idp.example|s-only", "only", "viewer")
     users.update_user(adm["id"], role="administrator")
     tok, _ = enterprise_seal.mint_test_session(users.get_user(adm["id"]), kind="client", auth_method="oidc")
     assert scim.delete_user_from_scim(adm["id"]) is True
@@ -1043,7 +1070,7 @@ def test_helper_context_disable_is_durable_with_state_read_only(emitted):
 
 def test_kit_context_disable_is_durable_with_etc_read_only(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    owner = users.upsert_external_user("oidc", "https://idp.example|s-kit", "kit", "operator")
+    owner = _federated_user("oidc", "https://idp.example|s-kit", "kit", "operator")
     tok, sa = service_accounts.create_service_account("ci", "viewer", owner_id=owner["id"])
     users.update_user(owner["id"], active=False, disabled_by="scim")
     assert service_accounts.verify_token(tok) is None

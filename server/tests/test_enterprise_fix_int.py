@@ -46,9 +46,19 @@ def _local_off_saml_on() -> dict:
     return pol
 
 
+def _saml_sign_in(subject: str, username: str) -> dict:
+    """A SAML account as its first sign-in provisions it: `api.user_upsert_federated` takes only the issuer the
+    policy names (storage design 4.3), so the policy names the IdP first."""
+    pol = policy.load_policy()
+    if pol["saml"]["idp_entity_id"] != IDP:
+        pol["saml"]["idp_entity_id"] = IDP
+        policy.save_policy(pol)
+    return users.upsert_external_user("saml", f"{IDP}|{subject}", username)
+
+
 def test_scim_deactivating_the_only_sso_admin_raises_the_alarm_under_the_default_fallback(emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)       # local admin, cannot sign in: local off
-    adm = users.upsert_external_user("saml", f"{IDP}|nid-adm", "adm", "viewer")
+    adm = _saml_sign_in("nid-adm", "adm")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_local_off_saml_on())
     assert policy.setup_code_fallback_effective() is False
@@ -70,7 +80,7 @@ def test_policy_turning_local_accounts_off_with_only_a_local_admin_is_refused_un
 
 def test_hub_demoting_the_only_sso_admin_is_refused_under_the_default_fallback():
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    adm = users.upsert_external_user("saml", f"{IDP}|nid-adm", "adm", "viewer")
+    adm = _saml_sign_in("nid-adm", "adm")
     users.update_user(adm["id"], role="administrator")
     policy.save_policy(_local_off_saml_on())
     with pytest.raises(users.UserError, match="sign in"):
