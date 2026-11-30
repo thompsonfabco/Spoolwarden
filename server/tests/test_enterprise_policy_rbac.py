@@ -90,6 +90,8 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "manager_min_aal": 1,
             "admin_min_aal": 1,
             "auditor_min_aal": 1,
+            # the root helper's recent-proof window (document only), a non-default value to show it round-trips
+            "root_op_max_age_s": 600,
         },
         "password": {
             "min_length": 16,

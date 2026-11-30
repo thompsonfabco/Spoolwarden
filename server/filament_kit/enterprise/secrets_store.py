@@ -216,7 +216,8 @@ def _remove_key_files() -> None:
 def use_credential() -> bool:
     """Root (apply): keep the master key in the encrypted credential and no key file. The key file's key moves into
     it (a new key when there is neither); with both there, they must be the same key (SecretsError otherwise: nothing
-    is removed). True when something changed."""
+    is removed). True when something changed. An unfinished rotation is finished first (or this refuses)."""
+    _settle_unfinished_rotation()
     path = _master_key_path()
     with _KEY_LOCK:
         raw = _read_root_file(path)
@@ -241,6 +242,7 @@ def use_key_file() -> bool:
     it, then the credential removed. True when something changed."""
     if not os.path.lexists(credential_path()):
         return False
+    _settle_unfinished_rotation()
     kek = _parse_kek_bytes(_decrypt_credential(), str(credential_path()))
     path = _master_key_path()
     with _KEY_LOCK:
@@ -318,9 +320,23 @@ def _encrypt_with_kek(kek: bytes, key_name: str, plaintext: str) -> str:
 
 
 def encrypt_secret(key_name: str, plaintext: str, *, kek: bytes | None = None) -> str:
-    """Encrypt `plaintext` with AES-256-GCM bound to `key_name` as AAD."""
-    active_kek = kek if kek is not None else _load_or_create_kek()
+    """Encrypt `plaintext` with AES-256-GCM bound to `key_name` as AAD. While a rotation is unfinished
+    (`master.key.new` there) a new value goes under the new key: `finish_key_rotation` then moves every row to it,
+    so nothing saved meanwhile is left under a key that goes away."""
+    active_kek = kek if kek is not None else (_pending_new_kek() or _load_or_create_kek())
     return _encrypt_with_kek(active_kek, key_name, plaintext)
+
+
+def _pending_new_kek() -> bytes | None:
+    """The key an unfinished rotation left in `master.key.new`, or None (none there, or the key is held elsewhere)."""
+    if os.environ.get("SPOOLWARDEN_SECRETS_KEY", "").strip() or credential_configured():
+        return None
+    new_path = _new_master_key_path()
+    if not os.path.lexists(new_path):
+        return None
+    with _KEY_LOCK:
+        raw = _read_root_file(new_path)
+    return _parse_kek_bytes(raw, str(new_path)) if raw.strip() else None
 
 
 def decrypt_secret(key_name: str, stored: str) -> str:
@@ -400,12 +416,14 @@ def set_config_secret(
     from . import store
     from .store.repos import secrets as secrets_repo
 
-    enc = encrypt_secret(name, str(value))
+    # the table lock orders this save against a rotation and its finish, so the key it picks is still there after
     if tx is not None:
-        secrets_repo.set_config_secret(tx, name, enc, updated_by)
+        secrets_repo.lock_encrypted(tx)
+        secrets_repo.set_config_secret(tx, name, encrypt_secret(name, str(value)), updated_by)
         return
     with store.get("helper").write.helper() as wtx:
-        secrets_repo.set_config_secret(wtx, name, enc, updated_by)
+        secrets_repo.lock_encrypted(wtx)
+        secrets_repo.set_config_secret(wtx, name, encrypt_secret(name, str(value)), updated_by)
 
 
 def delete_config_secret(name: str, *, tx: Any = None) -> bool:
@@ -511,20 +529,27 @@ def _opens_with(kek: bytes, stored: str) -> bool:
     return False
 
 
-def _stored_ciphertexts() -> list[str]:
-    from . import store
-    from .store.repos import secrets as secrets_repo
-
-    with store.get("helper").read.helper() as rtx:
-        return [v for v in secrets_repo.list_encrypted(rtx) if isinstance(v, str) and v.startswith(ENC_PREFIX)]
+def _settle_unfinished_rotation() -> None:
+    """Before the master key is switched or replaced: an unfinished rotation (`master.key.new` there) is finished
+    first, never thrown away while stored secrets depend on it. With the database unreachable that cannot be decided,
+    so this refuses (the store's error, or SecretsError) and nothing is changed."""
+    if os.path.lexists(_new_master_key_path()):
+        finish_key_rotation(committed=False)
 
 
 def finish_key_rotation(*, committed: bool) -> bool:
-    """End a rotation whose new key waits in `master.key.new`: the stored secrets decide which key is kept. Secrets
-    that open only with the new key (the rotation committed, even when the process died before this) promote it to
-    `master.key`; secrets that open only with the old key (the transaction rolled back) remove it. With nothing
-    encrypted stored, `committed` decides. Both kinds at once: SecretsError and nothing is changed (both files stay,
-    and `decrypt_secret` keeps opening either). True when the new key became the master key."""
+    """End a rotation whose new key waits in `master.key.new`; the stored secrets decide, read and changed in one
+    transaction that holds the secret tables' lock (no save or rotation runs meanwhile).
+
+    - Any secret that opens only with the new key (the rotation committed, even if the process died before this, or
+      a secret was saved during it): every secret still under the old key is re-encrypted under the new one, that
+      transaction commits, then the new key replaces `master.key`. True.
+    - Otherwise, with secrets under the old key only (the rotation rolled back): `master.key.new` is removed. With
+      nothing encrypted stored, `committed` decides.
+    - A secret that opens with neither key: SecretsError, and both key files stay."""
+    from . import store
+    from .store.repos import secrets as secrets_repo
+
     new_path = _new_master_key_path()
     with _KEY_LOCK:
         new_raw = _read_root_file(new_path)
@@ -533,22 +558,56 @@ def finish_key_rotation(*, committed: bool) -> bool:
         return False
     new_kek = _parse_kek_bytes(new_raw, str(new_path))
     cur_kek = _parse_kek_bytes(cur_raw, str(_master_key_path())) if cur_raw.strip() else None
-    on_new = on_old = False
-    for stored in _stored_ciphertexts():
-        opens_new = _opens_with(new_kek, stored)
-        opens_old = cur_kek is not None and _opens_with(cur_kek, stored)
-        on_new = on_new or (opens_new and not opens_old)
-        on_old = on_old or (opens_old and not opens_new)
-    if on_new and on_old:
-        raise SecretsError(
-            f"Stored secrets open with {_master_key_path()} and with {new_path}; nothing was changed "
-            "(re-enter the secrets that do not open, then rotate again)"
-        )
-    if on_new or (committed and not on_old):
-        commit_new_kek(new_path)
-        return True
-    _drop_new_kek()
-    return False
+
+    def _key_of(stored: str) -> str:
+        if not isinstance(stored, str) or not stored.startswith(ENC_PREFIX):
+            return "plain"
+        if _opens_with(new_kek, stored):
+            return "new"
+        if cur_kek is not None and _opens_with(cur_kek, stored):
+            return "old"
+        return "neither"
+
+    with store.get("helper").write.helper() as wtx:
+        secrets_repo.lock_encrypted(wtx)
+        kinds = [_key_of(v) for v in secrets_repo.list_encrypted(wtx)]
+        lost = kinds.count("neither")
+        if lost:
+            raise SecretsError(
+                f"{lost} stored secret(s) open with neither {_master_key_path()} nor {new_path}; nothing was changed "
+                f"(keep both files; re-enter those secrets on the Hub page, then run: "
+                f"sudo spoolwarden enterprise rotate-master-key)"
+            )
+        promote = "new" in kinds or (committed and "old" not in kinds)
+        if not promote:
+            _drop_new_kek()             # under the lock: nothing can be saving under it now
+            return False
+        if "old" in kinds:
+
+            def _to_new(stored: str) -> str:
+                if _key_of(stored) != "old":
+                    return stored
+                for cand in (*sorted(CONFIG_SECRET_NAMES), "acme_account_key"):
+                    try:
+                        pt = AESGCM(cur_kek).decrypt(*_split_blob(stored), cand.encode("utf-8"))
+                    except InvalidTag:
+                        continue
+                    return _encrypt_with_kek(new_kek, cand, pt.decode("utf-8"))
+                raise SecretsError("Could not decrypt stored secret while finishing the master key rotation")
+
+            secrets_repo.rotate_all_encrypted(wtx, _to_new, "root")
+    commit_new_kek(new_path)
+    return True
+
+
+def _split_blob(stored: str) -> tuple[bytes, bytes]:
+    payload = stored[len(ENC_PREFIX):]
+    padded = payload + ("=" * ((4 - len(payload) % 4) % 4))
+    if "-" in payload or "_" in payload:
+        blob = base64.urlsafe_b64decode(padded.encode("ascii"))
+    else:
+        blob = base64.b64decode(padded.encode("ascii"), validate=True)
+    return blob[:_NONCE_LEN], blob[_NONCE_LEN:]
 
 
 def _drop_new_kek() -> None:
@@ -615,6 +674,7 @@ def install_kek(kek: bytes) -> str:
     _check_rotatable_env()
     if len(kek) != _KEY_LEN:
         raise SecretsError("Invalid 32-byte master key")
+    _settle_unfinished_rotation()
     if credential_configured():
         _write_credential(kek)
         _remove_key_files()

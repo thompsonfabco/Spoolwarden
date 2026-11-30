@@ -329,6 +329,10 @@ def _setup_code_principal(admin_level: bool):
     return Principal.from_setup_code(bool(admin_level), perms)
 
 
+# what the root helper's 403 step_up_required carries for the page's step-up prompt (the provider to ask for, the window)
+_STEP_UP_KEYS = ("options", "max_age_s", "required_aal", "pending_ref")
+
+
 class GrantRefused(Exception):
     """The database refused the request's setup-code grant (`ctx.begin_setup_code` false: unknown or expired)."""
 
@@ -1218,7 +1222,8 @@ class SetupPage:
         if not r.get("ok") or fh is None:
             if fh is not None:
                 fh.close()
-            extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field") if k in r}
+            extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "code") + _STEP_UP_KEYS
+                     if k in r}
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         return r, fh
 
@@ -1230,7 +1235,8 @@ class SetupPage:
         r = await anyio.to_thread.run_sync(self.helper, req)
         await anyio.to_thread.run_sync(setup_helper.store_reply_events, r)     # the helper cannot store its events
         if not r.get("ok"):
-            extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "errors", "code") if k in r}
+            extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "errors", "code")
+                     + _STEP_UP_KEYS if k in r}
             raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
         return r
 

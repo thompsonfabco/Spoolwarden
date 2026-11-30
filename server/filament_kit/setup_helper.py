@@ -1602,11 +1602,14 @@ def _pg_role_is_subset(sub_or_perms, sup_role_id: str) -> bool:
 
 
 def _is_administrator(role_id) -> bool:
-    """The helper's one meaning of "administrator": the built-in `administrator` role. Every helper check that asks
-    for an administrator (break-glass ops with a session, the setup-code grant's level, security-critical policy and
-    secrets, switching Enterprise off, the subset rules) asks this. An admin-class custom role is not one: any role
-    with RW on a single `system.*`, `enterprise.*` or `devices.paired` function is admin-class (rbac.is_admin_role)."""
-    return isinstance(role_id, str) and role_id.strip().lower() == "administrator"
+    """The helper's one meaning of "administrator": an admin-class role (the built-in `administrator`, or any role
+    whose derived `admin_class` is set: RW on a `system.*`, `enterprise.*` or `devices.paired` function). Every helper
+    check that asks for an administrator (break-glass ops with a session, the setup-code grant's level,
+    security-critical policy and secrets, switching Enterprise off, the subset rules, the web unit's approver check)
+    asks this; which ops also need a recent factor is `_needs_fresh_proof`."""
+    if not isinstance(role_id, str) or not role_id.strip():
+        return False
+    return role_id.strip().lower() == "administrator" or _pg_role_is_admin(role_id)
 
 
 def _pg_load_policy(tx=None) -> dict:
@@ -2116,8 +2119,10 @@ _FRESH_PROOF_OPS = frozenset({
     "enterprise_policy_set", "enterprise_user_op", "enterprise_role_op", "enterprise_secret_set",
     "enterprise_saml_sp_key", "enterprise_ldap_claim", "enterprise_mfa_reset", "enterprise_enrol_code_issue",
     "enterprise_service_account_op", "enterprise_factor_revoke", "enterprise_sessions_revoke_all",
-    "enterprise_ldap_sync_op", "session_seals_drop",
+    "enterprise_ldap_sync_op", "session_seals_drop", "enterprise_change_password",
     "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle", "cert_acme_renew",
+    # device credentials: a pairing opened, a local-intake token set or removed
+    "station_pairing", "local_intake_token_set", "local_intake_token_remove",
 })
 _FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
     "enterprise_user_op": frozenset({"list"}),
@@ -2988,6 +2993,10 @@ def _enterprise_policy_set(req: dict) -> dict:
         phr_problem = policy.phishing_resistant_toggle_problem(asked)
         if phr_problem:
             raise Refused(400, phr_problem, field="toggles")
+    for asked in (req, pol_req, {"sessions": updates.get("sessions")}):
+        window_problem = policy.root_op_window_problem(asked)
+        if window_problem:
+            raise Refused(400, window_problem, field="sessions")
     demo.stop()
     with _store().read.helper() as rtx:
         cur = _pg_load_policy(rtx)
@@ -4179,6 +4188,12 @@ def _enterprise_session_create_local(req: dict) -> dict:
         proof = _repos().signin.proof_take(tx, ref_hash)
         if proof is None:
             raise Refused(401, "no verified sign-in proof", code="invalid_credentials")
+        # the session's factor time is when the helper last checked a factor for this sign-in (the proof's time),
+        # not when it is minted: the recent-proof window (`_session_proof_fresh`) counts from the factor
+        if isinstance(proof.created_at, datetime):
+            proof_at = proof.created_at
+            proof_at = (proof_at if proof_at.tzinfo is not None else proof_at.replace(tzinfo=timezone.utc))
+            auth_time = min(auth_time, proof_at.astimezone(timezone.utc))
         user = _repos().users.get_by_id(tx, proof.user_id)
         if user is None or not user.active or user.source != "local":
             raise Refused(401, "account is inactive or not local", code="invalid_credentials")
@@ -4738,6 +4753,12 @@ def _enterprise_change_password(req: dict) -> dict:
         row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
         if row is None or row.user_id != uid:
             raise Refused(403, "valid enterprise session required for password change")
+        # a sealed session (the Hub's, which the service relays) changes the password only with a recent factor:
+        # the current password alone is no fresh proof against a service that saw it at sign-in
+        if row.sealed and _needs_fresh_proof("enterprise_change_password", req):
+            max_age = _root_op_max_age_s()
+            if not _session_proof_fresh(row, max_age):
+                raise _step_up_refused(max_age)
     else:
         if not _pg_setup_code_fallback_effective():
             raise Refused(401, "enterprise session required")
@@ -5209,11 +5230,10 @@ def _enterprise_approver_check(req: dict) -> dict:
     """For the kit server's web-unit approver check (F-069): whether one account is an active administrator. The
     account row is not the service's to read without that account's session (design 4.2); this answers one
     boolean and nothing else."""
-    from .enterprise import rbac
     uid = _text(req, "user_id", 128, word=True)
     with _store().read.helper() as tx:
         rec = _repos().users.get_by_id(tx, uid)
-        ok = bool(rec is not None and rec.active and (rec.admin_class or rbac.is_admin_role(rec.role_id, tx=tx)))
+    ok = bool(rec is not None and rec.active and _is_administrator(rec.role_id))
     return {"approver": ok}
 
 
