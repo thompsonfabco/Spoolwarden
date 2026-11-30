@@ -441,6 +441,8 @@ class _InMemoryHarness:
         lockout_repo.marker_set = lambda _tx, k, until: harness.markers.__setitem__(k, until)  # type: ignore[attr-defined]
         lockout_repo.marker_live = lambda _tx, k: harness.markers.get(k)  # type: ignore[attr-defined]
         lockout_repo.marker_delete_prefix = _marker_delete_prefix  # type: ignore[attr-defined]
+        lockout_repo.signin_admin_delay_clear = (  # type: ignore[attr-defined]
+            lambda _tx, uid, address: _marker_delete_prefix(_tx, f"adm_delay:{uid}:{address}|"))
 
         sessions_repo = pytypes.ModuleType("filament_kit.enterprise.store.repos.sessions")
         sessions_repo.revoke = lambda _tx, sid: (harness.revoked_sessions.append(sid) or True)  # type: ignore[attr-defined]

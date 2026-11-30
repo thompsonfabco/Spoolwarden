@@ -392,10 +392,14 @@ def _clear_admin_markers(tx: Any, user_id: str) -> None:
     lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
 
 
+def _admin_delay_address(client: ClientContext) -> str:
+    return client.address or str(client.client_ip or "")
+
+
 def _admin_delay_key(user_id: str, client: ClientContext) -> str:
     """The marker of an administrator's growing delay on one address. The closing `|` makes the key its own exact
     prefix, so clearing one address's marker never clears another's that only starts like it (10.0.0.1, 10.0.0.10)."""
-    return f"adm_delay:{user_id}:{client.address or str(client.client_ip or '')}|"
+    return f"adm_delay:{user_id}:{_admin_delay_address(client)}|"
 
 
 def _clear_admin_delay(tx: Any, user_id: str, client: ClientContext) -> None:
@@ -405,7 +409,8 @@ def _clear_admin_delay(tx: Any, user_id: str, client: ClientContext) -> None:
         return
     from ..store.repos import lockout as lockout_repo
 
-    lockout_repo.marker_delete_prefix(tx, _admin_delay_key(user_id, client))
+    # the narrow database call for this one marker (api.signin_admin_delay_clear builds the same key)
+    lockout_repo.signin_admin_delay_clear(tx, user_id, _admin_delay_address(client))
 
 
 def _proof_refusal(exc: HelperRefused) -> SignInOutcome:

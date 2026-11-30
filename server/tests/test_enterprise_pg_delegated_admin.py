@@ -14,7 +14,7 @@ def _sha256(val: bytes | str) -> bytes:
     return hashlib.sha256(raw).digest()
 
 
-def _seed_policy(cur, *, admin_min_aal: int = 1) -> None:
+def _seed_policy(cur, *, admin_min_aal: int = 1, manager_min_aal: int = 1) -> None:
     doc = "<enterprise version='1'/>"
     cur.execute(
         "INSERT INTO policy.document ("
@@ -25,9 +25,9 @@ def _seed_policy(cur, *, admin_min_aal: int = 1) -> None:
         "  manager_min_aal, admin_min_aal, audit_keep_days"
         ") VALUES ("
         "  'cli', 'root', 'root', 'test', %s, %s, '{}', false, 0, "
-        "  1800, 28800, 86400, 604800, 86400, 604800, 10, 1, %s, 400"
+        "  1800, 28800, 86400, 604800, 86400, 604800, 10, %s, %s, 400"
         ")",
-        (doc, _sha256(doc), admin_min_aal),
+        (doc, _sha256(doc), manager_min_aal, admin_min_aal),
     )
 
 
@@ -87,12 +87,12 @@ def _as(conn, tok: bytes, stmt: str, params=()) -> tuple[str, object]:
                 return str(getattr(exc, "sqlstate", "") or "?"), None
 
 
-def _world(pg_role_conn):
+def _world(pg_role_conn, *, manager_min_aal: int = 1):
     owner = pg_role_conn("sw_owner")
     w: dict = {}
     with owner.transaction():
         with owner.cursor() as cur:
-            _seed_policy(cur, admin_min_aal=2)
+            _seed_policy(cur, admin_min_aal=2, manager_min_aal=manager_min_aal)
             _seed_role(cur, "peer_role", {"spools.inventory": 1})
             _seed_role(cur, "wider", {"printers.control": 2})
             _seed_role(cur, "peer_adm", {"system.logs": 2})                     # administrator-class
@@ -129,7 +129,35 @@ def test_may_manage_follows_the_rw_right_the_subset_rule_the_floors_and_never_th
     assert [_as(svc, w["a2"], q, (w[t],))[1] for t in ("peer", "wide", "adm_peer", "boss2")] == [True] * 4
     assert _as(svc, w["a2"], "SELECT ctx.is_builtin_admin()")[1] is True
 
-    # visible_users: the managed administrator-class peer joins the list, the built-in administrator never does
+    # visible_users: the managed administrator-class peer joins the list, the built-in administrator never does. The
+    # reading roles cannot call ctx.may_manage (nor ctx.role_is_subset); visible_users uses the internal
+    # ctx._may_manage_p inside its definer, so it still works for them.
+    for role in ("sw_service_r", "sw_web_r"):
+        conn = pg_role_conn(role)
+        for stmt in ("SELECT ctx.may_manage('usr_x', 'enterprise.users')",
+                     "SELECT ctx.role_is_subset('viewer', 'operator')"):
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    try:
+                        with conn.transaction():
+                            cur.execute(stmt)
+                        state = ""
+                    except Exception as exc:  # noqa: BLE001
+                        state = getattr(exc, "sqlstate", "?")
+            assert state == "42501", (role, stmt)
+    owner = pg_role_conn("sw_owner")
+    with owner.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM pg_catalog.pg_policies "
+            "WHERE qual LIKE '%%may_manage(%%' OR with_check LIKE '%%may_manage(%%'"
+        )
+        assert cur.fetchone()[0] == 0                              # no policy calls the public predicate
+        cur.execute(
+            "SELECT count(*) FROM pg_catalog.pg_views "
+            "WHERE schemaname LIKE 'v\\_%%' AND definition LIKE '%%may_manage(%%'"
+        )
+        assert cur.fetchone()[0] == 0
+    owner.rollback()
     svc_r = pg_role_conn("sw_service_r")
     with svc_r.transaction():
         with svc_r.cursor() as cur:
@@ -206,3 +234,85 @@ def test_service_account_disable_follows_the_subset_rule_and_cli_keys_stay_the_b
         with owner.cursor() as cur:
             cur.execute("SELECT service_account_id FROM identity.service_account_disable ORDER BY 1")
             assert {r[0] for r in cur.fetchall()} == {ids["sa-peer"], ids["sa-cli"]}
+
+
+def test_a_prefix_marker_delete_is_maintenance_or_the_builtin_administrator_and_sign_in_has_its_own(pg_role_conn):
+    """Before: the sign-in task could delete any markers by prefix (api.marker_delete_prefix). Now a prefix delete is
+    maintenance's or the built-in administrator's, and a sign-in lifts only one account's administrator delay on one
+    address (api.signin_admin_delay_clear)."""
+    owner, w = _world(pg_role_conn)
+    uid = w["boss2"]
+    keys = [f"adm_delay:{uid}:10.0.0.1|", f"adm_delay:{uid}:10.0.0.10|", f"adm_delay:{w['peer']}:10.0.0.1|"]
+    with owner.transaction():
+        with owner.cursor() as cur:
+            for k in keys:
+                cur.execute("INSERT INTO auth.network_marker (key, until) VALUES (%s, now() + interval '1 hour')", (k,))
+
+    svc = pg_role_conn("sw_service_w")
+
+    def in_task(task: str, stmt: str, params=()) -> tuple[str, object]:
+        with svc.transaction():
+            with svc.cursor() as cur:
+                cur.execute("SELECT ctx.begin_task(%s)", (task,))
+                assert cur.fetchone() == (True,)
+                try:
+                    with svc.transaction():
+                        cur.execute(stmt, params)
+                        return "", cur.fetchone()[0]
+                except Exception as exc:  # noqa: BLE001
+                    return str(getattr(exc, "sqlstate", "") or "?"), None
+
+    assert in_task("signin", "SELECT api.marker_delete_prefix(%s)", ("adm_delay:",))[0] == "42501"
+    assert in_task("maintenance", "SELECT api.signin_admin_delay_clear(%s, '10.0.0.1')", (uid,))[0] == "42501"
+    assert in_task("signin", "SELECT api.signin_admin_delay_clear(%s, '10.0.0.1|x')", (uid,))[0] == "22023"
+    assert in_task("signin", "SELECT api.signin_admin_delay_clear(%s, '10.0.0.1')", (uid,)) == ("", 1)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            cur.execute("SELECT key FROM auth.network_marker WHERE key = ANY (%s)", (keys,))
+            assert {r[0] for r in cur.fetchall()} == set(keys[1:])     # the other address and account stay
+    assert in_task("maintenance", "SELECT api.marker_delete_prefix(%s)", ("adm_delay:",)) == ("", 2)
+
+
+def test_attempt_clear_one_account_form_follows_may_manage(pg_role_conn):
+    """Before: api.attempt_clear was the built-in administrator's only. Now a caller that may manage one account may
+    clear that account's own counters (named by its acct: key) and its adm_fail: prefix; nothing of another account."""
+    owner, w = _world(pg_role_conn)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            for uid in (w["peer"], w["wide"]):
+                cur.execute("INSERT INTO auth.attempt_counter (key) VALUES (%s), (%s)",
+                            (uid, f"adm_fail:{uid}:10.0.0.1"))
+    svc = pg_role_conn("sw_service_w")
+    clear = "SELECT api.attempt_clear(%s::text[], %s::text[])"
+    peer, wide = w["peer"], w["wide"]
+    for keys, prefixes in (([f"acct:{wide}", wide], []),                   # an account it may not manage
+                           ([f"acct:{peer}", f"acct:{wide}"], []),         # two accounts
+                           ([f"acct:{peer}", wide], []),                   # a key of another account
+                           ([f"acct:{peer}"], [f"adm_fail:{wide}:"]),      # a prefix of another account
+                           ([peer], [])):                                  # no account named
+        assert _as(svc, w["d1"], clear, (keys, prefixes))[0] == "42501", (keys, prefixes)
+    assert _as(svc, w["d1"], clear, ([f"acct:{peer}", f"acct:{peer}", peer], [f"adm_fail:{peer}:"])) == ("", 3)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            cur.execute("SELECT key FROM auth.attempt_counter WHERE key LIKE %s OR key LIKE %s",
+                        (f"%{peer}%", f"%{wide}%"))
+            assert {r[0] for r in cur.fetchall()} == {f"acct:{wide}", wide, f"adm_fail:{wide}:10.0.0.1"}
+    assert _as(svc, w["a2"], clear, ([f"acct:{wide}", wide], [f"adm_fail:{wide}:"])) == ("", 3)
+
+
+def test_sa_disable_carries_no_assurance_floor(pg_role_conn):
+    """The service-account disable row has no aal floor: with manager_min_aal 2, an aal-1 holder of enterprise.users RW
+    whose role covers the key's still disables it."""
+    owner, w = _world(pg_role_conn, manager_min_aal=2)
+    future = datetime.now(timezone.utc) + timedelta(days=1)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            cur.execute(
+                "INSERT INTO identity.service_account (name, token_hash, role_id, owner_id, created_by, expires_at) "
+                "VALUES ('sa-peer', %s, 'peer_role', %s, 'usr', %s) RETURNING id",
+                (secrets.token_bytes(32), w["deleg"], future),
+            )
+            sa_id = cur.fetchone()[0]
+    svc = pg_role_conn("sw_service_w")
+    assert _as(svc, w["d1"], "SELECT ctx.may_manage(%s, 'enterprise.users')", (w["peer"],))[1] is False   # floor 2
+    assert _as(svc, w["d1"], "SELECT api.sa_disable(%s, 'test')", (sa_id,))[0] == ""

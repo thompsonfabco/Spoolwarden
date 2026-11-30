@@ -386,12 +386,11 @@ SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Whether this context may disable service account p_id: the built-in administrator; or a holder of enterprise.users
--- RW (manager_min_aal) whose role covers the key's role, unless the key is an ownerless command-line key.
+-- RW whose role covers the key's role, unless the key is an ownerless command-line key.
 CREATE FUNCTION ctx.may_disable_service_account(p_id text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
-  WITH c AS (SELECT ctx._get() AS p),
-       d AS (SELECT manager_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
+  WITH c AS (SELECT ctx._get() AS p)
   SELECT CASE
     WHEN c.p IS NULL OR c.p[9] = '1' THEN false
     WHEN ctx._is_admin_p(c.p) THEN true
@@ -399,12 +398,11 @@ SET search_path = pg_catalog, pg_temp AS $$
     ELSE coalesce((
       SELECT NOT (s.owner_id IS NULL AND s.created_by = 'cli')
              AND ctx._has_p(c.p, 'enterprise.users', 2::smallint)
-             AND c.p[5]::smallint >= coalesce(d.manager_min_aal, 1::smallint)
              AND ctx.role_is_subset(s.role_id, c.p[4])
         FROM identity.service_account s
        WHERE s.id = p_id), false)
   END
-  FROM c LEFT JOIN d ON true
+  FROM c
 $$;
 
 -- ---------------------------------------------------------------- second-factor rule & context openers
@@ -730,9 +728,13 @@ GRANT EXECUTE ON FUNCTION
   ctx.is_admin(),
   ctx.at_least(text, text),
   ctx.visible_users(text),
-  ctx.is_builtin_admin(),
-  ctx.may_manage(text, text)
+  ctx.is_builtin_admin()
   TO sw_views, sw_api, sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w;
+
+-- only the writers that decide per target account call it; views and policies use ctx.visible_users
+GRANT EXECUTE ON FUNCTION
+  ctx.may_manage(text, text)
+  TO sw_api, sw_helper_r, sw_helper_w;
 
 GRANT EXECUTE ON FUNCTION
   ctx.may_disable_service_account(text)

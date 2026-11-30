@@ -171,8 +171,9 @@ def _clear_delays(user_id: str) -> None:
     keyed on the administrator's id), which both hold the address that failed."""
     from filament_kit.enterprise.store.repos import lockout as lockout_repo
 
-    with get_store("service").write.task("signin") as tx:
-        signin._clear_admin_markers(tx, user_id)
+    # maintenance: a prefix delete is maintenance's or the built-in administrator's (api.marker_delete_prefix)
+    with get_store("service").write.task("maintenance") as tx:
+        lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
         lockout_repo.marker_delete_prefix(tx, f"delay:{user_id}|")
 
 

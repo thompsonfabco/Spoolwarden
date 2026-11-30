@@ -1184,8 +1184,10 @@ AS $$
 DECLARE
   v_rows integer;
 BEGIN
+  -- any prefix: maintenance or the built-in administrator only. Sign-in lifts its own account's delay through
+  -- api.signin_admin_delay_clear; a manager clears one account's markers through api.account_markers_clear.
   IF NOT coalesce(
-    (SELECT ctx.task()) IN ('signin', 'maintenance')
+    (SELECT ctx.task()) = 'maintenance'
     OR (SELECT ctx.is_builtin_admin()),
     false
   ) THEN
@@ -1202,8 +1204,42 @@ BEGIN
 END
 $$;
 
--- An administrator's unlock of one account (the Setup Console password reset): its counters, named exactly or by an
--- account-scoped prefix, go with their attempts (ON DELETE CASCADE). Never every counter: that stays the helper's.
+-- One account's own lockout counter keys (acct:, its bare id, the name key from username_key, and the directory-entry
+-- key when no other directory account's subject folds to the same value); NULL for no such account. Internal: never
+-- granted, used by api.attempt_clear and api.account_unlock.
+CREATE FUNCTION api._account_own_keys(p_user_id text)
+RETURNS text[]
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_own text[];
+BEGIN
+    SELECT ARRAY['acct:' || u.id, u.id,
+                 'name:' || left(encode(sha256(convert_to(u.username_key, 'UTF8')), 'hex'), 32)]
+           || CASE WHEN u.source = 'ldap' AND u.subject IS NOT NULL
+                        AND NOT EXISTS (
+                          SELECT 1 FROM identity.app_user o
+                           WHERE o.id <> u.id AND o.source = 'ldap'
+                             AND translate(o.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+                               = translate(u.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))
+                   THEN ARRAY['dn:' || left(encode(sha256(convert_to(
+                          translate(u.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'UTF8')),
+                          'hex'), 32)]
+                   ELSE '{}'::text[] END
+      INTO v_own
+      FROM identity.app_user u
+     WHERE u.id = p_user_id;
+  RETURN v_own;
+END
+$$;
+REVOKE ALL ON FUNCTION api._account_own_keys(text) FROM PUBLIC;
+
+-- Attempt counters, named exactly or by an account-scoped prefix, go with their attempts (ON DELETE CASCADE). The
+-- built-in administrator may name any; a signed-in caller that may manage one account (ctx.may_manage,
+-- enterprise.users) may name that account's own keys and its adm_fail: prefix only: the one-account form, which names
+-- its account by the acct: key. Never every counter: that stays the helper's.
 CREATE FUNCTION api.attempt_clear(p_keys text[], p_prefixes text[])
 RETURNS integer
 LANGUAGE plpgsql
@@ -1214,17 +1250,32 @@ DECLARE
   v_rows integer := 0;
   v_n integer;
   v_p text;
+  v_uid text[];
+  v_own text[];
 BEGIN
-  IF NOT coalesce((SELECT ctx.is_admin()), false) THEN
-    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
-  END IF;
-
   IF coalesce(cardinality(p_keys), 0) > 16 OR coalesce(cardinality(p_prefixes), 0) > 16
      OR EXISTS (SELECT 1 FROM unnest(coalesce(p_keys, '{}'::text[])) k
                  WHERE k IS NULL OR length(k) NOT BETWEEN 1 AND 300)
      OR EXISTS (SELECT 1 FROM unnest(coalesce(p_prefixes, '{}'::text[])) p
                  WHERE p IS NULL OR length(p) NOT BETWEEN 8 AND 300) THEN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+
+  IF NOT coalesce((SELECT ctx.is_builtin_admin()), false) THEN
+    v_uid := ARRAY(SELECT DISTINCT substr(k, 6) FROM unnest(coalesce(p_keys, '{}'::text[])) k
+                    WHERE starts_with(k, 'acct:'));
+    IF cardinality(v_uid) <> 1 OR v_uid[1] !~ '^usr_[0-9a-z]{1,32}$'
+       OR NOT coalesce((SELECT ctx.kind()) = 'user'
+                       AND (SELECT ctx.may_manage(v_uid[1], 'enterprise.users')), false) THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
+    v_own := api._account_own_keys(v_uid[1]);
+    IF v_own IS NULL
+       OR EXISTS (SELECT 1 FROM unnest(p_keys) k WHERE NOT (k = ANY (v_own)))
+       OR EXISTS (SELECT 1 FROM unnest(coalesce(p_prefixes, '{}'::text[])) p
+                   WHERE p <> 'adm_fail:' || v_uid[1] || ':') THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   IF coalesce(cardinality(p_keys), 0) > 0 THEN
@@ -1276,22 +1327,8 @@ BEGIN
     END IF;
     -- the name key comes from username_key, the one username normalisation (ASCII letters lowered, nothing else),
     -- which is unique: no other account has it. The entry key is the target's only when no other directory account's
-    -- subject folds to the same value.
-    SELECT ARRAY['acct:' || u.id, u.id,
-                 'name:' || left(encode(sha256(convert_to(u.username_key, 'UTF8')), 'hex'), 32)]
-           || CASE WHEN u.source = 'ldap' AND u.subject IS NOT NULL
-                        AND NOT EXISTS (
-                          SELECT 1 FROM identity.app_user o
-                           WHERE o.id <> u.id AND o.source = 'ldap'
-                             AND translate(o.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
-                               = translate(u.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))
-                   THEN ARRAY['dn:' || left(encode(sha256(convert_to(
-                          translate(u.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'UTF8')),
-                          'hex'), 32)]
-                   ELSE '{}'::text[] END
-      INTO v_own
-      FROM identity.app_user u
-     WHERE u.id = p_user_id;
+    -- subject folds to the same value (api._account_own_keys).
+    v_own := api._account_own_keys(p_user_id);
     IF v_own IS NULL THEN
       RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
     END IF;
@@ -1342,6 +1379,31 @@ BEGIN
    WHERE starts_with(m.key, 'known:' || p_user_id || '|')
       OR starts_with(m.key, 'delay:' || p_user_id || '|')
       OR starts_with(m.key, 'adm_delay:' || p_user_id || ':');
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  RETURN v_rows;
+END
+$$;
+
+-- A sign-in's success lifts the signing-in account's administrator delay on the address that succeeded (the marker
+-- adm_delay:<id>:<address>|), and nothing else: task signin only.
+CREATE FUNCTION api.signin_admin_delay_clear(p_user_id text, p_address text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_rows integer;
+BEGIN
+  IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+  IF p_user_id IS NULL OR p_user_id !~ '^usr_[0-9a-z]{1,32}$'
+     OR p_address IS NULL OR length(p_address) > 200 OR strpos(p_address, '|') > 0 THEN
+    RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+  DELETE FROM auth.network_marker m
+   WHERE starts_with(m.key, 'adm_delay:' || p_user_id || ':' || p_address || '|');
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows;
 END
@@ -2265,6 +2327,7 @@ GRANT EXECUTE ON FUNCTION
   api.attempt_clear(text[], text[]),
   api.account_unlock(text, text[]),
   api.account_markers_clear(text),
+  api.signin_admin_delay_clear(text, text),
   api.saml_request_put(text, text, text, integer),
   api.saml_request_take(text),
   api.saml_assertion_claim(text, timestamptz),

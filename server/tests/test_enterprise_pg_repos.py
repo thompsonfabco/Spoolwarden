@@ -964,7 +964,10 @@ def test_repos_roundtrips_credentials_signin_lockout_federation_sa_ops(pg_store:
 
         repos.lockout.marker_set(tx, "dev:abc", now + timedelta(minutes=10))
         assert repos.lockout.marker_live(tx, "dev:abc") is not None
+    # a prefix delete is maintenance's (or the built-in administrator's), never the sign-in task's
+    with svc.write.task("maintenance") as tx:
         assert repos.lockout.marker_delete_prefix(tx, "dev:") == 1
+    with svc.write.task("signin") as tx:
         assert repos.lockout.marker_live(tx, "dev:abc") is None
 
         # SAML & OIDC flows/claims
