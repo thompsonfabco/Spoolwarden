@@ -34,18 +34,20 @@ def _seed_policy(
     device_roles: dict[str, str] | None = None,
 ) -> int:
     doc = "<enterprise version='1'/>"
+    # auditor_min_aal named only when it is not the column's default (1)
+    extra_col, extra_val = (", auditor_min_aal", ", %s") if auditor_min_aal != 1 else ("", "")
     cur.execute(
         "INSERT INTO policy.document ("
         "  actor_type, actor_id, actor_name, reason, document, document_sha256, "
         "  toggles_on, admins_local_only, password_max_age_days, "
         "  browser_idle_s, browser_abs_s, client_sliding_s, client_abs_s, "
         "  sso_client_sliding_s, sso_client_abs_s, max_sessions_per_user, "
-        "  manager_min_aal, admin_min_aal, auditor_min_aal, audit_keep_days"
+        "  manager_min_aal, admin_min_aal, audit_keep_days" + extra_col +
         ") VALUES ("
         "  'cli', 'root', 'root', 'test', %s, %s, '{}', false, 0, "
-        "  1800, 28800, 86400, 604800, 86400, 604800, 10, %s, 1, %s, 400"
+        "  1800, 28800, 86400, 604800, 86400, 604800, 10, %s, 1, 400" + extra_val +
         ") RETURNING version",
-        (doc, _sha256(doc), manager_min_aal, auditor_min_aal),
+        (doc, _sha256(doc), manager_min_aal, *((auditor_min_aal,) if extra_col else ())),
     )
     ver = int(cur.fetchone()[0])
     for kind, role_id in (device_roles or {}).items():
@@ -76,15 +78,19 @@ def _seed_user(cur, username: str, role_id: str, *, must_change_password: bool =
 
 
 def _seed_session(cur, user_id: str, *, aal: int = 1) -> bytes:
-    """A browser session stored as session_mint stores it (sha256 of the presented hash); returns the presented hash."""
+    """A browser session stored the way this database's ctx.begin_user finds it (sha256 of the presented hash where it
+    hashes again, the presented hash before that), so a check that fails is the check under test, not the lookup.
+    Returns the presented hash. test_a_stored_token_hash_opens_nothing proves the storage rule itself."""
     presented = secrets.token_bytes(32)
+    cur.execute("SELECT prosrc LIKE '%%sha256(p_token_hash)%%' FROM pg_catalog.pg_proc WHERE oid = 'ctx.begin_user(bytea)'::regprocedure")
+    stored = _sha256(presented) if cur.fetchone()[0] else presented
     now = datetime.now(timezone.utc)
     cur.execute(
         "INSERT INTO auth.session (token_hash, user_id, kind, client_type, auth_method, amr, aal, "
         "  phishing_resistant, auth_time, expires_at, abs_expires_at, idle_s, sliding_s) "
         "VALUES (%s, %s, 'browser', 'web', 'local', %s, %s, false, %s, %s, %s, 1800, 0)",
         (
-            _sha256(presented), user_id, ["pwd", "otp"] if aal >= 2 else ["pwd"], aal,
+            stored, user_id, ["pwd", "otp"] if aal >= 2 else ["pwd"], aal,
             now, now + timedelta(hours=1), now + timedelta(hours=8),
         ),
     )
@@ -215,8 +221,6 @@ def test_an_undeclared_scope_lists_no_accounts(pg_role_conn):
             tok_inv = _seed_session(cur, uid_inv)
             others = {_seed_user(cur, f"other{i}", "operator") for i in range(3)}
             tok_mgr = _seed_session(cur, _seed_user(cur, "mgr", "user_mgr"))
-            cur.execute("SELECT name FROM policy.function WHERE manager_scope ORDER BY name")
-            assert [r[0] for r in cur.fetchall()] == ["enterprise.users"]
 
     for role in ("sw_web_r", "sw_service_r"):
         conn = pg_role_conn(role)
@@ -231,6 +235,11 @@ def test_an_undeclared_scope_lists_no_accounts(pg_role_conn):
                 cur.execute("SELECT ctx.begin_user(%s)", (tok_mgr,))
                 cur.execute("SELECT ctx.visible_users('enterprise.users')")
                 assert others <= {r[0] for r in cur.fetchall()}, role
+
+    with owner.cursor() as cur:
+        cur.execute("SELECT name FROM policy.function WHERE manager_scope ORDER BY name")
+        assert [r[0] for r in cur.fetchall()] == ["enterprise.users"]
+    owner.rollback()
 
 
 def test_rls_gate_refuses_an_undeclared_or_unmarked_manager_scope(pg_role_conn):
