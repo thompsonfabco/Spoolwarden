@@ -28,9 +28,9 @@ def test_devices_trusted_card_has_no_null_line_and_a_full_size_switch_and_the_re
     page = _page_drive(hub_change, tmp_path, PRELUDE + """
 await open("devices");
 SW.setLock("unlocked", { code: "__CODE__" });
-const card = (start) => $$("main .card").find((c) => text($("h2", c)).startsWith(start));
-await until(() => text(card("Weigh")).includes("Could not read"), "the requests error");
-await until(() => text(card("Trusted")).includes("No computer is trusted"), "the trusted list");
+const card = (start) => $$("main .card").find((c) => (text($("h2", c)) || "").startsWith(start));
+await until(() => (text(card("Weigh")) || "").includes("Could not read"), "the requests error");
+await until(() => (text(card("Trusted")) || "").includes("No computer is trusted"), "the trusted list");
 await sleep(300);
 const sw = $(".toggle__input", card("Trusted"));
 return { nulls: $$("main *").filter((e) => e.children.length === 0 && e.textContent.trim() === "null").length, trusted: text(card("Trusted")),

@@ -66,10 +66,10 @@ await lose();
   const previews = mine.filter((b) => text(b) === "Preview");
   seen.sheet = { count: mine.length, allMarked: mine.every((b) => marked(b, b.dataset.needsHub === "reach" ? REACH : NEEDS)),
     preview: previews.length > 0 && previews.every((b) => marked(b, REACH)), link: marked(mine.find((b) => text(b).startsWith("Link")), NEEDS) };
-  const before = log.length;
+  const sent = posts();                                      // the page's own reads (the tag poll, the retry probe) go on while the Hub is down: a press is a POST
   mine.find((b) => text(b).startsWith("Link")).click();      // a press on a marked button does nothing
   await sleep(300);
-  seen.sheet.pressSent = log.length - before;
+  seen.sheet.pressSent = posts() - sent;
 }
 
 // ---- Spools: the list stays, says how old it is, the search says why it waits ----

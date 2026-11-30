@@ -825,12 +825,13 @@ def test_f092_toggles_reader_gets_no_users_or_sessions():
 
 @pytest.mark.parametrize("use", ["service_account", "group_map", "default_role", "device_role"])
 def test_f091_a_role_in_use_outside_users_is_not_deleted(use):
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     rbac.create_role("custom-r", "Custom", sections={"spools": rbac.RO}, functions={})
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     if use == "service_account":
-        service_accounts.create_service_account("sa1", "custom-r", owner_id="x")
+        # the owner is an account the Hub holds (`service_account.owner_id` references `identity.app_user`)
+        service_accounts.create_service_account("sa1", "custom-r", owner_id=boss["id"])
     else:
         pol = policy.load_policy()
         if use == "group_map":

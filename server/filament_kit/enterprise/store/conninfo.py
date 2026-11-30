@@ -1,7 +1,9 @@
 """Parse /etc/filament-kit/enterprise/database.xml and build libpq connection parameters."""
 from __future__ import annotations
 
+import logging
 import os
+import threading
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,9 +12,11 @@ from typing import Any, Literal
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
-from ... import config
+from ... import config, modules
 from .errors import RoleCheckError, StoreUnavailable
 from .types import ProcessName
+
+log = logging.getLogger("filament_kit.enterprise.store.conninfo")
 
 DEFAULT_ROLES: dict[str, str] = {
     "service_r": "sw_service_r",
@@ -352,6 +356,67 @@ def load_config(path: Path | None = None) -> DatabaseConfig:
     return parse_database_xml(xml_text)
 
 
+# The database.xml paths whose absence this process has already reported (one event per path until it is back).
+_MISSING_REPORTED: set[str] = set()
+_MISSING_LOCK = threading.Lock()
+
+
+def _enterprise_on() -> bool:
+    try:
+        return "enterprise" in modules.enabled(config.load())
+    except Exception:  # noqa: BLE001 - an unreadable config.json counts as on: the event is the safe side
+        return True
+
+
+def _report_config_missing(target: Path, process: str) -> None:
+    """Write the `enterprise.db_config_missing` event to the audit spool: without database.xml no database can be
+    reached, so the spool is the only place it can go. Once per path per process; never raises."""
+    key = str(target)
+    with _MISSING_LOCK:
+        if key in _MISSING_REPORTED:
+            return
+        _MISSING_REPORTED.add(key)
+    if not _enterprise_on():
+        return
+    try:
+        from . import audit_spool
+
+        root = getattr(os, "geteuid", lambda: -1)() == 0
+        audit_spool.spool_event(
+            kind="enterprise.db_config_missing",
+            severity="bad",
+            subject={"type": "hub", "id": "enterprise", "name": "Enterprise"},
+            actor={"type": "service", "id": process or "store", "name": process or "store"},
+            data={"process": process or "store", "path": key, "reason": "config_missing"},
+            source="root" if root else "service",
+        )
+    except Exception as exc:  # noqa: BLE001 - the refusal stands whether or not the event could be written
+        log.error("enterprise.db_config_missing could not be spooled: %s", exc)
+
+
+def require_config(path: Path | None = None, *, process: str = "") -> DatabaseConfig:
+    """`load_config` for a path that is about to connect. A missing database.xml fails closed: StoreUnavailable
+    with reason `config_missing` and one `enterprise.db_config_missing` audit event. There is no fallback: no host
+    cluster is looked up (pg_lsclusters) and no default socket or port is tried."""
+    target = path if path is not None else database_xml_path()
+    try:
+        cfg = load_config(target)
+    except StoreUnavailable as exc:
+        if getattr(exc, "reason", "") == "config_missing":
+            _report_config_missing(target, process)
+        raise
+    with _MISSING_LOCK:
+        _MISSING_REPORTED.discard(str(target))
+    return cfg
+
+
+def config_missing_refusal(path: Path | None = None, *, process: str = "") -> StoreUnavailable:
+    """The refusal `require_config` raises, for a caller that found database.xml absent by its own reader."""
+    target = path if path is not None else database_xml_path()
+    _report_config_missing(target, process)
+    return StoreUnavailable(f"Enterprise database configuration not found: {target}", reason="config_missing")
+
+
 def _resolve_credential_file(cfg: DatabaseConfig, role_key: str, suffix: str) -> str:
     """Locate a per-role remote credential in systemd CREDENTIALS_DIRECTORY or etc/enterprise/db/."""
     cred_dir_env = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
@@ -477,6 +542,8 @@ __all__ = [
     "read_restore_pending_file",
     "parse_database_xml",
     "load_config",
+    "require_config",
+    "config_missing_refusal",
     "resolve_prepare_threshold",
     "build_conninfo_params",
     "build_conninfo",

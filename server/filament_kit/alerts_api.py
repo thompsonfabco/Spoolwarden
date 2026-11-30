@@ -166,6 +166,7 @@ MESSAGES = {
     "event_auth_setup_code_used": "The setup code was used in place of a sign-in ({op}).",
     "event_enterprise_setup_code_fallback": "The setup code fallback was turned {state} at the Hub.",
     "event_enterprise_admin_login_lost": "Removing {target} left no administrator able to sign in ({reason}).",
+    "event_enterprise_db_config_missing": "Enterprise database configuration missing: Enterprise sign-in is closed ({process})",
     "event_siem_gap": "{count} events were not sent to the SIEM ({reason}).",
     "event_siem_anchor": "Audit chain anchor sent to the SIEM (event {head_id}).",
     "event_audit_rejected": "A security event was refused by the event store: {kind}.",
@@ -627,6 +628,8 @@ def words(ev: dict) -> tuple[str, str]:
         target, reason = _d(ev, "target"), _d(ev, "reason")
         return (say("event_enterprise_admin_login_lost", target=target, reason=reason),
                 ", ".join(p for p in (target, reason) if p))
+    if kind == "enterprise.db_config_missing":
+        return say("event_enterprise_db_config_missing", process=_d(ev, "process")), _d(ev, "path")
     if kind == "cert.changed":
         action, subject = _d(ev, "action"), _d(ev, "subject")
         expires = _d(ev, "expires")

@@ -698,7 +698,9 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
     server_dns = "pg.remote.test"
 
     login_roles = [_CUSTOM_ROLES[k] for k in remote.LOGIN_ROLE_KEYS]
-    pki = _generate_tls_pki(tmp_path / "pki", server_dns, login_roles)
+    # beside the data directory: on Windows the server runs under pg_ctl's restricted token, which cannot enter
+    # pytest's private basetemp, so certificates there cannot be read and the server stops at start
+    pki = _generate_tls_pki((data_root if is_windows else tmp_path) / "pki", server_dns, login_roles)
 
     subprocess.run(
         [

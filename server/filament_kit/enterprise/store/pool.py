@@ -708,7 +708,7 @@ def open_store(
         raise ValueError(f"unknown process name: {process!r}")
 
     check_restore_pending_file()
-    cfg = config if config is not None else conninfo.load_config()
+    cfg = config if config is not None else conninfo.require_config(process=process)
     read_role_key, write_role_key = PROCESS_ROLE_MAP[process]
     read_spec, write_spec = POOL_SPECS[process]
 

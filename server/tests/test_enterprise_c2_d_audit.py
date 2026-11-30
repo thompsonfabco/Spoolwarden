@@ -337,7 +337,11 @@ def test_f072_the_helpers_settings_events_come_back_too_and_name_the_sessions_us
     monkeypatch.setitem(setup_helper.OPS, "_c2d_probe", op)
     monkeypatch.setitem(setup_helper._SCHEMAS, "_c2d_probe", {})
     monkeypatch.setitem(setup_helper._ENTERPRISE_OP_PERMS, "_c2d_probe", setup_helper._ENTERPRISE_OP_PERMS["general_group"])
-    r = setup_helper.handle({"op": "_c2d_probe", "enterprise_session": tok, "client": "loopback"})
+    event_sink.set_sink(None)           # the helper's own process: no sink given (a test's sink would be used as is)
+    try:
+        r = setup_helper.handle({"op": "_c2d_probe", "enterprise_session": tok, "client": "loopback"})
+    finally:
+        event_sink.set_sink(event_sink.StoreSink())
     assert r.get("ok") is True
     if r.get("events"):
         setup_helper.store_reply_events(r)

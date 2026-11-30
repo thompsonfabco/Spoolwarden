@@ -179,22 +179,12 @@ def _update_database_xml_major(new_major: int, path: Path | None = None) -> bool
 
 
 def _owner_connect_kwargs(database_xml: Path | None = None) -> dict[str, Any]:
-    """Build libpq kwargs for the `sw_owner` role from `database.xml` or local cluster info."""
+    """Build libpq kwargs for the `sw_owner` role from `database.xml` (fails closed without it)."""
     cfg = read_database_config(database_xml)
     if cfg is None:
-        from . import cluster
+        from . import conninfo
 
-        info = cluster.cluster_info()
-        if info is None:
-            raise StoreUnavailable("Enterprise database is not configured (missing database.xml)")
-        return {
-            "host": cluster.local_host(info.socket_dir),
-            "port": int(info.port),
-            "dbname": "spoolwarden",
-            "user": "sw_owner",
-            "application_name": "spoolwarden-owner",
-            "connect_timeout": 5,
-        }
+        raise conninfo.config_missing_refusal(database_xml, process="owner")
 
     srv = cfg["server"]
     roles = cfg["roles"]
