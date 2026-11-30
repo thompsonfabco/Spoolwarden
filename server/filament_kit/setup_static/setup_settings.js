@@ -1007,7 +1007,7 @@ function groupSecurity({ g, trust }) {
   // 6. always on, folded
   body.push(h("details", { class: "settings__sec-always" }, h("summary", { textContent: SW.t("settings_security_always") }),
     h("p", { class: "muted", textContent: SW.t("settings_security_always_hint") }),
-    h("ul", { class: "settings__lines" }, SEC_ALWAYS.map((k) => h("li", { "data-key": k, "data-row": k.replace("settings_security_", ""), textContent: SW.t(k) })))));
+    h("ul", { class: "settings__lines" }, SEC_ALWAYS.map((k) => h("li", { "data-key": k, "data-row": k.replace(/^settings_security_/, ""), textContent: SW.t(k) })))));
   // 7. Enterprise
   if (secEnterpriseOn()) body.push(secRow(h("p", { class: "settings__sec-line" }, h("span", { textContent: SW.t("settings_security_enterprise") }), " ",
     h("a", { href: "#enterprise", textContent: SW.t("settings_security_enterprise_open") })), "enterprise"));

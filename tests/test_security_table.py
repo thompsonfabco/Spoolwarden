@@ -142,7 +142,9 @@ def test_every_hub_row_key_is_a_helper_key_or_a_known_route():
         if "hub" not in r["where"].split():
             continue
         key = r["key"]
-        if key.startswith("op:"):
+        if key == "":
+            assert r["kind"] == "info", r["id"]                       # a note ("Always on" line) has no key
+        elif key.startswith("op:"):
             assert key[3:] in ops, (r["id"], key)
         elif key.startswith("link:"):
             assert key[5:] in LINK_TARGETS, (r["id"], key)
@@ -186,7 +188,7 @@ def test_the_always_rows_are_the_always_on_lines_of_the_hub_page():
     assert [r["id"] for r in always] == [k.replace("settings_security_", "") for k in keys]
     assert all(r["id"].startswith("always_") for r in always) and all(r["group"] == "always" for r in rows() if r["id"].startswith("always_"))
     # the page sets each line's data-row from its key the same way
-    assert '"data-row": k.replace("settings_security_", "")' in security_page()
+    assert '"data-row": k.replace(/^settings_security_/, "")' in security_page()
 
 
 def test_the_hub_rows_are_the_rows_the_hub_page_marks():
@@ -198,7 +200,7 @@ def test_the_hub_rows_are_the_rows_the_hub_page_marks():
 
 
 def test_the_app_rows_use_the_keys_the_app_uses():
-    kotlin = ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "thompsonfabco" / "filamentkit" / "ui" / "settings"
+    kotlin = ROOT / "android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings"
     used = (kotlin / "UpdatesSettings.kt").read_text(encoding="utf-8") + (kotlin / "HubSettings.kt").read_text(encoding="utf-8")         + (kotlin / "AppSecuritySettings.kt").read_text(encoding="utf-8")
     for r in rows():
         if "app" in r["where"].split():

@@ -23,8 +23,9 @@ ICON_SPRITE = Path("icons/sprite.svg")
 SHARED_STATIC = Path("server/filament_kit/shared_static")
 SECURITY_XML = Path("server/filament_kit/security_table.xml")
 SECURITY_OUTPUTS = (Path("android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt"),
-                    Path("tests/allowlists/strings/android__app__src__main__java__com__thompsonfabco__filamentkit__ui__settings"
-                         "__SecurityTable.kt.txt"))
+                    Path("tests/allowlists/strings/"
+                         + "android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt".replace("/", "__")
+                         + ".txt"))
 
 
 def _copy_icons(tmp_path):
