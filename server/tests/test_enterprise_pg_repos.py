@@ -111,10 +111,10 @@ def test_0003_sql_static_hygiene() -> None:
 
     # Every function body ($$ ... $$) must have zero EXECUTE, zero format(, and zero % in RAISE.
     bodies = re.findall(r"\$\$(.*?)\$\$", text, flags=re.DOTALL)
-    # 40 api: the 34 of the base list, signin_account_lookup and attempt_count (CONTRACT section 5.4),
-    # session_revoke_by_subject (back-channel logout by sub and sid) and the three ldap_snapshot_* functions
-    # (typed LDAP gone-snapshot).
-    assert len(bodies) == 42, f"expected 42 function bodies (1 sw_mint + 1 policy + 40 api), got {len(bodies)}"
+    # 41 api: the 34 of the base list, signin_account_lookup and attempt_count (CONTRACT section 5.4),
+    # session_revoke_by_subject (back-channel logout by sub and sid), the three ldap_snapshot_* functions
+    # (typed LDAP gone-snapshot) and attempt_clear; 2 policy: role_for_groups and federated_aal.
+    assert len(bodies) == 44, f"expected 44 function bodies (1 sw_mint + 2 policy + 41 api), got {len(bodies)}"
     for body in bodies:
         assert not re.search(r"\bEXECUTE\b", body, flags=re.IGNORECASE), "dynamic EXECUTE forbidden in function body"
         assert not re.search(r"\bformat\s*\(", body, flags=re.IGNORECASE), "format() forbidden in function body"
@@ -745,7 +745,7 @@ def test_pkce_helper_required_and_real_auth_method(pg_store: Any) -> None:
         )
         assert fres.status == "ok"
         assert fres.auth_method == "saml"
-        assert fres.aal == 1
+        assert fres.aal == 2                  # the identity provider's "otp" (policy.federated_aal)
         assert fres.phishing_resistant is False
 
 

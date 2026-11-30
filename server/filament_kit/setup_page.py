@@ -657,15 +657,16 @@ class SetupPage:
             return ip
         if getattr(addr, "ipv4_mapped", None):
             addr = addr.ipv4_mapped
+        # every X-Forwarded-For line in order: a proxy that adds its own line puts it last, after the client's
+        has_list = hasattr(getattr(request, "headers", None), "getlist")
+        xff = ",".join(request.headers.getlist("x-forwarded-for")) if has_list else ""
         known = trusted_proxy_nets()
-        if known is None and not peer_trusted and request.headers.get("x-forwarded-for"):
+        if known is None and not peer_trusted and xff:
             # the proxy list is not known: a forwarded request's client cannot be told from its proxy, so it has no
             # address (every allow-list refuses ""), rather than the proxy's address standing in for every client
             return ""
         trusted_nets = list(known or ())
         if peer_trusted or (trusted_nets and any(addr in net for net in trusted_nets)):
-            # every X-Forwarded-For line in order: a proxy that adds its own line puts it last, after the client's
-            xff = ",".join(request.headers.getlist("x-forwarded-for"))
             for part in reversed(xff.split(",")):
                 cand_str = part.strip()
                 if not cand_str:

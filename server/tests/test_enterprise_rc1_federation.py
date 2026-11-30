@@ -1,6 +1,8 @@
 """Federation, revocation and address findings (RF-005, 007, 008, 009, 011, 022, 035, 036, 037, 038;
 RF-070 items 4 and 5). Each test is the reviewer's proof or stated failing test, run against the real engine, helper
-and PostgreSQL store; each fails on the reviewed tree for the reason the finding gives.
+and PostgreSQL store. Each refusal test fails on the reviewed tree for the reason the finding gives; the tests that
+show the legitimate path still works (the victim's own sign-in, an unrevoked code, a role change after a mint) pass
+on both trees.
 """
 from __future__ import annotations
 

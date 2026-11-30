@@ -1017,7 +1017,7 @@ def _safe_url(v) -> str:
 DELIVERY_POLICY_FIELDS = ("siem.syslog_host", "siem.syslog_port", "siem.syslog_tls", "siem.webhook_url", "siem.format",
                           "siem.allow_private_ip", "siem.retention_days", "network.egress_proxy")
 AUDIT_SWITCH_FIELDS = ("toggles.siem_forwarding", "toggles.activity_audit")
-NON_DELIVERY_SECTIONS = ("sessions", "password", "ldap", "saml", "oidc", "acme", "devices")
+NON_DELIVERY_SECTIONS = ("sessions", "password", "ldap", "saml", "oidc", "acme", "devices", "step_up", "sso")
 NON_DELIVERY_POLICY_FIELDS = (
     "toggles.multiuser_login", "toggles.setup_code_fallback", "toggles.rbac", "toggles.local_accounts",
     "toggles.ldap_sso", "toggles.saml_sso", "toggles.cert_management", "toggles.allow_legacy_device_tokens",
