@@ -770,6 +770,65 @@ def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = 
     return GatePlace(name=name.lower(), network=network, lane=lane, refuse=bool(refuse), slow_down_s=slow_down_s)
 
 
+# The federated sign-ins begun to reauthenticate a session, by their pending reference's hash: the aal the answer
+# must bring (2) or freshness only (1), until the pending sign-in expires. Kept in this process only, as the SSO
+# routes keep their redirect state: lost, the answer is an ordinary sign-in whose session still falls short.
+_REAUTH_LOCK = threading.Lock()
+_REAUTH_PENDING: dict[bytes, tuple[int, datetime]] = {}
+_MAX_REAUTH_PENDING = 1000
+
+
+def _remember_reauth(pend: PendingSignIn, required_aal: int) -> None:
+    now = datetime.now(timezone.utc)
+    with _REAUTH_LOCK:
+        for key in [k for k, (_aal, until) in _REAUTH_PENDING.items() if until <= now]:
+            del _REAUTH_PENDING[key]
+        if len(_REAUTH_PENDING) >= _MAX_REAUTH_PENDING:
+            oldest = min(_REAUTH_PENDING, key=lambda k: _REAUTH_PENDING[k][1])
+            del _REAUTH_PENDING[oldest]
+        _REAUTH_PENDING[bytes(pend.ref_hash)] = (2 if required_aal >= 2 else 1, pend.expires_at)
+
+
+def _forget_reauth(pend: PendingSignIn) -> None:
+    with _REAUTH_LOCK:
+        _REAUTH_PENDING.pop(bytes(pend.ref_hash), None)
+
+
+def _reauth_aal_of(pend: PendingSignIn) -> int:
+    """The aal a reauthentication begun as `pend` needs (1: freshness only), or 0 for an ordinary sign-in."""
+    with _REAUTH_LOCK:
+        entry = _REAUTH_PENDING.get(bytes(pend.ref_hash))
+    if entry is None or entry[1] <= datetime.now(timezone.utc):
+        return 0
+    return entry[0]
+
+
+def _reauth_of(pend: PendingSignIn, pol: dict[str, Any]) -> Any:
+    """The provider step's `oidc_auth.Reauth` for `pend`, or None for an ordinary sign-in."""
+    required = _reauth_aal_of(pend)
+    if not required:
+        return None
+    from .. import oidc_auth
+
+    sso_cfg = pol.get("sso") if isinstance(pol.get("sso"), dict) else {}
+    contexts = tuple(str(c) for c in (sso_cfg.get("mfa_contexts") or ()) if str(c).strip())
+    return oidc_auth.Reauth(required_aal=required, requested_at=pend.created_at.timestamp(), mfa_contexts=contexts)
+
+
+def _reauth_short(session: dict[str, Any], reauth: Any) -> bool:
+    """Whether a session minted by a reauthentication still falls short of what it was begun for: below the aal it
+    asked for, or signed in before the request."""
+    if reauth is None:
+        return False
+    if reauth.required_aal >= 2 and int(session.get("aal") or 1) < reauth.required_aal:
+        return True
+    from .. import oidc_auth
+
+    raw_at = session.get("auth_time")
+    at = datetime.fromtimestamp(float(raw_at), tz=timezone.utc) if isinstance(raw_at, (int, float)) else None
+    return not oidc_auth.reauth_time_ok(at, reauth)
+
+
 def begin(
     provider_id: str,
     proof_or_init: dict[str, Any],
@@ -777,8 +836,13 @@ def begin(
     *,
     pkce_challenge: str = "",
     redirect_uri: str = "",
+    reauth_aal: int = 0,
 ) -> SignInOutcome:
-    """Start an interactive sign-in with a registered first-factor provider."""
+    """Start an interactive sign-in with a registered first-factor provider.
+
+    `reauth_aal`: a federated session short of a floor (2) or of freshness (1) signs in again at its identity
+    provider (the `reauthenticate_at_idp` option of `step_up_requirement`): the request forces a new sign-in there and,
+    for 2, asks for one of policy `sso.mfa_contexts`. 0 is an ordinary sign-in."""
     registry.ensure_builtins_loaded()
     try:
         provider = registry.get(provider_id)
@@ -835,9 +899,17 @@ def begin(
                     pkce_challenge=pkce_challenge,
                     redirect_uri=redirect_uri,
                 )
+            reauth = None
+            if int(reauth_aal or 0) > 0 and provider.kind == Kind.FEDERATED:
+                _remember_reauth(pend, int(reauth_aal))
+                reauth = _reauth_of(pend, pol)
+            from .. import oidc_auth
+
             try:
-                challenge = provider.begin(pend, None, pol, client)
+                with oidc_auth.reauth_scope(reauth):
+                    challenge = provider.begin(pend, None, pol, client)
             except HelperRefused as exc:
+                _forget_reauth(pend)
                 with st.write.task("signin") as tx:
                     pending_mod.take(tx, pend.ref)
                 return helper_client.map_refusal_to_outcome(exc)
@@ -845,6 +917,7 @@ def begin(
                 code = str(getattr(exc, "code", None) or "bad_request")
                 status = int(getattr(exc, "http_status", 400))
                 wait_s = int(getattr(exc, "retry_after_s", 0))
+                _forget_reauth(pend)
                 with st.write.task("signin") as tx:
                     pending_mod.take(tx, pend.ref)
                 return SignInOutcome(
@@ -1457,8 +1530,13 @@ def continue_step(
                         retry_after_s=admin_delay_s,
                     )
 
+        # the answer to a reauthentication must have signed in after the request (oidc_auth.reauth_time_ok)
+        reauth = _reauth_of(pend, pol) if provider.kind == Kind.FEDERATED else None
+        from .. import oidc_auth
+
         try:
-            result = provider.verify(pend, account, proof, pol, client)
+            with oidc_auth.reauth_scope(reauth):
+                result = provider.verify(pend, account, proof, pol, client)
         except HelperRefused as exc:
             with st.write.task("signin") as tx:
                 _record_admin_delay(tx, delay_key, admin_delay_s)
@@ -1693,6 +1771,7 @@ def continue_step(
             _login_kind=provider.events.login_kind,
             _provider_id=provider.id,
             _reservation=reservation,
+            _reauth=reauth,
         )
     except store_unavail:
         return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
@@ -1710,8 +1789,13 @@ def complete(
     _login_kind: str = "auth.login",
     _provider_id: str = "",
     _reservation: Any = None,
+    _reauth: Any = None,
 ) -> SignInOutcome:
-    """Finalize sign-in: single-use pending consume and sole Python call to `sessions._mint_session`."""
+    """Finalize sign-in: single-use pending consume and sole Python call to `sessions._mint_session`.
+
+    `_reauth`: the `oidc_auth.Reauth` the sign-in was begun for. A reauthentication whose session still falls short
+    (the database gave it a lower aal, or it signed in before the request) is answered 403 `step_up_unavailable` and
+    its session ended at once, never sent back to the provider for another round."""
     if outcome.state not in ("COMPLETE", "RESTRICTED") or outcome.assurance is None:
         return SignInOutcome(
             state="REFUSED",
@@ -1791,6 +1875,33 @@ def complete(
             )
         except HelperRefused as exc:
             return helper_client.map_refusal_to_outcome(exc)
+
+        if account.source != "local" and _reauth_short(session_dict, _reauth):
+            from ..store.repos import sessions as sessions_repo
+
+            # the session's own context ends it (api.session_revoke: a user context may end its own session)
+            with st.write.user(
+                hashlib.sha256(raw_token.encode("utf-8")).digest(),
+                expected_session_id=session_dict["id"],
+                expected_user_id=account.id,
+            ) as (wtx, _wrow):
+                sessions_repo.revoke(wtx, session_dict["id"])
+            with st.write.task("signin") as tx:
+                _refund_attempt(tx, _reservation, clear_key=False)
+                _emit_tx_event(
+                    tx,
+                    "auth.login_failed",
+                    {"type": "hub", "id": account.username},
+                    {"type": "hub", "id": "", "name": ""},
+                    {
+                        "username": account.username,
+                        "provider": _provider_id or account.source,
+                        "ip": client.client_ip,
+                        "surface": _event_surface(client, pending.client_type),
+                        "reason": "step_up_unavailable",
+                    },
+                )
+            return SignInOutcome(state="REFUSED", error_code="step_up_unavailable", http_status=403)
 
         session_restrictions = tuple(session_dict.get("restrictions") or ())
         final_restrictions = tuple(dict.fromkeys([*outcome.restrictions, *session_restrictions]))
@@ -2045,7 +2156,9 @@ def create_pkce_handoff(
     from .. import sessions as ent_sessions
 
     # the federated code carries what the sign-in proved (method, amr, the provider's acr, time, logout binding);
-    # api.pkce_put_federated sets its assurance itself (aal 1), so a caller's aal or mfa flag never reaches it
+    # api.pkce_put_federated sets its assurance itself (policy.federated_aal: aal 2 only for an asserted multi-factor
+    # sign-in, i.e. amr holds `mfa`, or methods of two factor classes, or the acr is in `sso.mfa_contexts`; else 1),
+    # so a caller's aal or mfa flag never reaches it
     fed_kw = {k: v for k, v in kw.items() if k in _FEDERATED_PKCE_KEYS}
     try:
         return ent_sessions.create_federated_pkce_code(
@@ -2273,7 +2386,7 @@ def revoke_credential(
 
     pol = _load_policy()
     st = _store()
-    from ..store.repos import credentials as cred_repo, sessions as sessions_repo
+    from ..store.repos import credentials as cred_repo
 
     with st.write.task("signin") as tx:
         found = _lookup_account_with_creds(tx, user_id=target_user_id)
@@ -2353,9 +2466,8 @@ def revoke_credential(
             _refund_attempt(tx, reservation, clear_key=True)
             _clear_admin_delay(tx, account.id, client)
 
-    with st.write.task("maintenance") as tx:
-        keep_sid = principal.session_id if is_self else None
-        sessions_repo.revoke_user(tx, target_user_id, except_session_id=keep_sid)
+    # the helper's revoke ends the account's sessions in its own transaction; the kit ends none afterwards
+    with st.write.task("signin") as tx:
         _emit_tx_event(
             tx,
             provider.events.revoke_kind,
@@ -2653,11 +2765,13 @@ def step_up_requirement(
     """Return a 403 `step_up_required` challenge dict if `principal` lacks required AAL or freshness, else None.
 
     A directory or SSO session cannot step up at the Hub; its assurance is what its sign-in carried (the database's
-    `policy.federated_aal`: an identity provider's multi-factor amr, or an acr in policy `sso.mfa_contexts`, gives a
-    SAML or OIDC session aal 2; an LDAP password is aal 1). The decision follows the provider the session signed in
-    with, never its id: a federated provider's session short of a floor or of freshness gets `step_up_required` with the
-    one option `reauthenticate_at_idp` (sign in again at the provider); a kit-verified directory password's session gets
-    `step_up_unavailable`, unless policy `step_up.directory_exempt` exempts it (as `ctx` does for LDAP sessions)."""
+    `policy.federated_aal`: a SAML or OIDC session is aal 2 only on an asserted multi-factor sign-in, that is amr
+    `mfa`, or amr methods from two distinct factor classes, or an acr / AuthnContextClassRef listed in policy
+    `sso.mfa_contexts`; otherwise 1, and an LDAP password is always 1). The decision follows the provider the session
+    signed in with, never its id: a federated provider's session short of a floor or of freshness gets
+    `step_up_required` with the one option `reauthenticate_at_idp` (sign in again at the provider, `begin` with
+    `reauth_aal`); a kit-verified directory password's session gets `step_up_unavailable`, unless policy
+    `step_up.directory_exempt` exempts it (as `ctx` does for LDAP sessions)."""
     if principal.type != "user":
         return None
     if not isinstance(policy, dict):

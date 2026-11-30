@@ -17,7 +17,7 @@ from defusedxml import DefusedXmlException
 
 from .. import demo
 from . import pending_cap
-from .oidc_auth import filter_rfc8176_amr
+from .oidc_auth import current_reauth, no_auth_time, reauth_time_ok
 
 log = logging.getLogger(__name__)
 
@@ -37,22 +37,6 @@ CLOCK_SKEW_S = 120
 MAX_STATE_ENTRIES = 1000
 MAX_PENDING_PER_CLIENT = pending_cap.MAX_PENDING_PER_CLIENT
 
-_SAML_ACR_TO_AMR: dict[str, tuple[str, ...]] = {
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:Password": ("pwd",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport": ("pwd",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileOneFactorUnregistered": ("pwd",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileOneFactorContract": ("pwd",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:TimeSyncToken": ("otp",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:Smartcard": ("sc",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:SmartcardPKI": ("sc", "hwk"),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:SoftwarePKI": ("swk",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:Kerberos": ("wia",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorUnregistered": ("mfa",),
-    "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorContract": ("mfa",),
-    "https://refeds.org/profile/mfa": ("mfa",),
-    "http://schemas.microsoft.com/claims/multipleauthn": ("mfa",),
-}
-
 
 class SamlError(Exception):
     """Raised when SAML metadata, request, or assertion validation fails."""
@@ -60,24 +44,6 @@ class SamlError(Exception):
 
 class PendingLimit(SamlError):
     """Every pending sign-in slot is held by other clients' live requests: refuse, never evict theirs."""
-
-
-def _map_authn_context_to_amr(acr: str) -> tuple[str, ...]:
-    """Map a SAML AuthnContextClassRef URI to RFC 8176 AMR values."""
-    clean = (acr or "").strip()
-    if not clean:
-        return ()
-    mapped = _SAML_ACR_TO_AMR.get(clean)
-    if mapped:
-        return filter_rfc8176_amr(mapped)
-    low = clean.lower()
-    if "multipleauthn" in low or low.endswith("/mfa") or ":mfa" in low:
-        return ("mfa",)
-    if "password" in low:
-        return ("pwd",)
-    if "timesynctoken" in low or "totp" in low or "otp" in low:
-        return ("otp",)
-    return ()
 
 
 def _read_config_secret(name: str, *, process: str = "service") -> str:
@@ -402,7 +368,10 @@ def build_authn_request(
 ) -> tuple[str, str]:
     """Generate a SAML AuthnRequest redirect URL and store its `req_id` with a 600s TTL, held for `client` (the
     caller's address; raises PendingLimit when every slot is another client's). `request_id`: the id to use (a
-    sign-in's own, `request_id_for`); a fresh random one when empty."""
+    sign-in's own, `request_id_for`); a fresh random one when empty.
+
+    A request sent to reauthenticate a session (`oidc_auth.reauth_scope`) carries `ForceAuthn="true"`, and when aal 2
+    is needed a `RequestedAuthnContext` (Comparison "minimum") listing policy `sso.mfa_contexts`."""
     entity_id, acs_url, _ = _sp_urls(cfg)
     idp_sso_url = (cfg.get("idp_sso_url") or "").strip()
     if not idp_sso_url:
@@ -414,12 +383,19 @@ def build_authn_request(
     issue_instant = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     _record_request_id(req_id, now, client)
 
+    reauth = current_reauth()
+    force_part = ' ForceAuthn="true"' if reauth is not None else ""
+    context_part = ""
+    if reauth is not None and reauth.required_aal >= 2 and reauth.mfa_contexts:
+        refs = "".join(f"<saml:AuthnContextClassRef>{escape(c)}</saml:AuthnContextClassRef>" for c in reauth.mfa_contexts)
+        context_part = f'<samlp:RequestedAuthnContext Comparison="minimum">{refs}</samlp:RequestedAuthnContext>'
     xml = (
         f'<samlp:AuthnRequest xmlns:samlp={quoteattr(SAMLP_NS)} xmlns:saml={quoteattr(SAML_NS)} '
         f'ID={quoteattr(req_id)} Version="2.0" IssueInstant={quoteattr(issue_instant)} '
         f'Destination={quoteattr(idp_sso_url)} ProtocolBinding={quoteattr(BINDING_POST)} '
-        f'AssertionConsumerServiceURL={quoteattr(acs_url)}>'
+        f'AssertionConsumerServiceURL={quoteattr(acs_url)}{force_part}>'
         f"<saml:Issuer>{escape(entity_id)}</saml:Issuer>"
+        f"{context_part}"
         "</samlp:AuthnRequest>"
     ).encode("utf-8")
 
@@ -856,13 +832,22 @@ def process_acs_response(saml_response_b64: str, cfg: dict) -> dict:
         if authn_instant_raw
         else None
     )
+    # an answer to a ForceAuthn request must have signed in at or after it; an assertion without AuthnInstant counts
+    # as signed in a day ago, so it never meets a freshness requirement
+    reauth = current_reauth()
+    if reauth is not None and not reauth_time_ok(auth_time, reauth):
+        raise SamlError("SAML AuthnInstant missing or before the reauthentication request")
+    if auth_time is None:
+        auth_time = no_auth_time()
     acr_el = (
         authn_stmt.find(f"{{{SAML_NS}}}AuthnContext/{{{SAML_NS}}}AuthnContextClassRef")
         if authn_stmt is not None
         else None
     )
     idp_acr = (acr_el.text.strip() if acr_el is not None and acr_el.text else "")[:256]
-    idp_amr = _map_authn_context_to_amr(idp_acr)
+    # a class ref is never read as methods: it is the session's idp_acr, multi-factor only when policy
+    # `sso.mfa_contexts` lists it (policy.federated_aal); the session's amr is ("fed",)
+    idp_amr: tuple[str, ...] = ()
 
     attrs: dict[str, list[str]] = {}
     for attr_el in assertion.findall(f"{{{SAML_NS}}}AttributeStatement/{{{SAML_NS}}}Attribute"):

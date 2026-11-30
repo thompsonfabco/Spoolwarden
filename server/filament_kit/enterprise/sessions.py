@@ -142,7 +142,10 @@ def _mint_session(
     - Local accounts mint via `helper_client.call("enterprise_session_create_local", ...)` (root helper runs
       `auth.session_mint` and seals browser sessions at `aal >= 2` only).
     - Federated accounts (`ldap`, `saml`, `oidc`, `scim`) mint via `repos.sessions.mint_federated`
-      (`api.session_from_federated`, which enforces `aal = 1`, `phishing_resistant = False`, and bounded `auth_time`).
+      (`api.session_from_federated`, which sets the aal by `policy.federated_aal`: 2 only for an asserted
+      multi-factor sign-in, that is amr `mfa`, or amr methods from two distinct factor classes, or an acr listed in
+      policy `sso.mfa_contexts`; otherwise 1, and LDAP always 1. It forces `phishing_resistant = False` and bounds
+      `auth_time`).
     """
     _ = aal, phishing_resistant, seal  # DB/helper enforces exact assurance & browser-only AAL-2 sealing
     if kind not in ("browser", "client"):
@@ -229,7 +232,8 @@ def create_federated_pkce_code(
     elif isinstance(auth_time, (int, float)):
         auth_dt = datetime.fromtimestamp(float(auth_time), tz=timezone.utc)
     else:
-        auth_dt = datetime.now(timezone.utc)
+        from .oidc_auth import no_auth_time       # a sign-in without a time never counts as a fresh one
+        auth_dt = no_auth_time()
     raw_code = secrets.token_urlsafe(32)
     code_hash = _sha256_bytes(raw_code)
     norm_amr = tuple(str(a) for a in (amr or (("pwd",) if method == "ldap" else ("fed",))) if str(a))

@@ -406,6 +406,25 @@ def _safe_relay_state(relay_state: object) -> str:
     return "/setup"
 
 
+def _reauth_aal(value: object) -> int:
+    """The `reauth` query value of an SSO sign-in start (`reauthenticate_at_idp`): 0, 1 or 2, larger values 2, anything
+    else 0 (an ordinary sign-in). It only sets how strong a sign-in the provider is asked for; whether that sign-in
+    is enough is still decided on every request."""
+    try:
+        aal = int(str(value).strip()) if value is not None else 0
+    except ValueError:
+        return 0
+    return min(max(aal, 0), 2)
+
+
+def _with_sso_error(path: str, code: str) -> str:
+    """`path` (a same-origin path, `_safe_relay_state`) with `sso_error=<code>` added to its query, before any
+    fragment: the page the browser returns to says why the provider sign-in was not taken."""
+    base, sep, frag = path.partition("#")
+    joiner = "&" if "?" in base else "?"
+    return f"{base}{joiner}{urlencode({'sso_error': code})}{sep}{frag}"
+
+
 def _pending_client(page, request: Request) -> str:
     """Whom a pending SSO sign-in counts against: the exact client address (loopback is one client); the IPv6 /64
     is the second, larger limit `pending_cap` applies on top."""
@@ -2201,6 +2220,13 @@ def _auth_endpoints(page) -> list[tuple]:
                 )
             if code == "admin_ip_denied" and status == 403:
                 return JSONResponse({"error": "admin_ip_denied"}, 403, headers={"Cache-Control": "no-store"})
+            if code == "step_up_unavailable" and not json_response and not pkce_params:
+                # a provider sign-in again that still fell short: the browser goes back to the page it left, which
+                # says so; the session it already had stays as it was
+                resp = RedirectResponse(_with_sso_error(redirect_to, code), status_code=302)
+                if delete_sso_cookie:
+                    resp.delete_cookie(_SSO_NONCE_COOKIE, path="/", secure=True, httponly=True, samesite=delete_sso_cookie)
+                return resp
             if status == 429:
                 retry_after = max(1, int(outcome.retry_after_s or 1))
                 return JSONResponse(
@@ -2681,6 +2707,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 ctx,
                 pkce_challenge=(pkce_params["code_challenge"] if pkce_params else ""),
                 redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
+                reauth_aal=_reauth_aal(q.get("reauth")),
             )
 
         outcome = await anyio.to_thread.run_sync(_run)
@@ -3055,6 +3082,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 ctx,
                 pkce_challenge=(pkce_params["code_challenge"] if pkce_params else ""),
                 redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
+                reauth_aal=_reauth_aal(q.get("reauth")),
             )
 
         outcome = await anyio.to_thread.run_sync(_run)
