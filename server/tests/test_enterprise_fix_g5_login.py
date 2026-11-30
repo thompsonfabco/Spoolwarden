@@ -915,9 +915,11 @@ def test_d10d_create_and_rename_refuse_names_over_the_login_cap():
     long_name = "a" * 65
     with pytest.raises(users.UserError):
         users.create_user(long_name, "operator", password="Mf3-garnet-shoal-71")
-    users.upsert_external_user("saml", "nameid-x", "xavier", "operator")
+    # a federated record is keyed on its issuer and subject: name the issuer, as an SSO sign-in always has one
+    idp = "https://idp.example/metadata"
+    users.upsert_external_user("saml", "nameid-x", "xavier", "operator", issuer=idp, subject="nameid-x")
     with pytest.raises(users.UserError):
-        users.upsert_external_user("saml", "nameid-x", long_name, "operator")
+        users.upsert_external_user("saml", "nameid-x", long_name, "operator", issuer=idp, subject="nameid-x")
 
 
 # ---------------------------------------------------------------------------
