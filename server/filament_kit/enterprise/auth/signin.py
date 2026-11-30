@@ -590,9 +590,16 @@ def begin(
     store_unavail = _store_unavailable_exc()
     perm_denied = _permission_denied_exc()
     constraint_viol = _constraint_violation_exc()
+    # starting an SSO sign-in guesses nothing: it has its own per-address bucket (`saml_login`, `oidc_login`) and
+    # the database's pending caps, so a flood of starts never uses up the password guessers' bucket of a /64
+    rate_bucket = (
+        f"{provider.id}_login"
+        if provider.kind == Kind.FEDERATED and _is_init_only(provider, proof_or_init)
+        else "login"
+    )
     try:
         pol = _load_policy()
-        retry_after = _check_ip_rate_limit(client.client_ip, "login", pol)
+        retry_after = _check_ip_rate_limit(client.client_ip, rate_bucket, pol)
         if retry_after > 0:
             _emit_tx_event(
                 None,
@@ -1030,6 +1037,9 @@ def begin(
         )
     except store_unavail:
         return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except pending_mod.PendingCapFull:
+        # the client (or its IPv6 /64) holds its cap of sign-ins in progress: refused, never another's evicted
+        return SignInOutcome(state="REFUSED", error_code="pending_limit", http_status=429, retry_after_s=60)
 
 
 def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcome:
@@ -2120,14 +2130,21 @@ def step_up_begin(
             raise FactorError("provider not applicable", code="factor_not_applicable", http_status=400)
         if provider.credential_type is not None and provider.credential_type not in account.credential_types:
             raise FactorError("factor not enrolled", code="factor_not_applicable", http_status=400)
-        pend = pending_mod.create(
-            tx,
-            user_id=account.id,
-            client=client,
-            first_method=principal.auth_method or "local",
-            amr=principal.assurance.amr,
-            phishing_resistant=principal.assurance.phishing_resistant,
-        )
+        try:
+            pend = pending_mod.create(
+                tx,
+                user_id=account.id,
+                client=client,
+                first_method=principal.auth_method or "local",
+                amr=principal.assurance.amr,
+                phishing_resistant=principal.assurance.phishing_resistant,
+            )
+        except pending_mod.PendingCapFull as exc:
+            raise FactorError(
+                "too many sign-ins are in progress; try again in a few minutes",
+                code="pending_limit",
+                http_status=429,
+            ) from exc
     ch = provider.begin(pend, account, pol, client)
     ch_data = dict(ch.data or {})
     ch_data["pending_ref"] = pend.ref

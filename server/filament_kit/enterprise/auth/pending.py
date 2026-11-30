@@ -14,6 +14,11 @@ DEFAULT_PENDING_TTL_S = 300
 MAX_PENDING_FAILS = 5
 
 
+class PendingCapFull(Exception):
+    """The database refused a new pending sign-in at its cap (20 per client address, 100 per IPv6 /64): refuse the
+    start, never evict another client's (`enterprise.pending_cap`)."""
+
+
 @dataclass(frozen=True)
 class PendingSignIn:
     """Server-side state for an in-progress multi-step sign-in."""
@@ -90,28 +95,40 @@ def create(
     satisfied: tuple[str, ...] = (),
     ttl_s: int = DEFAULT_PENDING_TTL_S,
 ) -> PendingSignIn:
-    """Persist a new pending sign-in row via `repos.signin.pending_put` and return PendingSignIn."""
+    """Persist a new pending sign-in row via `repos.signin.pending_put` and return PendingSignIn.
+
+    Raises PendingCapFull when the database refuses the row at its cap."""
+    from .. import pending_cap
+    from ..store.errors import ConstraintViolation, translate_db_error
     from ..store.repos import signin as signin_repo
 
     ref, digest = new_ref()
     now = datetime.now(timezone.utc)
     ttl = max(1, int(ttl_s))
-    signin_repo.pending_put(
-        tx,
-        ref_hash=digest,
-        user_id=user_id,
-        client_kind=client.kind,
-        client_type=client.client_type,
-        client_ip=client.address,
-        network=client.network,
-        pkce_challenge=pkce_challenge,
-        redirect_uri=redirect_uri,
-        first_method=first_method,
-        amr=tuple(amr),
-        phishing_resistant=bool(phishing_resistant),
-        satisfied=tuple(satisfied),
-        ttl_s=ttl,
-    )
+    # the cap's network is the IPv6 /64 only (none for IPv4 or a non-address host), not the lockout's /24
+    cap_network = pending_cap.network_of(client.address or "")
+    try:
+        signin_repo.pending_put(
+            tx,
+            ref_hash=digest,
+            user_id=user_id,
+            client_kind=client.kind,
+            client_type=client.client_type,
+            client_ip=client.address,
+            network=cap_network,
+            pkce_challenge=pkce_challenge,
+            redirect_uri=redirect_uri,
+            first_method=first_method,
+            amr=tuple(amr),
+            phishing_resistant=bool(phishing_resistant),
+            satisfied=tuple(satisfied),
+            ttl_s=ttl,
+        )
+    except Exception as exc:  # noqa: BLE001
+        translated = translate_db_error(exc)
+        if isinstance(translated, ConstraintViolation) and pending_cap.map_cap_error(translated) is not None:
+            raise PendingCapFull(str(translated)) from exc
+        raise
     return PendingSignIn(
         ref=ref,
         ref_hash=digest,
@@ -119,7 +136,7 @@ def create(
         client_kind=client.kind,
         client_type=client.client_type,
         client_ip=client.client_ip,
-        network=client.network,
+        network=cap_network,
         pkce_challenge=pkce_challenge,
         redirect_uri=redirect_uri,
         first_method=first_method,
