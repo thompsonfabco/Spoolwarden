@@ -59,7 +59,7 @@ EXCLUDE = {
     "etc/filament-kit": ("backup_password", "reader-setup.json", "reader-setup.xml", "enterprise/session_seals.xml",
                          "enterprise/session_seals.lock", "enterprise/master.key", "enterprise/master.key.new",
                          "enterprise/key_mode", "enterprise/db", "enterprise/restore-pending.xml",
-                         "enterprise/break-glass.xml", "enterprise/setup_code_fallback",
+                         "enterprise/break-glass.xml", "enterprise/network-lkg.xml", "enterprise/setup_code_fallback",
                          "enterprise/audit-spool", ROOT_MFA),
     "var/lib/filament-kit": ("profiles/live/system", "library/versions", UPLOAD, "enterprise/audit-spool"),
 }

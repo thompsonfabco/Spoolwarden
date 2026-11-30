@@ -213,15 +213,60 @@ def _public_policy():
 
 
 def _load_admin_allowlist() -> list:
-    from .enterprise.store import break_glass
+    from .enterprise.store import break_glass, network_lkg
     from .enterprise.store.errors import StoreUnavailable
     try:
         pol = policy.load_policy()
     except StoreUnavailable:
         if break_glass.is_active():
-            return []
+            # break-glass keeps the last known allow-list (network-lkg.xml), never "every address"
+            return list(network_lkg.fallback()["admin_allowlist"])
         raise
     return list((pol.get("network") or {}).get("admin_allowlist") or [])
+
+
+# The trusted proxies every request's address walk uses, read at most once per TRUSTED_PROXY_TTL_S (a guarded route
+# refreshes it in a worker thread before it looks): never a database read per request on the event loop.
+TRUSTED_PROXY_TTL_S = 5.0
+_proxy_cache: dict = {"until": 0.0, "gen": -1, "nets": None, "last": None}
+
+
+def _read_trusted_proxies() -> tuple | None:
+    """The trusted proxies, parsed, or None when they cannot be read. The Enterprise module off: none, without any
+    database read (a leftover database.xml is never opened). On: the policy's, or the last known network policy's
+    while the store is unavailable (`policy.network_policy`)."""
+    if "enterprise" not in modules.enabled(config.load()):
+        return ()
+    try:
+        raw = policy.network_policy()["trusted_proxies"]
+    except Exception as exc:  # noqa: BLE001 - unknown, never "no proxies"
+        log.warning("trusted proxies could not be read: %s", exc)
+        return None
+    nets = []
+    for cidr in raw or []:
+        try:
+            nets.append(ipaddress.ip_network(str(cidr).strip(), strict=False))
+        except ValueError:
+            continue
+    return tuple(nets)
+
+
+def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
+    """The cached trusted proxies (None: not known). `refresh`: read them again when the cache is older than
+    TRUSTED_PROXY_TTL_S; a failed read keeps the last good list."""
+    now = time.monotonic()
+    gen = policy.network_generation()
+    if (now < _proxy_cache["until"] and gen == _proxy_cache["gen"]) or not refresh:
+        return _proxy_cache["nets"]
+    nets = _read_trusted_proxies()
+    if nets is None:
+        nets = _proxy_cache["last"]
+    else:
+        _proxy_cache["last"] = nets
+    _proxy_cache["nets"] = nets
+    _proxy_cache["gen"] = gen
+    _proxy_cache["until"] = now + TRUSTED_PROXY_TTL_S
+    return nets
 
 
 def _toggles_from_public(pub) -> dict[str, bool]:
@@ -612,16 +657,12 @@ class SetupPage:
             return ip
         if getattr(addr, "ipv4_mapped", None):
             addr = addr.ipv4_mapped
-        trusted_nets = []
-        try:
-            raw_proxies = (policy.load_policy().get("network") or {}).get("trusted_proxies") or []
-            for cidr in raw_proxies:
-                try:
-                    trusted_nets.append(ipaddress.ip_network(str(cidr).strip(), strict=False))
-                except ValueError:
-                    continue
-        except Exception:
-            trusted_nets = []
+        known = trusted_proxy_nets()
+        if known is None and not peer_trusted and request.headers.get("x-forwarded-for"):
+            # the proxy list is not known: a forwarded request's client cannot be told from its proxy, so it has no
+            # address (every allow-list refuses ""), rather than the proxy's address standing in for every client
+            return ""
+        trusted_nets = list(known or ())
         if peer_trusted or (trusted_nets and any(addr in net for net in trusted_nets)):
             # every X-Forwarded-For line in order: a proxy that adds its own line puts it last, after the client's
             xff = ",".join(request.headers.getlist("x-forwarded-for"))
@@ -945,6 +986,7 @@ class SetupPage:
         helper makes, which checks the code in the same request. Either way a trusted computer's cookie may stand in for
         the code, and its time is renewed when it did."""
         async def route(request: Request):
+            await anyio.to_thread.run_sync(trusted_proxy_nets)     # any reread off the event loop
             client_tok = _CLIENT.set(self._client_key(request))
             session_tok = _ENTERPRISE_SESSION.set("")
             grant_tok = _SETUP_CODE_GRANT.set("")

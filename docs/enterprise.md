@@ -483,6 +483,7 @@ database is back.
 - **Works without the database:** `emergency-unlock`, `disable-login`, `break-glass clear`, `setup-code [--new]`, `trust ...`, `enterprise setup-code-fallback on|off`, `enterprise key-mode`, `enterprise key-export`, and `enterprise db status|start|restore|upgrade`.
 - **Refused while the database is unreachable:** `reset-password`, `reset-mfa`, `create-admin`, `mfa-enrol-code`, `rotate-master-key`, `key-import`, and `enable-local-accounts`.
 - **Per-host scope:** `break-glass.xml` lives on the local filesystem. If you later run multiple Hub instances against one database, break-glass must be enabled and cleared on each Hub host individually.
+- **Network controls stay on:** every policy save also writes `/etc/filament-kit/enterprise/network-lkg.xml` (`root:filament-kit` `0640`, never in a backup) with `mtls_enabled`, the admin allow-list and the trusted proxies. While PostgreSQL is unreachable the Hub uses that last known network policy, not the built-in defaults; with no such file and `mtls_ca.pem` present, client certificates are required. To drop them for the outage, run `sudo spoolwarden enterprise break-glass --network-open` (root only, audited); `break-glass clear` ends it.
 
 ### Audit spools during outages
 
@@ -537,6 +538,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise disable-login` | Writes `break-glass.xml` (`login="off"`) to pause multi-user login |
 | `enterprise emergency-unlock` | Writes `break-glass.xml`, and if DB is reachable revokes all sessions/seals and clears lockouts |
 | `enterprise break-glass clear` | Removes `break-glass.xml` to resume normal login enforcement |
+| `enterprise break-glass --network-open` | Writes `break-glass.xml` (`login="off"`, `network="open"`): while the database is unreachable, no client certificates, admin allow-list or trusted proxies |
 | `enterprise enable-local-accounts` | Turns local sign-in back on |
 | `enterprise setup-code-fallback on\|off` | Allows or stops the setup code from standing in for an admin login |
 | `enterprise revoke-all-sessions` | Ends every session and every root seal |

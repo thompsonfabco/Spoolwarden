@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import ipaddress
+import logging
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -861,6 +862,52 @@ def _apply_break_glass_toggles(toggles: dict[str, bool]) -> dict[str, bool]:
     return break_glass.overlay_toggles(dict(toggles))
 
 
+def _outage_toggles() -> dict[str, bool]:
+    """The toggles while the store is unavailable under break-glass: the defaults with login and RBAC overlaid off,
+    and `mtls_enabled` from the last known network policy (store/network_lkg.py), never the default's off."""
+    from .store import network_lkg
+
+    base = dict(DEFAULTS["toggles"])
+    base["mtls_enabled"] = bool(network_lkg.fallback()["mtls_enabled"])
+    return _apply_break_glass_toggles(base)
+
+
+def network_policy(*, tx: Any = None) -> dict:
+    """The network controls in force: {"mtls_enabled", "admin_allowlist", "trusted_proxies"}. From the current policy;
+    while the store is unavailable, from the last known network policy (store/network_lkg.fallback)."""
+    from .store import network_lkg
+    from .store.errors import StoreUnavailable
+
+    try:
+        pol = load_policy(tx=tx, apply_break_glass=False)
+    except StoreUnavailable:
+        return network_lkg.fallback()
+    return network_lkg.from_policy(pol)
+
+
+_network_generation = 0      # counts this process's policy saves: a reader caching the network controls rereads
+
+
+def network_generation() -> int:
+    """How many policy saves this process made (setup_page's trusted-proxy cache rereads when it changes)."""
+    return _network_generation
+
+
+def remember_network_policy(pol: dict) -> None:
+    """Root, after a policy save: write its network controls to network-lkg.xml for an outage. A failure is logged
+    and leaves the previous file; the policy save itself stands."""
+    from .store import network_lkg
+
+    global _network_generation
+    _network_generation += 1
+    try:
+        network_lkg.write(pol)
+    except OSError as exc:
+        logging.getLogger("filament_kit.enterprise.policy").warning(
+            "could not write the last known network policy: %s", exc
+        )
+
+
 def public_policy(*, read: Any = None, apply_break_glass: bool = True) -> Any:
     """Pre-sign-in policy read via `ctx.public_policy()` (version, toggles_on, admins_local_only, active_admin_exists)."""
     from . import store
@@ -876,7 +923,7 @@ def public_policy(*, read: Any = None, apply_break_glass: bool = True) -> Any:
         row = policy_repo.public_policy(read)
     except StoreUnavailable:
         if apply_break_glass and break_glass.is_active():
-            overlaid = break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+            overlaid = _outage_toggles()
             return PublicPolicyRow(
                 version=0,
                 toggles_on=frozenset(k for k, on in overlaid.items() if on),
@@ -983,9 +1030,12 @@ def save_policy(
         return pol
 
     if tx is not None:
-        return _run(tx)
-    with store.get("helper").write.helper() as wtx:
-        return _run(wtx)
+        saved = _run(tx)
+    else:
+        with store.get("helper").write.helper() as wtx:
+            saved = _run(wtx)
+    remember_network_policy(saved)
+    return saved
 
 
 def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, bool]:
@@ -999,13 +1049,13 @@ def get_toggles(*, tx: Any = None, apply_break_glass: bool = True) -> dict[str, 
             return {key: bool(pol["toggles"].get(key, DEFAULTS["toggles"][key])) for key in TOGGLE_KEYS}
         except StoreUnavailable:
             if apply_break_glass and break_glass.is_active():
-                return break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+                return _outage_toggles()
             raise
     try:
         pub = public_policy(apply_break_glass=apply_break_glass)
     except StoreUnavailable:
         if apply_break_glass and break_glass.is_active():
-            return break_glass.overlay_toggles(dict(DEFAULTS["toggles"]))
+            return _outage_toggles()
         raise
     out = {key: (key in pub.toggles_on) for key in TOGGLE_KEYS}
     out["admins_local_only"] = bool(pub.admins_local_only)

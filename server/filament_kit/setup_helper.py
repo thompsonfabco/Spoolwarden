@@ -2882,6 +2882,9 @@ def _enterprise_policy_set(req: dict) -> dict:
                 **({"changes": ch} if (ch := siem.policy_changes(cur, norm_pol)) else {}),
             },
         )
+    # the network controls an outage keeps (break-glass with the store down): written once the save has committed
+    from .enterprise import policy as ent_policy
+    ent_policy.remember_network_policy(norm_pol)
     if bool((norm_pol.get("toggles") or {}).get("mtls_enabled")) != mtls_before:
         _restart_kit()
     _apply_for_egress(cur, norm_pol)
