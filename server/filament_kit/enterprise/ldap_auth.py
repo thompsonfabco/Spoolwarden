@@ -483,9 +483,38 @@ def _normalize_dn(dn: str) -> str:
     return ",".join(part.strip() for part in (dn or "").strip().lower().split(","))
 
 
-def _entry_disabled(entry) -> bool:
+# OpenLDAP ppolicy: an administrator's lock with no end (the account stays locked until the value is removed)
+PPOLICY_PERMANENT_LOCK = "000001010000Z"
+
+
+def _lock_time_holds(value: str, now: dt.datetime | None = None) -> bool:
+    """Whether one `pwdAccountLockedTime` value still locks the account: the permanent value, or a time still to
+    come. ppolicy leaves a past time in place after `pwdLockoutDuration` until the next bind, so a past time (a
+    password spray an hour ago) is not a lock. A value that cannot be read counts as a lock."""
+    raw = (value or "").strip()
+    if not raw:
+        return False
+    if raw.upper() == PPOLICY_PERMANENT_LOCK:
+        return True
+    now = now or dt.datetime.now(dt.timezone.utc)
+    text = raw[:-1] + "+0000" if raw.upper().endswith("Z") else raw
+    for fmt in ("%Y%m%d%H%M%S%z", "%Y%m%d%H%M%S.%f%z", "%Y%m%d%H%M%z"):
+        try:
+            return dt.datetime.strptime(text, fmt) > now
+        except ValueError:
+            continue
+    try:
+        when = dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return True
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.timezone.utc)
+    return when > now
+
+
+def _entry_disabled(entry, now: dt.datetime | None = None) -> bool:
     """True when the directory marks the account disabled: AD `userAccountControl` bit 2, 389-DS/FreeIPA
-    `nsAccountLock`, or OpenLDAP ppolicy `pwdAccountLockedTime`."""
+    `nsAccountLock`, or an OpenLDAP ppolicy `pwdAccountLockedTime` that still holds (`_lock_time_holds`)."""
     uac_vals = _entry_attr(entry, "userAccountControl")
     if uac_vals:
         try:
@@ -495,7 +524,7 @@ def _entry_disabled(entry) -> bool:
             pass
     if any(v.strip().lower() == "true" for v in _entry_attr(entry, "nsAccountLock")):
         return True
-    return any(v.strip() for v in _entry_attr(entry, "pwdAccountLockedTime"))
+    return any(_lock_time_holds(v, now) for v in _entry_attr(entry, "pwdAccountLockedTime"))
 
 
 def lookup_only(username: str, cfg: dict, bind_pw: str = "", ca_pem: str = "") -> None:

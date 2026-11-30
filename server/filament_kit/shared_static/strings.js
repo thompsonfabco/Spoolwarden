@@ -4753,7 +4753,7 @@ window.SW_TEXT = Object.freeze({
   "ent_ldap_claim_confirm": "Claim accounts",
   "ent_ldap_claimed": "{count} account(s) claimed for the configured directory.",
   "ent_ldap_sync_confirm": "Apply a stopped directory sync",
-  "ent_ldap_sync_confirm_text": "Only after checking the directory: the sync stopped because many entries look gone. Applying it removes every account whose entry is gone, however many.",
+  "ent_ldap_sync_confirm_text": "Only after checking the directory: the sync stopped because many entries look gone, disabled or in other groups. Applying it makes every one of those changes, however many.",
   "ent_ldap_sync_confirm_btn": "Apply removals",
   "ent_ldap_sync_done": "Directory sync applied: {checked} checked, {removed} removed.",
   "ent_ldap_saved": "LDAP settings saved.",

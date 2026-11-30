@@ -5248,7 +5248,8 @@ def _enterprise_approver_check(req: dict) -> dict:
     return {"approver": ok}
 
 
-_LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id")
+_LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id",
+                     "disabled_by", "admin_class")
 
 
 def _enterprise_ldap_sync_op(req: dict) -> dict:
@@ -5274,10 +5275,11 @@ def _enterprise_ldap_sync_op(req: dict) -> dict:
         for ch in changes:
             groups = ch.get("groups")
             if (not isinstance(ch.get("user_id"), str)
-                    or (ch.get("deactivate") is not True and not (isinstance(groups, list)
-                                                                 and all(isinstance(g, str) for g in groups)))):
-                raise Refused(400, "each change is {user_id, deactivate: true} or {user_id, groups: [...]}",
-                              field="changes")
+                    or ch.get("reason") not in (None, "disabled")
+                    or (ch.get("deactivate") is not True and ch.get("reactivate") is not True
+                        and not (isinstance(groups, list) and all(isinstance(g, str) for g in groups)))):
+                raise Refused(400, "each change is {user_id, deactivate: true}, {user_id, reactivate: true} or "
+                                   "{user_id, groups: [...]}", field="changes")
         return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes)}
     raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
 

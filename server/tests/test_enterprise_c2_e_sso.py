@@ -1414,8 +1414,11 @@ def test_r3_b1_the_generic_secret_op_never_writes_the_ca_bundle():
     assert users.get_secret("scim_token") == hashlib.sha256(b"t-123").hexdigest()
 
 
-def test_r3_b2_directory_disabled_accounts_are_always_disabled(monkeypatch):
-    """Refuter B2: 2 of 4 accounts flagged disabled by the directory stopped every pass, so nobody was disabled."""
+def test_r3_b2_directory_disabled_accounts_are_disabled_once_confirmed(monkeypatch):
+    """Refuter B2: 2 of 4 accounts flagged disabled by the directory stopped every pass, so nobody was disabled. The
+    share guard holds for "disabled" too (a lock attribute may read wrong for a moment), so the pass stops; the
+    confirmed pass disables both."""
+    from filament_kit import cli
     _ldap_on()
     made, entries = [], []
     for i in range(4):
@@ -1424,6 +1427,9 @@ def test_r3_b2_directory_disabled_accounts_are_always_disabled(monkeypatch):
         entries.append(_Entry(dn, {"memberOf": [], **({"nsAccountLock": ["TRUE"]} if i < 2 else {})}))
     _fake_dir(monkeypatch, entries)
     scheduler._sync_ldap_users(policy.load_policy())
+    assert [users.get_user(u["id"])["active"] for u, _ in made] == [True, True, True, True]
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    assert cli._main(["enterprise", "ldap-sync", "--confirm", "--yes"]) == 0
     assert [users.get_user(u["id"])["active"] for u, _ in made] == [False, False, True, True]
     assert sessions.validate_session(made[0][1]) is None
 
