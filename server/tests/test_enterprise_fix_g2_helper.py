@@ -40,10 +40,18 @@ DOMAIN = "hub.example.test"
 
 @pytest.fixture(autouse=True)
 def enterprise_env(tmp_path, monkeypatch, pg_store):
+    # pg_store wrote this test's database.xml into the FK_ETC in force; it moves with the folder, so code that opens
+    # its own connection (the restore's sign-out) reaches this test's database, never a default
+    db_xml = config.paths().etc / "enterprise" / "database.xml"
+    db_xml_bytes = db_xml.read_bytes() if db_xml.is_file() else None
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    if db_xml_bytes is not None:
+        moved = config.paths().etc / "enterprise" / "database.xml"
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        moved.write_bytes(db_xml_bytes)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
