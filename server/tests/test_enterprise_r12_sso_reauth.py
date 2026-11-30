@@ -177,7 +177,7 @@ class _Idp:
                                                               "state": out.challenge.data["state"]}, _ctx())
 
     def sign_in(self, *, reauth_aal: int = 0, **claims):
-        out, _ = self.start(reauth_aal=reauth_aal)
+        out, _ = self.start(**({"reauth_aal": reauth_aal} if reauth_aal else {}))
         return self.answer(out, **claims)
 
 
@@ -223,7 +223,7 @@ def _saml_start(**kw):
 
 
 def _saml_sign_in(name_id: str, *, reauth_aal: int = 0, **resp_kw):
-    out = _saml_start(reauth_aal=reauth_aal)
+    out = _saml_start(**({"reauth_aal": reauth_aal} if reauth_aal else {}))
     resp = _saml_response(out.challenge.data["request_id"], name_id=name_id, **resp_kw)
     return signin.continue_step(out.pending_ref, "saml", {"saml_response": resp}, _ctx())
 
