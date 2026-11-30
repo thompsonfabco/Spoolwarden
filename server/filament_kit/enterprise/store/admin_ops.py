@@ -82,7 +82,7 @@ class AuditVerifyResult:
     count: int                      # chained events checked
     first_id: int
     last_id: int
-    anchors: int                    # anchors checked: the chain head's own plus the file's
+    anchors: int                    # SIEM anchors checked
     pruned_below: int               # the chain head's record (not trusted by the check)
     prune_log_unmatched: int        # audit.prune_log rows with no matching chained audit.pruned event
 
@@ -989,9 +989,9 @@ def audit_verify(
     """Verify the whole kept security trail in PostgreSQL as root (`sw_helper_r`, one transaction), even when the
     Enterprise module is off: every security event (one whose hash was taken off fails; a late-chained kind below its
     `audit.chain_start` is outside the chain), every link and merge, the start of the chain (`siem.verify_chain`
-    `whole=True`: genesis, a verified chained `audit.pruned`, or a SIEM anchor), the chain head itself as an anchor,
-    the SIEM's `anchors`, and every `audit.prune_log` row written while kept events existed against its chained
-    `audit.pruned` event."""
+    `whole=True`: genesis or a verified chained `audit.pruned`), the SIEM's `anchors`, the chain head (it must name
+    the newest chained row; it is never trusted as a start or an anchor: the database alone writes it), and every
+    `audit.prune_log` row written while kept events existed against its chained `audit.pruned` event."""
     from ... import event_kinds
     from .. import siem
     from . import get as get_store
@@ -1026,9 +1026,13 @@ def audit_verify(
             cursor = new_cursor
 
     checked = list(anchors or [])
-    if int(head.chain_id) > 0:
-        checked.append({"head_id": int(head.chain_id), "head_hash": bytes(head.chain_hash).hex()})
     ok = siem.verify_chain(rows, checked, whole=True)
+    chained = [r for r in rows if r.get("entry_hash")]
+    newest = max(chained, key=lambda r: int(r["id"])) if chained else None
+    if newest is None:
+        ok = ok and int(head.chain_id) == 0
+    else:
+        ok = ok and int(head.chain_id) == int(newest["id"]) and bytes(head.chain_hash).hex() == newest["entry_hash"]
 
     # each prune recorded while kept events existed has its chained audit.pruned event (verified above when ok)
     pruned_events = {

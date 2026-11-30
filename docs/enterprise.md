@@ -530,7 +530,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
 | `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
 | `enterprise audit export` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
-| `enterprise audit verify [--anchors FILE]` | Verifies the whole kept hash chain from its start (genesis or a recorded prune) and against the chain heads the SIEM received in FILE; exits 1 on any mismatch |
+| `enterprise audit verify [--anchors FILE]` | Verifies the whole kept hash chain from its start (genesis or a chained `audit.pruned` event the retention rule allows) and against the chain heads the SIEM received in FILE; exits 1 on any mismatch. Checking a partial export (`audit export --since`) on its own can report a false failure at an `audit.chain_merge` whose base event lies before the export; this command checks the whole trail and has no such false failure |
 | `enterprise create-admin <name>` | Creates a local administrator (password prompted twice) |
 | `enterprise reset-password <user>` | Sets a local user's password |
 | `enterprise reset-mfa <user>` | Clears a local user's second-factor credentials |
