@@ -169,7 +169,10 @@ def test_scim_deletes_sso_user_with_deleted_custom_role_and_ends_sessions():
     users.create_user("boss", "administrator", password=ADMIN_PW)
     rbac.create_role("temp_role", "Temp", {"spools": rbac.RO}, {})
     u = _federated_user("oidc", "https://idp.example|sub-dan", "dan", "temp_role")
-    rbac.delete_role("temp_role")
+    # a role an account holds cannot be deleted (storage design 3.1: `app_user.role_id` ON DELETE RESTRICT), so the
+    # account keeps it; SCIM still deletes the account and ends its sessions
+    with pytest.raises(rbac.RoleError):
+        rbac.delete_role("temp_role")
     tok, _ = enterprise_seal.mint_test_session(users.get_user(u["id"]), kind="client", auth_method="oidc")
     assert scim.delete_user_from_scim(u["id"]) is True
     assert users.get_user(u["id"]) is None
