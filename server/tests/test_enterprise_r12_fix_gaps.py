@@ -19,9 +19,7 @@ from filament_kit import config, pairing, setup_helper
 from filament_kit.enterprise import policy, scheduler, users
 from filament_kit.enterprise.auth import helper_client, policy_eval, signin
 from filament_kit.enterprise.auth.types import Assurance
-from filament_kit.enterprise.store import get as get_store
 from filament_kit.enterprise.store import render
-from filament_kit.enterprise.store.repos import users as users_repo
 
 from floor_vectors import VECTORS
 
@@ -197,12 +195,21 @@ def test_w10_a_sync_deactivation_and_a_concurrent_admin_removal_cannot_both_pass
             result["error"] = exc
 
     worker = threading.Thread(target=_sync, daemon=True)
-    with get_store("helper").write.helper() as tx:
-        assert users_repo.lock_active_builtin_admins(tx, local_only=False) == 2
-        users_repo.update_user(tx, boss["id"], active=False)
+    # another process's change (the helper's update of boss, or root's own pass): its own connection, the same
+    # FOR UPDATE on the active built-in administrators that lock_active_builtin_admins takes
+    other = pg_role_conn("postgres")
+    try:
+        other.execute("SET session_replication_role = replica")       # the account row alone, no trigger work
+        locked = other.execute("SELECT id FROM identity.app_user WHERE active AND role_id = 'administrator' "
+                               "ORDER BY id FOR UPDATE").fetchall()
+        assert len(locked) == 2
+        other.execute("UPDATE identity.app_user SET active = false WHERE id = %s", (boss["id"],))
         worker.start()
         assert started.wait(10)
         _wait_for_lock_wait(pg_role_conn)
+        other.commit()
+    finally:
+        other.close()
     worker.join(30)
     assert not worker.is_alive()
     assert "error" not in result, result
