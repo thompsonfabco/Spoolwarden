@@ -49,18 +49,12 @@ def no_db_xml(tmp_path, monkeypatch):
     monkeypatch.setattr(cluster, "list_clusters", _no_cluster)
     monkeypatch.setattr(cluster, "cluster_info", lambda *a, **k: _no_cluster())
     monkeypatch.setattr(subprocess, "run", _no_run)
-    try:
-        import psycopg
-    except ImportError:
-        psycopg = None
-    if psycopg is not None:
-        monkeypatch.setattr(psycopg, "connect", _no_connect)
-    try:
-        import psycopg_pool
-    except ImportError:
-        psycopg_pool = None
-    if psycopg_pool is not None:
-        monkeypatch.setattr(psycopg_pool.ConnectionPool, "open", lambda self, *a, **k: _no_connect())
+    # the Enterprise extra is installed wherever these tests run (pyproject `enterprise`); a missing driver fails
+    import psycopg
+    import psycopg_pool
+
+    monkeypatch.setattr(psycopg, "connect", _no_connect)
+    monkeypatch.setattr(psycopg_pool.ConnectionPool, "open", lambda self, *a, **k: _no_connect())
     monkeypatch.setattr(conninfo, "_MISSING_REPORTED", set())
     store.reset_for_tests()
     yield calls
