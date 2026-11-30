@@ -1285,6 +1285,15 @@ def _ldap_admin(monkeypatch) -> tuple[dict, dict]:
         return {"issuer": "ldap:dir.example.test", "subject": DN, "username": "lalice", "groups": [],
                 "display_name": "", "email": ""}
     monkeypatch.setattr(ldap_auth, "authenticate_ldap", fake)
+    # These tests make thousands of tries; each refused try still spends one constant-time dummy verification. Keep
+    # that call on every path, but at the cheapest scrypt cost, so the day-long loops finish (they test the lockout
+    # keys, not the hash cost).
+    from filament_kit.enterprise.auth import password_hash as _ph
+    cheap = _ph.hash_password("dummy-constant-time-secret-0000", ln=_ph.MIN_LN)
+    monkeypatch.setattr(_ph, "dummy_verify", lambda secret="": _ph.verify_password(
+        secret if isinstance(secret, str) else "", cheap))
+    monkeypatch.setattr(users, "dummy_verify", lambda password="": _ph.verify_password(
+        password if isinstance(password, str) else "", cheap))
     return users.get_user(admin["id"]), policy.load_policy()
 
 
