@@ -70,8 +70,8 @@ def _dba_rewrite_subject(dba, event_id: int) -> str:
         return bytes(cur.fetchone()[0]).hex()
 
 
-def _dba_append_merge(dba, data: dict[str, str]) -> int:
-    """Append a chained `audit.chain_merge` the way the owner's import does (direct insert, chain head moved)."""
+def _dba_append_owner_event(dba, kind: str, data: dict[str, str]) -> int:
+    """Append a chained owner event the way the owner's import and retention do (direct insert, chain head moved)."""
     names = sorted(data)
     vals = [data[n] for n in names]
     at = _now()
@@ -80,21 +80,43 @@ def _dba_append_merge(dba, data: dict[str, str]) -> int:
         last_id, head_hash = cur.fetchone()
         nid = int(last_id) + 1
         cur.execute(
-            "SELECT sha256(%s || audit.payload_v2(%s, %s, 'audit.chain_merge', 'warn', ARRAY['hub','audit',''], "
+            "SELECT sha256(%s || audit.payload_v2(%s, %s, %s, 'warn', ARRAY['hub','audit',''], "
             "ARRAY['hub','',''], NULL, NULL, %s, %s))",
-            (bytes(head_hash), nid, at, names, vals),
+            (bytes(head_hash), nid, at, kind, names, vals),
         )
         new_hash = bytes(cur.fetchone()[0])
         cur.execute(
             "INSERT INTO audit.event (id, stored_at, at, kind, severity, subject_type, subject_id, subject_name, "
             "actor_type, actor_id, actor_name, security, value_names, value_values, chain_version, prev_hash, hash) "
-            "VALUES (%s, %s, %s, 'audit.chain_merge', 'warn', 'hub', 'audit', '', 'hub', '', '', true, %s, %s, 2, "
-            "%s, %s)",
-            (nid, at, at, names, vals, bytes(head_hash), new_hash),
+            "VALUES (%s, %s, %s, %s, 'warn', 'hub', 'audit', '', 'hub', '', '', true, %s, %s, 2, %s, %s)",
+            (nid, at, at, kind, names, vals, bytes(head_hash), new_hash),
         )
         cur.execute("UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s",
                     (nid, nid, new_hash))
     return nid
+
+
+def _dba_append_merge(dba, data: dict[str, str]) -> int:
+    return _dba_append_owner_event(dba, "audit.chain_merge", data)
+
+
+def _prune_record(dba, below_id: int, anchor_hex: str) -> None:
+    """What a database tamperer can write to fake a prune: a `prune_log` row and the chain head's prune fields."""
+    with dba.cursor() as cur:
+        cur.execute("INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
+                    "VALUES ('audit.event_test', %s, %s, %s, 365)", (below_id, bytes.fromhex(anchor_hex), below_id))
+        cur.execute("UPDATE audit.chain_head SET pruned_below = %s, pruned_anchor_hash = %s",
+                    (below_id, bytes.fromhex(anchor_hex)))
+
+
+def _honest_prune(dba, below_id: int, anchor_hex: str) -> None:
+    """The retention job's steps for ids 1 to `below_id`: rows removed, prune_log and chain head, chained
+    `audit.pruned`."""
+    dba.execute("DELETE FROM audit.event WHERE id <= %s", (below_id,))
+    _prune_record(dba, below_id, anchor_hex)
+    _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": anchor_hex, "below_id": str(below_id),
+                                                  "keep_days": "365", "partition": "audit.event_test",
+                                                  "removed": str(below_id)})
 
 
 def _export(pg_store, since_id=0, fmt="jsonl"):
@@ -149,6 +171,8 @@ def test_kinds_and_actors_are_bound_to_the_writer_role(pg_store, pg_role_conn):
                  "enterprise.db_upgraded", "enterprise.db_drill", "enterprise.break_glass"):
         _refused(svc, "42501", kind)
     _refused(svc, "42501", "auth.login", actor=("cli", "0", "root"))
+    for spelling in ("CLI", "cli ", "Cli", " cli"):
+        _refused(svc, "22023", "auth.login", actor=(spelling, "0", "root"))
     svc_id = _append(svc, "auth.login", actor=("hub", "", ""))
 
     with pg_store["helper"].write.helper() as tx:
@@ -246,7 +270,8 @@ def test_csv_export_of_database_events_verifies(pg_store):
 def test_audit_verify_command_checks_the_chain_start_and_anchors(pg_store, pg_role_conn, monkeypatch, capsys,
                                                                   tmp_path):
     """`enterprise audit verify`: an honest trail verifies with the SIEM's anchors; a wrong anchor fails; deleting the
-    oldest rows without a prune entry fails; a recorded prune is accepted, with anchors it removed."""
+    oldest rows fails, also with a prune_log row and the chain head's prune fields written to match (a fake prune);
+    a prune with its chained audit.pruned event is accepted, with an anchor it removed."""
     from filament_kit.enterprise.auth import helper_client
 
     _five_events(pg_role_conn)
@@ -272,12 +297,13 @@ def test_audit_verify_command_checks_the_chain_start_and_anchors(pg_store, pg_ro
     # a partial export (no start given) still verifies on its own
     assert siem.verify_chain(_export(pg_store).events)
 
-    with dba.cursor() as cur:
-        cur.execute("INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
-                    "VALUES ('audit.event_test', 2, %s, 2, 365)", (bytes.fromhex(h[2][1]),))
-        cur.execute("UPDATE audit.chain_head SET pruned_below = 2, pruned_anchor_hash = %s",
-                    (bytes.fromhex(h[2][1]),))
+    _prune_record(dba, 2, h[2][1])
     pruned = [{"head_id": 2, "head_hash": h[2][1]}, {"head_id": 4, "head_hash": h[4][1]}]
+    fake = admin_ops.audit_verify(anchors=pruned, helper_store=pg_store["helper"])
+    assert not fake.ok and fake.prune_log_unmatched == 1
+
+    _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": h[2][1], "below_id": "2", "keep_days": "365",
+                                                  "partition": "audit.event_test", "removed": "2"})
     assert admin_ops.audit_verify(anchors=pruned, helper_store=pg_store["helper"]).ok
     assert cli.main(["enterprise", "audit", "verify", "--anchors", str(good)]) == 0
 
@@ -298,4 +324,80 @@ def test_audit_verify_accepts_an_imported_file_trail_whose_start_was_pruned(pg_s
     with pg_role_conn("sw_owner") as owner_conn:
         assert event_import.import_from_files(owner_conn, events_dir=ev_dir) == 2
     res = admin_ops.audit_verify(helper_store=pg_store["helper"])
-    assert res.ok and res.count == 2 and res.pruned_below == 1
+    assert res.ok and res.count == 3 and res.pruned_below == 1          # the two events and their audit.pruned
+
+
+@pytest.mark.parametrize("planted", ["prune_log", "chain_head"])
+@pytest.mark.parametrize("tamper", ["altered", "deleted"])
+def test_a_start_hash_the_database_names_is_no_merge_base(pg_store, pg_role_conn, monkeypatch, capsys, tmp_path,
+                                                          tamper, planted):
+    """A's proof plus one more write: row 4's `prev_hash` planted as a prune anchor (prune_log or the chain head),
+    then a merge naming it as its base. The whole-trail command must still fail, with the SIEM's anchors."""
+    from filament_kit.enterprise.auth import helper_client
+
+    _five_events(pg_role_conn)
+    h = _hashes(pg_role_conn)
+    anchors = [{"head_id": i, "head_hash": h[i][1]} for i in (4, 5)]
+    dba = _dba(pg_role_conn)
+    if tamper == "altered":
+        db_head = _dba_rewrite_subject(dba, 3)
+    else:
+        dba.execute("DELETE FROM audit.event WHERE id = 3")
+        db_head = h[2][1]
+    base = h[4][0]
+    with dba.cursor() as cur:
+        if planted == "prune_log":
+            cur.execute("INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
+                        "VALUES ('audit.event_test', 0, %s, 0, 365)", (bytes.fromhex(base),))
+        else:
+            cur.execute("UPDATE audit.chain_head SET pruned_anchor_hash = %s", (bytes.fromhex(base),))
+    _dba_append_merge(dba, {"db_head_hash": db_head, "file_base_hash": base, "file_base_id": "0",
+                            "file_head_hash": h[5][1]})
+
+    assert not admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"]).ok
+    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(helper_client, "root_process", lambda: True)
+    path = tmp_path / "anchors.json"
+    path.write_text(json.dumps(anchors), encoding="utf-8")
+    assert cli.main(["enterprise", "audit", "verify", "--anchors", str(path)]) == 1
+
+
+def test_honest_merges_verify_after_a_partial_export_and_a_prune(pg_store, pg_role_conn, tmp_path):
+    """An import merge based on the db-high note at id 2 (file branch 10003 and 10004, merge 10005) verifies on the
+    whole trail, on an export that starts after the note, and after a prune with its chained audit.pruned event
+    removed the note."""
+    import xml.etree.ElementTree as ET
+
+    ev_dir = tmp_path / "events-merge"
+    fstore = events.EventStore(ev_dir)
+    svc = _svc(pg_role_conn)
+    for i in (1, 2):
+        assert _append(svc, "auth.denied", subject=("hub", f"e{i}", "")) == i
+    h = _hashes(pg_role_conn)
+    fstore.write_note(events_repo.DB_HIGH_NOTE,
+                      ET.Element("db-high", {"version": "1", "id": "2", "chain-id": "2", "hash": h[2][1]}))
+    for i in (3, 4, 5):
+        assert _append(svc, "auth.denied", subject=("hub", f"e{i}", "")) == i
+    assert event_import.carry_to_files(conn=None, events_dir=ev_dir) == 2 + event_import.UNREACHABLE_CARRY_MARGIN
+    fstore.write("auth.login", {"type": "hub", "id": "u1"}, {"type": "hub"}, {"method": "local"}, now=_now())
+    fstore.write("auth.logout", {"type": "hub", "id": "u1"}, {"type": "hub"}, {"surface": "hub"}, now=_now())
+    with pg_role_conn("sw_owner") as owner_conn:
+        assert event_import.import_from_files(owner_conn, events_dir=ev_dir) == 2
+    assert any(e["kind"] == "audit.chain_merge" for e in _export(pg_store).events)
+
+    assert admin_ops.audit_verify(helper_store=pg_store["helper"]).ok
+    assert siem.verify_chain(_export(pg_store, since_id=2).events)
+
+    h = _hashes(pg_role_conn)
+    _honest_prune(_dba(pg_role_conn), 3, h[3][1])
+    assert admin_ops.audit_verify(helper_store=pg_store["helper"]).ok
+
+
+def test_a_security_event_with_its_hash_taken_off_fails(pg_store, pg_role_conn):
+    """The newest security event turned into an unhashed one (and the chain head moved back): the command fails."""
+    _five_events(pg_role_conn)
+    h = _hashes(pg_role_conn)
+    dba = _dba(pg_role_conn)
+    dba.execute("UPDATE audit.event SET security = false, prev_hash = NULL, hash = NULL WHERE id = 5")
+    dba.execute("UPDATE audit.chain_head SET chain_id = 4, chain_hash = %s", (bytes.fromhex(h[4][1]),))
+    assert not admin_ops.audit_verify(helper_store=pg_store["helper"]).ok

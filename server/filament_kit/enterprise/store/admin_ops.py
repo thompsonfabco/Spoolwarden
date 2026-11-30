@@ -83,8 +83,8 @@ class AuditVerifyResult:
     first_id: int
     last_id: int
     anchors: int                    # anchors checked: the chain head's own plus the file's
-    start_hashes: list[str]
-    pruned_below: int
+    pruned_below: int               # the chain head's record (not trusted by the check)
+    prune_log_unmatched: int        # audit.prune_log rows with no matching chained audit.pruned event
 
 
 def database_xml_path() -> Path:
@@ -1015,49 +1015,67 @@ def audit_verify(
     helper_store: Any | None = None,
 ) -> AuditVerifyResult:
     """Verify the whole kept security trail in PostgreSQL as root (`sw_helper_r`, one transaction), even when the
-    Enterprise module is off: every chained row and link, the start of the chain against the genesis hash, the chain
-    head's prune anchor and `audit.prune_log`, the chain head itself as an anchor, and the SIEM's `anchors`."""
-    from ... import events as events_mod
+    Enterprise module is off: every security event (one whose hash was taken off fails; a late-chained kind below its
+    `audit.chain_start` is outside the chain), every link and merge, the start of the chain (`siem.verify_chain`
+    `whole=True`: genesis, a verified chained `audit.pruned`, or a SIEM anchor), the chain head itself as an anchor,
+    the SIEM's `anchors`, and every `audit.prune_log` row written while kept events existed against its chained
+    `audit.pruned` event."""
+    from ... import event_kinds
     from .. import siem
     from . import get as get_store
     from .repos import events as events_repo
 
     st = helper_store if helper_store is not None else get_store("helper")
     rows: list[dict[str, Any]] = []
+    oldest_stored: datetime | None = None
     with st.read.helper() as tx:
         head = events_repo.chain_head(tx)
-        prune_hashes = events_repo.prune_anchor_hashes(tx)
+        prune_entries = events_repo.prune_log_entries(tx)
+        starts = events_repo.chain_starts(tx)
         cursor = 0
         while True:
             batch = events_repo.read(tx, since_id=cursor, limit=_EXPORT_PAGE_SIZE, order="asc")
             if not batch:
                 break
             for rec in batch:
+                if oldest_stored is None or rec.stored_at < oldest_stored:
+                    oldest_stored = rec.stored_at
                 if rec.hash is not None:
                     rows.append(event_record_to_dict(rec))
+                elif rec.security or event_kinds.is_security(rec.kind):
+                    row = event_record_to_dict(rec)     # no hash: fails, unless written before its kind was chained
+                    row.pop("prev_hash", None)
+                    if rec.kind in event_kinds.LATE_SECURITY_KINDS and int(rec.id) < starts.get(rec.kind, 0):
+                        row["prev_hash"] = siem.OUTSIDE_CHAIN
+                    rows.append(row)
             new_cursor = max(int(rec.id) for rec in batch)
             if len(batch) < _EXPORT_PAGE_SIZE or new_cursor <= cursor:
                 break
             cursor = new_cursor
 
-    start_hashes = [events_mod.ZERO_HASH]
-    for h in ([head.pruned_anchor_hash] if head.pruned_anchor_hash is not None else []) + prune_hashes:
-        if h.hex() not in start_hashes:
-            start_hashes.append(h.hex())
     checked = list(anchors or [])
     if int(head.chain_id) > 0:
         checked.append({"head_id": int(head.chain_id), "head_hash": bytes(head.chain_hash).hex()})
-    start = {"hashes": start_hashes, "pruned_below": int(head.pruned_below)}
-    ok = siem.verify_chain(rows, checked, start=start)
+    ok = siem.verify_chain(rows, checked, whole=True)
+
+    # each prune recorded while kept events existed has its chained audit.pruned event (verified above when ok)
+    pruned_events = {
+        (str((r.get("data") or {}).get("partition", "")), str((r.get("data") or {}).get("below_id", "")))
+        for r in rows if r.get("kind") == "audit.pruned" and r.get("entry_hash")
+    }
+    unmatched = sum(
+        1 for at, part, below in prune_entries
+        if (oldest_stored is None or at >= oldest_stored) and (part, str(below)) not in pruned_events
+    )
     ids = [int(r["id"]) for r in rows]
     return AuditVerifyResult(
-        ok=bool(ok),
+        ok=bool(ok) and unmatched == 0,
         count=len(rows),
         first_id=min(ids) if ids else 0,
         last_id=max(ids) if ids else 0,
         anchors=len(checked),
-        start_hashes=start_hashes,
         pruned_below=int(head.pruned_below),
+        prune_log_unmatched=unmatched,
     )
 
 
