@@ -561,6 +561,118 @@ def test_the_web_unit_reads_the_approval_as_devices_paired_rw(enterprise_env):
     assert web_app._approval_session_status(tok_v)[0] is False
 
 
+# ---------------------------------------------------------------- the last built-in administrator
+
+
+def test_the_last_builtin_administrator_cannot_be_demoted_disabled_or_deleted(enterprise_env):
+    """An admin-class custom role in use (system.logs RW only) no longer counts: the last active built-in
+    administrator stays, so the built-in-only ops keep an account that can run them."""
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    _role_user("logsrw", {"system.logs": rbac.RW}, "logs")
+    assert rbac.is_admin_role("logsrw")
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    for change in ({"role": "operator"}, {"active": False}):
+        r = _call("enterprise_user_op", tok, action="update", user_id=boss["id"], **change)
+        assert r.get("ok") is False and r["status"] == 400 and "built-in administrator" in r.get("error", ""), r
+    r = _call("enterprise_user_op", tok, action="delete", user_id=boss["id"])
+    assert r.get("ok") is False and r["status"] == 400, r
+    assert users.get_by_username("boss")["role"] == "administrator"
+    # with a second built-in administrator, one of them may go
+    second = users.create_user("boss2", "administrator", password=ADMIN_PW)
+    r = _call("enterprise_user_op", tok, action="update", user_id=second["id"], role="operator")
+    assert r.get("ok") is True, r
+
+
+def test_the_root_command_line_still_recovers_a_hub_with_no_builtin_administrator(enterprise_env, monkeypatch,
+                                                                                    capsys):
+    from filament_kit.enterprise.store.repos import users as users_repo
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("logs", "operator", password=OPS_PW)
+    with get_store("helper").write.helper() as tx:                 # however it happened (an older build, SQL)
+        users_repo.update_user(tx, boss["id"], role_id="operator")
+    with get_store("helper").read.helper() as rtx:
+        assert users_repo.count_active_admins(rtx, builtin_only=True) == 0
+    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: "Rescue-long-pass-2026")
+    rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "create-admin", "rescue"])
+    assert rc == 0, err
+    assert users.get_by_username("rescue")["role"] == "administrator"
+    with get_store("helper").read.helper() as rtx:
+        assert users_repo.count_active_admins(rtx, builtin_only=True) == 1
+
+
+# ---------------------------------------------------------------- a restore whose result drops Enterprise
+
+BACKUP_PW = "Backup-pass-long-991"
+
+
+def _real_zip(enterprise_env, monkeypatch, *, keeps_enterprise: bool, encrypted: bool) -> Path:
+    """A real backup zip made by backup.create, whose settings do (or do not) keep the Enterprise module. No
+    Enterprise dump is written (building one needs pg_dump): these are the no-dump zips the gate must still read."""
+    import sqlite3
+    from filament_kit import backup
+    db = enterprise_env / "spoolman" / "spoolman.db"
+    if not db.exists():
+        db.parent.mkdir(exist_ok=True)
+        con = sqlite3.connect(db)
+        con.execute("create table spool (id integer)")
+        con.commit()
+        con.close()
+    monkeypatch.setenv("FK_SPOOLMAN_DB", str(db))
+    monkeypatch.setattr(backup, "_enterprise_dump", lambda w, scratch: None)
+    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    here = config.load()
+    config.save({**here, "modules": {"server": True, **({"enterprise": True} if keeps_enterprise else {})}})
+    out_dir = enterprise_env / ("zips-enc" if encrypted else "zips")
+    z = backup.create(out_dir, password=BACKUP_PW if (encrypted or keeps_enterprise) else None)
+    config.save(here)
+    if keeps_enterprise and not encrypted:                          # a plain copy of the same backup
+        from filament_kit import backup_io as bio
+        plain = out_dir / "plain.zip"
+        bio.decrypt_file(z, plain, BACKUP_PW)
+        z = plain
+    return z
+
+
+def _pin_real(zip_path: Path, *, encrypted: bool) -> str:
+    from filament_kit import backup
+    p = backup.pending()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(zip_path.read_bytes())
+    if encrypted:
+        backup._write_pending_password(BACKUP_PW)
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_a_restore_that_leaves_enterprise_off_is_the_builtin_administrators(enterprise_env, monkeypatch, encrypted):
+    """The second refute's run: a no-dump zip whose settings leave Enterprise out, on an Enterprise-on Hub, with only
+    system.backups RW and the setup code. The restore would replace the settings and run `modules apply`, switching
+    Enterprise off, so it is refused; a no-dump zip that keeps Enterprise is the backups role's."""
+    rbac.create_role("backupop", "Backup operator", {}, {"system.backups": rbac.RW})
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("ops", "backupop", password=OPS_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("ops", OPS_PW)
+    drops = _real_zip(enterprise_env, monkeypatch, keeps_enterprise=False, encrypted=encrypted)
+    sha = _pin_real(drops, encrypted=encrypted)
+    with pytest.raises(setup_helper.Refused) as e:
+        _restore(tok, sha)
+    assert e.value.status == 403
+    keeps = _real_zip(enterprise_env, monkeypatch, keeps_enterprise=True, encrypted=encrypted)
+    sha = _pin_real(keeps, encrypted=encrypted)
+    assert _restore(tok, sha) is None
+    boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    sha = _pin_real(drops, encrypted=encrypted)
+    assert _restore(boss_tok, sha) is None
+    if encrypted:                                                   # the pinned password gone: unreadable, refused
+        from filament_kit import backup
+        (backup.backups_dir() / backup.PENDING_PASSWORD).unlink()
+        sha = _pin_real(keeps, encrypted=False)
+        with pytest.raises(setup_helper.Refused):
+            _restore(tok, sha)
+
+
 # ---------------------------------------------------------------- the setup-code grant
 
 

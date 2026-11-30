@@ -152,8 +152,9 @@ def get_by_federated(tx: Tx, source: str, issuer: str, subject: str) -> UserReco
     return _row_to_user(row) if row is not None else None
 
 
-def count_active_admins(tx: Tx, *, local_only: bool = False) -> int:
-    """Count active administrator-class accounts. Consistency: R(fresh) / HR."""
+def count_active_admins(tx: Tx, *, local_only: bool = False, builtin_only: bool = False) -> int:
+    """Count active administrator-class accounts (with `builtin_only`, those holding the built-in `administrator`
+    role). Consistency: R(fresh) / HR."""
     sql = _pg_sql()
     u_rel = _resolve_read_rel(tx, "identity", "app_user", manager_scope="enterprise.users")
     r_rel = _resolve_read_rel(tx, "policy", "role", levels=("admin", "self"))
@@ -170,6 +171,8 @@ def count_active_admins(tx: Tx, *, local_only: bool = False) -> int:
     ]
     if local_only:
         parts.append(sql.SQL(" AND u.source = 'local'"))
+    if builtin_only:
+        parts.append(sql.SQL(" AND r.id = 'administrator'"))
     tx.cur.execute(sql.Composed(parts))
     row = tx.cur.fetchone()
     return int(row[0]) if row else 0

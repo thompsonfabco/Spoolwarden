@@ -2017,10 +2017,12 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
 
 
 def _pending_restore_carries_enterprise_db(req: dict) -> bool:
-    """Whether the upload this restore job confirms (the pinned copy in the root-only backups folder, the hash the
-    request names) carries `enterprise/spoolwarden.dump`, read from its checked manifest (decrypted with the pinned
-    password when it is encrypted). Anything that cannot be read or does not match counts as carrying one (fail
-    closed): the job is then the built-in administrator's."""
+    """Whether the restore this job confirms is the built-in administrator's: the upload (the pinned copy in the
+    root-only backups folder, the hash the request names; decrypted with the pinned password when it is encrypted)
+    carries `enterprise/spoolwarden.dump`, or, on a Hub with Enterprise on, its result drops Enterprise (the settings
+    file it puts back, `etc/filament-kit/config.xml` or else `config.json`, or the manifest's module list, has no
+    `enterprise`; the restore replaces etc/filament-kit and runs `modules apply`). Anything that cannot be read or
+    does not match counts as needing the built-in administrator (fail closed)."""
     from . import backup, backup_io as bio
     try:
         p = backup.pending()
@@ -2033,10 +2035,34 @@ def _pending_restore_carries_enterprise_db(req: dict) -> bool:
             with bio.scratch_dir(backup.backups_dir(), ".gate-dec-") as scratch:
                 dec = scratch / "backup.zip"
                 bio.decrypt_file(p, dec, pw)
-                return backup.verify(dec).enterprise_db is not None
-        return backup.verify(p).enterprise_db is not None
+                return _restore_zip_needs_builtin(dec)
+        return _restore_zip_needs_builtin(p)
     except Exception:  # noqa: BLE001 - unreadable, damaged or swapped: fail closed
         return True
+
+
+def _restore_zip_needs_builtin(path) -> bool:
+    """The checked zip at `path` (root-only): carries the Enterprise dump, or would leave Enterprise off here."""
+    import json
+    from . import backup, backup_io as bio
+    m = backup.verify(path)
+    if m.enterprise_db is not None:
+        return True
+    if not _enterprise_enabled():
+        return False
+    if "enterprise" not in (m.modules or []):
+        return True
+    names = {(i.root, i.path) for i in m.files}
+    with bio.open_zip(path) as zf:
+        if ("etc/filament-kit", "config.xml") in names:
+            with bio.member(zf, "files/etc/filament-kit/config.xml") as fh:
+                cfg = bio.parse_statexml(fh.read(16 * 2**20), "config")
+        elif ("etc/filament-kit", "config.json") in names:
+            with bio.member(zf, "files/etc/filament-kit/config.json") as fh:
+                cfg = json.loads(fh.read(16 * 2**20).decode("utf-8"))
+        else:
+            return True                     # no settings file: the restore leaves none, so Enterprise goes off
+    return "enterprise" not in modules.enabled(cfg if isinstance(cfg, dict) else {})
 
 
 # Map ops that are the built-in administrator's whatever they are asked to do (key material, identity mapping, all
@@ -3274,6 +3300,7 @@ def _enterprise_user_op(req: dict) -> dict:
             pol = _pg_load_policy(rtx)
             admins_local = _pg_admins_local_only(rtx)
             active_admins = _repos().users.count_active_admins(rtx, local_only=admins_local)
+            active_builtin = _repos().users.count_active_admins(rtx, local_only=admins_local, builtin_only=True)
             new_role_rec = _repos().roles.get_role(rtx, req["role"]) if req.get("role") is not None else None
 
         uid = target.id
@@ -3302,6 +3329,16 @@ def _enterprise_user_op(req: dict) -> dict:
             )
             if losing_admin and active_admins <= 1 and (pol.get("toggles") or {}).get("multiuser_login"):
                 raise Refused(400, "cannot disable or demote the last active administrator")
+            # the built-in-only ops need an active built-in administrator: the last one stays, whatever admin-class
+            # custom roles are held (the root command line's create-admin makes another)
+            losing_builtin = (
+                target.active
+                and _is_builtin_administrator(target.role_id)
+                and (not admins_local or target.source == "local")
+                and (active is False or (new_role is not None and not _is_builtin_administrator(new_role)))
+            )
+            if losing_builtin and active_builtin <= 1:
+                raise Refused(400, "cannot disable or demote the last active built-in administrator")
             disabled_by = (_CALLER.get("username") or _CALLER.get("user_id") or "root") if active is False else None
             with _helper_write_tx() as tx:
                 rec = _repos().users.update_user(
@@ -3335,6 +3372,13 @@ def _enterprise_user_op(req: dict) -> dict:
                 and (pol.get("toggles") or {}).get("multiuser_login")
             ):
                 raise Refused(400, "cannot delete the last active administrator")
+            if (
+                target.active
+                and _is_builtin_administrator(target.role_id)
+                and (not admins_local or target.source == "local")
+                and active_builtin <= 1
+            ):
+                raise Refused(400, "cannot delete the last active built-in administrator")
             with _helper_write_tx() as tx:
                 _disable_owned_service_accounts_helper(tx, uid, target.username)
                 _repos().sessions.clear_seals(tx, user_id=uid)
