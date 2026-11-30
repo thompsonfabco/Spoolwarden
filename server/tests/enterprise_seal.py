@@ -245,7 +245,18 @@ def mint_test_session(
 
     sess = sessions.validate_session(raw_tok, touch=False)
     assert sess is not None, f"newly minted session for {uid} did not validate"
-    return raw_tok, sess
+    return raw_tok, with_stored_fields(sess)
+
+
+def with_stored_fields(sess: dict[str, Any]) -> dict[str, Any]:
+    """`sess` (the validated view of a session) plus the columns the database stores for it: created_at,
+    last_seen_at, the lifetimes and the SAML NameID / SessionIndex and OIDC sid, which the validated view leaves out.
+    Read through root's read handle, which sees every session."""
+    st = get_store("helper")
+    with st.read.helper() as rtx:
+        stored = [r for r in sessions.list_sessions(str(sess["user_id"]), tx=rtx) if r["id"] == sess["id"]]
+    assert stored, f"session {sess['id']} is not stored"
+    return {**stored[0], **sess}
 
 
 def create_test_pkce_code(
@@ -342,7 +353,7 @@ def exchange_test_pkce_code(
         ),
     )
     assert outcome.state in ("COMPLETE", "RESTRICTED") and outcome.session_token and outcome.session is not None, outcome
-    return outcome.session_token, dict(outcome.session)
+    return outcome.session_token, with_stored_fields(dict(outcome.session))
 
 
 def s256_challenge(verifier: str) -> str:
