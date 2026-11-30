@@ -197,7 +197,7 @@ def test_f031_client_login_shows_a_consent_page_and_issues_no_code_on_get():
     _policy()
     c = _client()
     _signed_in(c)
-    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    verifier = "pc-sync-verifier-1234567890-abcdefghij-0123"
     r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier),
                                              "state": "xyz", "client_type": "pc-sync"}, follow_redirects=False)
     fields, page = _to_consent(c, r)
@@ -213,7 +213,7 @@ def test_f031_only_the_same_origin_post_from_this_browser_issues_the_code_once()
     _policy()
     c = _client()
     _signed_in(c)
-    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    verifier = "pc-sync-verifier-1234567890-abcdefghij-0123"
     r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
                                              "code_challenge": _s256(verifier), "state": "xyz",
                                              "client_type": "pc-sync"}, follow_redirects=False)
@@ -254,7 +254,7 @@ def test_f031_oidc_loopback_sign_in_needs_the_users_allow(oidc_endpoint, monkeyp
     live IdP session the browser reaches the callback without a click. No code may reach the port before Allow."""
     _oidc_policy()
     victim = _client("192.168.1.20")
-    attacker_verifier = "attacker-verifier-0123456789-abcdefghijk"
+    attacker_verifier = "attacker-verifier-0123456789-abcdefghijk-01"
     r = victim.get("/auth/oidc/login", params={"redirect_uri": "http://127.0.0.1:4444/cb",
                                                "code_challenge": _s256(attacker_verifier),
                                                "code_challenge_method": "S256", "state": "s"},
@@ -274,7 +274,7 @@ def test_f031_saml_loopback_sign_in_needs_the_users_allow(monkeypatch):
     """The SAML start PC sync and Android use: the ACS answers with the consent page, never the client's code."""
     _saml_policy()
     c = _client("192.168.1.20")
-    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    verifier = "pc-sync-verifier-1234567890-abcdefghij-0123"
     r = c.get("/auth/saml/login", params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier),
                                           "code_challenge_method": "S256", "state": "pc-state"},
               follow_redirects=False)
@@ -293,7 +293,7 @@ def test_f031_mfa_verify_of_a_client_sign_in_answers_the_consent_page():
     _policy(mfa_enabled=True)
     u = users.create_user("mfa_pc", "operator", password="correct-horse-battery-1")
     _, codes = enterprise_seal.enrol_totp(u["id"])
-    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    verifier = "pc-sync-verifier-1234567890-abcdefghij-0123"
     c = _client()
     r1 = c.post(
         "/auth/login",
@@ -420,7 +420,7 @@ def _flood(path: str, params: dict | None = None) -> int:
 def test_f051_saml_first_users_pending_login_survives_1000_starts_from_50_clients():
     _saml_policy()
     first = _client("192.168.1.20")
-    verifier = "first-user-verifier-0123456789-abcdef"
+    verifier = "first-user-verifier-0123456789-abcdef-01234"
     r = first.get("/auth/saml/login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
                                               "code_challenge": _s256(verifier)}, follow_redirects=False)
     assert r.status_code == 302
@@ -598,7 +598,7 @@ def test_f058_android_callback_allowed_only_exactly_and_with_s256():
 def test_f058_android_saml_sign_in_starts_and_its_code_reaches_the_app():
     _saml_policy()
     c = _client("192.168.1.40")
-    verifier = "android-verifier-0123456789-abcdefghijk"
+    verifier = "android-verifier-0123456789-abcdefghijk-012"
     params = {"redirect_uri": "spoolwarden://auth/callback", "code_challenge": _s256(verifier), "state": "st-app"}
     assert c.get("/auth/saml/login", params=params, follow_redirects=False).status_code == 400
     r = c.get("/auth/saml/login", params={**params, "code_challenge_method": "S256"}, follow_redirects=False)

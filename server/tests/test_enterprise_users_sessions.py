@@ -233,7 +233,7 @@ def test_client_session_30d_sliding_and_revocation(pg_role_conn):
 
 def test_pkce_s256_exchange_replay_wrong_verifier_and_expiry(pg_role_conn):
     u = users.create_user("hana", "operator", password="strong-secret-123!")
-    verifier = "verifier-secret-string-for-pkce-s256"
+    verifier = "verifier-secret-string-for-pkce-s256-012345"
     challenge = _s256(verifier)
     ctx = ClientContext(kind="client", surface="pkce", client_type="android", client_ip="127.0.0.1")
 
@@ -347,7 +347,7 @@ def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
     assert expired.json()["code"] == "session_expired"
 
     # /api/auth/exchange with PKCE S256
-    verifier = "client-pkce-verifier-1234567890"
+    verifier = "client-pkce-verifier-1234567890-0123456789a"
     code = enterprise_seal.create_test_pkce_code(op, "android", _s256(verifier), "spoolwarden://cb")
     ex = c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier})
     assert ex.status_code == 200, ex.text
@@ -392,7 +392,7 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     assert me.json()["user"]["username"] == "web_admin"
 
     # /auth/client-login asks first (F-031): its consent page's same-origin POST redirects with the PKCE code
-    verifier = "setup-pkce-verifier-1234567890"
+    verifier = "setup-pkce-verifier-1234567890-0123456789ab"
     ask = c.get(
         "/auth/client-login",
         params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier), "state": "xyz"},
