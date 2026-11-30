@@ -770,18 +770,18 @@ def test_n1d_dropping_every_seal_takes_no_unsealed_session():
 
 
 def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch, caplog):
-    """The helper unit cannot write the state folder: the event travels in its reply, the kit server stores it (and
-    the setup_code alert with it), and the helper's journal holds its own line."""
+    """The helper unit cannot write the state folder: with Enterprise on it stores its event in the database itself
+    (storage design 8.6; the events folder of the state folder is not used), the setup_code alert with it, and the
+    helper's journal holds its own line."""
     import logging
     import stat
     from filament_kit import alerts
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
-    st = events.store()
-    st.write("settings.changed", {"type": "hub", "id": "x"}, {"type": "hub"}, {"group": "general"})
     monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())
-    root = st.root
+    root = config.paths().state
+    root.mkdir(parents=True, exist_ok=True)
 
     def read_only_helper(req):
         modes = {p: p.stat().st_mode for p in [root, *root.rglob("*")]}
@@ -800,7 +800,8 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
     assert r.status_code == 200, r.text
     journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("filament_kit.setup_helper")]
     assert any("event auth.setup_code_used" in m and "op=check" in m for m in journal), journal
-    stored = [e for e in events.store()._events_after(0, (), audit=audit_read.decide(None, module_on=False)) if e["kind"] == "auth.setup_code_used"]
+    evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
+    stored = [e for e in evs if e["kind"] == "auth.setup_code_used"]
     assert stored and stored[-1]["severity"] == "bad"
     assert alerts.is_alert(stored[-1])
 
