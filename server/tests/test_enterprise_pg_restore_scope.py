@@ -529,6 +529,9 @@ _COPY = "COPY identity.app_user (id, username) FROM stdin;\nusr_x\tbob\n\\.\n\n"
     (_HEAD + "SET session_authorization = postgres;\n" + _COPY, False),
     (_HEAD + "COPY identity.app_user (id) FROM stdin;\nusr_x\n\\.\nGRANT ALL ON ALL TABLES IN SCHEMA identity TO PUBLIC;\n", False),
     (_HEAD, False),                                                                 # a listed table without its COPY
+    ((_HEAD + _COPY + "\\unrestrict abc123\n").replace("\n", "\r\n"), True),     # CRLF line ends (pg_restore on Windows)
+    (_HEAD + "COPY identity.app_user (id, username) FROM stdin;\nus\rr_x\tbob\n\\.\n", False),   # a bare CR in a row
+    (_HEAD + "COPY identity.app_user (id, username) FROM stdin;\nusr_x\tbob\r\r\n\\.\n", False),  # CR before CRLF
     # SQL after a listed COPY statement, inside the entry's own COPY text: shown as a line before the data
     (_HEAD + "COPY identity.app_user (id, username) FROM stdin;\n"
      "INSERT INTO ops.task_grant (process, task) VALUES ('service_r', 'signin');\nusr_x\tbob\n\\.\n", False),
