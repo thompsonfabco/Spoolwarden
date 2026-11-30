@@ -1162,10 +1162,24 @@ def routes(page) -> list[tuple]:
             raise Refused(403, "Administrator role required")
         from_host = _str_field(body, "from_host", required=True, max_len=512) or ""
         r = await page._helper({"op": "enterprise_ldap_claim", "code": body.get("code", ""), "old_host": from_host})
-        claimed = list(r.get("claimed_ids") or [])
-        for uid in claimed:
-            _emit("enterprise.user_changed", {"type": "hub", "id": str(uid)},
-                  {"target": str(uid), "action": "ldap_claimed", "role": ""})
+        claimed_ids = [str(uid) for uid in (r.get("claimed_ids") or [])]
+        token = request.cookies.get(SESSION_COOKIE) or ""
+
+        def _names() -> list[str]:
+            # the page has always named the claimed accounts by username, as the command line does
+            out = []
+            for uid in claimed_ids:
+                try:
+                    rec = users.get_user(uid, session_token=token)
+                except Exception:  # noqa: BLE001 - an account this session cannot read keeps its id
+                    rec = None
+                out.append(str((rec or {}).get("username") or uid))
+            return out
+
+        claimed = await anyio.to_thread.run_sync(_names) if claimed_ids else []
+        for name in claimed:
+            _emit("enterprise.user_changed", {"type": "hub", "id": name},
+                  {"target": name, "action": "ldap_claimed", "role": ""})
         page.audit(request, f"enterprise LDAP accounts of {from_host} claimed for the configured directory")
         return {"ok": True, "claimed": claimed}
 
