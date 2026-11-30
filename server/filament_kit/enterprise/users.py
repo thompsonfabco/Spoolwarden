@@ -1216,10 +1216,8 @@ def set_password(
             raise UserError(f"User {user_id!r} not found")
         if target.source != "local":
             raise UserError("Cannot set a local password on a non-local account")
-        current = creds_repo.get_password_phc(wtx, user_id)
-        recent_hashes: list[str] = ([current[1]] if current is not None else []) + list(
-            creds_repo.get_password_history(wtx, user_id, limit=max(history_count, 1))
-        )
+        # newest first, the active password included: the window of `history_count` counts the current one
+        recent_hashes: list[str] = list(creds_repo.get_password_history(wtx, user_id, limit=max(history_count, 1)))
         _validate_new_password(
             password,
             pw_cfg,
