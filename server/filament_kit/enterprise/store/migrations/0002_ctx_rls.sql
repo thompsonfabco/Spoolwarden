@@ -291,6 +291,8 @@ $$;
 
 -- ---------------------------------------------------------------- pre-sign-in policy & RBAC subset
 
+-- active_admin_exists: an active built-in administrator exists, that is at least one active account holds the role
+-- administrator, a local one while admins_local_only is on. An administrator-class custom role never counts.
 CREATE FUNCTION ctx.public_policy()
 RETURNS TABLE (
   version bigint,
@@ -312,9 +314,8 @@ SET search_path = pg_catalog, pg_temp AS $$
          EXISTS (
            SELECT 1
              FROM identity.app_user u
-             JOIN policy.role r ON r.id = u.role_id
             WHERE u.active
-              AND r.admin_class
+              AND u.role_id = 'administrator'
               AND (NOT d.admins_local_only OR u.source = 'local')
          )
     FROM d
