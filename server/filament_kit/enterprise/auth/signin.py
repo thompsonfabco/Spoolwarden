@@ -293,7 +293,7 @@ def _reserve_attempt(
     # the engine's own administrator delay is per address: a host on the admin's /24 or /64 never holds the admin's
     # other addresses there (F-068); the network-wide tiers, with their larger limits, are users.reserve_attempt's
     net = client.address or str(client.client_ip or "")
-    delay_key = f"adm_delay:{account.id}:{net}" if (is_admin and account is not None) else ""
+    delay_key = _admin_delay_key(account.id, client) if (is_admin and account is not None) else ""
     admin_res: UUID | None = None
     admin_delay_s = 0
     if is_admin and account is not None:
@@ -350,6 +350,17 @@ def _holds_credential(provider: Any, account: AccountRef) -> bool:
     return ctype in account.credential_types
 
 
+def _pre_proof_reason(account: AccountRef | None, username: str, provider: Any) -> str:
+    """Why a first factor's typed name can never sign in, known before its proof (a disabled account, or no account
+    the helper could verify): only the failure event records it. The try still runs the whole path a known name
+    runs, and answers as a wrong secret does."""
+    if account is not None and not account.active:
+        return "account_disabled"
+    if account is None and username and provider.verifier == "helper":
+        return "not_found"
+    return ""
+
+
 def _record_admin_delay(tx: Any, delay_key: str, delay_s: int) -> None:
     if not delay_key or delay_s <= 0:
         return
@@ -379,6 +390,22 @@ def _clear_admin_markers(tx: Any, user_id: str) -> None:
     from ..store.repos import lockout as lockout_repo
 
     lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
+
+
+def _admin_delay_key(user_id: str, client: ClientContext) -> str:
+    """The marker of an administrator's growing delay on one address. The closing `|` makes the key its own exact
+    prefix, so clearing one address's marker never clears another's that only starts like it (10.0.0.1, 10.0.0.10)."""
+    return f"adm_delay:{user_id}:{client.address or str(client.client_ip or '')}|"
+
+
+def _clear_admin_delay(tx: Any, user_id: str, client: ClientContext) -> None:
+    """A success lifts the administrator's delay on the address that succeeded, never on the others: a guesser's
+    delay on its own network stays when the administrator signs in elsewhere (its failure counts stay as well)."""
+    if not user_id:
+        return
+    from ..store.repos import lockout as lockout_repo
+
+    lockout_repo.marker_delete_prefix(tx, _admin_delay_key(user_id, client))
 
 
 def _proof_refusal(exc: HelperRefused) -> SignInOutcome:
@@ -704,7 +731,8 @@ class GatePlace:
 
 
 def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = "") -> GatePlace:
-    """The account, network and lane a login (`username`) or an MFA verification (`pending_ref`) waits in. The
+    """The account, network and lane a login (`username`) or an MFA verification (`pending_ref`) waits in; a pending
+    sign-in that names no account yet waits in the account of its proof's `username`. The
     surfaces hold `login_gate.account_gate` around the engine call on the event loop, so one verification at a time
     runs per account and a queue at one account never holds the thread pool. Read-only: what it decides, the engine
     decides again when the try is counted."""
@@ -717,8 +745,17 @@ def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = 
     with _store().write.task("signin") as tx:
         if pending_ref:
             pend = pending_mod.get(tx, pending_ref)
-            found = _lookup_account(tx, user_id=pend.user_id) if pend is not None and pend.user_id else None
-            if found is None:
+            if pend is None:
+                return GatePlace()
+            if pend.user_id:
+                found = _lookup_account(tx, user_id=pend.user_id)
+                if found is None:
+                    return GatePlace()
+            elif name:
+                # a sign-in begun with no account takes its first factor's typed name, as a login does: the try
+                # waits in that account's gate, with its lane and an administrator's slow-down
+                found = _lookup_account(tx, username=name)
+            else:
                 return GatePlace()
         elif name:
             found = _lookup_account(tx, username=name)
@@ -849,43 +886,13 @@ def begin(
                         cand_acct = None
                     account = cand_acct
 
+            # an unknown or disabled name takes the path a known one does (its try counted on the name, a pending
+            # sign-in, the verifier's own round trip and its dummy work), so neither the answer nor the time tells
+            # them apart; the reason is kept for the failure event only. Whether a directory administrator may
+            # sign in at all (`admins_local_only`) is decided after the proof, by policy_eval, never before it.
+            known_reason = _pre_proof_reason(account, username, provider)
             if account is not None and not account.active:
-                password_hash.dummy_verify()
-                _emit_tx_event(
-                    tx,
-                    provider.events.fail_kind,
-                    {"type": "hub", "id": username or account.username},
-                    {"type": "hub", "id": "", "name": ""},
-                    {
-                        "username": username or account.username,
-                        "provider": provider.id,
-                        "ip": client.client_ip,
-                        "surface": _event_surface(client),
-                        "reason": "account_disabled",
-                    },
-                )
-                return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
-
-            if (
-                account is not None
-                and _admins_local_only_enabled(pol)
-                and account.source != "local"
-                and account.admin_class
-            ):
-                _emit_tx_event(
-                    tx,
-                    provider.events.fail_kind,
-                    {"type": "hub", "id": account.username},
-                    {"type": "hub", "id": "", "name": ""},
-                    {
-                        "username": account.username,
-                        "provider": provider.id,
-                        "ip": client.client_ip,
-                        "surface": _event_surface(client),
-                        "reason": "admins_local_only",
-                    },
-                )
-                return SignInOutcome(state="REFUSED", error_code="admins_local_only", http_status=403)
+                account = None
 
             if account is not None and account.admin_class and not _ip_in_allowlist(client.client_ip, pol):
                 password_hash.dummy_verify()
@@ -941,28 +948,6 @@ def begin(
                         http_status=401,
                     )
 
-            if username and account is None and provider.verifier == "helper":
-                # Enumeration resistance: identical timing and response for unknown accounts.
-                password_hash.dummy_verify()
-                _emit_tx_event(
-                    tx,
-                    provider.events.fail_kind,
-                    {"type": "hub", "id": username or "unknown"},
-                    {"type": "hub", "id": "", "name": ""},
-                    {
-                        "username": username,
-                        "provider": provider.id,
-                        "ip": client.client_ip,
-                        "surface": _event_surface(client),
-                        "reason": "not_found",
-                    },
-                )
-                return SignInOutcome(
-                    state="REFUSED",
-                    error_code="invalid_credentials",
-                    http_status=401,
-                )
-
             pend = pending_mod.create(
                 tx,
                 user_id=account.id if account is not None else None,
@@ -987,7 +972,7 @@ def begin(
                         "provider": provider.id,
                         "ip": client.client_ip,
                         "surface": _event_surface(client),
-                        "reason": _helper_refusal_reason(provider, client, exc),
+                        "reason": known_reason or _helper_refusal_reason(provider, client, exc),
                     },
                 )
             return _proof_refusal(exc)
@@ -996,6 +981,9 @@ def begin(
             code = str(getattr(exc, "code", None) or "invalid_credentials")
             status = int(getattr(exc, "http_status", 401))
             wait_s = int(getattr(exc, "retry_after_s", 0))
+            if known_reason:
+                # an unknown or disabled name answers as any wrong password does, whatever the verifier said
+                reason, code, status, wait_s = known_reason, "invalid_credentials", 401, 0
             with st.write.task("signin") as tx:
                 _record_admin_delay(tx, delay_key, admin_delay_s)
                 pending_mod.take(tx, pend.ref)
@@ -1035,7 +1023,7 @@ def begin(
                         "provider": provider.id,
                         "ip": client.client_ip,
                         "surface": _event_surface(client),
-                        "reason": "verify_error",
+                        "reason": known_reason or "verify_error",
                     },
                 )
             return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
@@ -1313,7 +1301,12 @@ def continue_step(
     constraint_viol = _constraint_violation_exc()
     try:
         pol = _load_policy()
-        retry_after = _check_ip_rate_limit(client.client_ip, "factor_verify", pol)
+        # a typed first factor (a name and its secret) is a login guess wherever it is sent: it counts in the `login`
+        # bucket `begin` counts it in, never in a bucket of its own beside it. An SSO answer guesses nothing.
+        guess_bucket = "login" if ("first" in provider.roles and provider.kind != Kind.FEDERATED) else "factor_verify"
+        retry_after = _check_ip_rate_limit(
+            client.client_ip, "factor_verify" if "second" in provider.roles else guess_bucket, pol
+        )
         if retry_after > 0:
             return SignInOutcome(
                 state="REFUSED",
@@ -1331,6 +1324,14 @@ def continue_step(
 
         with st.write.task("signin") as tx:
             pend = pending_mod.get(tx, pending_ref)
+            if (
+                pend is not None and not pend.satisfied and guess_bucket == "login" and "second" in provider.roles
+                and (retry_after := _check_ip_rate_limit(client.client_ip, "login", pol)) > 0
+            ):
+                # a factor that serves as either: used as the first one here, it counts as a login guess too
+                return SignInOutcome(
+                    state="REFUSED", error_code="rate_limited", http_status=429, retry_after_s=retry_after,
+                )
             if pend is None:
                 if "first" not in provider.roles:
                     # a spent or unknown challenge for a second factor is recorded, as the MFA routes always did
@@ -1360,6 +1361,7 @@ def continue_step(
                     return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
             proof_username = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
+            known_reason = ""
             if pend.user_id:
                 found = _lookup_account(tx, user_id=pend.user_id)
                 if found is None:
@@ -1380,27 +1382,12 @@ def continue_step(
                     elif provider.verifier == "kit" and cand_acct.source == "local":
                         cand_acct = None
                     account = cand_acct
+                # as in `begin`: an unknown or disabled name runs the known name's path and answers as it does
+                known_reason = _pre_proof_reason(account, proof_username, provider)
                 if account is not None and not account.active:
-                    password_hash.dummy_verify()
-                    pending_mod.take(tx, pend.ref)
-                    _emit_tx_event(
-                        tx,
-                        provider.events.fail_kind,
-                        {"type": "hub", "id": account.username},
-                        {"type": "hub", "id": "", "name": ""},
-                        {
-                            "username": account.username,
-                            "provider": provider.id,
-                            "ip": client.client_ip,
-                            "surface": _event_surface(client),
-                            "reason": "account_disabled",
-                        },
-                    )
-                    return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
+                    account = None
             if account is not None:
-                if _admins_local_only_enabled(pol) and account.source != "local" and account.admin_class:
-                    pending_mod.take(tx, pend.ref)
-                    return SignInOutcome(state="REFUSED", error_code="admins_local_only", http_status=403)
+                # `admins_local_only` is decided after the proof (policy_eval), so it never names an administrator
                 if account.admin_class and not _ip_in_allowlist(client.client_ip, pol):
                     pending_mod.take(tx, pend.ref)
                     _emit_tx_event(
@@ -1464,6 +1451,11 @@ def continue_step(
                             "reason": "locked",
                         },
                     )
+                    if not pend.satisfied and provider.kind != Kind.FEDERATED:
+                        # a locked first factor answers as `begin` answers it: the wrong-secret refusal, after the
+                        # same verification work, so the lock state is never learned before a proof
+                        password_hash.dummy_verify()
+                        return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
                     return SignInOutcome(
                         state="REFUSED",
                         error_code="account_locked",
@@ -1489,7 +1481,7 @@ def continue_step(
                         "provider": provider.id,
                         "ip": client.client_ip,
                         "surface": _event_surface(client),
-                        "reason": _helper_refusal_reason(provider, client, exc),
+                        "reason": known_reason or _helper_refusal_reason(provider, client, exc),
                     },
                 )
             return _proof_refusal(exc)
@@ -1498,6 +1490,9 @@ def continue_step(
             code = str(getattr(exc, "code", None) or "invalid_credentials")
             status = int(getattr(exc, "http_status", 401))
             wait_s = int(getattr(exc, "retry_after_s", 0))
+            if known_reason:
+                # an unknown or disabled name answers as any wrong password does, whatever the verifier said
+                reason, code, status, wait_s = known_reason, "invalid_credentials", 401, 0
             with st.write.task("signin") as tx:
                 _record_admin_delay(tx, delay_key, admin_delay_s)
                 fails = pending_mod.record_fail(tx, pend.ref)
@@ -1541,7 +1536,7 @@ def continue_step(
                         "provider": provider.id,
                         "ip": client.client_ip,
                         "surface": _event_surface(client),
-                        "reason": "verify_error",
+                        "reason": known_reason or "verify_error",
                     },
                 )
             return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
@@ -1603,6 +1598,8 @@ def continue_step(
                             "reason": "locked",
                         },
                     )
+                    if not pend.satisfied and provider.kind != Kind.FEDERATED:
+                        return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
                     return SignInOutcome(
                         state="REFUSED",
                         error_code="account_locked",
@@ -1817,7 +1814,7 @@ def complete(
         with st.write.task("signin") as tx:
             if final_state == "COMPLETE":
                 _refund_attempt(tx, _reservation, clear_key=True)
-                _clear_admin_markers(tx, account.id)
+                _clear_admin_delay(tx, account.id, client)
                 if users.device_marker_known(tx, account.id, client.device_marker):
                     users.remember_network(account.id, client.client_ip, client.device_marker, tx=tx)
                     device_marker_out = ""
@@ -2330,7 +2327,9 @@ def revoke_credential(
 
     reservation = None
     admin_delay_s, delay_key = 0, ""
-    if step_up_proof is not None:       # the helper checks a secret: the try is reserved before it (F-105)
+    # the helper checks a secret only on the account's own revoke: the try is reserved before it (F-105). Another
+    # account's revoke checks none of its secrets, so it never counts on that account's lockout
+    if step_up_proof is not None and is_self:
         with st.write.task("signin") as tx:
             allowed, reservation, admin_delay_s, delay_key = _reserve_attempt(
                 tx,
@@ -2358,7 +2357,7 @@ def revoke_credential(
     if reservation is not None:
         with st.write.task("signin") as tx:
             _refund_attempt(tx, reservation, clear_key=True)
-            _clear_admin_markers(tx, account.id)
+            _clear_admin_delay(tx, account.id, client)
 
     with st.write.task("maintenance") as tx:
         keep_sid = principal.session_id if is_self else None
@@ -2592,7 +2591,7 @@ def step_up_verify(
                 if consumed is None:
                     return SignInOutcome(state="REFUSED", error_code="invalid_pending_ref", http_status=401)
             _refund_attempt(tx, reservation, clear_key=True)
-            _clear_admin_markers(tx, account.id)
+            _clear_admin_delay(tx, account.id, client)
             _emit_tx_event(
                 tx,
                 "auth.step_up",

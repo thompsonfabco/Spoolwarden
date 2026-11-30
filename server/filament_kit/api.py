@@ -2440,7 +2440,11 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
 
         try:
             ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type="api", surface="api"))
-            place = await run_in_threadpool(lambda: signin.gate_place(ctx, pending_ref=pending_ref.strip()))
+            # a first factor on a sign-in begun without a name waits in the gate of the account its proof names
+            typed = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
+            place = await run_in_threadpool(
+                lambda: signin.gate_place(ctx, username=typed, pending_ref=pending_ref.strip())
+            )
             outcome = await _in_account_gate(login_gate, place, _run)
         except login_gate.GateFull:
             return _gate_full(_err(401, "invalid_credentials", "Invalid username or password", code="invalid_credentials"))
