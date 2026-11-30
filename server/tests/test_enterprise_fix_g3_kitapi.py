@@ -23,6 +23,7 @@ from filament_kit import api, cli, config, modules, pairing, setup_helper
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
 from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store.errors import ConstraintViolation
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import slots
 from filament_kit.web.slots import CLI_DEVICE, INTAKE_DEVICE
@@ -133,17 +134,25 @@ def test_an_allowed_legacy_device_gets_the_policy_role_least_by_default(sm):
     assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500}).status_code == 403
 
 
-def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(sm):
+def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(sm, monkeypatch):
+    """No device kind may hold an administrator-class role (policy.NO_ADMIN_DEVICE_ROLE_KEYS, all seven): the store
+    refuses legacy_role=administrator (policy.device_role_not_admin), and a legacy device whose role reads
+    administrator-class anyway is refused at use, before the allow-list."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     dev = _device()
     _toggles(multiuser_login=True, allow_legacy_device_tokens=True)
-    _device_roles(legacy_role="administrator")
+    with pytest.raises(ConstraintViolation, match="device role cannot be administrator-class"):
+        _device_roles(legacy_role="administrator")
+    assert policy.load_policy()["devices"]["legacy_role"] != "administrator"
     pol = policy.load_policy()
     pol["network"]["admin_allowlist"] = ["10.99.0.0/16"]
     policy.save_policy(pol)
+    held = policy.load_policy()["devices"]["legacy_role"]
+    real = rbac.is_admin_role
+    monkeypatch.setattr(rbac, "is_admin_role", lambda rid, **kw: rid == held or real(rid, **kw))
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     r = c.get("/api/spools", headers=_h(dev))
-    assert r.status_code == 403 and r.json()["error"] == "admin_ip_denied", r.text
+    assert r.status_code == 403 and r.json()["error"] == "forbidden", r.text
 
 
 def test_rbac_alone_checks_a_paired_phone_against_its_role(sm):

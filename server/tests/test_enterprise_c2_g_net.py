@@ -33,6 +33,7 @@ from filament_kit import apply, cli, config, event_sink, hub_view, modules, pair
 from filament_kit.api import create_app
 from filament_kit.enterprise import egress, policy, rbac, sessions, users
 from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store.errors import ConstraintViolation
 from filament_kit.setup_page import SetupPage
 from filament_kit.spoolman import Spoolman
 
@@ -895,9 +896,10 @@ def _device(name: str = "", **kw) -> str:
 
 
 @pytest.mark.parametrize("kind", ["legacy", "cli"])
-def test_an_administrator_class_device_role_meets_the_admin_allow_list_for_every_kind(sm, kind):
-    """Device roles (and every kind but legacy and Home Assistant) skipped the admin allow-list. A role made
-    administrator-class after it was given to a device now meets it like any other caller."""
+def test_an_administrator_class_device_role_meets_the_admin_allow_list_for_every_kind(sm, kind, monkeypatch):
+    """Device roles (and every kind but legacy and Home Assistant) skipped the admin allow-list. No device kind may
+    hold an administrator-class role (all seven are policy.NO_ADMIN_DEVICE_ROLE_KEYS): making the role so is refused
+    for every kind, and a role that reads administrator-class anyway is refused at use, before any allow-list."""
     from filament_kit.web.slots import CLI_DEVICE
     users.create_user("boss", "administrator", password=ADMIN_PW)
     rbac.create_role("helper", "Helper", {}, {"spools.inventory": rbac.RO})
@@ -910,14 +912,14 @@ def test_an_administrator_class_device_role_meets_the_admin_allow_list_for_every
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     h = {"Authorization": f"Bearer {tok}"}
     assert c.get("/api/spools", headers=h).status_code == 200
-    if kind == "cli":               # E8b: a role a command-line pairing holds cannot be made administrator-class
-        with pytest.raises(rbac.RoleError, match="devices.cli_role"):
-            rbac.update_role("helper", functions={"spools.inventory": rbac.RO, "system.settings": rbac.RW})
-        return
-    rbac.update_role("helper", functions={"spools.inventory": rbac.RO, "system.settings": rbac.RW})
-    assert rbac.is_admin_role("helper")
+    with pytest.raises(rbac.RoleError, match=f"devices.{kind}_role"):
+        rbac.update_role("helper", functions={"spools.inventory": rbac.RO, "system.settings": rbac.RW})
+    assert not rbac.is_admin_role("helper")
+    # the store refuses the change too (policy.role_device_admin_guard), so only a damaged read can make it so
+    real = rbac.is_admin_role
+    monkeypatch.setattr(rbac, "is_admin_role", lambda rid, **kw: rid == "helper" or real(rid, **kw))
     r = c.get("/api/spools", headers=h)
-    assert r.status_code == 403 and r.json()["error"] == "admin_ip_denied", r.text
+    assert r.status_code == 403 and r.json()["error"] == "forbidden", r.text
 
 
 @pytest.mark.parametrize("key", ["legacy_role", "web_role", "intake_role", "station_role", "cli_role", "ha_role",
@@ -1017,9 +1019,13 @@ def test_an_unknown_device_role_is_refused_and_cannot_be_created_admin_class_lat
     admins = [{"id": "u1", "username": "boss", "role": "administrator", "active": True}]
     with pytest.raises(policy.PolicyError, match="devices.web_role"):
         policy.validate_policy_change(_pol(devices={"web_role": "future"}), admins)
-    policy.save_policy(_pol(devices={"web_role": "future"}))                   # a file written before the rule
-    with pytest.raises(rbac.RoleError, match="devices.web_role"):
-        rbac.create_role("future", "Future", {}, {"system.settings": rbac.RW})
+    # the store holds no device role that names a missing role (policy.device_role references policy.role), so an
+    # older policy naming `future` cannot be saved either, and an administrator-class `future` made later is held by
+    # no device
+    with pytest.raises(ConstraintViolation, match="device_role_role_id_fkey"):
+        policy.save_policy(_pol(devices={"web_role": "future"}))
+    rbac.create_role("future", "Future", {}, {"system.settings": rbac.RW})
+    assert policy.load_policy()["devices"]["web_role"] != "future"
 
 
 def test_an_administrator_class_role_on_a_cli_token_is_refused_at_use(sm, monkeypatch):
@@ -1032,8 +1038,11 @@ def test_an_administrator_class_role_on_a_cli_token_is_refused_at_use(sm, monkey
     pol["devices"]["cli_role"] = "helper"
     policy.save_policy(pol)
     tok = _device(CLI_DEVICE)
-    monkeypatch.setattr(rbac, "_refuse_admin_device_role", lambda rid, role: None, raising=False)  # a hand-edited file
-    rbac.update_role("helper", functions={"printers.manage": rbac.RW, "devices.paired": rbac.RW})
+    with pytest.raises(rbac.RoleError, match="devices.cli_role"):
+        rbac.update_role("helper", functions={"printers.manage": rbac.RW, "devices.paired": rbac.RW})
+    # the store refuses the change too (policy.role_device_admin_guard): only a damaged read can make it so
+    real = rbac.is_admin_role
+    monkeypatch.setattr(rbac, "is_admin_role", lambda rid, **kw: rid == "helper" or real(rid, **kw))
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     r = c.delete("/api/pair", headers={"Authorization": f"Bearer {tok}"})
     assert r.status_code == 403, r.text
