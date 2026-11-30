@@ -13,6 +13,7 @@ import html
 import json
 import re
 import time
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -813,8 +814,13 @@ def test_f086_twenty_starts_from_one_ipv6_address_keep_a_neighbours_login():
     store refuses an address past its cap rather than evicting anyone's (storage design, the pending caps)."""
     _ipv6_lan_saml()
     victim = _client("fd00:1::1")
-    assert victim.get("/auth/saml/login", follow_redirects=False).status_code == 302
-    victim_id = victim.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    r = victim.get("/auth/saml/login", follow_redirects=False)
+    assert r.status_code == 302
+    # the cookie holds the pending sign-in reference (surfaces are thin adapters over signin, auth framework design
+    # 2.1); the stored request id is the AuthnRequest ID the identity provider echoes back as InResponseTo
+    saml_request = parse_qs(urlparse(r.headers["location"]).query)["SAMLRequest"][0]
+    authn_xml = zlib.decompress(base64.b64decode(saml_request), -zlib.MAX_WBITS).decode("utf-8")
+    victim_id = re.search(r'<samlp:AuthnRequest [^>]*\bID="([^"]+)"', authn_xml).group(1)
     attacker = _client("fd00:1::2")
     for n in range(saml_auth.MAX_PENDING_PER_CLIENT + 5):
         want = 302 if n < saml_auth.MAX_PENDING_PER_CLIENT else 429
