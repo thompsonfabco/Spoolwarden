@@ -229,7 +229,7 @@ def test_the_phone_web_app_relays_a_signed_in_users_session_so_the_feed_reads_in
     sm.ensure_fields()
     hub = _HubOverTestClient(TestClient(create_app(sm=sm)), _no_device_token_event(
         lambda: pairing.redeem_code(pairing.issue("web (MCP)", role=pairing.WEB_ROLE).code)))
-    rbac.create_role("auditor", "Auditor", sections={"spools": rbac.RO, "recent": rbac.RO},
+    rbac.create_role("auditor", "Auditor", sections={"spools": rbac.RO, "recent": rbac.RO, "analytics": rbac.RO},
                      functions={"enterprise.audit": rbac.RO})
     users.create_user("vu", "viewer", password=VIEWER_PW)
     users.create_user("aud", "auditor", password=ADMIN_PW)

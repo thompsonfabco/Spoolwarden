@@ -558,16 +558,36 @@ def test_e11_a_kit_api_enrolment_goes_through_the_helper():
 
 
 def test_f066_helper_slows_down_password_guessing_through_the_socket():
-    """Helper-side attempt gate (identity.helper_attempt) slows password guessing through the socket."""
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+    """Helper-side attempt gate (identity.helper_attempt) slows password guessing through the socket: a growing delay,
+    not a lock (I9, as the file-backed gate had it). Right after a counted failure past FREE_FAILS even the
+    right password waits; once the delay has run, it is checked and signs in."""
+    admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
+    statuses = []
     for i in range(25):
         r = _call("enterprise_factor_verify", pending_ref=f"p{i}", provider="password",
                   username="boss", proof={"password": f"wrong-{i}"})
         assert r["status"] in (401, 429)
+        statuses.append(r["status"])
+    assert statuses[:root_mfa.FREE_FAILS] == [401] * root_mfa.FREE_FAILS and 429 in statuses, statuses
+    st = get_store("helper")
+
+    def age(seconds):
+        with st.write.helper() as tx:
+            tx.cur.execute("UPDATE identity.helper_attempt SET at = at - make_interval(secs => %s) "
+                           "WHERE user_id = %s", (seconds, admin["id"]))
+
+    age(setup_helper._HELPER_DELAY_CAP_S)                 # whatever delay ran, it is over: the next try is counted
+    r = _call("enterprise_factor_verify", pending_ref="p_more", provider="password",
+              username="boss", proof={"password": "wrong-more"})
+    assert r["status"] == 401, r
     r = _call("enterprise_factor_verify", pending_ref="p_final", provider="password",
               username="boss", proof={"password": ADMIN_PW})
-    assert r.get("ok") is False and r["status"] in (401, 429), r
+    assert r.get("ok") is False and r["status"] == 429 and int(r.get("wait_s") or 0) > 0, r
+    age(setup_helper._HELPER_DELAY_CAP_S)
+    r = _call("enterprise_factor_verify", pending_ref="p_after", provider="password",
+              username="boss", proof={"password": ADMIN_PW})
+    assert r.get("ok") is True, r
 
 
 def test_f066_parallel_tries_each_count():
