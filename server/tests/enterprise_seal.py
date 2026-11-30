@@ -120,7 +120,15 @@ def seal_local_browser_session(
     assert r_pw.get("ok"), r_pw
     user_id = r_pw["user_id"]
     if totp_secret is not None:
-        r_sf = root_factor(user_id, mfa.totp_code(totp_secret), pending_ref=pending_ref, client_ip=client_ip)
+        r_sf = setup_helper.handle({
+            "op": "enterprise_factor_verify",
+            "pending_ref": pending_ref,
+            "provider": "totp",
+            "user_id": user_id,
+            "proof": {"code": mfa.totp_code(totp_secret)},
+            "client": "loopback",
+            "client_ip": client_ip,
+        })
         assert r_sf.get("ok"), r_sf
     else:
         second_step(user_id, pending_ref=pending_ref, client_ip=client_ip)
