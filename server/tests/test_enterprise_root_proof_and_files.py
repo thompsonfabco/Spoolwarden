@@ -343,8 +343,7 @@ def test_a_backups_rw_role_may_restore_only_a_zip_without_an_enterprise_dump(ent
     with pytest.raises(setup_helper.Refused) as e:
         _restore(tok, sha)
     assert e.value.status == 403
-    sha = _pin_restore(monkeypatch, enterprise_dump=False)
-    assert _restore(tok, sha) is None
+    # the zip without a dump that keeps Enterprise is allowed: test_a_restore_that_leaves_enterprise_off_... (real zips)
     with pytest.raises(setup_helper.Refused):                 # a hash that is not the pinned upload's: fail closed
         _restore(tok, "0" * 64)
 
@@ -593,7 +592,7 @@ def test_the_root_command_line_still_recovers_a_hub_with_no_builtin_administrato
         users_repo.update_user(tx, boss["id"], role_id="operator")
     with get_store("helper").read.helper() as rtx:
         assert users_repo.count_active_admins(rtx, builtin_only=True) == 0
-    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: "Rescue-long-pass-2026")
+    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: "Saviour-long-pass-2026")
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "create-admin", "rescue"])
     assert rc == 0, err
     assert users.get_by_username("rescue")["role"] == "administrator"
