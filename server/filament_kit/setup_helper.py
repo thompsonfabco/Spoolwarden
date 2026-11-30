@@ -2688,9 +2688,16 @@ def _access(req: dict) -> None:
                 return
         if not isinstance(code, str) or not code.strip() or code.startswith(trusted.PREFIX):
             raise Refused(403, "dropping another session's seal needs the setup code", field="code")
+        # every seal, as session_seals_drop all: under multi-user login with the fallback off the code comes with the
+        # built-in administrator's sealed session
+        if req.get("all") is True and multiuser and not _pg_setup_code_fallback_effective(toggles):
+            if not _admin_session(ent_tok):
+                raise Refused(403, "dropping every seal needs the built-in administrator's session with the setup "
+                                   "code")
+            confirmed = True
         _check_code(code, req.get("client"))
         if multiuser:
-            _emit_code_used(op, req, "code_only")
+            _emit_code_used(op, req, "confirm" if confirmed else "code_only")
         return
     if op in (
         "enterprise_pkce_create_local",
