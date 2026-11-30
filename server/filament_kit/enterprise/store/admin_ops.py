@@ -715,9 +715,12 @@ def event_record_to_dict(ev: Any) -> dict[str, Any]:
         if getattr(ev, "condition_key", None)
         else None
     )
+    from ... import events as events_mod
+
     out: dict[str, Any] = {
         "id": int(ev.id),
-        "at": _iso_utc(ev.at),
+        # the text the verifier rebuilds from the hashed payload (whole seconds carry no fraction)
+        "at": events_mod._fmt_pg_at(ev.at) if isinstance(ev.at, datetime) else _iso_utc(ev.at),
         "stored_at": _iso_utc(ev.stored_at),
         "kind": str(ev.kind),
         "severity": str(ev.severity),
