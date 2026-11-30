@@ -1403,7 +1403,7 @@ CREATE TRIGGER role_grant_builtin_immutable
   FOR EACH ROW
   EXECUTE FUNCTION policy.trg_role_grant_builtin_immutable();
 
--- ---------------------------------------------------------------- seeds: audit.kind (77 kinds: 41 non-security + 24 existing security + 12 new security)
+-- ---------------------------------------------------------------- seeds: audit.kind (78 kinds: 41 non-security + 24 existing security + 13 new security)
 INSERT INTO audit.kind (name, security) VALUES
   -- 41 non-security kinds (event_kinds.py)
   ('print.started',    false),
@@ -1472,7 +1472,7 @@ INSERT INTO audit.kind (name, security) VALUES
   ('device.removed',                     true),
   ('hub.restored',                       true),
   ('settings.changed',                   true),
-  -- 12 new security kinds (CONTRACT.md §8.2; SECURITY_PREFIXES includes 'audit.')
+  -- 13 new security kinds (CONTRACT.md §8.2; SECURITY_PREFIXES includes 'audit.')
   ('auth.factor_enrolled',          true),
   ('auth.factor_revoked',           true),
   ('auth.step_up',                  true),
@@ -1483,6 +1483,7 @@ INSERT INTO audit.kind (name, security) VALUES
   ('enterprise.db_state',           true),
   ('enterprise.db_drill',           true),
   ('enterprise.db_upgraded',        true),
+  ('enterprise.db_config_missing',  true),
   ('enterprise.break_glass',        true),
   ('enterprise.context_key_rotated', true);
 

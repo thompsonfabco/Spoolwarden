@@ -134,6 +134,8 @@ def _kinds() -> dict[str, Kind]:
     add("enterprise.db_state", ("info", "warn", "bad", "ok"), ("state", "reason", "check", "major", "schema", "detail"))
     add("enterprise.db_drill", ("ok", "warn", "bad"), ("ok", "duration_s", "failures", "reason", "removed"))
     add("enterprise.db_upgraded", ("ok", "info"), ("from_major", "to_major", "cluster", "dropped_old"))
+    # Enterprise is on and database.xml is missing: the store refused to open (fails closed), written to the spool
+    add("enterprise.db_config_missing", "bad", ("process", "path", "reason"))
     # db_reachable: the command line's break-glass (cli.py); login: the break-glass file's state (store/break_glass.py)
     add("enterprise.break_glass", ("bad", "warn", "info"), ("action", "state", "reason", "actor", "db_reachable",
                                                              "login"))
@@ -164,7 +166,7 @@ ACTIVITY_KINDS: frozenset[str] = frozenset({
     "enterprise.admin_login_lost",
     "enterprise.audit_rejected", "siem.gap", "siem.anchor",
     "audit.pruned", "audit.restored", "audit.spool_broken", "audit.chain_merge",
-    "enterprise.db_state", "enterprise.db_drill", "enterprise.db_upgraded",
+    "enterprise.db_state", "enterprise.db_drill", "enterprise.db_upgraded", "enterprise.db_config_missing",
     "enterprise.break_glass", "enterprise.context_key_rotated",
 })
 

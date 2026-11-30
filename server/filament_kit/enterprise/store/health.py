@@ -641,32 +641,15 @@ def _parse_partition_upper_bound(part_name: str, bound_expr: str | None) -> date
 
 
 def _owner_connect_kwargs() -> dict[str, Any]:
-    """Build libpq keyword arguments for the `sw_owner` role from `database.xml`."""
+    """Build libpq keyword arguments for the `sw_owner` role from `database.xml` (fails closed without it)."""
     from . import conninfo
-    from .errors import StoreUnavailable
 
-    try:
-        cfg = conninfo.load_config()
-    except StoreUnavailable as exc:
-        if getattr(exc, "reason", None) != "config_missing":
-            raise
-        cfg = None
-
-    if cfg is not None:
-        params: dict[str, Any] = dict(conninfo.build_conninfo_params(cfg, "owner"))
-        params["port"] = int(params["port"])
-        params["application_name"] = "spoolwarden-owner"
-        kwargs = conninfo.build_connect_kwargs(cfg, "owner")
-        return {**params, **kwargs}
-
-    return {
-        "host": "/run/spoolwarden-db",
-        "port": 5433,
-        "dbname": "spoolwarden",
-        "user": "sw_owner",
-        "application_name": "spoolwarden-owner",
-        "connect_timeout": 5,
-    }
+    cfg = conninfo.require_config(process="owner")
+    params: dict[str, Any] = dict(conninfo.build_conninfo_params(cfg, "owner"))
+    params["port"] = int(params["port"])
+    params["application_name"] = "spoolwarden-owner"
+    kwargs = conninfo.build_connect_kwargs(cfg, "owner")
+    return {**params, **kwargs}
 
 
 def _open_owner_conn():
@@ -676,8 +659,9 @@ def _open_owner_conn():
     from .errors import RestorePendingError, StoreUnavailable
 
     pool.check_restore_pending_file()
+    kwargs = _owner_connect_kwargs()    # outside the try: a missing database.xml keeps its own reason
     try:
-        conn = psycopg.connect(**_owner_connect_kwargs())
+        conn = psycopg.connect(**kwargs)
     except RestorePendingError:
         raise
     except Exception as exc:  # noqa: BLE001

@@ -6916,6 +6916,8 @@
     <!-- 1=major -->
     <string name="event_enterprise_db_upgraded">Enterprise database upgraded to PostgreSQL %1$s</string>
     <string name="event_enterprise_db_upgraded_anon">Enterprise database upgraded</string>
+    <!-- 1=process -->
+    <string name="event_enterprise_db_config_missing">Enterprise database configuration missing: Enterprise sign-in is closed (%1$s)</string>
     <!-- 1=action -->
     <string name="event_enterprise_break_glass">Enterprise break-glass %1$s</string>
     <string name="event_enterprise_break_glass_anon">Enterprise break-glass changed</string>

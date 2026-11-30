@@ -342,35 +342,16 @@ def _default_role_name(role_key: str, db_cfg: dict[str, Any] | None = None) -> s
 
 
 def _build_conninfo_for_role(role_key: str) -> tuple[str, dict[str, str], str]:
-    """Return ``(conninfo_str, libpq_params, pg_role_name)`` from database.xml or local cluster."""
+    """Return ``(conninfo_str, libpq_params, pg_role_name)`` from database.xml.
+
+    Without database.xml this fails closed (``conninfo.require_config``): no host cluster is looked up.
+    """
     from . import conninfo
 
-    try:
-        cfg = conninfo.load_config()
-    except StoreUnavailable as exc:
-        if getattr(exc, "reason", None) != "config_missing":
-            raise
-        cfg = None
-
-    if cfg is not None:
-        params = conninfo.build_conninfo_params(cfg, role_key)
-        role_name = cfg.roles[role_key]
-        conninfo_str = conninfo.build_conninfo(cfg, role_key)
-        return conninfo_str, params, role_name
-
-    info = cluster.cluster_info()
-    if info is None:
-        raise StoreUnavailable("no Enterprise database configuration or local cluster found")
-    role_name = _default_role_name(role_key)
-    params = {
-        "host": cluster.local_host(info.socket_dir),
-        "port": str(info.port),
-        "dbname": "spoolwarden",
-        "user": role_name,
-        "application_name": f"spoolwarden-{role_key}",
-    }
-    psycopg, _sql, _ts = _psycopg()
-    conninfo_str = psycopg.conninfo.make_conninfo(**params)
+    cfg = conninfo.require_config(process=role_key)
+    params = conninfo.build_conninfo_params(cfg, role_key)
+    role_name = cfg.roles[role_key]
+    conninfo_str = conninfo.build_conninfo(cfg, role_key)
     return conninfo_str, params, role_name
 
 
