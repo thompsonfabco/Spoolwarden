@@ -875,9 +875,10 @@ def test_rls_multi_tenant_views_and_step_up_aal(pg_role_conn):
             assert cur.fetchone()[0] == 0
             cur.execute("SELECT count(*) FROM v_admin.app_user")
             assert cur.fetchone()[0] == 0
-            # User A sees non-security event (1) + own security event (2), NEVER B's security event (3)
+            # User A sees the non-security event (1) only: security events, A's own (2) and B's (3), are read at
+            # auditor level (F-076; v_self.event is WHERE NOT security)
             cur.execute("SELECT id FROM v_self.event ORDER BY id")
-            assert [r[0] for r in cur.fetchall()] == [1, 2]
+            assert [r[0] for r in cur.fetchall()] == [1]
             cur.execute("SELECT count(*) FROM v_auditor.event")
             assert cur.fetchone()[0] == 0
 
