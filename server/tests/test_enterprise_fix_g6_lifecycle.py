@@ -1005,20 +1005,28 @@ def test_unreadable_disable_list_fails_closed(monkeypatch):
 
 
 def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles():
+    """Admin-class roles within the caller's own permissions are a delegated administrator's; the
+    `administrator` role stays the built-in administrator's."""
     role = _all_rw_role()
     rbac.create_role("helpers", "Helpers", {"spools": rbac.RO}, {})
     rbac.create_role("sysadm", "Sys admins", {"system": rbac.RW}, {})
     users.create_user("hal", "helpers", password=ADMIN_PW)
-    cases = [
+    subset_cases = [
         {"action": "update", "id": "helpers", "sections": {"enterprise": "RW"}},      # role held by another user
         {"action": "create", "id": "newadm", "name": "New", "sections": {"system": "RW"}},
         {"action": "update", "id": "sysadm", "sections": {"spools": "RO"}},           # already admin-class
         {"action": "delete", "id": "sysadm"},
     ]
-    for req in cases:
+    for req in subset_cases:
+        assert setup_helper._enterprise_subset_violation("enterprise_role_op", req, role) is None, req
+    builtin_cases = [
+        {"action": "update", "id": "administrator", "sections": {"spools": "RO"}},
+        {"action": "delete", "id": "administrator"},
+    ]
+    for req in builtin_cases:
         msg = setup_helper._enterprise_subset_violation("enterprise_role_op", req, role)
         assert msg and "administrator" in msg, req
-    for req in cases:
+    for req in subset_cases + builtin_cases:
         assert setup_helper._enterprise_subset_violation("enterprise_role_op", req, "administrator") is None
     ok = {"action": "update", "id": "helpers", "sections": {"spools": "RW"}}
     assert setup_helper._enterprise_subset_violation("enterprise_role_op", ok, role) is None

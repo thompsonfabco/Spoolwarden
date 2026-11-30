@@ -1897,8 +1897,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not _pg_role_is_subset(target_role, caller_role):
                 return "cannot create user with role exceeding caller permissions"
-            if _pg_role_is_admin(target_role) and not _is_builtin_administrator(caller_role):
-                return "only an administrator may assign an administrator-class role"
+            if _is_builtin_administrator(target_role) and not _is_builtin_administrator(caller_role):
+                return "only the built-in administrator may assign the administrator role"
         elif action in ("update", "delete", "set_password"):
             target = _pg_resolve_target_user_optional(req)
             if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
@@ -1909,8 +1909,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 new_role = req.get("role")
                 if not isinstance(new_role, str) or not _pg_role_is_subset(new_role, caller_role):
                     return "cannot assign role exceeding caller permissions"
-                if _pg_role_is_admin(new_role) and not _is_builtin_administrator(caller_role):
-                    return "only an administrator may assign an administrator-class role"
+                if _is_builtin_administrator(new_role) and not _is_builtin_administrator(caller_role):
+                    return "only the built-in administrator may assign the administrator role"
     elif op in ("enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_factor_revoke"):
         target = _pg_resolve_target_user_optional(req)
         if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
@@ -1922,8 +1922,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not target_role.strip() or not _pg_role_is_subset(target_role.strip(), caller_role):
                 return "cannot create service account with role exceeding caller permissions"
-            if not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target_role.strip()):
-                return "only an administrator may give a service account an administrator-class role"
+            if not _is_builtin_administrator(caller_role) and _is_builtin_administrator(target_role.strip()):
+                return "only the built-in administrator may give a service account the administrator role"
         elif action == "revoke":
             sa_id = req.get("sa_id")
             if isinstance(sa_id, str) and sa_id.strip():
@@ -1947,8 +1947,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
         if action == "delete" and role_id:
             if _pg_get_role(role_id) is not None and not _pg_role_is_subset(role_id, caller_role):
                 return "cannot delete role exceeding caller permissions"
-            if _pg_get_role(role_id) is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(role_id):
-                return "only an administrator may delete an administrator-class role"
+            if _pg_get_role(role_id) is not None and not _is_builtin_administrator(caller_role) and _is_builtin_administrator(role_id):
+                return "only the built-in administrator may delete the administrator role"
         elif action == "create":
             sections = req.get("sections")
             functions = req.get("functions") if req.get("functions") is not None else req.get("overrides")
@@ -1965,15 +1965,15 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 }
                 if not _pg_role_is_subset(cand_perms, caller_role):
                     return "cannot create role with permissions exceeding caller permissions"
-                if not _is_builtin_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
-                    return "only an administrator may create an administrator-class role"
+                if not _is_builtin_administrator(caller_role) and _is_builtin_administrator(role_id):
+                    return "only the built-in administrator may create the administrator role"
         elif action == "update" and role_id:
             existing = _pg_get_role(role_id)
             if existing is not None:
                 if not _pg_role_is_subset(role_id, caller_role):
                     return "cannot modify role exceeding caller permissions"
-                if not _is_builtin_administrator(caller_role) and existing.admin_class:
-                    return "only an administrator may change an administrator-class role"
+                if not _is_builtin_administrator(caller_role) and _is_builtin_administrator(role_id):
+                    return "only the built-in administrator may change the administrator role"
                 sections = req.get("sections")
                 functions = req.get("functions") if "functions" in req else req.get("overrides")
                 if (sections is None or isinstance(sections, dict)) and (functions is None or isinstance(functions, dict)):
@@ -1998,8 +1998,6 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                     }
                     if not _pg_role_is_subset(cand_perms, caller_role):
                         return "cannot update role with permissions exceeding caller permissions"
-                    if not _is_builtin_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
-                        return "only an administrator may make a role administrator-class"
     elif op == "session_seals_drop":
         if req.get("all") is True:
             if not _is_builtin_administrator(caller_role):
