@@ -2749,6 +2749,11 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "SAMLResponse is required", field="SAMLResponse")
         cookie_nonce = request.cookies.get(_SSO_NONCE_COOKIE) or ""
         if not cookie_nonce:
+            _emit(
+                "auth.login_failed",
+                {"type": "hub", "id": "saml"},
+                {"username": "", "method": "saml", "ip": page._client_key(request), "reason": "nonce_missing"},
+            )
             raise Refused(401, "SAML authentication failed")
         ui_meta = _pop_sso_ui_meta(cookie_nonce)
 
@@ -3118,6 +3123,11 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "code and state are required")
         cookie_nonce = request.cookies.get(_SSO_NONCE_COOKIE) or ""
         if not cookie_nonce or not secrets.compare_digest(cookie_nonce, oidc_state):
+            _emit(
+                "auth.login_failed",
+                {"type": "hub", "id": "oidc"},
+                {"username": "", "method": "oidc", "ip": page._client_key(request), "reason": "nonce_mismatch"},
+            )
             raise Refused(400, "invalid OIDC state cookie")
         ui_meta = _pop_sso_ui_meta(oidc_state)
         pending_ref = str(ui_meta.get("pending_ref") or oidc_state)
