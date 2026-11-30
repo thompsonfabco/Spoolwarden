@@ -1299,9 +1299,23 @@ def _carry_enterprise_db(kept: dict[str, bytes]) -> None:
 
 
 def _revoke_sessions() -> None:
-    """Ensure no legacy XML enterprise sessions or seals survive a restore (F-002, F-040). PostgreSQL restores
-    exclude session and seal data in the manifest (`backup='schema-only'`)."""
+    """Ensure no enterprise session or seal survives a restore (F-002, F-040): legacy XML files are removed, and on a
+    Hub with an Enterprise database every PostgreSQL session and seal is ended. A dump excludes them (`backup=
+    'schema-only'`), but a backup without a dump leaves the live database untouched, and every restore signs everyone
+    out (storage design 11.1). Before the services start."""
     bio.remove_legacy_enterprise_sessions()
+    from .enterprise.store import conninfo
+    if not conninfo.database_xml_path().is_file():
+        return
+    from .enterprise import sessions
+    try:                            # every root seal goes, whatever the sessions look like (F-002)
+        sessions.clear_seals(all_seals=True)
+    except Exception as e:  # noqa: BLE001 - logged; the sessions below are revoked all the same
+        log.error("restore: the enterprise session seals could not be cleared (%s)", e)
+    try:
+        sessions.revoke_all_sessions()
+    except Exception as e:  # noqa: BLE001 - logged; the restore goes on
+        log.error("restore: the enterprise sessions could not be revoked (%s)", e)
 
 
 _copy_in = bio.copy_in
