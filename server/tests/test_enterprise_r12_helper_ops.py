@@ -338,12 +338,19 @@ def test_w04_a_write_on_another_account_meets_the_admin_function_floor(enterpris
 
 
 def test_w04_connector_approval_needs_the_admin_floor(enterprise_env):
-    """Before: the approval session's assurance was not read; an aal-1 session of a devices.paired RW role approved."""
+    """Before: the approval session's assurance was not read; an aal-1 session of a devices.paired RW role approved.
+    The web unit reads the approval session; the Hub's approver check holds it to admin_min_aal."""
     from filament_kit.web import app as web_app
-    rbac.create_role("paironly", "Pair only", sections={}, functions={"devices.paired": rbac.RW})
+    web_role = policy.load_policy()["devices"]["web_role"]
+    fns = {fn: lvl for fn, lvl in rbac.effective_permissions(web_role).items() if lvl}
+    fns["devices.paired"] = rbac.RW
+    rbac.create_role("paironly", "Pair only", sections={}, functions=fns)
     pairer = users.create_user("pw1", "paironly", password=OPS_PW)
     _set_sessions(admin_min_aal=2)
     tok1, _ = enterprise_seal.mint_test_session(pairer, aal=1)
     tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
-    assert web_app._approval_session_status(tok1)[0] is False
-    assert web_app._approval_session_status(tok2)[0] is True
+    s1, s2 = web_app._approval_session_status(tok1), web_app._approval_session_status(tok2)
+    assert (s1[0], s1[3]["aal"], s2[0], s2[3]["aal"]) == (True, 1, True, 2)
+    check = setup_helper._enterprise_approver_check
+    assert check({"user_id": pairer["id"], **s1[3]}) == {"approver": False}
+    assert check({"user_id": pairer["id"], **s2[3]}) == {"approver": True}

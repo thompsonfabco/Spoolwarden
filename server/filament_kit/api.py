@@ -2665,13 +2665,21 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
     async def auth_approver(request: Request):
         """For the web unit only (WEB_ONLY_PATHS; not the kit's own phone web app): whether the account that approved
         an MCP connector grant is still an active enterprise administrator (F-069). The web unit asks it before it
-        honours such a grant."""
+        honours such a grant; at the approval itself it sends the approval session's `aal` and `auth_method`, which
+        the root helper holds to the floor of an admin-class function write (`admin_min_aal`)."""
         device = getattr(request.state, "device", None)
         if not device or await run_in_threadpool(_device_kind, device, "web") != "web":
             return _err(403, "forbidden", "this route is for the web unit only")
         body = await _json(request)
         uid = body.get("user_id")
         approved_at = body.get("approved_at", 0)
+        ask: dict = {"user_id": uid}
+        if "aal" in body or "auth_method" in body:
+            aal, method = body.get("aal"), body.get("auth_method")
+            if (isinstance(aal, bool) or not isinstance(aal, int) or not isinstance(method, str)
+                    or len(method) > 64):
+                return JSONResponse({"approver": False})
+            ask.update({"aal": aal, "auth_method": method})
         if ("enterprise" not in on or not isinstance(uid, str) or not uid or len(uid) > 64
                 or isinstance(approved_at, bool) or not isinstance(approved_at, (int, float))):
             return JSONResponse({"approver": False})
@@ -2681,7 +2689,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         def _check() -> bool:
             # the account row is the helper's to read here (no session of that account): one boolean from it
             try:
-                reply = helper_client.call("enterprise_approver_check", {"user_id": uid})
+                reply = helper_client.call("enterprise_approver_check", ask)
             except helper_client.HelperRefused as exc:
                 if exc.status == 503:
                     raise

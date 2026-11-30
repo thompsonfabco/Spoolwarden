@@ -428,7 +428,7 @@ _SCHEMAS: dict[str, dict] = {
                            "action": _n_choice("auth", "list", "get", "groups", "create", "delete", "patch"),
                            "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
                            "filter": _n_raw(1024)},
-    "enterprise_approver_check": dict(_USER_REF),
+    "enterprise_approver_check": {**_USER_REF, "aal": _n_int, "auth_method": _n_text(64)},
     "enterprise_sso_status": {},
     "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
                                 "changes": _n_list(_n_obj, 500), "grant_ref": _n_raw(256)},
@@ -5574,12 +5574,17 @@ def _enterprise_scim_op(req: dict) -> dict:
 def _enterprise_approver_check(req: dict) -> dict:
     """For the kit server's web-unit approver check (F-069): whether one account is an active administrator. The
     account row is not the service's to read without that account's session (design 4.2); this answers one
-    boolean and nothing else."""
+    boolean and nothing else. With `aal` (the approval itself: the approval session's, with its `auth_method`) the
+    session must also meet the floor of an admin-class function write (`policy_eval.floor_ok`, `admin_min_aal`)."""
+    from .enterprise.auth import policy_eval
     uid = _text(req, "user_id", 128, word=True)
     with _store().read.helper() as tx:
         rec = _repos().users.get_by_id(tx, uid)
         pol = _pg_load_policy(tx)
     ok = bool(rec is not None and rec.active and _connector_approver_role(rec.role_id, pol))
+    if ok and req.get("aal") is not None:
+        who = {"kind": "user", "aal": req["aal"], "auth_method": str(req.get("auth_method") or "")}
+        ok = policy_eval.floor_ok(who, "admin_function", pol)
     return {"approver": ok}
 
 
