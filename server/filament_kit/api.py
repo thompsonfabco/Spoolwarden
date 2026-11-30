@@ -1865,7 +1865,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         from . import enterprise
         from .enterprise.auth.types import ClientContext
         from .setup_page import SetupPage
-        client_ip = SetupPage._effective_client_ip(request)
+        # the web unit's administrator sign-in for a connector carries the approving browser's address as one more
+        # vouched-for hop (`_web_unit_hop_address`; "" when the walk finds none, which every allow-list refuses)
+        hop = _web_unit_hop_address(request)
+        client_ip = hop if hop is not None else SetupPage._effective_client_ip(request)
         device_marker = enterprise.users.clean_device_marker(request.headers.get(enterprise.users.DEVICE_HEADER))
         net = enterprise.users.client_network(client_ip) if client_ip else ""
         return ClientContext(
