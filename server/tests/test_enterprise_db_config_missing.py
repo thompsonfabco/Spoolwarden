@@ -129,6 +129,8 @@ def test_enterprise_off_still_refuses_but_writes_no_event(no_db_xml):
         restore.default_live_conninfo("backup")
     assert err.value.reason == "config_missing"
     assert _spooled() == []
+    for source in ("root", "service"):            # no spool file, and no spool folder either
+        assert not audit_spool.spool_dir(source).exists(), audit_spool.spool_dir(source)
     assert no_db_xml == []
 
 

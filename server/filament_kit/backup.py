@@ -1305,6 +1305,8 @@ def _revoke_sessions() -> None:
     'schema-only'`), but a backup without a dump leaves the live database untouched, and every restore signs everyone
     out (storage design 11.1). Before the services start."""
     bio.remove_legacy_enterprise_sessions()
+    if "enterprise" not in _modules_here():
+        return                      # module off: nothing in the base install opens the store, data or not
     from .enterprise.store import conninfo
     if not bio.is_file(conninfo.database_xml_path()):
         return
@@ -1568,7 +1570,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 log.warning("restore: %s", e)
             except OSError:
                 pass
-        if rc == 0 and ent_dump is not None:
+        if rc == 0 and ent_dump is not None and "enterprise" in _modules_here():
             hub_stop_units: list[str] = []
             hub_start_units: list[str] = []
             if not _no_systemd():
