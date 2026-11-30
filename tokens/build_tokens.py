@@ -549,7 +549,7 @@ def generate_security_js(rows, strings):
                 continue
             if name in ("default", "min", "max", "off", "lowers"):
                 value = security_value(row, name)
-            elif name == "where":
+            elif name in ("where", "needs_module"):
                 value = row[name].split()
             elif name in SECURITY_TEXT_ATTRS and row[name] and row[name] not in strings:
                 value = None
@@ -572,7 +572,7 @@ def security_kt_literals(rows):
 
 def generate_security_kt(rows, strings):
     def col(name):
-        return sorted({row[name] for row in rows if row.get(name)})
+        return sorted({v for row in rows for v in row.get(name, "").split()})
     enums = [("SecurityKind", SECURITY_KINDS), ("SecurityGroup", col("group")), ("SecurityEffect", ("restart", "apply")),
              ("SecurityModule", col("needs_module"))]
     lines = [f"// {SECURITY_HEADER}", "package com.thompsonfabco.filamentkit.ui.settings", "",
@@ -580,11 +580,12 @@ def generate_security_kt(rows, strings):
     for name, values in enums:
         lines.append(f"internal enum class {name} {{ None, " + ", ".join(kt_enum_name(v) for v in values) + " }")
     lines += ["", "/** One row of the Security settings. A value that does not apply is null; lowersAt is 1 or 0 for an on/off row,",
-              " *  else the number that weakens protection, or -1 when any value but 0 does. A catalogue id is 0 while its key is not in en.json. */",
+              " *  else the number that weakens protection, or -1 when any value but 0 does. needsModule: the row shows while any",
+              " *  of these modules is on (empty: always). A catalogue id is 0 while its key is not in en.json. */",
               "internal class SecurityRow(",
               "    val id: SecurityId, val key: String, val kind: SecurityKind, val group: SecurityGroup,",
               "    val defaultOn: Boolean?, val defaultNumber: Int?, val min: Int?, val max: Int?, val off: Int?, val lowersAt: Int?,",
-              "    val label: Int, val explain: Int, val warn: Int, val effect: SecurityEffect, val needsModule: SecurityModule,",
+              "    val label: Int, val explain: Int, val warn: Int, val effect: SecurityEffect, val needsModule: List<SecurityModule>,",
               "    val enterprise: String, val hub: Boolean, val cli: Boolean, val web: Boolean, val app: Boolean,",
               ")", ""]
     lines.append("internal enum class SecurityId { " + ", ".join(kt_enum_name(r["id"]) for r in rows) + " }")
@@ -600,12 +601,14 @@ def generate_security_kt(rows, strings):
         lowers_at = "null" if lowers is None else "-1" if lowers == "nonzero" else str(int(lowers))
         where = row.get("where", "").split()
         default_on = security_value(row, "default") if row["kind"] == "bool" else None
+        modules = row.get("needs_module", "").split()
+        needs = "listOf(" + ", ".join(f"SecurityModule.{kt_enum_name(m)}" for m in modules) + ")" if modules else "emptyList()"
         lines.append(
             f"    SecurityRow(SecurityId.{kt_enum_name(row['id'])}, {json.dumps(row.get('key', ''))}, "
             f"SecurityKind.{kt_enum_name(row['kind'])}, SecurityGroup.{kt_enum_name(row['group'])}, "
             f"{'null' if default_on is None else str(default_on).lower()}, {num('default')}, "
             f"{num('min')}, {num('max')}, {num('off')}, {lowers_at}, {res('label')}, {res('explain')}, {res('warn')}, "
-            f"SecurityEffect.{kt_enum_name(row.get('effect', ''))}, SecurityModule.{kt_enum_name(row.get('needs_module', ''))}, "
+            f"SecurityEffect.{kt_enum_name(row.get('effect', ''))}, {needs}, "
             f"{json.dumps(row.get('enterprise', ''))}, "
             + ", ".join(str(i in where).lower() for i in SECURITY_INTERFACES) + "),")
     lines.append(")")

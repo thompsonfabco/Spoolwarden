@@ -78,7 +78,7 @@ def test_every_row_has_the_schema():
         assert r["kind"] in KINDS, r["id"]
         assert r["group"] in GROUPS, r["id"]
         assert r.get("effect", "none") in EFFECTS, r["id"]
-        assert r.get("needs_module", "web") in MODULES, r["id"]
+        assert set(r.get("needs_module", "web").split()) <= MODULES and r.get("needs_module") != "", r["id"]
         assert set(r["where"].split()) <= INTERFACES, r["id"]
         for name in ("label", "explain", "warn"):
             assert re.fullmatch(r"settings_(app_security|security|hub)_[a-z0-9_]+", r.get(name, "settings_security_x")), (r["id"], name)
@@ -233,7 +233,7 @@ def test_the_javascript_values_equal_the_table():
     for row, js in zip(rows(), generated):
         assert set(js) == set(row), row["id"]
         for name in row:
-            if name == "where":
+            if name in ("where", "needs_module"):
                 want = row[name].split()
             elif name in ("label", "explain", "warn"):
                 want = row[name] if row[name] in catalogue else None
@@ -244,7 +244,8 @@ def test_the_javascript_values_equal_the_table():
 
 def test_the_kotlin_values_equal_the_table():
     kt = (ROOT / "android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt").read_text(encoding="utf-8")
-    generated = [m.split(", ") for m in re.findall(r"^    SecurityRow\((.*)\),$", kt, re.M)]
+    # a listOf(...) holds ", " itself: it is read as one field
+    generated = [re.findall(r"listOf\([^)]*\)|[^,\s][^,]*", m) for m in re.findall(r"^    SecurityRow\((.*)\),$", kt, re.M)]
     catalogue = json.loads(STRINGS.read_text(encoding="utf-8"))
     assert len(generated) == len(rows())
 
@@ -262,4 +263,6 @@ def test_the_kotlin_values_equal_the_table():
         assert f[9] == ("null" if lowers is None else "-1" if lowers == "nonzero" else str(int(lowers))), (row["id"], f[9])
         for i, name in ((10, "label"), (11, "explain"), (12, "warn")):
             assert f[i] == (f"R.string.{row[name]}" if row.get(name) in catalogue else "0"), (row["id"], name)
+        modules = row.get("needs_module", "").split()
+        assert f[14] == ("listOf(" + ", ".join("SecurityModule." + m.capitalize() for m in modules) + ")" if modules else "emptyList()"), row["id"]
         assert f[16:] == [str(i in row["where"].split()).lower() for i in ("hub", "cli", "web", "app")], row["id"]

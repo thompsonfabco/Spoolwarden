@@ -35,10 +35,12 @@ and the **Web passphrase** group are now here; an old link to the Web passphrase
 
 Shown when **Web access** or **Remote access** is on in **Features**.
 
-- **Allow printer changes from the public address.** Off (the default): the web app at the public address shows
-  printers but cannot add, change or forget them. At home it always can.
-- **Web passphrase.** Approves Claude's connector on the web access sign-in page. **Set passphrase** or **Replace
-  passphrase**; at least 12 characters.
+- **Allow printer changes from the public address.** Shown only when **Web access** itself is on. Off (the default):
+  the web app at the public address shows printers but cannot add, change or forget them. At home it always can.
+- **Web passphrase.** Approves Claude's connector on the web access sign-in page. The row says whether a passphrase is
+  set. To set or replace it, type it in **New passphrase** and again in **New passphrase again** (at least 12
+  characters), then **Save** the group. Left empty, the passphrase stays as it is. With **Web access** off the row says
+  that the passphrase is used once it is on.
 
 ### Backups and updates
 
@@ -50,9 +52,9 @@ Shown when **Web access** or **Remote access** is on in **Features**.
 
 ### When the Hub has Enterprise
 
-Sign-in, roles, two-step sign-in, certificates and the activity log are set in the **Enterprise** tab, which links back
-to **Security**. The rows that Enterprise decides show its value, marked **Set by Enterprise policy**, and cannot be
-changed in **Security**.
+With the Enterprise feature on, **Security** ends with one line: sign-in, roles, two-step sign-in, certificates and the
+activity log are set in the **Enterprise** tab, with an **Open Enterprise** link to it. A link from the **Enterprise**
+tab back to **Security**, and showing the rows that Enterprise decides as read-only, come later.
 
 ## In the app (Android)
 
