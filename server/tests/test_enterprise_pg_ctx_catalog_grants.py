@@ -313,11 +313,23 @@ def test_auditor_floor_keeps_an_aal1_auditor_from_security_events(pg_role_conn):
             uid = _seed_user(cur, "auditor1", "aud")
             tok_aal1 = _seed_session(cur, uid, aal=1)
             tok_aal2 = _seed_session(cur, uid, aal=2)
+            uid_adm = _seed_user(cur, "boss", "administrator")
+            adm_aal1 = _seed_session(cur, uid_adm, aal=1)
+            adm_aal2 = _seed_session(cur, uid_adm, aal=2)
             _seed_security_event(cur)
 
     svc_r = pg_role_conn("sw_service_r")
     with svc_r.transaction():
         with svc_r.cursor() as cur:
+            # an administrator is held to the auditor floor too (admin_min_aal is 1 here, so it is an admin at aal 1)
+            q = "SELECT ctx.is_admin(), ctx.at_least('auditor', NULL), (SELECT count(*) FROM v_auditor.event)"
+            cur.execute("SELECT ctx.begin_user(%s)", (adm_aal1,))
+            cur.execute(q)
+            assert cur.fetchone() == (True, False, 0)
+            cur.execute("SELECT ctx.begin_user(%s)", (adm_aal2,))
+            cur.execute(q)
+            row = cur.fetchone()
+            assert row[:2] == (True, True) and row[2] >= 1
             cur.execute("SELECT aal FROM ctx.begin_user(%s)", (tok_aal1,))
             assert cur.fetchone() == (1,)
             cur.execute("SELECT ctx.at_least('auditor', NULL)")
@@ -435,6 +447,100 @@ def test_rls_gate_finds_one_missing_or_one_added_policy(pg_role_conn):
 
 
 # ---------------------------------------------------------------- role raises and the mint's own refusal
+
+
+def test_an_owner_or_helper_role_change_ends_the_accounts_sessions(pg_role_conn):
+    """identity.trg_user_role_ends_sessions takes the account's mint lock as sw_mint (its owner), so the owner (restore's
+    never-wider step) and the helper may change a role or deactivate, and the sessions end; the owner still holds no
+    advisory lock of its own."""
+    owner = pg_role_conn("sw_owner")
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_policy(cur)
+            uid = _seed_user(cur, "changing", "operator")
+            cur.execute(
+                "SELECT pg_catalog.pg_get_userbyid(p.proowner), p.prosecdef, "
+                "       pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') "
+                "  FROM pg_catalog.pg_proc p WHERE p.oid = 'identity.trg_user_role_ends_sessions()'::regprocedure"
+            )
+            assert cur.fetchone() == ("sw_mint", True, False)
+
+    def sessions_after(conn, stmt: str) -> int:
+        with owner.transaction():
+            with owner.cursor() as cur:
+                _seed_session(cur, uid)
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(stmt, (uid,))
+                assert cur.rowcount == 1
+        with owner.transaction():
+            with owner.cursor() as cur:
+                cur.execute("SELECT count(*) FROM auth.session WHERE user_id = %s", (uid,))
+                return int(cur.fetchone()[0])
+
+    assert sessions_after(owner, "UPDATE identity.app_user SET role_id = 'viewer' WHERE id = %s") == 0
+    helper = pg_role_conn("sw_helper_w")
+    assert sessions_after(helper, "UPDATE identity.app_user SET role_id = 'operator' WHERE id = %s") == 0
+    assert sessions_after(owner, "UPDATE identity.app_user SET active = false WHERE id = %s") == 0
+    assert _refused(owner, "SELECT pg_catalog.pg_advisory_xact_lock(1::bigint)") == "42501"
+
+
+def test_notify_is_bounded_and_its_function_form_closed(pg_role_conn, pg_cluster, tmp_path):
+    """NOTIFY takes no privilege: the cluster configuration bounds its queue (max_notify_queue_pages, PostgreSQL 17+),
+    and pg_notify / pg_logical_emit_message are closed to login roles. A listener that never reads fills the bounded
+    queue in about 8 MB, then NOTIFY is refused."""
+    import sys
+
+    from filament_kit.enterprise.store import cluster as pg_conf
+    import fk_pg
+
+    for role in _LOGIN_ROLES:
+        conn = pg_role_conn(role)
+        assert _refused(conn, "SELECT pg_catalog.pg_notify('c', 'x')") == "42501", role
+        assert _refused(conn, "SELECT pg_catalog.pg_logical_emit_message(false, 'p', 'x')") == "42501", role
+
+    assert "max_notify_queue_pages" not in pg_conf.render_cluster_conf(major=16)
+    for major in (17, 18):
+        assert "max_notify_queue_pages = 1024" in pg_conf.render_cluster_conf(major=major)
+
+    if pg_cluster.major < 17 or sys.platform.startswith("win") or pg_cluster.run_as:
+        pytest.skip("the queue bound needs PostgreSQL 17+ run as this user on Linux")
+    import psycopg
+
+    data_dir = tmp_path / "pgdata"
+    sock = Path(__import__("tempfile").mkdtemp(prefix="fkpg-nq-"))
+    fk_pg._run_pg_cmd(
+        [str(fk_pg._exe(pg_cluster.bin_dir, "initdb")), "-D", str(data_dir), "-U", "postgres", "--auth=trust",
+         "--no-sync", "-E", "UTF8", "--locale=C"],
+        timeout=60, check=True,
+    )
+    conf = data_dir / "postgresql.conf"
+    port = fk_pg._free_port()
+    since = [f"{k} = {v}" for k, v, first in pg_conf.CLUSTER_CONFIG_SINCE if pg_cluster.major >= first]
+    with conf.open("a", encoding="utf-8") as fh:
+        fh.write(chr(10).join(["", f"port = {port}", "listen_addresses = ''", f"unix_socket_directories = '{sock}'",
+                            "fsync = off", *since, ""]))
+    nq = fk_pg.PgCluster(socket_dir=sock, port=port, bin_dir=pg_cluster.bin_dir, major=pg_cluster.major,
+                         log_path=tmp_path / "nq.log", data_dir=data_dir)
+    nq = fk_pg._start_on_a_free_port(nq, conf)
+    try:
+        listener = psycopg.connect(nq.conninfo(), autocommit=True)
+        listener.execute("LISTEN fill")
+        listener.autocommit = False
+        listener.execute("SELECT 1")                  # stays in a transaction: it never takes a notification
+        sender = psycopg.connect(nq.conninfo(), autocommit=True)
+        payload = "x" * 7000
+        sent = 0
+        with pytest.raises(psycopg.Error, match="queue"):
+            for sent in range(1, 4001):
+                sender.execute(f"NOTIFY fill, '{payload}'")
+        assert sent < 2000, sent                      # bounded near 1024 pages of 8 kB, far below the 8 GB default
+        listener.close()
+        sender.close()
+    finally:
+        nq.stop(mode="immediate", timeout=15)
+        import shutil
+        shutil.rmtree(sock, ignore_errors=True)
 
 
 def test_role_grant_insert_and_delete_end_sessions_only_on_a_raise(pg_role_conn):

@@ -84,6 +84,12 @@ CLUSTER_CONFIG_TABLE: tuple[tuple[str, str], ...] = (
     ("log_line_prefix", "'%m [%p] %q%u@%d '"),
     ("autovacuum_naptime", "'30s'"),
 )
+# Settings a PostgreSQL major only knows from a release on: (name, value, first major). max_notify_queue_pages bounds
+# the LISTEN/NOTIFY queue on disk (8 GB by default) to 8 MB: NOTIFY needs no privilege, the kit never uses it, and a
+# login role could otherwise fill the disk with it. PostgreSQL 16 has no such bound.
+CLUSTER_CONFIG_SINCE: tuple[tuple[str, str, int], ...] = (
+    ("max_notify_queue_pages", "1024", 17),
+)
 
 _PG_HBA_TEXT = (
     "# Managed by Spoolwarden (modules apply); local edits are overwritten and audited.\n"
@@ -185,8 +191,9 @@ def _call_run(
         return subprocess.CompletedProcess(cmd, 0, stdout=res if isinstance(res, str) else "", stderr="")
 
 
-def render_cluster_conf(socket_dir: Path | str = SOCKET_DIR) -> str:
-    """Render conf.d/50-spoolwarden.conf from CLUSTER_CONFIG_TABLE."""
+def render_cluster_conf(socket_dir: Path | str = SOCKET_DIR, *, major: int | None = None) -> str:
+    """Render conf.d/50-spoolwarden.conf from CLUSTER_CONFIG_TABLE, and the CLUSTER_CONFIG_SINCE settings `major`
+    knows (all of them when `major` is None)."""
     sock_str = Path(socket_dir).as_posix()
     lines = ["# Managed by Spoolwarden (modules apply); local edits are overwritten and audited."]
     for key, value in CLUSTER_CONFIG_TABLE:
@@ -194,6 +201,9 @@ def render_cluster_conf(socket_dir: Path | str = SOCKET_DIR) -> str:
             safe_sock = sock_str.replace("'", "''")
             lines.append(f"{key} = '{safe_sock}'")
         else:
+            lines.append(f"{key} = {value}")
+    for key, value, since in CLUSTER_CONFIG_SINCE:
+        if major is None or int(major) >= since:
             lines.append(f"{key} = {value}")
     return "\n".join(lines) + "\n"
 
@@ -655,7 +665,7 @@ def _write_managed_pg_file(path: Path, data: bytes) -> None:
 def _managed_files(major: int, *, root: Path = Path("/"), socket_dir: Path | str = SOCKET_DIR) -> tuple[tuple[str, Path, bytes], ...]:
     base = cluster_etc_dir(major, root=root)
     return (
-        (f"conf.d/{CONF_DROPIN_NAME}", base / "conf.d" / CONF_DROPIN_NAME, render_cluster_conf(socket_dir).encode("utf-8")),
+        (f"conf.d/{CONF_DROPIN_NAME}", base / "conf.d" / CONF_DROPIN_NAME, render_cluster_conf(socket_dir, major=major).encode("utf-8")),
         ("pg_hba.conf", base / "pg_hba.conf", render_pg_hba().encode("utf-8")),
         ("pg_ident.conf", base / "pg_ident.conf", render_pg_ident().encode("utf-8")),
     )
