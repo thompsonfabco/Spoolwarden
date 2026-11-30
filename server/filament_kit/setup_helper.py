@@ -4058,6 +4058,12 @@ def _enterprise_factor_verify(req: dict) -> dict:
             account = _helper_account_ref(rtx, user) if user is not None else None
             pol = _pg_load_policy(rtx)
         if user is None or not user.active or user.source != "local":
+            # an account it cannot verify costs the provider's own work, as a wrong proof does (the built-in password
+            # check's dummy hash is the same rule): its outcome is never used, the answer is the wrong-proof refusal
+            try:
+                prov.verify(_helper_pending(pending_ref.strip(), None, client), None, proof, pol, client)
+            except Exception:  # noqa: BLE001 - timing work only
+                pass
             raise Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
         if not prov.applicable(account, pol, client):
             raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable",

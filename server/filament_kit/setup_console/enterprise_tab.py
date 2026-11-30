@@ -809,7 +809,23 @@ def routes(page) -> list[tuple]:
         def _revoke(tx):
             sessions.revoke_user_sessions(uid, tx=tx)
             if hasattr(users, "clear_user_fails"):
-                users.clear_user_fails(uid, tx=tx)
+                if tx is not None:
+                    users.clear_user_fails(uid, tx=tx)
+                    return
+                # a signed-in Enterprise user: the unlock runs in that user's own transaction, as its rows allow
+                import hashlib
+                from ..enterprise import store as ent_store
+                from ..enterprise.store.errors import PermissionDenied
+                tok = request.cookies.get(SESSION_COOKIE) or ""
+                try:
+                    with ent_store.get("service").write.user(hashlib.sha256(tok.encode("utf-8")).digest()) as (
+                        utx, _row,
+                    ):
+                        users.clear_user_fails(uid, tx=utx)
+                except PermissionDenied:
+                    # the database lets only an administrator clear lockout counters: the password is changed, the
+                    # account stays locked until an administrator (or root) unlocks it
+                    log.warning("enterprise user %s: password changed; unlock refused for this caller's role", uid)
 
         await page.code_tx(request, _revoke)
         _emit("enterprise.user_changed", {"type": "hub", "id": uid}, {"target": uid, "action": "password_changed", "role": ""})
@@ -3349,7 +3365,9 @@ def _auth_endpoints(page) -> list[tuple]:
             )
             return signin.continue_step(pending_ref, provider_id, proof, ctx)
 
-        outcome = await _gated(request, pkce_params, _run, pending_ref=pending_ref)
+        # a first factor on a sign-in begun without a name waits in the gate of the account its proof names
+        typed = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
+        outcome = await _gated(request, pkce_params, _run, username=typed, pending_ref=pending_ref)
         if outcome is None:
             return _gate_full_reply(_LOGIN_REFUSED)
         return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)

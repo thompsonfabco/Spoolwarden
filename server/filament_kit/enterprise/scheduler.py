@@ -413,6 +413,8 @@ def ldap_sync_check(pol: dict, *, credential: dict | None = None) -> list[tuple[
             log.warning("Scheduled LDAP sync: %s belongs to another directory; not checked", user.get("username"))
             _sync_event(user, "ldap_sync_other_directory")
             continue
+        # an account keyed on its entry's stable id (ldap.id_attribute) follows that id, wherever the entry now sits
+        subject = str(user.get("subject") or "")
         try:
             status = ldap_auth.sync_user_status(
                 user["username"],
@@ -420,6 +422,7 @@ def ldap_sync_check(pol: dict, *, credential: dict | None = None) -> list[tuple[
                 bind_pw=bind_pw,
                 ca_pem=ca_pem,
                 user_dn=user_dn,
+                entry_id=subject if ldap_auth.is_entry_id(subject, ldap_cfg) else "",
             )
         except Exception as exc:  # noqa: BLE001 - a failed check keeps the account as it is (F-070)
             log.warning("Scheduled LDAP sync could not check %s (%s); account kept", user.get("username"), exc)

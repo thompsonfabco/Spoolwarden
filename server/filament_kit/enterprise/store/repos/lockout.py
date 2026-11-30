@@ -75,7 +75,18 @@ def marker_delete_prefix(tx: Tx, prefix: str) -> int:
 
 def attempt_clear(tx: Tx, keys: list[str], prefixes: list[str] | None = None) -> int:
     """Delete one account's attempt counters, by exact key or account-scoped prefix, via api.attempt_clear
-    (administrator context only). Handle: W."""
+    (administrator context only), or directly as helper_w (root's unlock). Handle: W / HW."""
+    if _is_helper_writer(tx):
+        removed = 0
+        if keys:
+            tx.cur.execute("DELETE FROM auth.attempt_counter WHERE key = ANY (%s::text[])", (list(keys),))
+            removed += int(tx.cur.rowcount)
+        for prefix in prefixes or []:
+            if not prefix:
+                raise ValueError("prefix must not be empty")
+            tx.cur.execute("DELETE FROM auth.attempt_counter WHERE starts_with(key, %s)", (prefix,))
+            removed += int(tx.cur.rowcount)
+        return removed
     tx.cur.execute(
         "SELECT api.attempt_clear(%s::text[], %s::text[])",
         (list(keys), list(prefixes or [])),
@@ -91,3 +102,17 @@ def clear_all_counters(tx: Tx) -> int:
     tx.cur.execute("DELETE FROM auth.network_marker")
     removed += int(tx.cur.rowcount)
     return removed
+
+
+def caller_context(tx: Tx) -> tuple[str, str, str]:
+    """The context `tx` was opened in, as the database holds it: (kind, task, user id), "" where none. Handle: R / W."""
+    tx.cur.execute("SELECT ctx.kind(), ctx.task(), ctx.user_id()")
+    row = tx.cur.fetchone()
+    if row is None:
+        return "", "", ""
+    return str(row[0] or ""), str(row[1] or ""), str(row[2] or "")
+
+
+def is_helper_writer(tx: Tx) -> bool:
+    """True when `tx` runs as helper_w (root's helper write handle), never the service's own roles."""
+    return _is_helper_writer(tx)

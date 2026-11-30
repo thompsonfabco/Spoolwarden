@@ -72,7 +72,8 @@ class _FakeStore:
                 store.opened.append(("write", "setup_code", bytes(grant_hash)))
                 if bytes(grant_hash) not in store.valid:
                     raise PermissionDenied("setup code grant rejected by ctx.begin_setup_code")
-                tx = SimpleNamespace(kind="setup_code", read_only=False)
+                tx = SimpleNamespace(kind="setup_code", context_kind="setup_code", read_only=False, events=[])
+                tx.event = lambda kind, subject, actor, data=None, **kw: tx.events.append((kind, dict(data or {})))
                 store.txs.append(tx)
                 yield tx
 
@@ -252,6 +253,8 @@ def test_users_password_clears_lockout_counters_in_the_same_transaction(env):
     assert keys == [f"acct:{UID}", UID]                   # no account record in this store: no name or DN key
     assert prefixes == [f"adm_fail:{UID}:"]
     assert env.store.other_handles() == []                # no signin or maintenance handle opened beside it
+    # the unlock is recorded once, in that same transaction
+    assert [(k, d["action"], d["target"]) for k, d in tx.events] == [("enterprise.user_changed", "unlock", UID)]
 
 
 @pytest.mark.parametrize("name,path,extra,helper_op,db_calls", CHANGE_ROUTES, ids=[r[0] for r in CHANGE_ROUTES])
