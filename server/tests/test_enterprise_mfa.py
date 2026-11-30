@@ -6,7 +6,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, events, pairing, setup_helper, setup_page
+from filament_kit import audit_read, config, events, pairing, setup_helper, setup_page
 from filament_kit.enterprise import mfa, policy, root_mfa, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store
@@ -225,7 +225,9 @@ def test_two_step_mfa_verify_route():
         json={"mfa_token": mfa_token1, "code": wrong},
     )
     assert r_bad.status_code == 401
-    stored_kinds = {ev["kind"] for ev in events.read(limit=200)["events"]}
+    # security kinds come back only to a read that is allowed them (F-076)
+    admin_audit = audit_read.decide({"role": "administrator"})
+    stored_kinds = {ev["kind"] for ev in events.read(limit=200, audit=admin_audit)["events"]}
     assert "auth.mfa_failed" in stored_kinds
 
     # Re-issue challenge and verify with unused recovery code -> __Host-fk_session cookie
