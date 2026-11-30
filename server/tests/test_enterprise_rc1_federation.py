@@ -1,8 +1,8 @@
 """Federation, revocation and address findings (RF-005, 007, 008, 009, 011, 022, 035, 036, 037, 038;
 RF-070 items 4 and 5). Each test is the reviewer's proof or stated failing test, run against the real engine, helper
 and PostgreSQL store. Each refusal test fails on the reviewed tree for the reason the finding gives; the tests that
-show the legitimate path still works (the victim's own sign-in, an unrevoked code, a role change after a mint) pass
-on both trees.
+show the legitimate path still works (the victim's own sign-in, an unrevoked code, a role change after a mint) are
+controls.
 """
 from __future__ import annotations
 
@@ -555,7 +555,7 @@ def test_rf007_module_off_never_reads_the_policy_for_an_address(tmp_path, monkey
     config.save({"placement": {"box_count": 2}, "modules": {}})
     calls: list[str] = []
     monkeypatch.setattr(policy, "load_policy", lambda *a, **k: calls.append("load_policy") or {})
-    monkeypatch.setattr(policy, "network_policy", lambda *a, **k: calls.append("network_policy") or {})
+    monkeypatch.setattr(policy, "network_policy", lambda *a, **k: calls.append("network_policy") or {}, raising=False)
     from filament_kit.enterprise import store as ent_store
     monkeypatch.setattr(ent_store, "get", lambda *a, **k: calls.append("store") or None)
     assert setup_page.SetupPage._client_key(_req("192.168.1.9", x_forwarded_for="203.0.113.50")) == "192.168.1.9"
@@ -572,7 +572,9 @@ def test_rf007_a_read_failure_never_empties_the_proxy_list(tmp_path, monkeypatch
     def ok(*a, **k):
         reads.append(1)
         return good
-    monkeypatch.setattr(policy, "network_policy", ok)
+    monkeypatch.setattr(policy, "network_policy", ok, raising=False)
+    monkeypatch.setattr(policy, "load_policy",
+                        lambda *a, **k: reads.append(1) or {"network": {"trusted_proxies": ["10.0.0.0/8"]}})
     req = _req("10.0.0.5", x_forwarded_for="203.0.113.50")
     assert setup_page.SetupPage._effective_client_ip(req) == "203.0.113.50"
     assert setup_page.SetupPage._effective_client_ip(req) == "203.0.113.50"
@@ -580,7 +582,8 @@ def test_rf007_a_read_failure_never_empties_the_proxy_list(tmp_path, monkeypatch
 
     def down(*a, **k):
         raise StoreUnavailable("down")
-    monkeypatch.setattr(policy, "network_policy", down)
+    monkeypatch.setattr(policy, "network_policy", down, raising=False)
+    monkeypatch.setattr(policy, "load_policy", down)
     setup_page._proxy_cache["until"] = 0.0
     assert setup_page.SetupPage._effective_client_ip(req) == "203.0.113.50"   # the last good list holds
     setup_page._proxy_cache.update({"until": 0.0, "nets": None, "last": None})
