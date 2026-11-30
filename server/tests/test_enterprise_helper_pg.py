@@ -670,12 +670,13 @@ def test_rf040_builtin_factors_are_checked_by_their_providers(pg_helper_env, mon
     ref = secrets.token_urlsafe(24)
     assert _call("enterprise_factor_verify", pending_ref=ref, provider="password", username="carol",
                  proof={"password": USER_PW})["ok"] is True
-    assert _call("enterprise_factor_verify", pending_ref=ref, provider="totp",
+    # the kit also names the account (user_id); the helper only checks it against the proof's
+    assert _call("enterprise_factor_verify", pending_ref=ref, provider="totp", user_id=uid,
                  proof={"code": mfa.totp_code(secret)})["ok"] is True
     ref2 = secrets.token_urlsafe(24)
     assert _call("enterprise_factor_verify", pending_ref=ref2, provider="password", username="carol",
                  proof={"password": USER_PW})["ok"] is True
-    assert _call("enterprise_factor_verify", pending_ref=ref2, provider="recovery",
+    assert _call("enterprise_factor_verify", pending_ref=ref2, provider="recovery", user_id=uid,
                  proof={"code": codes[0]})["ok"] is True
     assert calls == ["password", "totp", "password", "recovery"], calls
 

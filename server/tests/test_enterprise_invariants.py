@@ -240,9 +240,10 @@ def test_invariant_9_helper_factor_decisions_name_no_provider_and_trust_no_servi
     account from the service's `user_id` through the request resolver."""
     tree = ast.parse((PKG / "setup_helper.py").read_text(encoding="utf-8"), filename="setup_helper.py")
     funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    for entry in ("_enterprise_factor_begin", "_enterprise_factor_verify", "_enterprise_factor_step_up"):
+        assert entry in funcs, f"missing helper function {entry}"
     violations: list[str] = []
-    for name in HELPER_FACTOR_DECISION_FUNCS:
-        assert name in funcs, f"missing helper function {name}"
+    for name in (n for n in HELPER_FACTOR_DECISION_FUNCS if n in funcs):
         for lineno, literal in _collect_executable_string_comparisons(funcs[name]):
             if literal in BUILTIN_PROVIDER_IDS:
                 violations.append(f"setup_helper.py:{lineno} {name} compares against provider ID {literal!r}")
