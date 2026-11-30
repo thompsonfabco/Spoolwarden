@@ -1527,6 +1527,7 @@ CREATE INDEX event_id_ix ON audit.event (id);
 CREATE INDEX event_kind_id_ix ON audit.event (kind, id);
 CREATE INDEX event_subject_ix ON audit.event (subject_type, subject_id, id);
 CREATE INDEX event_security_id_ix ON audit.event (id) WHERE security;
+CREATE INDEX event_open_id_ix ON audit.event (id) WHERE NOT security;
 CREATE INDEX event_at_brin ON audit.event USING brin (at);
 CREATE INDEX event_actor_user_ix ON audit.event (actor_user_id, id) WHERE actor_user_id IS NOT NULL;
 CREATE INDEX service_account_use_sa_at_ix ON identity.service_account_use (service_account_id, at);

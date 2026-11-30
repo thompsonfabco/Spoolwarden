@@ -179,6 +179,15 @@ def _resolve_relation(tx: Tx, base_schema: str, table: str, *, prefer_auditor: b
     return base_schema, table
 
 
+def _event_relation(tx: Tx) -> tuple[str, str]:
+    """Where the events are read: a role with no direct grant (the service's feeds: Hub, Kit API, phone web app,
+    EventsLoop) reads `v_auditor.event` when the context is at auditor level and `v_self.event` (non-security events)
+    otherwise, never another view; only the root helper's and owner's direct readers use `audit.event` itself."""
+    if _has_direct_select(tx, "audit.event"):
+        return "audit", "event"
+    return ("v_auditor", "event") if _is_auditor_context(tx) else ("v_self", "event")
+
+
 def _relation_columns(tx: Tx, schema: str, table: str) -> set[str]:
     tx.cur.execute(
         "SELECT a.attname "
@@ -340,13 +349,13 @@ def read(
     limit: int = 200,
     order: Literal["asc", "desc"] = "asc",
 ) -> list[EventRecord]:
-    """Read events from `audit.event` (or its active RLS view for service_r)."""
+    """Read events from the relation `_event_relation` names for this context."""
     from psycopg import sql
 
     if order not in ("asc", "desc"):
         raise ValueError("order must be 'asc' or 'desc'")
     limit = max(int(limit), 1)
-    schema, table = _resolve_relation(tx, "audit", "event")
+    schema, table = _event_relation(tx)
     cols = _relation_columns(tx, schema, table)
     select_list = _event_select_exprs(cols)
 
@@ -395,7 +404,7 @@ def get_by_id(tx: Tx, event_id: int) -> EventRecord | None:
     """Return one event by id, or None if not found or not visible in this context."""
     from psycopg import sql
 
-    schema, table = _resolve_relation(tx, "audit", "event")
+    schema, table = _event_relation(tx)
     cols = _relation_columns(tx, schema, table)
     select_list = _event_select_exprs(cols)
     stmt = (
@@ -414,7 +423,7 @@ def oldest_id(tx: Tx) -> int:
     """Return the lowest event id currently stored, or 0 when empty."""
     from psycopg import sql
 
-    schema, table = _resolve_relation(tx, "audit", "event")
+    schema, table = _event_relation(tx)
     stmt = sql.SQL("SELECT min(id) FROM ") + sql.Identifier(schema, table)
     tx.cur.execute(stmt)
     row = tx.cur.fetchone()
