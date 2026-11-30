@@ -73,6 +73,17 @@ def marker_delete_prefix(tx: Tx, prefix: str) -> int:
     return int(row[0]) if row else 0
 
 
+def attempt_clear(tx: Tx, keys: list[str], prefixes: list[str] | None = None) -> int:
+    """Delete one account's attempt counters, by exact key or account-scoped prefix, via api.attempt_clear
+    (administrator context only). Handle: W."""
+    tx.cur.execute(
+        "SELECT api.attempt_clear(%s::text[], %s::text[])",
+        (list(keys), list(prefixes or [])),
+    )
+    row = tx.cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
 def clear_all_counters(tx: Tx) -> int:
     """Delete all attempt counters and network markers (emergency-unlock). Handle: HW."""
     tx.cur.execute("DELETE FROM auth.attempt_counter")

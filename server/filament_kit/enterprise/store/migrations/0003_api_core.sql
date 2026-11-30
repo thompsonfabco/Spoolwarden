@@ -1150,6 +1150,47 @@ BEGIN
 END
 $$;
 
+-- An administrator's unlock of one account (the Setup Console password reset): its counters, named exactly or by an
+-- account-scoped prefix, go with their attempts (ON DELETE CASCADE). Never every counter: that stays the helper's.
+CREATE FUNCTION api.attempt_clear(p_keys text[], p_prefixes text[])
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_rows integer := 0;
+  v_n integer;
+  v_p text;
+BEGIN
+  IF NOT coalesce((SELECT ctx.is_admin()), false) THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+
+  IF coalesce(cardinality(p_keys), 0) > 16 OR coalesce(cardinality(p_prefixes), 0) > 16
+     OR EXISTS (SELECT 1 FROM unnest(coalesce(p_keys, '{}'::text[])) k
+                 WHERE k IS NULL OR length(k) NOT BETWEEN 1 AND 300)
+     OR EXISTS (SELECT 1 FROM unnest(coalesce(p_prefixes, '{}'::text[])) p
+                 WHERE p IS NULL OR length(p) NOT BETWEEN 8 AND 300) THEN
+    RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+
+  IF coalesce(cardinality(p_keys), 0) > 0 THEN
+    DELETE FROM auth.attempt_counter c WHERE c.key = ANY (p_keys);
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_rows := v_rows + v_n;
+  END IF;
+
+  FOREACH v_p IN ARRAY coalesce(p_prefixes, '{}'::text[]) LOOP
+    DELETE FROM auth.attempt_counter c WHERE starts_with(c.key, v_p);
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_rows := v_rows + v_n;
+  END LOOP;
+
+  RETURN v_rows;
+END
+$$;
+
 -- -------------------------------------------------------------------------
 -- SAML & OIDC flows and replay claims
 -- -------------------------------------------------------------------------
@@ -2006,6 +2047,7 @@ GRANT EXECUTE ON FUNCTION
   api.marker_set(text, timestamptz),
   api.marker_live(text),
   api.marker_delete_prefix(text),
+  api.attempt_clear(text[], text[]),
   api.saml_request_put(text, text, text, integer),
   api.saml_request_take(text),
   api.saml_assertion_claim(text, timestamptz),
