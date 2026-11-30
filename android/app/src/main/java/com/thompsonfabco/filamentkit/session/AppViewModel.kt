@@ -266,21 +266,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Settings → Forget server: the Hub revokes this phone's token first (best effort), then this phone forgets it. */
+    private val forgetGate = ForgetGate()
+
+    /** True while Forget server runs (it may wait for the Hub); a second Forget meanwhile does nothing. */
+    val forgetting: StateFlow<Boolean> = forgetGate.busy
+
+    /**
+     * Settings → Forget server: the Hub revokes this phone's token first (best effort), then this phone forgets it. A
+     * 401 for that token from then on is ignored, so a call in flight cannot write the old Hub back after the clear.
+     */
     fun forget(then: () -> Unit) {
         viewModelScope.launch {
-            forgetHub(
-                revoke = { session.api.value?.let { revokeOnHub(it, session.baseUrl()) } },
-                clearLocal = {
-                    // nothing of the old Hub stays: the watching service stops with it
-                    alertsStore.setOn(false)
-                    AlertsLauncher.stop(getApplication())
-                    alerts.clear()
-                    settings.clear()
-                    router.clear()
-                    then()
-                },
-            )
+            forgetGate.run {
+                forgetHub(
+                    revoke = {
+                        session.api.value?.let {
+                            router.ignoreToken(router.currentToken?.invoke())
+                            revokeOnHub(it, session.baseUrl())
+                        }
+                    },
+                    clearLocal = {
+                        // nothing of the old Hub stays: the watching service stops with it
+                        alertsStore.setOn(false)
+                        AlertsLauncher.stop(getApplication())
+                        alerts.clear()
+                        settings.clear()
+                        router.clear()
+                        then()
+                    },
+                )
+            }
         }
     }
 }

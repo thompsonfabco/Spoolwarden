@@ -40,7 +40,8 @@ import com.thompsonfabco.filamentkit.ui.theme.SpoolwardenTheme
 /**
  * Hub connection (05-android-app 12.3): the connection state, the Hub's fields, the Hub page, pairing again, the
  * fingerprint check and forgetting the Hub. [setupUrl] gives the Hub page's address at the moment it is opened (the
- * host the app reaches it on now). [onPairAgain] opens pairing; [onForget] clears the pairing and opens it too.
+ * host the app reaches it on now). [onPairAgain] opens pairing; [onForget] clears the pairing and opens it too. Forget
+ * waits for the Hub (up to `UNPAIR_TIMEOUT_S`): from the confirm on, its button is busy and does nothing.
  */
 @Composable
 internal fun HubSettings(
@@ -57,6 +58,7 @@ internal fun HubSettings(
 ) {
     val space = SpoolwardenTheme.space
     var confirmForget by remember { mutableStateOf(false) }
+    var forgetting by remember { mutableStateOf(false) }
     var confirmSkip by remember { mutableStateOf(false) }
     var openProblem by remember { mutableStateOf<Int?>(null) }
     val links = LocalUriHandler.current
@@ -109,7 +111,7 @@ internal fun HubSettings(
             SettingsDivider()
             SwButton(
                 stringResource(R.string.settings_hub_forget), { confirmForget = true },
-                Modifier.fillMaxWidth().focusRequester(forgetButton), kind = SwButtonKind.Destructive,
+                Modifier.fillMaxWidth().focusRequester(forgetButton), kind = SwButtonKind.Destructive, busy = forgetting,
             )
         }
     }
@@ -130,7 +132,7 @@ internal fun HubSettings(
             title = stringResource(R.string.settings_hub_forget_title, hub.name),
             onClose = { confirmForget = false },
             confirm = SwDialogButton(
-                stringResource(R.string.common_forget), { confirmForget = false; onForget() }, kind = SwButtonKind.DestructiveFilled,
+                stringResource(R.string.common_forget), { confirmForget = false; forgetting = true; onForget() }, kind = SwButtonKind.DestructiveFilled,
             ),
             cancel = SwAction(stringResource(R.string.common_cancel)) { confirmForget = false },
             returnFocusTo = forgetButton,
