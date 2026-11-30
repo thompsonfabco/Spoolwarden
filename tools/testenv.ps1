@@ -1,6 +1,6 @@
 # The test recipe on Windows, where the PC sync's DPAPI and file lock are real: the same idea as tools/testenv.sh.
 #
-#   powershell -ExecutionPolicy Bypass -File tools\testenv.ps1 [-Only pc-sync,server] [-Workers auto]
+#   powershell -ExecutionPolicy Bypass -File tools\testenv.ps1 [-Only pc-sync,server] [-Workers auto] [-AuditWorkers 8]
 #
 # The default is pc-sync, which is what Windows proves and what the Windows workflows run. The server runs on Linux; it can be added
 # with -Only pc-sync,server, where its golden build needs the Python CI uses (3.12). -Only tests runs the design checks of the
