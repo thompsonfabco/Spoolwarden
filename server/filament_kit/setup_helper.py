@@ -394,7 +394,7 @@ _SCHEMAS: dict[str, dict] = {
                            "overrides": _n_obj},
     "enterprise_secret_set": {"name": _n_secret_name, "value": _n_raw(), "delete": _n_flag},
     "enterprise_factor_begin": {"pending_ref": _n_raw(256), "provider": _n_text(64),
-                                "username": _n_text(128), "client_ip": _n_text(128)},
+                                "username": _n_text(128), "user_id": _n_text(128), "client_ip": _n_text(128)},
     "enterprise_factor_verify": {"pending_ref": _n_raw(256), "provider": _n_text(64), "proof": _n_obj,
                                  "username": _n_text(128), "user_id": _n_text(128), "client_ip": _n_text(128)},
     "enterprise_session_create_local": {"pending_ref": _n_raw(256), "kind": _n_choice("browser", "client"),

@@ -489,10 +489,11 @@ def test_enrol_code_issue_b04_subset_enforcement_and_enrolment(pg_helper_env):
                    proof={"code": mfa.totp_code(secret)})
     assert r_conf["ok"] is True and r_conf["credential"]["id"] == r_begin["credential_id"], r_conf
 
-    # Revocation: trusted-browser token is always refused
+    # Revocation: trusted-browser token is always refused; under multi-user login (on here) it is no login at all,
+    # the answer every op gives it (401, the page forgets the token: test_f006_trusted_computer_token_is_refused_...)
     r_trust_rev = _call("enterprise_factor_revoke", tok=v_sess["token"], code=trusted.PREFIX + "abc",
                         user_id=viewer_id, credential_id=r_begin["credential_id"])
-    assert r_trust_rev["ok"] is False and r_trust_rev["status"] == 403
+    assert r_trust_rev["ok"] is False and r_trust_rev["status"] == 401 and r_trust_rev.get("trust_gone") is True
 
     # When policy requires MFA, self-revocation of the last second factor is refused with 409 last_factor_required
     _set_policy_toggles(pg_helper_env, mfa_require_all_local=True)

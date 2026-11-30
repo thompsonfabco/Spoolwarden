@@ -234,7 +234,7 @@ def test_f024_cert_expiring_matches_the_schema_and_is_retried_until_written(monk
 
 
 _real_emit = event_sink.emit
-SECURITY = ("auth.", "enterprise.", "cert.", "siem.")        # event_kinds.SECURITY_PREFIXES (checked below)
+SECURITY = ("auth.", "enterprise.", "cert.", "siem.", "audit.")   # event_kinds.SECURITY_PREFIXES (checked below)
 
 # the positions of kind, subject, actor and data in each emitting call (None: not passed)
 _CALLS = {"emit": (1, None, 2), "_emit": (1, None, 2), "emit_stored": (1, None, 2), "_emit_stored": (1, None, 2),
@@ -310,16 +310,28 @@ def test_f024_every_literal_security_emit_in_the_tree_passes_the_store_schema(tm
 
 # ---------------------------------------------------------------- F-046
 
-READ_ONLY = {"status"}
+READ_ONLY = {"status", "db status", "audit export"}
+# the cluster commands run PostgreSQL itself (pg_ctl, pg_dump, pg_upgrade): test_enterprise_pg_cli.py drives them
+CLUSTER = "db "
 # `devices` only shows its settings without options; the state-changing form is the one that must leave an event
 CHANGING_FORM = {"devices": ["--legacy", "block"]}
+# positional values where the first choice is not one this test's Hub can take (no local administrator here)
+POSITIONAL = {"policy set": ["admins_local_only", "off"]}
 
 
 def _enterprise_subcommands():
+    """Every `enterprise` command by name; a command group (db, break-glass, audit, policy) by each of its own."""
     _ap, sub = cli._build_parser()
     ent = sub.choices["enterprise"]
     action = next(a for a in ent._actions if isinstance(a, argparse._SubParsersAction))
-    return action.choices
+    out = {}
+    for name, parser in action.choices.items():
+        group = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+        if group is None:
+            out[name] = parser
+        else:
+            out.update({f"{name} {sub_name}": sub_parser for sub_name, sub_parser in group.choices.items()})
+    return out
 
 
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
@@ -339,7 +351,7 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
     assert READ_ONLY <= set(commands)
     missing = {}
     for name, parser in commands.items():
-        if name in READ_ONLY:
+        if name in READ_ONLY or name.startswith(CLUSTER):
             continue
         positional = [a for a in parser._actions if not a.option_strings and a.dest != "help"]
         flags = ["--yes"] if any("--yes" in a.option_strings for a in parser._actions) else []
@@ -348,8 +360,8 @@ def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monk
         rc = None
         for who in ("alice_g7", f"new_{name.replace('-', '_')}"):
             # a positional with fixed choices (setup-code-fallback on|off) takes its first choice
-            argv = (["enterprise", name] + [a.choices[0] if a.choices else files.get(name, who) for a in positional]
-                    + flags)
+            values = POSITIONAL.get(name) or [a.choices[0] if a.choices else files.get(name, who) for a in positional]
+            argv = ["enterprise", *name.split(" ")] + list(values) + flags
             rc = cli._main(argv)
             if rc == 0 or not positional:
                 break

@@ -290,6 +290,8 @@ MESSAGES = {
     "status_alerts_unsaved_fix": "Check that the Hub's state folder can be written, then change an alert setting again.",
     "status_alerts_unreadable": "Alerts settings could not be read ({reason}).",
     "status_alerts_unreadable_fix": "Fix or remove alerts.xml in the Hub's state folder; the defaults apply meanwhile.",
+    "ent_db_unavailable_banner": "Enterprise database is unavailable. Sign-in and changes are paused until it returns.",
+    "ent_db_check_unreachable_fix": "Check the database service: sudo {command} enterprise db status",
     # the command line
     "cli_alerts_heading": "Alerts · {count} of {total} on",
     "cli_alerts_columns": "Key|Alert|Events|State",

@@ -349,6 +349,12 @@
    "|"
   ]
  },
+ "events.py::<module>": {
+  "reason": "prefix of the audit.payload_v2 text (V2_PAYLOAD_PREFIX), not a federated id",
+  "values": [
+   "sw-event-v2|"
+  ]
+ },
  "firstrun.py::_main": {
   "reason": "command-line usage text",
   "values": [
