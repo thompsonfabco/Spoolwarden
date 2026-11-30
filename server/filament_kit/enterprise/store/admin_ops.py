@@ -744,6 +744,8 @@ def event_record_to_dict(ev: Any) -> dict[str, Any]:
         out["prev_hash"] = prev_h
     if entry_h:
         out["entry_hash"] = entry_h
+    if getattr(ev, "written_by", None):
+        out["written_by"] = str(ev.written_by)     # the login role that wrote it: not hashed, shown for attribution
     return out
 
 

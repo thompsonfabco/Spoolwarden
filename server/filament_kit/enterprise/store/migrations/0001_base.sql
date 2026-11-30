@@ -542,6 +542,9 @@ CREATE TABLE federation.scim_token (
 CREATE TABLE audit.kind (
   name text PRIMARY KEY CHECK (name ~ '^[a-z][a-z0-9_.]{0,63}$'),
   security boolean NOT NULL,
+  -- who may append it through api.event_append: any writer, the root helper only, or nobody (the owner writes it
+  -- directly: chain merges, prunes, restores)
+  writer text NOT NULL DEFAULT 'any' CHECK (writer IN ('any', 'helper', 'owner')),
   -- the condition the kind raises or clears (event_kinds.py) and the key base it owns; a clearing kind with no base
   -- names its key in a value (condition.cleared)
   condition text CHECK (condition IN ('raises', 'clears')),
@@ -1496,6 +1499,12 @@ INSERT INTO audit.kind (name, security) VALUES
   ('enterprise.db_config_missing',  true),
   ('enterprise.break_glass',        true),
   ('enterprise.context_key_rotated', true);
+
+-- writers (api.event_append): the owner's own kinds, and the kinds only root writes (directly or from its spool)
+UPDATE audit.kind SET writer = 'owner' WHERE name IN ('audit.chain_merge', 'audit.pruned', 'audit.restored');
+UPDATE audit.kind SET writer = 'helper'
+ WHERE name IN ('enterprise.break_glass', 'enterprise.context_key_rotated', 'enterprise.db_drill',
+                'enterprise.db_upgraded');
 
 -- conditions (event_kinds.py): each kind raises or clears only the keys of its own base
 UPDATE audit.kind k SET condition = c.condition, condition_base = c.base

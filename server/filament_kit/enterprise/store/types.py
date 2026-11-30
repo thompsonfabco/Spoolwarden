@@ -268,6 +268,7 @@ class EventRecord:
     chain_version: int
     prev_hash: bytes | None
     hash: bytes | None
+    written_by: str | None = None       # the login role that wrote the row (not hashed; None where not readable)
 
 
 @dataclass(frozen=True)

@@ -1432,8 +1432,10 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
                         m_data.get("db_head_hash") == prev["entry_hash"]
                         and m_data.get("file_base_hash") == r_prev
                     ):
+                        # the branch must start at a hash these rows hold (at the id the merge names), never at an
+                        # id below the export: that base is unverifiable, so anyone could name one
                         base_id = _int(m_data.get("file_base_id"), 0) or 0
-                        if r_prev in seen_hashes or (base_id > 0 and base_id < first):
+                        if r_prev in seen_hashes and (base_id <= 0 or seen_hashes[r_prev] in (0, base_id)):
                             matched = (m_id, m_row, m_body)
                             break
                 if matched is None:

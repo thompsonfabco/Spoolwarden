@@ -225,6 +225,7 @@ def _event_select_exprs(cols: set[str]):
         ("chain_version", "2::smallint"),
         ("prev_hash", "NULL::bytea"),
         ("hash", "NULL::bytea"),
+        ("written_by", "NULL::name"),
     )
     exprs = []
     for name, fallback in specs:
@@ -259,6 +260,7 @@ def _row_to_event_record(row: tuple[Any, ...]) -> EventRecord:
         chain_version=int(row[18]),
         prev_hash=_to_bytes_opt(row[19]),
         hash=_to_bytes_opt(row[20]),
+        written_by=str(row[21]) if row[21] is not None else None,
     )
 
 

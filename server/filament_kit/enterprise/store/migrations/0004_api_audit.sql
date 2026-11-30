@@ -88,10 +88,23 @@ DECLARE
   v_cond_state text;
   v_names text[];
   v_values text[];
+  v_helper boolean;
 BEGIN
   SELECT * INTO k FROM audit.kind WHERE name = p_kind;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'unknown event kind' USING ERRCODE = '22023';
+  END IF;
+
+  -- the writer is the login role (session_user), never what the caller says: the owner's own kinds (chain merges,
+  -- prunes, restores) are never appended here, root's kinds and the command line's actor only by the root helper
+  v_helper := EXISTS (
+    SELECT 1 FROM ops.process_role pr WHERE pr.process = 'helper_w' AND pr.role = session_user
+  ) OR (
+    NOT EXISTS (SELECT 1 FROM ops.process_role pr WHERE pr.process = 'helper_w')
+    AND session_user = 'sw_helper_w'
+  );
+  IF k.writer = 'owner' OR (k.writer = 'helper' AND NOT v_helper) THEN
+    RAISE EXCEPTION 'event kind not permitted for this writer' USING ERRCODE = '42501';
   END IF;
 
   IF p_subject IS NULL OR cardinality(p_subject) < 1 OR p_subject[1] IS NULL OR p_subject[1] = '' THEN
@@ -100,6 +113,10 @@ BEGIN
 
   IF p_actor IS NULL OR cardinality(p_actor) < 1 OR p_actor[1] IS NULL OR p_actor[1] = '' THEN
     RAISE EXCEPTION 'bad actor' USING ERRCODE = '22023';
+  END IF;
+
+  IF p_actor[1] = 'cli' AND NOT v_helper THEN
+    RAISE EXCEPTION 'actor not permitted for this writer' USING ERRCODE = '42501';
   END IF;
 
   -- the hashed time stays in a range every reader formats the same way
