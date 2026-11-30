@@ -522,6 +522,9 @@ def test_f040_the_revoke_fallback_never_removes_a_file_through_a_linked_state_di
     """The state folder swapped for a link after the folder swap (a service-user process still alive): the restore
     must not delete or write anything in the link's target."""
     enterprise_seal.mint_test_session(_admin(), kind="browser")
+    # sessions live in PostgreSQL now; the folder is there on a host that had the file store (or for audit-spool),
+    # and the restore still unlinks a legacy sessions.xml in it (backup_io.remove_legacy_enterprise_sessions)
+    _ent(kit).mkdir(parents=True, exist_ok=True)
     z = backup.create()
     (victim.dir / "sessions.xml").write_text("root's file\n")
     real = backup._carry_event_ids

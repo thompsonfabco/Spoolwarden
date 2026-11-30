@@ -23,6 +23,8 @@ from filament_kit import (backup, cli, config, event_kinds, event_sink, events, 
                           status, watch)
 from filament_kit.enterprise import policy, scheduler, sessions, siem, users
 from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store import get as get_store, health
+from filament_kit.enterprise.store.repos import siem as siem_repo
 from filament_kit.setup_console import history_tab
 
 PKG = Path(event_sink.__file__).parent
@@ -92,6 +94,35 @@ def _deliver_all() -> None:
             ev, cfg = q.get()
             siem._deliver_event(ev, cfg)
             q.task_done()
+
+
+def _old_partition_event(pg_role_conn, month: datetime, action: str) -> tuple[str, int]:
+    """One security event in a monthly audit.event partition of `month` (storage design 6.3: partitions on
+    `stored_at`, dropped whole by the retention run), written as the owner the way an old Hub would hold it.
+    Returns the partition's name and the event's id (the next id of the chain)."""
+    start = month.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = (start + timedelta(days=32)).replace(day=1)
+    part = f"event_y{start:%Y}m{start:%m}"
+    ev_hash = hashlib.sha256(f"old-{action}".encode("utf-8")).digest()
+    with pg_role_conn("sw_owner") as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(f"CREATE TABLE IF NOT EXISTS audit.{part} PARTITION OF audit.event "
+                            f"FOR VALUES FROM ('{start:%Y-%m-%d} 00:00:00+00') TO ('{end:%Y-%m-%d} 00:00:00+00')")
+                cur.execute("SELECT last_id, chain_hash FROM audit.chain_head")
+                last_id, prev = cur.fetchone()
+                ev_id = int(last_id) + 1
+                at = start + timedelta(days=1)
+                cur.execute(
+                    "INSERT INTO audit.event (id, stored_at, at, kind, severity, subject_type, subject_id, "
+                    "subject_name, actor_type, actor_id, actor_name, security, value_names, value_values, "
+                    "chain_version, prev_hash, hash) VALUES (%s, %s, %s, 'enterprise.sso_changed', 'info', 'hub', "
+                    "'x', '', 'hub', '', '', true, %s, %s, 2, %s, %s)",
+                    (ev_id, at, at, ["provider", "action"], ["saml", action], prev or b"\x00" * 32, ev_hash),
+                )
+                cur.execute("UPDATE audit.chain_head SET last_id = %s, chain_id = GREATEST(chain_id, %s), "
+                            "chain_hash = %s", (ev_id, ev_id, ev_hash))
+    return f"audit.{part}", ev_id
 
 
 def _stored(kind_prefix=""):
@@ -403,29 +434,36 @@ def test_f014_restart_resumes_from_the_stored_cursor(collector):
     down[0] = True
     event_sink.emit("enterprise.sso_changed", {"type": "hub", "id": "y"}, {"provider": "oidc", "action": "saved"})
     assert siem.flush(timeout=0) is False
-    cursor = events.store().read_note(siem.CURSOR_NOTE)
-    assert cursor is not None and int(cursor.get("failures")) == 1    # kept on disk: a restart starts here
+    # kept in audit.siem_target, which replaces siem-cursor.xml (storage design 3.1, D-06): a restart starts here
+    with get_store("service").read.task("siem", consistency="fresh") as tx:
+        cursor = siem_repo.get_target(tx, "webhook")
+    assert cursor is not None and cursor.failures == 1
     down[0] = False
     sent.clear()
     assert siem.flush(timeout=0) is True
     assert [e["subject"]["id"] for e, _u in sent] == ["y"]
 
 
-def test_f014_events_pruned_before_they_were_sent_are_reported_as_a_gap(collector):
-    sent, _ = collector
+def test_f014_events_pruned_before_they_were_sent_are_reported_as_a_gap(collector, pg_role_conn):
+    """With Enterprise on the retention run never drops a partition holding an event a SIEM target has not been sent
+    (storage design 6.3, step 1), so no event is pruned unsent and no gap arises; once it is sent, it may go."""
     _forwarding(True)
-    siem.mark_start()                                      # forwarding on with an empty store: from event 1
-    st = events.store()
-    old = datetime.now(timezone.utc) - timedelta(days=200)
-    for i in range(3):
-        st.write("enterprise.sso_changed", "hub", "hub", {"provider": "saml", "action": str(i)}, now=old)
-    st.write("enterprise.sso_changed", "hub", "hub", {"provider": "saml", "action": "now"})
-    assert st.prune(30)
-    siem.flush(timeout=0)
-    gaps = [e for e, _u in sent if e["kind"] == "siem.gap"]
-    assert gaps and gaps[0]["data"]["count"] == "3" and gaps[0]["data"]["reason"] == "pruned", sent
-    assert siem.dropped_count() == 3
-    assert any(e["data"].get("action") == "now" for e, _u in sent)
+    siem.mark_start()                                      # the cursor starts at the events written from now on
+    part, ev_id = _old_partition_event(pg_role_conn, datetime(2023, 1, 15, tzinfo=timezone.utc), "unsent")
+    rep = health.run_maintenance(include_drill=False)
+    assert part not in rep.partitions_dropped
+    with pg_role_conn("sw_owner") as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass(%s)", (part,))
+            assert cur.fetchone()[0] is not None
+            cur.execute("SELECT count(*) FROM audit.event WHERE id = %s", (ev_id,))
+            assert cur.fetchone()[0] == 1
+    assert siem.dropped_count() == 0
+    with pg_role_conn("sw_owner") as conn:          # the target has taken it now
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute("UPDATE audit.siem_target SET last_id = %s WHERE target = 'webhook'", (ev_id,))
+    assert part in health.run_maintenance(include_drill=False).partitions_dropped
 
 
 def test_f014_repeated_failures_make_the_checks_row_need_a_look(collector):
@@ -527,19 +565,23 @@ def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collecto
 
 # ---------------------------------------------------------------- F-025
 
-def test_f025_audit_retention_is_applied_by_the_daily_prune():
-    # D-07: Enterprise audit retention floor is 365 days; 1..364 is refused in policy
+def test_f025_audit_retention_is_applied_by_the_daily_prune(pg_role_conn):
+    """D-07: the Enterprise retention is the smaller of events.keep_days and siem.retention_days, at least 365 days;
+    the retention run drops a monthly audit.event partition wholly older than it (storage design 6.3; the month
+    files of the base install are not used with Enterprise on)."""
     pol = policy.load_policy()
     pol["siem"]["retention_days"] = 365
     policy.save_policy(pol)
     assert watch.keep_days_now(config.load()) >= 365
-    policy.save_policy(pol)
-    old = datetime.now(timezone.utc) - timedelta(days=60 + 31)
-    events.store().write("spool.moved", {"type": "spool", "id": "1"}, "hub", {"spool": "1"}, now=old)
-    month = events.store().root / f"{old.strftime('%Y-%m')}.xml"
-    assert month.exists()
-    watch.Loop()._prune()
-    assert not month.exists(), "siem.retention_days was not applied (events.keep_days 400 kept the month)"
+    keep = config.keep_days(config.load())
+    assert keep > 365 and health.effective_audit_keep_days(keep, 365) == 365
+    now = datetime.now(timezone.utc)
+    month = (now - timedelta(days=397)).replace(day=1)           # ends 366..397 days ago: inside keep_days, not 365
+    end = (month + timedelta(days=32)).replace(day=1)
+    assert now - timedelta(days=keep) < end < now - timedelta(days=365)
+    part, _ev_id = _old_partition_event(pg_role_conn, month, "old")
+    assert part in health.run_maintenance(include_drill=False).partitions_dropped, \
+        "siem.retention_days was not applied (events.keep_days kept the month)"
 
 
 # ---------------------------------------------------------------- F-059 (e)
