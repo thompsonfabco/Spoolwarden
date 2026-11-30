@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import contextvars
 import datetime as dt
 import hashlib
 import hmac
@@ -16,7 +18,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Iterator
 
 from . import egress, pending_cap
 
@@ -76,6 +79,53 @@ class OidcError(Exception):
 
 class PendingLimit(OidcError):
     """Every pending sign-in slot is held by other clients' live flows: refuse, never evict theirs."""
+
+
+# A sign-in that reports no sign-in time counts as this old, so it never meets a freshness requirement.
+NO_AUTH_TIME_AGE_S = 24 * 3600
+
+
+@dataclass(frozen=True)
+class Reauth:
+    """A provider sign-in started to reauthenticate a session short of a floor or of freshness. `required_aal` 2
+    asks the provider for a multi-factor sign-in (`mfa_contexts`, policy `sso.mfa_contexts`), 1 for a fresh one;
+    `requested_at` (epoch seconds) is when the sign-in began: the answer must have signed in at or after it."""
+
+    required_aal: int
+    requested_at: float
+    mfa_contexts: tuple[str, ...] = ()
+
+
+_REAUTH: contextvars.ContextVar[Reauth | None] = contextvars.ContextVar("fk_sso_reauth", default=None)
+
+
+@contextlib.contextmanager
+def reauth_scope(reauth: Reauth | None) -> Iterator[None]:
+    """Run a provider's request or answer handling for `reauth` (None: an ordinary sign-in). The sign-in engine
+    sets it; `build_auth_url`, `exchange_and_verify` and the SAML request and response read it."""
+    token = _REAUTH.set(reauth)
+    try:
+        yield
+    finally:
+        _REAUTH.reset(token)
+
+
+def current_reauth() -> Reauth | None:
+    """The reauthentication the current provider step serves, or None."""
+    return _REAUTH.get()
+
+
+def no_auth_time() -> dt.datetime:
+    """The sign-in time recorded for an answer that names none."""
+    return dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=NO_AUTH_TIME_AGE_S)
+
+
+def reauth_time_ok(auth_time: dt.datetime | None, reauth: Reauth) -> bool:
+    """Whether a provider's reported sign-in time answers `reauth`: present, and at or after the request (within the
+    clock skew allowed every other time check here)."""
+    if auth_time is None:
+        return False
+    return auth_time.timestamp() >= float(reauth.requested_at) - CLOCK_SKEW_S
 
 
 def filter_rfc8176_amr(raw_amr: Any, *, max_items: int = 7) -> tuple[str, ...]:
@@ -487,7 +537,9 @@ def build_auth_url(
     client: str = "",
     pending_ref: bytes | None = None,
 ) -> tuple[str, dict]:
-    """Generate OIDC Authorization Code + PKCE URL and persist single-use flow in PostgreSQL."""
+    """Generate OIDC Authorization Code + PKCE URL and persist single-use flow in PostgreSQL. A reauthentication
+    (`reauth_scope`) sends `prompt=login` and `max_age=0`, and `acr_values` from `sso.mfa_contexts` when aal 2 is
+    needed."""
     client_id = str(cfg.get("client_id") or "").strip()
     if not client_id:
         raise OidcError("OIDC client_id is not configured")
@@ -532,8 +584,17 @@ def build_auth_url(
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
     }
+    reauth = current_reauth()
+    if reauth is not None:
+        params["prompt"] = "login"
+        params["max_age"] = "0"
+        if reauth.required_aal >= 2 and reauth.mfa_contexts:
+            params["acr_values"] = " ".join(reauth.mfa_contexts)
     split = urllib.parse.urlsplit(auth_endpoint)
     existing_q = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
+    if reauth is not None:
+        # the endpoint's own prompt (select_account, say) would leave the provider free to reuse its session
+        existing_q = [(k, v) for k, v in existing_q if k not in params]
     merged_q = urllib.parse.urlencode(existing_q + list(params.items()))
     auth_url = urllib.parse.urlunsplit((split.scheme, split.netloc, split.path, merged_q, split.fragment))
     return auth_url, {"state": state, "nonce": nonce}
@@ -830,10 +891,16 @@ def exchange_and_verify(
     idp_amr = filter_rfc8176_amr(claims.get("amr"))
     idp_acr = str(claims.get("acr") or "").strip()[:256]
     raw_auth_time = claims.get("auth_time")
+    auth_time: dt.datetime | None = None
     if isinstance(raw_auth_time, (int, float)) and not isinstance(raw_auth_time, bool):
-        auth_time: dt.datetime | None = dt.datetime.fromtimestamp(float(raw_auth_time), tz=dt.timezone.utc)
-    else:
-        auth_time = dt.datetime.fromtimestamp(float(claims["iat"]), tz=dt.timezone.utc)
+        auth_time = dt.datetime.fromtimestamp(float(raw_auth_time), tz=dt.timezone.utc)
+    # never the token's iat: an answer to a request that sent max_age must name a sign-in at or after the request;
+    # one with no auth_time otherwise counts as signed in a day ago, so it never meets a freshness requirement
+    reauth = current_reauth()
+    if reauth is not None and not reauth_time_ok(auth_time, reauth):
+        raise OidcError("ID token auth_time missing or before the reauthentication request")
+    if auth_time is None:
+        auth_time = no_auth_time()
 
     return {
         "issuer": iss,
