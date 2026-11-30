@@ -966,7 +966,7 @@ function remoteBlock(g) {
 // group (SET_MOVED). Each row carries its id in data-row, the ids of the shared security table.
 const secRow = (el, id) => { el.dataset.row = id; return el; };
 // "Always on": the safeguards without a switch, one catalogue line each. A new one is a line here, its text and its
-// always_* row in the security table (the row id is the key without "settings_security_").
+// always_* row in the security table (the row id is the key without its settings_security_ start).
 const SEC_ALWAYS = ["settings_security_always_origin", "settings_security_always_signatures", "settings_security_always_certs",
   "settings_security_always_tokens", "settings_security_always_pace", "settings_security_always_connector", "settings_security_always_files",
   "settings_security_always_pairing", "settings_security_always_restore", "settings_security_always_secrets", "settings_security_always_audit",
