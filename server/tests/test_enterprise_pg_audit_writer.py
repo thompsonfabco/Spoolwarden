@@ -21,6 +21,10 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
 
 
+def _iso(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _svc(pg_role_conn):
     return pg_role_conn("sw_service_w", autocommit=True)
 
@@ -301,7 +305,9 @@ def test_audit_verify_command_checks_the_chain_start_and_anchors(pg_store, pg_ro
     assert siem.verify_chain(_export(pg_store).events)
 
     _prune_record(dba, 2, h[2][1])
-    pruned = [{"head_id": 2, "head_hash": h[2][1]}, {"head_id": 4, "head_hash": h[4][1]}]
+    # the SIEM's times: anchor 2 received long before the prune (its partition past retention), anchor 4 recently
+    pruned = [{"head_id": 2, "head_hash": h[2][1], "at": "2024-01-15T00:00:00Z"},
+              {"head_id": 4, "head_hash": h[4][1], "at": _iso(_now() - timedelta(hours=2))}]
     fake = admin_ops.audit_verify(anchors=pruned, helper_store=pg_store["helper"])
     assert not fake.ok and fake.prune_log_unmatched == 1
 
@@ -310,9 +316,20 @@ def test_audit_verify_command_checks_the_chain_start_and_anchors(pg_store, pg_ro
     # anchor 2 is gone: only a prune the SIEM was told of (an anchor at or after its event) accounts for it
     assert not admin_ops.audit_verify(anchors=pruned, helper_store=pg_store["helper"]).ok
     p_hash = _hashes(pg_role_conn)[p_id][1]
-    told = [*pruned, {"head_id": p_id, "head_hash": p_hash}]
-    assert admin_ops.audit_verify(anchors=told, helper_store=pg_store["helper"]).ok
-    assert cli.main(["enterprise", "audit", "verify", "--anchors", str(good)]) == 0
+    told = [*pruned, {"head_id": p_id, "head_hash": p_hash, "at": _iso(_now())}]
+    res = admin_ops.audit_verify(anchors=told, helper_store=pg_store["helper"])
+    assert res.ok and res.start_proven
+    # the same through the command, as the SIEM forwarded them (siem.anchor events with their time)
+    fwd = tmp_path / "siem-anchors.jsonl"
+    fwd.write_text("".join(json.dumps({"kind": "siem.anchor", "at": a["at"],
+                                       "data": {"head_id": str(a["head_id"]), "head_hash": a["head_hash"]}}) + "\n"
+                           for a in told), encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["enterprise", "audit", "verify", "--anchors", str(fwd)]) == 0
+    assert "UNPROVEN" not in capsys.readouterr().err
+    # without anchors: exit 0 for a consistent chain, with the stated warning
+    assert cli.main(["enterprise", "audit", "verify"]) == 0
+    assert "start of the chain is UNPROVEN" in capsys.readouterr().err
 
 
 def test_audit_verify_accepts_an_imported_file_trail_whose_start_was_pruned(pg_store, pg_role_conn, tmp_path):
@@ -441,3 +458,66 @@ def test_a_forged_prune_does_not_remove_anchored_or_recent_events(pg_store, pg_r
     anchors = [{"head_id": i, "head_hash": h[i][1]} for i in (2, 4, 5)] if with_anchors else []
     res = admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"])
     assert not res.ok and res.prune_log_unmatched == 0
+
+
+@pytest.mark.parametrize("with_prune_log", [False, True])
+@pytest.mark.parametrize("partition, dated", [(_OLD_PART, None), ("audit.event_y2001m01", "2003-01-01T00:00:00Z")])
+def test_a_forged_prune_anchored_by_the_next_heartbeat_removes_nothing(pg_store, pg_role_conn, partition, dated,
+                                                                       with_prune_log):
+    """Ids 1 to 4 deleted (2 and 4 anchored at the SIEM within retention), a forged chained audit.pruned naming an old
+    partition (dated now, or dated 2003 after events of today), then the service's next heartbeat anchors the forged
+    prune: the SIEM's own times show the anchored events were not past retention, so the prune removes nothing."""
+    svc = _five_events(pg_role_conn)
+    h = _hashes(pg_role_conn)
+    recent = _iso(_now() - timedelta(hours=1))
+    anchors = [{"head_id": i, "head_hash": h[i][1], "at": recent} for i in (2, 4, 5)]
+    dba = _dba(pg_role_conn)
+    dba.execute("DELETE FROM audit.event WHERE id <= 4")
+    if with_prune_log:
+        with dba.cursor() as cur:
+            cur.execute("INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
+                        "VALUES (%s, 4, %s, 4, 365)", (partition, bytes.fromhex(h[4][1])))
+    p_id = _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": h[4][1], "below_id": "4", "keep_days": "365",
+                                                         "partition": partition, "removed": "4"})
+    if dated:
+        # the event's own time, rewritten with its hash (the tamperer writes both)
+        with dba.cursor() as cur:
+            cur.execute("UPDATE audit.event SET at = %s, hash = sha256(prev_hash || audit.payload_v2(id, %s::timestamptz, "
+                        "kind, severity, ARRAY[subject_type, subject_id, subject_name], "
+                        "ARRAY[actor_type, actor_id, actor_name], NULL, undo_of, value_names, value_values)) "
+                        "WHERE id = %s RETURNING hash", (dated, dated, p_id))
+            new_hash = bytes(cur.fetchone()[0])
+            cur.execute("UPDATE audit.chain_head SET chain_hash = %s", (new_hash,))
+    heartbeat_id = _append(svc, "siem.anchor", severity="info")       # normal traffic goes on; the heartbeat follows
+    heartbeat = {"head_id": heartbeat_id, "head_hash": _hashes(pg_role_conn)[heartbeat_id][1], "at": _iso(_now())}
+    res = admin_ops.audit_verify(anchors=[*anchors, heartbeat], helper_store=pg_store["helper"])
+    assert not res.ok
+
+
+@pytest.mark.parametrize("with_anchors", [True, False])
+def test_an_imported_file_record_cannot_wipe_the_trail(pg_store, pg_role_conn, monkeypatch, capsys, with_anchors):
+    """Every row deleted and one forged `events-files` audit.pruned written after the zero hash: with the SIEM's
+    anchors (plus a heartbeat that anchors the forged record) it fails; without anchors the command says the start is
+    unproven."""
+    from filament_kit.enterprise.auth import helper_client
+
+    _five_events(pg_role_conn)
+    h = _hashes(pg_role_conn)
+    dba = _dba(pg_role_conn)
+    dba.execute("DELETE FROM audit.event")
+    dba.execute("UPDATE audit.chain_head SET chain_id = 0, chain_hash = %s", (bytes(32),))
+    f_id = _dba_append_owner_event(dba, "audit.pruned", {"anchor_hash": h[5][1], "below_id": "5", "keep_days": "0",
+                                                         "partition": "events-files", "removed": "0"})
+    if with_anchors:
+        recent = _iso(_now() - timedelta(hours=1))
+        anchors = [{"head_id": i, "head_hash": h[i][1], "at": recent} for i in (2, 4, 5)]
+        anchors.append({"head_id": f_id, "head_hash": _hashes(pg_role_conn)[f_id][1], "at": _iso(_now())})
+        assert not admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"]).ok
+    else:
+        res = admin_ops.audit_verify(helper_store=pg_store["helper"])
+        assert not res.start_proven
+        monkeypatch.setattr(cli, "_is_root", lambda: True)
+        monkeypatch.setattr(helper_client, "root_process", lambda: True)
+        capsys.readouterr()
+        cli.main(["enterprise", "audit", "verify"])
+        assert "start of the chain is UNPROVEN" in capsys.readouterr().err
