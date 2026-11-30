@@ -3,7 +3,7 @@
 Private to the enterprise CLI. Wired into `cli.py` under `spoolwarden enterprise`:
 - `enterprise db {status, start, migrate, maintain, restore, drill, upgrade, rotate-context-key}`
 - `enterprise break-glass clear`
-- `enterprise audit export`
+- `enterprise audit {export, verify}`
 - `enterprise policy set admins_local_only on|off`
 
 Contains zero SQL and zero `psycopg` imports; delegates all DB operations to `enterprise.store.*`.
@@ -93,7 +93,7 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     bg_cl = bgsub.add_parser("clear", help="clear the break-glass override and resume normal login enforcement (root)")
     add_yes(bg_cl)
 
-    ent_au = entsub.add_parser("audit", help="export the Enterprise PostgreSQL audit trail (root)")
+    ent_au = entsub.add_parser("audit", help="export or verify the Enterprise PostgreSQL audit trail (root)")
     ausub = ent_au.add_subparsers(dest="audit_cmd", required=True)
     au_ex = ausub.add_parser("export",
                              help="export audit.event from PostgreSQL as root, even when Enterprise is off (root)")
@@ -106,6 +106,12 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     au_ex.add_argument("--kind", default=None, metavar="PREFIX", help="filter to kinds starting with PREFIX")
     au_ex.add_argument("--security-only", action="store_true", help="export security events only")
     au_ex.add_argument("--limit", type=int, default=None, metavar="N", help="maximum number of events to export")
+    au_vf = ausub.add_parser("verify",
+                             help="verify the whole kept audit hash chain in PostgreSQL as root, even when Enterprise "
+                                  "is off (root)")
+    au_vf.add_argument("--anchors", default=None, metavar="FILE",
+                       help="also check the chain heads the SIEM received (JSON or JSON lines of head_id and "
+                            "head_hash, or the forwarded siem.anchor events)")
 
     ent_pol = entsub.add_parser("policy", help="change Enterprise policy settings (root)")
     polsub = ent_pol.add_subparsers(dest="policy_cmd", required=True)
@@ -624,6 +630,38 @@ def _cmd_audit_export(args: Any, *, err_line: Callable[[str], None]) -> int:
     return 0
 
 
+def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
+    from .store import admin_ops
+    from .store.errors import StoreError
+
+    anchors_arg = getattr(args, "anchors", None)
+    try:
+        anchors = admin_ops.read_anchors_file(Path(anchors_arg)) if anchors_arg else []
+        res = admin_ops.audit_verify(anchors=anchors)
+    except (admin_ops.AdminOpError, StoreError, ValueError, OSError) as exc:
+        return _handle_store_error(exc, err_line=err_line)
+
+    output.emit(
+        {
+            "ok": res.ok,
+            "count": res.count,
+            "first_id": res.first_id,
+            "last_id": res.last_id,
+            "anchors": res.anchors,
+            "pruned_below": res.pruned_below,
+        }
+    )
+    span = f"ids {res.first_id} to {res.last_id}" if res.count else "no chained events"
+    if not res.ok:
+        err_line(
+            f"Audit chain verification FAILED: {res.count} chained event(s) ({span}), {res.anchors} anchor(s). "
+            "An event was changed, removed or added outside the chain, or an anchor does not match."
+        )
+        return 1
+    output.result(f"Audit chain verified: {res.count} chained event(s) ({span}), {res.anchors} anchor(s) matched.")
+    return 0
+
+
 def _cmd_policy_set(
     args: Any,
     *,
@@ -729,6 +767,8 @@ def dispatch(
     if sub == "audit":
         if args.audit_cmd == "export":
             return _cmd_audit_export(args, err_line=err_line)
+        if args.audit_cmd == "verify":
+            return _cmd_audit_verify(args, err_line=err_line)
         return output.USAGE
 
     if sub == "policy":

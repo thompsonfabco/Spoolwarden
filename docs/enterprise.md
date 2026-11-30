@@ -377,7 +377,7 @@ per-request `auth.code_grant` held strictly in that single request's memory and 
 - **The hash chain (unkeyed; SIEM-anchored):** every security event hashes its canonical payload (`sw-event-v2`) with the previous security event's hash inside `api.event_append`. While SIEM forwarding is on, the Hub sends an hourly `siem.anchor` event carrying the chain head (even when idle, as a heartbeat). **Tamper evidence exists only against anchors already held by the SIEM:**
   - Events written **after the newest anchor held by the SIEM** (up to roughly one hour of tail events) are not yet anchored and could be altered by someone with superuser/owner/DBA access without contradicting existing SIEM anchors.
   - **With SIEM forwarding off, no anchors are sent**, so there is no tamper evidence for that period. Because the hash chain is unkeyed, anyone who can rewrite the database (or who controls both the Hub database and the SIEM) can recompute a self-consistent chain. Keep SIEM forwarding on and protect SIEM-stored anchors.
-  - Non-security events (`outside-chain`) are not part of the security chain. Export the trail at any time (even with Enterprise off) with `sudo spoolwarden enterprise audit export`.
+  - Non-security events (`outside-chain`) are not part of the security chain. Export the trail at any time (even with Enterprise off) with `sudo spoolwarden enterprise audit export`, and check it with `sudo spoolwarden enterprise audit verify --anchors FILE`, where FILE holds the `siem.anchor` events (or `head_id`/`head_hash` pairs) the SIEM received.
 - **Effective retention:** `audit_keep_days` is `min(events.keep_days, siem.retention_days if > 0)` (capped at 3,650 days) with an **Enterprise floor of 365 days**. Lower base-install `events.keep_days` values are automatically raised to 365 while Enterprise is on (with a notice), and `siem.retention_days` values of `1`–`364` are refused while Enterprise is on (`0` follows `events.keep_days`, default 400). Retention drops whole monthly partitions (`DETACH PARTITION` + `DROP TABLE`) in a single transaction, recording an anchor in `audit.prune_log` and `audit.pruned`, and refuses to drop any partition whose highest event ID has not yet been delivered to an active SIEM target.
 
 ---
@@ -530,6 +530,7 @@ All commands run on the Hub with `sudo` and record an audit event (spooled if Po
 | `enterprise db rotate-context-key` | Rotates the HMAC key in `ctx.key` |
 | `enterprise policy set admins_local_only on\|off` | Enables or disables local-only administrator enforcement |
 | `enterprise audit export` | Exports the audit trail and hash-chain columns (works even when Enterprise is off) |
+| `enterprise audit verify [--anchors FILE]` | Verifies the whole kept hash chain from its start (genesis or a recorded prune) and against the chain heads the SIEM received in FILE; exits 1 on any mismatch |
 | `enterprise create-admin <name>` | Creates a local administrator (password prompted twice) |
 | `enterprise reset-password <user>` | Sets a local user's password |
 | `enterprise reset-mfa <user>` | Clears a local user's second-factor credentials |

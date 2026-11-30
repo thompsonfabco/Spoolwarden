@@ -1378,14 +1378,21 @@ def _verify_one_row(r: dict) -> tuple[bool, dict | None]:
     return True, r
 
 
-def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
+def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, start: dict | None = None) -> bool:
     """Check exported or stored chained events across chain_version 1 (file store), chain_version 2 (PostgreSQL
     `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges.
 
     Every row's `entry_hash` must match its `prev_hash` and payload, every row must link to the preceding chained row
     (or open a branch closed by a verified `audit.chain_merge` committing both heads), every anchor (`head_id`,
     `head_hash`) in range must match its row, and any exported shown columns must match `export_cells(body)` with no
-    uncovered columns. False on any mismatch."""
+    uncovered columns. A merge's branch must start at a hash the rows (or `start`) hold: a merge naming a base outside
+    them proves nothing. False on any mismatch.
+
+    `start` ties the start of the chain when the rows are the whole kept trail (`enterprise audit verify`):
+    `{"hashes": [...], "pruned_below": N}`, the hashes the first chained row may follow (the zero genesis hash, the
+    chain head's `pruned_anchor_hash`, every `audit.prune_log.anchor_hash`) and the highest id a recorded prune
+    removed. With it the first row must follow one of those hashes, and an anchor below the first row counts only
+    when a prune removed it. Without it (a partial export) the start is not checked and earlier anchors are skipped."""
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
     if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
         return False                                # an always-chained kind with its hash taken off
@@ -1396,6 +1403,14 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
                   key=lambda r: int(r["id"]))
     if not rows:
         return not anchors
+
+    start_hashes: set[str] = set()
+    pruned_below = 0
+    if start is not None:
+        start_hashes = {str(h) for h in (start.get("hashes") or ()) if h}
+        pruned_below = _int(start.get("pruned_below"), 0) or 0
+        if rows[0].get("prev_hash") not in start_hashes:
+            return False                            # the oldest kept row follows nothing the trail accounts for
 
     verified_bodies: dict[int, dict] = {}
     merges: list[tuple[int, dict, dict]] = []       # (merge_id, row, body)
@@ -1409,7 +1424,7 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
             merges.append((rid, r, body))
 
     by_id: dict[int, dict] = {}
-    seen_hashes: dict[str, int] = {events.ZERO_HASH: 0}
+    seen_hashes: dict[str, int] = {events.ZERO_HASH: 0, **{h: 0 for h in start_hashes}}
     first = int(rows[0]["id"])
     prev = None
     pending_merge: tuple[int, dict, dict] | None = None
@@ -1458,7 +1473,9 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None) -> bool:
     for a in anchors or []:
         head = _int(a.get("head_id"), -1)
         if head < first:
-            continue                                # anchored before what the rows cover
+            if start is None or head <= pruned_below:
+                continue                            # anchored before what the rows cover (or a prune removed it)
+            return False                            # the SIEM was told of an event no prune accounts for
         if head > last:
             return False                            # the chain ends before an event the SIEM was told of
         row = by_id.get(head)

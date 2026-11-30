@@ -461,6 +461,21 @@ def chain_head(tx: Tx) -> ChainHeadRecord:
     )
 
 
+def prune_anchor_hashes(tx: Tx) -> list[bytes]:
+    """Every `audit.prune_log.anchor_hash` recorded (oldest first): the chain hashes a verifier may find as the
+    `prev_hash` of the first kept chained row."""
+    from psycopg import sql
+
+    schema, table = _resolve_relation(tx, "audit", "prune_log")
+    stmt = (
+        sql.SQL("SELECT anchor_hash FROM ")
+        + sql.Identifier(schema, table)
+        + sql.SQL(" WHERE anchor_hash IS NOT NULL ORDER BY id")
+    )
+    tx.cur.execute(stmt)
+    return [bytes(r[0]) for r in tx.cur.fetchall()]
+
+
 def conditions(tx: Tx) -> list[ConditionRecord]:
     """Return all currently raised conditions ordered by `event_id` ascending."""
     from psycopg import sql
