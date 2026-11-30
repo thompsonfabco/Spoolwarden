@@ -161,13 +161,23 @@ def _with_id_retry(
         tx.cur.execute("SAVEPOINT sw_id_retry")
         try:
             result = fn()
-        except pg_errors.UniqueViolation as exc:
+        except (pg_errors.UniqueViolation, ConstraintViolation) as exc:
+            # tx.cur raises store errors at execute; a raw driver cursor still raises UniqueViolation.
+            if isinstance(exc, ConstraintViolation) and exc.sqlstate != "23505":
+                tx.cur.execute("ROLLBACK TO SAVEPOINT sw_id_retry")
+                tx.cur.execute("RELEASE SAVEPOINT sw_id_retry")
+                raise
             tx.cur.execute("ROLLBACK TO SAVEPOINT sw_id_retry")
             tx.cur.execute("RELEASE SAVEPOINT sw_id_retry")
-            cname = getattr(getattr(exc, "diag", None), "constraint_name", None)
+            if isinstance(exc, ConstraintViolation):
+                cname = exc.constraint or None
+            else:
+                cname = getattr(getattr(exc, "diag", None), "constraint_name", None)
             if cname in pk_constraints and attempt + 1 < max_attempts:
                 continue
-            raise ConstraintViolation(str(exc)) from exc
+            if isinstance(exc, ConstraintViolation):
+                raise
+            raise ConstraintViolation(str(exc), sqlstate="23505", constraint=cname or "") from exc
         except Exception:
             tx.cur.execute("ROLLBACK TO SAVEPOINT sw_id_retry")
             tx.cur.execute("RELEASE SAVEPOINT sw_id_retry")
