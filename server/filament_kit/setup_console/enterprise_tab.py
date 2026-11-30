@@ -2174,7 +2174,10 @@ def _auth_endpoints(page) -> list[tuple]:
             hdrs = {"Cache-Control": "no-store"}
             if outcome.retry_after_s > 0:
                 hdrs["Retry-After"] = str(max(1, int(outcome.retry_after_s)))
-            return JSONResponse({"error": msg, "code": code}, status, headers=hdrs)
+            # a 401 is one uniform answer (a wrong name, a wrong password and a locked account read the same): its
+            # reason code stays in the audit event, never in the body
+            body = {"error": msg} if status == 401 else {"error": msg, "code": code}
+            return JSONResponse(body, status, headers=hdrs)
 
         if state == "CHALLENGE":
             ch = outcome.challenge
