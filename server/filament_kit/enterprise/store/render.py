@@ -144,7 +144,6 @@ _BUILTIN_FUNCTION_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("audit", "_f"): frozenset({"owner", "api"}),
     ("audit", "payload_v2"): frozenset({"owner", "api"}),
     ("policy", "role_for_groups"): frozenset({"api"}),
-    ("policy", "federated_aal"): frozenset({"api"}),
     ("auth", "second_factor_required"): frozenset({"ctx", "api", "helper_r", "helper_w"}),
     ("auth", "session_mint"): frozenset({"helper_w", "api"}),
     ("ctx", "public_policy"): frozenset({"service_r", "service_w", "web_r", "helper_r", "helper_w"}),

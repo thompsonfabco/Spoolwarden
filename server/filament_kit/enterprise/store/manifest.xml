@@ -541,7 +541,6 @@
 
     <!-- Owned by sw_api (ZERO api.* grants to any read role; api.revoked_at sw_service_w only; config_secret_get task directory only) -->
     <function schema="policy" name="role_for_groups"        args="text, text[]"                                                                                                  owner="sw_api" execute="sw_api"/>
-    <function schema="policy" name="federated_aal"          args="text, text[]"                                                                                                  owner="sw_api" execute="sw_api"/>
     <function schema="api"    name="session_from_federated" args="bytea, text, text, text, text, text[], text, timestamptz, inet, text, text, text, text"                        owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="pkce_put_federated"     args="bytea, text, text, text, text, text, text[], text, timestamptz, text, text, text, integer"                     owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="pkce_exchange"          args="bytea, text, text, bytea, inet, text"                                                                          owner="sw_api" execute="sw_service_w" context="task:signin"/>
