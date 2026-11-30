@@ -4,9 +4,12 @@ master key rotation that commits before it replaces the key file, and root's wri
 that postgres owns (descriptors only: no link followed, no mode or owner set by path)."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
+import secrets
 import stat
+import time
 from pathlib import Path
 
 import enterprise_seal
@@ -39,6 +42,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
         moved.parent.mkdir(parents=True, exist_ok=True)
         moved.write_bytes(db_xml_bytes)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
+    monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
     monkeypatch.delenv("SPOOLWARDEN_SECRETS_KEY", raising=False)
@@ -73,12 +77,15 @@ def _call(op: str, tok: str = "", **fields) -> dict:
 
 def _age(pg_role_conn, tok: str, seconds: int) -> None:
     """The factor behind `tok` was verified `seconds` ago (what the clock does to a session left open)."""
+    h1 = hashlib.sha256(tok.encode("utf-8")).digest()
     with pg_role_conn("postgres") as conn:
         conn.execute("SET session_replication_role = replica")     # past the assurance guard trigger
-        conn.execute(
-            "UPDATE auth.session SET auth_time = auth_time - make_interval(secs => %s) WHERE token_hash = %s",
-            (seconds, hashlib.sha256(tok.encode("utf-8")).digest()),
+        cur = conn.execute(
+            "UPDATE auth.session SET auth_time = auth_time - make_interval(secs => %s) "
+            "WHERE token_hash IN (%s, %s)",                         # the stored hash: sha256 once, or of h1
+            (seconds, h1, hashlib.sha256(h1).digest()),
         )
+        assert cur.rowcount == 1
         conn.commit()
 
 
@@ -130,12 +137,84 @@ def test_a_seal_renewal_does_not_refresh_the_proof_but_the_setup_code_in_the_req
 def test_the_window_is_one_policy_key_and_zero_turns_it_off(enterprise_env, pg_role_conn):
     tok, _boss = _sealed_admin()
     assert policy.load_policy()["sessions"]["root_op_max_age_s"] == 900
-    _set_window(10 ** 9)
+    _set_window(policy.ROOT_OP_MAX_AGE_LIMIT_S)
     assert policy.load_policy()["sessions"]["root_op_max_age_s"] == policy.ROOT_OP_MAX_AGE_LIMIT_S
     _set_window(0)
     _age(pg_role_conn, tok, 10 ** 6)
     r = _call("enterprise_role_op", tok, action="create", id="r2", name="R2", sections={"spools": 1})
     assert r.get("ok") is True, r
+
+
+@pytest.mark.parametrize("bad", [-1, 1.5, True, "abc", "-5", policy.ROOT_OP_MAX_AGE_LIMIT_S + 1, None])
+def test_a_bad_window_is_refused_at_save_and_never_turns_the_check_off(enterprise_env, pg_role_conn, bad):
+    """Only an explicit 0 turns the check off: -1 (which clamping stored as 0) and any other bad value is refused."""
+    tok, _boss = _sealed_admin()
+    with pytest.raises(policy.PolicyError):
+        _set_window(bad)
+    assert policy.load_policy()["sessions"]["root_op_max_age_s"] == 900
+    r = _call("enterprise_policy_set", tok, sessions={"root_op_max_age_s": bad})
+    assert r.get("ok") is False and r["status"] == 400 and r.get("field") == "sessions", r
+    assert policy.load_policy()["sessions"]["root_op_max_age_s"] == 900
+    _age(pg_role_conn, tok, 1000)
+    assert _call("enterprise_role_op", tok, action="create", id="r3", name="R3",
+                 sections={"spools": 1}).get("code") == "step_up_required"
+
+
+def test_a_stale_seal_and_the_current_password_do_not_change_the_password(enterprise_env, pg_role_conn):
+    tok, boss = _sealed_admin()
+    _age(pg_role_conn, tok, 1000)
+    r = _call("enterprise_change_password", tok, user_id=boss["id"], current_password=ADMIN_PW,
+              new_password="Brand-new-passw0rd-88")
+    assert r.get("ok") is False and r.get("code") == "step_up_required", r
+    assert _call("enterprise_factor_step_up", tok, provider="totp", proof={"code": _totp(boss["id"])}).get("ok")
+    r = _call("enterprise_change_password", tok, user_id=boss["id"], current_password=ADMIN_PW,
+              new_password="Brand-new-passw0rd-88")
+    assert r.get("ok") is True, r
+
+
+@pytest.mark.parametrize("op", ["local_intake_token_remove", "station_pairing"])
+def test_device_credential_ops_need_a_fresh_proof(enterprise_env, pg_role_conn, op):
+    tok, _boss = _sealed_admin()
+    _age(pg_role_conn, tok, 1000)
+    r = _call(op, tok)
+    assert r.get("ok") is False and r.get("code") == "step_up_required", r
+
+
+def test_the_session_factor_time_is_the_factor_check_not_the_mint(enterprise_env, pg_role_conn):
+    """auth_time comes from the helper's sign-in proof (when it checked the factor), not from when the session was
+    minted: a proof checked 200 s before the mint gives a session already 200 s old."""
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    pending_ref = secrets.token_urlsafe(24)
+    r = _call("enterprise_factor_verify", pending_ref=pending_ref, provider="password", username="boss",
+              proof={"password": ADMIN_PW}, client_ip="127.0.0.1")
+    assert r.get("ok"), r
+    enterprise_seal.second_step(boss["id"], pending_ref=pending_ref)
+    with pg_role_conn("postgres") as conn:
+        conn.execute("UPDATE auth.signin_proof SET created_at = created_at - make_interval(secs => 200) "
+                     "WHERE user_id = %s", (boss["id"],))
+        conn.commit()
+    minted = _call("enterprise_session_create_local", pending_ref=pending_ref, kind="browser", client_type="hub",
+                   client_ip="127.0.0.1", user_agent="pytest")
+    assert minted.get("ok") and minted.get("sealed") is True, minted
+    assert time.time() - minted["auth_time"] >= 199
+    _set_window(100)
+    r = _call("enterprise_role_op", minted["token"], action="create", id="r4", name="R4", sections={"spools": 1})
+    assert r.get("code") == "step_up_required", r
+
+
+def test_the_hub_page_passes_the_step_up_options_on(enterprise_env):
+    import anyio
+    from filament_kit import setup_page
+    reply = {"ok": False, "status": 403, "error": "step_up_required", "code": "step_up_required",
+             "options": [{"provider_id": "recovery", "prompt_key": "ent_auth_provider_recovery_prompt"}],
+             "max_age_s": 900, "required_aal": 2, "pending_ref": ""}
+    page = setup_page.SetupPage(helper=lambda req: dict(reply), hosts=lambda: {"hub"})
+    with pytest.raises(setup_page.Refused) as got:
+        anyio.run(page._helper, {"op": "enterprise_role_op"})
+    assert got.value.status == 403
+    assert got.value.extra.get("options") == reply["options"] and got.value.extra.get("max_age_s") == 900
+    assert got.value.extra.get("code") == "step_up_required"
 
 
 def test_reads_need_no_fresh_proof(enterprise_env, pg_role_conn):
@@ -165,16 +244,23 @@ def test_removing_ones_own_second_factor_needs_a_fresh_factor(enterprise_env, pg
 # ---------------------------------------------------------------- switching Enterprise off; one "administrator"
 
 
+def _role_user(role_id: str, functions: dict, username: str) -> str:
+    rbac.create_role(role_id, role_id, sections={}, functions=functions)
+    users.create_user(username, role_id, password=OPS_PW)
+    tok, _ = enterprise_seal.seal_local_browser_session(username, OPS_PW)
+    return tok
+
+
 def _itops() -> str:
-    """A custom role with system.features RW and nothing else: admin-class by rbac's rule, not an administrator."""
-    rbac.create_role("itops", "IT operations", sections={}, functions={"system.features": rbac.RW})
+    """A custom role with system.features RW and nothing else: admin-class by rbac's rule."""
+    tok = _role_user("itops", {"system.features": rbac.RW}, "ops")
     assert rbac.is_admin_role("itops")
-    users.create_user("ops", "itops", password=OPS_PW)
-    tok, _ = enterprise_seal.seal_local_browser_session("ops", OPS_PW)
     return tok
 
 
 def test_a_custom_system_role_cannot_switch_enterprise_off(enterprise_env):
+    """The reviewer's test: a custom system-RW role (admin-class) with a fresh sealed session. Switching Enterprise
+    off is the built-in administrator's, so it gets 403 and the module stays on."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _itops()
@@ -184,6 +270,17 @@ def test_a_custom_system_role_cannot_switch_enterprise_off(enterprise_env):
     assert setup_helper._drops_enterprise("module", {"name": "enterprise", "on": False}) is True
     assert setup_helper._drops_enterprise("module", {"name": "enterprise", "on": True}) is False
     assert setup_helper._enterprise_requires_admin("module", {"name": "enterprise", "on": False}) is True
+    assert setup_helper._needs_fresh_proof("module", {"name": "enterprise", "on": False}) is True
+
+
+def test_a_role_that_is_not_admin_class_cannot_switch_enterprise_off(enterprise_env):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _role_user("viewerplus", {"spools.inventory": rbac.RW}, "vp")
+    assert not rbac.is_admin_role("viewerplus")
+    r = _call("module", tok, name="enterprise", on=False)
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert config.load()["modules"]["enterprise"] is True
 
 
 def test_an_administrator_switching_enterprise_off_needs_a_fresh_proof(enterprise_env, pg_role_conn):
@@ -194,15 +291,151 @@ def test_an_administrator_switching_enterprise_off_needs_a_fresh_proof(enterpris
     assert config.load()["modules"]["enterprise"] is True
 
 
-def test_an_admin_class_custom_role_is_no_administrator_at_the_break_glass_ops(enterprise_env):
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+def test_admin_class_grants_nothing_only_the_builtin_administrator_does(enterprise_env):
+    """Two predicates: admin-class marks who gets the stronger protections; only the built-in administrator is let
+    through the administrator gates (security-critical secrets, break-glass ops with a session, the approver
+    check)."""
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(setup_code_fallback=False)
-    tok = _itops()
-    r = _call("trust_list", tok, code=CODE)
-    assert r.get("ok") is False and r["status"] == 401, r
+    secops = _role_user("secops", {"enterprise.sso": rbac.RW}, "sec")
+    assert rbac.is_admin_role("secops") and not setup_helper._is_builtin_administrator("secops")
+    r = _call("enterprise_secret_set", secops, name="siem_webhook_secret", value="whsec-x")
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert _call("trust_list", secops, code=CODE)["status"] == 401
     boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
     assert _call("trust_list", boss_tok, code=CODE).get("ok") is True
-    assert setup_helper._is_administrator("administrator") and not setup_helper._is_administrator("itops")
+    assert setup_helper._enterprise_approver_check({"user_id": users.get_by_username("sec")["id"]}) == \
+        {"approver": False}
+    assert setup_helper._enterprise_approver_check({"user_id": boss["id"]}) == {"approver": True}
+
+
+def _all_system_and_enterprise_rw() -> dict:
+    return {fn: rbac.RW for fns in rbac.SECTIONS.values() for fn in fns
+            if fn.startswith("system.") or fn.startswith("enterprise.")}
+
+
+def _pin_restore(monkeypatch, *, enterprise_dump: bool) -> str:
+    """A pinned upload in the root-only backups folder and its hash, with a checked manifest that does (or does not)
+    carry the Enterprise dump. The manifest reader is stood in for: building a real dump needs pg_dump."""
+    from types import SimpleNamespace
+    from filament_kit import backup
+    p = backup.pending()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"PK\x05\x06" + secrets.token_bytes(32))
+    monkeypatch.setattr(backup, "verify",
+                        lambda path: SimpleNamespace(enterprise_db=object() if enterprise_dump else None))
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _restore(tok: str, sha: str) -> None:
+    setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE, "sha256": sha,
+                          "client": "loopback"})
+
+
+def test_a_backups_rw_role_may_restore_only_a_zip_without_an_enterprise_dump(enterprise_env, monkeypatch):
+    rbac.create_role("backupop", "Backup operator", {}, {"system.backups": rbac.RW})
+    assert rbac.is_admin_role("backupop")
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("ops", "backupop", password=OPS_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("ops", OPS_PW)
+    sha = _pin_restore(monkeypatch, enterprise_dump=True)
+    with pytest.raises(setup_helper.Refused) as e:
+        _restore(tok, sha)
+    assert e.value.status == 403
+    sha = _pin_restore(monkeypatch, enterprise_dump=False)
+    assert _restore(tok, sha) is None
+    with pytest.raises(setup_helper.Refused):                 # a hash that is not the pinned upload's: fail closed
+        _restore(tok, "0" * 64)
+
+
+def test_the_builtin_administrator_with_the_setup_code_may_restore_an_enterprise_dump(enterprise_env, monkeypatch):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    sha = _pin_restore(monkeypatch, enterprise_dump=True)
+    assert _restore(tok, sha) is None
+
+
+def test_a_role_with_every_system_and_enterprise_rw_is_no_builtin_administrator(enterprise_env, monkeypatch):
+    """RW on every system.* and enterprise.* function: refused module off, multiuser_login off and an Enterprise
+    restore (fresh seal, so the refusal is the predicate, not the window)."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _role_user("allsys", _all_system_and_enterprise_rw(), "all")
+    r = _call("module", tok, name="enterprise", on=False)
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert config.load()["modules"]["enterprise"] is True
+    r = _call("enterprise_policy_set", tok, toggles={"multiuser_login": False})
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert policy.get_toggles()["multiuser_login"] is True
+    sha = _pin_restore(monkeypatch, enterprise_dump=True)
+    with pytest.raises(setup_helper.Refused) as e:
+        _restore(tok, sha)
+    assert e.value.status == 403
+
+
+def test_that_role_still_gets_the_administrator_protections(enterprise_env):
+    """Admin-class keeps its one job: the same role counts as an administrator for the stronger protections."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    rbac.create_role("allsys", "allsys", sections={}, functions=_all_system_and_enterprise_rw())
+    assert rbac.is_admin_role("allsys")
+    rec = rbac.get_role("allsys")
+    assert bool(getattr(rec, "admin_class", None) if not isinstance(rec, dict) else rec.get("admin_class"))
+    with pytest.raises(policy.PolicyError, match="admins_local_only"):         # admins_local_only treatment
+        policy.validate_policy_change(
+            {"toggles": {"admins_local_only": True}},
+            [{"username": "boss", "role": "administrator", "active": True, "source": "local"},
+             {"username": "dirsys", "role": "allsys", "active": True, "source": "ldap"}],
+        )
+
+
+def test_no_authorization_branch_in_the_helper_asks_admin_class():
+    """Static: in setup_helper.py nothing calls rbac.is_admin_role, and in the functions that decide access no
+    condition (nor a returned decision) reads admin_class, rbac.is_admin_permissions or _pg_role_is_admin, and no
+    admin-class predicate is ever asked of the caller's own role. Only `_is_builtin_administrator` and the RBAC check
+    grant access."""
+    import ast
+    src = (Path(setup_helper.__file__)).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    admin_class_names = {"is_admin_role", "is_admin_permissions", "_pg_role_is_admin", "admin_class",
+                         "role_admin_class", "_is_administrator"}
+
+    def names_in(node) -> set[str]:
+        out = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name):
+                out.add(sub.id)
+            elif isinstance(sub, ast.Attribute):
+                out.add(sub.attr)
+        return out
+
+    assert "is_admin_role" not in names_in(tree)
+    assert "_is_administrator" not in names_in(tree)
+    gates = {"_access", "_admin_session", "_enterprise_requires_admin", "_code_grant_admin_level",
+             "_enterprise_approver_check", "_caller_hides_admin_records", "_check", "_fresh_or_code"}
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    assert gates <= set(funcs), gates - set(funcs)
+    for name in gates:
+        for node in ast.walk(funcs[name]):
+            conds = []
+            if isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Assert)):
+                conds.append(node.test)
+            elif isinstance(node, ast.Return) and node.value is not None:
+                conds.append(node.value)
+            for cond in conds:
+                hit = names_in(cond) & admin_class_names
+                assert not hit, f"{name}: a decision reads {sorted(hit)} (line {cond.lineno})"
+    # the caller's own role is never asked an admin-class question anywhere in the helper
+    caller_names = {"caller_role", "_CALLER"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+            if fn in admin_class_names:
+                for arg in node.args:
+                    assert not (names_in(arg) & caller_names), f"admin-class asked of the caller (line {node.lineno})"
+                    assert not (isinstance(arg, ast.Attribute) and arg.attr == "role_id"
+                                and isinstance(arg.value, ast.Name) and arg.value.id == "row"), node.lineno
 
 
 # ---------------------------------------------------------------- the setup-code grant
@@ -219,7 +452,8 @@ def test_a_setup_code_grant_does_not_travel_to_another_client(enterprise_env):
     assert same["status"] == 403 and "LDAP sign-in is off" in same.get("error", ""), same    # past the access check
 
 
-def test_the_grant_level_follows_the_one_administrator_predicate(monkeypatch):
+def test_the_grant_level_follows_the_builtin_administrator(enterprise_env, monkeypatch):
+    rbac.create_role("itops", "IT operations", sections={}, functions={"system.features": rbac.RW})
     toggles = {"multiuser_login": True, "setup_code_fallback": False}
     monkeypatch.setattr(setup_helper, "_CALLER", {"sealed": True, "role": "itops"})
     assert setup_helper._code_grant_admin_level(toggles) is False
@@ -362,6 +596,82 @@ def test_a_rotation_that_died_between_commit_and_key_replace_is_finished_next_ti
     users.rotate_secrets_master_key()
     assert not secrets_store._new_master_key_path().exists()
     assert secrets_store.get_config_secret("oidc_client_secret") == "oidc-3"
+
+
+def _crash_after_commit() -> None:
+    """A rotation whose transaction committed, then the process died before the key file was replaced."""
+    with get_store("helper").write.helper() as tx:
+        users.rotate_secrets_master_key(tx=tx)
+    assert secrets_store._new_master_key_path().exists()
+
+
+@pytest.fixture
+def fake_creds(enterprise_env, monkeypatch):
+    def fake(args, data=None):
+        if args[0] == "encrypt":
+            return b"FAKECRED:" + data
+        return Path(args[2]).read_bytes()[len(b"FAKECRED:"):]
+    monkeypatch.setenv("FK_CREDSTORE", str(enterprise_env / "credstore"))
+    monkeypatch.setattr(secrets_store, "_systemd_creds", fake, raising=False)
+    monkeypatch.setattr(secrets_store, "_is_root", lambda: True, raising=False)
+    monkeypatch.setattr(secrets_store, "credentials_supported", lambda: True, raising=False)
+
+
+def test_a_key_mode_switch_after_a_crashed_rotation_keeps_every_secret(enterprise_env, fake_creds):
+    """The refuter's first sequence: commit, crash, then key-mode auto (use_credential). It used to delete both key
+    files while the rows were under master.key.new; now it finishes the rotation first."""
+    users.set_secret("ldap_bind_pw", "bind-pw-9")
+    _crash_after_commit()
+    assert secrets_store.use_credential() is True
+    assert not secrets_store._new_master_key_path().exists()
+    assert secrets_store.get_config_secret("ldap_bind_pw") == "bind-pw-9"
+
+
+def test_a_key_import_after_a_crashed_rotation_finishes_it_first(enterprise_env):
+    users.set_secret("ldap_bind_pw", "bind-pw-8")
+    _crash_after_commit()
+    pending = base64.b64decode(secrets_store._new_master_key_path().read_bytes().strip())
+    secrets_store.install_kek(pending)                  # the operator puts the same (new) key in place
+    assert not secrets_store._new_master_key_path().exists()
+    assert secrets_store.get_config_secret("ldap_bind_pw") == "bind-pw-8"
+
+
+def test_a_secret_saved_after_a_crashed_rotation_does_not_block_the_next_rotation(enterprise_env):
+    """The refuter's second sequence: commit, crash, then a secret save, then rotate. The save goes under the new
+    key; a value written under the old key meanwhile is moved to it when the rotation is finished."""
+    from filament_kit.enterprise.store.repos import secrets as secret_repos
+    users.set_secret("ldap_bind_pw", "bind-pw-7")
+    old_kek = base64.b64decode(secrets_store._master_key_path().read_bytes().strip())
+    _crash_after_commit()
+    users.set_secret("siem_webhook_secret", "whsec-7")
+    with get_store("helper").write.helper() as tx:          # written under the old key (an older process)
+        secret_repos.set_config_secret(tx, "oidc_client_secret",
+                                       secrets_store._encrypt_with_kek(old_kek, "oidc_client_secret", "oidc-7"),
+                                       "test")
+    assert users.rotate_secrets_master_key() >= 3
+    assert not secrets_store._new_master_key_path().exists()
+    for name, val in (("ldap_bind_pw", "bind-pw-7"), ("siem_webhook_secret", "whsec-7"),
+                      ("oidc_client_secret", "oidc-7")):
+        assert secrets_store.get_config_secret(name) == val
+
+
+def test_with_the_database_down_a_key_switch_refuses_and_keeps_the_unfinished_rotation(enterprise_env,
+                                                                                       fake_creds, monkeypatch):
+    from filament_kit.enterprise import store as store_mod
+    from filament_kit.enterprise.store.errors import StoreUnavailable
+    users.set_secret("ldap_bind_pw", "bind-pw-6")
+    _crash_after_commit()
+    real_get = store_mod.get
+
+    def down(*_a, **_k):
+        raise StoreUnavailable("pg down")
+
+    monkeypatch.setattr(store_mod, "get", down)
+    with pytest.raises(StoreUnavailable):
+        secrets_store.use_credential()
+    monkeypatch.setattr(store_mod, "get", real_get)
+    assert secrets_store._new_master_key_path().exists() and secrets_store._master_key_path().exists()
+    assert secrets_store.get_config_secret("ldap_bind_pw") == "bind-pw-6"
 
 
 # ---------------------------------------------------------------- root in the PostgreSQL config folder

@@ -1601,11 +1601,15 @@ def _pg_role_is_subset(sub_or_perms, sup_role_id: str) -> bool:
     return all(sub_perms.get(fn, 0) <= sup_perms.get(fn, 0) for fn in sup_perms)
 
 
-def _is_administrator(role_id) -> bool:
-    """The helper's one meaning of "administrator": the built-in `administrator` role. Every helper check that asks
-    for an administrator (break-glass ops with a session, the setup-code grant's level, security-critical policy and
-    secrets, switching Enterprise off, the subset rules) asks this. An admin-class custom role is not one: any role
-    with RW on a single `system.*`, `enterprise.*` or `devices.paired` function is admin-class (rbac.is_admin_role)."""
+def _is_builtin_administrator(role_id) -> bool:
+    """The only predicate in this helper that grants access as an administrator: the immutable built-in
+    `administrator` role. It gates what removes or replaces the Enterprise security boundary (restoring an Enterprise
+    dump, dropping Enterprise, security-critical toggles, policy sections and secrets, the break-glass-class ops with
+    a session, the setup-code grant's level, the subset rules on the caller's side, the web unit's approver check).
+    Admin-class (`role.admin_class`, rbac.is_admin_role: RW on any `system.*`, `enterprise.*` or `devices.paired`
+    function) never grants access here; it only marks whom the stronger protections cover (MFA for admins,
+    admins_local_only, the administrator lockout tiers, the step-up floors), and on a target it marks what only the
+    built-in administrator may hand out or manage. Everything else is plain RBAC (`_pg_role_allows`)."""
     return isinstance(role_id, str) and role_id.strip().lower() == "administrator"
 
 
@@ -1774,10 +1778,10 @@ def _code_grant_admin_level(toggles: dict) -> bool:
     """The level of the grant `_check` issues: administrator only when what `_access` accepted for this request
     stands for an administrator. Without multi-user login, or while the setup-code fallback is effective, the code is
     the administrator's credential (I4); otherwise it came with a sealed session, and that session's role decides
-    (the one meaning of administrator, `_is_administrator`)."""
+    (`_is_builtin_administrator`)."""
     if not bool(toggles.get("multiuser_login")) or _pg_setup_code_fallback_effective(toggles):
         return True
-    return bool(_CALLER.get("sealed")) and _is_administrator(_CALLER.get("role"))
+    return bool(_CALLER.get("sealed")) and _is_builtin_administrator(_CALLER.get("role"))
 
 
 _RO, _RW = 1, 2
@@ -1885,32 +1889,32 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not _pg_role_is_subset(target_role, caller_role):
                 return "cannot create user with role exceeding caller permissions"
-            if _pg_role_is_admin(target_role) and not _is_administrator(caller_role):
+            if _pg_role_is_admin(target_role) and not _is_builtin_administrator(caller_role):
                 return "only an administrator may assign an administrator-class role"
         elif action in ("update", "delete", "set_password"):
             target = _pg_resolve_target_user_optional(req)
             if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
                 return "cannot manage user whose role exceeds caller permissions"
-            if target is not None and not _is_administrator(caller_role) and _pg_role_is_admin(target.role_id):
+            if target is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target.role_id):
                 return "only an administrator may manage an administrator-class account"
             if action == "update" and req.get("role") is not None:
                 new_role = req.get("role")
                 if not isinstance(new_role, str) or not _pg_role_is_subset(new_role, caller_role):
                     return "cannot assign role exceeding caller permissions"
-                if _pg_role_is_admin(new_role) and not _is_administrator(caller_role):
+                if _pg_role_is_admin(new_role) and not _is_builtin_administrator(caller_role):
                     return "only an administrator may assign an administrator-class role"
     elif op in ("enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_factor_revoke"):
         target = _pg_resolve_target_user_optional(req)
         if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
             return "cannot manage second factor for user whose role exceeds caller permissions"
-        if target is not None and not _is_administrator(caller_role) and _pg_role_is_admin(target.role_id):
+        if target is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target.role_id):
             return "only an administrator may manage an administrator-class account"
     elif op == "enterprise_service_account_op":
         if action == "create":
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not target_role.strip() or not _pg_role_is_subset(target_role.strip(), caller_role):
                 return "cannot create service account with role exceeding caller permissions"
-            if not _is_administrator(caller_role) and _pg_role_is_admin(target_role.strip()):
+            if not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target_role.strip()):
                 return "only an administrator may give a service account an administrator-class role"
         elif action == "revoke":
             sa_id = req.get("sa_id")
@@ -1922,7 +1926,7 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                     )
                 if sa is not None and not _pg_role_is_subset(sa.role_id, caller_role):
                     return "cannot revoke service account whose role exceeds caller permissions"
-                if sa is not None and not _is_administrator(caller_role) and _pg_role_is_admin(sa.role_id):
+                if sa is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(sa.role_id):
                     return "only an administrator may revoke an administrator-class service account"
     elif op == "enterprise_role_op":
         raw_id = req.get("id") if req.get("id") is not None else req.get("role_id")
@@ -1930,7 +1934,7 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
         if action == "delete" and role_id:
             if _pg_get_role(role_id) is not None and not _pg_role_is_subset(role_id, caller_role):
                 return "cannot delete role exceeding caller permissions"
-            if _pg_get_role(role_id) is not None and not _is_administrator(caller_role) and _pg_role_is_admin(role_id):
+            if _pg_get_role(role_id) is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(role_id):
                 return "only an administrator may delete an administrator-class role"
         elif action == "create":
             sections = req.get("sections")
@@ -1948,14 +1952,14 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 }
                 if not _pg_role_is_subset(cand_perms, caller_role):
                     return "cannot create role with permissions exceeding caller permissions"
-                if not _is_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
+                if not _is_builtin_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
                     return "only an administrator may create an administrator-class role"
         elif action == "update" and role_id:
             existing = _pg_get_role(role_id)
             if existing is not None:
                 if not _pg_role_is_subset(role_id, caller_role):
                     return "cannot modify role exceeding caller permissions"
-                if not _is_administrator(caller_role) and existing.admin_class:
+                if not _is_builtin_administrator(caller_role) and existing.admin_class:
                     return "only an administrator may change an administrator-class role"
                 sections = req.get("sections")
                 functions = req.get("functions") if "functions" in req else req.get("overrides")
@@ -1981,11 +1985,11 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                     }
                     if not _pg_role_is_subset(cand_perms, caller_role):
                         return "cannot update role with permissions exceeding caller permissions"
-                    if not _is_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
+                    if not _is_builtin_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
                         return "only an administrator may make a role administrator-class"
     elif op == "session_seals_drop":
         if req.get("all") is True:
-            if not _is_administrator(caller_role):
+            if not _is_builtin_administrator(caller_role):
                 return "only an administrator may drop all session seals"
             return None
         ids = req.get("session_ids")
@@ -2006,17 +2010,41 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 for target_role in target_roles:
                     if not _pg_role_is_subset(target_role, caller_role):
                         return "cannot drop session seal for user whose role exceeds caller permissions"
-                    if not _is_administrator(caller_role) and _pg_role_is_admin(target_role):
+                    if not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target_role):
                         return "only an administrator may drop session seals for an administrator-class account"
     return None
+
+
+def _pending_restore_carries_enterprise_db(req: dict) -> bool:
+    """Whether the upload this restore job confirms (the pinned copy in the root-only backups folder, the hash the
+    request names) carries `enterprise/spoolwarden.dump`, read from its checked manifest (decrypted with the pinned
+    password when it is encrypted). Anything that cannot be read or does not match counts as carrying one (fail
+    closed): the job is then the built-in administrator's."""
+    from . import backup, backup_io as bio
+    try:
+        p = backup.pending()
+        sha = req.get("sha256")
+        if not isinstance(sha, str) or not bio.is_file(p) or not hmac.compare_digest(bio.sha256_file(p), sha):
+            return True
+        if bio.is_encrypted(p):
+            pw_path = backup.backups_dir() / backup.PENDING_PASSWORD
+            pw = bio.read_bytes(pw_path, 4 * backup.MAX_PASSWORD_LEN + 16).decode("utf-8")
+            with bio.scratch_dir(backup.backups_dir(), ".gate-dec-") as scratch:
+                dec = scratch / "backup.zip"
+                bio.decrypt_file(p, dec, pw)
+                return backup.verify(dec).enterprise_db is not None
+        return backup.verify(p).enterprise_db is not None
+    except Exception:  # noqa: BLE001 - unreadable, damaged or swapped: fail closed
+        return True
 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
     if op == "session_seals_drop" and req.get("all") is True:
         return True
-    # a restore puts back the Enterprise database (accounts, roles, credentials, the audit trail): administrators only
+    # a restore that puts back the Enterprise database (accounts, roles, credentials, the audit trail): the built-in
+    # administrator only; a zip with no Enterprise dump keeps plain RBAC (system.backups RW)
     if op == "job" and req.get("name") == "restore":
-        return True
+        return _pending_restore_carries_enterprise_db(req)
     if op in (
         "enterprise_sessions_revoke_all",
         "enterprise_ldap_sync_op",
@@ -2065,7 +2093,7 @@ def _admin_session(tok) -> bool:
     row = _validate_helper_session(tok, renew_seal=False)
     if row is None or not row.sealed or row.restrictions:
         return False
-    if not _is_administrator(row.role_id):
+    if not _is_builtin_administrator(row.role_id):
         return False
     _touch_seal(row.session_id)
     _CALLER.update(
@@ -2116,8 +2144,10 @@ _FRESH_PROOF_OPS = frozenset({
     "enterprise_policy_set", "enterprise_user_op", "enterprise_role_op", "enterprise_secret_set",
     "enterprise_saml_sp_key", "enterprise_ldap_claim", "enterprise_mfa_reset", "enterprise_enrol_code_issue",
     "enterprise_service_account_op", "enterprise_factor_revoke", "enterprise_sessions_revoke_all",
-    "enterprise_ldap_sync_op", "session_seals_drop",
+    "enterprise_ldap_sync_op", "session_seals_drop", "enterprise_change_password",
     "cert_renew_self", "cert_csr", "cert_upload", "cert_ca_bundle", "cert_acme_renew",
+    # device credentials: a pairing opened, a local-intake token set or removed
+    "station_pairing", "local_intake_token_set", "local_intake_token_remove",
 })
 _FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
     "enterprise_user_op": frozenset({"list"}),
@@ -2488,7 +2518,7 @@ def _access(req: dict) -> None:
         fallback_allowed = _pg_setup_code_fallback_effective(toggles)
         denied = None
         if not rbac_on:
-            if not _is_administrator(row.role_id):
+            if not _is_builtin_administrator(row.role_id):
                 denied = "administrator role required"
         else:
             if not _pg_role_allows(row.role_id, "enterprise.users", _RW):
@@ -2534,7 +2564,7 @@ def _access(req: dict) -> None:
             if row is not None and not row.restrictions:
                 denied = None
                 if not rbac_on:
-                    if not _is_administrator(row.role_id):
+                    if not _is_builtin_administrator(row.role_id):
                         denied = "administrator role required"
                 else:
                     fn_key, need_level = (
@@ -2544,7 +2574,7 @@ def _access(req: dict) -> None:
                     )
                     if not _pg_role_allows(row.role_id, fn_key, need_level):
                         denied = f"role {row.role_id!r} is not permitted to perform {op}"
-                    elif _enterprise_requires_admin(op, req) and not _is_administrator(row.role_id):
+                    elif _enterprise_requires_admin(op, req) and not _is_builtin_administrator(row.role_id):
                         denied = "administrator role required for security-critical policy or secret changes"
                     elif op in (
                         "enterprise_user_op",
@@ -2793,7 +2823,7 @@ def _caller_hides_admin_records(tx) -> bool:
     role = _CALLER.get("role")
     if not isinstance(role, str) or not role.strip():
         return False
-    if _is_administrator(role):
+    if _is_builtin_administrator(role):
         return False
     return bool(_pg_get_toggles(tx).get("rbac"))
 
@@ -2832,7 +2862,7 @@ def _enterprise_get(req: dict) -> dict:
         else:
             people = True
         hide_admin = bool(
-            people and rbac_on and isinstance(role, str) and role.strip() and not _is_administrator(role)
+            people and rbac_on and isinstance(role, str) and role.strip() and not _is_builtin_administrator(role)
         )
         if people:
             all_users = _repos().users.list_users(tx)
@@ -2988,6 +3018,10 @@ def _enterprise_policy_set(req: dict) -> dict:
         phr_problem = policy.phishing_resistant_toggle_problem(asked)
         if phr_problem:
             raise Refused(400, phr_problem, field="toggles")
+    for asked in (req, pol_req, {"sessions": updates.get("sessions")}):
+        window_problem = policy.root_op_window_problem(asked)
+        if window_problem:
+            raise Refused(400, window_problem, field="sessions")
     demo.stop()
     with _store().read.helper() as rtx:
         cur = _pg_load_policy(rtx)
@@ -4179,6 +4213,12 @@ def _enterprise_session_create_local(req: dict) -> dict:
         proof = _repos().signin.proof_take(tx, ref_hash)
         if proof is None:
             raise Refused(401, "no verified sign-in proof", code="invalid_credentials")
+        # the session's factor time is when the helper last checked a factor for this sign-in (the proof's time),
+        # not when it is minted: the recent-proof window (`_session_proof_fresh`) counts from the factor
+        if isinstance(proof.created_at, datetime):
+            proof_at = proof.created_at
+            proof_at = (proof_at if proof_at.tzinfo is not None else proof_at.replace(tzinfo=timezone.utc))
+            auth_time = min(auth_time, proof_at.astimezone(timezone.utc))
         user = _repos().users.get_by_id(tx, proof.user_id)
         if user is None or not user.active or user.source != "local":
             raise Refused(401, "account is inactive or not local", code="invalid_credentials")
@@ -4738,6 +4778,12 @@ def _enterprise_change_password(req: dict) -> dict:
         row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
         if row is None or row.user_id != uid:
             raise Refused(403, "valid enterprise session required for password change")
+        # a sealed session (the Hub's, which the service relays) changes the password only with a recent factor:
+        # the current password alone is no fresh proof against a service that saw it at sign-in
+        if row.sealed and "enterprise_change_password" in _FRESH_PROOF_OPS:
+            max_age = _root_op_max_age_s()
+            if not _session_proof_fresh(row, max_age):
+                raise _step_up_refused(max_age)
     else:
         if not _pg_setup_code_fallback_effective():
             raise Refused(401, "enterprise session required")
@@ -5209,11 +5255,10 @@ def _enterprise_approver_check(req: dict) -> dict:
     """For the kit server's web-unit approver check (F-069): whether one account is an active administrator. The
     account row is not the service's to read without that account's session (design 4.2); this answers one
     boolean and nothing else."""
-    from .enterprise import rbac
     uid = _text(req, "user_id", 128, word=True)
     with _store().read.helper() as tx:
         rec = _repos().users.get_by_id(tx, uid)
-        ok = bool(rec is not None and rec.active and (rec.admin_class or rbac.is_admin_role(rec.role_id, tx=tx)))
+    ok = bool(rec is not None and rec.active and _is_builtin_administrator(rec.role_id))
     return {"approver": ok}
 
 

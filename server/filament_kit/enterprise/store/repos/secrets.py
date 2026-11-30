@@ -43,6 +43,13 @@ def delete_config_secret(tx: Tx, name: str) -> bool:
     return tx.cur.rowcount > 0
 
 
+def lock_encrypted(tx: Tx) -> None:
+    """Hold `policy.config_secret` against other writers until `tx` ends (a save, a rotation's finish). The ACME
+    account key (`ops.acme_account`) is the service's to write (api.acme_account_put), so it is not locked here.
+    Handle: HW."""
+    tx.cur.execute("LOCK TABLE policy.config_secret IN SHARE ROW EXCLUSIVE MODE")
+
+
 def list_encrypted(tx: Tx) -> list[str]:
     """Every stored ciphertext the master key protects (policy.config_secret, ops.acme_account). Handle: HR / HW."""
     tx.cur.execute("SELECT value_enc FROM policy.config_secret")

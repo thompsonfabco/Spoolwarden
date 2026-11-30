@@ -239,6 +239,24 @@ def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
 PHISHING_RESISTANT_TOGGLES = ("require_phishing_resistant_admins", "require_phishing_resistant_all_local")
 
 
+def root_op_window_problem(new_policy: Any) -> str | None:
+    """The refusal text when `new_policy` sets `sessions.root_op_max_age_s` to anything but a whole number of seconds
+    from 0 to ROOT_OP_MAX_AGE_LIMIT_S (a bool, a negative or fractional number, text, or more than a day); None when
+    it is not set or fine. Only an explicit 0 turns the root helper's recent-proof check off."""
+    if not isinstance(new_policy, dict):
+        return None
+    sess = new_policy.get("sessions")
+    if not isinstance(sess, dict) or "root_op_max_age_s" not in sess:
+        return None
+    val = sess["root_op_max_age_s"]
+    if isinstance(val, str) and val.strip().isdigit():
+        val = int(val.strip())
+    if isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= ROOT_OP_MAX_AGE_LIMIT_S:
+        return (f"sessions.root_op_max_age_s must be a whole number of seconds from 0 (off) to "
+                f"{ROOT_OP_MAX_AGE_LIMIT_S}")
+    return None
+
+
 def phishing_resistant_toggle_problem(new_policy: Any) -> str | None:
     """The refusal text when `new_policy` turns on a phishing-resistant requirement while no registered sign-in
     provider is phishing-resistant (from the provider registry); None otherwise."""
@@ -1072,7 +1090,7 @@ def save_policy(
     from .store.errors import ConstraintViolation
     from .store.repos import policy as policy_repo
 
-    phr_problem = phishing_resistant_toggle_problem(data)
+    phr_problem = phishing_resistant_toggle_problem(data) or root_op_window_problem(data)
     if phr_problem:
         raise PolicyError(phr_problem)
     pol = _normalize_policy(data)
@@ -1247,7 +1265,7 @@ def check_admins_local_only_role(
 def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: Any = None) -> None:
     """Validate that a proposed policy does not violate lockout, `admins_local_only` (§5.6(b)), device role (D-03),
     audit retention (§6.3), egress, SAML, or mTLS invariants."""
-    phr_problem = phishing_resistant_toggle_problem(new_policy)
+    phr_problem = phishing_resistant_toggle_problem(new_policy) or root_op_window_problem(new_policy)
     if phr_problem:
         raise PolicyError(phr_problem)
     pol = _normalize_policy(new_policy)

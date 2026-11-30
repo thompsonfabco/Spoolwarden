@@ -136,7 +136,8 @@ def proof_upsert(
     credential_ids: tuple[str, ...],
     ttl_s: int = 300,
 ) -> None:
-    """Upsert a helper-verified sign-in proof in auth.signin_proof. Handle: HW."""
+    """Upsert a helper-verified sign-in proof in auth.signin_proof; `created_at` is the time of the latest factor
+    verified into it (the session's `auth_time`). Handle: HW."""
     h = _require_hash32(ref_hash, "ref_hash")
     if ttl_s < 1:
         raise ValueError("ttl_s must be positive")
@@ -150,6 +151,7 @@ def proof_upsert(
         "    satisfied = EXCLUDED.satisfied, "
         "    amr = EXCLUDED.amr, "
         "    credential_ids = EXCLUDED.credential_ids, "
+        "    created_at = EXCLUDED.created_at, "
         "    expires_at = EXCLUDED.expires_at",
         (h, user_id, list(satisfied), list(amr), list(credential_ids), ttl_s),
     )
