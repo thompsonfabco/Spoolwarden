@@ -34,9 +34,10 @@ def _reserve_dn(user_dn: str, ldap_cfg: dict[str, Any], policy: dict[str, Any], 
     with get_store("service").write.task("signin") as tx:
         rec = users_repo.get_by_federated(tx, "ldap", ldap_auth.server_identity(ldap_cfg), user_dn)
         try:
+            # an administrator's entry keeps its account's known addresses and devices (they are under its id)
             reservation = users.reserve_attempt(
                 dn_key, admin=bool(rec is not None and rec.admin_class), policy=policy, client=client.client_ip,
-                sleep=False, device=client.device_marker, count_account=False, tx=tx,
+                sleep=False, device=client.device_marker, count_account=False, acct=rec.id if rec else None, tx=tx,
             )
         except users.AuthError as exc:
             raise FactorError(
