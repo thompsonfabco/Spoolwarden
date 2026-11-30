@@ -1306,7 +1306,7 @@ def _revoke_sessions() -> None:
     out (storage design 11.1). Before the services start."""
     bio.remove_legacy_enterprise_sessions()
     from .enterprise.store import conninfo
-    if not conninfo.database_xml_path().is_file():
+    if not bio.is_file(conninfo.database_xml_path()):
         return
     from .enterprise import sessions
     try:                            # every root seal goes, whatever the sessions look like (F-002)

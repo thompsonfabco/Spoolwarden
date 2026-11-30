@@ -538,12 +538,15 @@ PURE_IMPORTS = {
 PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by name"}
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
-                   "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem"}
+                   "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions"}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
 # project modules with file-taking functions: only these attributes
 RESTRICTED = {"backup_crypt": {"encrypt_stream", "decrypt_stream", "WrongPasswordOrDamaged", "WRONG_MESSAGE"},
               "apply": {"_unit_files"},
-              "siem": {"audit_state", "notice_restore"}}
+              "siem": {"audit_state", "notice_restore"},
+              # the restore's sign-out: a path name (its file test goes through bio) and two database calls
+              "conninfo": {"database_xml_path"},
+              "sessions": {"clear_seals", "revoke_all_sessions"}}
 BANNED_NAMES = {"open", "getattr", "setattr", "delattr", "__import__", "eval", "exec", "compile", "globals", "vars",
                 "locals", "breakpoint", "importlib", "os", "shutil", "pathlib", "zipfile", "tarfile",
                 "sqlite3", "tempfile", "io", "subprocess", "ET", "SafeET", "xml", "defusedxml", "lxml", "filecmp",
@@ -573,6 +576,7 @@ ATTRIBUTES = {
             "tostring", "unit_enabled", "unlink", "unlink_at", "write_all", "write_atomic", "write_file",
             "xattrs_fd", "zip_writer"},
     "config": {"GET_COMMAND", "load", "paths"},
+    "conninfo": {"database_xml_path"},
     "demo": {"NOT_IN_DEMO", "is_on"},
     "event_sink": {"current_actor", "emit_stored"},
     "events": {"EventError", "carry", "last_id"},
@@ -590,6 +594,7 @@ ATTRIBUTES = {
     "safe_fs": {"Refused", "open_dir", "open_dir_at", "open_dir_of", "open_node", "owners", "reopen_dir",
                 "supported"},
     "secrets": {"token_hex"},
+    "sessions": {"clear_seals", "revoke_all_sessions"},
     "siem": {"audit_state", "notice_restore"},
     "socket": {"gethostname"},
     "stat": {"S_IMODE", "S_ISDIR", "S_ISREG"},
@@ -606,8 +611,9 @@ def _real(alias: str):
     caught here (the no-skip hook fails a test that catches one, E19)."""
     import json
 
-    from filament_kit.enterprise import siem
-    inner = {"apply": apply, "json": json, "siem": siem}
+    from filament_kit.enterprise import sessions, siem
+    from filament_kit.enterprise.store import conninfo
+    inner = {"apply": apply, "conninfo": conninfo, "json": json, "sessions": sessions, "siem": siem}
     if not WINDOWS:
         import grp
         import pwd
