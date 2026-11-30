@@ -144,10 +144,12 @@ CATALOG_REVOKED_FUNCTIONS: tuple[str, ...] = (
     # bounded by cluster.CLUSTER_CONFIG_SINCE (max_notify_queue_pages)
     "pg_notify", "pg_logical_emit_message",
 )
-# The one given back: a transaction-scoped lock, for auth.session_mint (sw_mint), the api.* functions (sw_api) and the
-# helper's attempt reservation (sw_helper_w). It ends with the transaction, so it is never a hard lock.
+# The one given back: a transaction-scoped lock, for auth.session_mint (sw_mint), the api.* functions (sw_api), the
+# helper's attempt reservation (sw_helper_w), and identity.trg_user_role_ends_sessions, which takes the account's mint
+# lock as whoever updates the account: the helper, sw_api, and the owner (restore's never-wider step). It ends with the
+# transaction, so it is never a hard lock. No other role may take it.
 XACT_LOCK_FUNCTION = "pg_catalog.pg_advisory_xact_lock(bigint)"
-XACT_LOCK_ROLE_KEYS: tuple[str, ...] = ("mint", "api", "helper_w")
+XACT_LOCK_ROLE_KEYS: tuple[str, ...] = ("mint", "api", "helper_w", "owner")
 
 _PRIVILEGED_ROLE_ATTRS: tuple[str, ...] = (
     "rolsuper",
