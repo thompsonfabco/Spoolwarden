@@ -89,12 +89,14 @@ def read_restore_pending_file(path: Path | None = None) -> tuple[str, str] | Non
     returns ("", "unknown") rather than None so the store stays closed.
     """
     target = path if path is not None else restore_pending_path()
+    # lstat, not Path.exists: from Python 3.13 that answers False for a path it may not search (EACCES), so only
+    # "no such file" counts as absent
     try:
-        exists = target.exists() or target.is_symlink()
+        os.lstat(target)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except OSError:
         return ("", "unknown")
-    if not exists:
-        return None
     try:
         text = target.read_text(encoding="utf-8")
         root = DET.fromstring(text)
