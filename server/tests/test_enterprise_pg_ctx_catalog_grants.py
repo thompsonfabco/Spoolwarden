@@ -34,6 +34,7 @@ def _seed_policy(
     cur,
     *,
     manager_min_aal: int = 1,
+    admin_min_aal: int = 1,
     auditor_min_aal: int = 1,
     device_roles: dict[str, str] | None = None,
 ) -> int:
@@ -49,9 +50,9 @@ def _seed_policy(
         "  manager_min_aal, admin_min_aal, audit_keep_days" + extra_col +
         ") VALUES ("
         "  'cli', 'root', 'root', 'test', %s, %s, '{}', false, 0, "
-        "  1800, 28800, 86400, 604800, 86400, 604800, 10, %s, 1, 400" + extra_val +
+        "  1800, 28800, 86400, 604800, 86400, 604800, 10, %s, %s, 400" + extra_val +
         ") RETURNING version",
-        (doc, _sha256(doc), manager_min_aal, *((auditor_min_aal,) if extra_col else ())),
+        (doc, _sha256(doc), manager_min_aal, admin_min_aal, *((auditor_min_aal,) if extra_col else ())),
     )
     ver = int(cur.fetchone()[0])
     for kind, role_id in (device_roles or {}).items():
@@ -356,29 +357,31 @@ def test_ctx_has_honours_the_restricted_flag_and_the_write_floor(pg_role_conn):
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
         with owner.cursor() as cur:
-            _seed_policy(cur, manager_min_aal=2)
-            _seed_role(cur, "inv_rw", {"spools.inventory": 2})
+            _seed_policy(cur, manager_min_aal=2, admin_min_aal=2)
+            _seed_role(cur, "inv_rw", {"spools.inventory": 2, "system.logs": 2})
             uid = _seed_user(cur, "inv", "inv_rw")
             tok_aal1 = _seed_session(cur, uid, aal=1)
             tok_aal2 = _seed_session(cur, uid, aal=2)
             tok_restricted = _seed_session(cur, _seed_user(cur, "inv_mcp", "inv_rw", must_change_password=True), aal=2)
 
     svc_r = pg_role_conn("sw_service_r")
-    q = "SELECT ctx.has('spools.inventory', 1::smallint), ctx.has('spools.inventory', 2::smallint)"
+    q = ("SELECT ctx.has('system.logs', 1::smallint), ctx.has('system.logs', 2::smallint), "
+         "       ctx.has('spools.inventory', 2::smallint)")
     with svc_r.transaction():
         with svc_r.cursor() as cur:
             cur.execute(q)
-            assert cur.fetchone() == (False, False)          # no context
+            assert cur.fetchone() == (False, False, False)   # no context
             cur.execute("SELECT ctx.begin_user(%s)", (tok_aal1,))
             cur.execute(q)
-            assert cur.fetchone() == (True, False)           # a write needs manager_min_aal
+            # a write on an administrator-class function needs admin_min_aal; an everyday function has no floor
+            assert cur.fetchone() == (True, False, True)
             cur.execute("SELECT ctx.begin_user(%s)", (tok_aal2,))
             cur.execute(q)
-            assert cur.fetchone() == (True, True)
+            assert cur.fetchone() == (True, True, True)
             cur.execute("SELECT restrictions FROM ctx.begin_user(%s)", (tok_restricted,))
             assert cur.fetchone() == (["change_password"],)
             cur.execute(q)
-            assert cur.fetchone() == (False, False)          # restricted: no function at all
+            assert cur.fetchone() == (False, False, False)   # restricted: no function at all
 
 
 def test_administrator_reads_follow_the_built_in_role_not_admin_class(pg_role_conn):
