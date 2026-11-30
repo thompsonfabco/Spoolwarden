@@ -4639,9 +4639,16 @@ def _enterprise_factor_revoke(req: dict) -> dict:
             with _helper_write_tx() as tx:
                 _refund_helper_attempt(tx, attempt_id)
     demo.stop()
+    # recovery codes stand in for the second factors: with the last one gone they go too, or they would be a second
+    # factor of their own (and keep the account's MFA on)
+    orphan_codes = [] if target_cred.type == "recovery_codes" or remaining_second else [
+        c.id for c in active_creds if c.type == "recovery_codes"
+    ]
     with _helper_write_tx() as tx:
         revoked = _repos().credentials.revoke_credential(tx, uid, cred_id)
         if revoked:
+            for code_id in orphan_codes:
+                _repos().credentials.revoke_credential(tx, uid, code_id)
             _repos().sessions.clear_seals(tx, user_id=uid)
             tx.event(
                 "auth.factor_revoked",
