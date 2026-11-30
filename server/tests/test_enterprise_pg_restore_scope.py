@@ -412,7 +412,8 @@ def test_rf002_built_in_role_grants_never_come_from_a_dump(pg_cluster, pg_db, pg
     res = _run(pg_cluster, pg_db, tmp_path, dump, "roles")
     assert res.ok and res.mode == "same_host"
     assert _viewer_grants(pg_role_conn) == shipped
-    assert "builtin_role_reset:viewer" in res.role_changes
+    resets = sorted(c for c in res.role_changes if c.startswith("builtin_role_reset:"))
+    assert resets == ["builtin_role_reset:superops", "builtin_role_reset:viewer"], resets
     check = pg_role_conn("sw_owner")
     with check.cursor() as cur:
         cur.execute("SELECT count(*) FROM policy.role WHERE id = 'superops'")
@@ -429,6 +430,21 @@ def test_rf002_built_in_role_grants_never_come_from_a_dump(pg_cluster, pg_db, pg
     ))
     _result, rows = drill.never_wider_preview(dump)
     assert any(r.startswith("built-in role viewer:") for r in rows), rows
+
+
+def test_rf002_an_honest_dump_resets_no_built_in_role(pg_cluster, pg_db, pg_role_conn, tmp_path):
+    """Only what grants anything is compared: an untouched dump (other timestamps and writers than the rows the
+    migrations seed in step 2) reports no built-in role reset."""
+    owner = pg_role_conn("sw_owner")
+    _seed_policy(owner)
+    _seed_user(owner, "usr_rfhn0000000001", "alice")
+    _release(owner)
+    time.sleep(1.1)                    # the seeded rows of the rebuild get other created/updated times
+    dump = tmp_path / "honest.dump"
+    _dump(pg_role_conn, dump)
+    res = _run(pg_cluster, pg_db, tmp_path, dump, "honest")
+    assert res.ok and res.mode == "same_host"
+    assert not [c for c in res.role_changes if c.startswith("builtin_role_reset:")], res.role_changes
 
 
 def _users(pg_role_conn) -> list[str]:
