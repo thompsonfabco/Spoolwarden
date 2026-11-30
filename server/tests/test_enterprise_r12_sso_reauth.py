@@ -305,15 +305,17 @@ def test_w08_a_reauthentication_url_forces_a_new_sign_in_at_the_provider(env, mo
     assert "prompt" not in q0 and "max_age" not in q0 and "acr_values" not in q0, q0
 
 
-def test_w08_a_reauthentication_url_replaces_the_endpoints_own_prompt(env, monkeypatch):
-    idp = _Idp(monkeypatch)
-    pol = policy.load_policy()
-    pol["oidc"]["authorization_endpoint"] = f"{ISS}/auth?prompt=select_account"
-    policy.save_policy(pol)
-    _, q = idp.start(reauth_aal=1)
-    assert q["prompt"] == ["login"], q
-    _, q0 = idp.start()
-    assert q0["prompt"] == ["select_account"], q0
+def test_w08_a_reauthentication_url_replaces_the_endpoints_own_prompt(env):
+    cfg = {"client_id": CLIENT_ID, "authorization_endpoint": f"{ISS}/auth?prompt=select_account&max_age=600"}
+    redirect = f"{SP_BASE}/auth/oidc/callback"
+    reauth = oidc_auth.Reauth(required_aal=2, requested_at=time.time(), mfa_contexts=tuple(MFA_CONTEXTS[:1]))
+    with oidc_auth.reauth_scope(reauth):
+        url, _ = oidc_auth.build_auth_url(cfg, redirect, client="198.51.100.7")
+    q = parse_qs(urlsplit(url).query)
+    assert q["prompt"] == ["login"] and q["max_age"] == ["0"] and q["acr_values"] == [MFA_CONTEXTS[0]], q
+    url0, _ = oidc_auth.build_auth_url(cfg, redirect, client="198.51.100.7")
+    q0 = parse_qs(urlsplit(url0).query)
+    assert q0["prompt"] == ["select_account"] and q0["max_age"] == ["600"] and "acr_values" not in q0, q0
 
 
 def test_w08_an_id_token_without_auth_time_after_max_age_is_refused(env, monkeypatch):
@@ -402,7 +404,8 @@ def test_w13_the_engine_ends_no_session_after_a_factor_revoke(env):
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     target = users.create_user("tina", "operator", password=OP_PW)
     enterprise_seal.enrol_totp(target["id"])
-    target_tok, _ = enterprise_seal.mint_test_session(users.get_user(target["id"]), kind="browser")
+    target_tok, _ = enterprise_seal.mint_test_session(users.get_user(target["id"]), kind="browser", aal=2,
+                                                      amr=("pwd", "otp"))
     boss_tok, _ = enterprise_seal.mint_test_session(users.get_user(boss["id"]), kind="browser", aal=2,
                                                     amr=("pwd", "otp"))
     with get_store("helper").read.helper() as tx:
