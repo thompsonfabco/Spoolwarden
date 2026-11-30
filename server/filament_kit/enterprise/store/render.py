@@ -1093,10 +1093,10 @@ def _render_table_grants_and_rls(
         schema_usage.setdefault(schema, set()).add(views_role)
 
         if key == ("audit", "event"):
+            # F-076: non-security events to every verified context, security events at auditor level only
             views_expr = sql.SQL(
                 "(NOT security AND (SELECT ctx.kind()) IS NOT NULL) "
-                "OR (SELECT ctx.at_least('auditor', NULL)) "
-                "OR actor_user_id = (SELECT ctx.user_id())"
+                "OR (SELECT ctx.at_least('auditor', NULL))"
             )
         elif key in (("audit", "chain_head"), ("audit", "siem_target"), ("audit", "prune_log")):
             views_expr = sql.SQL("(SELECT ctx.at_least('auditor', NULL))")
@@ -1389,10 +1389,8 @@ def _view_where_clause(sql: Any, tbl: _TableEntry, cols: list[str], level: str) 
     key = (tbl.schema, tbl.name)
     if level == "self":
         if key == ("audit", "event"):
-            return sql.SQL(
-                "(NOT security AND (SELECT ctx.kind()) IS NOT NULL) "
-                "OR actor_user_id = (SELECT ctx.user_id())"
-            )
+            # one index-friendly predicate (event_open_id_ix); the verified context is the table policy's check
+            return sql.SQL("NOT security")
         if key == ("audit", "condition"):
             return sql.SQL(
                 "((NOT EXISTS (SELECT 1 FROM audit.kind k WHERE k.name = event_kind AND k.security)) "

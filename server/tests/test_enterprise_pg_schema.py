@@ -174,6 +174,7 @@ EXPECTED_Q_INDEXES = frozenset({
     "event_kind_id_ix",
     "event_subject_ix",
     "event_security_id_ix",
+    "event_open_id_ix",
     "event_at_brin",
     "event_actor_user_ix",
     "service_account_use_sa_at_ix",

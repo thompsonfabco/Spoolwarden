@@ -362,22 +362,25 @@ _MISSING_LOCK = threading.Lock()
 
 
 def _enterprise_on() -> bool:
+    """The module is enabled. Only then is the refusal also spooled; with it off (or its state unknown) nothing is
+    written, no event, no spool file and no folder, as the base install without Enterprise."""
     try:
         return "enterprise" in modules.enabled(config.load())
-    except Exception:  # noqa: BLE001 - an unreadable config.json counts as on: the event is the safe side
-        return True
+    except Exception:  # noqa: BLE001 - not shown to be on: the refusal stands, nothing is spooled
+        return False
 
 
 def _report_config_missing(target: Path, process: str) -> None:
     """Write the `enterprise.db_config_missing` event to the audit spool: without database.xml no database can be
-    reached, so the spool is the only place it can go. Once per path per process; never raises."""
+    reached, so the spool is the only place it can go. Once per path per process, and only with the module enabled;
+    never raises."""
+    if not _enterprise_on():
+        return
     key = str(target)
     with _MISSING_LOCK:
         if key in _MISSING_REPORTED:
             return
         _MISSING_REPORTED.add(key)
-    if not _enterprise_on():
-        return
     try:
         from . import audit_spool
 

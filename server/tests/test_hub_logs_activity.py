@@ -272,10 +272,12 @@ const said = () => text($(".logs__activity .result__text"));
 $(".btn", cellOf(rowOf(9), "actions")).click();
 (await until(() => $('dialog[open] [data-action="confirm"]'), "the undo confirm")).click();
 await until(() => said() && said().includes("Put back"), "the result");
+await until(() => text($(".coll__sub", rowOf(9))) === "Undone.", "the list read again");
 out.first = { said: said(), state: $(".logs__activity .result").dataset.state, row: { undo: !!$(".btn", cellOf(rowOf(9), "actions")), sub: text($(".coll__sub", rowOf(9))) } };
 $(".btn", cellOf(rowOf(6), "actions")).click();
 (await until(() => $('dialog[open] [data-action="confirm"]'), "the undo confirm")).click();
 await until(() => said() && said().includes("printer still"), "the result with the note");
+await until(() => text($(".coll__sub", rowOf(6))) === "Undone.", "the list read again");
 out.second = { said: said(), row: { undo: !!$(".btn", cellOf(rowOf(6), "actions")), sub: text($(".coll__sub", rowOf(6))) } };
 out.focus = document.activeElement.dataset ? document.activeElement.dataset.id : null;
 """)

@@ -480,9 +480,13 @@ def test_outbound_network_access_is_only_in_the_egress_wrapper():
     assert unknown == [], unknown
 
 
+# functions that may open an AF_INET socket only to bind 127.0.0.1 port 0 and read the free port back
+LOOPBACK_PORT_SEAMS = {("enterprise/store/drill.py", "_loopback_port")}
+
+
 def test_the_allowed_seams_hold():
     """The names ENTERPRISE_ALLOWED lets through are harmless only as used: socket.socket with AF_UNIX (the root
-    helper), socket.create_connection never called, urlopen only beside the _ORIG_URLOPEN seam, every wrap_socket and
+    helper) or, in LOOPBACK_PORT_SEAMS only, AF_INET bound to 127.0.0.1 port 0, socket.create_connection never called, urlopen only beside the _ORIG_URLOPEN seam, every wrap_socket and
     HTTPSConnection subclass on a socket from egress.create_connection, and the wrapper's entry points filter."""
     for path in sorted(PKG.rglob("*.py")):
         rel = path.relative_to(PKG).as_posix()
@@ -494,7 +498,16 @@ def test_the_allowed_seams_hold():
             names = {ast.unparse(c.func) for c in calls}
             for c in calls:
                 text = ast.unparse(c.func)
-                if text == "socket.socket":
+                if text == "socket.socket" and (rel, fn.name) in LOOPBACK_PORT_SEAMS:
+                    # the drill's throwaway cluster listens on loopback TCP on Windows (no Unix socket folder
+                    # there): a free port is found by binding 127.0.0.1 port 0; nothing is connected or sent
+                    assert c.args and ast.unparse(c.args[0]) == "socket.AF_INET", (rel, fn.name)
+                    binds = [b for b in calls if ast.unparse(b.func).endswith(".bind")]
+                    assert binds and all(ast.unparse(b.args[0]) == "('127.0.0.1', 0)" for b in binds), (rel, fn.name)
+                    assert not any(ast.unparse(b.func).split(".")[-1] in {"connect", "connect_ex", "send",
+                                                                          "sendto", "sendall", "listen"}
+                                   for b in calls), (rel, fn.name)
+                elif text == "socket.socket":
                     assert c.args and ast.unparse(c.args[0]) == "socket.AF_UNIX", (rel, fn.name)
                 assert text != "socket.create_connection", (rel, fn.name)
                 if text.endswith("urlopen"):
@@ -1022,8 +1035,10 @@ def test_an_unknown_device_role_is_refused_and_cannot_be_created_admin_class_lat
     # the store holds no device role that names a missing role (policy.device_role references policy.role), so an
     # older policy naming `future` cannot be saved either, and an administrator-class `future` made later is held by
     # no device
-    with pytest.raises(ConstraintViolation, match="device_role_role_id_fkey"):
+    # save_policy refuses with PolicyError (its callers' one error); the store's constraint is the cause
+    with pytest.raises(policy.PolicyError, match="device_role_role_id_fkey") as refused:
         policy.save_policy(_pol(devices={"web_role": "future"}))
+    assert isinstance(refused.value.__cause__, ConstraintViolation), repr(refused.value.__cause__)
     rbac.create_role("future", "Future", {}, {"system.settings": rbac.RW})
     assert policy.load_policy()["devices"]["web_role"] != "future"
 

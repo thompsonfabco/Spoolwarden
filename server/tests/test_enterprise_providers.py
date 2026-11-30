@@ -27,7 +27,7 @@ from filament_kit.enterprise.auth.providers import (
     helper_execution,
 )
 from filament_kit.enterprise.auth.providers.password import _hash_phc_scrypt
-from filament_kit.enterprise.auth.types import AccountRef, AuthenticatorProvider, ClientContext, Kind
+from filament_kit.enterprise.auth.types import AccountRef, AuthenticatorProvider, ClientContext, FactorError, Kind
 from filament_kit.enterprise.store.repos import credentials as creds_repo
 from filament_kit.enterprise.store.repos import secrets as secrets_repo
 from filament_kit.enterprise.store.repos import users as users_repo
@@ -514,9 +514,13 @@ def test_saml_provider_emits_fed_amr_acr_auth_time_and_pg_replay_protection(pg_s
     assert res.saml_session_index == "sidx-42"
     assert res.account_id and res.account_id.startswith("usr_")
 
-    # Replay of same SAMLResponse rejected because InResponseTo was consumed in PG.
-    with pytest.raises(saml_auth.SamlError):
+    # Replay of same SAMLResponse rejected because InResponseTo was consumed in PG. A provider refuses with a
+    # FactorError (auth framework design 2.2), the SamlError from the consumed request id as its cause.
+    with pytest.raises(FactorError) as exc_replay:
         prov.verify(pend, None, {"SAMLResponse": saml_b64}, policy.load_policy(), _client_ctx())
+    assert exc_replay.value.reason == "replay" and exc_replay.value.http_status == 401
+    assert isinstance(exc_replay.value.__cause__, saml_auth.SamlError)
+    assert "InResponseTo" in str(exc_replay.value.__cause__)
 
 
 # ---------------------------------------------------------------------------

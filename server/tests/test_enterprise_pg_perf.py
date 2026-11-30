@@ -216,6 +216,20 @@ def test_explain_index_plans_below_security_barrier(pg_role_conn):
                 for n in nodes
             ), f"Expected index scan on v_auditor.event: {nodes}"
 
+            # v_self.event (WHERE NOT security) pages by id on an index below the barrier, no Seq Scan
+            cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (data["member_tok"],))
+            assert cur.fetchone() == (data["member_uid"],)
+            plan_self_ev = _explain_json(cur, "SELECT id FROM v_self.event WHERE id > %s ORDER BY id LIMIT 500", (500,))
+            nodes = _collect_plan_nodes(plan_self_ev["Plan"])
+            assert any(
+                n.get("Node Type") in ("Index Scan", "Index Only Scan", "Bitmap Index Scan")
+                for n in nodes
+            ), f"Expected index scan on v_self.event: {nodes}"
+            assert not any(
+                n.get("Node Type") == "Seq Scan" and str(n.get("Relation Name") or "").startswith("event")
+                for n in nodes
+            ), f"Unexpected Seq Scan on audit.event in v_self.event: {nodes}"
+
             # Manager query evaluates ctx.visible_users once via InitPlan / Hash Semi Join
             cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (data["mgr_tok"],))
             assert cur.fetchone() == (data["mgr_uid"],)
@@ -227,6 +241,12 @@ def test_explain_index_plans_below_security_barrier(pg_role_conn):
                 or n.get("Node Type") in ("Hash Join", "Hash")
                 for n in nodes
             ), f"Expected InitPlan or hashed semi-join in v_manager.session: {nodes}"
+
+
+# the partitioned event-feed reads (500-row pages of audit.event) and their floor; the other reads keep 0.5 ms
+EVENT_FEED_READS = frozenset({"v_auditor.event_feed", "v_auditor.event_feed_as_admin", "v_self.event_feed"})
+EVENT_FEED_FLOOR_MS = 1.0
+OTHER_READ_FLOOR_MS = 0.5
 
 
 def test_rls_overhead_within_20_percent_median_on_hottest_reads(pg_role_conn):
@@ -293,10 +313,9 @@ def test_rls_overhead_within_20_percent_median_on_hottest_reads(pg_role_conn):
         (
             "v_self.event_feed",
             data["member_tok"],
-            "SELECT id, kind, severity FROM audit.event "
-            "WHERE (NOT security OR actor_user_id = %s) AND id > 500 ORDER BY id LIMIT 500",
+            "SELECT id, kind, severity FROM audit.event WHERE NOT security AND id > 500 ORDER BY id LIMIT 500",
             "SELECT id, kind, severity FROM v_self.event WHERE id > 500 ORDER BY id LIMIT 500",
-            (data["member_uid"],),
+            (),
         ),
         (
             "v_admin.service_account_all",
@@ -341,14 +360,17 @@ def test_rls_overhead_within_20_percent_median_on_hottest_reads(pg_role_conn):
 
         base_med = statistics.median(base_times)
         rls_med = statistics.median(rls_times)
-        # Floor denominator at 0.25 ms so sub-millisecond initplan noise does not distort percentage
-        ratio = (rls_med - base_med) / max(base_med, 0.25)
-        overhead_ratios.append(ratio)
+        # Revision 5 section 5.7: a partitioned event-feed read may take 20% or 1 ms per 500-row page, whichever is
+        # larger; every other read 20% or 0.5 ms. The ratio is the overhead over that limit (1.0 = at the limit).
+        floor_ms = EVENT_FEED_FLOOR_MS if name in EVENT_FEED_READS else OTHER_READ_FLOOR_MS
+        allowed_ms = max(0.20 * base_med, floor_ms)
+        overhead_ratios.append((rls_med - base_med) / allowed_ms)
 
     median_overhead = statistics.median(overhead_ratios)
-    assert median_overhead <= 0.20, (
-        f"Median RLS overhead {median_overhead:.3f} exceeded 20% budget; "
-        f"per-query ratios: {list(zip([h[0] for h in hot_reads], [round(r, 3) for r in overhead_ratios]))}"
+    assert median_overhead <= 1.0, (
+        f"Median RLS overhead {median_overhead:.3f} of its limit exceeded the budget (20%, or 1 ms per 500-row "
+        f"event-feed page / 0.5 ms); per-query ratios: "
+        f"{list(zip([h[0] for h in hot_reads], [round(r, 3) for r in overhead_ratios]))}"
     )
 
     # Also prove ctx.begin_user itself stays fast (< 5 ms median server execution time)

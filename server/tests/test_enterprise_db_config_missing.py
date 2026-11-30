@@ -49,18 +49,12 @@ def no_db_xml(tmp_path, monkeypatch):
     monkeypatch.setattr(cluster, "list_clusters", _no_cluster)
     monkeypatch.setattr(cluster, "cluster_info", lambda *a, **k: _no_cluster())
     monkeypatch.setattr(subprocess, "run", _no_run)
-    try:
-        import psycopg
-    except ImportError:
-        psycopg = None
-    if psycopg is not None:
-        monkeypatch.setattr(psycopg, "connect", _no_connect)
-    try:
-        import psycopg_pool
-    except ImportError:
-        psycopg_pool = None
-    if psycopg_pool is not None:
-        monkeypatch.setattr(psycopg_pool.ConnectionPool, "open", lambda self, *a, **k: _no_connect())
+    # the Enterprise extra is installed wherever these tests run (pyproject `enterprise`); a missing driver fails
+    import psycopg
+    import psycopg_pool
+
+    monkeypatch.setattr(psycopg, "connect", _no_connect)
+    monkeypatch.setattr(psycopg_pool.ConnectionPool, "open", lambda self, *a, **k: _no_connect())
     monkeypatch.setattr(conninfo, "_MISSING_REPORTED", set())
     store.reset_for_tests()
     yield calls
@@ -135,6 +129,8 @@ def test_enterprise_off_still_refuses_but_writes_no_event(no_db_xml):
         restore.default_live_conninfo("backup")
     assert err.value.reason == "config_missing"
     assert _spooled() == []
+    for source in ("root", "service"):            # no spool file, and no spool folder either
+        assert not audit_spool.spool_dir(source).exists(), audit_spool.spool_dir(source)
     assert no_db_xml == []
 
 

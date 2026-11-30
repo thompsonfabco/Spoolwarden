@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 
 _LAST_DRILL_REL = Path("enterprise") / "last-drill.xml"
 _PG_CMD_TIMEOUT_S = 120
+_PG_START_WAIT_S = 60
 
 
 def _last_drill_path() -> Path:
@@ -88,23 +89,38 @@ def _postgres_uid_gid() -> tuple[int, int] | None:
         return None
 
 
-def _run_pg_cmd(argv: list[str], *, as_postgres: bool, label: str, input_text: str | None = None) -> None:
+def _run_pg_cmd(
+    argv: list[str],
+    *,
+    as_postgres: bool,
+    label: str,
+    input_text: str | None = None,
+    capture: bool = True,
+) -> None:
+    """Run a PostgreSQL tool. ``capture=False`` gives the child no pipes at all: the server ``pg_ctl start`` leaves
+    running inherits pg_ctl's handles, so a captured start waits for an end of file that never comes (on Windows
+    even past the timeout, which reads the pipes again)."""
     cmd = ["runuser", "-u", "postgres", "--", *argv] if as_postgres else argv
     stdin_kw: dict = {"input": input_text} if input_text is not None else {"stdin": subprocess.DEVNULL}
+    out_kw: dict = (
+        {"capture_output": True, "text": True}
+        if capture
+        else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    )
     try:
         res = subprocess.run(
             cmd,
             **stdin_kw,
-            capture_output=True,
-            text=True,
+            **out_kw,
+            close_fds=True,
             timeout=_PG_CMD_TIMEOUT_S,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise StoreError(f"drill {label} failed: {exc}") from exc
     if res.returncode != 0:
-        err = (res.stderr or res.stdout or "").strip()
-        raise StoreError(f"drill {label} exited {res.returncode}: {err}")
+        err = (res.stderr or res.stdout or "").strip() if capture else ""
+        raise StoreError(f"drill {label} exited {res.returncode}" + (f": {err}" if err else ""))
 
 
 def _save_last_result(result: DrillResult) -> None:
@@ -226,58 +242,83 @@ def _bootstrap_throwaway_cluster(drill_dir: Path) -> tuple[Path, str, int, bool]
         f"-c timezone=UTC"
     )
     try:
-        _run_pg_cmd(
-            [str(pg_ctl_bin), "-D", str(pgdata), "-l", str(pg_log), "-o", opts, "-w", "start"],
-            as_postgres=as_postgres,
-            label="pg_ctl start",
-        )
-    except StoreError as exc:
         try:
-            tail = pg_log.read_text(encoding="utf-8", errors="replace")[-2000:].strip()
-        except OSError:
-            tail = ""
-        if not tail:
-            raise
-        raise StoreError(f"{exc}\n{tail}") from exc
+            # no pipes: the server pg_ctl leaves running would hold them open; its output goes to pg_log
+            _run_pg_cmd(
+                [
+                    str(pg_ctl_bin), "-D", str(pgdata), "-l", str(pg_log), "-o", opts,
+                    "-w", "-t", str(_PG_START_WAIT_S), "start",
+                ],
+                as_postgres=as_postgres,
+                label="pg_ctl start",
+                capture=False,
+            )
+        except StoreError as exc:
+            try:
+                tail = pg_log.read_text(encoding="utf-8", errors="replace")[-2000:].strip()
+            except OSError:
+                tail = ""
+            if not tail:
+                raise
+            raise StoreError(f"{exc}\n{tail}") from exc
 
-    # fed on stdin: postgres never has to read a file below the folder the kit was installed from
-    _run_pg_cmd(
-        [
-            str(psql_bin),
-            "-h", host,
-            "-p", str(port),
-            "-U", "postgres",
-            "-d", "postgres",
-            "-X",
-            "-v", "ON_ERROR_STOP=1",
-            "-f", "-",
-        ],
-        as_postgres=as_postgres,
-        label="bootstrap",
-        input_text=bootstrap_sql.read_text(encoding="utf-8"),
-    )
+        # fed on stdin: postgres never has to read a file below the folder the kit was installed from
+        _run_pg_cmd(
+            [
+                str(psql_bin),
+                "-h", host,
+                "-p", str(port),
+                "-U", "postgres",
+                "-d", "postgres",
+                "-X",
+                "-v", "ON_ERROR_STOP=1",
+                "-f", "-",
+            ],
+            as_postgres=as_postgres,
+            label="bootstrap",
+            input_text=bootstrap_sql.read_text(encoding="utf-8"),
+        )
+    except BaseException:
+        # a start that failed, timed out or was interrupted may still have left a server on this data dir
+        _stop_throwaway_cluster(pgdata, as_postgres=as_postgres)
+        raise
     return pgdata, host, port, as_postgres
 
 
 def _stop_throwaway_cluster(pgdata: Path, *, as_postgres: bool) -> None:
+    """Stop the server running on this drill's own data dir, if one runs there (never another cluster)."""
+    if not (pgdata / "postmaster.pid").exists():
+        return
     try:
         pg_ctl_bin = restore.find_pg_binary("pg_ctl")
     except StoreError:
+        log.warning("drill: pg_ctl not found; the throwaway cluster on %s may still run", pgdata)
         return
-    cmd = [str(pg_ctl_bin), "-D", str(pgdata), "-m", "immediate", "-w", "stop"]
+    cmd = [str(pg_ctl_bin), "-D", str(pgdata), "-m", "immediate", "-w", "-t", "30", "stop"]
     if as_postgres:
         cmd = ["runuser", "-u", "postgres", "--", *cmd]
     try:
-        subprocess.run(
+        res = subprocess.run(
             cmd,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=30,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            timeout=45,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        pass
+        log.warning("drill: could not stop the throwaway cluster on %s", pgdata, exc_info=True)
+        return
+    if res.returncode != 0 and (pgdata / "postmaster.pid").exists():
+        log.warning("drill: pg_ctl stop exited %s; the throwaway cluster on %s may still run", res.returncode, pgdata)
+
+
+def _remove_drill_dir(drill_dir: Path) -> None:
+    """Remove this drill's own folder, by its exact path."""
+    shutil.rmtree(drill_dir, ignore_errors=True)
+    if drill_dir.exists():
+        log.warning("drill: could not remove the throwaway folder %s", drill_dir)
 
 
 def run_drill(*, dump_path: Path | None = None) -> DrillResult:
@@ -319,8 +360,9 @@ def _drill(dump_path: Path | None) -> tuple[DrillResult, RestoreResult | None]:
     drill_dir = base / f"spoolwarden-drill-{secrets.token_hex(8)}"
     drill_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=False)
 
-    pgdata: Path | None = None
-    as_postgres = False
+    # known before the start, so a start that fails or is interrupted is still stopped below
+    pgdata = drill_dir / "pgdata"
+    as_postgres = _postgres_uid_gid() is not None
     removed_by_never_wider: dict[str, int] = {}
     restored: RestoreResult | None = None
     live_conninfo: str | None = None
@@ -391,9 +433,8 @@ def _drill(dump_path: Path | None) -> tuple[DrillResult, RestoreResult | None]:
             reason=str(exc) or type(exc).__name__,
         )
     finally:
-        if pgdata is not None:
-            _stop_throwaway_cluster(pgdata, as_postgres=as_postgres)
-        shutil.rmtree(drill_dir, ignore_errors=True)
+        _stop_throwaway_cluster(pgdata, as_postgres=as_postgres)
+        _remove_drill_dir(drill_dir)
 
     _save_last_result(result)
     restore.record_drill_event(

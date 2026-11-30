@@ -358,6 +358,9 @@ def _audit_module_off(cfg: dict) -> None:
     if not (before.get("modules") or {}).get("enterprise"):
         return                                     # Enterprise was already off: never open the database store
     try:
+        from .enterprise.store import conninfo
+        if not conninfo.database_xml_path().is_file():
+            return                                 # no database configured: nothing forwards, and nothing is opened
         from .enterprise import policy as ent_policy
         pub = ent_policy.public_policy()
     except Exception:  # noqa: BLE001 - no reachable enterprise policy: nothing can be forwarding
