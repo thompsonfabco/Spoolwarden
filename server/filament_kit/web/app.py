@@ -169,14 +169,21 @@ def _approval_error_key(exc: urllib.error.HTTPError) -> str:
 
 def _approval_session_status(token: str) -> tuple[bool, bool, str] | None:
     """Read `(may_approve, restricted, user_id)` for an approval session via `sw_web_r` (`ctx.begin_user`).
-    `may_approve` is plain RBAC: the account's role holds `devices.paired` RW. The subset rule against the web unit's
-    device role is the Hub's (`hub_approver_ok`, the root helper's `enterprise_approver_check`), asked next."""
+    `may_approve` is plain RBAC: the account's role holds `devices.paired` RW, with the approval session at the floor
+    of an admin-class function write (`policy_eval.floor_ok`, `admin_min_aal`; no policy read is no approval). The
+    subset rule against the web unit's device role is the Hub's (`hub_approver_ok`, the root helper's
+    `enterprise_approver_check`), asked next."""
     from ..enterprise import rbac, store
+    from ..enterprise.auth import policy_eval
+    from ..enterprise.store.repos import policy as policy_repo
     token_hash = hashlib.sha256(token.encode("utf-8")).digest()
     with store.get("web").read.user(token_hash) as (tx, row):
         if row is None:
             return None
-        may = rbac.allows(row.role_id, "devices.paired", rbac.RW, tx=tx)
+        doc = policy_repo.current(tx)
+        may = (rbac.allows(row.role_id, "devices.paired", rbac.RW, tx=tx) and doc is not None
+               and policy_eval.floor_ok({"kind": "user", "aal": row.aal, "auth_method": row.auth_method},
+                                        "admin_function", doc))
         return bool(may), bool(row.restrictions), row.user_id
 
 

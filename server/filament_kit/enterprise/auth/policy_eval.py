@@ -42,6 +42,90 @@ class EvalOutcome:
     refusal_code: str = ""
 
 
+FLOORS = ("none", "manager", "auditor", "admin", "manage", "admin_function")
+_FLOOR_KEY = {"manager": "manager_min_aal", "auditor": "auditor_min_aal", "admin": "admin_min_aal",
+              "admin_function": "admin_min_aal"}
+
+
+def _pick(obj: Any, *names: str) -> Any:
+    """The first of `names` that `obj` (a mapping or an object) carries, else None."""
+    for name in names:
+        if isinstance(obj, dict):
+            if name in obj and obj[name] is not None:
+                return obj[name]
+        elif getattr(obj, name, None) is not None:
+            return getattr(obj, name)
+    return None
+
+
+def _floor_setting(policy: Any, key: str, section: str, flat: str, default: Any) -> Any:
+    """A floor setting from the normalized policy (`policy[section][key]`), a flat dict or a typed policy row
+    (`flat`), in that order; `default` when none carries it."""
+    sect = _pick(policy, section)
+    got = _pick(sect, key) if sect is not None else None
+    if got is None:
+        got = _pick(policy, flat)
+    return default if got is None else got
+
+
+def _min_aal(policy: Any, key: str) -> int:
+    try:
+        return int(_floor_setting(policy, key, "sessions", key, 1) or 1)
+    except (TypeError, ValueError):
+        return 3                                    # an unreadable floor is the highest (fail closed)
+
+
+def floor_ok(principal: Any, floor: str, policy: Any, *, target_admin: bool = False) -> bool:
+    """The one assurance-floor rule: whether `principal` meets `floor` under `policy`.
+
+    `floor` is "none" (self and member reads and writes), "manager" (manager-level reads of other accounts' rows,
+    `manager_min_aal`), "auditor" (`auditor_min_aal`), "admin" (administrator-level reads, `admin_min_aal`), "manage"
+    (writes that change another account: `admin_min_aal` when `target_admin`, the target's role being admin-class, else
+    `manager_min_aal`) or "admin_function" (writes that need RW on an admin-class function, the helper's boundary ops
+    and connector approval: `admin_min_aal`). An unknown floor is never met.
+
+    Who is subject: a user by its session's aal, an LDAP session meeting every floor while `step_up.directory_exempt`
+    is on; a service account is exempt while `step_up.service_accounts_exempt` is on (the default) and counts as aal 1
+    otherwise; a device meets no floor above "none"; a setup-code context with administrator level meets every floor;
+    a task is not subject. `principal` is a mapping or an object carrying `kind` (or `type`), `aal` (or
+    `assurance.aal`), and `ldap` (or `auth_method`), plus `admin_level` for a setup-code context."""
+    if floor == "none":
+        return True
+    if floor not in FLOORS:
+        return False
+    kind = str(_pick(principal, "kind", "type") or "")
+    if kind == "task":
+        return True
+    if kind == "setup_code_admin" or (kind == "setup_code" and _pick(principal, "admin_level") is True):
+        return True
+    if kind in ("service_account", "service"):
+        if _floor_setting(policy, "service_accounts_exempt", "step_up", "step_up_service_accounts_exempt", True) \
+                is not False:
+            return True
+        aal = 1
+    elif kind == "user":
+        ldap = _pick(principal, "ldap")
+        if ldap is None:
+            ldap = str(_pick(principal, "auth_method") or "") == "ldap"
+        if ldap is True and _floor_setting(policy, "directory_exempt", "step_up", "step_up_directory_exempt",
+                                           False) is True:
+            return True
+        raw = _pick(principal, "aal")
+        if raw is None:
+            raw = _pick(_pick(principal, "assurance"), "aal")
+        try:
+            aal = int(raw or 0)
+        except (TypeError, ValueError):
+            return False
+    else:
+        return False                                # a device, or anything unknown: never above "none"
+    if floor == "manage":
+        key = "admin_min_aal" if target_admin else "manager_min_aal"
+    else:
+        key = _FLOOR_KEY[floor]
+    return aal >= _min_aal(policy, key)
+
+
 def _admins_local_only(policy: dict[str, Any]) -> bool:
     if not isinstance(policy, dict):
         return False

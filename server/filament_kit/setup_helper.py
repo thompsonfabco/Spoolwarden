@@ -1479,7 +1479,7 @@ def _station_pairing(req: dict) -> dict:
 _ACTIVE_TX: contextvars.ContextVar = contextvars.ContextVar("setup_helper_active_tx", default=None)
 _ENT_ON_REQ: contextvars.ContextVar = contextvars.ContextVar("setup_helper_ent_on", default=None)
 # the decision `_access` took for a session acting on other accounts, re-checked in the op's write transaction
-# (`_recheck_in_tx`): (op, request, caller user id, caller role, caller aal)
+# (`_recheck_in_tx`): (op, request, caller user id, caller role, the caller as the floors measure it)
 _AUTHZ_RECHECK: contextvars.ContextVar = contextvars.ContextVar("setup_helper_authz_recheck", default=None)
 _CODE_GRANT_TTL_S = 60
 
@@ -2134,24 +2134,32 @@ def _target_roles(op: str, req: dict) -> list[str]:
     return []
 
 
+def _row_principal(row) -> dict:
+    """The caller a helper-validated session stands for, as `policy_eval.floor_ok` measures it."""
+    return {"kind": "user", "aal": int(getattr(row, "aal", 0) or 0),
+            "ldap": str(getattr(row, "auth_method", "") or "") == "ldap"}
+
+
+def _floor_refusal(pol: dict, key: str) -> str:
+    return f"this needs a sign-in at assurance level {(pol.get('sessions') or {}).get(key, 1)} ({key})"
+
+
 def _manage_floor_violation(op: str, req: dict, row) -> str | None:
-    """The one assurance-floor check of an op that acts on another account (`ctx.may_manage`'s floors in the helper):
-    the built-in administrator always needs `sessions.admin_min_aal` (as `ctx.is_builtin_admin`); any other caller
-    needs `admin_min_aal` when a target's role is admin-class, else `manager_min_aal`. None when the floor is met."""
+    """The assurance floors of an op that acts on another account (`policy_eval.floor_ok`): the op needs RW on an
+    admin-class function (`admin_function`), and each target is a write on another account (`manage`, with the
+    target's class). None when the floors are met."""
+    from .enterprise.auth import policy_eval
     roles = _target_roles(op, req)
     if not roles:
         return None
-    sess = _pg_load_policy().get("sessions") or {}
-    if _is_builtin_administrator(getattr(row, "role_id", "")) or any(_pg_role_is_admin(r) for r in roles):
-        key = "admin_min_aal"
-    else:
-        key = "manager_min_aal"
-    try:
-        floor = int(sess.get(key) or 1)
-    except (TypeError, ValueError):
-        floor = 1
-    if int(getattr(row, "aal", 0) or 0) < floor:
-        return f"this needs a sign-in at assurance level {floor} ({key})"
+    pol = _pg_load_policy()
+    who = _row_principal(row)
+    if not policy_eval.floor_ok(who, "admin_function", pol):
+        return _floor_refusal(pol, "admin_min_aal")
+    for role_id in roles:
+        target_admin = _pg_role_is_admin(role_id)
+        if not policy_eval.floor_ok(who, "manage", pol, target_admin=target_admin):
+            return _floor_refusal(pol, "admin_min_aal" if target_admin else "manager_min_aal")
     return None
 
 
@@ -2191,10 +2199,10 @@ def _arm_recheck(op: str, req: dict, row) -> None:
         return
     if req.get("action") in ("list", "accounts"):
         return
-    _AUTHZ_RECHECK.set((op, dict(req), row.user_id, row.role_id, int(getattr(row, "aal", 0) or 0)))
+    _AUTHZ_RECHECK.set((op, dict(req), row.user_id, row.role_id, _row_principal(row)))
 
 
-def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, caller_aal: int) -> None:
+def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, caller: dict) -> None:
     """Authorize again inside the op's own write transaction (authorize first, then change), on rows held FOR SHARE: the
     caller's account (still active, still the role `_access` judged) and every target account, whose role must still
     be a subset of the caller's, not the built-in administrator's (unless the caller is), and within the assurance
@@ -2240,8 +2248,11 @@ def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, cal
     mine = perms(caller_role)
     if mine is None:
         raise Refused(403, "your role changed while this was being decided; nothing was changed")
+    from .enterprise.auth import policy_eval
     builtin = _is_builtin_administrator(caller_role)
-    pol_sess = (_pg_load_policy(tx).get("sessions") or {})
+    pol = _pg_load_policy(tx)
+    if any(target_role_ids) and not policy_eval.floor_ok(caller, "admin_function", pol):
+        raise Refused(403, _floor_refusal(pol, "admin_min_aal"))
     for role_id in target_role_ids:
         if not role_id:
             continue
@@ -2250,13 +2261,9 @@ def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, cal
         theirs = perms(role_id)
         if theirs is None or not all(int(theirs.get(fn, 0)) <= int(mine.get(fn, 0)) for fn in theirs):
             raise Refused(403, "cannot manage an account whose role exceeds your permissions")
-        key = "admin_min_aal" if (builtin or rbac.is_admin_permissions(theirs)) else "manager_min_aal"
-        try:
-            floor = int(pol_sess.get(key) or 1)
-        except (TypeError, ValueError):
-            floor = 1
-        if caller_aal < floor:
-            raise Refused(403, f"this needs a sign-in at assurance level {floor} ({key})")
+        target_admin = rbac.is_admin_permissions(theirs)
+        if not policy_eval.floor_ok(caller, "manage", pol, target_admin=target_admin):
+            raise Refused(403, _floor_refusal(pol, "admin_min_aal" if target_admin else "manager_min_aal"))
 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
@@ -3177,6 +3184,9 @@ def _pg_save_policy(tx, norm_pol: dict, *, actor_type: str, actor_id: str, actor
         "auditor_min_aal": int(sess_cfg.get("auditor_min_aal") or 1),
         "sso_mfa_contexts": list((norm_pol.get("sso") or {}).get("mfa_contexts") or []),
         "step_up_directory_exempt": bool((norm_pol.get("step_up") or {}).get("directory_exempt", False)),
+        "step_up_service_accounts_exempt": bool(
+            (norm_pol.get("step_up") or {}).get("service_accounts_exempt", True)
+        ),
         "audit_keep_days": eff_keep,
     }
     source_settings: list[dict] = []
