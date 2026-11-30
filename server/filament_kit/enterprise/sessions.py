@@ -371,8 +371,10 @@ def revoke_user_sessions(
     def _run(wtx: Any) -> int:
         if except_session_id is None:
             sessions_repo.revocation_note(wtx, user_id)
-            # the account's own markers, under the same rule as the note (a caller that may manage it, or maintenance)
-            lockout_repo.account_markers_clear(wtx, user_id)
+            # another account's markers, under the same rule as the note (a caller that may manage it, or maintenance);
+            # a caller's own markers stay: managing one's own account is refused (ctx.may_manage)
+            if str(getattr(wtx, "context_kind", "") or "") != "user" or lockout_repo.caller_context(wtx)[2] != user_id:
+                lockout_repo.account_markers_clear(wtx, user_id)
         return sessions_repo.revoke_user(wtx, user_id, except_session_id=except_session_id)
 
     if tx is not None:

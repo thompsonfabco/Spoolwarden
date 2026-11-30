@@ -104,6 +104,25 @@ def account_unlock(tx: Tx, user_id: str, keys: list[str]) -> int:
     return int(row[0]) if row and row[0] is not None else 0
 
 
+def signin_admin_delay_clear(tx: Tx, user_id: str, address: str) -> int:
+    """Lift the signing-in account's administrator delay on one address (`adm_delay:<id>:<address>|`), via
+    api.signin_admin_delay_clear: task signin only. Handle: W (task signin)."""
+    tx.cur.execute("SELECT api.signin_admin_delay_clear(%s, %s)", (user_id, address))
+    row = tx.cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+def signin_address_delay_clear(tx: Tx, key: str) -> int:
+    """Lift one back-off delay marker (`delay:<key>|net:a:<hex>`, exactly that key) after a success: via
+    api.signin_address_delay_clear (task signin), or directly as helper_w. Handle: W (task signin) / HW."""
+    if _is_helper_writer(tx):
+        tx.cur.execute("DELETE FROM auth.network_marker WHERE key = %s", (key,))
+        return int(tx.cur.rowcount)
+    tx.cur.execute("SELECT api.signin_address_delay_clear(%s)", (key,))
+    row = tx.cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
 def account_markers_clear(tx: Tx, user_id: str) -> int:
     """One account's known-network, delay and administrator-delay markers, via api.account_markers_clear: a signed-in
     caller that may manage the account (ctx.may_manage), or task maintenance. Handle: W (user / maintenance)."""
