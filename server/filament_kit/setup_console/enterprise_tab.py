@@ -2990,6 +2990,9 @@ def _auth_endpoints(page) -> list[tuple]:
             )
 
         outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state == "REFUSED" and outcome.error_ref and int(outcome.http_status or 0) not in (429, 503):
+            # F-057: a fixed message and the reference of the log line that holds the provider's detail
+            raise Refused(400, "OIDC sign-in could not start", ref=outcome.error_ref)
         if outcome.state == "REFUSED":
             return _format_hub_outcome(request, outcome)
         ch_data = dict(outcome.challenge.data) if outcome.challenge is not None else {}
@@ -3041,6 +3044,8 @@ def _auth_endpoints(page) -> list[tuple]:
             )
 
         outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state == "REFUSED" and outcome.error_ref and int(outcome.http_status or 0) not in (429, 503):
+            raise Refused(401, "OIDC authentication failed", ref=outcome.error_ref)      # F-057, as at the start
         if outcome.state in ("COMPLETE", "RESTRICTED"):
             u = _outcome_user_dict(outcome)
             page.audit(request, f"user {u.get('username') or 'oidc'} signed in via OIDC")

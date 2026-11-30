@@ -4,7 +4,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import logging
 import math
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -28,6 +30,8 @@ from .types import (
     Kind,
     Principal,
 )
+
+log = logging.getLogger(__name__)
 
 # Uniform security control defaults (Invariant 4 & I9).
 DEFAULT_IP_RATE_MAX = 20
@@ -63,6 +67,17 @@ class SignInOutcome:
     http_status: int = 200
     retry_after_s: int = 0
     device_marker: str = ""
+    error_ref: str = ""      # a refused federated step: the log line with the provider's detail carries this reference
+
+
+def _federated_refusal_ref(provider: Any, exc: BaseException) -> str:
+    """Log a federated provider's refusal detail (the identity provider's or the policy's words) under a fresh
+    reference and return it; the caller's answer carries only the reference and a fixed message."""
+    if getattr(provider, "kind", None) != Kind.FEDERATED:
+        return ""
+    ref = secrets.token_hex(6)
+    log.warning("%s sign-in refused (ref %s): %s", str(provider.id).upper(), ref, exc)
+    return ref
 
 
 def _store():
@@ -651,6 +666,7 @@ def begin(
                     error_code=code,
                     http_status=status,
                     retry_after_s=wait_s,
+                    error_ref=_federated_refusal_ref(provider, exc),
                 )
             return SignInOutcome(
                 state="CHALLENGE",
@@ -846,6 +862,7 @@ def begin(
                 error_code=code,
                 http_status=status,
                 retry_after_s=wait_s,
+                error_ref=_federated_refusal_ref(provider, exc),
             )
         except store_unavail:
             raise
@@ -1298,6 +1315,7 @@ def continue_step(
                 error_code=code,
                 http_status=status,
                 retry_after_s=wait_s,
+                error_ref=_federated_refusal_ref(provider, exc),
             )
         except store_unavail:
             raise
