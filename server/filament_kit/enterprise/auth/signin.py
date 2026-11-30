@@ -2795,48 +2795,34 @@ def step_up_requirement(
         if int(level) >= min_lvl:
             required_aal = max(required_aal, int(override.get("aal", 1) or 1))
             max_age_s = max(max_age_s, int(override.get("max_age_s", 0) or 0))
+    override_aal = required_aal
 
-    sessions_cfg = policy.get("sessions") if isinstance(policy.get("sessions"), dict) else {}
+    # the assurance floors this request is measured against; policy_eval.floor_ok alone decides whether they are met
+    floors: list[str] = []
     is_admin_fn = (
         fn_key in _ADMIN_PERM_EXACT or fn_key.startswith(_ADMIN_PERM_PREFIXES)
     ) and int(level) >= 2
     if is_admin_fn:
-        admin_min = int(
-            policy.get("admin_min_aal")
-            or sessions_cfg.get("admin_min_aal")
-            or step_up_cfg.get("admin_min_aal")
-            or 1
-        )
+        floors.append("admin_function")
         admin_max_age = int(
             policy.get("admin_step_up_max_age_s")
             or step_up_cfg.get("admin_max_age_s")
             or 0
         )
-        required_aal = max(required_aal, admin_min)
         max_age_s = max(max_age_s, admin_max_age)
     elif int(level) >= 2:
-        mgr_min = int(
-            policy.get("manager_min_aal")
-            or sessions_cfg.get("manager_min_aal")
-            or step_up_cfg.get("manager_min_aal")
-            or 1
-        )
+        floors.append("manager")
         mgr_max_age = int(
             policy.get("manager_step_up_max_age_s")
             or step_up_cfg.get("manager_max_age_s")
             or 0
         )
-        required_aal = max(required_aal, mgr_min)
         max_age_s = max(max_age_s, mgr_max_age)
     if fn_key == "enterprise.audit" and int(level) >= 1:
         # the auditor tier's floor, which ctx._at_least_p applies to the security events in the database
-        aud_min = int(
-            policy.get("auditor_min_aal")
-            or sessions_cfg.get("auditor_min_aal")
-            or step_up_cfg.get("auditor_min_aal")
-            or 1
-        )
-        required_aal = max(required_aal, aud_min)
+        floors.append("auditor")
+    for floor in floors:
+        required_aal = max(required_aal, policy_eval.floor_aal(floor, policy))
 
     if required_aal <= 1 and max_age_s <= 0:
         return None
@@ -2845,7 +2831,11 @@ def step_up_requirement(
     auth_time = principal.assurance.auth_time
     if auth_time.tzinfo is None:
         auth_time = auth_time.replace(tzinfo=timezone.utc)
-    aal_ok = int(principal.assurance.aal) >= required_aal
+    who = {"kind": "user", "aal": int(principal.assurance.aal), "ldap": directory}
+    aal_ok = (
+        int(principal.assurance.aal) >= override_aal
+        and all(policy_eval.floor_ok(who, floor, policy) for floor in floors)
+    )
     age_ok = max_age_s <= 0 or (now - auth_time).total_seconds() <= max_age_s
     if aal_ok and age_ok:
         return None

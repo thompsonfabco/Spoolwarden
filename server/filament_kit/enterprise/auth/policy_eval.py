@@ -119,11 +119,22 @@ def floor_ok(principal: Any, floor: str, policy: Any, *, target_admin: bool = Fa
             return False
     else:
         return False                                # a device, or anything unknown: never above "none"
+    return aal >= floor_aal(floor, policy, target_admin=target_admin)
+
+
+def floor_aal(floor: str, policy: Any, *, target_admin: bool = False) -> int:
+    """The session aal `floor` asks of a user under `policy`: what a step-up challenge names as `required_aal`.
+    1 for "none"; an unknown floor asks the highest level (fail closed). Whether a principal meets it is `floor_ok`'s
+    alone."""
+    if floor == "none":
+        return 1
+    if floor not in FLOORS:
+        return 3
     if floor == "manage":
         key = "admin_min_aal" if target_admin else "manager_min_aal"
     else:
         key = _FLOOR_KEY[floor]
-    return aal >= _min_aal(policy, key)
+    return _min_aal(policy, key)
 
 
 def _admins_local_only(policy: dict[str, Any]) -> bool:
