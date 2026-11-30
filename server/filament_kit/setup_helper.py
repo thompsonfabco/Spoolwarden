@@ -1478,6 +1478,9 @@ def _station_pairing(req: dict) -> dict:
 
 _ACTIVE_TX: contextvars.ContextVar = contextvars.ContextVar("setup_helper_active_tx", default=None)
 _ENT_ON_REQ: contextvars.ContextVar = contextvars.ContextVar("setup_helper_ent_on", default=None)
+# the decision `_access` took for a session acting on other accounts, re-checked in the op's write transaction
+# (`_recheck_in_tx`): (op, request, caller user id, caller role, caller aal)
+_AUTHZ_RECHECK: contextvars.ContextVar = contextvars.ContextVar("setup_helper_authz_recheck", default=None)
 _CODE_GRANT_TTL_S = 60
 
 
@@ -1539,6 +1542,10 @@ def _helper_write_tx():
     with _store().write.helper() as tx:
         tok = _ACTIVE_TX.set(tx)
         try:
+            pending = _AUTHZ_RECHECK.get()
+            if pending is not None:
+                _AUTHZ_RECHECK.set(None)        # once, in the request's first write transaction: the op's own
+                _recheck_in_tx(tx, *pending)
             yield tx
         finally:
             _ACTIVE_TX.reset(tok)
@@ -2148,7 +2155,7 @@ def _manage_floor_violation(op: str, req: dict, row) -> str | None:
     return None
 
 
-# Nobody manages their own account through the administrator path (R11 addendum 6): password, factors, unlock,
+# Nobody manages their own account through the administrator path: password, factors, unlock,
 # role, active. Own changes go through the self-service path with the current factor; revoking one's own sessions
 # stays allowed. Root's command line is the recovery.
 OWN_ACCOUNT_CODE = "own_account_self_service"
@@ -2168,6 +2175,88 @@ def _own_account_violation(op: str, req: dict, row) -> None:
     if target is not None and row is not None and target.id == row.user_id:
         raise Refused(403, "your own account is changed on your account page (with your current password or "
                            "second factor), not through user management", code=OWN_ACCOUNT_CODE)
+
+
+_RECHECK_OPS = frozenset({
+    "enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_factor_revoke",
+    "session_seals_drop", "enterprise_service_account_op",
+})
+
+
+def _arm_recheck(op: str, req: dict, row) -> None:
+    """Note the decision `_access` took for a session acting on other accounts, for `_recheck_in_tx`."""
+    if op not in _RECHECK_OPS or row is None:
+        return
+    if op == "session_seals_drop" and req.get("all") is True:
+        return
+    if req.get("action") in ("list", "accounts"):
+        return
+    _AUTHZ_RECHECK.set((op, dict(req), row.user_id, row.role_id, int(getattr(row, "aal", 0) or 0)))
+
+
+def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, caller_aal: int) -> None:
+    """Authorize again inside the op's own write transaction (authorize first, then change), on rows held FOR SHARE: the
+    caller's account (still active, still the role `_access` judged) and every target account, whose role must still
+    be a subset of the caller's, not the built-in administrator's (unless the caller is), and within the assurance
+    floor. A demotion, a role change or a disable that committed after `_access` is seen here, and nothing changes;
+    one that comes later waits for this transaction."""
+    from .enterprise import rbac
+    users_repo, sessions_repo = _repos().users, _repos().sessions
+    target_ids: list[str] = []
+    target_role_ids: list[str] = []
+    if op == "session_seals_drop":
+        target_ids = sessions_repo.user_ids_of_sessions(tx, [s for s in (req.get("session_ids") or [])
+                                                              if isinstance(s, str)])
+    elif op == "enterprise_service_account_op":
+        sa_id = req.get("sa_id")
+        if req.get("action") == "revoke":
+            sa = next((a for a in _repos().service_accounts.list_accounts(tx) if a.id == sa_id), None)
+            if sa is not None:
+                target_role_ids.append(sa.role_id)
+        elif req.get("action") == "create":
+            target_role_ids.append(str(req.get("role") or "viewer").strip())
+    else:
+        uid = req.get("user_id")
+        if not (isinstance(uid, str) and uid.strip()) and isinstance(req.get("username"), str):
+            rec = users_repo.get_by_username(tx, req["username"].strip()) if hasattr(users_repo, "get_by_username") \
+                else None
+            uid = rec.id if rec is not None else None
+        if isinstance(uid, str) and uid.strip():
+            target_ids = [uid.strip()]
+        if op == "enterprise_user_op" and req.get("role") is not None:
+            target_role_ids.append(str(req.get("role")).strip())
+    held = users_repo.lock_for_share(tx, [caller_id, *target_ids])
+    me = held.get(caller_id)
+    if me is None or not me[1] or me[0] != caller_role:
+        raise Refused(403, "your account or role changed while this was being decided; nothing was changed")
+    for tid in target_ids:
+        if tid in held:
+            target_role_ids.append(held[tid][0])
+
+    def perms(role_id: str) -> dict[str, int] | None:
+        rec = _repos().roles.get_role(tx, role_id)
+        return _role_effective_perms(rec) if rec is not None else None
+
+    mine = perms(caller_role)
+    if mine is None:
+        raise Refused(403, "your role changed while this was being decided; nothing was changed")
+    builtin = _is_builtin_administrator(caller_role)
+    pol_sess = (_pg_load_policy(tx).get("sessions") or {})
+    for role_id in target_role_ids:
+        if not role_id:
+            continue
+        if not builtin and _is_builtin_administrator(role_id):
+            raise Refused(403, "only the built-in administrator may manage an account holding the administrator role")
+        theirs = perms(role_id)
+        if theirs is None or not all(int(theirs.get(fn, 0)) <= int(mine.get(fn, 0)) for fn in theirs):
+            raise Refused(403, "cannot manage an account whose role exceeds your permissions")
+        key = "admin_min_aal" if (builtin or rbac.is_admin_permissions(theirs)) else "manager_min_aal"
+        try:
+            floor = int(pol_sess.get(key) or 1)
+        except (TypeError, ValueError):
+            floor = 1
+        if caller_aal < floor:
+            raise Refused(403, f"this needs a sign-in at assurance level {floor} ({key})")
 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
@@ -2652,6 +2741,7 @@ def _access(req: dict) -> None:
             denied = _manage_floor_violation(op, req, row)
         if denied is not None:
             raise Refused(403, denied)
+        _arm_recheck(op, req, row)
         if row.sealed:
             _touch_seal(row.session_id)
         _CALLER.update(
@@ -2715,6 +2805,7 @@ def _access(req: dict) -> None:
                 if denied is None:
                     denied = _manage_floor_violation(op, req, row)
                 if denied is None:
+                    _arm_recheck(op, req, row)
                     # the session id only from the seal (root-held), never from an unsealed session (F-090)
                     if row.sealed:
                         _touch_seal(row.session_id)
@@ -5631,6 +5722,7 @@ def handle(req) -> dict:
     from . import event_sink
     ent_on = _enterprise_enabled()
     ent_tok = _ENT_ON_REQ.set(ent_on)
+    recheck_tok = _AUTHZ_RECHECK.set(None)
     try:
         if type(event_sink.sink()) is not event_sink.NullSink:      # the command line as root, a test: its own sink
             return _handle(req)
@@ -5656,6 +5748,7 @@ def handle(req) -> dict:
         finally:
             event_sink.set_sink(None)
     finally:
+        _AUTHZ_RECHECK.reset(recheck_tok)
         _ENT_ON_REQ.reset(ent_tok)
 
 

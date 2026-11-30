@@ -566,7 +566,7 @@ def test_the_web_unit_reads_the_approval_as_devices_paired_rw(enterprise_env):
 def test_the_last_builtin_administrator_cannot_be_demoted_disabled_or_deleted(enterprise_env):
     """An admin-class custom role in use (system.logs RW only) no longer counts: the last active built-in
     administrator stays, so the built-in-only ops keep an account that can run them."""
-    # nobody changes their own account here (R11 addendum 6), so the route that reaches the last built-in
+    # nobody changes their own account here (own changes are self-service), so the route that reaches the last built-in
     # administrator is the setup code (multi-user login off: the code is the login)
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     users.create_user("logs", "operator", password=OPS_PW)
@@ -904,7 +904,7 @@ def _helpdesk_and_peer():
 
 
 def test_the_console_lets_a_superset_role_reset_an_admin_class_peer(enterprise_env):
-    """The ruling's main case through the Setup Console route (the console follows the helper's may_manage rule):
+    """The main delegated case through the Setup Console route (the console follows the helper's may_manage rule):
     password and MFA reset of an admin-class peer whose role is a subset succeed."""
     helpdesk, peer = _helpdesk_and_peer()
     enterprise_seal.root_factor(peer["id"])
@@ -1028,7 +1028,75 @@ def test_the_helper_counts_and_writes_under_one_lock(enterprise_env, monkeypatch
     assert [k for k, _ in seen] == ["lock", "update"] and seen[0][1] == seen[1][1], seen
 
 
-# ---------------------------------------------------------------- nobody manages their own account (R11 add. 6)
+def _set_role_on_second_connection(pg_role_conn, user_id: str, role_id: str) -> None:
+    """A role change that commits on another connection (another helper request, the command line)."""
+    with pg_role_conn("postgres") as conn:
+        conn.execute("SET session_replication_role = replica")
+        conn.execute("UPDATE identity.app_user SET role_id = %s WHERE id = %s", (role_id, user_id))
+        conn.commit()
+
+
+def test_a_caller_demoted_between_the_check_and_the_write_is_refused(enterprise_env, pg_role_conn, monkeypatch):
+    """The race: `_access` allows helpdesk's password reset of a peer; before the op's write, helpdesk is demoted on
+    a second connection. The op authorizes again in its own write transaction (the caller's row FOR SHARE) and
+    refuses: the password is unchanged."""
+    helpdesk, peer = _helpdesk_and_peer()
+    hd = users.get_by_username("hd")
+    real = setup_helper._validate_new_password      # runs after _access, before the op's write transaction
+
+    def demote_then_validate(*a, **k):
+        _set_role_on_second_connection(pg_role_conn, hd["id"], "viewer")
+        return real(*a, **k)
+
+    monkeypatch.setattr(setup_helper, "_validate_new_password", demote_then_validate)
+    r = _call("enterprise_user_op", helpdesk, action="set_password", user_id=peer["id"], password="Peer-new-passw0rd-99")
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert _password_ok("peer", OPS_PW)
+
+
+def test_a_target_promoted_between_the_check_and_the_write_is_refused(enterprise_env, pg_role_conn, monkeypatch):
+    helpdesk, peer = _helpdesk_and_peer()
+    real = setup_helper._validate_new_password
+
+    def promote_then_validate(*a, **k):
+        _set_role_on_second_connection(pg_role_conn, peer["id"], "administrator")
+        return real(*a, **k)
+
+    monkeypatch.setattr(setup_helper, "_validate_new_password", promote_then_validate)
+    r = _call("enterprise_user_op", helpdesk, action="set_password", user_id=peer["id"], password="Peer-new-passw0rd-99")
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert _password_ok("peer", OPS_PW)
+
+
+def test_the_recheck_holds_the_rows_until_the_write_commits(enterprise_env, pg_role_conn):
+    """A role change on a second connection waits while the op's transaction holds the caller's and the target's
+    rows FOR SHARE."""
+    import threading
+    from types import SimpleNamespace
+    from filament_kit.enterprise.store.repos import users as users_repo
+    _helpdesk, peer = _helpdesk_and_peer()
+    hd = users.get_by_username("hd")
+    conn_a = pg_role_conn("helper_w")
+    held = users_repo.lock_for_share(SimpleNamespace(cur=conn_a.cursor()), [hd["id"], peer["id"]])
+    assert held[hd["id"]][0] == "helpdesk" and held[peer["id"]][0] == "logsrw"
+    done: dict[str, bool] = {}
+
+    def demote():
+        with pg_role_conn("postgres") as conn:
+            conn.execute("UPDATE identity.app_user SET active = false WHERE id = %s", (hd["id"],))
+            conn.commit()
+        done["x"] = True
+
+    t = threading.Thread(target=demote)
+    t.start()
+    t.join(2)
+    assert t.is_alive() and not done, "the change did not wait for the held rows"
+    conn_a.rollback()
+    t.join(30)
+    assert done.get("x") is True
+
+
+# ---------------------------------------------------------------- nobody manages their own account
 
 
 @pytest.mark.parametrize("who", ["administrator", "helpdesk"])
