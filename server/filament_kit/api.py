@@ -2061,8 +2061,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         def _run():
             from .enterprise.auth import signin
             ctx = _client_ctx(request, client_type="api", surface="api")
-            provider_id = "totp" if has_code else "recovery"
-            proof = {"code": code.strip()} if has_code else {"recovery_code": recovery_code.strip()}
+            provider_id, proof = signin.legacy_mfa_step(code if has_code else "", recovery_code if has_recovery else "")
             return signin.continue_step(mfa_token.strip(), provider_id, proof, ctx)
 
         try:

@@ -1061,6 +1061,18 @@ def begin(
         return SignInOutcome(state="REFUSED", error_code="pending_limit", http_status=429, retry_after_s=60)
 
 
+_TOTP_CODE_RE = re.compile(r"^[0-9]{6}$")
+
+
+def legacy_mfa_step(code: str, recovery_code: str) -> tuple[str, dict[str, str]]:
+    """The provider and proof of a legacy MFA-verify body (`code` and/or `recovery_code`). A `code` that is not six
+    ASCII digits is a recovery code typed into the code field, which has always been accepted there."""
+    code = str(code or "").strip()
+    if code and _TOTP_CODE_RE.fullmatch(code):
+        return "totp", {"code": code}
+    return "recovery", {"recovery_code": code or str(recovery_code or "").strip()}
+
+
 def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcome:
     """Start a sign-in that names no provider (a username and a knowledge secret, e.g. /api/auth/login).
 

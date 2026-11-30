@@ -2900,8 +2900,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 surface="hub",
                 client_type=(pkce_params["client_type"] if pkce_params else "hub"),
             )
-            provider_id = "totp" if code else "recovery"
-            proof = {"code": code} if code else {"recovery_code": recovery_code}
+            provider_id, proof = signin.legacy_mfa_step(code, recovery_code)
             return signin.continue_step(mfa_token, provider_id, proof, ctx)
 
         outcome = await anyio.to_thread.run_sync(_run)
