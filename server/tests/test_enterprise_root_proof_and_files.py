@@ -257,15 +257,14 @@ def _itops() -> str:
     return tok
 
 
-def test_a_custom_system_role_cannot_switch_enterprise_off(enterprise_env, pg_role_conn):
-    """The reviewer's test: a custom system-RW role with a sealed session. It is admin-class (the one predicate), so
-    what refuses it is the recent-proof window: the relayed seal alone does not switch Enterprise off."""
+def test_a_custom_system_role_cannot_switch_enterprise_off(enterprise_env):
+    """The reviewer's test: a custom system-RW role (admin-class) with a fresh sealed session. Switching Enterprise
+    off is the built-in administrator's, so it gets 403 and the module stays on."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _itops()
-    _age(pg_role_conn, tok, 1000)
     r = _call("module", tok, name="enterprise", on=False)
-    assert r.get("ok") is False and r["status"] == 403 and r.get("code") == "step_up_required", r
+    assert r.get("ok") is False and r["status"] == 403, r
     assert config.load()["modules"]["enterprise"] is True
     assert setup_helper._drops_enterprise("module", {"name": "enterprise", "on": False}) is True
     assert setup_helper._drops_enterprise("module", {"name": "enterprise", "on": True}) is False
@@ -291,24 +290,151 @@ def test_an_administrator_switching_enterprise_off_needs_a_fresh_proof(enterpris
     assert config.load()["modules"]["enterprise"] is True
 
 
-def test_one_administrator_predicate_admin_class_everywhere(enterprise_env):
-    """Admin-class is the helper's one meaning of administrator: the security-critical ops, the break-glass ops with
-    a session and the web unit's approver check all ask `_is_administrator`; a role that is not admin-class is
-    refused at each."""
-    users.create_user("boss", "administrator", password=ADMIN_PW)
+def test_admin_class_grants_nothing_only_the_builtin_administrator_does(enterprise_env):
+    """Two predicates: admin-class marks who gets the stronger protections; only the built-in administrator is let
+    through the administrator gates (security-critical secrets, break-glass ops with a session, the approver
+    check)."""
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(setup_code_fallback=False)
     secops = _role_user("secops", {"enterprise.sso": rbac.RW}, "sec")
-    assert rbac.is_admin_role("secops") and setup_helper._is_administrator("secops")
+    assert rbac.is_admin_role("secops") and not setup_helper._is_builtin_administrator("secops")
     r = _call("enterprise_secret_set", secops, name="siem_webhook_secret", value="whsec-x")
-    assert r.get("ok") is True, r                        # 04543c54a: 403 "administrator role required"
-    plain = _role_user("plain", {"spools.inventory": rbac.RW}, "pl")
-    assert not setup_helper._is_administrator("plain")
-    assert _call("trust_list", plain, code=CODE)["status"] == 401
-    assert _call("trust_list", secops, code=CODE).get("ok") is True
-    ops_id = users.get_by_username("sec")["id"]
-    plain_id = users.get_by_username("pl")["id"]
-    assert setup_helper._enterprise_approver_check({"user_id": ops_id}) == {"approver": True}
-    assert setup_helper._enterprise_approver_check({"user_id": plain_id}) == {"approver": False}
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert _call("trust_list", secops, code=CODE)["status"] == 401
+    boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    assert _call("trust_list", boss_tok, code=CODE).get("ok") is True
+    assert setup_helper._enterprise_approver_check({"user_id": users.get_by_username("sec")["id"]}) == \
+        {"approver": False}
+    assert setup_helper._enterprise_approver_check({"user_id": boss["id"]}) == {"approver": True}
+
+
+def _all_system_and_enterprise_rw() -> dict:
+    return {fn: rbac.RW for fns in rbac.SECTIONS.values() for fn in fns
+            if fn.startswith("system.") or fn.startswith("enterprise.")}
+
+
+def _pin_restore(monkeypatch, *, enterprise_dump: bool) -> str:
+    """A pinned upload in the root-only backups folder and its hash, with a checked manifest that does (or does not)
+    carry the Enterprise dump. The manifest reader is stood in for: building a real dump needs pg_dump."""
+    from types import SimpleNamespace
+    from filament_kit import backup
+    p = backup.pending()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"PK\x05\x06" + secrets.token_bytes(32))
+    monkeypatch.setattr(backup, "verify",
+                        lambda path: SimpleNamespace(enterprise_db=object() if enterprise_dump else None))
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _restore(tok: str, sha: str) -> None:
+    setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE, "sha256": sha,
+                          "client": "loopback"})
+
+
+def test_a_backups_rw_role_may_restore_only_a_zip_without_an_enterprise_dump(enterprise_env, monkeypatch):
+    rbac.create_role("backupop", "Backup operator", {}, {"system.backups": rbac.RW})
+    assert rbac.is_admin_role("backupop")
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    users.create_user("ops", "backupop", password=OPS_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("ops", OPS_PW)
+    sha = _pin_restore(monkeypatch, enterprise_dump=True)
+    with pytest.raises(setup_helper.Refused) as e:
+        _restore(tok, sha)
+    assert e.value.status == 403
+    sha = _pin_restore(monkeypatch, enterprise_dump=False)
+    assert _restore(tok, sha) is None
+    with pytest.raises(setup_helper.Refused):                 # a hash that is not the pinned upload's: fail closed
+        _restore(tok, "0" * 64)
+
+
+def test_the_builtin_administrator_with_the_setup_code_may_restore_an_enterprise_dump(enterprise_env, monkeypatch):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    sha = _pin_restore(monkeypatch, enterprise_dump=True)
+    assert _restore(tok, sha) is None
+
+
+def test_a_role_with_every_system_and_enterprise_rw_is_no_builtin_administrator(enterprise_env, monkeypatch):
+    """RW on every system.* and enterprise.* function: refused module off, multiuser_login off and an Enterprise
+    restore (fresh seal, so the refusal is the predicate, not the window)."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    tok = _role_user("allsys", _all_system_and_enterprise_rw(), "all")
+    r = _call("module", tok, name="enterprise", on=False)
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert config.load()["modules"]["enterprise"] is True
+    r = _call("enterprise_policy_set", tok, toggles={"multiuser_login": False})
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert policy.get_toggles()["multiuser_login"] is True
+    sha = _pin_restore(monkeypatch, enterprise_dump=True)
+    with pytest.raises(setup_helper.Refused) as e:
+        _restore(tok, sha)
+    assert e.value.status == 403
+
+
+def test_that_role_still_gets_the_administrator_protections(enterprise_env):
+    """Admin-class keeps its one job: the same role counts as an administrator for the stronger protections."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    rbac.create_role("allsys", "allsys", sections={}, functions=_all_system_and_enterprise_rw())
+    assert rbac.is_admin_role("allsys")
+    rec = rbac.get_role("allsys")
+    assert bool(getattr(rec, "admin_class", None) if not isinstance(rec, dict) else rec.get("admin_class"))
+    with pytest.raises(policy.PolicyError, match="admins_local_only"):         # admins_local_only treatment
+        policy.validate_policy_change(
+            {"toggles": {"admins_local_only": True}},
+            [{"username": "boss", "role": "administrator", "active": True, "source": "local"},
+             {"username": "dirsys", "role": "allsys", "active": True, "source": "ldap"}],
+        )
+
+
+def test_no_authorization_branch_in_the_helper_asks_admin_class():
+    """Static: in setup_helper.py nothing calls rbac.is_admin_role, and in the functions that decide access no
+    condition (nor a returned decision) reads admin_class, rbac.is_admin_permissions or _pg_role_is_admin, and no
+    admin-class predicate is ever asked of the caller's own role. Only `_is_builtin_administrator` and the RBAC check
+    grant access."""
+    import ast
+    src = (Path(setup_helper.__file__)).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    admin_class_names = {"is_admin_role", "is_admin_permissions", "_pg_role_is_admin", "admin_class",
+                         "role_admin_class", "_is_administrator"}
+
+    def names_in(node) -> set[str]:
+        out = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name):
+                out.add(sub.id)
+            elif isinstance(sub, ast.Attribute):
+                out.add(sub.attr)
+        return out
+
+    assert "is_admin_role" not in names_in(tree)
+    assert "_is_administrator" not in names_in(tree)
+    gates = {"_access", "_admin_session", "_enterprise_requires_admin", "_code_grant_admin_level",
+             "_enterprise_approver_check", "_caller_hides_admin_records", "_check", "_fresh_or_code"}
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    assert gates <= set(funcs), gates - set(funcs)
+    for name in gates:
+        for node in ast.walk(funcs[name]):
+            conds = []
+            if isinstance(node, (ast.If, ast.IfExp, ast.While, ast.Assert)):
+                conds.append(node.test)
+            elif isinstance(node, ast.Return) and node.value is not None:
+                conds.append(node.value)
+            for cond in conds:
+                hit = names_in(cond) & admin_class_names
+                assert not hit, f"{name}: a decision reads {sorted(hit)} (line {cond.lineno})"
+    # the caller's own role is never asked an admin-class question anywhere in the helper
+    caller_names = {"caller_role", "_CALLER"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+            if fn in admin_class_names:
+                for arg in node.args:
+                    assert not (names_in(arg) & caller_names), f"admin-class asked of the caller (line {node.lineno})"
+                    assert not (isinstance(arg, ast.Attribute) and arg.attr == "role_id"
+                                and isinstance(arg.value, ast.Name) and arg.value.id == "row"), node.lineno
 
 
 # ---------------------------------------------------------------- the setup-code grant
@@ -325,14 +451,11 @@ def test_a_setup_code_grant_does_not_travel_to_another_client(enterprise_env):
     assert same["status"] == 403 and "LDAP sign-in is off" in same.get("error", ""), same    # past the access check
 
 
-def test_the_grant_level_follows_the_one_administrator_predicate(enterprise_env, monkeypatch):
+def test_the_grant_level_follows_the_builtin_administrator(enterprise_env, monkeypatch):
     rbac.create_role("itops", "IT operations", sections={}, functions={"system.features": rbac.RW})
-    rbac.create_role("plain", "Plain", sections={}, functions={"spools.inventory": rbac.RW})
     toggles = {"multiuser_login": True, "setup_code_fallback": False}
-    monkeypatch.setattr(setup_helper, "_CALLER", {"sealed": True, "role": "plain"})
-    assert setup_helper._code_grant_admin_level(toggles) is False
     monkeypatch.setattr(setup_helper, "_CALLER", {"sealed": True, "role": "itops"})
-    assert setup_helper._code_grant_admin_level(toggles) is True
+    assert setup_helper._code_grant_admin_level(toggles) is False
     monkeypatch.setattr(setup_helper, "_CALLER", {"sealed": True, "role": "administrator"})
     assert setup_helper._code_grant_admin_level(toggles) is True
     monkeypatch.setattr(setup_helper, "_CALLER", {})
