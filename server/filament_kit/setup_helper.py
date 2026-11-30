@@ -1662,7 +1662,7 @@ def _pg_setup_code_fallback_effective(toggles: dict | None = None) -> bool:
     local_only = bool(tg.get("admins_local_only", False))
     try:
         with _store().read.helper() as tx:
-            admin_count = _repos().users.count_active_admins(tx, local_only=local_only)
+            admin_count = _repos().users.count_active_admins(tx, local_only=local_only, builtin_only=True)
     except Exception:  # noqa: BLE001 - fail closed: assume an administrator exists
         admin_count = 1
     if admin_count == 0:
@@ -3481,7 +3481,6 @@ def _enterprise_user_op(req: dict) -> dict:
             target = _resolve_enterprise_user_pg(req, tx=rtx)
             pol = _pg_load_policy(rtx)
             admins_local = _pg_admins_local_only(rtx)
-            active_admins = _repos().users.count_active_admins(rtx, local_only=admins_local)
             active_builtin = _repos().users.count_active_admins(rtx, local_only=admins_local, builtin_only=True)
             new_role_rec = _repos().roles.get_role(rtx, req["role"]) if req.get("role") is not None else None
 
@@ -3502,15 +3501,6 @@ def _enterprise_user_op(req: dict) -> dict:
                     code="admins_local_only",
                     field="role",
                 )
-            # Protect last active admin
-            losing_admin = (
-                target.active
-                and target.admin_class
-                and (not admins_local or target.source == "local")
-                and (active is False or (new_role_rec is not None and not new_role_rec.admin_class))
-            )
-            if losing_admin and active_admins <= 1 and (pol.get("toggles") or {}).get("multiuser_login"):
-                raise Refused(400, "cannot disable or demote the last active administrator")
             # the built-in-only ops need an active built-in administrator: the last one stays, whatever admin-class
             # custom roles are held (the root command line's create-admin makes another)
             losing_builtin = (
@@ -3552,14 +3542,6 @@ def _enterprise_user_op(req: dict) -> dict:
             return {"user": _user_rec_dict(rec, mfa_enrolled=has_2fa)}
 
         if action == "delete":
-            if (
-                target.active
-                and target.admin_class
-                and (not admins_local or target.source == "local")
-                and active_admins <= 1
-                and (pol.get("toggles") or {}).get("multiuser_login")
-            ):
-                raise Refused(400, "cannot delete the last active administrator")
             if (
                 target.active
                 and _is_builtin_administrator(target.role_id)
