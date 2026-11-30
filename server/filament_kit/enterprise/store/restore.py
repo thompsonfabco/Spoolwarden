@@ -1287,7 +1287,9 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
 
             # 3. Accounts
             cur.execute(
-                "SELECT " + ", ".join(_LIVE_USER_COLS) + " FROM identity.app_user ORDER BY id"
+                sql.SQL("SELECT {} FROM identity.app_user ORDER BY id").format(
+                    sql.SQL(", ").join(sql.Identifier(c) for c in _LIVE_USER_COLS)
+                )
             )
             users_el = ET.SubElement(root, "users")
             user_cols = _LIVE_USER_COLS
