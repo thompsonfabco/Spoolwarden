@@ -1066,13 +1066,22 @@ def begin(
 _TOTP_CODE_RE = re.compile(r"^[0-9]{6}$")
 
 
+def _second_factor_for_field(field: str) -> str:
+    """The registered second factor whose one proof field is `field`: a legacy MFA body names fields, not providers,
+    so the engine finds the provider by what it asks for (no provider id is written in core)."""
+    for prov in registry.all_providers():
+        if "second" in prov.roles and tuple(prov.ui.fields) == (field,):
+            return prov.id
+    raise FactorError("no second factor takes this code", code="factor_not_applicable", http_status=400)
+
+
 def legacy_mfa_step(code: str, recovery_code: str) -> tuple[str, dict[str, str]]:
     """The provider and proof of a legacy MFA-verify body (`code` and/or `recovery_code`). A `code` that is not six
     ASCII digits is a recovery code typed into the code field, which has always been accepted there."""
     code = str(code or "").strip()
     if code and _TOTP_CODE_RE.fullmatch(code):
-        return "totp", {"code": code}
-    return "recovery", {"recovery_code": code or str(recovery_code or "").strip()}
+        return _second_factor_for_field("code"), {"code": code}
+    return _second_factor_for_field("recovery_code"), {"recovery_code": code or str(recovery_code or "").strip()}
 
 
 def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcome:
