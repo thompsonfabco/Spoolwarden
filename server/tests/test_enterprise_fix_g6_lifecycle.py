@@ -890,9 +890,9 @@ def test_helper_refuses_non_administrator_acting_on_admin_account():
     for action in ("set_password", "delete", "update"):
         msg = setup_helper._enterprise_subset_violation(
             "enterprise_user_op", {"action": action, "user_id": boss["id"]}, role)
-        assert msg and "administrator-class account" in msg, action
+        assert msg and "holding the administrator role" in msg, action
     msg = setup_helper._enterprise_subset_violation("enterprise_mfa_reset", {"user_id": boss["id"]}, role)
-    assert msg and "administrator-class account" in msg
+    assert msg and "holding the administrator role" in msg
 
 
 def test_all_rw_role_cannot_turn_a_role_into_an_admin_class_role():
