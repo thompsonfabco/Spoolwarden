@@ -2135,7 +2135,7 @@ def _target_roles(op: str, req: dict) -> list[str]:
 def _row_principal(row) -> dict:
     """The caller a helper-validated session stands for, as `policy_eval.floor_ok` measures it."""
     return {"kind": "user", "aal": int(getattr(row, "aal", 0) or 0),
-            "ldap": str(getattr(row, "auth_method", "") or "") == "ldap"}
+            "auth_method": str(getattr(row, "auth_method", "") or "")}
 
 
 def _floor_refusal(pol: dict, key: str) -> str:

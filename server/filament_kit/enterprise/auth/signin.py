@@ -2831,7 +2831,7 @@ def step_up_requirement(
     auth_time = principal.assurance.auth_time
     if auth_time.tzinfo is None:
         auth_time = auth_time.replace(tzinfo=timezone.utc)
-    who = {"kind": "user", "aal": int(principal.assurance.aal), "ldap": directory}
+    who = {"kind": "user", "aal": int(principal.assurance.aal), "directory": directory}
     aal_ok = (
         int(principal.assurance.aal) >= override_aal
         and all(policy_eval.floor_ok(who, floor, policy) for floor in floors)

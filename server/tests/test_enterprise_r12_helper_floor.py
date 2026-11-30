@@ -13,7 +13,7 @@ from filament_kit.enterprise.auth import policy_eval
 
 
 def _principal(row: dict) -> dict:
-    return {"kind": row["kind"], "aal": row["aal"], "ldap": row["ldap"]}
+    return {"kind": row["kind"], "aal": row["aal"], "directory": row["ldap"]}
 
 
 def _policy(p: dict) -> dict:

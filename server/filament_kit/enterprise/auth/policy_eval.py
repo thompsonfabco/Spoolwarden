@@ -75,6 +75,19 @@ def _min_aal(policy: Any, key: str) -> int:
         return 3                                    # an unreadable floor is the highest (fail closed)
 
 
+def _directory_method(method: str) -> bool:
+    """Whether a session signed in with the registered provider `method` is a directory password's: a kit-verified
+    first factor that is not federated (what `step_up.directory_exempt` exempts). An unknown provider is not."""
+    if not method:
+        return False
+    registry.ensure_builtins_loaded()
+    try:
+        prov = registry.get(method)
+    except KeyError:
+        return False
+    return prov.kind != Kind.FEDERATED and prov.verifier == "kit" and "first" in prov.roles
+
+
 def floor_ok(principal: Any, floor: str, policy: Any, *, target_admin: bool = False) -> bool:
     """The one assurance-floor rule: whether `principal` meets `floor` under `policy`.
 
@@ -88,7 +101,8 @@ def floor_ok(principal: Any, floor: str, policy: Any, *, target_admin: bool = Fa
     is on; a service account is exempt while `step_up.service_accounts_exempt` is on (the default) and counts as aal 1
     otherwise; a device meets no floor above "none"; a setup-code context with administrator level meets every floor;
     a task is not subject. `principal` is a mapping or an object carrying `kind` (or `type`), `aal` (or
-    `assurance.aal`), and `ldap` (or `auth_method`), plus `admin_level` for a setup-code context."""
+    `assurance.aal`), and `directory` (or `auth_method`: `_directory_method`), plus `admin_level` for a setup-code
+    context."""
     if floor == "none":
         return True
     if floor not in FLOORS:
@@ -104,10 +118,10 @@ def floor_ok(principal: Any, floor: str, policy: Any, *, target_admin: bool = Fa
             return True
         aal = 1
     elif kind == "user":
-        ldap = _pick(principal, "ldap")
-        if ldap is None:
-            ldap = str(_pick(principal, "auth_method") or "") == "ldap"
-        if ldap is True and _floor_setting(policy, "directory_exempt", "step_up", "step_up_directory_exempt",
+        directory = _pick(principal, "directory")
+        if directory is None:
+            directory = _directory_method(str(_pick(principal, "auth_method") or ""))
+        if directory is True and _floor_setting(policy, "directory_exempt", "step_up", "step_up_directory_exempt",
                                            False) is True:
             return True
         raw = _pick(principal, "aal")
