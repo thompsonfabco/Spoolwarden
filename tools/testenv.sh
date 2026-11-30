@@ -5,7 +5,8 @@
 #
 # Default: the server suite and pc-sync in parallel, then printer-pack + orca-spool-sync + the reader's tools, the design tokens and the get.sh end
 # to end. --root adds the tests that need root (sudo without a password), --klipper the Klipper end to end (tools/e2e/klipper.sh),
-# --lint shellcheck. PYTEST-ARGS go to the server suite (for example --durations=30). Every suite runs even after a failure, and
+# --lint shellcheck. The printer-pack, orca-spool-sync, reader and tests/ run ("other") is on FK_TESTENV_OTHER_WORKERS workers
+# (default 8, worksteal) with no second try alone, so what fails there in the crowd fails the suite. PYTEST-ARGS go to the server suite (for example --durations=30). Every suite runs even after a failure, and
 # the last lines are each suite's counts and wall time; the exit code is non-zero if any of them failed.
 #
 # Timing: every pytest run passes --durations=60 first, so its 60 slowest test phases are listed (a --durations in PYTEST-ARGS
@@ -47,6 +48,7 @@ WITH_KLIPPER=0
 WITH_LINT=0
 RETRY=1
 WORKERS=${FK_TESTENV_WORKERS:-auto}
+OTHER_WORKERS=${FK_TESTENV_OTHER_WORKERS:-8}
 SUITE_TIMEOUT=${FK_SUITE_TIMEOUT:-1500}
 EXTRA=()
 SHARD=
@@ -258,7 +260,7 @@ if wanted pc-sync; then
     parallel pc-sync "$ROOT/pc-sync"
 fi
 if wanted other; then
-    run other "$ROOT" "${PYTEST[@]}" --junitxml="$RESULTS/other.xml" --basetemp="$RUN/t-other" printer-pack/tests integrations/orca-spool-sync/tests reader/tools tests
+    run other "$ROOT" "${PYTEST[@]}" --junitxml="$RESULTS/other.xml" -n "$OTHER_WORKERS" --dist=worksteal --basetemp="$RUN/t-other" printer-pack/tests integrations/orca-spool-sync/tests reader/tools tests
 fi
 if wanted get; then
     run get "$ROOT" "$VENV/bin/python" tools/test_get_e2e.py
