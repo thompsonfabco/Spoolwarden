@@ -4,7 +4,6 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
-import socket
 import subprocess
 import shutil
 import sys
@@ -15,6 +14,7 @@ from typing import Any
 import pytest
 
 import fk_pg
+from fakes import serving
 from filament_kit.enterprise.store import remote
 from filament_kit.enterprise.store.errors import RoleCheckError
 
@@ -494,9 +494,18 @@ def test_render_dba_drop_script_drops_db_and_all_11_roles() -> None:
 
 
 def _free_tcp_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+    """A port for the TLS cluster from this worker's own range (fakes/serving.py), below the system's dynamic ports:
+    a port the system handed out and took back is the next one it hands to any other process's connection or
+    listener, so postgres could find it taken before it binds it."""
+    return serving.free_port()
+
+
+def test_the_tls_cluster_port_is_never_one_the_system_hands_out() -> None:
+    """Every loopback connection and every bind to port 0 on the box draws from the dynamic range; the TLS cluster's
+    port comes from below it, so nothing else takes it between the pick and the postgres start."""
+    dynamic_low = serving._ephemeral_low() or 49152          # Windows: its dynamic range starts at 49152
+    ports = {_free_tcp_port() for _ in range(20)}
+    assert all(0 < p < dynamic_low for p in ports), sorted(ports)
 
 
 def _generate_tls_pki(pki_dir: Path, server_dns: str, client_roles: list[str]) -> dict[str, Path]:
