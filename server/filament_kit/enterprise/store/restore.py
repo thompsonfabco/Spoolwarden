@@ -2621,9 +2621,21 @@ def _execute_steps_2_to_5(
             _sync_identity_sequences(cur)
 
             if live_mode == "same_host":
+                # user_role_ends_sessions takes the account's mint lock, which sw_owner may not take; no session
+                # exists here (the load holds none) and no mint can run (the store is closed), so it is off while
+                # the never-wider rules disable and demote accounts, in this transaction only
+                cur.execute(
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger "
+                    "WHERE tgrelid = 'identity.app_user'::regclass AND tgname = 'user_role_ends_sessions')"
+                )
+                role_trigger = bool(cur.fetchone()[0])
+                if role_trigger:
+                    cur.execute("ALTER TABLE identity.app_user DISABLE TRIGGER user_role_ends_sessions")
                 removed_accounts, nw_role_changes, kept_live_keys, policy_carried = _apply_never_wider(
                     cur, live, allow_wider=allow_wider
                 )
+                if role_trigger:
+                    cur.execute("ALTER TABLE identity.app_user ENABLE TRIGGER user_role_ends_sessions")
                 role_changes.extend(nw_role_changes)
                 kept_live_keys = kept_live_keys + _carry_live_sets(cur, live)
             else:

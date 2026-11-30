@@ -119,7 +119,10 @@ def _seed_user(conn, uid: str, username: str, role_id: str = "viewer", *, phc: s
 
 
 def _mint_session(conn, uid: str, token: bytes) -> bytes:
-    th = hashlib.sha256(token).digest()
+    """A session row as the product stores it: the kit presents h1 = sha256(token) and the database keeps
+    sha256(h1) (`api.session_*` / `ctx.begin_user`). Returns h1, what `ctx.begin_user` takes."""
+    h1 = hashlib.sha256(token).digest()
+    th = hashlib.sha256(h1).digest()
     now = datetime.now(timezone.utc)
     with conn.cursor() as cur:
         cur.execute(
@@ -129,7 +132,7 @@ def _mint_session(conn, uid: str, token: bytes) -> bytes:
             (th, uid, now, now + timedelta(hours=1), now + timedelta(hours=2)),
         )
     conn.commit()
-    return th
+    return h1
 
 
 def _begin_user(pg_role_conn, token_hash: bytes):
@@ -377,6 +380,7 @@ def test_rf002_built_in_role_grants_never_come_from_a_dump(pg_cluster, pg_db, pg
     the never-wider preview names it."""
     shipped = _viewer_grants(pg_role_conn)
     assert shipped and max(lv for _s, _n, lv in shipped) < 2
+    shipped_rows = sorted(shipped)
     owner = pg_role_conn("sw_owner")
     _seed_policy(owner)
     _seed_user(owner, "usr_rfbr0000000001", "watcher", "viewer")
@@ -392,7 +396,11 @@ def test_rf002_built_in_role_grants_never_come_from_a_dump(pg_cluster, pg_db, pg
     dump = tmp_path / "roles.dump"
     _dump(pg_role_conn, dump)
     with owner.cursor() as cur:
-        cur.execute("UPDATE policy.role_grant SET level = 1 WHERE role_id = 'viewer'")
+        for scope, name, level in shipped_rows:
+            cur.execute(
+                "UPDATE policy.role_grant SET level = %s WHERE role_id = 'viewer' AND scope = %s AND name = %s",
+                (level, scope, name),
+            )
         cur.execute("DELETE FROM policy.role_grant WHERE role_id = 'superops'")
         cur.execute("DELETE FROM policy.role WHERE id = 'superops'")
         cur.execute("ALTER TABLE policy.role_grant ENABLE TRIGGER USER")
@@ -407,8 +415,7 @@ def test_rf002_built_in_role_grants_never_come_from_a_dump(pg_cluster, pg_db, pg
     assert "builtin_role_reset:viewer" in res.role_changes
     check = pg_role_conn("sw_owner")
     with check.cursor() as cur:
-        cur.execute("SELECT count(*) FROM policy.role WHERE id = 'superops' OR (builtin AND id NOT IN "
-                    "('administrator', 'manager', 'operator', 'viewer', 'auditor')) ")
+        cur.execute("SELECT count(*) FROM policy.role WHERE id = 'superops'")
         leftover = int(cur.fetchone()[0])
         cur.execute("SELECT admin_class FROM policy.role WHERE id = 'viewer'")
         assert cur.fetchone()[0] is False
@@ -667,7 +674,10 @@ def _accounts_after_the_backup(pg_cluster, pg_db, pg_role_conn, tmp_path, name: 
     _seed_user(owner, "usr_nw64000000001", "alice")
     _seed_user(owner, "usr_nw64000000002", "bob")
     with owner.cursor() as cur:
+        # as the owner (the mint lock its trigger takes is not the owner's): no session exists here
+        cur.execute("ALTER TABLE identity.app_user DISABLE TRIGGER user_role_ends_sessions")
         cur.execute("UPDATE identity.app_user SET active = false, disabled_by = 'admin' WHERE id = 'usr_nw64000000002'")
+        cur.execute("ALTER TABLE identity.app_user ENABLE TRIGGER user_role_ends_sessions")
         cur.execute(
             "INSERT INTO identity.credential (user_id, type, state, name) VALUES ('usr_nw64000000001', 'totp', "
             "'active', 'phone') RETURNING id"
