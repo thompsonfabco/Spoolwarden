@@ -501,7 +501,9 @@ def _sc_pkce(change: str) -> str:
     _apply(change, users.get_user(u["id"]))
     ctx = ClientContext(kind="client", surface="pkce", client_type="pc-sync", client_ip="127.0.0.1")
     out = signin.exchange_pkce(code, verifier, "http://127.0.0.1:5000/cb", ctx)
-    if out.state != "COMPLETE":
+    # a session that must enrol a second factor first comes back RESTRICTED, not COMPLETE (auth framework design,
+    # sign-in outcomes): it is a session all the same, checked below
+    if out.state not in ("COMPLETE", "RESTRICTED"):
         return "refused"
     got = sessions.validate_session(out.session_token)
     return "refused" if got is None else ("downgraded" if got["mfa_enroll_required"] else "kept")
