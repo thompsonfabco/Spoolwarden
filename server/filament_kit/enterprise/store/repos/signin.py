@@ -178,6 +178,18 @@ def proof_take(tx: Tx, ref_hash: bytes) -> SigninProofRow | None:
     )
 
 
+def proof_user(tx: Tx, ref_hash: bytes) -> str | None:
+    """The account a live helper sign-in proof was verified for, without consuming it; None if missing or expired.
+    Handle: HW."""
+    h = _require_hash32(ref_hash, "ref_hash")
+    tx.cur.execute(
+        "SELECT user_id FROM auth.signin_proof WHERE ref_hash = %s AND expires_at > statement_timestamp()",
+        (h,),
+    )
+    row = tx.cur.fetchone()
+    return str(row[0]) if row is not None else None
+
+
 def lookup_account(
     tx: Tx,
     *,

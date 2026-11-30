@@ -65,6 +65,15 @@ class FactorError(ValueError):
         return self.http_status
 
 
+class FactorSecretUnusable(FactorError):
+    """A provider's stored secret for the account cannot be opened (its key is missing or the ciphertext was changed).
+    The proof is refused as a wrong one would be (`message`), and the root helper writes an audit event (`detail`)."""
+
+    def __init__(self, message: str, *, detail: str = "") -> None:
+        super().__init__(message, code="invalid_credentials", reason="secret_unusable", http_status=401)
+        self.detail = str(detail or "")
+
+
 def _utc_dt(value: datetime | float | int | None) -> datetime:
     """Coerce a timestamp or aware datetime to UTC; naive datetimes are rejected."""
     if value is None:

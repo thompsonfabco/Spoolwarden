@@ -312,7 +312,7 @@ def test_local_providers_verify_and_enrol_against_pg_helper_repos(pg_store):
         res_rec = RecoveryProvider().verify(
             pend, acct_with_mfa, {"recovery_code": plain_recovery[0]}, {}, ctx
         )
-        assert res_rec.amr == ("otp",)
+        assert res_rec.amr == ("recovery",)          # the helper's own answer for a recovery code
         assert res_rec.account_id == user.id
         with pytest.raises(HelperRefused) as exc_used:
             RecoveryProvider().verify(pend, acct_with_mfa, {"recovery_code": plain_recovery[0]}, {}, ctx)

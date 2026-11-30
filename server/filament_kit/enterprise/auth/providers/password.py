@@ -103,6 +103,8 @@ class PasswordProvider:
         clean_proof = _clean_proof(proof)
         username = str(clean_proof.get("username") or (account.username if account is not None else "")).strip()
         password = str(clean_proof.get("password") or "")
+        if in_helper_context():
+            return self._verify_in_helper(account, password)
         if not password or (not username and (account is None or not account.id)):
             raise HelperRefused(401, "Invalid username or password", code="invalid_credentials")
 
@@ -134,33 +136,29 @@ class PasswordProvider:
                 display_name=str(account.display_name if account is not None else ""),
                 email=str(account.email if account is not None else ""),
             )
+        return self._verify_in_helper(account, password)
 
-        return self._verify_in_helper(account, username, password)
-
-    def _verify_in_helper(
-        self,
-        account: AccountRef | None,
-        username: str,
-        password: str,
-    ) -> FactorResult:
+    def _verify_in_helper(self, account: AccountRef | None, password: str) -> FactorResult:
+        """The root helper's password check, on the account the helper resolved (`None`: one it cannot verify, which
+        costs the same scrypt work). It looks no account up by name; the helper's failure gate stands in front."""
         from ...store import get as get_store
         from ...store.repos import credentials as creds_repo
         from ...store.repos import users as users_repo
 
+        if not password:
+            raise HelperRefused(400, "password is required", code="bad_request")
         st = get_store("helper")
-        with st.read.helper() as tx:
-            user = (
-                users_repo.get_by_id(tx, account.id)
-                if account is not None and account.id
-                else users_repo.get_by_username(tx, username)
-            )
-            phc_row = (
-                creds_repo.get_password_phc(tx, user.id)
-                if (user is not None and user.source == "local" and user.active)
-                else None
-            )
+        user = phc_row = None
+        if account is not None and account.id and account.source == "local" and account.active:
+            with st.read.helper() as tx:
+                user = users_repo.get_by_id(tx, account.id)
+                phc_row = (
+                    creds_repo.get_password_phc(tx, user.id)
+                    if (user is not None and user.source == "local" and user.active)
+                    else None
+                )
 
-        if user is None or user.source != "local" or not user.active or phc_row is None:
+        if user is None or phc_row is None:
             password_hash.dummy_verify(password)
             raise HelperRefused(401, "Invalid username or password", code="invalid_credentials")
 

@@ -3978,23 +3978,85 @@ def _helper_pending(pending_ref: str, user_id: str | None, client):
     )
 
 
-def _registered_factor_verify(prov, account, pending_ref: str, proof: dict, pol: dict, client):
-    """Run a registered helper-verified provider's own `verify` as root (it holds no native code here). Any failure
-    is a refusal; a result for another account, or not verified in the helper, is refused."""
+def _registered_factor_verify(prov, account, pending_ref: str, proof: dict, pol: dict, client,
+                              attempt_id: int | None = None):
+    """Run a registered helper-verified provider's own `verify` as root; the built-in password, TOTP and recovery
+    checks are providers too, so no factor has native code here. A wrong proof keeps its reserved try (`attempt_id`);
+    any other refusal gives it back. A stored secret that cannot be opened is refused as a wrong proof and audited.
+    A result for another account, or not verified in the helper, is refused."""
+    from .enterprise.auth.helper_client import HelperRefused
+    from .enterprise.auth.types import FactorSecretUnusable
+    from .enterprise.store import errors as store_errors
     try:
         result = prov.verify(_helper_pending(pending_ref, account.id, client), account, proof, pol, client)
-    except Refused:
+    except Refused as e:
+        if e.status != 401:
+            _refund_helper_attempt_now(attempt_id)
         raise
+    except store_errors.StoreError:
+        raise
+    except FactorSecretUnusable as e:
+        _refund_helper_attempt_now(attempt_id)
+        _root_store_broken(ValueError(e.detail or str(e)))
+        raise Refused(401, str(e), code="invalid_credentials", verified=False, wait_s=0) from None
     except Exception as e:  # noqa: BLE001 - a provider's failure is a refused proof, never a 500
         status = int(getattr(e, "http_status", 0) or getattr(e, "status", 0) or 401)
         code = str(getattr(e, "code", "") or "invalid_credentials")
         if status >= 500:
             raise Refused(status, "the factor could not be checked", code=code) from None
-        raise Refused(status if 400 <= status < 500 else 401, "invalid credentials", code=code, verified=False,
-                      wait_s=0) from None
+        status = status if 400 <= status < 500 else 401
+        if status != 401:
+            _refund_helper_attempt_now(attempt_id)
+        message = e.error if isinstance(e, HelperRefused) and e.error else "invalid credentials"
+        raise Refused(status, message, code=code, verified=False, wait_s=0) from None
     if getattr(result, "verified_by", "") != "helper" or (result.account_id and result.account_id != account.id):
         raise Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
     return result
+
+
+def _refund_helper_attempt_now(attempt_id: int | None) -> None:
+    """Give back a reserved try in its own transaction: the proof was refused before it was checked."""
+    if attempt_id is not None:
+        with _helper_write_tx() as tx:
+            _refund_helper_attempt(tx, attempt_id)
+
+
+def _helper_factor_dummy(prov, pending_ref: str, proof: dict, pol: dict, client) -> Refused:
+    """Run `prov`'s own check with no account, so an account the helper cannot verify (unknown, inactive, not local,
+    or locked by the failure gate) costs the work a wrong proof costs: the built-in password check's dummy hash is
+    this rule. Its outcome is never used. Answers the refusal a wrong proof gets."""
+    from .enterprise.auth.helper_client import HelperRefused
+    try:
+        prov.verify(_helper_pending(pending_ref, None, client), None, proof, pol, client)
+    except HelperRefused as e:
+        if e.status == 400 and e.code == "bad_request":
+            return Refused(400, e.error, code="bad_request", field="proof")
+        if e.status == 401 and e.error:
+            return Refused(401, e.error, code="invalid_credentials", verified=False, wait_s=0)
+    except Exception:  # noqa: BLE001 - timing work only
+        pass
+    return Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
+
+
+def _helper_signin_user(tx, ref_hash: bytes, prov, req: dict, proof: dict, *, by_name: bool = False):
+    """The account a helper factor is checked against, resolved here and never taken from the service's `user_id`:
+    the account an earlier factor of this pending sign-in proved (its live `signin_proof`), else the name in the proof
+    for a first factor (`by_name`: for any factor, as a challenge decides nothing). A `user_id` or name the service
+    also sends must agree with it (403). None when no account is resolved."""
+    proved_uid = _repos().signin.proof_user(tx, ref_hash)
+    named = str((proof or {}).get("username") or req.get("username") or "").strip()
+    if proved_uid:
+        user = _repos().users.get_by_id(tx, proved_uid)
+        if user is not None and named and named.casefold() != str(user.username).casefold():
+            raise Refused(403, "pending sign-in does not match account", code="forbidden")
+    elif named and (by_name or "first" in getattr(prov, "roles", ())):
+        user = _repos().users.get_by_username(tx, named)
+    else:
+        user = None
+    claimed = str(req.get("user_id") or "").strip()
+    if claimed and user is not None and claimed != user.id:
+        raise Refused(403, "pending sign-in does not match account", code="forbidden")
+    return user
 
 
 # ---------- PostgreSQL Auth, PKCE, Step-Up, Factor & LDAP Operations (CONTRACT.md §6.2) ----------
@@ -4008,33 +4070,28 @@ def _enterprise_factor_begin(req: dict) -> dict:
     provider = (req.get("provider") or "").strip().lower()
     prov = _helper_provider(provider)
     toggles = _pg_get_toggles()
-    if provider == "password" and not toggles.get("local_accounts", True):
+    if not toggles.get("local_accounts", True):
         raise Refused(403, "Local account authentication is disabled", code="forbidden")
-    if provider == "password":
-        challenge = {"provider_id": "password", "input_kind": "password", "data": {}}
-    elif provider == "totp":
-        challenge = {"provider_id": "totp", "input_kind": "code", "data": {"digits": 6, "period": 30}}
-    elif provider == "recovery":
-        challenge = {"provider_id": "recovery", "input_kind": "code", "data": {}}
-    else:
-        # any other helper-verified provider: its own begin, as root
-        client = _helper_client_ctx(req)
-        with _store().read.helper() as rtx:
-            user = _pg_resolve_target_user_optional(req, tx=rtx)
-            account = _helper_account_ref(rtx, user) if user is not None and user.active else None
-            pol = _pg_load_policy(rtx)
-        if not prov.applicable(account, pol, client):
-            raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable",
-                          field="provider")
-        ch = prov.begin(_helper_pending(pending_ref.strip(), account.id if account else None, client), account, pol,
-                        client)
-        challenge = {"provider_id": prov.id, "input_kind": ch.input_kind, "data": dict(ch.data or {})}
+    # every helper-verified provider, the built-in ones included: its own begin, as root. A challenge decides nothing,
+    # so an account it cannot resolve gets one too (no answer here tells a known name from an unknown one).
+    client = _helper_client_ctx(req)
+    with _store().write.helper() as tx:
+        user = _helper_signin_user(tx, _sha256_bytes(pending_ref.strip()), prov, req, {}, by_name=True)
+    with _store().read.helper() as rtx:
+        account = _helper_account_ref(rtx, user) if user is not None and user.active else None
+        pol = _pg_load_policy(rtx)
+    if account is not None and not prov.applicable(account, pol, client):
+        raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable",
+                      field="provider")
+    ch = prov.begin(_helper_pending(pending_ref.strip(), account.id if account else None, client), account, pol,
+                    client)
+    challenge = {"provider_id": prov.id, "input_kind": ch.input_kind, "data": dict(ch.data or {})}
     return {"challenge": challenge}
 
 
 def _enterprise_factor_verify(req: dict) -> dict:
-    """Universal local factor verification in the root helper (R1, F-066, §8.4)."""
-    from .enterprise import mfa
+    """Universal local factor verification in the root helper (R1, F-066, §8.4). Every factor is its registered
+    provider's own check, as root; the account is the one the helper resolves from the pending sign-in's proof."""
     if not _enterprise_enabled():
         raise Refused(409, "the Enterprise Feature is off")
     pending_ref = req.get("pending_ref")
@@ -4050,170 +4107,37 @@ def _enterprise_factor_verify(req: dict) -> dict:
     if not toggles.get("local_accounts", True):
         raise Refused(403, "Local account authentication is disabled", code="forbidden")
 
-    if provider not in ("password", "totp", "recovery"):
-        # any other helper-verified provider: its own verify, as root, on the account it names
-        client = _helper_client_ctx(req)
-        with _store().read.helper() as rtx:
-            user = _pg_resolve_target_user_optional(req, tx=rtx)
-            account = _helper_account_ref(rtx, user) if user is not None else None
-            pol = _pg_load_policy(rtx)
-        if user is None or not user.active or user.source != "local":
-            # an account it cannot verify costs the provider's own work, as a wrong proof does (the built-in password
-            # check's dummy hash is the same rule): its outcome is never used, the answer is the wrong-proof refusal
-            try:
-                prov.verify(_helper_pending(pending_ref.strip(), None, client), None, proof, pol, client)
-            except Exception:  # noqa: BLE001 - timing work only
-                pass
-            raise Refused(401, "invalid credentials", code="invalid_credentials", verified=False, wait_s=0)
-        if not prov.applicable(account, pol, client):
-            raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable",
-                          field="provider")
-        attempt_id = _reserve_helper_attempt(user.id)
-        result = _registered_factor_verify(prov, account, pending_ref.strip(), proof, pol, client)
-        factor_amr = tuple(str(a) for a in (result.amr or ()))
-        cred_id = str(result.credential_id or "")
-        with _helper_write_tx() as tx:
-            _refund_helper_attempt(tx, attempt_id)
-            satisfied = _merge_signin_proof(tx, ref_hash, user.id, prov.id, factor_amr, cred_id)
-        return {
-            "verified": True,
-            "user_id": user.id,
-            "amr": list(factor_amr),
-            "phishing_resistant": bool(prov.phishing_resistant and result.phishing_resistant),
-            "credential_id": cred_id,
-            "satisfied": list(satisfied),
-            "wait_s": 0,
-        }
-
-    if provider == "password":
-        pw = proof.get("password")
-        if not isinstance(pw, str) or not pw:
-            raise Refused(400, "password is required", field="proof")
-        username = (req.get("username") or proof.get("username") or "").strip()
-        uid_req = (req.get("user_id") or "").strip()
-        # T1: resolve user, reserve failure-gate attempt, read PHC, commit BEFORE scrypt
-        user = None
-        pw_row = None
-        attempt_id = None
-        locked_recent = None
-        with _store().write.helper() as tx:
-            if uid_req:
-                user = _repos().users.get_by_id(tx, uid_req)
-            elif username:
-                user = _repos().users.get_by_username(tx, username)
-            if user is not None and user.active and user.source == "local":
-                attempt_id, recent = _repos().credentials.helper_attempt_reserve(
-                    tx, user.id, _HELPER_FAIL_WINDOW_S, _HELPER_FREE_FAILS, _HELPER_DELAY_CAP_S,
-                )
-                if attempt_id is None:
-                    locked_recent = recent
-                else:
-                    pw_row = _repos().credentials.get_password_phc(tx, user.id)
-        # CPU-bound scrypt runs OUTSIDE any database transaction
-        if user is None or not user.active or user.source != "local":
-            _dummy_verify_password(pw)
-            raise Refused(401, _WRONG_LOGIN, code="invalid_credentials", verified=False, wait_s=0)
-        if locked_recent is not None:
-            _dummy_verify_password(pw)
-            wait_s = _backoff_wait_s(locked_recent)
-            raise Refused(
-                429, "account is temporarily locked due to failed attempts",
-                code="rate_limited", verified=False, wait_s=wait_s,
-            )
-        if pw_row is None:
-            _dummy_verify_password(pw)
-            raise Refused(401, _WRONG_LOGIN, code="invalid_credentials", verified=False, wait_s=0)
-        cred_id, phc, _changed_at = pw_row
-        ok, needs_rehash = _verify_password_phc(pw, phc)
-        if not ok:
-            raise Refused(401, _WRONG_LOGIN, code="invalid_credentials", verified=False, wait_s=0)
-        new_phc = _hash_password_phc(pw) if needs_rehash else None
-        # T2: refund attempt, optional transparent rehash, upsert signin_proof
-        with _helper_write_tx() as tx:
-            _refund_helper_attempt(tx, attempt_id)
-            if new_phc is not None:
-                cred_id = _repos().credentials.set_password(tx, user.id, new_phc, clear_must_change=False)
-            satisfied = _merge_signin_proof(tx, ref_hash, user.id, "password", ("pwd",), cred_id)
-        return {
-            "verified": True,
-            "user_id": user.id,
-            "amr": ["pwd"],
-            "phishing_resistant": False,
-            "credential_id": cred_id,
-            "satisfied": list(satisfied),
-            "wait_s": 0,
-        }
-
-    # provider in ("totp", "recovery")
-    code = proof.get("code") or proof.get("mfa_code") or proof.get("totp") or proof.get("recovery_code")
-    if not isinstance(code, str) or not code.strip():
-        raise Refused(400, "code is required", field="proof")
+    client = _helper_client_ctx(req)
+    ref = pending_ref.strip()
+    with _store().write.helper() as tx:
+        user = _helper_signin_user(tx, ref_hash, prov, req, proof)
     with _store().read.helper() as rtx:
-        user = _pg_resolve_target_user_optional(req, tx=rtx)
-    if user is None or not user.active:
-        raise Refused(401, "invalid MFA code", code="invalid_credentials", verified=False, wait_s=0)
-    if user.source != "local":
-        raise Refused(400, "MFA for this account is handled by its identity provider", code="factor_not_applicable")
-    attempt_id = _reserve_helper_attempt(user.id)
-
-    if provider == "totp":
-        missing_factor = False
-        broken_exc: Exception | None = None
-        verified_ok = False
-        cred_id = ""
-        satisfied: tuple[str, ...] = ()
-        with _helper_write_tx() as tx:
-            totp_row = _repos().credentials.get_totp_for_update(tx, user.id)
-            if totp_row is None:
-                _refund_helper_attempt(tx, attempt_id)
-                missing_factor = True
-            else:
-                cred_id, seed_enc, last_step = totp_row
-                try:
-                    seed = _open_totp_seed(user.id, seed_enc, cred_id)
-                except ValueError as e:
-                    _refund_helper_attempt(tx, attempt_id)
-                    broken_exc = e
-                else:
-                    ok, matched_step = mfa.verify_totp(seed, code.strip(), last_step=last_step)
-                    if ok:
-                        _repos().credentials.update_totp_step(tx, cred_id, matched_step)
-                        _refund_helper_attempt(tx, attempt_id)
-                        satisfied = _merge_signin_proof(tx, ref_hash, user.id, "totp", ("otp",), cred_id)
-                        verified_ok = True
-        # an unusable key fails closed like a wrong code: the password alone never signs in, and a caller holding
-        # only the password learns nothing about the store (the audit event tells the administrator)
-        if broken_exc is not None:
-            _root_store_broken(broken_exc)
-            raise Refused(401, "invalid MFA code", code="invalid_credentials", verified=False, wait_s=0)
-        if missing_factor:
-            raise Refused(400, _NO_ROOT_FACTOR, code="factor_not_applicable", verified=False, wait_s=0)
-        if not verified_ok:
-            raise Refused(401, "invalid MFA code", code="invalid_credentials", verified=False, wait_s=0)
-        return {
-            "verified": True,
-            "user_id": user.id,
-            "amr": ["otp"],
-            "phishing_resistant": False,
-            "credential_id": cred_id,
-            "satisfied": list(satisfied),
-            "wait_s": 0,
-        }
-
-    # provider == "recovery"
+        account = _helper_account_ref(rtx, user) if user is not None else None
+        pol = _pg_load_policy(rtx)
+    if user is None or not user.active or user.source != "local":
+        # an account the helper cannot verify costs the provider's own work, as a wrong proof does
+        raise _helper_factor_dummy(prov, ref, proof, pol, client)
+    if not prov.applicable(account, pol, client):
+        raise Refused(400, f"provider {provider!r} is not applicable", code="factor_not_applicable",
+                      field="provider")
+    # T1: the failure-gate try is committed BEFORE the secret is checked; a locked account costs the same work
+    try:
+        attempt_id = _reserve_helper_attempt(user.id)
+    except Refused:
+        _helper_factor_dummy(prov, ref, proof, pol, client)
+        raise
+    result = _registered_factor_verify(prov, account, ref, proof, pol, client, attempt_id)
+    factor_amr = tuple(str(a) for a in (result.amr or ()))
+    cred_id = str(result.credential_id or "")
+    # T2: refund the try and record the proof
     with _helper_write_tx() as tx:
-        cred_id = _repos().credentials.consume_recovery_code(
-            tx, user.id, lambda stored: _verify_recovery_hash(code, stored),
-        )
-        if cred_id is None:
-            raise Refused(401, "invalid recovery code", code="invalid_credentials", verified=False, wait_s=0)
         _refund_helper_attempt(tx, attempt_id)
-        satisfied = _merge_signin_proof(tx, ref_hash, user.id, "recovery", ("recovery",), cred_id)
+        satisfied = _merge_signin_proof(tx, ref_hash, user.id, prov.id, factor_amr, cred_id)
     return {
         "verified": True,
         "user_id": user.id,
-        "amr": ["recovery"],
-        "phishing_resistant": False,
+        "amr": list(factor_amr),
+        "phishing_resistant": bool(prov.phishing_resistant and result.phishing_resistant),
         "credential_id": cred_id,
         "satisfied": list(satisfied),
         "wait_s": 0,
@@ -4375,7 +4299,7 @@ def _enterprise_pkce_exchange(req: dict) -> dict:
 
 
 def _registered_factor_step_up(prov, row, req: dict, proof: dict) -> dict:
-    """Step-up with a registered helper-verified provider that has no native code here: its own verify, as root.
+    """Step-up with a registered helper-verified provider (the built-in ones included): its own verify, as root.
     Assurance only rises: aal 2 needs two factor kinds (the session's and the provider's, from the registry)."""
     client = _helper_client_ctx(req)
     with _store().read.helper() as rtx:
@@ -4387,7 +4311,7 @@ def _registered_factor_step_up(prov, row, req: dict, proof: dict) -> dict:
     if not prov.applicable(account, pol, client):
         raise Refused(400, f"provider {prov.id!r} is not applicable", code="factor_not_applicable", field="provider")
     attempt_id = _reserve_helper_attempt(row.user_id)
-    result = _registered_factor_verify(prov, account, "step-up:" + row.session_id, proof, pol, client)
+    result = _registered_factor_verify(prov, account, "step-up:" + row.session_id, proof, pol, client, attempt_id)
     factor_amr = tuple(str(a) for a in (result.amr or ()))
     factor_cred_id = str(result.credential_id or "")
     kind = _provider_kind(prov.id)
@@ -4432,8 +4356,7 @@ def _registered_factor_step_up(prov, row, req: dict, proof: dict) -> dict:
 
 def _enterprise_factor_step_up(req: dict) -> dict:
     """Verify an additional/fresh local factor for a live session, raising assurance upward only and sealing ONLY
-    browser sessions when `aal >= SEAL_MIN_AAL` (§8.4, §8.5)."""
-    from .enterprise import mfa
+    browser sessions when `aal >= SEAL_MIN_AAL` (§8.4, §8.5). Every factor is its registered provider's own check."""
     row = _CALLER.get("row")
     if row is None:
         raise Refused(401, "enterprise session required")
@@ -4451,140 +4374,7 @@ def _enterprise_factor_step_up(req: dict) -> dict:
             code="factor_not_applicable",
             field="provider",
         )
-    client_ip = _inet_or_none(req.get("client_ip") or req.get("client"))
-    if provider not in ("password", "totp", "recovery"):
-        return _registered_factor_step_up(prov, row, req, proof)
-
-    attempt_id = _reserve_helper_attempt(row.user_id)
-    factor_amr: tuple[str, ...] = ()
-    factor_cred_id = ""
-    if provider == "password":
-        pw = proof.get("password")
-        if not isinstance(pw, str) or not pw:
-            raise Refused(400, "password is required", field="proof")
-        with _store().read.helper() as rtx:
-            pw_row = _repos().credentials.get_password_phc(rtx, row.user_id)
-        if pw_row is None:
-            _dummy_verify_password(pw)
-            raise Refused(401, _WRONG_LOGIN, code="invalid_credentials")
-        factor_cred_id, phc, _ = pw_row
-        ok, _ = _verify_password_phc(pw, phc)
-        if not ok:
-            raise Refused(401, _WRONG_LOGIN, code="invalid_credentials")
-        factor_amr = ("pwd",)
-        with _helper_write_tx() as tx:
-            _refund_helper_attempt(tx, attempt_id)
-            new_amr = tuple(dict.fromkeys((*row.amr, *factor_amr)))
-            new_aal = max(int(row.aal), _compute_aal_from_amr(new_amr))
-            new_phr = bool(row.phishing_resistant)
-            auth_time = max(row.auth_time, _utc_now())
-            is_sealed = _repos().sessions.step_up_local(
-                tx,
-                session_id=row.session_id,
-                new_aal=new_aal,
-                new_amr=new_amr,
-                new_phishing_resistant=new_phr,
-                auth_time=auth_time,
-                added_credential_ids=(factor_cred_id,),
-            )
-            tx.event(
-                "auth.step_up",
-                {"type": "hub", "id": row.user_id, "name": row.username},
-                {"type": "user", "id": row.user_id, "name": row.username},
-                {"method": provider, "aal": str(new_aal), "ip": str(client_ip or "")},
-            )
-        return {
-            "session_id": row.session_id,
-            "aal": new_aal,
-            "amr": list(new_amr),
-            "phishing_resistant": new_phr,
-            "auth_time": float(auth_time.timestamp()),
-            "sealed": bool(is_sealed),
-        }
-
-    code = proof.get("code") or proof.get("mfa_code") or proof.get("totp") or proof.get("recovery_code")
-    if not isinstance(code, str) or not code.strip():
-        raise Refused(400, "code is required", field="proof")
-
-    missing_factor = False
-    broken_exc: Exception | None = None
-    verified_ok = False
-    new_aal = int(row.aal)
-    new_amr = tuple(row.amr)
-    new_phr = bool(row.phishing_resistant)
-    auth_time = max(row.auth_time, _utc_now())
-    is_sealed = False
-
-    with _helper_write_tx() as tx:
-        if provider == "totp":
-            totp_row = _repos().credentials.get_totp_for_update(tx, row.user_id)
-            if totp_row is None:
-                _refund_helper_attempt(tx, attempt_id)
-                missing_factor = True
-            else:
-                factor_cred_id, seed_enc, last_step = totp_row
-                try:
-                    seed = _open_totp_seed(row.user_id, seed_enc, factor_cred_id)
-                except ValueError as e:
-                    _refund_helper_attempt(tx, attempt_id)
-                    broken_exc = e
-                else:
-                    ok, matched_step = mfa.verify_totp(seed, code.strip(), last_step=last_step)
-                    if ok:
-                        _repos().credentials.update_totp_step(tx, factor_cred_id, matched_step)
-                        factor_amr = ("otp",)
-                        verified_ok = True
-        else:
-            cred_id = _repos().credentials.consume_recovery_code(
-                tx, row.user_id, lambda stored: _verify_recovery_hash(code, stored),
-            )
-            if cred_id is not None:
-                factor_cred_id = cred_id
-                factor_amr = ("recovery",)
-                verified_ok = True
-
-        if verified_ok:
-            _refund_helper_attempt(tx, attempt_id)
-            new_amr = tuple(dict.fromkeys((*row.amr, *factor_amr)))
-            new_aal = max(int(row.aal), _compute_aal_from_amr(new_amr))
-            added: list[str] = []
-            # When newly sealing an aal-1 browser session, include the active password credential for R5-01 seal validity
-            if row.kind == "browser" and not row.sealed and new_aal >= SEAL_MIN_AAL:
-                pw_row = _repos().credentials.get_password_phc(tx, row.user_id)
-                if pw_row is not None:
-                    added.append(pw_row[0])
-            added.append(factor_cred_id)
-            is_sealed = _repos().sessions.step_up_local(
-                tx,
-                session_id=row.session_id,
-                new_aal=new_aal,
-                new_amr=new_amr,
-                new_phishing_resistant=new_phr,
-                auth_time=auth_time,
-                added_credential_ids=tuple(dict.fromkeys(added)),
-            )
-            tx.event(
-                "auth.step_up",
-                {"type": "hub", "id": row.user_id, "name": row.username},
-                {"type": "user", "id": row.user_id, "name": row.username},
-                {"method": provider, "aal": str(new_aal), "ip": str(client_ip or "")},
-            )
-
-    if broken_exc is not None:                  # fails closed like a wrong code, as at sign-in
-        _root_store_broken(broken_exc)
-        raise Refused(401, "invalid MFA code", code="invalid_credentials")
-    if missing_factor:
-        raise Refused(400, _NO_ROOT_FACTOR, code="factor_not_applicable")
-    if not verified_ok:
-        raise Refused(401, "invalid MFA code" if provider == "totp" else "invalid recovery code", code="invalid_credentials")
-    return {
-        "session_id": row.session_id,
-        "aal": new_aal,
-        "amr": list(new_amr),
-        "phishing_resistant": new_phr,
-        "auth_time": float(auth_time.timestamp()),
-        "sealed": bool(is_sealed),
-    }
+    return _registered_factor_step_up(prov, row, req, proof)
 
 
 def _verify_step_up_proof_in_tx(tx, user_id: str, step_up_proof: dict | None) -> bool:
