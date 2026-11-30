@@ -394,7 +394,15 @@ BEGIN
     RETURN;
   END IF;
 
+  -- A revocation of the account's sessions (an administrator's, a password change's, '*') after the code was issued
+  -- ends the code too, as the helper's exchange does for local codes. A code lives at most 120 s
+  -- (pkce_put_federated), so it was issued no earlier than expires_at - 120 s.
   IF v_row.expires_at <= v_now
+     OR EXISTS (
+       SELECT 1 FROM auth.session_revocation v
+        WHERE v.subject IN (v_row.user_id, '*')
+          AND v.at >= v_row.expires_at - interval '120 seconds'
+     )
      OR p_verifier_s256 IS NULL
      OR sha256(convert_to(v_row.code_challenge, 'UTF8')) <> sha256(convert_to(p_verifier_s256, 'UTF8'))
      OR (p_redirect_uri IS NOT NULL AND v_row.redirect_uri <> p_redirect_uri) THEN
@@ -638,6 +646,17 @@ BEGIN
           WHERE u.source = 'oidc'
             AND u.issuer IN (v_iss, v_iss || '/')
        );
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    -- the hand-off codes that sign-in issued end with it: a code outlives no logout
+    DELETE FROM auth.pkce_code pc
+     WHERE pc.auth_method = 'oidc'
+       AND pc.oidc_sid = v_sid
+       AND pc.user_id IN (
+         SELECT u.id
+           FROM identity.app_user u
+          WHERE u.source = 'oidc'
+            AND u.issuer IN (v_iss, v_iss || '/')
+       );
   ELSE
     DELETE FROM auth.session s
      WHERE s.user_id IN (
@@ -648,9 +667,18 @@ BEGIN
           AND u.subject = v_sub
      )
        AND (v_sid = '' OR s.oidc_sid IN (v_sid, ''));
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    DELETE FROM auth.pkce_code pc
+     WHERE pc.user_id IN (
+       SELECT u.id
+         FROM identity.app_user u
+        WHERE u.source = 'oidc'
+          AND u.issuer IN (v_iss, v_iss || '/')
+          AND u.subject = v_sub
+     )
+       AND (v_sid = '' OR pc.oidc_sid IN (v_sid, ''));
   END IF;
 
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
   RETURN v_rows;
 END
 $$;
@@ -1090,10 +1118,13 @@ BEGIN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
+  -- no marker outlives the known-network lifetime (users.KNOWN_NETWORK_TTL_S, 30 days): trust a compromised service
+  -- plants ends on its own once the service is clean again
   INSERT INTO auth.network_marker (key, until)
-  VALUES (p_key, p_until)
+  VALUES (p_key, least(p_until, statement_timestamp() + interval '30 days'))
   ON CONFLICT (key) DO UPDATE
-     SET until = greatest(auth.network_marker.until, EXCLUDED.until);
+     SET until = least(greatest(auth.network_marker.until, EXCLUDED.until),
+                       statement_timestamp() + interval '30 days');
 END
 $$;
 

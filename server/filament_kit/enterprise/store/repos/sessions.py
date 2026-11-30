@@ -493,7 +493,14 @@ def delete_user_sessions(
     *,
     except_session_id: str | None = None,
 ) -> int:
-    """Delete a user's sessions directly as helper_w (noting revocation when revoking all). Handle: HW."""
+    """Delete a user's sessions directly as helper_w (noting revocation when revoking all). Handle: HW.
+
+    Whatever else the account holds that could become a session ends in the same transaction: its unredeemed client
+    hand-off codes (`auth.pkce_code`) and its known-device and known-network markers (`known:<user>|`). Keeping the
+    caller's own session writes no revocation note, so without this a code minted earlier (a stolen browser session's)
+    would still exchange after a password change."""
+    tx.cur.execute("DELETE FROM auth.pkce_code WHERE user_id = %s", (user_id,))
+    tx.cur.execute("DELETE FROM auth.network_marker WHERE starts_with(key, %s)", (f"known:{user_id}|",))
     if except_session_id is not None:
         tx.cur.execute(
             "DELETE FROM auth.session WHERE user_id = %s AND id <> %s",
