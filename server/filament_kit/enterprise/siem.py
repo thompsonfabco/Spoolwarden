@@ -1378,21 +1378,30 @@ def _verify_one_row(r: dict) -> tuple[bool, dict | None]:
     return True, r
 
 
-def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, start: dict | None = None) -> bool:
+def _is_file_row(r: dict) -> bool:
+    """A row the file store chained (chain_version 1): the only rows an honest `audit.chain_merge` branch holds."""
+    ver = r.get("chain_version")
+    return ver in (None, "") or _int(ver, 0) == 1
+
+
+def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: bool = False) -> bool:
     """Check exported or stored chained events across chain_version 1 (file store), chain_version 2 (PostgreSQL
     `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges.
 
     Every row's `entry_hash` must match its `prev_hash` and payload, every row must link to the preceding chained row
     (or open a branch closed by a verified `audit.chain_merge` committing both heads), every anchor (`head_id`,
     `head_hash`) in range must match its row, and any exported shown columns must match `export_cells(body)` with no
-    uncovered columns. A merge's branch must start at a hash the rows (or `start`) hold: a merge naming a base outside
-    them proves nothing. False on any mismatch.
+    uncovered columns. False on any mismatch.
 
-    `start` ties the start of the chain when the rows are the whole kept trail (`enterprise audit verify`):
-    `{"hashes": [...], "pruned_below": N}`, the hashes the first chained row may follow (the zero genesis hash, the
-    chain head's `pruned_anchor_hash`, every `audit.prune_log.anchor_hash`) and the highest id a recorded prune
-    removed. With it the first row must follow one of those hashes, and an anchor below the first row counts only
-    when a prune removed it. Without it (a partial export) the start is not checked and earlier anchors are skipped."""
+    A merge's branch holds only file-store rows (chain_version 1: the events written while the database was away),
+    and its base is a hash the rows hold (at the id the merge names), the hash the first row follows, or, for the
+    whole trail, an id a verified `audit.pruned` event says was removed. Nothing the database alone can write (the
+    chain head, `audit.prune_log`) is trusted.
+
+    `whole=True` (`enterprise audit verify`: the rows are the whole kept trail) also ties the start of the chain: the
+    first row follows the zero genesis hash, the `anchor_hash` of a verified chained `audit.pruned` event, or the hash
+    of a SIEM anchor below it; an anchor below the first row counts only when a verified `audit.pruned` event removed
+    it. Without it (a partial export) the start is not checked and earlier anchors are skipped."""
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
     if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
         return False                                # an always-chained kind with its hash taken off
@@ -1403,14 +1412,6 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, start: 
                   key=lambda r: int(r["id"]))
     if not rows:
         return not anchors
-
-    start_hashes: set[str] = set()
-    pruned_below = 0
-    if start is not None:
-        start_hashes = {str(h) for h in (start.get("hashes") or ()) if h}
-        pruned_below = _int(start.get("pruned_below"), 0) or 0
-        if rows[0].get("prev_hash") not in start_hashes:
-            return False                            # the oldest kept row follows nothing the trail accounts for
 
     verified_bodies: dict[int, dict] = {}
     merges: list[tuple[int, dict, dict]] = []       # (merge_id, row, body)
@@ -1423,9 +1424,28 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, start: 
         if body.get("kind") == "audit.chain_merge":
             merges.append((rid, r, body))
 
-    by_id: dict[int, dict] = {}
-    seen_hashes: dict[str, int] = {events.ZERO_HASH: 0, **{h: 0 for h in start_hashes}}
     first = int(rows[0]["id"])
+    first_prev = rows[0].get("prev_hash", "")
+    # what a verified chained prune says it removed: the hash the kept chain follows and the highest id removed
+    pruned_below = 0
+    start_hashes = {events.ZERO_HASH}
+    for rid, body in verified_bodies.items():
+        if body.get("kind") != "audit.pruned":
+            continue
+        p_data = body.get("data") or {}
+        below = _int(p_data.get("below_id"), 0) or 0
+        if 0 < below < first:
+            pruned_below = max(pruned_below, below)
+            if p_data.get("anchor_hash"):
+                start_hashes.add(str(p_data["anchor_hash"]))
+    if whole:
+        start_hashes |= {str(a.get("head_hash")) for a in anchors or []
+                         if 0 < (_int(a.get("head_id"), 0) or 0) < first}
+        if first_prev not in start_hashes:
+            return False                            # the oldest kept row follows nothing the trail accounts for
+
+    by_id: dict[int, dict] = {}
+    seen_hashes: dict[str, int] = {events.ZERO_HASH: 0}
     prev = None
     pending_merge: tuple[int, dict, dict] | None = None
     consumed_merges: set[int] = set()
@@ -1447,10 +1467,14 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, start: 
                         m_data.get("db_head_hash") == prev["entry_hash"]
                         and m_data.get("file_base_hash") == r_prev
                     ):
-                        # the branch must start at a hash these rows hold (at the id the merge names), never at an
-                        # id below the export: that base is unverifiable, so anyone could name one
                         base_id = _int(m_data.get("file_base_id"), 0) or 0
-                        if r_prev in seen_hashes and (base_id <= 0 or seen_hashes[r_prev] in (0, base_id)):
+                        if r_prev in seen_hashes:
+                            based = base_id <= 0 or seen_hashes[r_prev] in (0, base_id)
+                        else:
+                            # a base the rows no longer hold: the hash every kept row follows, or (whole trail) an
+                            # id a verified prune removed; never a hash the database alone could name
+                            based = r_prev == first_prev or (whole and 0 < base_id <= pruned_below)
+                        if based:
                             matched = (m_id, m_row, m_body)
                             break
                 if matched is None:
@@ -1462,6 +1486,8 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, start: 
             if prev is None or r_prev != prev["entry_hash"] or m_data.get("file_head_hash") != prev["entry_hash"]:
                 return False
             pending_merge = None
+        elif pending_merge is not None and not _is_file_row(r):
+            return False                            # a branch of database rows: a merge cannot account for it
         by_id[rid] = r
         seen_hashes[r["entry_hash"]] = rid
         prev = r
@@ -1473,9 +1499,9 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, start: 
     for a in anchors or []:
         head = _int(a.get("head_id"), -1)
         if head < first:
-            if start is None or head <= pruned_below:
-                continue                            # anchored before what the rows cover (or a prune removed it)
-            return False                            # the SIEM was told of an event no prune accounts for
+            if not whole or head <= pruned_below or a.get("head_hash") == first_prev:
+                continue                            # before the rows: a partial export, a verified prune, the start
+            return False                            # the SIEM was told of an event no verified prune accounts for
         if head > last:
             return False                            # the chain ends before an event the SIEM was told of
         row = by_id.get(head)

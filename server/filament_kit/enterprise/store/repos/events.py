@@ -461,19 +461,28 @@ def chain_head(tx: Tx) -> ChainHeadRecord:
     )
 
 
-def prune_anchor_hashes(tx: Tx) -> list[bytes]:
-    """Every `audit.prune_log.anchor_hash` recorded (oldest first): the chain hashes a verifier may find as the
-    `prev_hash` of the first kept chained row."""
+def prune_log_entries(tx: Tx) -> list[tuple[datetime, str, int]]:
+    """Every `audit.prune_log` row as `(at, partition_name, below_id)`, oldest first: what a verifier matches against
+    the chained `audit.pruned` events."""
     from psycopg import sql
 
     schema, table = _resolve_relation(tx, "audit", "prune_log")
     stmt = (
-        sql.SQL("SELECT anchor_hash FROM ")
+        sql.SQL("SELECT at, partition_name, below_id FROM ")
         + sql.Identifier(schema, table)
-        + sql.SQL(" WHERE anchor_hash IS NOT NULL ORDER BY id")
+        + sql.SQL(" ORDER BY id")
     )
     tx.cur.execute(stmt)
-    return [bytes(r[0]) for r in tx.cur.fetchall()]
+    return [(_to_utc_dt(r[0]), str(r[1]), int(r[2])) for r in tx.cur.fetchall()]
+
+
+def chain_starts(tx: Tx) -> dict[str, int]:
+    """`audit.chain_start` as `{kind: from_id}`: below it an unhashed event of that kind is outside the chain."""
+    from psycopg import sql
+
+    schema, table = _resolve_relation(tx, "audit", "chain_start")
+    tx.cur.execute(sql.SQL("SELECT kind, from_id FROM ") + sql.Identifier(schema, table))
+    return {str(r[0]): int(r[1]) for r in tx.cur.fetchall()}
 
 
 def conditions(tx: Tx) -> list[ConditionRecord]:

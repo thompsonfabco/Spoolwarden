@@ -854,8 +854,10 @@ def _prune_audit_partition(conn: Any, schema: str, table: str, part_name: str, k
                     "partition": part_fq,
                     "removed": str(removed),
                 }
-                if anchor_hash is not None:
-                    values_map["anchor_hash"] = anchor_hash.hex()
+                if new_anchor is not None:
+                    # the hash the first kept chained event follows (this partition's last, else the earlier prune's):
+                    # the chained record `enterprise audit verify` trusts for the start of the chain
+                    values_map["anchor_hash"] = new_anchor.hex()
                 names = sorted(values_map)
                 vals = [values_map[k] for k in names]
 
