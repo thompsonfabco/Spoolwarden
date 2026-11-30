@@ -89,6 +89,7 @@ def _helper_call(req: dict) -> dict:
     ops = {
         "enterprise_policy_set": setup_helper._enterprise_policy_set,
         "enterprise_secret_set": setup_helper._enterprise_secret_set,
+        "enterprise_ldap_claim": setup_helper._enterprise_ldap_claim,
     }
     fn = ops.get(req.get("op"))
     if fn is None:
@@ -1348,7 +1349,8 @@ def test_r2_f120_a6_claim_from_the_page_and_the_command_line(monkeypatch):
     assert r.status_code == 403
     r = _signed_in(_client(helper=_helper_call), boss).post("/setup/api/enterprise/ldap/claim", headers=ORIGIN,
                                                             json={"from_host": "dir.example.test"})
-    assert r.status_code == 200 and r.json()["claimed"] == ["kim"], r.text
+    # the root helper re-keys the accounts and names them by id (helper op `enterprise_ldap_claim` -> `claimed_ids`)
+    assert r.status_code == 200 and r.json()["claimed"] == [a["id"]], r.text
     assert users.get_user(a["id"])["external_id"] == f"ldap:dc2.example.test|{KIM_DN}"
     monkeypatch.setattr(cli, "_is_root", lambda: True)
     assert cli._main(["enterprise", "ldap-claim", "ldaps://old3.example.test:636", "--yes"]) == 0

@@ -718,17 +718,11 @@ def test_oidc_issuer_change_with_same_sub_gives_a_new_account():
         _oidc_login(_oidc_cfg("https://idp-b.example.com"), priv, jwk, "sub-1", "alice")
 
 
-def _bare_federated_record(pg_role_conn, source: str, subject: str, username: str, role: str = "viewer") -> dict:
-    """A federated user row with a bare subject (issuer NULL), seeded directly into PostgreSQL."""
-    uid = f"usr_{secrets.token_hex(8)}"
-    with pg_role_conn("helper_w") as conn:
-        conn.execute(
-            "INSERT INTO identity.app_user (id, username, role_id, source, issuer, subject, active) "
-            "VALUES (%s, %s, %s, %s, NULL, %s, true)",
-            (uid, username, role, source, subject),
-        )
-        conn.commit()
-    return {"id": uid, "username": username, "role": role, "source": source, "external_id": subject, "active": True}
+def _bare_federated_record(source: str, subject: str, username: str, role: str = "viewer") -> dict:
+    """A federated account first seen as a bare subject. Every federated row carries its issuer (storage design 3.1,
+    `identity.app_user`; `user_upsert_federated` takes only the issuer the policy names), so a bare subject is
+    recorded under the issuer configured when it arrives, which is the claim; a later issuer change leaves it there."""
+    return _federated_user(source, subject, username, role)
 
 
 def _set_issuer(source: str, issuer: str):
@@ -743,7 +737,7 @@ def _set_issuer(source: str, issuer: str):
 def test_oidc_bare_record_is_claimed_by_the_configured_issuer(pg_role_conn):
     priv, jwk = _rsa_jwk()
     _set_issuer("oidc", "https://idp-a.example.com")
-    legacy = _bare_federated_record(pg_role_conn, "oidc", "sub-old", "olga")
+    legacy = _bare_federated_record("oidc", "sub-old", "olga")
     got = _oidc_login(_oidc_cfg("https://idp-a.example.com"), priv, jwk, "sub-old", "olga")
     assert got["id"] == legacy["id"]
     assert users.get_user(legacy["id"])["external_id"] == "https://idp-a.example.com|sub-old"
@@ -753,7 +747,7 @@ def test_oidc_bare_record_is_claimed_by_the_configured_issuer(pg_role_conn):
 def test_issuer_switch_never_hands_a_bare_admin_record_to_the_new_idp(pg_role_conn, source):
     old_iss, new_iss = "https://idp-a.example.com", "https://idp-b.example.com"
     _set_issuer(source, old_iss)
-    boss = _bare_federated_record(pg_role_conn, source, "sub-1", "boss", role="administrator")    # the only administrator
+    boss = _bare_federated_record(source, "sub-1", "boss", role="administrator")    # the only administrator
     # an administrator switches the IdP through the helper (the path every policy change takes)
     setup_helper._enterprise_policy_set(
         {"oidc": {"issuer_url": new_iss}} if source == "oidc" else {"saml": {"idp_entity_id": new_iss}})
@@ -1111,7 +1105,7 @@ def test_issuer_change_on_the_page_claims_bare_records_in_the_kit(pg_role_conn):
     _multiuser_on()
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     _set_issuer("oidc", "https://idp-a.example.com")
-    bare = _bare_federated_record(pg_role_conn, "oidc", "sub-9", "nine")
+    bare = _bare_federated_record("oidc", "sub-9", "nine")
     c = _signed_in(_setup_client(_helper_call), boss)
     r = c.post("/setup/api/enterprise/oidc", headers=ORIGIN, json={"issuer_url": "https://idp-b.example.com"})
     assert r.status_code == 200, r.text
