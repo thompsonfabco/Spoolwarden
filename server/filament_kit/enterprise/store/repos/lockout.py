@@ -95,6 +95,15 @@ def attempt_clear(tx: Tx, keys: list[str], prefixes: list[str] | None = None) ->
     return int(row[0]) if row and row[0] is not None else 0
 
 
+def account_unlock(tx: Tx, user_id: str, keys: list[str]) -> int:
+    """One account's unlock in a signed-in caller's own transaction, via api.account_unlock: `keys`, its
+    administrator-tier counters and its delay and known-network markers. The database decides: an administrator
+    any account; a manager a non-administrator account it manages, its own keys only. Handle: W (user)."""
+    tx.cur.execute("SELECT api.account_unlock(%s, %s::text[])", (user_id, list(keys)))
+    row = tx.cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
 def clear_all_counters(tx: Tx) -> int:
     """Delete all attempt counters and network markers (emergency-unlock). Handle: HW."""
     tx.cur.execute("DELETE FROM auth.attempt_counter")

@@ -474,3 +474,69 @@ def test_rf077_a_new_installs_policy_has_admins_local_only_on(pg_role_conn):
     assert col[0] == "true"
     off = _toggles(admins_local_only=False)                        # the off switch stays
     assert off["toggles"]["admins_local_only"] is False and policy.load_policy()["toggles"]["admins_local_only"] is False
+
+
+# ---------------------------------------------------------------------------
+# A manager's transaction unlocks a non-administrator account it manages
+# ---------------------------------------------------------------------------
+
+
+def test_a_managers_transaction_unlocks_a_non_administrator_it_manages_and_nothing_wider(pg_role_conn):
+    """Before: api.attempt_clear needed an administrator's context, so a manager's unlock raised PermissionDenied and
+    the account stayed locked. Now a manager's own transaction unlocks a non-administrator account it manages (that
+    account's keys only, one unlock event); an administrator, its own account and a viewer's transaction are refused."""
+    from filament_kit.enterprise import rbac
+    from filament_kit.enterprise.store.repos import roles as roles_repo
+
+    with get_store("helper").write.helper() as tx:
+        roles_repo.create_role(tx, role_id="usermgr", name="User manager",
+                               sections=dict(rbac.BUILTIN_ROLES["viewer"]["sections"]),
+                               functions={"enterprise.users": rbac.RO})
+    mgr = users.create_user("mona", "usermgr", password="Mn5-willow-garnet-34")
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    vic = users.create_user("victor", "operator", password="Wd8-cedar-lagoon-27")
+    vera = users.create_user("vera", "viewer", password="Vr2-maple-cobalt-56")
+    own = [users.lockout_key_for_account(vic["id"]), users.lockout_key_for_name("victor"), f"adm_fail:{vic['id']}:x"]
+    foreign = users.lockout_key_for_account(vera["id"])
+    with pg_role_conn("postgres") as conn:
+        for key in (*own, foreign, users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])):
+            conn.execute("INSERT INTO auth.attempt_counter (key) VALUES (%s)", (key,))
+        conn.execute("INSERT INTO auth.network_marker (key, until) VALUES (%s, now() + interval '1 hour')",
+                     (f"delay:{vic['id']}|203.0.113.7",))
+        conn.commit()
+
+    def _token(user: dict) -> bytes:
+        tok, _ = enterprise_seal.mint_test_session(users.get_user(user["id"]), kind="browser", aal=2,
+                                                   amr=("pwd", "otp"))
+        return hashlib.sha256(tok.encode("utf-8")).digest()
+
+    def _left(keys) -> set[str]:
+        with pg_role_conn("postgres") as conn:
+            rows = conn.execute("SELECT key FROM auth.attempt_counter WHERE key = ANY (%s) UNION ALL "
+                                "SELECT key FROM auth.network_marker WHERE key = ANY (%s)",
+                                (list(keys), list(keys))).fetchall()
+        return {r[0] for r in rows}
+
+    query = ("SELECT count(*) FROM audit.event WHERE kind = 'enterprise.user_changed' AND 'unlock' = ANY (value_values) "
+             "AND %s = ANY (value_values)")
+    mgr_h = _token(mgr)
+    with get_store("service").read.user(mgr_h) as (rtx, _row):
+        target = users.get_user(vic["id"], tx=rtx)
+    assert target is not None
+    with get_store("service").write.user(mgr_h) as (tx, _row):
+        users.clear_user_fails(vic["id"], tx=tx, account=target)
+    assert _left([*own, f"delay:{vic['id']}|203.0.113.7"]) == set()
+    assert int(_pg_one(pg_role_conn, query, (vic["id"],))[0]) == 1
+
+    # another account's key named in the call is left alone: only the target's own keys go
+    with get_store("service").write.user(mgr_h) as (tx, _row):
+        lockout_repo.account_unlock(tx, vic["id"], [foreign])
+    assert _left([foreign]) == {foreign}
+
+    # an administrator target, the manager's own account, and a caller that manages nobody are refused
+    for caller_h, target_id in ((mgr_h, boss["id"]), (mgr_h, mgr["id"]), (_token(vera), vic["id"])):
+        with pytest.raises(PermissionDenied):
+            with get_store("service").write.user(caller_h) as (tx, _row):
+                users.clear_user_fails(target_id, tx=tx)
+    assert _left([users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])]) == {
+        users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])}

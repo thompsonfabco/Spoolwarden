@@ -1191,6 +1191,73 @@ BEGIN
 END
 $$;
 
+-- One account's unlock in a signed-in caller's own transaction (the Setup Console password reset): the counters
+-- named in p_keys, its administrator-tier counters, and its delay and known-network markers. An administrator may
+-- unlock any account. A manager of enterprise.users may unlock only a non-administrator account it manages, never its
+-- own, and only that account's own keys (acct:, its bare id, and the name and directory-entry keys derived from its
+-- row); any other key it names is left alone.
+CREATE FUNCTION api.account_unlock(p_user_id text, p_keys text[])
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_admin boolean := coalesce((SELECT ctx.is_admin()), false);
+  v_keys text[] := coalesce(p_keys, '{}'::text[]);
+  v_own text[];
+  v_rows integer := 0;
+  v_n integer;
+BEGIN
+  IF p_user_id IS NULL OR p_user_id !~ '^usr_[0-9a-z]{1,32}$'
+     OR cardinality(v_keys) > 16
+     OR EXISTS (SELECT 1 FROM unnest(v_keys) k WHERE k IS NULL OR length(k) NOT BETWEEN 1 AND 300) THEN
+    RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+
+  IF NOT v_admin THEN
+    IF NOT coalesce(
+         (SELECT ctx.kind()) = 'user'
+         AND p_user_id IS DISTINCT FROM (SELECT ctx.user_id())
+         AND (SELECT ctx.at_least('manager', 'enterprise.users'))
+         AND p_user_id IN (SELECT ctx.visible_users('enterprise.users')),
+         false) THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
+    SELECT ARRAY['acct:' || u.id, u.id,
+                 'name:' || left(encode(sha256(convert_to(lower(btrim(u.username)), 'UTF8')), 'hex'), 32)]
+           || CASE WHEN u.source = 'ldap' AND u.subject IS NOT NULL
+                   THEN ARRAY['dn:' || left(encode(sha256(convert_to(lower(btrim(u.subject)), 'UTF8')), 'hex'), 32)]
+                   ELSE '{}'::text[] END
+      INTO v_own
+      FROM identity.app_user u
+      JOIN policy.role r ON r.id = u.role_id
+     WHERE u.id = p_user_id AND NOT r.admin_class;
+    IF v_own IS NULL THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
+    v_keys := ARRAY(SELECT k FROM unnest(v_keys) k WHERE k = ANY (v_own));
+  END IF;
+
+  IF cardinality(v_keys) > 0 THEN
+    DELETE FROM auth.attempt_counter c WHERE c.key = ANY (v_keys);
+    GET DIAGNOSTICS v_n = ROW_COUNT;
+    v_rows := v_rows + v_n;
+  END IF;
+  DELETE FROM auth.attempt_counter c WHERE starts_with(c.key, 'adm_fail:' || p_user_id || ':');
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_rows := v_rows + v_n;
+  DELETE FROM auth.network_marker m
+   WHERE starts_with(m.key, 'known:' || p_user_id || '|')
+      OR starts_with(m.key, 'delay:' || p_user_id || '|')
+      OR starts_with(m.key, 'adm_delay:' || p_user_id || ':');
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_rows := v_rows + v_n;
+
+  RETURN v_rows;
+END
+$$;
+
 -- -------------------------------------------------------------------------
 -- SAML & OIDC flows and replay claims
 -- -------------------------------------------------------------------------
@@ -2103,6 +2170,7 @@ GRANT EXECUTE ON FUNCTION
   api.marker_live(text),
   api.marker_delete_prefix(text),
   api.attempt_clear(text[], text[]),
+  api.account_unlock(text, text[]),
   api.saml_request_put(text, text, text, integer),
   api.saml_request_take(text),
   api.saml_assertion_claim(text, timestamptz),
