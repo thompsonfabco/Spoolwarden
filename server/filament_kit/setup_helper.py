@@ -3065,6 +3065,45 @@ def _caller_hides_admin_records(tx) -> bool:
     return bool(_pg_get_toggles(tx).get("rbac"))
 
 
+def _hub_list_filter(tx):
+    """What a caller the Hub lists hide admin records from (`_caller_hides_admin_records`) sees: `(target id, role
+    id, ownerless command-line key) -> bool`, or None when it sees every row. Accounts and keys whose role is not
+    admin-class, its own account, and every account it may manage by the rule of the writes (`ctx.may_manage` on
+    enterprise.users: RW, not the built-in administrator's, a subset of its role, at the floors of
+    `policy_eval.floor_ok`); never an account holding `administrator`."""
+    from .enterprise import rbac
+    from .enterprise.auth import policy_eval
+    if not _caller_hides_admin_records(tx):
+        return None
+    roles = {r.id: r for r in _repos().roles.list_roles(tx)}
+    caller_id = _CALLER.get("user_id") or ""
+    row = _CALLER.get("row")
+    rec = roles.get(_CALLER.get("role"))
+    mine = _role_effective_perms(rec) if rec is not None else {}
+    pol = _pg_load_policy(tx)
+    who = _row_principal(row) if row is not None else None
+
+    def visible(target_id: str, role_id: str, cli_key: bool = False) -> bool:
+        if caller_id and target_id == caller_id:
+            return True
+        if _is_builtin_administrator(role_id):
+            return False
+        trec = roles.get(role_id)
+        if trec is None:
+            return False
+        if not trec.admin_class:
+            return True
+        theirs = _role_effective_perms(trec)
+        return bool(
+            who is not None and not cli_key
+            and int(mine.get("enterprise.users", 0)) >= _RW
+            and all(int(lvl) <= int(mine.get(fn, 0)) for fn, lvl in theirs.items())
+            and policy_eval.floor_ok(who, "admin_function", pol)
+            and policy_eval.floor_ok(who, "manage", pol, target_admin=rbac.is_admin_permissions(theirs))
+        )
+    return visible
+
+
 def _disable_owned_service_accounts_helper(tx, user_id: str, username: str = "") -> None:
     sa_repo = _repos().service_accounts
     uname = username.strip().lower()
@@ -3098,24 +3137,19 @@ def _enterprise_get(req: dict) -> dict:
             people = bool(rrec is not None and int(_role_effective_perms(rrec).get("enterprise.users", 0)) >= _RO)
         else:
             people = True
-        hide_admin = bool(
-            people and rbac_on and isinstance(role, str) and role.strip() and not _is_builtin_administrator(role)
-        )
         if people:
+            visible = _hub_list_filter(tx)
             all_users = _repos().users.list_users(tx)
-            admin_uids = {
-                u.id for u in all_users
-                if u.admin_class or bool(role_map.get(u.role_id) and role_map[u.role_id].admin_class)
-            }
+            hidden = {u.id for u in all_users if visible is not None and not visible(u.id, u.role_id)}
             users_out = [
                 _user_rec_dict(u, mfa_enrolled=_pg_has_second_factor(u.id, tx=tx))
                 for u in all_users
-                if not (hide_admin and u.id in admin_uids)
+                if u.id not in hidden
             ]
             sessions_out = [
                 _session_rec_dict(s)
                 for s in _repos().sessions.list_sessions(tx)
-                if not (hide_admin and s.user_id in admin_uids)
+                if s.user_id not in hidden
             ]
         else:
             users_out = []
@@ -3419,9 +3453,9 @@ def _enterprise_user_op(req: dict) -> dict:
     if action == "list":
         with _store().read.helper() as tx:
             rows = _repos().users.list_users(tx)
-            if _caller_hides_admin_records(tx):
-                admin_roles = {r.id for r in _repos().roles.list_roles(tx) if r.admin_class}
-                rows = [u for u in rows if not u.admin_class and u.role_id not in admin_roles]
+            visible = _hub_list_filter(tx)
+            if visible is not None:
+                rows = [u for u in rows if visible(u.id, u.role_id)]
             return {"users": [_user_rec_dict(u, mfa_enrolled=_pg_has_second_factor(u.id, tx=tx)) for u in rows]}
     demo.stop()
     try:
@@ -3792,9 +3826,10 @@ def _enterprise_service_account_op(req: dict) -> dict:
     if action == "list":
         with _store().read.helper() as tx:
             rows = _repos().service_accounts.list_accounts(tx)
-            if _caller_hides_admin_records(tx):
-                admin_roles = {r.id for r in _repos().roles.list_roles(tx) if r.admin_class}
-                rows = [a for a in rows if a.role_id not in admin_roles and a.role_id != "administrator"]
+            visible = _hub_list_filter(tx)
+            if visible is not None:
+                rows = [a for a in rows if visible(
+                    "", a.role_id, cli_key=not a.owner_id and str(a.created_by or "") == "cli")]
             return {"service_accounts": [_sa_rec_dict(a) for a in rows]}
     demo.stop()
     try:
