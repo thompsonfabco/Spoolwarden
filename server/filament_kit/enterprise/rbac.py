@@ -394,7 +394,7 @@ def update_role(
 def delete_role(role_id: str, in_use_roles: set[str] | list[str] | tuple[str, ...] = (), *, tx: Any = None) -> None:
     """Delete a custom role from PostgreSQL, rejecting built-in or in-use roles."""
     from . import store
-    from .store.errors import ConstraintViolation
+    from .store.errors import ConstraintViolation, translate_db_error
     from .store.repos import roles as roles_repo
 
     if role_id in BUILTIN_ROLES or role_id in DEVICE_ROLES:
@@ -405,8 +405,13 @@ def delete_role(role_id: str, in_use_roles: set[str] | list[str] | tuple[str, ..
     def _run(wtx: Any) -> None:
         try:
             deleted = roles_repo.delete_role(wtx, role_id)
-        except ConstraintViolation as exc:
-            raise RoleError(f"Cannot delete role {role_id!r}: {exc}") from exc
+        except Exception as exc:
+            # the cursor raises the driver's own error: a role still referenced (an account, a service account)
+            # is refused by its foreign key, which is a RoleError here
+            err = translate_db_error(exc)
+            if isinstance(err, ConstraintViolation):
+                raise RoleError(f"Cannot delete role {role_id!r}: {err}") from exc
+            raise
         if not deleted:
             raise RoleError(f"Role {role_id!r} not found")
 
