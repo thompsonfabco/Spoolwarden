@@ -759,15 +759,22 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
         encoding="utf-8",
     )
 
-    subprocess.run(
-        [str(bin_dir / "pg_ctl"), "-D", str(data_dir), "-l", str(log_file), "-w", "start"],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-
     try:
+        # no pipes, as fk_pg's PgCluster.start: the server pg_ctl leaves running inherits pg_ctl's handles, so a captured
+        # start waits for an end of file that never comes (on Windows even past the timeout); its output goes to log_file
+        started = subprocess.run(
+            [str(bin_dir / "pg_ctl"), "-D", str(data_dir), "-l", str(log_file), "-w", "-t", "60", "start"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            check=False,
+            timeout=75,
+        )
+        if started.returncode != 0:
+            tail = log_file.read_text(encoding="utf-8", errors="replace")[-4000:].strip() if log_file.is_file() else ""
+            raise RuntimeError(f"pg_ctl start failed ({started.returncode}): {tail}")
+
         # 1. Run rendered DBA setup script verbatim via psql as postgres superuser.
         dba_file = tmp_path / "dba_setup.sql"
         dba_file.write_text(dba_sql, encoding="utf-8")
