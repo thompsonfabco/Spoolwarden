@@ -4098,8 +4098,10 @@ def _enterprise_session_create_local(req: dict) -> dict:
         aal = _compute_aal_from_satisfied(proof.satisfied)
         if has_second and aal < 2:
             raise Refused(403, "second factor verification required", code="mfa_required")
-        # Seal ONLY browser sessions with aal >= SEAL_MIN_AAL (never client sessions)
-        should_seal = (kind == "browser" and aal >= SEAL_MIN_AAL)
+        # Seal ONLY browser sessions with aal >= SEAL_MIN_AAL (never client sessions). A seal holds only while its
+        # recorded credentials stay active (§8.5), so a proof from factors with no credential of their own has
+        # nothing to record: that session is minted unsealed, as a step-up with no credential leaves it.
+        should_seal = (kind == "browser" and aal >= SEAL_MIN_AAL and bool(proof.credential_ids))
         session_id, is_sealed = _repos().sessions.mint_local(
             tx,
             user_id=user.id,

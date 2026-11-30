@@ -23,6 +23,7 @@ from pathlib import Path
 
 import fk_pg
 import pytest
+from psycopg import sql
 
 from filament_kit import config, pairing
 from filament_kit.enterprise.store import drill, health, migrate, render, restore
@@ -488,10 +489,12 @@ def test_extensibility_usage_spool_checkout_catalogue_backup_restore_drill_and_p
     old_start = datetime(2020, 1, 1, tzinfo=timezone.utc)
     old_end = datetime(2020, 2, 1, tzinfo=timezone.utc)
     with pg_role_conn("sw_owner") as owner:
+        # a partition bound is DDL, which takes no server-side parameters: the bounds go in as literals
         owner.execute(
-            "CREATE TABLE IF NOT EXISTS usage.spool_checkout_y2020m01 "
-            "PARTITION OF usage.spool_checkout FOR VALUES FROM (%s) TO (%s)",
-            (old_start, old_end),
+            sql.SQL(
+                "CREATE TABLE IF NOT EXISTS usage.spool_checkout_y2020m01 "
+                "PARTITION OF usage.spool_checkout FOR VALUES FROM ({}) TO ({})"
+            ).format(sql.Literal(old_start), sql.Literal(old_end))
         )
         owner.execute(
             "INSERT INTO usage.spool_checkout (at, user_id, spool_id, location, grams_out) "

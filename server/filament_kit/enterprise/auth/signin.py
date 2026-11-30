@@ -1332,6 +1332,21 @@ def continue_step(
         with st.write.task("signin") as tx:
             pend = pending_mod.get(tx, pending_ref)
             if pend is None:
+                if "first" not in provider.roles:
+                    # a spent or unknown challenge for a second factor is recorded, as the MFA routes always did
+                    _emit_tx_event(
+                        tx,
+                        provider.events.fail_kind,
+                        {"type": "hub", "id": "mfa"},
+                        {"type": "hub", "id": "", "name": ""},
+                        {
+                            "username": "",
+                            "provider": provider.id,
+                            "ip": client.client_ip,
+                            "surface": _event_surface(client),
+                            "reason": "invalid_token",
+                        },
+                    )
                 return SignInOutcome(state="REFUSED", error_code="invalid_pending_ref", http_status=401)
             if pend.fails >= pending_mod.MAX_PENDING_FAILS:
                 pending_mod.take(tx, pend.ref)

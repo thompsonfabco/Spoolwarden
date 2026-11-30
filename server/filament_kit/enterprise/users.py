@@ -836,17 +836,25 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None) -> int:
     return removed
 
 
-def _account_counter_keys(tx: Any, user_id: str) -> list[str]:
+def _account_counter_keys(tx: Any, user_id: str, *, signin_task: bool = False) -> list[str]:
     """Every lockout counter key one account's sign-in tries count on: its account key, an administrator's bare id,
-    the typed name and a directory account's DN."""
+    the typed name and a directory account's DN. A `signin` task reads the account only through
+    `api.signin_account_lookup` (`signin_task`), which gives the name but never the directory subject, so the DN key
+    is left there; the caller's own context reads the whole row."""
+    from .store.repos import signin as signin_repo
     from .store.repos import users as users_repo
 
-    rec = users_repo.get_by_id(tx, user_id)
+    if signin_task:
+        found = signin_repo.lookup_account(tx, user_id=user_id)
+        name, source, subject = (found["username"], found["source"], None) if found else ("", "", None)
+    else:
+        rec = users_repo.get_by_id(tx, user_id)
+        name, source, subject = (rec.username, rec.source, rec.subject) if rec is not None else ("", "", None)
     keys = [lockout_key_for_account(user_id), user_id]
-    if rec is not None:
-        keys.append(lockout_key_for_name(rec.username))
-        if rec.source == "ldap" and rec.subject:
-            keys.append(lockout_key_for_dn(rec.subject))
+    if name:
+        keys.append(lockout_key_for_name(name))
+        if source == "ldap" and subject:
+            keys.append(lockout_key_for_dn(subject))
     return list(dict.fromkeys(keys))
 
 
@@ -871,7 +879,7 @@ def _clear_account_counters(user_id: str) -> int:
     from .store.repos import lockout as lockout_repo
 
     with store.get("service").write.task("signin") as wtx:
-        keys = _account_counter_keys(wtx, user_id)
+        keys = _account_counter_keys(wtx, user_id, signin_task=True)
         for key in keys:
             res = lockout_repo.attempt_reserve(wtx, key, 1, 10000)
             if res.reservation is not None:

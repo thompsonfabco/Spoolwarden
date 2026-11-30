@@ -598,8 +598,11 @@ def effective_audit_keep_days(
 
 
 def _manifest_partitioned_tables() -> list[tuple[str, str, int | None]]:
-    """Return `(schema, table, retention_days_or_none)` for every `partition="month"` table."""
-    manifest_path = Path(__file__).with_name("manifest.xml")
+    """Return `(schema, table, retention_days_or_none)` for every `partition="month"` table of the manifest `render`
+    applies and makes partitions for (`render.MANIFEST_PATH`)."""
+    from . import render
+
+    manifest_path = Path(render.MANIFEST_PATH)
     if not manifest_path.is_file():
         return [("audit", "event", None), ("identity", "service_account_use", 90)]
     try:

@@ -946,6 +946,12 @@ def test_f067_wrong_passwords_share_the_same_ceiling(monkeypatch):
     through to the password check are the ones its counters hold."""
     admin = users.create_user("chief_b", "administrator", password=ADMIN_PW)
     _toggles()
+    # each refused try still spends one constant-time dummy verification: keep that call, at the cheapest scrypt cost,
+    # so the 720 tries finish (this tests the lockout counters, not the hash cost)
+    from filament_kit.enterprise.auth import password_hash as _ph
+    cheap = _ph.hash_password("dummy-constant-time-secret-0000", ln=_ph.MIN_LN)
+    monkeypatch.setattr(_ph, "dummy_verify", lambda secret="": _ph.verify_password(
+        secret if isinstance(secret, str) else "", cheap))
     # one try every 30 s, as the attack paces them: each address tries once in 510 s, inside its own rate limit
     mono = _MonoClock()
     monkeypatch.setattr(sessions, "time", mono)
@@ -953,8 +959,12 @@ def test_f067_wrong_passwords_share_the_same_ceiling(monkeypatch):
         mono.now = 1_000.0 + step * 30
         out = _password_try("chief_b", "wrong-password-1", f"198.51.{step % 17}.7")
         assert out.state == "REFUSED" and out.error_code == "invalid_credentials", out
-    accepted = sum(len(stamps) for key, stamps in _lockouts().items() if admin["id"] in key)
-    assert accepted <= 2 * users.ADMIN_ACCOUNT_MAX_FAILS + 1, accepted
+    # each try let through to the password check holds one stamp on its address's tier (`users._addr_key`, always
+    # the first tier; a refused try's reservations are refunded). The other keys naming the account (its network
+    # tier, the account-wide ceiling, the engine's own per-address count) hold the same try again
+    held = _lockouts()
+    accepted = sum(len(stamps) for key, stamps in held.items() if key.startswith(admin["id"] + "|net:a:"))
+    assert accepted <= 2 * users.ADMIN_ACCOUNT_MAX_FAILS + 1, (accepted, {k: len(v) for k, v in held.items()})
 
 
 @pytest.mark.parametrize("admin_ip,attacker_ips", [
