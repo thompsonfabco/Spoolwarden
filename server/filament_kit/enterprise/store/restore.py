@@ -20,11 +20,13 @@ in-place restore with never-wider rules, disaster mode, --resume, --abandon, and
    only the host marker file ``restore-pending.xml``, leaving
    ``restore_state.restore_pending`` intact so the start-up self-check keeps
    the store closed until a clean restore finishes.
-5. Step 3 loads only the TABLE DATA of the manifest's ``backup="data"`` tables
-   (``pg_restore --use-list``); a dump carrying anything else, or whose load
-   script holds any statement other than those COPYs and pg_restore's own
-   settings, is refused before the database changes. Step 4 refuses a load that
-   left rows in a ``schema-only`` table.
+5. Step 3 loads only the TABLE DATA of the manifest's ``backup="data"`` tables:
+   pg_restore only turns the listed entries into text, and the restore streams
+   their data rows under COPY statements it writes itself, so no SQL from the
+   archive reaches the server. A dump carrying anything else, or whose text holds
+   any statement other than those COPYs and pg_restore's own settings, or a data
+   line that is not a row, is refused before the database changes. Step 4
+   refuses a load that left rows in a ``schema-only`` table.
 6. Disaster mode runs only when the caller asks for it (``disaster=True``); any
    error while reading the live state aborts before step 2 and changes nothing.
 """
@@ -39,10 +41,11 @@ import secrets
 import shutil
 import stat
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from defusedxml import ElementTree as SafeET
 
@@ -779,51 +782,152 @@ def _select_restore_toc(toc_lines: list[str], list_path: Path) -> set[tuple[str,
     return tables
 
 
-def _check_restore_script(pg_restore_bin: Path, dump_path: Path, list_path: Path, tables: set[tuple[str, str]]) -> None:
-    """Refuse the dump unless the load step 3 runs is exactly one COPY per selected table and pg_restore's settings.
+def _unquote_ident(name: str) -> str:
+    return name[1:-1] if name.startswith('"') and name.endswith('"') else name
 
-    ``pg_restore -f -`` writes the statements a direct load of the same archive and list sends; the TOC alone does
-    not show them (a crafted archive can put any SQL in an entry).
+
+def _restore_script_events(
+    pg_restore_bin: Path,
+    dump_path: Path,
+    list_path: Path,
+    tables: set[tuple[str, str]],
+) -> Iterator[tuple[str, Any, Any]]:
+    """Walk the text pg_restore makes of the listed entries (``pg_restore -f -``; nothing reaches a server) and yield
+    ``("copy", (schema, table), columns)``, ``("row", line_bytes, None)`` and ``("end", (schema, table), None)``.
+
+    Only the data rows are ever sent to a server, under a COPY the restore writes itself: an entry's COPY statement
+    is free text from the archive, and anything beside it would run. Refuses (``StoreError``) any line outside the
+    data that is not one of pg_restore's own settings, comments or one ``COPY <listed table> (...) FROM stdin;``
+    per listed table, and any data row without exactly that COPY's column count (so text after the statement in a
+    crafted entry is refused, never loaded).
     """
+    err_fh = tempfile.TemporaryFile()
     try:
-        res = subprocess.run(
+        proc = subprocess.Popen(
             [str(pg_restore_bin), "--data-only", "--no-owner", "--no-privileges",
              f"--use-list={list_path}", "-f", "-", str(dump_path)],
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="strict",
-            timeout=_SUBPROCESS_TIMEOUT_S,
-            check=False,
+            stdout=subprocess.PIPE,
+            stderr=err_fh,
         )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+    except OSError as exc:
+        err_fh.close()
         raise StoreError(f"the dump's load script could not be read: {exc}") from exc
-    if res.returncode != 0:
-        raise StoreError(f"the dump's load script could not be read: {(res.stderr or '').strip()[:500]}")
     seen: set[tuple[str, str]] = set()
-    in_copy = False
-    for raw in (res.stdout or "").split("\n"):
-        if in_copy:
-            if raw == "\\.":
-                in_copy = False
-            continue
-        line = raw.rstrip("\r")
-        if not line or line.startswith("--") or line == _SCRIPT_SEARCH_PATH or _SCRIPT_GUARD_RE.fullmatch(line):
-            continue
-        m = _SCRIPT_SET_RE.fullmatch(line)
-        if m is not None and m.group(1) in _SCRIPT_SETTINGS:
-            if m.group(1) == "client_encoding" and m.group(2) != "'UTF8'":
-                raise StoreError(f"the dump's load script sets an encoding a restore refuses: {line[:200]!r}")
-            continue
-        m = _SCRIPT_COPY_RE.fullmatch(line)
-        if m is not None and (m.group(1), m.group(2)) in tables and (m.group(1), m.group(2)) not in seen:
-            seen.add((m.group(1), m.group(2)))
-            in_copy = True
-            continue
-        raise StoreError(f"the dump's load script holds a statement a restore never runs: {line[:200]!r}")
-    if in_copy or seen != tables:
-        raise StoreError("the dump's load script does not match its table of contents")
+    current: tuple[str, str] | None = None
+    tabs = 0
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            body = raw[:-1] if raw.endswith(b"\n") else raw
+            if current is not None:
+                if body == b"\\.":
+                    yield "end", current, None
+                    current = None
+                    continue
+                if body.count(b"\t") != tabs:
+                    raise StoreError(
+                        f"the dump's load script holds a line in the data of {current[0]}.{current[1]} that is not a "
+                        f"row of its columns: {body[:200]!r}"
+                    )
+                yield "row", raw if raw.endswith(b"\n") else raw + b"\n", None
+                continue
+            try:
+                line = body.decode("utf-8").rstrip("\r")
+            except UnicodeDecodeError as exc:
+                raise StoreError("the dump's load script is not UTF-8 text outside its data") from exc
+            if not line or line.startswith("--") or line == _SCRIPT_SEARCH_PATH or _SCRIPT_GUARD_RE.fullmatch(line):
+                continue
+            m = _SCRIPT_SET_RE.fullmatch(line)
+            if m is not None and m.group(1) in _SCRIPT_SETTINGS:
+                if m.group(1) == "client_encoding" and m.group(2) != "'UTF8'":
+                    raise StoreError(f"the dump's load script sets an encoding a restore refuses: {line[:200]!r}")
+                continue
+            m = _SCRIPT_COPY_RE.fullmatch(line)
+            if m is not None and (m.group(1), m.group(2)) in tables and (m.group(1), m.group(2)) not in seen:
+                current = (m.group(1), m.group(2))
+                seen.add(current)
+                cols = [_unquote_ident(c) for c in m.group(3).split(", ")]
+                tabs = len(cols) - 1
+                yield "copy", current, cols
+                continue
+            raise StoreError(f"the dump's load script holds a statement a restore never runs: {line[:200]!r}")
+        try:
+            rc = proc.wait(timeout=_SUBPROCESS_TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            raise StoreError("the dump's load script did not finish") from exc
+        if rc != 0:
+            err_fh.seek(0)
+            raise StoreError(
+                "the dump's load script could not be read: "
+                + err_fh.read(2000).decode("utf-8", "replace").strip()
+            )
+        if current is not None or seen != tables:
+            raise StoreError("the dump's load script does not match its table of contents")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+        if proc.stdout is not None:
+            proc.stdout.close()
+        err_fh.close()
+
+
+def _check_restore_script(pg_restore_bin: Path, dump_path: Path, list_path: Path, tables: set[tuple[str, str]]) -> None:
+    """Refuse the dump before anything changes unless its load is exactly one COPY per listed table, with data rows
+    of that COPY's columns, and pg_restore's own settings (``_restore_script_events``)."""
+    for _event in _restore_script_events(pg_restore_bin, dump_path, list_path, tables):
+        pass
+
+
+def _load_restore_data(
+    conn: Any,
+    pg_restore_bin: Path,
+    dump_path: Path,
+    list_path: Path,
+    tables: set[tuple[str, str]],
+) -> None:
+    """Step 3: stream the listed entries' data rows into the target, each under a COPY written here from the
+    table's own columns in the rebuilt schema. No statement from the archive reaches the server."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    events_it = _restore_script_events(pg_restore_bin, dump_path, list_path, tables)
+    copy_cm: Any = None
+    copy: Any = None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL row_security = off")
+            cur.execute("SET LOCAL statement_timeout = 0")
+            for kind, a, b in events_it:
+                if kind == "copy":
+                    sch, tbl = a
+                    if b != _secret_table_cols(cur, sch, tbl):
+                        raise StoreError(f"the dump's columns of {sch}.{tbl} are not the table's: {', '.join(b)}")
+                    copy_cm = cur.copy(
+                        sql.SQL("COPY {}.{} ({}) FROM STDIN").format(
+                            sql.Identifier(sch),
+                            sql.Identifier(tbl),
+                            sql.SQL(", ").join(sql.Identifier(c) for c in b),
+                        )
+                    )
+                    copy = copy_cm.__enter__()
+                elif kind == "row":
+                    copy.write(a)
+                else:
+                    cm, copy_cm, copy = copy_cm, None, None
+                    cm.__exit__(None, None, None)
+            cur.execute("SET LOCAL row_security = on")      # the rest of the transaction meets RLS as before
+    except BaseException as exc:
+        if copy_cm is not None:
+            try:
+                copy_cm.__exit__(type(exc), exc, exc.__traceback__)
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+    finally:
+        events_it.close()
 
 
 def _prepare_restore_load(pg_restore_bin: Path, dump_path: Path, work_dir: Path) -> tuple[Path, set[tuple[str, str]]]:
@@ -2347,40 +2451,18 @@ def _execute_steps_2_to_5(
     if _after_step_hook is not None:
         _after_step_hook(2, restore_id)
 
-    # ---------------- Step 3: data-only pg_restore in its own process and single transaction
-    target_params = _params_from_conninfo(target_conninfo)
-    restore_cmd = [
-        str(pg_restore_bin),
-        "--data-only",
-        "--single-transaction",
-        "--exit-on-error",
-        "--no-owner",
-        "--no-privileges",
-        f"--role={owner_role}",
-        f"--use-list={list_path}",
-        "--dbname",
-        target_params.get("dbname", "spoolwarden"),
-        str(dump_file),
-    ]
-    res = subprocess.run(
-        restore_cmd,
-        env=_libpq_env(target_params),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=_SUBPROCESS_TIMEOUT_S,
-        check=False,
-    )
-    if res.returncode != 0:
-        raise StoreError(f"pg_restore failed (exit {res.returncode}): {(res.stderr or '').strip()}")
-
+    # ---------------- Step 3: the data rows, under COPY statements written here, and the row's step, in one transaction
+    # (as the owner the target connection logs in as; no statement from the archive is sent)
     conn = _connect(target_conninfo, autocommit=False)
     try:
+        _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
         with conn.cursor() as cur:
             cur.execute("UPDATE restore_state.restore_pending SET step = 'loaded' WHERE singleton")
         conn.commit()
-    except BaseException:
+    except BaseException as exc:
         conn.rollback()
+        if isinstance(exc, _psycopg_mod.Error):
+            raise StoreError(f"loading the dump's data failed: {exc}") from exc
         raise
     finally:
         conn.close()
@@ -2564,8 +2646,7 @@ def _copy_dump_in(src_dump: Path, saved_dump: Path) -> Path:
             backup_crypt.decrypt_file(src_dump, saved_dump, password)
         except Exception as exc:  # noqa: BLE001
             raise StoreError(f"{src_dump} could not be decrypted with this Hub's backup password: {exc}") from exc
-        plain_name = src_dump.name[: -len(".enc")] if src_dump.name.endswith(".enc") else src_dump.name
-        return manifest_sidecar_path(src_dump.with_name(plain_name))
+        return manifest_sidecar_path(src_dump)
     shutil.copyfile(src_dump, saved_dump)
     if os.name != "nt":
         os.chmod(saved_dump, 0o600)
@@ -2589,6 +2670,13 @@ def seal_dump_at_rest(dump_path: Path) -> Path:
     sealed = dump_path.with_name(dump_path.name + ".enc")
     backup_crypt.encrypt_file(dump_path, sealed, password)
     _unlink_path(dump_path)
+    # the manifest stays beside the file under its name (`<name>.enc.manifest.xml`), where the drill and run look
+    plain_sidecar = manifest_sidecar_path(dump_path)
+    if plain_sidecar.is_file():
+        if safe_fs.supported():
+            safe_fs.rename(plain_sidecar, manifest_sidecar_path(sealed))
+        else:
+            os.replace(plain_sidecar, manifest_sidecar_path(sealed))
     return sealed
 
 
@@ -2869,9 +2957,16 @@ def run(
                 os.chmod(dst_sidecar, 0o600)
         # A dump holding anything a restore never loads is refused here, before any marker or change.
         _prepare_restore_load(find_pg_binary("pg_restore"), saved_dump, wdir)
-    except StoreError as exc:
+    except BaseException as exc:
+        # every way out before step 0 leaves no copy of the dump (a decrypted one included) and no marker
         _remove_work_dir(wdir)
-        _record_refused_restore(str(exc), dump_sha256)
+        if isinstance(exc, StoreError):
+            _record_refused_restore(str(exc), dump_sha256)
+            raise
+        if isinstance(exc, (OSError, ValueError, ET.ParseError)):
+            refused = StoreError(f"the dump or its manifest cannot be read: {exc}")
+            _record_refused_restore(str(refused), dump_sha256)
+            raise refused from exc
         raise
 
     # Step 0: write restore-pending.xml (step = started)
@@ -2893,35 +2988,35 @@ def run(
     # Step 1: capture live security state + pre-restore dump (same-host in-place only)
     live_xml = wdir / "live.xml"
     pre_dump: Path | None = None
-    if disaster:
-        _write_disaster_live_state(live_xml)
-    elif live_state_xml is not None:
-        if l_conninfo == t_conninfo:
-            raise StoreError("a saved live state is only for a drill onto another database")
-        raw = safe_fs.read_bytes(Path(live_state_xml)) if safe_fs.supported() else Path(live_state_xml).read_bytes()
-        _atomic_write_bytes(live_xml, raw, 0o600)
-    else:
-        try:
+    try:
+        if disaster:
+            _write_disaster_live_state(live_xml)
+        elif live_state_xml is not None:
+            if l_conninfo == t_conninfo:
+                raise StoreError("a saved live state is only for a drill onto another database")
+            raw = safe_fs.read_bytes(Path(live_state_xml)) if safe_fs.supported() else Path(live_state_xml).read_bytes()
+            _atomic_write_bytes(live_xml, raw, 0o600)
+        else:
             _capture_live_state(l_conninfo, live_xml)
-        except StoreError:
-            # Nothing has changed: no marker stays behind, and no partial live state
-            _unlink_path(marker)
-            _remove_work_dir(wdir)
-            raise
-        if l_conninfo == t_conninfo:
-            pre_dump = wdir / "pre-restore.dump"
-            _take_pre_restore_dump(l_conninfo, pre_dump, from_config=from_config)
-            _write_marker(
-                marker,
-                restore_id=restore_id,
-                step="started",
-                dump_sha256=dump_sha256,
-                dump_path=saved_dump,
-                work_dir=wdir,
-                pre_restore_dump=pre_dump,
-                allow_wider=allow_wider,
-                started_at=started_at,
-            )
+            if l_conninfo == t_conninfo:
+                pre_dump = wdir / "pre-restore.dump"
+                _take_pre_restore_dump(l_conninfo, pre_dump, from_config=from_config)
+                _write_marker(
+                    marker,
+                    restore_id=restore_id,
+                    step="started",
+                    dump_sha256=dump_sha256,
+                    dump_path=saved_dump,
+                    work_dir=wdir,
+                    pre_restore_dump=pre_dump,
+                    allow_wider=allow_wider,
+                    started_at=started_at,
+                )
+    except BaseException:
+        # Nothing in the database has changed (step 2 has not begun): no marker and no work files stay behind
+        _unlink_path(marker)
+        _remove_work_dir(wdir)
+        raise
     if _after_step_hook is not None:
         _after_step_hook(1, restore_id)
 

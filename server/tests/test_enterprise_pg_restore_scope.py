@@ -215,6 +215,163 @@ def test_rf002_a_dump_carrying_session_data_is_refused_and_plants_no_administrat
     check.close()
 
 
+def _append_to_copy_stmt(dump: Path, schema: str, table: str, sql_after: str) -> None:
+    """Rewrite a custom-format archive (version 1.14 to 1.16) so the COPY statement of `schema.table`'s TABLE DATA
+    entry carries `sql_after` behind it, moving the data offsets: what a crafted dump holds."""
+    data = bytearray(dump.read_bytes())
+    assert data[:5] == b"PGDMP"
+    vmaj, vmin = data[5], data[6]
+    assert vmaj == 1 and 14 <= vmin <= 16, (vmaj, vmin)
+    int_size, off_size = data[8], data[9]
+    pos = 12                                   # magic, 3 version bytes, int and offset sizes, format, compression
+
+    def rint() -> int:
+        nonlocal pos
+        sign = data[pos]
+        val = int.from_bytes(data[pos + 1:pos + 1 + int_size], "little")
+        pos += 1 + int_size
+        return -val if sign else val
+
+    def rstr() -> tuple[int, int, bytes | None]:
+        nonlocal pos
+        start = pos
+        n = rint()
+        if n < 0:
+            return start, pos, None
+        val = bytes(data[pos:pos + n])
+        pos += n
+        return start, pos, val
+
+    for _ in range(7):
+        rint()                                 # creation time
+    for _ in range(3):
+        rstr()                                 # database name, server and pg_dump versions
+    offsets: list[int] = []
+    span: tuple[int, int, bytes] | None = None
+    for _ in range(rint()):
+        rint(), rint()                         # dump id, has data
+        rstr(), rstr()                         # table oid, oid
+        tag = rstr()[2]
+        desc = rstr()[2]
+        rint()                                 # section
+        rstr(), rstr()                         # definition, drop statement
+        copy_span = rstr()
+        namespace = rstr()[2]
+        rstr(), rstr()                         # tablespace, table access method
+        if vmin >= 16:
+            rint()                             # relkind
+        rstr(), rstr()                         # owner, "false"
+        while rstr()[2] is not None:          # dependencies
+            pass
+        offsets.append(pos)
+        pos += 1 + off_size
+        if desc == b"TABLE DATA" and namespace == schema.encode() and tag == table.encode():
+            span = copy_span[0], copy_span[1], copy_span[2] or b""
+    assert span is not None, f"no TABLE DATA entry for {schema}.{table}"
+    start, end, old = span
+    new = old + sql_after.encode()
+    enc = bytes([0]) + len(new).to_bytes(int_size, "little") + new
+    delta = len(enc) - (end - start)
+    out = bytearray(data[:start] + enc + data[end:])
+    for off_pos in offsets:
+        p = off_pos + (delta if off_pos >= end else 0)
+        if out[p] == 2:                        # an offset that is set: the data moved by delta
+            val = int.from_bytes(out[p + 1:p + 1 + off_size], "little") + delta
+            out[p + 1:p + 1 + off_size] = val.to_bytes(off_size, "little")
+    dump.write_bytes(bytes(out))
+    sidecar = restore.manifest_sidecar_path(dump)
+    if sidecar.exists():
+        sidecar.unlink()                       # its checksum is of the honest archive
+
+
+_PLANT_GRANT = "\nINSERT INTO ops.task_grant (process, task) VALUES ('service_r', 'signin');\n"
+
+
+def _service_r_may_sign_in(pg_role_conn) -> bool:
+    """Whether a `service_r -> signin` task grant exists (read as the owner: a failed restore leaves no ctx schema)."""
+    owner = pg_role_conn("sw_owner")
+    try:
+        with owner.cursor() as cur:
+            cur.execute("SELECT to_regclass('ops.task_grant')")
+            if cur.fetchone()[0] is None:
+                return False
+            cur.execute("SELECT count(*) FROM ops.task_grant WHERE process = 'service_r' AND task = 'signin'")
+            return int(cur.fetchone()[0]) > 0
+    finally:
+        owner.rollback()
+        _release(owner)
+
+
+def _crafted_dump(pg_cluster, pg_db, pg_role_conn, tmp_path, name: str) -> Path:
+    owner = pg_role_conn("sw_owner")
+    _seed_policy(owner)
+    _seed_user(owner, f"usr_{name}00000001"[:20], "alice")
+    _release(owner)
+    dump = tmp_path / f"{name}.dump"
+    _dump(pg_role_conn, dump)
+    _append_to_copy_stmt(dump, "identity", "app_user", _PLANT_GRANT)
+    listed = restore._verify_dump_toc(restore.find_pg_binary("pg_restore"), dump)   # still a valid archive
+    assert any(" TABLE DATA identity app_user " in ln for ln in listed)
+    assert not _service_r_may_sign_in(pg_role_conn)
+    return dump
+
+
+def test_rf002_rf042_sql_behind_an_entrys_copy_statement_never_runs(pg_cluster, pg_db, pg_role_conn, tmp_path):
+    """The second refutation's proof: SQL appended to identity.app_user's COPY statement in the archive. It must be
+    refused before anything changes, and must never run (no planted task grant)."""
+    dump = _crafted_dump(pg_cluster, pg_db, pg_role_conn, tmp_path, "cs")
+    with pytest.raises(StoreError, match="not a row of its columns"):
+        _run(pg_cluster, pg_db, tmp_path, dump, "cs")
+    assert not _service_r_may_sign_in(pg_role_conn)
+    assert not (tmp_path / "cs.xml").exists() and not (tmp_path / "work-cs").exists()
+
+
+def test_rf002_rf042_sql_behind_a_copy_statement_never_runs_on_resume(
+    pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch
+):
+    """The same archive swapped in for an unfinished restore's saved dump (marker checksum updated): `--resume`
+    must not run it either."""
+    crafted = _crafted_dump(pg_cluster, pg_db, pg_role_conn, tmp_path, "cr")
+    honest = tmp_path / "honest.dump"
+    _dump(pg_role_conn, honest)
+
+    def boom(step_num: int, _rid: str) -> None:
+        if step_num == 2:
+            raise _InjectedCrash("crash after step 2")
+
+    monkeypatch.setattr(restore, "_after_step_hook", boom)
+    with pytest.raises(_InjectedCrash):
+        _run(pg_cluster, pg_db, tmp_path, honest, "cr")
+    monkeypatch.setattr(restore, "_after_step_hook", None)
+    marker = tmp_path / "cr.xml"
+    saved = tmp_path / "work-cr" / "target.dump"
+    old_sha = hashlib.sha256(saved.read_bytes()).hexdigest()
+    saved.write_bytes(crafted.read_bytes())
+    restore.manifest_sidecar_path(saved).unlink(missing_ok=True)
+    marker.write_text(
+        marker.read_text(encoding="utf-8").replace(old_sha, hashlib.sha256(saved.read_bytes()).hexdigest()),
+        encoding="utf-8",
+    )
+
+    ci = _ci(pg_cluster, pg_db)
+    with pytest.raises(StoreError, match="not a row of its columns"):
+        restore.run(None, resume=True, target_conninfo=ci, live_conninfo=ci, marker_path=marker)
+    assert not _service_r_may_sign_in(pg_role_conn)
+
+
+def test_rf021_a_dump_with_an_unreadable_manifest_leaves_nothing_behind(pg_cluster, pg_db, pg_role_conn, tmp_path):
+    owner = pg_role_conn("sw_owner")
+    _seed_policy(owner)
+    _release(owner)
+    dump = tmp_path / "bad-manifest.dump"
+    _dump(pg_role_conn, dump)
+    restore.manifest_sidecar_path(dump).write_text("<not-xml", encoding="utf-8")
+    with pytest.raises(StoreError):
+        _run(pg_cluster, pg_db, tmp_path, dump, "badman")
+    assert not (tmp_path / "work-badman").exists()
+    assert not (tmp_path / "badman.xml").exists()
+
+
 def _fake_pg_restore(tmp_path: Path, script: str) -> Path:
     body = tmp_path / "script.sql"
     body.write_text(script, encoding="utf-8")
@@ -242,6 +399,9 @@ _COPY = "COPY identity.app_user (id, username) FROM stdin;\nusr_x\tbob\n\\.\n\n"
     (_HEAD + "SET session_authorization = postgres;\n" + _COPY, False),
     (_HEAD + "COPY identity.app_user (id) FROM stdin;\nusr_x\n\\.\nGRANT ALL ON ALL TABLES IN SCHEMA identity TO PUBLIC;\n", False),
     (_HEAD, False),                                                                 # a listed table without its COPY
+    # SQL after a listed COPY statement, inside the entry's own COPY text: shown as a line before the data
+    (_HEAD + "COPY identity.app_user (id, username) FROM stdin;\n"
+     "INSERT INTO ops.task_grant (process, task) VALUES ('service_r', 'signin');\nusr_x\tbob\n\\.\n", False),
 ])
 def test_rf002_the_load_script_holds_only_the_listed_copies(tmp_path, script, ok):
     exe = _fake_pg_restore(tmp_path, script)
@@ -784,7 +944,20 @@ def test_rf021_a_kept_dump_is_sealed_with_the_backup_password_and_still_restores
     sealed = restore.seal_dump_at_rest(dump)
     assert sealed.name == "pre-migrate-4-5.dump.enc" and backup_crypt.is_encrypted(sealed)
     assert not dump.exists()
+    # the manifest sits where the drill (and --allow-wider's preview) look for it: beside the sealed file's name
+    assert restore.manifest_sidecar_path(sealed).is_file()
+    assert not restore.manifest_sidecar_path(dump).exists()
     assert _run(pg_cluster, pg_db, tmp_path, sealed, "rf021b").ok
+
+
+def test_rf028_a_zip_restore_whose_database_step_changed_nothing_says_so(tmp_path, monkeypatch):
+    monkeypatch.setenv("FK_ETC", str(tmp_path / "etc"))
+    hint = backup.bio.enterprise_restore_next_step()
+    assert "was not changed" in hint and "--resume" not in hint
+    marker = conninfo.restore_pending_path()
+    marker.parent.mkdir(parents=True)
+    marker.write_text("<restore-pending restore_id='x' step='schema'/>", encoding="utf-8")
+    assert "--resume" in backup.bio.enterprise_restore_next_step()
 
 
 # ---------------------------------------------------------------- RF-065: module off to on
