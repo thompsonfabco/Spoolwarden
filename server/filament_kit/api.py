@@ -2146,8 +2146,16 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             }
             return signin.enrol_begin(principal, "totp", req_data, ctx)
 
+        from .enterprise.auth.helper_client import HelperRefused
         try:
             ch = await run_in_threadpool(_run)
+        except HelperRefused as exc:
+            # the helper's refusal of the enrolment code keeps the route's own answers
+            if exc.status == 403 and not exc.code and exc.extra.get("field") == "enrol_code":
+                if not enrol_code.strip():
+                    return _err(403, "enrol_code_required", "an enrolment code from an administrator is required")
+                return _err(403, "invalid_enrol_code", "invalid or expired enrolment code")
+            return _map_factor_exception(exc)
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         data = dict(ch.data or {})
