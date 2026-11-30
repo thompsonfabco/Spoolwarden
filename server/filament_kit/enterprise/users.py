@@ -985,10 +985,11 @@ def login_precheck(
 # ---------- User Management CRUD (PostgreSQL `identity.app_user` + `identity.credential*`) ----------
 
 def _active_admin_count(user_list: list[dict], *, exclude_id: str | None = None) -> int:
+    """Active accounts holding the built-in `administrator` role; an admin-class custom role does not count."""
     return sum(
         1
         for u in user_list
-        if u["id"] != exclude_id and u.get("active", True) and (u.get("admin_class") or u.get("role") == "administrator")
+        if u["id"] != exclude_id and u.get("active", True) and u.get("role") == "administrator"
     )
 
 
@@ -1216,8 +1217,8 @@ def update_user(
             except policy_mod.PolicyError as exc:
                 raise UserError(str(exc)) from exc
 
-        was_active_admin = bool(found.active) and (found.admin_class or _is_admin_role(found.role_id, tx=wtx))
-        will_be_active_admin = new_active and _is_admin_role(new_role, tx=wtx)
+        was_active_admin = bool(found.active) and found.role_id == "administrator"
+        will_be_active_admin = new_active and new_role == "administrator"
         if was_active_admin and not will_be_active_admin:
             merged = [_record_to_dict(r) for r in users_repo.list_users(wtx, include_inactive=True)]
             admin_lost = _check_admin_removal(_record_to_dict(found), merged, deprovision, deleting=False, tx=wtx)
@@ -1278,7 +1279,7 @@ def delete_user(user_id: str, *, deprovision: bool = False, tx: Any = None) -> N
         if found is None:
             raise UserError(f"User {user_id!r} not found")
         target_dict = _record_to_dict(found)
-        if found.active and (found.admin_class or _is_admin_role(found.role_id, tx=wtx)):
+        if found.active and found.role_id == "administrator":
             merged = [_record_to_dict(r) for r in users_repo.list_users(wtx, include_inactive=True)]
             admin_lost = _check_admin_removal(target_dict, merged, deprovision, deleting=True, tx=wtx)
         users_repo.delete_user(wtx, user_id)

@@ -459,14 +459,13 @@ def patch_user_from_scim(user_id: str, payload: dict, *, client_ip: str = "") ->
 
 def _admin_loss(tx: Tx, existing: UserRecord, deactivated: bool, new_role: str | None, *,
                 deleting: bool) -> dict | None:
-    """The account (as users.py describes one) when this SCIM change takes away the last administrator who can sign
-    in: deprovisioning goes through all the same, and the alarm is raised once it is stored (users.update_user's
-    rule for a deprovision). None otherwise."""
+    """The account (as users.py describes one) when this SCIM change takes away the last active built-in
+    administrator who can sign in (an admin-class custom role does not count): deprovisioning goes through all the
+    same, and the alarm is raised once it is stored (users.update_user's rule for a deprovision). None otherwise."""
     from . import users as users_mod
 
-    was_admin = bool(existing.active) and (bool(existing.admin_class) or users_mod._is_admin_role(existing.role_id,
-                                                                                                    tx=tx))
-    stays_admin = not deleting and not deactivated and users_mod._is_admin_role(new_role or existing.role_id, tx=tx)
+    was_admin = bool(existing.active) and existing.role_id == "administrator"
+    stays_admin = not deleting and not deactivated and (new_role or existing.role_id) == "administrator"
     if not was_admin or stays_admin:
         return None
     target = users_mod._record_to_dict(existing)

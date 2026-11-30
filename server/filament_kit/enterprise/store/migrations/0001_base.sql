@@ -191,8 +191,14 @@ CREATE TABLE policy.document (
   manager_min_aal smallint NOT NULL DEFAULT 1 CHECK (manager_min_aal BETWEEN 1 AND 3),
   admin_min_aal smallint NOT NULL DEFAULT 1 CHECK (admin_min_aal BETWEEN 1 AND 3),
   auditor_min_aal smallint NOT NULL DEFAULT 1 CHECK (auditor_min_aal BETWEEN 1 AND 3),
-  sso_mfa_contexts text[] NOT NULL DEFAULT '{}' CHECK (cardinality(sso_mfa_contexts) <= 32),
+  sso_mfa_contexts text[] NOT NULL DEFAULT ARRAY[
+    'https://refeds.org/profile/mfa',
+    'http://schemas.microsoft.com/claims/multipleauthn',
+    'urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorContract',
+    'urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorUnregistered'
+  ]::text[] CHECK (cardinality(sso_mfa_contexts) <= 32),
   step_up_directory_exempt boolean NOT NULL DEFAULT false,
+  step_up_service_accounts_exempt boolean NOT NULL DEFAULT true,
   audit_keep_days integer NOT NULL CHECK (audit_keep_days BETWEEN 365 AND 3650)
 );
 

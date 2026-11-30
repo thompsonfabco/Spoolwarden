@@ -172,14 +172,24 @@ DEFAULTS: dict = {
         "admin_allowlist": [],
         "egress_proxy": "",
     },
-    # step-up for directory and SSO accounts: an LDAP password session meets no floor above 1; `directory_exempt`
-    # lifts the floors and freshness for every non-local account (the documented off switch)
+    # step-up for LDAP accounts: an LDAP password session meets no floor above 1; `directory_exempt` lifts the floors
+    # and freshness for LDAP accounts (the documented off switch). Service-account keys meet every floor and skip the
+    # recent-proof window while `service_accounts_exempt` is on.
     "step_up": {
         "directory_exempt": False,
+        "service_accounts_exempt": True,
     },
-    # SSO assurance: an identity provider's acr / AuthnContextClassRef in `mfa_contexts` counts as multi-factor
+    # SSO assurance: a federated sign-in is aal 2 only when the provider asserts a multi-factor sign-in: `amr` holds
+    # `mfa`, or values from two distinct factor classes (knowledge pwd/pin/kba, possession otp/hwk/swk/sms/tel/sc,
+    # inherence fpt/face/iris/retina/vbm), or its acr / AuthnContextClassRef is listed in `mfa_contexts`. Otherwise
+    # aal 1; LDAP is always 1. The site may edit the list.
     "sso": {
-        "mfa_contexts": [],
+        "mfa_contexts": [
+            "https://refeds.org/profile/mfa",
+            "http://schemas.microsoft.com/claims/multipleauthn",
+            "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorContract",
+            "urn:oasis:names:tc:SAML:2.0:ac:classes:MobileTwoFactorUnregistered",
+        ],
     },
     "devices": {
         "legacy_role": "device",
@@ -514,6 +524,8 @@ def _normalize_policy(data: dict | None) -> dict:
     raw_step = data.get("step_up")
     if isinstance(raw_step, dict) and "directory_exempt" in raw_step:
         out["step_up"]["directory_exempt"] = _parse_bool(raw_step["directory_exempt"], False)
+    if isinstance(raw_step, dict) and "service_accounts_exempt" in raw_step:
+        out["step_up"]["service_accounts_exempt"] = _parse_bool(raw_step["service_accounts_exempt"], True)
 
     raw_sso = data.get("sso")
     if isinstance(raw_sso, dict) and "mfa_contexts" in raw_sso:
@@ -680,8 +692,10 @@ def _parse_xml(raw: bytes | str) -> dict:
             data["network"]["egress_proxy"] = (proxy_el.text or "").strip()
 
     step_el = root.find("step_up")
-    if step_el is not None and "directory_exempt" in step_el.attrib:
-        data["step_up"] = {"directory_exempt": step_el.attrib["directory_exempt"]}
+    if step_el is not None:
+        data["step_up"] = {
+            key: step_el.attrib[key] for key in ("directory_exempt", "service_accounts_exempt") if key in step_el.attrib
+        }
 
     sso_el = root.find("sso")
     if sso_el is not None:
@@ -849,7 +863,10 @@ def _render_xml(pol: dict) -> bytes:
     lines.append("  </network>")
 
     su = pol.get("step_up") or DEFAULTS["step_up"]
-    lines.append(f'  <step_up directory_exempt={quoteattr("true" if su.get("directory_exempt") else "false")}/>')
+    lines.append(
+        f'  <step_up directory_exempt={quoteattr("true" if su.get("directory_exempt") else "false")}'
+        f' service_accounts_exempt={quoteattr("true" if su.get("service_accounts_exempt", True) else "false")}/>'
+    )
     lines.append("  <sso>")
     lines.append("    <mfa_contexts>")
     for val in (pol.get("sso") or {}).get("mfa_contexts", []):
@@ -893,6 +910,7 @@ def _extract_pg_rows(pol: dict) -> tuple[dict[str, Any], list[dict[str, Any]], l
         "auditor_min_aal": int(pol["sessions"].get("auditor_min_aal", 1)),
         "sso_mfa_contexts": list((pol.get("sso") or {}).get("mfa_contexts") or []),
         "step_up_directory_exempt": bool((pol.get("step_up") or {}).get("directory_exempt", False)),
+        "step_up_service_accounts_exempt": bool((pol.get("step_up") or {}).get("service_accounts_exempt", True)),
         "audit_keep_days": int(keep_days),
     }
 
@@ -1164,20 +1182,32 @@ def _user_is_admin_class(user: dict, *, tx: Any = None) -> bool:
     return role == "administrator" or rbac.is_admin_role(role, tx=tx)
 
 
-def admin_login_path_exists(toggles: dict, users: list[dict], *, tx: Any = None) -> bool:
-    """True when some active administrator signs in by a method `toggles` leaves on.
+def _user_is_builtin_admin(user: dict) -> bool:
+    """Holds the built-in `administrator` role (role ids are lower case only)."""
+    return str(user.get("role") or "").strip() == "administrator"
 
-    Under `admins_local_only` (§5.6(b) #4), counts ONLY active local administrators with `local_accounts` on.
+
+def builtin_admin_exists(users: list[dict], *, admins_local_only: bool) -> bool:
+    """An active built-in administrator exists: at least one active account in `users` holds the role
+    `administrator`, and it is local when `admins_local_only` is on. An admin-class custom role never counts here;
+    admin-class decides only the stronger protections."""
+    return any(
+        u.get("active", True) is True
+        and (not admins_local_only or (u.get("source") or "local") == "local")
+        and _user_is_builtin_admin(u)
+        for u in users
+    )
+
+
+def admin_login_path_exists(toggles: dict, users: list[dict], *, tx: Any = None) -> bool:
+    """True when some active built-in administrator signs in by a method `toggles` leaves on.
+
+    Under `admins_local_only` (§5.6(b) #4), counts ONLY active local built-in administrators with `local_accounts` on.
     """
     if toggles.get("admins_local_only"):
         if not toggles.get("local_accounts"):
             return False
-        return any(
-            u.get("active", True) is True
-            and (u.get("source") or "local") == "local"
-            and _user_is_admin_class(u, tx=tx)
-            for u in users
-        )
+        return builtin_admin_exists(users, admins_local_only=True)
     login_sources = {
         src
         for src, on in (
@@ -1191,13 +1221,14 @@ def admin_login_path_exists(toggles: dict, users: list[dict], *, tx: Any = None)
     return any(
         u.get("active", True) is True
         and (u.get("source") or "local") in login_sources
-        and _user_is_admin_class(u, tx=tx)
+        and _user_is_builtin_admin(u)
         for u in users
     )
 
 
 def admin_login_lost(toggles: dict, users: list[dict], *, tx: Any = None) -> bool:
-    """True when multi-user login is on and no active administrator in `users` could sign in under `toggles`."""
+    """True when multi-user login is on and no active built-in administrator in `users` could sign in under
+    `toggles`."""
     return bool(
         toggles.get("multiuser_login")
         and not setup_code_fallback_effective(toggles, users)
@@ -1290,6 +1321,7 @@ def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: An
         u for u in active_users
         if u.get("active", True) is True and _user_is_admin_class(u, tx=tx)
     ]
+    builtin_exists = builtin_admin_exists(active_users, admins_local_only=bool(toggles.get("admins_local_only")))
 
     # §5.6(b): all admins_local_only checks (#1, #2, #3; #4 lives in admin_login_path_exists; #5 in user/role ops).
     if toggles.get("admins_local_only"):
@@ -1303,19 +1335,19 @@ def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: An
                 "Cannot enable admins_local_only while active non-local account(s) hold an administrator-class "
                 f"role (demote them first): {', '.join(non_local_admins)}"
             )
-        local_admins = [u for u in active_admins if (u.get("source") or "local") == "local"]
         if not toggles.get("local_accounts"):
             raise PolicyError(
                 "Cannot disable local_accounts or enable admins_local_only while local_accounts is off"
             )
-        if not local_admins:
+        if not builtin_exists:
             raise PolicyError(
-                "Cannot enable admins_local_only without at least one active local administrator"
+                "Cannot enable admins_local_only without at least one active local administrator holding the "
+                "built-in administrator role"
             )
 
     if toggles["multiuser_login"]:
-        if not active_admins:
-            raise PolicyError("Cannot enable multiuser_login without at least one active administrator")
+        if not builtin_exists:
+            raise PolicyError("Cannot enable multiuser_login without at least one active built-in administrator")
         if not (toggles["local_accounts"] or toggles["ldap_sso"] or toggles["saml_sso"] or toggles.get("oidc_sso")):
             raise PolicyError(
                 "Cannot enable multiuser_login when all authentication methods "
@@ -1326,8 +1358,8 @@ def validate_policy_change(new_policy: dict, active_users: list[dict], *, tx: An
                 "Cannot disable local_accounts while both admins_local_only and multiuser_login are enabled"
             )
 
-    if not toggles["setup_code_fallback"] and not active_admins:
-        raise PolicyError("Cannot disable setup_code_fallback without at least one active administrator")
+    if not toggles["setup_code_fallback"] and not builtin_exists:
+        raise PolicyError("Cannot disable setup_code_fallback without at least one active built-in administrator")
 
     if admin_login_lost(toggles, active_users, tx=tx):
         raise PolicyError(
@@ -1401,26 +1433,12 @@ def _active_admin_exists(user_list: list[dict] | None = None, *, admins_local_on
             return bool(public_policy().active_admin_exists)
         except Exception:  # noqa: BLE001 - fail closed: as if an administrator existed
             return True
-    from . import rbac
-
-    for u in user_list:
-        if u.get("active", True) is not True:
-            continue
-        if admins_local_only and (u.get("source") or "local") != "local":
-            continue
-        role = str(u.get("role") or "")
-        try:
-            admin = u.get("admin_class") is True or role == "administrator" or rbac.is_admin_role(role)
-        except Exception:  # noqa: BLE001 - fail closed
-            return True
-        if admin:
-            return True
-    return False
+    return builtin_admin_exists(user_list, admins_local_only=admins_local_only)
 
 
 def setup_code_fallback_effective(toggles: dict | None = None, user_list: list[dict] | None = None) -> bool:
     """May the setup code stand in for an enterprise login (multi-user login)? The policy toggle can only turn it off;
-    while an active administrator exists (via `ctx.public_policy()` pre-sign-in or `user_list`) it is on only when the
+    while an active built-in administrator exists (via `ctx.public_policy()` pre-sign-in or `user_list`) it is on only when the
     root command line switched it on (I4)."""
     tg = get_toggles() if toggles is None else toggles
     if not bool(tg.get("setup_code_fallback", DEFAULTS["toggles"]["setup_code_fallback"])):
