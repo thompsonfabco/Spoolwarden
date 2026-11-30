@@ -925,18 +925,22 @@ def test_rf038_freshness_is_met_only_by_signing_in_again_at_the_provider(env):
 
 def test_rf038_the_database_floors_exempt_ldap_sessions_only(env):
     """ctx.has (and the manager / administrator tiers) exempt an LDAP aal-1 session from the floors only while
-    step_up.directory_exempt is on; an SSO aal-1 session stays refused."""
-    _set_policy(sessions={"manager_min_aal": 2})
-    ldap_u = users.create_user("dbldap", "operator", source="ldap", issuer="ldap:dir.example.test",
+    step_up.directory_exempt is on; an SSO aal-1 session stays refused. The write floor of ctx.has is the
+    administrator floor, on an administrator-class function."""
+    from filament_kit.enterprise import rbac
+
+    _set_policy(sessions={"admin_min_aal": 2})
+    rbac.create_role("dblogs", "Logs", {}, {"system.logs": rbac.RW})
+    ldap_u = users.create_user("dbldap", "dblogs", source="ldap", issuer="ldap:dir.example.test",
                                subject="uid=dbldap,dc=example,dc=test")
     ldap_tok, _ = enterprise_seal.mint_test_session(ldap_u, kind="client", auth_method="ldap", amr=("pwd",))
-    sso_tok, _ = enterprise_seal.mint_test_session(_oidc_user("dbsso"), kind="client", auth_method="oidc",
-                                                   amr=("fed",))
+    sso_u = users.create_user("dbsso", "dblogs", source="oidc", issuer=ISS, subject="sub-dbsso")
+    sso_tok, _ = enterprise_seal.mint_test_session(sso_u, kind="client", auth_method="oidc", amr=("fed",))
 
     def has_write(tok: str) -> bool:
         with get_store("service").read.user(hashlib.sha256(tok.encode("utf-8")).digest()) as (tx, row):
             assert row is not None and int(row.aal) == 1
-            tx.cur.execute("SELECT ctx.has('spools.inventory', 2::smallint)")
+            tx.cur.execute("SELECT ctx.has('system.logs', 2::smallint)")
             return bool(tx.cur.fetchone()[0])
 
     assert has_write(ldap_tok) is False and has_write(sso_tok) is False

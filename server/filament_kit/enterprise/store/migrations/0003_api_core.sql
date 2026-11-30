@@ -1191,6 +1191,8 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_rows integer;
+  v_self text;
+  v_own text[];
 BEGIN
   -- any prefix: maintenance or the built-in administrator only. Sign-in lifts its own account's delay through
   -- api.signin_admin_delay_clear; a manager clears one account's markers through api.account_markers_clear.
@@ -1204,6 +1206,18 @@ BEGIN
 
   IF p_prefix IS NULL OR length(p_prefix) = 0 THEN
     RAISE EXCEPTION 'bad prefix' USING ERRCODE = '22023';
+  END IF;
+
+  -- never a prefix that reaches the caller's own account (ctx.own_account: a user's own, a service account key's
+  -- owner): its known-network, administrator-delay and delay markers, whichever side is the longer
+  v_self := (SELECT ctx.own_account());
+  IF v_self IS NOT NULL THEN
+    v_own := ARRAY['known:' || v_self || '|', 'adm_delay:' || v_self || ':']
+             || ARRAY(SELECT 'delay:' || k || '|'
+                        FROM unnest(coalesce(api._account_own_keys(v_self), ARRAY[v_self])) k);
+    IF EXISTS (SELECT 1 FROM unnest(v_own) o WHERE starts_with(o, p_prefix) OR starts_with(p_prefix, o)) THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   DELETE FROM auth.network_marker m WHERE starts_with(m.key, p_prefix);
@@ -1259,6 +1273,7 @@ DECLARE
   v_p text;
   v_uid text[];
   v_own text[];
+  v_self text := (SELECT ctx.own_account());
 BEGIN
   IF coalesce(cardinality(p_keys), 0) > 16 OR coalesce(cardinality(p_prefixes), 0) > 16
      OR EXISTS (SELECT 1 FROM unnest(coalesce(p_keys, '{}'::text[])) k
@@ -1268,14 +1283,15 @@ BEGIN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
-  -- never a signed-in caller's own account, whatever its role (the built-in administrator included): no own key, and
-  -- no prefix that reaches one of them. Root and the helper clear directly, with no user context.
-  IF (SELECT ctx.kind()) = 'user' THEN
-    v_own := api._account_own_keys((SELECT ctx.user_id()))
-             || ARRAY['adm_fail:' || (SELECT ctx.user_id()) || ':'];
+  -- never the caller's own account (ctx.own_account: a user's own, a service account key's owner), whatever its role
+  -- (the built-in administrator included): no own key, and no prefix that reaches one of them. Root and the helper
+  -- clear directly, with no account of their own.
+  IF v_self IS NOT NULL THEN
+    v_own := api._account_own_keys(v_self)
+             || ARRAY['adm_fail:' || v_self || ':'];
     IF EXISTS (SELECT 1 FROM unnest(coalesce(p_keys, '{}'::text[])) k WHERE k = ANY (v_own))
        OR EXISTS (SELECT 1 FROM unnest(coalesce(p_prefixes, '{}'::text[])) pr, unnest(v_own) o
-                   WHERE starts_with(o, pr) OR starts_with(pr, 'adm_fail:' || (SELECT ctx.user_id()) || ':')) THEN
+                   WHERE starts_with(o, pr) OR starts_with(pr, 'adm_fail:' || v_self || ':')) THEN
       RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
     END IF;
   END IF;
@@ -1337,8 +1353,9 @@ BEGIN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
 
-  -- never one's own account, the built-in administrator's included (ctx.may_manage refuses it too)
-  IF (SELECT ctx.kind()) = 'user' AND p_user_id = (SELECT ctx.user_id()) THEN
+  -- never one's own account (ctx.own_account: a user's own, a service account key's owner), the built-in
+  -- administrator's included (ctx.may_manage refuses it too)
+  IF p_user_id = (SELECT ctx.own_account()) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
