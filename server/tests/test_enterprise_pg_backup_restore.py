@@ -119,6 +119,13 @@ def _seed_service_account(conn, *, sa_id: str, name: str, role_id: str, token_se
     return token_hash
 
 
+def _dump_as_backup(pg_role_conn, dump_path: Path) -> None:
+    """Dump as sw_backup and close the connection: the role allows two connections (bootstrap.sql), and a
+    restore's pre-restore dump needs both of them (its snapshot connection and pg_dump)."""
+    with pg_role_conn("sw_backup") as conn:
+        restore.dump_to_file(dump_path, conn=conn)
+
+
 # ---------------------------------------------------------------- PG dump & restore tests
 
 
@@ -158,7 +165,7 @@ def test_crash_after_every_step_leaves_store_closed_and_resume_completes(
     _seed_local_user(owner_conn, user_id="usr_crash00000001", username="alice", role_id="administrator")
 
     dump_path = tmp_path / "base.dump"
-    restore.dump_to_file(dump_path, conn=pg_role_conn("sw_backup"))
+    _dump_as_backup(pg_role_conn, dump_path)
 
     marker = tmp_path / "restore-pending.xml"
     wdir = tmp_path / f"work-{crash_step}"
@@ -198,7 +205,7 @@ def test_abandon_after_step_2_and_step_3_restores_pre_restore_state(
     _seed_policy(owner_conn, toggles_on=["multiuser_login", "local_accounts"])
     _seed_local_user(owner_conn, user_id="usr_abn0000000001", username="alice", role_id="administrator")
     old_dump = tmp_path / "old.dump"
-    restore.dump_to_file(old_dump, conn=pg_role_conn("sw_backup"))
+    _dump_as_backup(pg_role_conn, old_dump)
 
     # Add a live user after the backup so pre-restore state is distinguishable.
     _seed_local_user(owner_conn, user_id="usr_abn0000000002", username="bob", role_id="viewer")
@@ -236,7 +243,7 @@ def test_review3_4_abandon_in_disaster_mode_keeps_restore_pending_row_closed(
     _seed_policy(owner_conn, toggles_on=["multiuser_login", "local_accounts"])
     _seed_local_user(owner_conn, user_id="usr_dis0000000001", username="alice", role_id="administrator")
     dump_path = tmp_path / "disaster.dump"
-    restore.dump_to_file(dump_path, conn=pg_role_conn("sw_backup"))
+    _dump_as_backup(pg_role_conn, dump_path)
 
     marker = tmp_path / "restore-pending.xml"
     wdir = tmp_path / "work-disaster-abandon"
@@ -306,7 +313,7 @@ def test_never_wider_strict_order_policy_roles_accounts_and_continuous_ids(
     _seed_service_account(owner_conn, sa_id="sa_nw000000000001", name="sa1", role_id="operator", token_seed=b"old-sa")
 
     dump_path = tmp_path / "before.dump"
-    restore.dump_to_file(dump_path, conn=pg_role_conn("sw_backup"))
+    _dump_as_backup(pg_role_conn, dump_path)
 
     # Live state changes AFTER the backup:
     # 1. Policy turns MFA on and turns admins_local_only OFF (so promoting federated user succeeds in step 4 ONLY if policy runs first!).
@@ -375,6 +382,8 @@ def test_never_wider_strict_order_policy_roles_accounts_and_continuous_ids(
         # Fresh ctx.key written.
         cur.execute("SELECT ikey FROM ctx.key WHERE singleton")
         assert bytes(cur.fetchone()[0]) != old_ctx_ikey
+    # sw_owner allows two connections (bootstrap.sql): owner_conn and the chain check's own
+    verify_conn.close()
 
     restore.verify_drill_audit_chain(target_ci)
 
@@ -393,7 +402,7 @@ def test_allow_wider_and_disaster_mode(pg_cluster, pg_db, pg_role_conn, tmp_path
     owner_conn.commit()
 
     dump_path = tmp_path / "aw.dump"
-    restore.dump_to_file(dump_path, conn=pg_role_conn("sw_backup"))
+    _dump_as_backup(pg_role_conn, dump_path)
 
     # Delete user live, then restore with --allow-wider.
     with owner_conn.cursor() as cur:
@@ -410,7 +419,8 @@ def test_allow_wider_and_disaster_mode(pg_cluster, pg_db, pg_role_conn, tmp_path
         work_dir=tmp_path / "w-aw",
     )
     assert res_aw.ok is True
-    with pg_role_conn("sw_owner").cursor() as cur:
+    # closed before the next restore: sw_owner allows two connections (bootstrap.sql), owner_conn and the restore's
+    with pg_role_conn("sw_owner") as check_conn, check_conn.cursor() as cur:
         cur.execute("SELECT EXISTS (SELECT 1 FROM identity.app_user WHERE id = 'usr_aw00000000002')")
         assert bool(cur.fetchone()[0]) is True
 
@@ -425,7 +435,7 @@ def test_allow_wider_and_disaster_mode(pg_cluster, pg_db, pg_role_conn, tmp_path
     )
     assert res_dis.ok is True
     assert res_dis.mode == "disaster"
-    with pg_role_conn("sw_owner").cursor() as cur:
+    with pg_role_conn("sw_owner") as check_conn, check_conn.cursor() as cur:
         cur.execute("SELECT active FROM identity.service_account WHERE id = 'sa_aw000000000001'")
         assert bool(cur.fetchone()[0]) is False
         cur.execute("SELECT count(*) FROM identity.service_account_disable WHERE service_account_id = 'sa_aw000000000001'")

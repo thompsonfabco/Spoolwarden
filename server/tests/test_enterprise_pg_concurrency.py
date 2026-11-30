@@ -88,11 +88,14 @@ def _run_parallel_on_role(
 ) -> list[Any]:
     """Run n_tasks concurrently across <= max_conns dedicated connections.
 
-    Stays within the role's CONNECTION LIMIT of 8 alongside the store's own pool (service writes hold up to 4)."""
+    Stays within the role's CONNECTION LIMIT of 8 alongside the store's own pool (service writes hold up to 4):
+    the dedicated connections are closed on return, so calls one after another never add up."""
     pool_size = min(max_conns, n_tasks)
     conns: queue.Queue[Any] = queue.Queue()
+    opened: list[Any] = []
     for _ in range(pool_size):
-        conns.put(pg_role_conn(role))
+        opened.append(pg_role_conn(role))
+        conns.put(opened[-1])
 
     barrier = threading.Barrier(pool_size)
     barrier_passed = threading.Event()
@@ -113,9 +116,13 @@ def _run_parallel_on_role(
         finally:
             conns.put(conn)
 
-    with ThreadPoolExecutor(max_workers=pool_size) as ex:
-        futures = [ex.submit(_run_one, i) for i in range(n_tasks)]
-        return [f.result(timeout=30.0) for f in futures]
+    try:
+        with ThreadPoolExecutor(max_workers=pool_size) as ex:
+            futures = [ex.submit(_run_one, i) for i in range(n_tasks)]
+            return [f.result(timeout=30.0) for f in futures]
+    finally:
+        for conn in opened:
+            conn.close()
 
 
 def test_parallel_session_mint_never_exceeds_cap(pg_store: Any, pg_role_conn: Any) -> None:
