@@ -45,7 +45,7 @@ def writer(tmp_path, monkeypatch):
     root.mkdir()
     ex = apply._Exec(lambda cmd: None, tmp_path, root)
     monkeypatch.setattr(ex, "dry", False)
-    return ex, box, root / apply.LDAP_SYNC_EGRESS_DROPIN.lstrip("/")
+    return ex, box, root / "etc/systemd/system/filament-kit-ldap-sync.service.d/20-enterprise-egress.conf"
 
 
 def test_the_ldap_sync_unit_denies_every_address_but_loopback_and_the_home_network():

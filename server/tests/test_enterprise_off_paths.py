@@ -135,12 +135,15 @@ def test_a_process_that_never_read_the_settings_refuses_rather_than_guess(dirs, 
 # ---------------------------------------------------------------------------
 
 
-ENTERPRISE_NO_CODE = [op for op in setup_helper.NO_CODE_OPS if op not in setup_helper.BASE_NO_CODE_OPS]
+BASE_NO_CODE = ("trust_status", "backup_last")
+ENTERPRISE_NO_CODE = [op for op in setup_helper.NO_CODE_OPS if op not in BASE_NO_CODE]
 
 
 @pytest.mark.parametrize("op", ENTERPRISE_NO_CODE)
 def test_enterprise_ops_without_the_code_are_refused_with_the_module_off(op, dirs, monkeypatch):
-    """Before: these ops had no module-off gate and went to the store (`_pg_get_toggles`) on a base install."""
+    """Before: enterprise_scim_op, enterprise_approver_check, enterprise_sso_status and enterprise_change_password had
+    no module-off gate and went to the store (`_pg_get_toggles`, the helper's store) on a base install; the others
+    had a gate of their own each. Now one gate in front of every one of them."""
     from filament_kit.enterprise import store
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
     _database_xml()                                           # configured once, now off
@@ -153,7 +156,7 @@ def test_enterprise_ops_without_the_code_are_refused_with_the_module_off(op, dir
     monkeypatch.setattr(setup_helper, "_store", record)
     monkeypatch.setattr(store, "get", record)
     reply = setup_helper.handle({"op": op, "client": "loopback"})
-    assert reply["ok"] is False and reply["status"] == 409 and reply.get("code") == "module_off", reply
+    assert reply["ok"] is False and reply["status"] == 409 and reply["error"] == "the Enterprise Feature is off", reply
     assert opened == []
     from filament_kit.enterprise.store import audit_spool
     assert not any(audit_spool.spool_dir(s).exists() for s in ("root", "service"))
@@ -161,7 +164,8 @@ def test_enterprise_ops_without_the_code_are_refused_with_the_module_off(op, dir
 
 def test_the_base_installs_no_code_ops_still_answer_with_the_module_off(dirs):
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": False}})
-    for op in setup_helper.BASE_NO_CODE_OPS:
+    assert setup_helper.BASE_NO_CODE_OPS == BASE_NO_CODE
+    for op in BASE_NO_CODE:
         reply = setup_helper.handle({"op": op, "client": "loopback"})
         assert reply["status"] != 409, (op, reply)
 

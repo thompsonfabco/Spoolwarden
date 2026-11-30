@@ -112,22 +112,12 @@ def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cl
     env["FK_NO_SYSTEMD"] = "1"
     env["PYTHONPATH"] = str(SERVER_DIR) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
 
-    env["FK_TEST_PG_TARGETS"] = json.dumps([str(pg_cluster.socket_dir), pg_cluster.port])
     env["FK_TEST_APPLY_ROOT"] = str(tmp_path / "root")
+    # libpq connects below Python's socket layer, so the proof is that its driver is never loaded: with no psycopg
+    # in the process, nothing in it can have connected to the cluster that database.xml names
     script = r"""
 import json, os, sys
 from pathlib import Path
-targets = json.loads(os.environ["FK_TEST_PG_TARGETS"])
-reached = []
-
-def hook(event, args):
-    if event == "socket.connect":
-        addr = args[1]
-        text = addr if isinstance(addr, str) else repr(addr)
-        if str(targets[0]) in text or (isinstance(addr, tuple) and len(addr) > 1 and addr[1] == targets[1]):
-            reached.append(text)
-sys.addaudithook(hook)
-
 from starlette.testclient import TestClient
 from filament_kit import api, apply, config, events, pairing, setup_helper, setup_page
 from filament_kit.enterprise import scheduler
@@ -150,12 +140,13 @@ assert ("enterprise_db", "off") in [(a.kind, a.arg) for a in steps], steps
 for _ in range(2):
     for a in steps:
         apply._step(ex, a)
-print(json.dumps({"reached": reached}))
+print(json.dumps({"psycopg_loaded": sorted(m for m in sys.modules
+                                            if m.split(".")[0] in ("psycopg", "psycopg_c", "psycopg_binary"))}))
 """
     (tmp_path / "root").mkdir(exist_ok=True)
     proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout.strip().splitlines()[-1])["reached"] == [], proc.stdout
+    assert json.loads(proc.stdout.strip().splitlines()[-1])["psycopg_loaded"] == [], proc.stdout
 
     conninfo = f"host={pg_cluster.connect_host} port={pg_cluster.port} user=postgres dbname=postgres"
     with psycopg.connect(conninfo) as conn:
