@@ -27,7 +27,11 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
     event_sink.set_sink(None)
 
 
-def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn):
+def test_in_db_hash_chain_valid_and_detects_tampering(pg_role_conn, monkeypatch):
+    # the command-line actor is written only by root's helper role (api.event_append refuses it from the service):
+    # this test's events are written the way the root command line writes them
+    from filament_kit.enterprise import store as ent_store
+    monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: ent_store.get("helper").write.helper()))
     ev1 = events.write("auth.login", {"type": "hub", "id": "u1"}, {"type": "user", "id": "u1", "name": "alice"}, {"method": "local"})
     # value names from the catalogue (event_kinds.py): the store refuses any other
     ev2 = events.write("spool.moved", {"type": "spool", "id": "1"}, {"type": "hub"}, {"spool": "1", "after_slot": "1"})

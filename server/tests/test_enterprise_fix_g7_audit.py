@@ -344,7 +344,7 @@ def test_f024_every_literal_security_emit_in_the_tree_passes_the_store_schema(tm
 
 # ---------------------------------------------------------------- F-046
 
-READ_ONLY = {"status", "db status", "audit export"}
+READ_ONLY = {"status", "db status", "audit export", "audit verify"}
 # the cluster commands run PostgreSQL itself (pg_ctl, pg_dump, pg_upgrade): test_enterprise_pg_cli.py drives them
 CLUSTER = "db "
 # `devices` only shows its settings without options; the state-changing form is the one that must leave an event
@@ -369,7 +369,11 @@ def _enterprise_subcommands():
 
 
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
+    from filament_kit.enterprise import store as ent_store
+
     monkeypatch.setattr(cli, "_is_root", lambda: True)
+    # as root the command line writes its events through the helper role (the only writer of the command-line actor)
+    monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: ent_store.get("helper").write.helper()))
     monkeypatch.setattr(cli, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setattr(cli.secret_input, "ask", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setenv("SUDO_USER", "opsadmin")

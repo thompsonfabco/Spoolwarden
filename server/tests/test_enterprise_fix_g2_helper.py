@@ -247,6 +247,8 @@ def test_f006_break_glass_is_the_root_command_line_and_every_use_is_a_bad_event(
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     monkeypatch.setattr(cli, "_is_root", lambda: True)
+    # as root the command line writes its events through the helper role (the only writer of the command-line actor)
+    monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: get_store("helper").write.helper()))
     assert cli._main(["enterprise", "setup-code-fallback", "on", "--yes"]) == 0
     assert ("enterprise.setup_code_fallback", {"state": "on"}) in _stored_events()
     assert setup_helper._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"}) is None
