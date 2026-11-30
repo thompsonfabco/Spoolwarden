@@ -392,6 +392,9 @@ async function manualMap(p, box, start = true) {
     if (starting.has(p.serial)) return;
     starting.add(p.serial);
   }
+  // opened by its address, the drawer waits for the session read: until it opens, the row says it is busy (the page's
+  // title is still the last view's then, and a reader is told the page is not ready yet)
+  if (!start) box.setAttribute("aria-busy", "true");
   try {
     if (start) await coded(box, async () => { v = await api(base + "/start", { code: theCode() }); });
     else {
@@ -400,7 +403,10 @@ async function manualMap(p, box, start = true) {
     if (start && !v) return;
     await closeDrawerAsync();
     openLoadDrawer(p, box, v);
-  } finally { if (start) starting.delete(p.serial); }
+  } finally {
+    if (start) starting.delete(p.serial);
+    else box.removeAttribute("aria-busy");
+  }
 }
 function openLoadDrawer(p, box, first) {
   const base = printerPath(p, "manual-map");

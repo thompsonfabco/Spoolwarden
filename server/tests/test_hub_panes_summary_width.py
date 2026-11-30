@@ -18,9 +18,12 @@ r.setAttribute("data-look", "panes");
 const LONG = ["Automatic: On this Hub first, Cloud when it is unsure or fails", "Last: 2026-11-16 00:13 - 14 files, 3 of them new", "7 locations"];
 const CELLS = '.settings__state, .coll__item > .coll__row:first-child > .coll__cell:not([data-col="title"], [data-col="actions"], [data-col="expand"], [data-col="visual"], [data-col="select"], [data-col="go"], [aria-colspan])';
 const out = {};
+// a section whose rows arrive from a read: measured once its list is painted, not after a guess at how long that takes
+const READY = { spools: () => { const l = d.querySelector(".spools-listbox"); return !!l && !l.hasAttribute("aria-busy") && !!l.querySelector(".coll__item"); } };
 for (const section of __SECTIONS__) {
   location.hash = "#" + section;
   await sleep(1200);
+  for (const until = Date.now() + 20000; READY[section] && !READY[section]() && Date.now() < until;) await sleep(100);
   const found = [];
   const measure = (label) => {
     for (const el of $$(CELLS)) {
