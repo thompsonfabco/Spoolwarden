@@ -938,6 +938,10 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
     assert ch.provider_id == "dummy_second"
     meta = signin.enrol_finish(principal, "dummy_second", {"code": "654321"}, _client())
     assert meta.id == "cr_enrolled_1"
+    # a helper-verified credential is written by the root helper, which ends the other sessions in that same
+    # transaction; the kit ends them itself only for a factor it verifies
+    assert h.revoked_user_calls == []
+    signin.enrol_finish(principal, "dummy_kit_second", {"code": "654321"}, _client())
     assert ("usr_0000000000000009", "ses_carol000000001") in h.revoked_user_calls
 
     # Non-local principal refused local second-factor enrolment
