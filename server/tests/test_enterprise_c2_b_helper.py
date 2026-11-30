@@ -753,7 +753,11 @@ def test_f113_dropping_every_seal_needs_the_code():
     assert _call("session_seals_forget", tok, session_ids=[other]).get("ok") is True      # its own seal
     assert sessions.validate_session(tok, touch=False)["sealed"] is False
     tok2 = _sealed("boss", ADMIN_PW)
-    assert _call("session_seals_forget", all=True, code=CODE).get("ok") is True
+    # every seal, as session_seals_drop all: the code alone is refused, the code with the built-in administrator's
+    # sealed session drops them
+    assert _call("session_seals_forget", all=True, code=CODE)["status"] == 403
+    assert sessions.validate_session(tok2, touch=False)["sealed"] is True
+    assert _call("session_seals_forget", tok2, all=True, code=CODE).get("ok") is True
     assert sessions.validate_session(tok2, touch=False)["sealed"] is False
 
 

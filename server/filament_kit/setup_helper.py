@@ -1479,7 +1479,7 @@ def _station_pairing(req: dict) -> dict:
 _ACTIVE_TX: contextvars.ContextVar = contextvars.ContextVar("setup_helper_active_tx", default=None)
 _ENT_ON_REQ: contextvars.ContextVar = contextvars.ContextVar("setup_helper_ent_on", default=None)
 # the decision `_access` took for a session acting on other accounts, re-checked in the op's write transaction
-# (`_recheck_in_tx`): (op, request, caller user id, caller role, caller aal)
+# (`_recheck_in_tx`): (op, request, caller user id, caller role, the caller as the floors measure it)
 _AUTHZ_RECHECK: contextvars.ContextVar = contextvars.ContextVar("setup_helper_authz_recheck", default=None)
 _CODE_GRANT_TTL_S = 60
 
@@ -1610,7 +1610,7 @@ def _pg_role_is_subset(sub_or_perms, sup_role_id: str) -> bool:
 
 def _is_builtin_administrator(role_id) -> bool:
     """The only predicate in this helper that grants access as an administrator: the immutable built-in
-    `administrator` role. It gates what removes or replaces the Enterprise security boundary (restoring an Enterprise
+    `administrator` role. It gates the boundary operations listed in the design, section 8.6 (restoring an Enterprise
     dump, dropping Enterprise, security-critical toggles and policy sections, key material, identity mapping, all
     sessions, the administrator role itself, the break-glass-class ops with a session, the setup-code grant's level,
     the subset rules on the caller's side). Connector approval is plain RBAC (`_connector_approver_role`).
@@ -1662,7 +1662,7 @@ def _pg_setup_code_fallback_effective(toggles: dict | None = None) -> bool:
     local_only = bool(tg.get("admins_local_only", False))
     try:
         with _store().read.helper() as tx:
-            admin_count = _repos().users.count_active_admins(tx, local_only=local_only)
+            admin_count = _repos().users.count_active_admins(tx, local_only=local_only, builtin_only=True)
     except Exception:  # noqa: BLE001 - fail closed: assume an administrator exists
         admin_count = 1
     if admin_count == 0:
@@ -1897,8 +1897,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not _pg_role_is_subset(target_role, caller_role):
                 return "cannot create user with role exceeding caller permissions"
-            if _pg_role_is_admin(target_role) and not _is_builtin_administrator(caller_role):
-                return "only an administrator may assign an administrator-class role"
+            if _is_builtin_administrator(target_role) and not _is_builtin_administrator(caller_role):
+                return "only the built-in administrator may assign the administrator role"
         elif action in ("update", "delete", "set_password"):
             target = _pg_resolve_target_user_optional(req)
             if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
@@ -1909,8 +1909,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 new_role = req.get("role")
                 if not isinstance(new_role, str) or not _pg_role_is_subset(new_role, caller_role):
                     return "cannot assign role exceeding caller permissions"
-                if _pg_role_is_admin(new_role) and not _is_builtin_administrator(caller_role):
-                    return "only an administrator may assign an administrator-class role"
+                if _is_builtin_administrator(new_role) and not _is_builtin_administrator(caller_role):
+                    return "only the built-in administrator may assign the administrator role"
     elif op in ("enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_factor_revoke"):
         target = _pg_resolve_target_user_optional(req)
         if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
@@ -1922,8 +1922,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
             target_role = req.get("role") or "viewer"
             if not isinstance(target_role, str) or not target_role.strip() or not _pg_role_is_subset(target_role.strip(), caller_role):
                 return "cannot create service account with role exceeding caller permissions"
-            if not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target_role.strip()):
-                return "only an administrator may give a service account an administrator-class role"
+            if not _is_builtin_administrator(caller_role) and _is_builtin_administrator(target_role.strip()):
+                return "only the built-in administrator may give a service account the administrator role"
         elif action == "revoke":
             sa_id = req.get("sa_id")
             if isinstance(sa_id, str) and sa_id.strip():
@@ -1947,8 +1947,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
         if action == "delete" and role_id:
             if _pg_get_role(role_id) is not None and not _pg_role_is_subset(role_id, caller_role):
                 return "cannot delete role exceeding caller permissions"
-            if _pg_get_role(role_id) is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(role_id):
-                return "only an administrator may delete an administrator-class role"
+            if _pg_get_role(role_id) is not None and not _is_builtin_administrator(caller_role) and _is_builtin_administrator(role_id):
+                return "only the built-in administrator may delete the administrator role"
         elif action == "create":
             sections = req.get("sections")
             functions = req.get("functions") if req.get("functions") is not None else req.get("overrides")
@@ -1965,15 +1965,15 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 }
                 if not _pg_role_is_subset(cand_perms, caller_role):
                     return "cannot create role with permissions exceeding caller permissions"
-                if not _is_builtin_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
-                    return "only an administrator may create an administrator-class role"
+                if not _is_builtin_administrator(caller_role) and _is_builtin_administrator(role_id):
+                    return "only the built-in administrator may create the administrator role"
         elif action == "update" and role_id:
             existing = _pg_get_role(role_id)
             if existing is not None:
                 if not _pg_role_is_subset(role_id, caller_role):
                     return "cannot modify role exceeding caller permissions"
-                if not _is_builtin_administrator(caller_role) and existing.admin_class:
-                    return "only an administrator may change an administrator-class role"
+                if not _is_builtin_administrator(caller_role) and _is_builtin_administrator(role_id):
+                    return "only the built-in administrator may change the administrator role"
                 sections = req.get("sections")
                 functions = req.get("functions") if "functions" in req else req.get("overrides")
                 if (sections is None or isinstance(sections, dict)) and (functions is None or isinstance(functions, dict)):
@@ -1998,8 +1998,6 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                     }
                     if not _pg_role_is_subset(cand_perms, caller_role):
                         return "cannot update role with permissions exceeding caller permissions"
-                    if not _is_builtin_administrator(caller_role) and rbac.is_admin_permissions(cand_perms):
-                        return "only an administrator may make a role administrator-class"
     elif op == "session_seals_drop":
         if req.get("all") is True:
             if not _is_builtin_administrator(caller_role):
@@ -2134,24 +2132,32 @@ def _target_roles(op: str, req: dict) -> list[str]:
     return []
 
 
+def _row_principal(row) -> dict:
+    """The caller a helper-validated session stands for, as `policy_eval.floor_ok` measures it."""
+    return {"kind": "user", "aal": int(getattr(row, "aal", 0) or 0),
+            "ldap": str(getattr(row, "auth_method", "") or "") == "ldap"}
+
+
+def _floor_refusal(pol: dict, key: str) -> str:
+    return f"this needs a sign-in at assurance level {(pol.get('sessions') or {}).get(key, 1)} ({key})"
+
+
 def _manage_floor_violation(op: str, req: dict, row) -> str | None:
-    """The one assurance-floor check of an op that acts on another account (`ctx.may_manage`'s floors in the helper):
-    the built-in administrator always needs `sessions.admin_min_aal` (as `ctx.is_builtin_admin`); any other caller
-    needs `admin_min_aal` when a target's role is admin-class, else `manager_min_aal`. None when the floor is met."""
+    """The assurance floors of an op that acts on another account (`policy_eval.floor_ok`): the op needs RW on an
+    admin-class function (`admin_function`), and each target is a write on another account (`manage`, with the
+    target's class). None when the floors are met."""
+    from .enterprise.auth import policy_eval
     roles = _target_roles(op, req)
     if not roles:
         return None
-    sess = _pg_load_policy().get("sessions") or {}
-    if _is_builtin_administrator(getattr(row, "role_id", "")) or any(_pg_role_is_admin(r) for r in roles):
-        key = "admin_min_aal"
-    else:
-        key = "manager_min_aal"
-    try:
-        floor = int(sess.get(key) or 1)
-    except (TypeError, ValueError):
-        floor = 1
-    if int(getattr(row, "aal", 0) or 0) < floor:
-        return f"this needs a sign-in at assurance level {floor} ({key})"
+    pol = _pg_load_policy()
+    who = _row_principal(row)
+    if not policy_eval.floor_ok(who, "admin_function", pol):
+        return _floor_refusal(pol, "admin_min_aal")
+    for role_id in roles:
+        target_admin = _pg_role_is_admin(role_id)
+        if not policy_eval.floor_ok(who, "manage", pol, target_admin=target_admin):
+            return _floor_refusal(pol, "admin_min_aal" if target_admin else "manager_min_aal")
     return None
 
 
@@ -2191,10 +2197,10 @@ def _arm_recheck(op: str, req: dict, row) -> None:
         return
     if req.get("action") in ("list", "accounts"):
         return
-    _AUTHZ_RECHECK.set((op, dict(req), row.user_id, row.role_id, int(getattr(row, "aal", 0) or 0)))
+    _AUTHZ_RECHECK.set((op, dict(req), row.user_id, row.role_id, _row_principal(row)))
 
 
-def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, caller_aal: int) -> None:
+def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, caller: dict) -> None:
     """Authorize again inside the op's own write transaction (authorize first, then change), on rows held FOR SHARE: the
     caller's account (still active, still the role `_access` judged) and every target account, whose role must still
     be a subset of the caller's, not the built-in administrator's (unless the caller is), and within the assurance
@@ -2240,8 +2246,11 @@ def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, cal
     mine = perms(caller_role)
     if mine is None:
         raise Refused(403, "your role changed while this was being decided; nothing was changed")
+    from .enterprise.auth import policy_eval
     builtin = _is_builtin_administrator(caller_role)
-    pol_sess = (_pg_load_policy(tx).get("sessions") or {})
+    pol = _pg_load_policy(tx)
+    if any(target_role_ids) and not policy_eval.floor_ok(caller, "admin_function", pol):
+        raise Refused(403, _floor_refusal(pol, "admin_min_aal"))
     for role_id in target_role_ids:
         if not role_id:
             continue
@@ -2250,13 +2259,9 @@ def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, cal
         theirs = perms(role_id)
         if theirs is None or not all(int(theirs.get(fn, 0)) <= int(mine.get(fn, 0)) for fn in theirs):
             raise Refused(403, "cannot manage an account whose role exceeds your permissions")
-        key = "admin_min_aal" if (builtin or rbac.is_admin_permissions(theirs)) else "manager_min_aal"
-        try:
-            floor = int(pol_sess.get(key) or 1)
-        except (TypeError, ValueError):
-            floor = 1
-        if caller_aal < floor:
-            raise Refused(403, f"this needs a sign-in at assurance level {floor} ({key})")
+        target_admin = rbac.is_admin_permissions(theirs)
+        if not policy_eval.floor_ok(caller, "manage", pol, target_admin=target_admin):
+            raise Refused(403, _floor_refusal(pol, "admin_min_aal" if target_admin else "manager_min_aal"))
 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
@@ -2367,11 +2372,16 @@ _FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
     "enterprise_service_account_op": frozenset({"list"}),
     "enterprise_ldap_sync_op": frozenset({"accounts"}),
 }
+# jobs that change the installed software (system.updates RW); settings, other modules and report download are not
+# in the window
+_FRESH_PROOF_JOBS = frozenset({"update", "rollback"})
 
 
 def _needs_fresh_proof(op: str, req: dict) -> bool:
     if op in ("module", "mode", "apply"):
         return _drops_enterprise(op, req)
+    if op == "job" and req.get("name") in _FRESH_PROOF_JOBS:
+        return True
     if op == "job" and req.get("name") == "apply":
         return _drops_enterprise("apply", req)
     if op not in _FRESH_PROOF_OPS:
@@ -2678,9 +2688,16 @@ def _access(req: dict) -> None:
                 return
         if not isinstance(code, str) or not code.strip() or code.startswith(trusted.PREFIX):
             raise Refused(403, "dropping another session's seal needs the setup code", field="code")
+        # every seal, as session_seals_drop all: under multi-user login with the fallback off the code comes with the
+        # built-in administrator's sealed session
+        if req.get("all") is True and multiuser and not _pg_setup_code_fallback_effective(toggles):
+            if not _admin_session(ent_tok):
+                raise Refused(403, "dropping every seal needs the built-in administrator's session with the setup "
+                                   "code")
+            confirmed = True
         _check_code(code, req.get("client"))
         if multiuser:
-            _emit_code_used(op, req, "code_only")
+            _emit_code_used(op, req, "confirm" if confirmed else "code_only")
         return
     if op in (
         "enterprise_pkce_create_local",
@@ -3048,6 +3065,45 @@ def _caller_hides_admin_records(tx) -> bool:
     return bool(_pg_get_toggles(tx).get("rbac"))
 
 
+def _hub_list_filter(tx):
+    """What a caller the Hub lists hide admin records from (`_caller_hides_admin_records`) sees: `(target id, role
+    id, ownerless command-line key) -> bool`, or None when it sees every row. Accounts and keys whose role is not
+    admin-class, its own account, and every account it may manage by the rule of the writes (`ctx.may_manage` on
+    enterprise.users: RW, not the built-in administrator's, a subset of its role, at the floors of
+    `policy_eval.floor_ok`); never an account holding `administrator`."""
+    from .enterprise import rbac
+    from .enterprise.auth import policy_eval
+    if not _caller_hides_admin_records(tx):
+        return None
+    roles = {r.id: r for r in _repos().roles.list_roles(tx)}
+    caller_id = _CALLER.get("user_id") or ""
+    row = _CALLER.get("row")
+    rec = roles.get(_CALLER.get("role"))
+    mine = _role_effective_perms(rec) if rec is not None else {}
+    pol = _pg_load_policy(tx)
+    who = _row_principal(row) if row is not None else None
+
+    def visible(target_id: str, role_id: str, cli_key: bool = False) -> bool:
+        if caller_id and target_id == caller_id:
+            return True
+        if _is_builtin_administrator(role_id):
+            return False
+        trec = roles.get(role_id)
+        if trec is None:
+            return False
+        if not trec.admin_class:
+            return True
+        theirs = _role_effective_perms(trec)
+        return bool(
+            who is not None and not cli_key
+            and int(mine.get("enterprise.users", 0)) >= _RW
+            and all(int(lvl) <= int(mine.get(fn, 0)) for fn, lvl in theirs.items())
+            and policy_eval.floor_ok(who, "admin_function", pol)
+            and policy_eval.floor_ok(who, "manage", pol, target_admin=rbac.is_admin_permissions(theirs))
+        )
+    return visible
+
+
 def _disable_owned_service_accounts_helper(tx, user_id: str, username: str = "") -> None:
     sa_repo = _repos().service_accounts
     uname = username.strip().lower()
@@ -3081,24 +3137,19 @@ def _enterprise_get(req: dict) -> dict:
             people = bool(rrec is not None and int(_role_effective_perms(rrec).get("enterprise.users", 0)) >= _RO)
         else:
             people = True
-        hide_admin = bool(
-            people and rbac_on and isinstance(role, str) and role.strip() and not _is_builtin_administrator(role)
-        )
         if people:
+            visible = _hub_list_filter(tx)
             all_users = _repos().users.list_users(tx)
-            admin_uids = {
-                u.id for u in all_users
-                if u.admin_class or bool(role_map.get(u.role_id) and role_map[u.role_id].admin_class)
-            }
+            hidden = {u.id for u in all_users if visible is not None and not visible(u.id, u.role_id)}
             users_out = [
                 _user_rec_dict(u, mfa_enrolled=_pg_has_second_factor(u.id, tx=tx))
                 for u in all_users
-                if not (hide_admin and u.id in admin_uids)
+                if u.id not in hidden
             ]
             sessions_out = [
                 _session_rec_dict(s)
                 for s in _repos().sessions.list_sessions(tx)
-                if not (hide_admin and s.user_id in admin_uids)
+                if s.user_id not in hidden
             ]
         else:
             users_out = []
@@ -3177,6 +3228,9 @@ def _pg_save_policy(tx, norm_pol: dict, *, actor_type: str, actor_id: str, actor
         "auditor_min_aal": int(sess_cfg.get("auditor_min_aal") or 1),
         "sso_mfa_contexts": list((norm_pol.get("sso") or {}).get("mfa_contexts") or []),
         "step_up_directory_exempt": bool((norm_pol.get("step_up") or {}).get("directory_exempt", False)),
+        "step_up_service_accounts_exempt": bool(
+            (norm_pol.get("step_up") or {}).get("service_accounts_exempt", True)
+        ),
         "audit_keep_days": eff_keep,
     }
     source_settings: list[dict] = []
@@ -3399,9 +3453,9 @@ def _enterprise_user_op(req: dict) -> dict:
     if action == "list":
         with _store().read.helper() as tx:
             rows = _repos().users.list_users(tx)
-            if _caller_hides_admin_records(tx):
-                admin_roles = {r.id for r in _repos().roles.list_roles(tx) if r.admin_class}
-                rows = [u for u in rows if not u.admin_class and u.role_id not in admin_roles]
+            visible = _hub_list_filter(tx)
+            if visible is not None:
+                rows = [u for u in rows if visible(u.id, u.role_id)]
             return {"users": [_user_rec_dict(u, mfa_enrolled=_pg_has_second_factor(u.id, tx=tx)) for u in rows]}
     demo.stop()
     try:
@@ -3471,7 +3525,6 @@ def _enterprise_user_op(req: dict) -> dict:
             target = _resolve_enterprise_user_pg(req, tx=rtx)
             pol = _pg_load_policy(rtx)
             admins_local = _pg_admins_local_only(rtx)
-            active_admins = _repos().users.count_active_admins(rtx, local_only=admins_local)
             active_builtin = _repos().users.count_active_admins(rtx, local_only=admins_local, builtin_only=True)
             new_role_rec = _repos().roles.get_role(rtx, req["role"]) if req.get("role") is not None else None
 
@@ -3492,15 +3545,6 @@ def _enterprise_user_op(req: dict) -> dict:
                     code="admins_local_only",
                     field="role",
                 )
-            # Protect last active admin
-            losing_admin = (
-                target.active
-                and target.admin_class
-                and (not admins_local or target.source == "local")
-                and (active is False or (new_role_rec is not None and not new_role_rec.admin_class))
-            )
-            if losing_admin and active_admins <= 1 and (pol.get("toggles") or {}).get("multiuser_login"):
-                raise Refused(400, "cannot disable or demote the last active administrator")
             # the built-in-only ops need an active built-in administrator: the last one stays, whatever admin-class
             # custom roles are held (the root command line's create-admin makes another)
             losing_builtin = (
@@ -3542,14 +3586,6 @@ def _enterprise_user_op(req: dict) -> dict:
             return {"user": _user_rec_dict(rec, mfa_enrolled=has_2fa)}
 
         if action == "delete":
-            if (
-                target.active
-                and target.admin_class
-                and (not admins_local or target.source == "local")
-                and active_admins <= 1
-                and (pol.get("toggles") or {}).get("multiuser_login")
-            ):
-                raise Refused(400, "cannot delete the last active administrator")
             if (
                 target.active
                 and _is_builtin_administrator(target.role_id)
@@ -3790,9 +3826,10 @@ def _enterprise_service_account_op(req: dict) -> dict:
     if action == "list":
         with _store().read.helper() as tx:
             rows = _repos().service_accounts.list_accounts(tx)
-            if _caller_hides_admin_records(tx):
-                admin_roles = {r.id for r in _repos().roles.list_roles(tx) if r.admin_class}
-                rows = [a for a in rows if a.role_id not in admin_roles and a.role_id != "administrator"]
+            visible = _hub_list_filter(tx)
+            if visible is not None:
+                rows = [a for a in rows if visible(
+                    "", a.role_id, cli_key=not a.owner_id and str(a.created_by or "") == "cli")]
             return {"service_accounts": [_sa_rec_dict(a) for a in rows]}
     demo.stop()
     try:
@@ -4938,6 +4975,9 @@ def _enterprise_factor_revoke(req: dict) -> dict:
             for code_id in orphan_codes:
                 _repos().credentials.revoke_credential(tx, uid, code_id)
             _repos().sessions.clear_seals(tx, user_id=uid)
+            # the account's sessions go with the factor, in this transaction; one's own revoke keeps the session
+            # asking (the factors left still meet the policy: the last required one is refused above)
+            _delete_user_sessions_helper(tx, uid, except_session_id=row.session_id if is_self else None)
             tx.event(
                 "auth.factor_revoked",
                 {"type": "hub", "id": uid, "name": target.username},
@@ -5105,7 +5145,7 @@ def _enterprise_change_password(req: dict) -> dict:
                     new_aal=row.aal,
                     new_amr=row.amr,
                     new_phishing_resistant=row.phishing_resistant,
-                    auth_time=max(row.auth_time, _utc_now()),
+                    auth_time=row.auth_time,             # a password never moves the factor time
                     added_credential_ids=(new_pw_cred_id, *active_second),
                 )
         tx.event(
@@ -5584,7 +5624,12 @@ def _enterprise_ldap_sync_op(req: dict) -> dict:
                         and not (isinstance(groups, list) and all(isinstance(g, str) for g in groups)))):
                 raise Refused(400, "each change is {user_id, deactivate: true}, {user_id, reactivate: true} or "
                                    "{user_id, groups: [...]}", field="changes")
-        return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes)}
+        # a session's caller is the built-in administrator only by its role; the code (or a grant from it) is the
+        # administrator's credential
+        role = _CALLER.get("role")
+        caller_builtin = not role or _is_builtin_administrator(role)
+        return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes,
+                                                        caller_builtin=caller_builtin)}
     raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
 
 
