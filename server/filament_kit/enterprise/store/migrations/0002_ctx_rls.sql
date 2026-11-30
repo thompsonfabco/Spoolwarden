@@ -347,17 +347,19 @@ $$;
 -- ---------------------------------------------------------------- delegated administration (per target account)
 -- ctx._may_manage_p is internal like the other ctx._*_p helpers: never granted.
 
--- True for the built-in administrator (ctx._is_admin_p), or when the caller holds p_fn RW at manager_min_aal
--- (admin_min_aal when the target's role is administrator-class), the target's role is a subset of the caller's, and
--- the target does not hold the built-in administrator role. Never for a restricted context.
+-- Never for the caller's own account (whatever its role, the built-in administrator included) nor for a restricted
+-- context. Otherwise true for the built-in administrator (ctx._is_admin_p), or when the caller holds p_fn RW at
+-- manager_min_aal (admin_min_aal when the target's role is administrator-class), the target's role is a subset of the
+-- caller's, and the target does not hold the built-in administrator role.
 CREATE FUNCTION ctx._may_manage_p(p text[], p_user_id text, p_fn text) RETURNS boolean
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp AS $$
   WITH d AS (SELECT manager_min_aal, admin_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
   SELECT CASE
-    WHEN p IS NULL OR p[9] = '1' THEN false
+    WHEN p IS NULL OR p[9] = '1' OR p_user_id IS NULL THEN false
+    WHEN p[2] = 'user' AND p_user_id = p[3] THEN false
     WHEN ctx._is_admin_p(p) THEN true
-    WHEN p[2] NOT IN ('user', 'service_account') OR p_user_id IS NULL OR p_fn IS NULL THEN false
+    WHEN p[2] NOT IN ('user', 'service_account') OR p_fn IS NULL THEN false
     ELSE coalesce((
       SELECT u.role_id <> 'administrator'
              AND ctx._has_p(p, p_fn, 2::smallint)
@@ -386,23 +388,28 @@ SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Whether this context may disable service account p_id: the built-in administrator; or a holder of enterprise.users
--- RW whose role covers the key's role, unless the key is an ownerless command-line key.
+-- RW whose role covers the key's role, at admin_min_aal when the key's role is administrator-class, unless the key is
+-- an ownerless command-line key or holds the built-in administrator role (both the built-in administrator's alone).
 CREATE FUNCTION ctx.may_disable_service_account(p_id text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
-  WITH c AS (SELECT ctx._get() AS p)
+  WITH c AS (SELECT ctx._get() AS p),
+       d AS (SELECT admin_min_aal FROM policy.document ORDER BY version DESC LIMIT 1)
   SELECT CASE
     WHEN c.p IS NULL OR c.p[9] = '1' THEN false
     WHEN ctx._is_admin_p(c.p) THEN true
     WHEN c.p[2] NOT IN ('user', 'service_account') THEN false
     ELSE coalesce((
       SELECT NOT (s.owner_id IS NULL AND s.created_by = 'cli')
+             AND s.role_id <> 'administrator'
              AND ctx._has_p(c.p, 'enterprise.users', 2::smallint)
+             AND (NOT r.admin_class OR c.p[5]::smallint >= coalesce(d.admin_min_aal, 1::smallint))
              AND ctx.role_is_subset(s.role_id, c.p[4])
         FROM identity.service_account s
+        JOIN policy.role r ON r.id = s.role_id
        WHERE s.id = p_id), false)
   END
-  FROM c
+  FROM c LEFT JOIN d ON true
 $$;
 
 -- ---------------------------------------------------------------- second-factor rule & context openers

@@ -534,13 +534,13 @@ def test_a_managers_transaction_unlocks_a_non_administrator_it_manages_and_nothi
         lockout_repo.account_unlock(tx, vic["id"], [foreign])
     assert _left([foreign]) == {foreign}
 
-    # a built-in administrator target and a caller that manages nobody are refused (its own account is one it
-    # manages: the decision is per target account)
-    for caller_h, target_id in ((mgr_h, boss["id"]), (_token(vera), vic["id"])):
+    # an administrator target, the manager's own account, and a caller that manages nobody are refused
+    for caller_h, target_id in ((mgr_h, boss["id"]), (mgr_h, mgr["id"]), (_token(vera), vic["id"])):
         with pytest.raises(PermissionDenied):
             with get_store("service").write.user(caller_h) as (tx, _row):
                 users.clear_user_fails(target_id, tx=tx)
-    assert _left([users.lockout_key_for_account(boss["id"])]) == {users.lockout_key_for_account(boss["id"])}
+    assert _left([users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])]) == {
+        users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])}
 
 
 def test_a_managers_unlock_never_clears_a_name_key_another_account_shares_by_case(pg_role_conn):

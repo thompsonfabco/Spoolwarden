@@ -316,3 +316,75 @@ def test_sa_disable_carries_no_assurance_floor(pg_role_conn):
     svc = pg_role_conn("sw_service_w")
     assert _as(svc, w["d1"], "SELECT ctx.may_manage(%s, 'enterprise.users')", (w["peer"],))[1] is False   # floor 2
     assert _as(svc, w["d1"], "SELECT api.sa_disable(%s, 'test')", (sa_id,))[0] == ""
+
+
+def _sid(owner, presented: bytes) -> str:
+    with owner.transaction():
+        with owner.cursor() as cur:
+            cur.execute("SELECT id FROM auth.session WHERE token_hash = %s", (_sha256(presented),))
+            return cur.fetchone()[0]
+
+
+def test_one_session_revoke_follows_may_manage_and_ones_own_session_stays_revocable(pg_role_conn):
+    """Before: api.session_revoke let a role with enterprise.users READ delete a session of any account it could read,
+    whatever that account's role. Now another account's session needs ctx.may_manage (RW and the subset rule); one's
+    own session stays revocable."""
+    owner, w = _world(pg_role_conn)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            _seed_role(cur, "ro_mgr", {"spools.inventory": 2, "enterprise.users": 1})
+            w["ro"] = _seed_session(cur, _seed_user(cur, "ro_mgr", "ro_mgr"), aal=2)
+            peer_tok = _seed_session(cur, w["peer"])
+            wide_tok = _seed_session(cur, w["wide"])
+    revoke = "SELECT api.session_revoke(%s)"
+    svc = pg_role_conn("sw_service_w")
+    assert _as(svc, w["ro"], revoke, (_sid(owner, peer_tok),)) == ("", False)      # reading rights alone
+    assert _as(svc, w["d1"], revoke, (_sid(owner, wide_tok),)) == ("", False)      # not a subset
+    assert _as(svc, w["d1"], revoke, (_sid(owner, peer_tok),)) == ("", True)       # may manage
+    own = _sid(owner, w["d2"])
+    assert _as(svc, w["d1"], revoke, (own,)) == ("", True)                         # its own account's session
+    assert _as(svc, w["d1"], "SELECT api.session_revoke_user(%s, NULL)", (w["deleg"],))[0] == ""
+
+
+def test_may_manage_refuses_ones_own_account_for_every_role(pg_role_conn):
+    """Managing one's own account (password, factors, unlock, role, active) is refused for every role, the built-in
+    administrator included."""
+    owner, w = _world(pg_role_conn)
+    svc = pg_role_conn("sw_service_w")
+    q = "SELECT ctx.may_manage(%s, 'enterprise.users')"
+    assert _as(svc, w["d2"], q, (w["deleg"],)) == ("", False)
+    assert _as(svc, w["a2"], q, (w["admin"],)) == ("", False)
+    assert _as(svc, w["a2"], q, (w["peer"],)) == ("", True)
+    assert _as(svc, w["a2"], "SELECT api.account_unlock(%s, %s::text[])", (w["admin"], []))[0] == "42501"
+    assert _as(svc, w["a2"], "SELECT api.account_markers_clear(%s)", (w["admin"],))[0] == "42501"
+    assert _as(svc, w["d2"], "SELECT api.account_unlock(%s, %s::text[])", (w["deleg"], []))[0] == "42501"
+
+
+def test_sa_disable_keeps_administrator_keys_for_the_builtin_administrator_and_the_admin_floor(pg_role_conn):
+    """Before: a custom role holding every permission disabled a key with the built-in administrator role, and an
+    administrator-class key at aal 1 under admin_min_aal 2. Now a built-in administrator key is the built-in
+    administrator's alone, and an administrator-class key needs admin_min_aal."""
+    owner, w = _world(pg_role_conn)
+    future = datetime.now(timezone.utc) + timedelta(days=1)
+    with owner.transaction():
+        with owner.cursor() as cur:
+            cur.execute("INSERT INTO policy.role (id, name, builtin, device) VALUES ('allperm', 'All', false, false)")
+            cur.execute("INSERT INTO policy.role_grant (role_id, scope, name, level) "
+                        "SELECT 'allperm', scope, name, level FROM policy.role_grant WHERE role_id = 'administrator'")
+            uid = _seed_user(cur, "allp", "allperm")
+            all1 = _seed_session(cur, uid, aal=1)
+            all2 = _seed_session(cur, uid, aal=2)
+            ids = {}
+            for name, role in (("sa-admin", "administrator"), ("sa-adm-class", "peer_adm")):
+                cur.execute(
+                    "INSERT INTO identity.service_account (name, token_hash, role_id, owner_id, created_by, expires_at) "
+                    "VALUES (%s, %s, %s, %s, 'usr', %s) RETURNING id",
+                    (name, secrets.token_bytes(32), role, w["admin"], future),
+                )
+                ids[name] = cur.fetchone()[0]
+    svc = pg_role_conn("sw_service_w")
+    dis = "SELECT api.sa_disable(%s, 'test')"
+    assert _as(svc, all2, dis, (ids["sa-admin"],))[0] == "42501"
+    assert _as(svc, all1, dis, (ids["sa-adm-class"],))[0] == "42501"          # admin_min_aal is 2
+    assert _as(svc, all2, dis, (ids["sa-adm-class"],))[0] == ""
+    assert _as(svc, w["a2"], dis, (ids["sa-admin"],))[0] == ""

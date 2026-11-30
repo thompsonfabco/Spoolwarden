@@ -576,9 +576,10 @@ def test_foreign_context_and_returning_leak_guards(pg_store: Any, pg_role_conn: 
         with svc.write.user(tok_mgr) as (tx, _):
             with pytest.raises(Exception):
                 repos.sessions.revocation_note(tx, subject)
-    # Manager CAN revoke non-admin member B's session.
+    # A manager with enterprise.users READ only cannot revoke member B's session: a revocation needs RW and a role
+    # covering B's (ctx.may_manage).
     with svc.write.user(tok_mgr) as (tx, _):
-        assert repos.sessions.revoke(tx, sid_b) is True
+        assert repos.sessions.revoke(tx, sid_b) is False
 
     # Contextless sw_service_w calls to api.* are refused with 42501.
     conn = pg_role_conn("sw_service_w")
@@ -601,7 +602,7 @@ def test_foreign_context_and_returning_leak_guards(pg_store: Any, pg_role_conn: 
         assert sid_admin in live_ids
         assert sid_mgr in live_ids
         assert sid_a in live_ids
-        assert sid_b not in live_ids
+        assert sid_b in live_ids                       # the read-only manager's revoke was refused
 
 
 # the internal helpers that take the array ctx._get() verified (0002_ctx_rls.sql): a caller that could run them

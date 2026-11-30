@@ -513,16 +513,15 @@ BEGIN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
-  IF (SELECT ctx.is_admin()) OR (SELECT ctx.task()) = 'maintenance' THEN
+  -- one session: the built-in administrator or maintenance any; otherwise the account's own, or one of an account
+  -- the caller may manage (ctx.may_manage: enterprise.users RW and the subset rule), never on reading rights alone
+  IF coalesce((SELECT ctx.is_builtin_admin()) OR (SELECT ctx.task()) = 'maintenance', false) THEN
     DELETE FROM auth.session s WHERE s.id = p_session_id;
-  ELSIF (SELECT ctx.at_least('manager', 'enterprise.users')) THEN
-    DELETE FROM auth.session s
-     WHERE s.id = p_session_id
-       AND s.user_id IN (SELECT ctx.visible_users('enterprise.users'));
   ELSE
     DELETE FROM auth.session s
      WHERE s.id = p_session_id
-       AND s.user_id = (SELECT ctx.user_id());
+       AND (s.user_id = (SELECT ctx.user_id())
+            OR ctx.may_manage(s.user_id, 'enterprise.users'));
   END IF;
 
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -1316,6 +1315,11 @@ BEGIN
      OR cardinality(v_keys) > 16
      OR EXISTS (SELECT 1 FROM unnest(v_keys) k WHERE k IS NULL OR length(k) NOT BETWEEN 1 AND 300) THEN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+
+  -- never one's own account, the built-in administrator's included (ctx.may_manage refuses it too)
+  IF (SELECT ctx.kind()) = 'user' AND p_user_id = (SELECT ctx.user_id()) THEN
+    RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
   IF NOT v_admin THEN
