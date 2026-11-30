@@ -1,0 +1,127 @@
+# Security settings
+
+The Hub's safeguards are in one place: **Settings**, **Security** on the Hub page. The app (Android) adds a few rows of
+its own for that phone. Each safeguard that has a switch is on when the Hub is installed, and you can switch it off; the
+words under each switch say what off means. A few safeguards cost you nothing and have no switch; the section lists them
+under **Always on**, so you can see what protects the Hub without having to change anything.
+
+For the Hub page itself (its address, the setup code and trusted computers) see
+[The Hub page](user-guide.md#the-hub-page-v040).
+
+## On the Hub page
+
+**Settings**, **Security** comes right after **Network and addresses**. Saving a change asks for the setup code like
+the other settings, unless the computer is trusted. The security fields that used to be under **Network and addresses**
+and the **Web passphrase** group are now here; an old link to the Web passphrase opens **Security**.
+
+### Changes on the Hub page
+
+- **Trusted computers.** The same switch as on **Devices**. On, a browser where the setup code worked once can be
+  trusted and then needs no code for 90 days after its last use. Off forgets every trusted computer, and every change
+  needs the setup code. **See trusted computers** opens the list on **Devices**.
+- **A new setup code.** Made at a Terminal on the Hub with `sudo spoolwarden setup-code --new`. Trusted computers stay
+  trusted; add `--revoke-trusted` to forget them as well.
+
+### Who can reach the Hub
+
+- **Local network ranges.** The Hub page and the web app answer only these addresses. A change that would shut out the
+  computer you are using is refused, and the list cannot be empty or allow everyone.
+- **Names for this page.** Other names under which the Hub page may be opened. The Hub's own names and addresses always
+  work.
+- **Spoolman allowed ranges.** Spoolman has no sign-in, so only these addresses can reach it. Empty means your local
+  ranges.
+
+### Web app and remote access
+
+Shown when **Web access** or **Remote access** is on in **Features**.
+
+- **Allow printer changes from the public address.** Off (the default): the web app at the public address shows
+  printers but cannot add, change or forget them. At home it always can.
+- **Web passphrase.** Approves Claude's connector on the web access sign-in page. **Set passphrase** or **Replace
+  passphrase**; at least 12 characters.
+
+### Backups and updates
+
+- **Backups.** Says whether backups are encrypted, with a link to **Backups and restore**, where you set the backup
+  password. Without a password, backups are plain files that hold the setup code, the trusted computers and the Hub's
+  certificate key, so keep them somewhere only you can open.
+- **Automatic updates.** Says whether the Hub installs updates by itself, with a link to **Features**, where you
+  switch it.
+
+### When the Hub has Enterprise
+
+Sign-in, roles, two-step sign-in, certificates and the activity log are set in the **Enterprise** tab, which links back
+to **Security**. The rows that Enterprise decides show its value, marked **Set by Enterprise policy**, and cannot be
+changed in **Security**.
+
+## In the app (Android)
+
+These rows are kept on that phone only and need no setup code.
+
+- **Settings**, **Hub connection**, under **Security**, **This phone**: **Check the fingerprint when pairing by
+  address** (on). Pairing by address then shows the Hub's certificate fingerprint for you to compare first. Turning it
+  off asks first, and the row then shows that it needs a look.
+- **Settings**, **App updates**:
+  - **Look for app updates by itself** (on). The app looks once a day. Off: it looks only when you tap **Check for
+    updates**.
+  - **Use GitHub when the Hub can't answer** (on). Off: the app gets updates only from your Hub and never contacts
+    GitHub.
+
+## In the web app and at the Terminal
+
+The web app has no **Security** group yet. At a Terminal on the Hub, `sudo spoolwarden config` has **Names for this page**
+and **Allow printer changes from the public address**; `sudo spoolwarden setup-code`, `sudo spoolwarden backup password`
+and `sudo spoolwarden features` cover the setup code, the backup password and the Features.
+
+## Always on
+
+These have no switch: they cost you nothing in daily use, and turning them off would only open the Hub to others.
+
+- **Only requests from the Hub's own pages are accepted.** Without this check any web site you visit could make changes
+  on your Hub through your browser.
+- **Only the Hub's own names are answered.** It stops a web site from reaching the Hub page under a name of its own; add
+  your own names under **Names for this page** instead.
+- **Pages cannot be shown inside other sites.** The Hub's pages tell the browser not to frame them or keep them.
+- **Size limits on requests.** Ordinary use never comes near them; they stop a single request from filling the Hub.
+- **Three seconds between network tests.** It keeps the Hub page from being used to flood your printers or other
+  computers.
+- **Signed releases.** Updates, rollbacks and the installer use only releases signed with the Spoolwarden key. Off
+  would let a swapped release install, with nothing gained.
+- **Each app checks the Hub's certificate.** Phones, Slicer Sync, the Weigh Station and Tag Readers keep the Hub's
+  certificate from pairing and never trust a new one by themselves. Off would hand their access to whoever answers.
+- **Every device has its own key, with only the rights it needs.** Pairing, alerts and every app are built on these
+  keys; a Weigh Station key, for example, reaches only the Weigh Station's part of the Hub. Forget a device on
+  **Devices** to take its key away.
+- **Pairing codes are short-lived.** A pairing code works for 10 minutes and a pairing QR code once; both exist only
+  while you pair.
+- **A restore uses only the file you confirmed.** The Hub checks that the backup is still the one whose checksum it
+  showed you.
+- **Secrets are kept where only the system can read them.** The setup code, the trusted computers, keys and
+  passwords are readable by the Hub's own system account at most, and every setting in **Security** is written by the
+  Hub's protected helper, not by the Hub page itself.
+- **The Hub's services run with limited rights.** Each runs as its own account, with read-only system folders.
+- **Secrets are kept out of logs.** Codes, keys and passwords are never written to a log or put in an address.
+- **Changes are recorded.** Each change on the Hub page leaves a line in the system log with the address it came from.
+- **Only Claude can sign in to the connector.** The sign-in accepts only Claude's own addresses.
+- **The app keeps its key encrypted.** On the phone the Hub key is encrypted with the phone's own key store and left
+  out of phone backups.
+- **Uninstalling keeps your data.** Removing the data as well asks you to type `purge`.
+
+## Coming later
+
+These are planned for **Security**. Until then the Hub behaves as described above.
+
+- **Ask for the setup code before changes**, as a switch. Switching it off will ask for the code once; while it is off,
+  changes in **Security** need no code either. Switching it back on will offer a new setup code.
+- **Pause after wrong setup codes**: how many wrong codes before that device waits. Today it is 5 in 10 minutes.
+- **How long trusted computers stay trusted.** Today it is 90 days after the last use.
+- **Make a new setup code** on the Hub page. Today it is made at the Terminal.
+- **Forget paired devices not seen for** a number of days. Today a paired device stays paired until you forget it.
+- **Ask for the web passphrase when connecting a connector**, **Pause after wrong passphrases** and **Connector
+  sign-in lasts** (60 days today).
+- **Allow changes from the public address** for alert rules and Weigh Station voice as well as printers.
+- **Alerts to phones through push services** (Web Push) and **How often automatic updates look**. Today both are set in
+  the Hub's settings file.
+- **Answer only private network addresses** and **Announce the Hub on the network**. Today both are always on.
+- A read-only **Security** group in the web app, the **Security** settings in `sudo spoolwarden config`, and a
+  **Security** page of its own in the app (Android).
