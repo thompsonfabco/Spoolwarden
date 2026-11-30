@@ -22,6 +22,7 @@ import functools
 import hashlib
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -167,13 +168,16 @@ def _approval_error_key(exc: urllib.error.HTTPError) -> str:
 
 
 def _approval_session_status(token: str) -> tuple[bool, bool, str] | None:
-    """Read `(is_admin, restricted, user_id)` for an approval session via `sw_web_r` (`ctx.begin_user`)."""
-    from ..enterprise import store
+    """Read `(may_approve, restricted, user_id)` for an approval session via `sw_web_r` (`ctx.begin_user`).
+    `may_approve` is plain RBAC: the account's role holds `devices.paired` RW. The subset rule against the web unit's
+    device role is the Hub's (`hub_approver_ok`, the root helper's `enterprise_approver_check`), asked next."""
+    from ..enterprise import rbac, store
     token_hash = hashlib.sha256(token.encode("utf-8")).digest()
-    with store.get("web").read.user(token_hash) as (_tx, row):
+    with store.get("web").read.user(token_hash) as (tx, row):
         if row is None:
             return None
-        return bool(row.role_admin_class), bool(row.restrictions), row.user_id
+        may = rbac.allows(row.role_id, "devices.paired", rbac.RW, tx=tx)
+        return bool(may), bool(row.restrictions), row.user_id
 
 
 def hub_admin_approval(kit_factory, username: str, password: str, code: str, client: str = "") -> str | dict:
@@ -226,7 +230,12 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
         if not is_admin:
             return "signin_admin_not_admin"
         uid = uid or row_uid
-        return {"id": uid} if isinstance(uid, str) and uid else "signin_admin_wrong"
+        if not isinstance(uid, str) or not uid:
+            return "signin_admin_wrong"
+        # the whole approver rule (devices.paired RW and the subset of the web unit's role) is the Hub's to answer
+        if not hub_approver_ok(kit_factory, uid, time.time()):
+            return "signin_admin_not_admin"
+        return {"id": uid}
     except urllib.error.HTTPError as e:
         return _approval_error_key(e)
     except (urllib.error.URLError, OSError, ValueError):

@@ -1604,8 +1604,9 @@ def _pg_role_is_subset(sub_or_perms, sup_role_id: str) -> bool:
 def _is_builtin_administrator(role_id) -> bool:
     """The only predicate in this helper that grants access as an administrator: the immutable built-in
     `administrator` role. It gates what removes or replaces the Enterprise security boundary (restoring an Enterprise
-    dump, dropping Enterprise, security-critical toggles, policy sections and secrets, the break-glass-class ops with
-    a session, the setup-code grant's level, the subset rules on the caller's side, the web unit's approver check).
+    dump, dropping Enterprise, security-critical toggles and policy sections, key material, identity mapping, all
+    sessions, the administrator role itself, the break-glass-class ops with a session, the setup-code grant's level,
+    the subset rules on the caller's side). Connector approval is plain RBAC (`_connector_approver_role`).
     Admin-class (`role.admin_class`, rbac.is_admin_role: RW on any `system.*`, `enterprise.*` or `devices.paired`
     function) never grants access here; it only marks whom the stronger protections cover (MFA for admins,
     admins_local_only, the administrator lockout tiers, the step-up floors), and on a target it marks what only the
@@ -2038,6 +2039,38 @@ def _pending_restore_carries_enterprise_db(req: dict) -> bool:
         return True
 
 
+# Map ops that are the built-in administrator's whatever they are asked to do (key material, identity mapping, all
+# sessions). The break-glass-class ops (_BREAK_GLASS_OPS: keys, passphrase, restore pin/password/forget, trusted
+# computers) reach the same predicate through `_admin_session`. The SCIM token is set through enterprise_secret_set.
+# Everything not named here or in `_enterprise_requires_admin` is plain RBAC with the subset rules and the window
+# (delegated administration: users, roles, service accounts, MFA resets, enrolment codes, other users' factors,
+# per-user session drops, the LDAP sync pass, non-critical policy).
+_BUILTIN_ADMIN_OPS = frozenset({
+    "enterprise_secret_set", "enterprise_saml_sp_key",
+    "cert_upload", "cert_ca_bundle", "cert_csr", "cert_renew_self", "cert_acme_renew",
+    "backup_password_set", "backup_password_remove", "backup_open",
+    "enterprise_ldap_claim",
+    "enterprise_sessions_revoke_all",
+})
+
+
+def _touches_builtin_administrator_role(op: str, req: dict) -> bool:
+    """Creating an account with, assigning, or editing the built-in `administrator` role. A custom role holding
+    every permission passes the subset rule against `administrator`, so without this it could make anyone the
+    built-in administrator and route around every other gate."""
+    def _is_admin_role_id(val) -> bool:
+        return isinstance(val, str) and val.strip().lower() == "administrator"
+
+    action = req.get("action")
+    if op == "enterprise_user_op" and action in ("create", "update"):
+        return _is_admin_role_id(req.get("role"))
+    if op == "enterprise_service_account_op" and action == "create":
+        return _is_admin_role_id(req.get("role"))
+    if op == "enterprise_role_op" and action in ("create", "update", "delete"):
+        return _is_admin_role_id(req.get("id") if req.get("id") is not None else req.get("role_id"))
+    return False
+
+
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
     if op == "session_seals_drop" and req.get("all") is True:
         return True
@@ -2045,20 +2078,11 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
     # administrator only; a zip with no Enterprise dump keeps plain RBAC (system.backups RW)
     if op == "job" and req.get("name") == "restore":
         return _pending_restore_carries_enterprise_db(req)
-    if op in (
-        "enterprise_sessions_revoke_all",
-        "enterprise_ldap_sync_op",
-        "enterprise_secret_set",
-        "enterprise_saml_sp_key",
-        "enterprise_ldap_claim",
-        "cert_upload",
-        "cert_ca_bundle",
-        "cert_renew_self",
-        "cert_csr",
-        "cert_acme_renew",
-    ):
+    if op in _BUILTIN_ADMIN_OPS:
         return True
     if op in ("module", "mode", "apply") and _drops_enterprise(op, req):
+        return True
+    if _touches_builtin_administrator_role(op, req):
         return True
     if op != "enterprise_policy_set":
         return False
@@ -5258,8 +5282,21 @@ def _enterprise_approver_check(req: dict) -> dict:
     uid = _text(req, "user_id", 128, word=True)
     with _store().read.helper() as tx:
         rec = _repos().users.get_by_id(tx, uid)
-    ok = bool(rec is not None and rec.active and _is_builtin_administrator(rec.role_id))
+        pol = _pg_load_policy(tx)
+    ok = bool(rec is not None and rec.active and _connector_approver_role(rec.role_id, pol))
     return {"approver": ok}
+
+
+def _connector_approver_role(role_id: str, pol: dict) -> bool:
+    """Who may approve a connector grant: plain RBAC, `devices.paired` RW (the function that governs device-level
+    access), and the subset rule against what the grant will carry, the web unit's device role
+    (`devices.web_role`): the approver must hold every permission the connector will act with."""
+    web_role = str(((pol or {}).get("devices") or {}).get("web_role") or "").strip()
+    return bool(
+        isinstance(role_id, str) and role_id.strip() and web_role
+        and _pg_role_allows(role_id, "devices.paired", _RW)
+        and _pg_role_is_subset(web_role, role_id)
+    )
 
 
 _LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id",
