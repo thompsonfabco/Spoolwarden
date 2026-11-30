@@ -469,18 +469,24 @@ def test_the_phone_web_app_checks_the_routed_path_and_refuses_a_root_path_mismat
     assert _asgi_get(app, "/intake/api/hub", "/filament", tok) == 403          # the path is not under its root
 
 
-def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(monkeypatch):
+def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(sm, monkeypatch):
+    """A session whose user cannot be read never becomes a user: with the store down the read raises
+    StoreUnavailable (answered 503 ent_db_unavailable, never 401 and never a user)."""
     from filament_kit.enterprise.store import errors as store_errors
+    from filament_kit.web import mcp_tools
     from filament_kit.web.intake_app import IntakeApp
     op = users.create_user("op", "operator", password=OP_PW)
     tok = enterprise_seal.mint_test_session(op, kind="browser")[0]
     req = SimpleNamespace(cookies={sessions.SESSION_COOKIE: tok})
-    assert IntakeApp._session_user(req)["role"] == "operator"
+    ia = IntakeApp(mcp_tools.Tools(sm, kit_api=SimpleNamespace(), load_config=config.load), public_url=None,
+                   lan_cidrs=[], kit_api=SimpleNamespace())
+    assert ia._session_user(req)["role"] == "operator"
 
     def unavailable(*_a, **_kw):
         raise store_errors.StoreUnavailable("db down")
     monkeypatch.setattr("filament_kit.enterprise.store.get", unavailable)
-    assert IntakeApp._session_user(req) is None
+    with pytest.raises(store_errors.StoreUnavailable):
+        ia._session_user(req)
 
 
 # ---------- the setting: policy, setup page section, command line ----------
