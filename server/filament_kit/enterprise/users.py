@@ -1443,7 +1443,7 @@ def upsert_external_user(
 ) -> dict:
     """Create or update a JIT-provisioned external (LDAP/SAML/OIDC) user via PostgreSQL `api.user_upsert_federated`."""
     from . import store
-    from .store.errors import ConstraintViolation, PermissionDenied
+    from .store.errors import ConstraintViolation, PermissionDenied, translate_db_error
     from .store.repos import users as users_repo
 
     if source not in ("ldap", "saml", "oidc"):
@@ -1471,10 +1471,15 @@ def upsert_external_user(
                 email=clean_email,
                 groups=tuple(groups),
             )
-        except PermissionDenied as exc:
-            raise AuthError(str(exc), reason="disabled") from exc
-        except ConstraintViolation as exc:
-            raise UserError(str(exc)) from exc
+        except Exception as exc:
+            # the cursor raises the driver's own errors; translated here, not at the transaction's end, so an
+            # account conflict or a taken name is a UserError and a refused account an AuthError
+            err = translate_db_error(exc)
+            if isinstance(err, PermissionDenied):
+                raise AuthError(str(err), reason="disabled") from exc
+            if isinstance(err, ConstraintViolation):
+                raise UserError(str(err)) from exc
+            raise
         return {
             "id": res.user_id,
             "username": clean_user,
