@@ -1275,7 +1275,8 @@ _LDAP_BINDS: list[str] = []         # one entry per try the engine let through t
 
 
 def _ldap_admin(monkeypatch) -> tuple[dict, dict]:
-    pol = _toggles(ldap_sso=True)
+    # a directory administrator: admins_local_only off, as a new policy has it on
+    pol = _toggles(ldap_sso=True, admins_local_only=False)
     pol["ldap"].update({"url": "ldaps://dir.example.test", "base_dn": "dc=example,dc=test"})
     policy.save_policy(pol)
     admin = users.upsert_external_user("ldap", DN, "lalice", "operator")

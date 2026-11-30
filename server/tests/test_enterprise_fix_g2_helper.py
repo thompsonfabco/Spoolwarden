@@ -165,7 +165,7 @@ def test_f002_an_account_the_service_user_writes_gets_no_seal(pg_role_conn):
     import psycopg
 
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser()
+    _multiuser(admins_local_only=False)     # the SSO administrator below: off, as a new policy has it on
     with pg_role_conn("service_w") as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(
@@ -760,7 +760,7 @@ def test_n1d_dropping_every_seal_takes_no_unsealed_session():
     """Cycle 2 (F-113): an unsealed record (an SSO session, or one without a seal) never drops every seal;
     that needs the code with a sealed session, or the root command line."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser()
+    _multiuser(admins_local_only=False)     # the SSO administrator below: off, as a new policy has it on
     # an SSO administrator is made on the Hub: sign-in never provisions an administrator (storage design 4.3)
     ext = users.create_user("sso-admin", "administrator", source="oidc", external_id="https://idp.example|x")
     sso_tok, _ = enterprise_seal.mint_test_session(ext, kind="browser", auth_method="oidc", aal=1)

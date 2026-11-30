@@ -248,7 +248,8 @@ def test_f010_saml_user_session_not_enrol_required_and_console_enrol_refused():
 
 def test_f010_local_accounts_still_need_their_factor():
     """A local account's password sign-in still needs its factor: under mfa_enabled it has to enrol."""
-    _toggles(mfa_enabled=True, mfa_require_admins=True)
+    # a new policy keeps administrators local (admins_local_only on); the directory administrator below needs it off
+    _toggles(mfa_enabled=True, mfa_require_admins=True, admins_local_only=False)
     u = users.create_user("carol", "operator", password="Kx4-orchid-harbor-52")
     tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
     assert sessions.validate_session(tok)["mfa_enroll_required"] is True
@@ -1272,7 +1273,7 @@ def test_y1_kit_api_five_in_flight_from_one_address_never_refuse_a_clean_network
 
 def test_y1_ldap_five_in_flight_never_refuse_a_clean_network(api_app, monkeypatch):
     """The directory path: an LDAP administrator's right password from a clean network gets in past the queue."""
-    _ldap_on()
+    _ldap_on(admins_local_only=False)       # a directory administrator: off, as a new policy has it on
     pol = policy.load_policy()
     pol["ldap"]["jit_provision"] = False
     policy.save_policy(pol)
@@ -1440,7 +1441,7 @@ def test_d15_console_known_network_admin_goes_right_after_the_verification_in_pr
 
 
 def test_d15_ldap_known_network_admin_goes_right_after_the_verification_in_progress(api_app, monkeypatch):
-    _ldap_on()
+    _ldap_on(admins_local_only=False)       # a directory administrator: off, as a new policy has it on
     pol = policy.load_policy()
     pol["ldap"]["jit_provision"] = False
     policy.save_policy(pol)

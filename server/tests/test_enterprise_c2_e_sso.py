@@ -450,6 +450,9 @@ def test_f120_sign_in_id_names_the_directory(monkeypatch):
 
 def test_f120_hub_given_admin_role_does_not_follow_the_dn_to_another_directory():
     _ldap_on()
+    pol = policy.load_policy()
+    pol["toggles"]["admins_local_only"] = False     # a directory administrator: off, as a new policy has it on
+    policy.save_policy(pol)
     old, _ = _ldap_user()
     users.update_user(old["id"], role="administrator")
     other = {**LDAP_CFG, "url": "ldaps://new-dir.example.test"}
