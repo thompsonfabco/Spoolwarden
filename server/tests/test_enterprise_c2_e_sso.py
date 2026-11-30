@@ -1443,8 +1443,9 @@ def test_r3_b1_the_generic_secret_op_never_writes_the_ca_bundle():
         assert exc.value.status == 400 and "unknown enterprise secret" in exc.value.message
     assert not users.get_secret("ca_bundle") and users.get_secret("ldap_bind_pw") == "stored-bind-secret"
     setup_helper._enterprise_secret_set({"op": "enterprise_secret_set", "name": "scim_token", "value": "t-123"})
-    # the other names still go through; the SCIM token is kept only as its SHA-256 (storage design 3.3)
-    assert users.get_secret("scim_token") == hashlib.sha256(b"t-123").hexdigest()
+    # the other names still go through; the SCIM token is kept only as a hash of its SHA-256: the kit sends
+    # sha256(token) and the database stores sha256 of that, so a stored value cannot be presented (storage design 3.3)
+    assert users.get_secret("scim_token") == hashlib.sha256(hashlib.sha256(b"t-123").digest()).hexdigest()
 
 
 def test_r3_b2_directory_disabled_accounts_are_disabled_once_confirmed(monkeypatch):

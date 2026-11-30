@@ -301,11 +301,15 @@ def test_scim_patch_preserves_hub_or_admin_disabled_by(monkeypatch, prior_disabl
         disabled_by=prior_disabled_by,
     )
     recorded_updates: list[dict] = []
+    queued_events: list[tuple] = []
 
     class _FakeWrite:
         @contextmanager
         def helper(self):
-            yield SimpleNamespace(kind="helper", read_only=False)
+            # the helper transaction's interface SCIM uses: the change's audit event is queued in it (Tx.event)
+            yield SimpleNamespace(kind="helper", read_only=False,
+                                  event=lambda kind, subject, actor, data=None, **kw: queued_events.append(
+                                      (kind, dict(data or {}))))
 
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     monkeypatch.setattr(scim, "_helper_store", lambda what="SCIM": SimpleNamespace(write=_FakeWrite()))
@@ -345,6 +349,7 @@ def test_scim_patch_preserves_hub_or_admin_disabled_by(monkeypatch, prior_disabl
         {"schemas": [scim.SCIM_PATCH_SCHEMA], "Operations": [{"op": "replace", "value": {"active": False, "displayName": "Bob B"}}]},
     )
     assert recorded_updates and recorded_updates[-1]["disabled_by"] is None
+    assert [(k, d.get("action")) for k, d in queued_events] == [("enterprise.user_changed", "scim_updated")]
 
     # Re-activating via SCIM must be refused while disabled_by != "scim"
     with pytest.raises(scim.ScimError, match="disabled on the Hub"):
