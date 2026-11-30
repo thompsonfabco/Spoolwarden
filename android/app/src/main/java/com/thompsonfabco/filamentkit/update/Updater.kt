@@ -98,8 +98,9 @@ data class UpdateUi(
 const val SUPPORTED_API = 1
 
 /**
- * Checks the server for a newer APK when created and every [checkEveryMs] after; [install] downloads it to
- * [apkFile] and hands it to [installer]. A revoked token or a changed certificate goes to [onProblem] (the global
+ * Checks the server for a newer APK when created and every [checkEveryMs] after, while [autoCheck] says so (read
+ * before each of these checks, so the switch applies without a restart; "Check for updates" always checks);
+ * [install] downloads it to [apkFile] and hands it to [installer]. A revoked token or a changed certificate goes to [onProblem] (the global
  * pairing router); other failures never crash: a failed check just shows no banner. [words] puts a failure in words
  * for [UpdateUi.error].
  */
@@ -111,6 +112,8 @@ class Updater(
     private val onProblem: (Throwable) -> Unit,
     private val words: (UpdateFailure) -> String,
     private val checkEveryMs: Long = DAY_MS,
+    /** S-15 "Look for app updates by itself"; false: only [checkNow] checks. */
+    private val autoCheck: suspend () -> Boolean = { true },
 ) : ViewModel() {
     private val _state = MutableStateFlow(UpdateUi())
     val state: StateFlow<UpdateUi> = _state.asStateFlow()
@@ -122,7 +125,7 @@ class Updater(
     init {
         viewModelScope.launch {
             while (isActive) {
-                check()
+                if (autoCheck()) check()
                 delay(checkEveryMs)
             }
         }
@@ -134,10 +137,10 @@ class Updater(
         }
     }
 
-    /** Checks now (e.g. when the server becomes reachable again). */
+    /** Checks now (e.g. when the server becomes reachable again), unless the app is not to look by itself. */
     fun check() {
         if (checkJob?.isActive == true) return
-        checkJob = viewModelScope.launch { runCheck() }
+        checkJob = viewModelScope.launch { if (autoCheck()) runCheck() }
     }
 
     /** "Check for updates": like [check], and the screen shows "Checking…" and a failure of the check itself. */

@@ -14,6 +14,7 @@ import com.thompsonfabco.filamentkit.alerts.AlertsLauncher
 import com.thompsonfabco.filamentkit.alerts.AlertsStore
 import com.thompsonfabco.filamentkit.alerts.NotifyAction
 import com.thompsonfabco.filamentkit.ui.settings.VoiceModel
+import com.thompsonfabco.filamentkit.data.AppSecurityPrefs
 import com.thompsonfabco.filamentkit.data.Settings
 import com.thompsonfabco.filamentkit.drafts.Draft
 import com.thompsonfabco.filamentkit.drafts.DraftStore
@@ -22,12 +23,15 @@ import com.thompsonfabco.filamentkit.ui.add.AddFlows
 import com.thompsonfabco.filamentkit.ui.add.IntakeApi
 import com.thompsonfabco.filamentkit.net.Discovery
 import com.thompsonfabco.filamentkit.net.LocalNetwork
+import com.thompsonfabco.filamentkit.net.forgetHub
+import com.thompsonfabco.filamentkit.net.revokeOnHub
 import com.thompsonfabco.filamentkit.ui.theme.Appearance
 import com.thompsonfabco.filamentkit.ui.theme.Look
 import com.thompsonfabco.filamentkit.ui.spool.LoadGate
 import com.thompsonfabco.filamentkit.update.ApkInstaller
 import com.thompsonfabco.filamentkit.update.FallbackUpdateSource
 import com.thompsonfabco.filamentkit.update.GitHubUpdateSource
+import com.thompsonfabco.filamentkit.update.HubOrGitHubSource
 import com.thompsonfabco.filamentkit.update.UpdateSource
 import com.thompsonfabco.filamentkit.update.Updater
 import java.io.File
@@ -73,21 +77,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val updaterStore = ViewModelStore()
 
-    /** The update checker: tries the paired Hub first and falls back to GitHub Releases. */
+    /** This phone's own security rows: the two update switches (Settings > Updates). */
+    val appSecurity = AppSecurityPrefs.create(app)
+
+    /**
+     * The update checker: tries the paired Hub first and falls back to GitHub Releases while "Use GitHub when the Hub
+     * can't answer" is on; checks by itself while "Look for app updates by itself" is on. Both are read at each check.
+     */
     val updater: Updater = ViewModelProvider(
         updaterStore,
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T = Updater(
-                source = FallbackUpdateSource(
+                source = HubOrGitHubSource(
                     hub = { session.api.value?.let(UpdateSource::of) },
-                    github = GitHubUpdateSource(),
+                    withGitHub = FallbackUpdateSource(
+                        hub = { session.api.value?.let(UpdateSource::of) },
+                        github = GitHubUpdateSource(),
+                    ),
+                    useGitHub = appSecurity::usesGitHub,
                 ),
                 installer = ApkInstaller(app),
                 currentVersion = BuildConfig.VERSION_CODE,
                 apkFile = File(app.cacheDir, "updates/filament-kit.apk"),
                 onProblem = router::report,
                 words = { app.getString(it.text) },
+                autoCheck = appSecurity::checksByItself,
             ) as T
         },
     )[Updater::class.java]
@@ -251,16 +266,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Settings → Forget server. */
+    /** Settings → Updates → the two switches; the next check reads them. */
+    fun setUpdateCheck(on: Boolean) {
+        viewModelScope.launch { appSecurity.setUpdateCheck(on) }
+    }
+
+    fun setUpdateGitHub(on: Boolean) {
+        viewModelScope.launch { appSecurity.setUpdateGitHub(on) }
+    }
+
+    /** Settings → Forget server: the Hub revokes this phone's token first (best effort), then this phone forgets it. */
     fun forget(then: () -> Unit) {
         viewModelScope.launch {
-            // nothing of the old Hub stays: the watching service stops with it
-            alertsStore.setOn(false)
-            AlertsLauncher.stop(getApplication())
-            alerts.clear()
-            settings.clear()
-            router.clear()
-            then()
+            forgetHub(
+                revoke = { session.api.value?.let { revokeOnHub(it, session.baseUrl()) } },
+                clearLocal = {
+                    // nothing of the old Hub stays: the watching service stops with it
+                    alertsStore.setOn(false)
+                    AlertsLauncher.stop(getApplication())
+                    alerts.clear()
+                    settings.clear()
+                    router.clear()
+                    then()
+                },
+            )
         }
     }
 }

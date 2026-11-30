@@ -1,0 +1,2 @@
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HubUnpair.kt | api | not text: a route segment of DELETE api/pair (Forget Hub revokes the token)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HubUnpair.kt | pair | not text: a route segment of DELETE api/pair (Forget Hub revokes the token)

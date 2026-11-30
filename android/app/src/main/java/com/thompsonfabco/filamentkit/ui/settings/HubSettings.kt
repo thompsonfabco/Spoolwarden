@@ -99,6 +99,7 @@ internal fun HubSettings(
             SwButton(stringResource(R.string.common_pair_again), onPairAgain, Modifier.fillMaxWidth())
         }
         GroupTitle(stringResource(R.string.settings_hub_security_title))
+        ThisPhoneCaption()
         FingerprintCheckRow(
             on = fingerprintCheckOn(skipFingerprintCheck),
             onChange = { on -> if (needsSkipConfirmation(on)) confirmSkip = true else onSkipFingerprintCheck(false) },
