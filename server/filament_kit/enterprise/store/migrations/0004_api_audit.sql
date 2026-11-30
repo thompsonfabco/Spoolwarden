@@ -181,20 +181,22 @@ BEGIN
       v_act_type, v_act_id, v_act_name,
       v_names, v_values
     )
+    -- set from the function's own values, not EXCLUDED: reading EXCLUDED.<col> needs SELECT on <col>, and
+    -- sw_api holds SELECT on audit.condition(key) only (the conflict target and the DELETE below)
     ON CONFLICT (key) DO UPDATE SET
-      state = EXCLUDED.state,
-      event_id = EXCLUDED.event_id,
-      event_at = EXCLUDED.event_at,
-      event_kind = EXCLUDED.event_kind,
-      event_severity = EXCLUDED.event_severity,
-      subject_type = EXCLUDED.subject_type,
-      subject_id = EXCLUDED.subject_id,
-      subject_name = EXCLUDED.subject_name,
-      actor_type = EXCLUDED.actor_type,
-      actor_id = EXCLUDED.actor_id,
-      actor_name = EXCLUDED.actor_name,
-      value_names = EXCLUDED.value_names,
-      value_values = EXCLUDED.value_values;
+      state = 'raised',
+      event_id = nid,
+      event_at = v_at,
+      event_kind = p_kind,
+      event_severity = p_severity,
+      subject_type = v_subj_type,
+      subject_id = v_subj_id,
+      subject_name = v_subj_name,
+      actor_type = v_act_type,
+      actor_id = v_act_id,
+      actor_name = v_act_name,
+      value_names = v_names,
+      value_values = v_values;
   ELSIF v_cond_state = 'cleared' THEN
     DELETE FROM audit.condition WHERE key = v_cond_key;
   END IF;

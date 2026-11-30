@@ -152,7 +152,14 @@ def env(monkeypatch):
     monkeypatch.setattr(sessions_repo, "list_sessions", rec("list_sessions", []))
     monkeypatch.setattr(lockout_repo, "marker_delete_prefix", rec("marker_delete_prefix", 0))
     monkeypatch.setattr(ops_repo, "note_set", rec("note_set", None))
+    # the LDAP sync's snapshot note goes through the ops repository in the caller's tx
+    monkeypatch.setattr(ops_repo, "ldap_snapshot_get", rec("ldap_snapshot_get", None))
+    monkeypatch.setattr(ops_repo, "ldap_snapshot_put", rec("ldap_snapshot_put", None))
+    monkeypatch.setattr(ops_repo, "ldap_snapshot_clear", rec("ldap_snapshot_clear", None))
 
+    # the events themselves go nowhere: a sink an earlier test in this worker left in force (a StoreSink) would
+    # open its own maintenance handle on the fake store, which is not the change under test
+    monkeypatch.setattr(event_sink, "_sink", event_sink.NullSink())
     real_emit = event_sink.emit
 
     def record_emit(kind, subject, data=None, **kw):

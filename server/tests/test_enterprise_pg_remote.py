@@ -8,6 +8,7 @@ import socket
 import subprocess
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -672,7 +673,7 @@ def _query_live_role_attrs(conn: Any, process_key: str) -> dict[str, Any]:
     }
 
 
-def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: Path) -> None:
+def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: Path, request: Any) -> None:
     """Spin up a real TLS PostgreSQL 16+ cluster, run render_dba_script, verify cert & SCRAM, then drop."""
     import psycopg
     from psycopg import sql
@@ -681,8 +682,13 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
     is_windows = sys.platform.startswith("win")
     data_root = fk_pg.pg_data_root("tls", tmp_path)
     data_dir = data_root / "pgdata"
-    sock_dir = tmp_path / "sock"
-    sock_dir.mkdir(mode=0o700)
+    if is_windows:
+        sock_dir = tmp_path / "sock"
+        sock_dir.mkdir(mode=0o700)
+    else:
+        # not below tmp_path: <sock_dir>/.s.PGSQL.<port> must stay under the 108-byte Unix socket path limit
+        sock_dir = Path(tempfile.mkdtemp(prefix="fktls-"))
+        request.addfinalizer(lambda: shutil.rmtree(sock_dir, ignore_errors=True))
     os.chmod(sock_dir, 0o700)
     # Windows has no Unix socket directory: the superuser connects over loopback TCP there
     admin_host = "127.0.0.1" if is_windows else str(sock_dir)
@@ -718,9 +724,10 @@ def test_tls_cluster_dba_script_cert_scram_and_drop(pg_cluster: Any, tmp_path: P
         f"reserved_connections = 4\n"
         f"password_encryption = 'scram-sha-256'\n"
         f"ssl = on\n"
-        f"ssl_ca_file = '{pki['ca']}'\n"
-        f"ssl_cert_file = '{pki['server_crt']}'\n"
-        f"ssl_key_file = '{pki['server_key']}'\n"
+        # forward slashes: postgresql.conf reads a backslash in a quoted value as an escape (C:\Users -> C:Users)
+        f"ssl_ca_file = '{Path(pki['ca']).as_posix()}'\n"
+        f"ssl_cert_file = '{Path(pki['server_crt']).as_posix()}'\n"
+        f"ssl_key_file = '{Path(pki['server_key']).as_posix()}'\n"
         f"ssl_min_protocol_version = 'TLSv1.3'\n"
         f"fsync = off\n"
         f"synchronous_commit = off\n"

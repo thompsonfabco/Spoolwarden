@@ -127,6 +127,16 @@ USAGE_MANIFEST_FRAGMENT = """
 """
 
 
+# a seal binds the session's own token hash, account, amr and idle/absolute limits (0001_base.sql auth.session_seal),
+# as repos.sessions.mint_local writes it; one credential, AAL 2
+_SEAL_SQL = (
+    "INSERT INTO auth.session_seal "
+    "(session_id, token_hash, user_id, factor_count, aal, amr, idle_s, expires_at) "
+    "SELECT s.id, s.token_hash, s.user_id, 1, 2, s.amr, s.idle_s, s.abs_expires_at "
+    "FROM auth.session s WHERE s.id = %s"
+)
+
+
 def _snapshot_catalogue(conn, *, exclude_schemas: set[str] = frozenset(), exclude_tables: set[tuple[str, str]] = frozenset(), exclude_funcs: set[tuple[str, str]] = frozenset()) -> bytes:
     """Capture a deterministic byte snapshot of existing PostgreSQL catalogue objects."""
     parts: list[str] = []
@@ -317,10 +327,7 @@ def test_extensibility_webauthn_example_and_r5_01_passwordless_seal(env, monkeyp
             "2::smallint, true, now(), '', '127.0.0.1'::inet, 'pytest', '', '', '')",
             (uid, hash_ok),
         ).fetchone()[0]
-        hw.execute(
-            "INSERT INTO auth.session_seal (session_id, aal, factor_count) VALUES (%s, 2, 1)",
-            (sid_ok,),
-        )
+        hw.execute(_SEAL_SQL, (sid_ok,))
         hw.execute(
             "INSERT INTO auth.seal_credential (session_id, credential_id) VALUES (%s, %s)",
             (sid_ok, pk_cred_id),
@@ -334,10 +341,7 @@ def test_extensibility_webauthn_example_and_r5_01_passwordless_seal(env, monkeyp
             "2::smallint, false, now(), '', '127.0.0.1'::inet, 'pytest', '', '', '')",
             (uid, hash_bad),
         ).fetchone()[0]
-        hw.execute(
-            "INSERT INTO auth.session_seal (session_id, aal, factor_count) VALUES (%s, 2, 1)",
-            (sid_bad,),
-        )
+        hw.execute(_SEAL_SQL, (sid_bad,))
         hw.execute(
             "INSERT INTO auth.seal_credential (session_id, credential_id) VALUES (%s, %s)",
             (sid_bad, pw_cred_id),
@@ -423,8 +427,9 @@ def test_extensibility_usage_spool_checkout_catalogue_backup_restore_drill_and_p
     # Record a checkout through api.spool_checkout_record as sw_service_w
     with pg_role_conn("sw_service_w") as sw:
         sw.execute("SELECT * FROM ctx.begin_user(%s)", (tok_hash,))
+        # typed placeholders: psycopg sends 250.5 as double precision, which has no implicit cast to numeric
         sco_id = sw.execute(
-            "SELECT api.spool_checkout_record(%s, %s, %s)",
+            "SELECT api.spool_checkout_record(%s::integer, %s::text, %s::numeric)",
             (42, "Rack A-2", 250.5),
         ).fetchone()[0]
         assert sco_id.startswith("sco_")

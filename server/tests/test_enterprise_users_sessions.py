@@ -141,6 +141,16 @@ def test_last_active_admin_guard_on_update_and_delete():
 # ---------------------------------------------------------------------------
 
 
+def _age_session(pg_role_conn, statement: str, params: tuple) -> None:
+    """Move a session's absolute expiry for a test. The session guard trigger keeps abs_expires_at immutable for
+    every database role (that is what it is for), so the test clock runs as the superuser with triggers off for
+    this one transaction."""
+    with pg_role_conn("postgres") as conn:
+        conn.execute("SET LOCAL session_replication_role = replica")
+        conn.execute(statement, params)
+        conn.commit()
+
+
 def test_browser_session_idle_and_absolute_expiry(pg_role_conn):
     u = users.create_user("dana", "operator", password="strong-secret-123!")
     tok, sess = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
@@ -173,13 +183,12 @@ def test_browser_session_absolute_cap(pg_role_conn):
     tok, sess = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
 
     # Even if idle expires_at is in the future, passing abs_expires_at expires the session
-    with pg_role_conn("sw_owner") as conn:
-        conn.execute(
-            "UPDATE auth.session SET abs_expires_at = now() - interval '1 second', "
-            "expires_at = now() + interval '1 hour' WHERE id = %s",
-            (sess["id"],),
-        )
-        conn.commit()
+    _age_session(
+        pg_role_conn,
+        "UPDATE auth.session SET abs_expires_at = now() - interval '1 second', "
+        "expires_at = now() + interval '1 hour' WHERE id = %s",
+        (sess["id"],),
+    )
     assert sessions.validate_session(tok) is None
 
 
@@ -224,7 +233,7 @@ def test_client_session_30d_sliding_and_revocation(pg_role_conn):
 
 def test_pkce_s256_exchange_replay_wrong_verifier_and_expiry(pg_role_conn):
     u = users.create_user("hana", "operator", password="strong-secret-123!")
-    verifier = "verifier-secret-string-for-pkce-s256"
+    verifier = "verifier-secret-string-for-pkce-s256-012345"
     challenge = _s256(verifier)
     ctx = ClientContext(kind="client", surface="pkce", client_type="android", client_ip="127.0.0.1")
 
@@ -269,9 +278,12 @@ def test_api_info_enterprise_block_on_and_off(sm):
     c = TestClient(create_app(sm=sm))
     r = c.get("/api/info")
     assert r.status_code == 200
+    # the admins_local_only setting (revision 5 §5.6) is published with Enterprise on, so a client can tell an
+    # administrator to sign in with a local account; the block with Enterprise off is unchanged
     assert r.json()["enterprise"] == {
         "enabled": True,
         "login_required": False,
+        "admins_local_only": False,
         "methods": ["local"],
     }
 
@@ -335,7 +347,7 @@ def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
     assert expired.json()["code"] == "session_expired"
 
     # /api/auth/exchange with PKCE S256
-    verifier = "client-pkce-verifier-1234567890"
+    verifier = "client-pkce-verifier-1234567890-0123456789a"
     code = enterprise_seal.create_test_pkce_code(op, "android", _s256(verifier), "spoolwarden://cb")
     ex = c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier})
     assert ex.status_code == 200, ex.text
@@ -380,7 +392,7 @@ def test_setup_page_and_enterprise_tab_auth_routes():
     assert me.json()["user"]["username"] == "web_admin"
 
     # /auth/client-login asks first (F-031): its consent page's same-origin POST redirects with the PKCE code
-    verifier = "setup-pkce-verifier-1234567890"
+    verifier = "setup-pkce-verifier-1234567890-0123456789ab"
     ask = c.get(
         "/auth/client-login",
         params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier), "state": "xyz"},
@@ -471,24 +483,22 @@ def test_client_abs_s_cap_max_sessions_and_revoke_all(pg_role_conn):
     assert s1["abs_expires_at"] >= s1["expires_at"]
 
     # Touching caps sliding extension at abs_expires_at
-    with pg_role_conn("sw_owner") as conn:
-        conn.execute(
-            "UPDATE auth.session SET expires_at = now() + interval '100 seconds', "
-            "abs_expires_at = now() + interval '500 seconds' WHERE id = %s",
-            (s1["id"],),
-        )
-        conn.commit()
+    _age_session(
+        pg_role_conn,
+        "UPDATE auth.session SET expires_at = now() + interval '100 seconds', "
+        "abs_expires_at = now() + interval '500 seconds' WHERE id = %s",
+        (s1["id"],),
+    )
     v1 = sessions.validate_session(tok1, touch=True)
     assert v1 is not None
     assert v1["expires_at"] <= v1["abs_expires_at"] + 1.0
 
     # Past abs_expires_at -> expired
-    with pg_role_conn("sw_owner") as conn:
-        conn.execute(
-            "UPDATE auth.session SET abs_expires_at = now() - interval '1 second' WHERE id = %s",
-            (s1["id"],),
-        )
-        conn.commit()
+    _age_session(
+        pg_role_conn,
+        "UPDATE auth.session SET abs_expires_at = now() - interval '1 second' WHERE id = %s",
+        (s1["id"],),
+    )
     assert sessions.validate_session(tok1) is None
 
     # max_sessions_per_user = 2 evicts oldest in auth.session_mint

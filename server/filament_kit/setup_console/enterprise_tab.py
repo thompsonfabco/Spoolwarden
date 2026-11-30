@@ -108,14 +108,20 @@ def _db_unavailable_text() -> str:
     )
 
 
-def _store_sso_ui_meta(key: str, meta: dict, ttl_s: float = 600.0) -> None:
+def _store_sso_ui_meta(key: str, meta: dict, ttl_s: float = 600.0, *, client: str = "") -> None:
+    """Keep a pending SSO sign-in's page state. A full table drops the oldest entry of the client holding the most
+    (`pending_cap.pending_victim`), so a flood from many addresses costs the flooders their own, never a newcomer's."""
     now = time.time()
     with _SSO_UI_LOCK:
         for k in [k for k, v in _SSO_UI_META.items() if v.get("exp", 0) <= now]:
             del _SSO_UI_META[k]
         while len(_SSO_UI_META) >= _MAX_PENDING_STATES:
-            del _SSO_UI_META[next(iter(_SSO_UI_META))]
-        _SSO_UI_META[key] = {**meta, "exp": now + ttl_s}
+            aged = [(float(v.get("exp", 0)), k, str(v.get("_client") or "")) for k, v in _SSO_UI_META.items()]
+            victim = pending_cap.pending_victim(aged, client)
+            if victim is None:      # the caller alone holds the most: it pays with its own oldest
+                victim = min((a for a in aged if a[2] == client), default=min(aged))[1]
+            del _SSO_UI_META[victim]
+        _SSO_UI_META[key] = {**meta, "exp": now + ttl_s, "_client": client}
 
 
 def _pop_sso_ui_meta(key: str) -> dict:
@@ -2174,7 +2180,10 @@ def _auth_endpoints(page) -> list[tuple]:
             hdrs = {"Cache-Control": "no-store"}
             if outcome.retry_after_s > 0:
                 hdrs["Retry-After"] = str(max(1, int(outcome.retry_after_s)))
-            return JSONResponse({"error": msg, "code": code}, status, headers=hdrs)
+            # a 401 is one uniform answer (a wrong name, a wrong password and a locked account read the same): its
+            # reason code stays in the audit event, never in the body
+            body = {"error": msg} if status == 401 else {"error": msg, "code": code}
+            return JSONResponse(body, status, headers=hdrs)
 
         if state == "CHALLENGE":
             ch = outcome.challenge
@@ -2632,7 +2641,8 @@ def _auth_endpoints(page) -> list[tuple]:
         if not url:
             raise Refused(400, "SAML sign-in could not start")
         cookie_val = outcome.pending_ref or str(ch_data.get("request_id") or "")
-        _store_sso_ui_meta(cookie_val, {"next_path": next_path, "pkce": pkce_params, "request_id": ch_data.get("request_id", "")})
+        _store_sso_ui_meta(cookie_val, {"next_path": next_path, "pkce": pkce_params, "request_id": ch_data.get("request_id", "")},
+                           client=page._client_key(request))
         resp = RedirectResponse(url, status_code=302)
         resp.set_cookie(
             _SSO_NONCE_COOKIE,
@@ -2890,8 +2900,7 @@ def _auth_endpoints(page) -> list[tuple]:
                 surface="hub",
                 client_type=(pkce_params["client_type"] if pkce_params else "hub"),
             )
-            provider_id = "totp" if code else "recovery"
-            proof = {"code": code} if code else {"recovery_code": recovery_code}
+            provider_id, proof = signin.legacy_mfa_step(code, recovery_code)
             return signin.continue_step(mfa_token, provider_id, proof, ctx)
 
         outcome = await anyio.to_thread.run_sync(_run)
@@ -2987,6 +2996,9 @@ def _auth_endpoints(page) -> list[tuple]:
             )
 
         outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state == "REFUSED" and outcome.error_ref and int(outcome.http_status or 0) not in (429, 503):
+            # F-057: a fixed message and the reference of the log line that holds the provider's detail
+            raise Refused(400, "OIDC sign-in could not start", ref=outcome.error_ref)
         if outcome.state == "REFUSED":
             return _format_hub_outcome(request, outcome)
         ch_data = dict(outcome.challenge.data) if outcome.challenge is not None else {}
@@ -2999,7 +3011,7 @@ def _auth_endpoints(page) -> list[tuple]:
             "next_path": next_path,
             "pkce": pkce_params,
             "oidc_redirect": str(ch_data.get("redirect_uri") or default_oidc_redirect),
-        })
+        }, client=page._client_key(request))
         resp = RedirectResponse(url, status_code=302)
         resp.set_cookie(
             _SSO_NONCE_COOKIE,
@@ -3038,6 +3050,8 @@ def _auth_endpoints(page) -> list[tuple]:
             )
 
         outcome = await anyio.to_thread.run_sync(_run)
+        if outcome.state == "REFUSED" and outcome.error_ref and int(outcome.http_status or 0) not in (429, 503):
+            raise Refused(401, "OIDC authentication failed", ref=outcome.error_ref)      # F-057, as at the start
         if outcome.state in ("COMPLETE", "RESTRICTED"):
             u = _outcome_user_dict(outcome)
             page.audit(request, f"user {u.get('username') or 'oidc'} signed in via OIDC")

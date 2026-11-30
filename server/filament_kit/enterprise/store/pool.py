@@ -404,13 +404,30 @@ class _PooledConnector:
 
     def open(self) -> SelfCheckInfo:
         check_restore_pending_file()
-        _psycopg, psycopg_pool = _import_psycopg()
+        psycopg, psycopg_pool = _import_psycopg()
         dsn = conninfo.build_conninfo(self._cfg, self._role_key)
         kwargs = conninfo.build_connect_kwargs(
             self._cfg,
             self._role_key,
             prepare_threshold=self._prepare_threshold,
         )
+        # the start-up self-check runs first on a connection of its own: inside the pool a failing `configure` only
+        # counts as a failed connection attempt, so the caller would get a PoolTimeout in place of the reason
+        # (restore pending, wrong role, incompatible schema)
+        try:
+            first = psycopg.connect(dsn, **kwargs)
+        except Exception as exc:
+            translated = translate_db_error(exc)
+            if translated is not None:
+                raise translated from exc
+            raise StoreUnavailable(str(exc), reason="connect_failed") from exc
+        try:
+            run_self_check(first, self._cfg, self._role_key)
+        finally:
+            try:
+                first.close()
+            except Exception:
+                pass
         pool = psycopg_pool.ConnectionPool(
             conninfo=dsn,
             kwargs=kwargs,

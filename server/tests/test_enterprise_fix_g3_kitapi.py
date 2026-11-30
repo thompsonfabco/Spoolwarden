@@ -23,6 +23,7 @@ from filament_kit import api, cli, config, modules, pairing, setup_helper
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
 from filament_kit.enterprise.auth import helper_client
+from filament_kit.enterprise.store.errors import ConstraintViolation
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import slots
 from filament_kit.web.slots import CLI_DEVICE, INTAKE_DEVICE
@@ -133,17 +134,25 @@ def test_an_allowed_legacy_device_gets_the_policy_role_least_by_default(sm):
     assert c.patch("/api/spools/1", headers=_h(dev), json={"remaining_weight": 500}).status_code == 403
 
 
-def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(sm):
+def test_an_allowed_legacy_device_with_an_admin_role_meets_the_admin_allow_list(sm, monkeypatch):
+    """No device kind may hold an administrator-class role (policy.NO_ADMIN_DEVICE_ROLE_KEYS, all seven): the store
+    refuses legacy_role=administrator (policy.device_role_not_admin), and a legacy device whose role reads
+    administrator-class anyway is refused at use, before the allow-list."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     dev = _device()
     _toggles(multiuser_login=True, allow_legacy_device_tokens=True)
-    _device_roles(legacy_role="administrator")
+    with pytest.raises(ConstraintViolation, match="device role cannot be administrator-class"):
+        _device_roles(legacy_role="administrator")
+    assert policy.load_policy()["devices"]["legacy_role"] != "administrator"
     pol = policy.load_policy()
     pol["network"]["admin_allowlist"] = ["10.99.0.0/16"]
     policy.save_policy(pol)
+    held = policy.load_policy()["devices"]["legacy_role"]
+    real = rbac.is_admin_role
+    monkeypatch.setattr(rbac, "is_admin_role", lambda rid, **kw: rid == held or real(rid, **kw))
     c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     r = c.get("/api/spools", headers=_h(dev))
-    assert r.status_code == 403 and r.json()["error"] == "admin_ip_denied", r.text
+    assert r.status_code == 403 and r.json()["error"] == "forbidden", r.text
 
 
 def test_rbac_alone_checks_a_paired_phone_against_its_role(sm):
@@ -246,6 +255,8 @@ def test_module_off_devices_never_reach_the_role_decision(sm, monkeypatch):
 
 PUBLIC = {("GET", "/api/info"), ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
           ("POST", "/api/auth/mfa/verify"),             # the second step of a login: no session yet
+          # the one sign-in engine's generic steps (any registered provider): login and mfa/verify for every factor
+          ("POST", "/api/auth/factor/begin"), ("POST", "/api/auth/factor/verify"),
           ("POST", "/api/station/pair-request"), ("GET", "/api/station/pair-request/{request_id}"),
           ("POST", "/api/station/pair-request/{request_id}/reveal"),     # a station with no token yet
           # SAML sign-in, the setup page's routes (enterprise_tab.auth_routes) under its own guard: no session yet
@@ -458,18 +469,24 @@ def test_the_phone_web_app_checks_the_routed_path_and_refuses_a_root_path_mismat
     assert _asgi_get(app, "/intake/api/hub", "/filament", tok) == 403          # the path is not under its root
 
 
-def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(monkeypatch):
+def test_the_phone_web_app_refuses_a_session_whose_user_cannot_be_read(sm, monkeypatch):
+    """A session whose user cannot be read never becomes a user: with the store down the read raises
+    StoreUnavailable (answered 503 ent_db_unavailable, never 401 and never a user)."""
     from filament_kit.enterprise.store import errors as store_errors
+    from filament_kit.web import mcp_tools
     from filament_kit.web.intake_app import IntakeApp
     op = users.create_user("op", "operator", password=OP_PW)
     tok = enterprise_seal.mint_test_session(op, kind="browser")[0]
     req = SimpleNamespace(cookies={sessions.SESSION_COOKIE: tok})
-    assert IntakeApp._session_user(req)["role"] == "operator"
+    ia = IntakeApp(mcp_tools.Tools(sm, kit_api=SimpleNamespace(), load_config=config.load), public_url=None,
+                   lan_cidrs=[], kit_api=SimpleNamespace())
+    assert ia._session_user(req)["role"] == "operator"
 
     def unavailable(*_a, **_kw):
         raise store_errors.StoreUnavailable("db down")
     monkeypatch.setattr("filament_kit.enterprise.store.get", unavailable)
-    assert IntakeApp._session_user(req) is None
+    with pytest.raises(store_errors.StoreUnavailable):
+        ia._session_user(req)
 
 
 # ---------- the setting: policy, setup page section, command line ----------

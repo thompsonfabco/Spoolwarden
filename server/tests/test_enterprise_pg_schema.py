@@ -406,17 +406,20 @@ def test_manifest_xml_completeness_and_security_invariants():
             for p in el.findall("policy")
         ), f"sw_mint missing FOR SELECT policy on {tbl}"
 
-    # R5-03: sw_api INSERT/UPDATE/DELETE + 3 single-command policies on audit.condition, ZERO SELECT on audit.event
+    # R5-03: sw_api INSERT/UPDATE/DELETE on audit.condition plus SELECT on its key column only (the upsert's
+    # ON CONFLICT (key) and DELETE ... WHERE key read it; storage design 4.2, sw_api DML inside functions), one
+    # single-command policy per command; ZERO SELECT on audit.event
     cond = tables[("audit", "condition")]
     cond_api_def = [d for d in cond.findall("definer") if d.attrib["role"] == "sw_api"]
     assert len(cond_api_def) == 1
-    assert set(cond_api_def[0].attrib["ops"].split()) == {"insert", "update", "delete"}
-    cond_api_cmds = {
+    assert set(cond_api_def[0].attrib["ops"].split()) == {"select(key)", "insert", "update", "delete"}
+    assert "select" not in cond_api_def[0].attrib["ops"].split()
+    cond_api_cmds = sorted(
         p.attrib["command"]
         for p in cond.findall("policy")
         if p.attrib.get("roles") == "sw_api"
-    }
-    assert cond_api_cmds == {"insert", "update", "delete"}
+    )
+    assert cond_api_cmds == ["delete", "insert", "select", "update"]
 
     ev = tables[("audit", "event")]
     ev_api_def = [d for d in ev.findall("definer") if d.attrib["role"] == "sw_api"]

@@ -895,7 +895,7 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
         amr=("otp",),
     )
     isolated_registry.register(p2)
-    # step-up raises assurance only through the root helper (ruling 2): a kit-verified factor is refused
+    # step-up raises assurance only through the root helper: a kit-verified factor is refused
     p_kit = _DummyProvider(
         "dummy_kit_second",
         kind=Kind.POSSESSION,
@@ -938,6 +938,10 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
     assert ch.provider_id == "dummy_second"
     meta = signin.enrol_finish(principal, "dummy_second", {"code": "654321"}, _client())
     assert meta.id == "cr_enrolled_1"
+    # a helper-verified credential is written by the root helper, which ends the other sessions in that same
+    # transaction; the kit ends them itself only for a factor it verifies
+    assert h.revoked_user_calls == []
+    signin.enrol_finish(principal, "dummy_kit_second", {"code": "654321"}, _client())
     assert ("usr_0000000000000009", "ses_carol000000001") in h.revoked_user_calls
 
     # Non-local principal refused local second-factor enrolment
@@ -991,7 +995,7 @@ def test_enrol_revoke_and_step_up_flows(isolated_registry, monkeypatch: pytest.M
 
 
 def test_begin_identify_picks_the_knowledge_provider_from_the_account(isolated_registry, monkeypatch: pytest.MonkeyPatch):
-    """Ruling 4: /api/auth/login names no provider; the engine picks one from the registry by the account: a
+    """/api/auth/login names no provider; the engine picks one from the registry by the account: a
     helper-verified knowledge provider for a local account, a kit-verified one for a directory account or an unknown
     name, and the unknown-name choice when nothing applies to the account (no known name told apart)."""
     h = _InMemoryHarness()

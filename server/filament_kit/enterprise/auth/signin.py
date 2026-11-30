@@ -4,7 +4,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import logging
 import math
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -30,6 +32,8 @@ from .types import (
     Principal,
 )
 
+log = logging.getLogger(__name__)
+
 # Uniform security control defaults (Invariant 4 & I9).
 DEFAULT_IP_RATE_MAX = 20
 DEFAULT_IP_RATE_WINDOW_S = 300
@@ -39,8 +43,13 @@ ADMIN_BACKOFF_BASE_S = 2
 ADMIN_BACKOFF_CAP_S = 300
 ADMIN_ACCOUNT_WINDOW_S = 3 * 3600
 ADMIN_ACCOUNT_MAX_FAILS = 64
+# api.attempt_reserve takes p_max 1..10000; the administrators' failure count only feeds the delay, so a count at
+# the cap gets no reservation but still reports `recent` and the delay stays at its ceiling (never a hard lock)
+ADMIN_FAIL_COUNT_CAP = 10_000
 
 _CHALLENGE_PROOF_KEYS = frozenset({"callback", "assertion", "response", "code", "proof"})
+_REDIRECT_PROOF_KEYS = _CHALLENGE_PROOF_KEYS | {"SAMLResponse", "saml_response"}
+_PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _ADMIN_PERM_PREFIXES = ("enterprise.", "system.")
 _ADMIN_PERM_EXACT = frozenset({"devices.paired"})
 
@@ -61,6 +70,17 @@ class SignInOutcome:
     http_status: int = 200
     retry_after_s: int = 0
     device_marker: str = ""
+    error_ref: str = ""      # a refused federated step: the log line with the provider's detail carries this reference
+
+
+def _federated_refusal_ref(provider: Any, exc: BaseException) -> str:
+    """Log a federated provider's refusal detail (the identity provider's or the policy's words) under a fresh
+    reference and return it; the caller's answer carries only the reference and a fixed message."""
+    if getattr(provider, "kind", None) != Kind.FEDERATED:
+        return ""
+    ref = secrets.token_hex(6)
+    log.warning("%s sign-in refused (ref %s): %s", str(provider.id).upper(), ref, exc)
+    return ref
 
 
 def _store():
@@ -223,7 +243,9 @@ def _reserve_attempt(
             return False, None, wait_s, delay_key
         # administrators are never hard-locked: each attempt past lock_max in the window grows the delay the next
         # failure arms (the `adm_delay:` marker); a success refunds and clears the count
-        counted = lockout_repo.attempt_reserve(tx, f"adm_fail:{account.id}:{net}", lock_window_s, 1_000_000)
+        counted = lockout_repo.attempt_reserve(
+            tx, f"adm_fail:{account.id}:{net}", lock_window_s, ADMIN_FAIL_COUNT_CAP
+        )
         admin_res = counted.reservation
         admin_delay_s = _admin_delay_seconds(int(counted.recent or 0), lock_max)
 
@@ -255,6 +277,16 @@ def _reserve_attempt(
         _record_admin_delay(tx, delay_key, admin_delay_s)
         return False, None, max(60, admin_delay_s), ""
     return True, _Reservation(tiers=reservation, admin=admin_res), admin_delay_s, delay_key
+
+
+def _holds_credential(provider: Any, account: AccountRef) -> bool:
+    """A second factor with a credential of its own is verified only for an account that holds one (`applicable`
+    says whether the account may have it at all, which is what enrolment asks). A first factor keeps its own rule:
+    its refusal must read like any wrong name or password."""
+    ctype = getattr(provider, "credential_type", None)
+    if ctype is None or "first" in provider.roles:
+        return True
+    return ctype in account.credential_types
 
 
 def _record_admin_delay(tx: Any, delay_key: str, delay_s: int) -> None:
@@ -446,8 +478,9 @@ def _is_init_only(provider: AuthenticatorProvider, proof_or_init: dict[str, Any]
     if proof_or_init.get("init_only"):
         return True
     if provider.ui.input_kind == "redirect" or provider.ui.challenge_first:
-        if not any(k in proof_or_init for k in _CHALLENGE_PROOF_KEYS):
-            return True
+        # a proof in the first call (an OIDC code, a SAML response under its form names) is verified by the
+        # provider like any other, never dropped for a new challenge; a bare `state` is the client's own echo value
+        return not any(k in proof_or_init for k in _REDIRECT_PROOF_KEYS)
     if provider.ui.fields:
         if not any(f in proof_or_init for f in provider.ui.fields) and "proof" not in proof_or_init:
             return True
@@ -576,9 +609,16 @@ def begin(
     store_unavail = _store_unavailable_exc()
     perm_denied = _permission_denied_exc()
     constraint_viol = _constraint_violation_exc()
+    # starting an SSO sign-in guesses nothing: it has its own per-address bucket (`saml_login`, `oidc_login`) and
+    # the database's pending caps, so a flood of starts never uses up the password guessers' bucket of a /64
+    rate_bucket = (
+        f"{provider.id}_login"
+        if provider.kind == Kind.FEDERATED and _is_init_only(provider, proof_or_init)
+        else "login"
+    )
     try:
         pol = _load_policy()
-        retry_after = _check_ip_rate_limit(client.client_ip, "login", pol)
+        retry_after = _check_ip_rate_limit(client.client_ip, rate_bucket, pol)
         if retry_after > 0:
             _emit_tx_event(
                 None,
@@ -630,6 +670,7 @@ def begin(
                     error_code=code,
                     http_status=status,
                     retry_after_s=wait_s,
+                    error_ref=_federated_refusal_ref(provider, exc),
                 )
             return SignInOutcome(
                 state="CHALLENGE",
@@ -825,6 +866,7 @@ def begin(
                 error_code=code,
                 http_status=status,
                 retry_after_s=wait_s,
+                error_ref=_federated_refusal_ref(provider, exc),
             )
         except store_unavail:
             raise
@@ -1016,6 +1058,21 @@ def begin(
         )
     except store_unavail:
         return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
+    except pending_mod.PendingCapFull:
+        # the client (or its IPv6 /64) holds its cap of sign-ins in progress: refused, never another's evicted
+        return SignInOutcome(state="REFUSED", error_code="pending_limit", http_status=429, retry_after_s=60)
+
+
+_TOTP_CODE_RE = re.compile(r"^[0-9]{6}$")
+
+
+def legacy_mfa_step(code: str, recovery_code: str) -> tuple[str, dict[str, str]]:
+    """The provider and proof of a legacy MFA-verify body (`code` and/or `recovery_code`). A `code` that is not six
+    ASCII digits is a recovery code typed into the code field, which has always been accepted there."""
+    code = str(code or "").strip()
+    if code and _TOTP_CODE_RE.fullmatch(code):
+        return "totp", {"code": code}
+    return "recovery", {"recovery_code": code or str(recovery_code or "").strip()}
 
 
 def begin_identify(proof: dict[str, Any], client: ClientContext) -> SignInOutcome:
@@ -1171,7 +1228,7 @@ def continue_step(
                     )
                     return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
 
-            if not provider.applicable(account, pol, client):
+            if not provider.applicable(account, pol, client) or not _holds_credential(provider, account):
                 return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
 
             if isinstance(proof, dict) and proof.get("init_only"):
@@ -1274,6 +1331,7 @@ def continue_step(
                 error_code=code,
                 http_status=status,
                 retry_after_s=wait_s,
+                error_ref=_federated_refusal_ref(provider, exc),
             )
         except store_unavail:
             raise
@@ -1569,14 +1627,14 @@ def complete(
             if final_state == "COMPLETE":
                 _refund_attempt(tx, _reservation, clear_key=True)
                 _clear_admin_markers(tx, account.id)
-                verified = users.verify_device_marker(account.id, client.device_marker)
-                if verified:
-                    users.remember_network(account.id, client.client_ip, verified, tx=tx)
+                if users.device_marker_known(tx, account.id, client.device_marker):
+                    users.remember_network(account.id, client.client_ip, client.device_marker, tx=tx)
                     device_marker_out = ""
                 else:
-                    new_marker = users.sign_device_marker(account.id)
-                    users.remember_network(account.id, client.client_ip, new_marker, tx=tx)
-                    device_marker_out = new_marker
+                    # the server issues every marker; the one handed back is the one `remember_network` stored
+                    device_marker_out = users.remember_network(
+                        account.id, client.client_ip, users.issue_device_marker(), tx=tx
+                    )
             else:
                 _refund_attempt(tx, _reservation, clear_key=False)
             users_repo.touch_login(tx, account.id)
@@ -1619,6 +1677,10 @@ def exchange_pkce(
         return SignInOutcome(state="REFUSED", error_code="bad_request", http_status=400)
     if not isinstance(code_verifier, str) or not code_verifier.strip():
         return SignInOutcome(state="REFUSED", error_code="bad_request", http_status=400)
+    if not _PKCE_VERIFIER_RE.fullmatch(code_verifier):
+        # RFC 7636 §4.1: 43 to 128 unreserved characters, for local and federated codes alike (the root helper
+        # holds local codes to the same rule)
+        return SignInOutcome(state="REFUSED", error_code="invalid_code", http_status=401)
 
     store_unavail = _store_unavailable_exc()
     try:
@@ -1639,7 +1701,9 @@ def exchange_pkce(
             return SignInOutcome(state="REFUSED", error_code="invalid_code", http_status=401)
 
         code_hash = hashlib.sha256(code.strip().encode("utf-8")).digest()
-        raw_token = secrets.token_urlsafe(32)
+        from .. import sessions as ent_sessions
+
+        raw_token = ent_sessions.new_session_token()
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).digest()
 
         st = _store()
@@ -1652,7 +1716,7 @@ def exchange_pkce(
                 verifier_s256=verifier_s256,
                 redirect_uri=redirect_uri,
                 token_hash=token_hash,
-                client_ip=client.client_ip or None,
+                client_ip=client.address,
                 user_agent=client.user_agent,
             )
 
@@ -1749,6 +1813,11 @@ def exchange_pkce(
         return SignInOutcome(state="REFUSED", error_code="ent_db_unavailable", http_status=503)
 
 
+_FEDERATED_PKCE_KEYS = frozenset(
+    {"auth_method", "amr", "idp_acr", "auth_time", "saml_name_id", "saml_session_index", "oidc_sid"}
+)
+
+
 def create_pkce_handoff(
     user: dict[str, Any],
     *,
@@ -1793,13 +1862,16 @@ def create_pkce_handoff(
 
     from .. import sessions as ent_sessions
 
+    # the federated code carries what the sign-in proved (method, amr, the provider's acr, time, logout binding);
+    # api.pkce_put_federated sets its assurance itself (aal 1), so a caller's aal or mfa flag never reaches it
+    fed_kw = {k: v for k, v in kw.items() if k in _FEDERATED_PKCE_KEYS}
     try:
         return ent_sessions.create_federated_pkce_code(
             user,
             client_type,
             code_challenge,
             redirect_uri,
-            **kw,
+            **fed_kw,
         )
     except ent_sessions.SessionError as exc:
         raise FactorError(str(exc), code="bad_request", http_status=400) from exc
@@ -2096,14 +2168,21 @@ def step_up_begin(
             raise FactorError("provider not applicable", code="factor_not_applicable", http_status=400)
         if provider.credential_type is not None and provider.credential_type not in account.credential_types:
             raise FactorError("factor not enrolled", code="factor_not_applicable", http_status=400)
-        pend = pending_mod.create(
-            tx,
-            user_id=account.id,
-            client=client,
-            first_method=principal.auth_method or "local",
-            amr=principal.assurance.amr,
-            phishing_resistant=principal.assurance.phishing_resistant,
-        )
+        try:
+            pend = pending_mod.create(
+                tx,
+                user_id=account.id,
+                client=client,
+                first_method=principal.auth_method or "local",
+                amr=principal.assurance.amr,
+                phishing_resistant=principal.assurance.phishing_resistant,
+            )
+        except pending_mod.PendingCapFull as exc:
+            raise FactorError(
+                "too many sign-ins are in progress; try again in a few minutes",
+                code="pending_limit",
+                http_status=429,
+            ) from exc
     ch = provider.begin(pend, account, pol, client)
     ch_data = dict(ch.data or {})
     ch_data["pending_ref"] = pend.ref
@@ -2174,7 +2253,7 @@ def step_up_verify(
                     },
                 )
                 return SignInOutcome(state="REFUSED", error_code="admin_ip_denied", http_status=403)
-            if not provider.applicable(account, pol, client):
+            if not provider.applicable(account, pol, client) or not _holds_credential(provider, account):
                 return SignInOutcome(state="REFUSED", error_code="factor_not_applicable", http_status=400)
             if raw_pref:
                 pend = pending_mod.get(tx, raw_pref)

@@ -197,7 +197,7 @@ def test_f031_client_login_shows_a_consent_page_and_issues_no_code_on_get():
     _policy()
     c = _client()
     _signed_in(c)
-    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    verifier = "pc-sync-verifier-1234567890-abcdefghij-0123"
     r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier),
                                              "state": "xyz", "client_type": "pc-sync"}, follow_redirects=False)
     fields, page = _to_consent(c, r)
@@ -213,7 +213,7 @@ def test_f031_only_the_same_origin_post_from_this_browser_issues_the_code_once()
     _policy()
     c = _client()
     _signed_in(c)
-    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    verifier = "pc-sync-verifier-1234567890-abcdefghij-0123"
     r = c.get("/auth/client-login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
                                              "code_challenge": _s256(verifier), "state": "xyz",
                                              "client_type": "pc-sync"}, follow_redirects=False)
@@ -254,7 +254,7 @@ def test_f031_oidc_loopback_sign_in_needs_the_users_allow(oidc_endpoint, monkeyp
     live IdP session the browser reaches the callback without a click. No code may reach the port before Allow."""
     _oidc_policy()
     victim = _client("192.168.1.20")
-    attacker_verifier = "attacker-verifier-0123456789-abcdefghijk"
+    attacker_verifier = "attacker-verifier-0123456789-abcdefghijk-01"
     r = victim.get("/auth/oidc/login", params={"redirect_uri": "http://127.0.0.1:4444/cb",
                                                "code_challenge": _s256(attacker_verifier),
                                                "code_challenge_method": "S256", "state": "s"},
@@ -274,12 +274,13 @@ def test_f031_saml_loopback_sign_in_needs_the_users_allow(monkeypatch):
     """The SAML start PC sync and Android use: the ACS answers with the consent page, never the client's code."""
     _saml_policy()
     c = _client("192.168.1.20")
-    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    verifier = "pc-sync-verifier-1234567890-abcdefghij-0123"
     r = c.get("/auth/saml/login", params={"redirect_uri": "http://127.0.0.1:9999/cb", "code_challenge": _s256(verifier),
                                           "code_challenge_method": "S256", "state": "pc-state"},
               follow_redirects=False)
     assert r.status_code == 302
-    req_id = c.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    req_id = _saml_request_id(c.cookies.get(enterprise_tab._SSO_NONCE_COOKIE))
+    assert req_id
     monkeypatch.setattr(saml_auth, "process_acs_response", lambda resp, cfg: {
         "in_response_to": req_id, "issuer": "https://idp.example.com/entity", "subject": "alice@example.com",
         "username": "alice", "groups": [], "email": "", "display_name": "", "session_index": ""})
@@ -293,7 +294,7 @@ def test_f031_mfa_verify_of_a_client_sign_in_answers_the_consent_page():
     _policy(mfa_enabled=True)
     u = users.create_user("mfa_pc", "operator", password="correct-horse-battery-1")
     _, codes = enterprise_seal.enrol_totp(u["id"])
-    verifier = "pc-sync-verifier-1234567890-abcdefghij"
+    verifier = "pc-sync-verifier-1234567890-abcdefghij-0123"
     c = _client()
     r1 = c.post(
         "/auth/login",
@@ -355,6 +356,12 @@ def test_f044_session_and_sso_cookies_carry_the_host_prefix():
     old = _client()
     old.cookies.set("fk_session", tok)
     assert old.get("/auth/me").json()["authenticated"] is False
+
+
+def _saml_request_id(nonce: str) -> str:
+    """The AuthnRequest ID a SAML start sent: the SSO cookie holds the pending sign-in's reference, and the page
+    state under it holds the request id the IdP's InResponseTo must match."""
+    return str(enterprise_tab._SSO_UI_META.get(nonce, {}).get("request_id") or "")
 
 
 def _saml_policy() -> None:
@@ -420,33 +427,40 @@ def _flood(path: str, params: dict | None = None) -> int:
 def test_f051_saml_first_users_pending_login_survives_1000_starts_from_50_clients():
     _saml_policy()
     first = _client("192.168.1.20")
-    verifier = "first-user-verifier-0123456789-abcdef"
+    verifier = "first-user-verifier-0123456789-abcdef-01234"
     r = first.get("/auth/saml/login", params={"redirect_uri": "http://127.0.0.1:9999/cb",
                                               "code_challenge": _s256(verifier)}, follow_redirects=False)
     assert r.status_code == 302
-    req_id = first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
-    assert req_id
+    nonce = first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    req_id = _saml_request_id(nonce)
+    assert nonce and req_id
     _flood("/auth/saml/login", {"redirect_uri": "http://127.0.0.1:9998/cb", "code_challenge": _s256("x" * 43)})
-    assert enterprise_tab._pop_sso_ui_meta(req_id).get("pkce") is not None   # its PKCE binding is still there
+    assert enterprise_tab._pop_sso_ui_meta(nonce).get("pkce") is not None     # its PKCE binding is still there
     assert saml_auth._consume_request_id(req_id, time.time()) is True   # and the ACS would still accept its reply
 
 
-def test_f051_one_client_only_evicts_its_own_oldest_pending_login():
+def test_f051_one_client_at_its_cap_is_refused_and_evicts_nobody():
+    """Revision 5 §6.4 (caps): 20 pending sign-ins per client, refusing rather than evicting; the client's own
+    oldest is no longer dropped to make room either."""
     _saml_policy()
     other = _client("192.168.1.21")
     other.get("/auth/saml/login", follow_redirects=False)
-    other_id = other.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    other_id = _saml_request_id(other.cookies.get(enterprise_tab._SSO_NONCE_COOKIE))
     pol = policy.load_policy()
     pol["password"]["ip_rate_max"] = 1000
     policy.save_policy(pol)
     flooder = _client("10.88.0.1")
-    ids = []
+    ids, statuses = [], []
     for _ in range(saml_auth.MAX_PENDING_PER_CLIENT + 5):
-        flooder.get("/auth/saml/login", follow_redirects=False)
-        ids.append(flooder.cookies.get(enterprise_tab._SSO_NONCE_COOKIE))
+        r = flooder.get("/auth/saml/login", follow_redirects=False)
+        statuses.append(r.status_code)
+        ids.append(_saml_request_id(flooder.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)))
+    cap = saml_auth.MAX_PENDING_PER_CLIENT
+    assert statuses == [302] * cap + [429] * 5                       # refused at the cap, never a 500
+    assert ids[cap:] == [ids[cap - 1]] * 5                           # a refused start sets no new request
     now = time.time()
     assert saml_auth._consume_request_id(other_id, now) is True
-    assert saml_auth._consume_request_id(ids[0], now) is False      # the flooder's own oldest went
+    assert saml_auth._consume_request_id(ids[0], now) is True       # the flooder's own oldest was kept
     assert saml_auth._consume_request_id(ids[-1], now) is True
 
 
@@ -478,12 +492,13 @@ def test_f051_fifty_flooding_addresses_cannot_stop_a_new_sign_in(flow, oidc_endp
     first = _client("192.168.1.20")
     assert first.get(path, follow_redirects=False).status_code == 302
     first_id = first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    first_req = _saml_request_id(first_id) if flow == "saml" else ""
     refused = _flood(path)
     assert refused == 0
     newcomer = _client("192.168.1.77")
     assert newcomer.get(path, follow_redirects=False).status_code == 302
     if flow == "saml":
-        assert saml_auth._consume_request_id(first_id, time.time()) is True
+        assert saml_auth._consume_request_id(first_req, time.time()) is True
     else:
         assert oidc_auth._pop_flow(first_id, time.time()) is not None
 
@@ -495,11 +510,14 @@ def test_f051_an_ipv6_host_counts_once_per_64():
     config.save(cfg)
     first = _client("192.168.1.20")
     first.get("/auth/saml/login", follow_redirects=False)
-    first_id = first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE)
+    first_id = _saml_request_id(first.cookies.get(enterprise_tab._SSO_NONCE_COOKIE))
+    statuses = []
     for n in range(50):
         fake = _client(f"fd00:1::{n + 1:x}")
         for _ in range(20):
-            assert fake.get("/auth/saml/login", follow_redirects=False).status_code == 302
+            statuses.append(fake.get("/auth/saml/login", follow_redirects=False).status_code)
+    # revision 5 §6.4 (caps): the /64 holds at most its network cap; past it a start is refused, never evicting
+    assert set(statuses) <= {302, 429} and statuses.count(302) == pending_cap.MAX_PENDING_PER_NETWORK
     st = get_store("helper")
     with st.read.helper() as tx:
         in_net = [
@@ -589,7 +607,7 @@ def test_f058_android_callback_allowed_only_exactly_and_with_s256():
 def test_f058_android_saml_sign_in_starts_and_its_code_reaches_the_app():
     _saml_policy()
     c = _client("192.168.1.40")
-    verifier = "android-verifier-0123456789-abcdefghijk"
+    verifier = "android-verifier-0123456789-abcdefghijk-012"
     params = {"redirect_uri": "spoolwarden://auth/callback", "code_challenge": _s256(verifier), "state": "st-app"}
     assert c.get("/auth/saml/login", params=params, follow_redirects=False).status_code == 400
     r = c.get("/auth/saml/login", params={**params, "code_challenge_method": "S256"}, follow_redirects=False)

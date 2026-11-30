@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from filament_kit.enterprise import oidc_auth, policy
 from filament_kit.enterprise.oidc_auth import OidcError
+from filament_kit.enterprise.store.repos import roles as roles_repo
 from filament_kit.enterprise.store.repos import users as users_repo
 
 
@@ -195,6 +196,11 @@ def test_exchange_and_verify_rs256_es256_ps256_and_db_role_mapping(pg_store):
     ec_priv, ec_jwk = _make_ec_keypair("ec-1", alg="ES256")
     jwks = {"keys": [rsa_jwk, ps_jwk, ec_jwk]}
     cfg = _base_cfg()
+
+    # "manager" is not a built-in role (0001_base.sql seeds administrator, operator, viewer, sync and the device
+    # roles): the group rule maps to a custom, non-administrator role, which api.user_upsert_federated must find
+    with pg_store["helper"].write.helper() as tx:
+        roles_repo.create_role(tx, role_id="manager", name="Manager", sections={"spools": 2}, functions={})
 
     pol = policy.load_policy()
     pol["toggles"]["oidc_sso"] = True

@@ -473,15 +473,24 @@ def test_manifest_and_migrations_stage5_invariants():
     sa_el = tables[("identity", "service_account")]
     assert not any("sa_use_note" in w.attrib.get("functions", "") for w in sa_el.findall("./write"))
 
+    # sw_api writes auth.network_marker through api.marker_set (an upsert) and deletes through
+    # marker_delete_prefix and cleanup_expired_flows (storage design 4.2, function list); the helper deletes directly
     nm_el = tables[("auth", "network_marker")]
     assert any(
-        d.attrib.get("role") == "sw_api" and d.attrib.get("ops") == "select delete"
+        d.attrib.get("role") == "sw_api" and d.attrib.get("ops") == "select insert update delete"
         for d in nm_el.findall("./definer")
     )
+    assert any(
+        w.attrib.get("role") == "helper_w" and w.attrib.get("ops") == "select delete"
+        for w in nm_el.findall("./write")
+    )
 
-    # 0001_base.sql: ops.note limit 65536 & admins_local_only_policy_guard trigger
+    # 0001_base.sql: ops.note limit 200 (storage design 3, ops.note; the LDAP gone-snapshot that needed more has its
+    # own typed table, ops.ldap_sync_snapshot) & admins_local_only_policy_guard trigger
     sql_0001 = (MIGRATIONS_DIR / "0001_base.sql").read_text(encoding="utf-8")
-    assert "length(value) <= 65536" in sql_0001
+    assert "length(value) <= 200" in sql_0001
+    assert "length(value) <= 65536" not in sql_0001
+    assert "CREATE TABLE ops.ldap_sync_snapshot" in sql_0001
     assert "admins_local_only_policy_guard" in sql_0001
 
     # 0002_ctx_rls.sql: ctx.session_id, enrol_phr, admins_local_only guard, second_factor_required granted to sw_api
@@ -517,9 +526,11 @@ def test_render_ensure_partitions_creates_current_plus_3_months_with_strict_acls
         render.ensure_partitions(conn)
         conn.commit()
         with conn.cursor() as cur:
+            # both parents are backup="data": sw_backup reads every backed-up table (storage design 5.3), and
+            # pg_dump reads a partitioned table's rows from its partitions
             for schema_name, parent, allowed in (
                 ("audit", "event", ("sw_owner", "sw_backup")),
-                ("identity", "service_account_use", ("sw_owner",)),
+                ("identity", "service_account_use", ("sw_owner", "sw_backup")),
             ):
                 for suffix in expected_months:
                     part = f"{parent}_{suffix}"
