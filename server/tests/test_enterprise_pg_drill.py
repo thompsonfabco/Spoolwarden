@@ -12,10 +12,14 @@ from __future__ import annotations
 import ast
 import hashlib
 import re
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
+import fk_pg
 from filament_kit.enterprise.store import drill, restore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -104,10 +108,15 @@ def _seed_basic_state(conn) -> None:
 
 
 def test_run_drill_end_to_end_never_wider_and_failure_counter(
-    pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch
+    pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch, request
 ):
-    drill_tmp = tmp_path / "drill-tmp"
-    drill_tmp.mkdir()
+    # not below tmp_path: the drill cluster's Unix socket path (<base>/spoolwarden-drill-<id>/sock/.s.PGSQL.5432)
+    # must stay under 108 bytes, and on Windows initdb's restricted token cannot enter pytest's basetemp
+    if sys.platform.startswith("win"):
+        drill_tmp = fk_pg.pg_data_root("drill", tmp_path)
+    else:
+        drill_tmp = Path(tempfile.mkdtemp(prefix="fkdrill-"))
+    request.addfinalizer(lambda: shutil.rmtree(drill_tmp, ignore_errors=True))
     monkeypatch.setenv("FK_DRILL_TMP", str(drill_tmp))
 
     owner_conn = pg_role_conn("sw_owner")
@@ -115,7 +124,9 @@ def test_run_drill_end_to_end_never_wider_and_failure_counter(
 
     # Take an older dump before deleting usr_drl0000000002 live.
     older_dump = tmp_path / "older.dump"
-    restore.dump_to_file(older_dump, conn=pg_role_conn("sw_backup"))
+    # closed at once: sw_backup allows two connections (bootstrap.sql), and the fresh-dump drills below need both
+    with pg_role_conn("sw_backup") as backup_conn:
+        restore.dump_to_file(older_dump, conn=backup_conn)
 
     with owner_conn.cursor() as cur:
         cur.execute("DELETE FROM identity.app_user WHERE id = 'usr_drl0000000002'")
@@ -141,7 +152,7 @@ def test_run_drill_end_to_end_never_wider_and_failure_counter(
     res2 = drill.run_drill()
     assert res2.ok is True, res2.reason
     assert res2.failures_in_a_row == 0
-    with pg_role_conn("sw_owner").cursor() as cur:
+    with pg_role_conn("sw_owner") as check_conn, check_conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM audit.event WHERE kind = 'enterprise.db_drill'")
         assert int(cur.fetchone()[0]) >= 2
 
