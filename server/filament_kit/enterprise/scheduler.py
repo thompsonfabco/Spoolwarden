@@ -286,11 +286,26 @@ def _ldap_accounts(credential: dict | None = None) -> list[dict]:
         offset += len(page)
 
 
-def apply_ldap_changes(pol: dict, changes: list[dict]) -> dict[str, dict]:
+def _last_builtin_administrator(pol: dict, target: dict) -> bool:
+    """Whether deactivating `target`, an account holding `administrator`, would leave no active built-in
+    administrator (a local one while `admins_local_only` is on)."""
+    local_only = bool((pol.get("toggles") or {}).get("admins_local_only"))
+    return not any(
+        u.get("id") != target.get("id") and u.get("active")
+        and str(u.get("role") or "").strip().lower() == "administrator"
+        and (not local_only or u.get("source") == "local")
+        for u in users.list_users()
+    )
+
+
+def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool = True) -> dict[str, dict]:
     """Root only (the CLI pass, or the helper for a Hub-started one): each change is `{"user_id", "deactivate": True}`
     (with `"reason": "disabled"` when the directory marks the entry disabled), `{"user_id", "reactivate": True}` or
     `{"user_id", "groups": [...]}`. Deactivation of a leaver is never refused (the cycle-2 rule; update_user raises
-    the admin-login-lost alarm). Groups give the role `api.user_upsert_federated` would: the mapped role
+    the admin-login-lost alarm), except for an account holding `administrator`: that one only when the caller is the
+    built-in administrator (`caller_builtin`: root's own pass, the setup code, or that role's session), and never when
+    it is the last active built-in administrator (admin_refused, nothing changed). Groups give the role
+    `api.user_upsert_federated` would: the mapped role
     (`users.federated_role_for_groups`), an administrator-class mapping refused, an existing administrator-class role
     kept. Only active LDAP accounts of the configured directory; a reactivation only for an inactive one this sync
     disabled because the directory marked it disabled (`LDAP_SYNC_DIRECTORY_DISABLED`). Returns
@@ -322,6 +337,10 @@ def apply_ldap_changes(pol: dict, changes: list[dict]) -> dict[str, dict]:
                 results[uid] = {"result": "skipped", "role": ""}
                 continue
             if change.get("deactivate") is True:
+                if str(target.get("role") or "").strip().lower() == "administrator" and (
+                        not caller_builtin or _last_builtin_administrator(pol, target)):
+                    results[uid] = {"result": "admin_refused", "role": target.get("role") or ""}
+                    continue
                 by = LDAP_SYNC_DIRECTORY_DISABLED if change.get("reason") == "disabled" else "ldap_sync"
                 users.update_user(uid, active=False, disabled_by=by, deprovision=True)
                 results[uid] = {"result": "deactivated", "role": ""}

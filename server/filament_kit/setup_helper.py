@@ -5624,7 +5624,12 @@ def _enterprise_ldap_sync_op(req: dict) -> dict:
                         and not (isinstance(groups, list) and all(isinstance(g, str) for g in groups)))):
                 raise Refused(400, "each change is {user_id, deactivate: true}, {user_id, reactivate: true} or "
                                    "{user_id, groups: [...]}", field="changes")
-        return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes)}
+        # a session's caller is the built-in administrator only by its role; the code (or a grant from it) is the
+        # administrator's credential
+        role = _CALLER.get("role")
+        caller_builtin = not role or _is_builtin_administrator(role)
+        return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes,
+                                                        caller_builtin=caller_builtin)}
     raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
 
 
