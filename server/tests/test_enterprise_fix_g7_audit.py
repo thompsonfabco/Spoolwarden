@@ -344,7 +344,7 @@ def test_f024_every_literal_security_emit_in_the_tree_passes_the_store_schema(tm
 
 # ---------------------------------------------------------------- F-046
 
-READ_ONLY = {"status", "db status", "audit export"}
+READ_ONLY = {"status", "db status", "audit export", "audit verify"}
 # the cluster commands run PostgreSQL itself (pg_ctl, pg_dump, pg_upgrade): test_enterprise_pg_cli.py drives them
 CLUSTER = "db "
 # `devices` only shows its settings without options; the state-changing form is the one that must leave an event
