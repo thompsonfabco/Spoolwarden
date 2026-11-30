@@ -1574,14 +1574,14 @@ def complete(
             if final_state == "COMPLETE":
                 _refund_attempt(tx, _reservation, clear_key=True)
                 _clear_admin_markers(tx, account.id)
-                verified = users.verify_device_marker(account.id, client.device_marker)
-                if verified:
-                    users.remember_network(account.id, client.client_ip, verified, tx=tx)
+                if users.device_marker_known(tx, account.id, client.device_marker):
+                    users.remember_network(account.id, client.client_ip, client.device_marker, tx=tx)
                     device_marker_out = ""
                 else:
-                    new_marker = users.sign_device_marker(account.id)
-                    users.remember_network(account.id, client.client_ip, new_marker, tx=tx)
-                    device_marker_out = new_marker
+                    # the server issues every marker; the one handed back is the one `remember_network` stored
+                    device_marker_out = users.remember_network(
+                        account.id, client.client_ip, users.issue_device_marker(), tx=tx
+                    )
             else:
                 _refund_attempt(tx, _reservation, clear_key=False)
             users_repo.touch_login(tx, account.id)
