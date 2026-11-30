@@ -101,13 +101,13 @@ def _enrol(uid: str) -> str:
 
 
 def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = "local") -> str:
-    ref = auth_pending.new_ref()
+    ref, ref_hash = auth_pending.new_ref()       # the reference and its SHA-256, as the engine makes them
     st = get_store("service")
     assert st.write is not None
     with st.write.task("signin") as tx:
         signin_repos.pending_put(
             tx,
-            ref_hash=auth_pending.hash_ref(ref),
+            ref_hash=ref_hash,
             user_id=user["id"],
             client_kind=kind,
             client_type="browser" if kind == "browser" else "client",
@@ -118,7 +118,7 @@ def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = 
             first_method=first_method,
             amr=("pwd",),
             phishing_resistant=False,
-            satisfied=("local_password",),
+            satisfied=("password",),             # the password provider's id
             ttl_s=300,
         )
     return ref
