@@ -516,7 +516,9 @@ def test_foreign_context_and_returning_leak_guards(pg_store: Any, pg_role_conn: 
             role_id="user_mgr",
             name="User Manager",
             sections={},
-            functions={"enterprise.users": 2},
+            # level 1: the manager tier (ctx.at_least 'manager' asks ctx.has(fn, 1)); level 2 on an enterprise.*
+            # function makes the role administrator-class (0001_base.sql role_admin_class_derive)
+            functions={"enterprise.users": 1},
         )
         admin_u = repos.users.create_local(
             tx, username="leak_admin", display_name="Admin", email="", role_id="administrator", phc=_TEST_PHC
