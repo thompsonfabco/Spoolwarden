@@ -39,6 +39,7 @@ def _row_to_policy(row: tuple[Any, ...]) -> PolicyDocumentRecord:
         auditor_min_aal=int(row[22]),
         sso_mfa_contexts=tuple(row[23] or ()),
         step_up_directory_exempt=bool(row[24]),
+        step_up_service_accounts_exempt=bool(row[25]),
     )
 
 
@@ -86,6 +87,7 @@ def _build_policy_select(tx: Tx) -> Any | None:
         _col("auditor_min_aal", "1"),
         _col("sso_mfa_contexts", "'{}'::text[]"),
         _col("step_up_directory_exempt", "false"),
+        _col("step_up_service_accounts_exempt", "true"),
     ])
 
     return sql.Composed([
@@ -211,14 +213,14 @@ def _insert_version(
         "  browser_idle_s, browser_abs_s, client_sliding_s, client_abs_s, "
         "  sso_client_sliding_s, sso_client_abs_s, max_sessions_per_user, "
         "  manager_min_aal, admin_min_aal, audit_keep_days, auditor_min_aal, "
-        "  sso_mfa_contexts, step_up_directory_exempt"
+        "  sso_mfa_contexts, step_up_directory_exempt, step_up_service_accounts_exempt"
         ") VALUES ("
         "  %s, %s, %s, %s, %s, %s, "
         "  %s, %s, %s, "
         "  %s, %s, %s, %s, "
         "  %s, %s, %s, "
         "  %s, %s, %s, %s, "
-        "  %s, %s"
+        "  %s, %s, %s"
         ") RETURNING version",
         (
             actor_type,
@@ -243,6 +245,7 @@ def _insert_version(
             int(typed_cols.get("auditor_min_aal", 1)),
             [str(c) for c in (typed_cols.get("sso_mfa_contexts") or ())],
             bool(typed_cols.get("step_up_directory_exempt", False)),
+            bool(typed_cols.get("step_up_service_accounts_exempt", True)),
         ),
     )
     version = int(cur.fetchone()[0])

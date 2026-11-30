@@ -224,6 +224,7 @@ class PolicyDocumentRecord:
     auditor_min_aal: int = 1
     sso_mfa_contexts: tuple[str, ...] = ()
     step_up_directory_exempt: bool = False
+    step_up_service_accounts_exempt: bool = True
 
 
 @dataclass(frozen=True)
