@@ -681,49 +681,30 @@ def _principal(source: str, aal: int, amr=("pwd",)):
 def test_rf038_directory_and_sso_accounts_meet_the_floors():
     pol = policy._normalize_policy({"sessions": {"manager_min_aal": 2}})
     pol["manager_min_aal"] = 2
-    ldap = signin.step_up_requirement("spools.inventory", 2, _principal("ldap", 1), pol)
-    assert ldap is not None and ldap["error"] == "step_up_unavailable" and ldap["required_aal"] == 2
-    assert signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 2, ("fed", "mfa")), pol) is None
-    oidc_pw = signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 1, ("fed",)), pol)
-    assert oidc_pw is not None and oidc_pw["error"] == "step_up_unavailable"
+    for source, amr in (("ldap", ("pwd",)), ("oidc", ("fed", "mfa")), ("saml", ("fed", "mfa"))):
+        got = signin.step_up_requirement("spools.inventory", 2, _principal(source, 1, amr), pol)
+        assert got is not None and got["error"] == "step_up_unavailable" and got["required_aal"] == 2, (source, got)
     pol["step_up"]["directory_exempt"] = True
-    assert signin.step_up_requirement("spools.inventory", 2, _principal("ldap", 1), pol) is None
+    for source in ("ldap", "oidc", "saml"):
+        assert signin.step_up_requirement("spools.inventory", 2, _principal(source, 1), pol) is None
     local = signin.step_up_requirement("spools.inventory", 2, _principal("local", 1), pol)
     assert local is not None and local["error"] == "step_up_required"           # the off switch is non-local only
-
-
-def test_rf038_the_identity_providers_multi_factor_gives_a_federated_session_aal_2(env):
-    mfa_user, pw_user = _oidc_user("fedmfa"), _oidc_user("fedpw")
-    t_mfa, _ = enterprise_seal.mint_test_session(mfa_user, kind="browser", auth_method="oidc", amr=("fed", "mfa"))
-    t_pw, _ = enterprise_seal.mint_test_session(pw_user, kind="browser", auth_method="oidc", amr=("fed",))
-    assert sessions.validate_session(t_mfa, touch=False)["aal"] == 2
-    assert sessions.validate_session(t_pw, touch=False)["aal"] == 1
-    code, verifier = _fed_code(mfa_user, amr=("fed", "mfa"))
-    out = _exchange(code, verifier)
-    assert out.state == "COMPLETE" and out.session["aal"] == 2, out
-
-
-def test_rf038_sso_mfa_contexts_count_an_acr_as_multi_factor():
-    from filament_kit.enterprise.auth import policy_eval
-    from filament_kit.enterprise.auth.types import AccountRef, FactorResult, Kind
-
-    acct = AccountRef(id="usr_0000000000000002", username="s", display_name="s", email="", source="saml",  # type: ignore[arg-type]
-                      issuer=IDP_ENTITY, subject="s", role_id="operator", active=True, must_change_password=False,
-                      admin_class=False, credential_types=frozenset())
-    res = FactorResult(provider_id="saml", kind=Kind.FEDERATED, amr=("fed",), phishing_resistant=False,
-                       verified_by="kit", idp_acr="urn:example:acr:strong")
-    pol = policy._normalize_policy({"sso": {"mfa_contexts": ["urn:example:acr:strong"]}})
-    out = policy_eval.evaluate(acct, (res,), pol, _ctx(), (), second_factor_required_flag=False)
-    assert "mfa" in out.assurance.amr
-    out2 = policy_eval.evaluate(acct, (res,), policy._normalize_policy({}), _ctx(), (),
-                                second_factor_required_flag=False)
-    assert "mfa" not in out2.assurance.amr
-    assert policy._parse_xml(policy._render_xml(pol))["sso"]["mfa_contexts"] == ["urn:example:acr:strong"]
     ex = policy._normalize_policy({"step_up": {"directory_exempt": True}})
     assert policy._parse_xml(policy._render_xml(ex))["step_up"]["directory_exempt"] is True
 
 
-def test_rf038_kit_api_refuses_a_password_only_directory_session_under_a_floor(env, sm):
+def test_rf038_an_identity_providers_mfa_is_recorded_never_counted(env):
+    """Federated SAML and OIDC sessions stay at aal 1: the IdP's amr is kept on the session, it never raises it."""
+    u = _oidc_user("fedmfa")
+    tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="oidc", amr=("fed", "mfa"))
+    sess = sessions.validate_session(tok, touch=False)
+    assert sess["aal"] == 1 and "mfa" in sess["amr"]
+    code, verifier = _fed_code(u, amr=("fed", "mfa"))
+    out = _exchange(code, verifier)
+    assert out.state == "COMPLETE" and out.session["aal"] == 1, out
+
+
+def test_rf038_kit_api_refuses_directory_and_sso_sessions_under_a_floor(env, sm):
     from starlette.testclient import TestClient
 
     _set_policy(sessions={"manager_min_aal": 2})
@@ -736,10 +717,11 @@ def test_rf038_kit_api_refuses_a_password_only_directory_session_under_a_floor(e
     oidc_user = _oidc_user("olga")
     tok2, _ = enterprise_seal.mint_test_session(oidc_user, kind="client", auth_method="oidc", amr=("fed", "mfa"))
     r2 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok2}"}, json={"remaining_weight": 500})
-    assert r2.status_code != 403, r2.text                                       # the handler's own answer
+    assert r2.status_code == 403 and r2.json()["error"] == "step_up_unavailable", r2.text
     _set_policy(step_up={"directory_exempt": True})
-    r3 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok}"}, json={"remaining_weight": 500})
-    assert r3.status_code != 403, r3.text
+    for t in (tok, tok2):
+        r3 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {t}"}, json={"remaining_weight": 500})
+        assert r3.status_code != 403, r3.text                                   # the handler's own answer
 
 
 class _IntakeRead:

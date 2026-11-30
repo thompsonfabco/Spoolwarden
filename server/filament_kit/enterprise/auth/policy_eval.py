@@ -97,7 +97,6 @@ def _build_assurance(
     account: AccountRef,
     satisfied_results: tuple[FactorResult, ...],
     single_combo_aal2: bool,
-    mfa_contexts: tuple[str, ...] = (),
 ) -> Assurance | None:
     if not satisfied_results:
         return None
@@ -134,10 +133,7 @@ def _build_assurance(
 
     auth_time = latest_auth_time or datetime.now(timezone.utc)
     if has_federated:
-        # The database gives the session its assurance (policy.federated_aal: the identity provider's multi-factor amr
-        # makes it 2); an acr the policy names in sso.mfa_contexts counts as such an amr. aal here is the floor only.
-        if idp_acr and idp_acr in mfa_contexts and "mfa" not in amr_list:
-            amr_list = [*amr_list[:7], "mfa"]
+        # Federated sessions always record aal=1 and phishing_resistant=False.
         return Assurance(
             amr=tuple(amr_list),
             aal=1,
@@ -244,9 +240,7 @@ def evaluate(
         and "second" in prov.roles
         for res in satisfied_results
     )
-    sso_cfg = policy.get("sso") if isinstance(policy.get("sso"), dict) else {}
-    mfa_contexts = tuple(str(c) for c in (sso_cfg.get("mfa_contexts") or ()) if str(c).strip())
-    assurance = _build_assurance(account, satisfied_results, single_combo_aal2, mfa_contexts)
+    assurance = _build_assurance(account, satisfied_results, single_combo_aal2)
 
     if not satisfied_results:
         first_ids = tuple(
