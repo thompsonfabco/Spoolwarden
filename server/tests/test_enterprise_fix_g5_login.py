@@ -14,7 +14,7 @@ from starlette.testclient import TestClient
 
 from filament_kit import api, cli, config, pairing, setup_helper, setup_page
 from filament_kit.enterprise import ldap_auth, login_gate, mfa, policy, root_mfa, secrets_store, sessions, users
-from filament_kit.enterprise.auth import helper_client, pending as auth_pending, signin
+from filament_kit.enterprise.auth import helper_client, password_hash, pending as auth_pending, signin
 from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store import get as get_store
 from filament_kit.enterprise.store.repos import signin as signin_repos
@@ -583,8 +583,9 @@ def test_f054_console_locked_exit_still_runs_a_verification(monkeypatch):
     for _ in range(5):
         c.post("/auth/login", headers=ORIGIN, json={"username": "olga", "password": "wrong-password-1"})
     seen: list[int] = []
-    real = users._verify_password
-    monkeypatch.setattr(users, "_verify_password", lambda pw, stored: seen.append(1) or real(pw, stored))
+    # the sign-in engine verifies (and dummy-verifies) through enterprise.auth.password_hash
+    real = password_hash.verify_password
+    monkeypatch.setattr(password_hash, "verify_password", lambda pw, stored: seen.append(1) or real(pw, stored))
     r = c.post("/auth/login", headers=ORIGIN, json={"username": "olga", "password": "Mb9-sienna-ridge-46"})
     assert r.status_code == 401
     assert seen, "the locked exit did no password-verification work"
@@ -597,8 +598,9 @@ def test_f054_ldap_locked_exit_runs_a_verification(api_app, monkeypatch):
     for _ in range(5):
         c.post("/api/auth/login", json={"username": "alice", "password": "bad"})
     seen: list[int] = []
-    real = users._verify_password
-    monkeypatch.setattr(users, "_verify_password", lambda pw, stored: seen.append(1) or real(pw, stored))
+    # the sign-in engine verifies (and dummy-verifies) through enterprise.auth.password_hash
+    real = password_hash.verify_password
+    monkeypatch.setattr(password_hash, "verify_password", lambda pw, stored: seen.append(1) or real(pw, stored))
     assert c.post("/api/auth/login", json={"username": "alice", "password": "right"}).status_code == 401
     assert seen
 
@@ -764,8 +766,8 @@ def test_r5_console_ldap_locked_exit_runs_a_dummy_verification(monkeypatch):
     for _ in range(5):
         c.post("/auth/login", headers=ORIGIN, json={"username": "alice", "password": "bad", "provider": "ldap"})
     seen: list[int] = []
-    real = users.dummy_verify
-    monkeypatch.setattr(users, "dummy_verify", lambda pw: seen.append(1) or real(pw))
+    real = password_hash.dummy_verify
+    monkeypatch.setattr(password_hash, "dummy_verify", lambda pw="": seen.append(1) or real(pw))
     r = c.post("/auth/login", headers=ORIGIN, json={"username": "alice", "password": "right", "provider": "ldap"})
     assert r.status_code == 401
     assert seen
