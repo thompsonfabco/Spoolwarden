@@ -3713,6 +3713,20 @@ def _provider_kind(provider_id: str) -> str:
     return str(getattr(kind, "value", kind) or "")
 
 
+def _credential_free(satisfied: tuple[str, ...]) -> bool:
+    """True when `satisfied` names helper-verified providers only, none of which keeps a credential of its own."""
+    if not satisfied:
+        return False
+    for pid in satisfied:
+        try:
+            prov = _helper_provider(pid)
+        except Refused:
+            return False
+        if getattr(prov, "credential_type", None) is not None:
+            return False
+    return True
+
+
 def _compute_aal_from_satisfied(satisfied: tuple[str, ...]) -> int:
     kinds = {k for k in (_provider_kind(p) for p in satisfied) if k}
     return 2 if len(kinds) >= 2 else 1
@@ -4074,7 +4088,11 @@ def _enterprise_session_create_local(req: dict) -> dict:
             raise Refused(401, "account is inactive or not local", code="invalid_credentials")
         active_creds = _repos().credentials.list_meta(tx, user.id, state="active")
         active_ids = {c.id for c in active_creds}
-        if not proof.credential_ids or not set(proof.credential_ids) <= active_ids:
+        # each credential the proof was verified with must still be active; a proof with none is good only when
+        # every factor it holds is one with no credential of its own (`credential_type` None)
+        if not set(proof.credential_ids) <= active_ids or (
+            not proof.credential_ids and not _credential_free(proof.satisfied)
+        ):
             raise Refused(401, "verified credential is no longer active", code="invalid_credentials")
         has_second = any(c.type != "password" for c in active_creds)
         aal = _compute_aal_from_satisfied(proof.satisfied)
