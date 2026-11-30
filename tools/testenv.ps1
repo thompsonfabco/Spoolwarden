@@ -9,6 +9,7 @@
 # The server is two runs, as in testenv.sh: everything but the tests marked browser_audit on -Workers, then those (Node + Chrome) on
 # -AuditWorkers (default FK_TESTENV_AUDIT_WORKERS, else 8). A browser that times out starting DevTools fails its test, so a count
 # set too high shows as errors, never as a pass. The one command: testenv.ps1 -Only server
+# Every parallel run hands out tests with --dist=worksteal, as testenv.sh does: an idle worker takes queued tests from a busy one.
 # Enterprise PostgreSQL store tests skip on Windows unless FK_PG_BIN points to a local PostgreSQL 16-18 bin folder.
 #
 # It reuses a venv under %LOCALAPPDATA%\filament-kit while server\pyproject.toml, pc-sync\pyproject.toml and the Python version
@@ -83,12 +84,12 @@ foreach ($suite in $Only) {
     Push-Location (Join-Path $root $suite)
     try {
         if ($suite -eq "server") {
-            & $py -m pytest -q -rfEs -p no:cacheprovider -p fk_pg -n $Workers -m "not browser_audit" "--basetemp=$run\$suite"
+            & $py -m pytest -q -rfEs -p no:cacheprovider -p fk_pg -n $Workers --dist=worksteal -m "not browser_audit" "--basetemp=$run\$suite"
             $rc = $LASTEXITCODE
-            & $py -m pytest -q -rfEs -p no:cacheprovider -p fk_pg -n $AuditWorkers -m browser_audit "--basetemp=$run\$suite-audit"
+            & $py -m pytest -q -rfEs -p no:cacheprovider -p fk_pg -n $AuditWorkers --dist=worksteal -m browser_audit "--basetemp=$run\$suite-audit"
             if ($LASTEXITCODE -ne 0) { $rc = $LASTEXITCODE }
         } else {
-            & $py -m pytest -q -rfEs -p no:cacheprovider -n $Workers "--basetemp=$run\$suite"
+            & $py -m pytest -q -rfEs -p no:cacheprovider -n $Workers --dist=worksteal "--basetemp=$run\$suite"
             $rc = $LASTEXITCODE
         }
     } finally {
