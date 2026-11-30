@@ -111,10 +111,13 @@ def test_0003_sql_static_hygiene() -> None:
 
     # Every function body ($$ ... $$) must have zero EXECUTE, zero format(, and zero % in RAISE.
     bodies = re.findall(r"\$\$(.*?)\$\$", text, flags=re.DOTALL)
-    # 40 api: the 34 of the base list, signin_account_lookup and attempt_count (CONTRACT section 5.4),
-    # session_revoke_by_subject (back-channel logout by sub and sid) and the three ldap_snapshot_* functions
-    # (typed LDAP gone-snapshot).
-    assert len(bodies) == 42, f"expected 42 function bodies (1 sw_mint + 1 policy + 40 api), got {len(bodies)}"
+    # Every body belongs to a named function (no anonymous DO block), and every function is granted in its role's
+    # block: the file itself is the list, so a new function needs no count kept in step here.
+    created = re.findall(r"^CREATE FUNCTION (\w+\.\w+)\(", text, flags=re.MULTILINE)
+    assert len(set(created)) == len(created), f"a function is created twice: {sorted(created)}"
+    assert len(bodies) == len(created), f"{len(bodies)} function bodies for {len(created)} CREATE FUNCTION statements"
+    assert created[0] == "auth.session_mint" and "policy.role_for_groups" in created
+    assert all(name.startswith("api.") for name in created[2:]), created
     for body in bodies:
         assert not re.search(r"\bEXECUTE\b", body, flags=re.IGNORECASE), "dynamic EXECUTE forbidden in function body"
         assert not re.search(r"\bformat\s*\(", body, flags=re.IGNORECASE), "format() forbidden in function body"
@@ -130,6 +133,9 @@ def test_0003_sql_static_hygiene() -> None:
     assert "GRANT EXECUTE ON FUNCTION policy.role_for_groups" in api_block
     assert "api.revoked_at(text)" in api_block
     assert "api.cleanup_expired_flows(integer)" in api_block
+    granted = " ".join(re.findall(r"GRANT EXECUTE ON FUNCTION(.*?)\bTO\b", api_block, flags=re.DOTALL))
+    ungranted = [name for name in created[1:] if not re.search(re.escape(name) + r"\(", granted)]
+    assert not ungranted, f"created in 0003 but granted to no role: {ungranted}"
     tail_after_api = text.split("SET ROLE sw_api;", 1)[1].split("RESET ROLE;", 1)[1]
     assert "GRANT EXECUTE" not in tail_after_api
 
