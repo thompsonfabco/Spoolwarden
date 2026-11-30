@@ -40,10 +40,18 @@ DOMAIN = "hub.example.test"
 
 @pytest.fixture(autouse=True)
 def enterprise_env(tmp_path, monkeypatch, pg_store):
+    # pg_store wrote this test's database.xml into the FK_ETC in force; it moves with the folder, so code that opens
+    # its own connection (the restore's sign-out) reaches this test's database, never a default
+    db_xml = config.paths().etc / "enterprise" / "database.xml"
+    db_xml_bytes = db_xml.read_bytes() if db_xml.is_file() else None
     for name in ("etc", "state", "opt"):
         d = tmp_path / name
         d.mkdir(exist_ok=True)
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
+    if db_xml_bytes is not None:
+        moved = config.paths().etc / "enterprise" / "database.xml"
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        moved.write_bytes(db_xml_bytes)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
     monkeypatch.setenv("FK_SETUP_SOCKET", str(tmp_path / "no-helper.sock"))
@@ -770,18 +778,18 @@ def test_n1d_dropping_every_seal_takes_no_unsealed_session():
 
 
 def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch, caplog):
-    """The helper unit cannot write the state folder: the event travels in its reply, the kit server stores it (and
-    the setup_code alert with it), and the helper's journal holds its own line."""
+    """The helper unit cannot write the state folder: with Enterprise on it stores its event in the database itself
+    (storage design 8.6; the events folder of the state folder is not used), the setup_code alert with it, and the
+    helper's journal holds its own line."""
     import logging
     import stat
     from filament_kit import alerts
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     policy.set_setup_code_fallback_break_glass(True)
-    st = events.store()
-    st.write("settings.changed", {"type": "hub", "id": "x"}, {"type": "hub"}, {"group": "general"})
     monkeypatch.setattr(event_sink, "_sink", event_sink.StoreSink())
-    root = st.root
+    root = config.paths().state
+    root.mkdir(parents=True, exist_ok=True)
 
     def read_only_helper(req):
         modes = {p: p.stat().st_mode for p in [root, *root.rglob("*")]}
@@ -800,7 +808,8 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
     assert r.status_code == 200, r.text
     journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("filament_kit.setup_helper")]
     assert any("event auth.setup_code_used" in m and "op=check" in m for m in journal), journal
-    stored = [e for e in events.store()._events_after(0, (), audit=audit_read.decide(None, module_on=False)) if e["kind"] == "auth.setup_code_used"]
+    evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
+    stored = [e for e in evs if e["kind"] == "auth.setup_code_used"]
     assert stored and stored[-1]["severity"] == "bad"
     assert alerts.is_alert(stored[-1])
 
@@ -883,12 +892,33 @@ def test_r4_an_idle_expired_record_written_back_gets_no_root_access(pg_role_conn
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     sid = sessions.validate_session(tok, touch=False)["id"]
-    with pg_role_conn("helper_w") as conn:
-        conn.execute("UPDATE auth.session SET idle_expires_at = now() - interval '5 seconds' WHERE id = %s", (sid,))
+    with pg_role_conn("helper_w") as conn:      # last use past the idle time (last_seen_at may move either way)
+        conn.execute("UPDATE auth.session SET last_seen_at = now() - make_interval(secs => idle_s + 5) WHERE id = %s",
+                     (sid,))
         conn.commit()
     assert sessions.validate_session(tok, touch=False) is None            # idle-expired
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
     assert r.get("ok") is False, r
+
+
+def _age_seal(pg_role_conn, sid: str, idle: int) -> None:
+    """The session's seal as if last used `idle` seconds ago. Its guard lets `last_used_at` only advance, so the
+    seal is written again as it was, with the earlier last use, together with its credentials (helper_w)."""
+    with pg_role_conn("helper_w") as conn:
+        creds = [r[0] for r in conn.execute(
+            "SELECT credential_id FROM auth.seal_credential WHERE session_id = %s", (sid,)).fetchall()]
+        row = conn.execute(
+            "DELETE FROM auth.session_seal WHERE session_id = %s "
+            "RETURNING token_hash, user_id, factor_count, aal, amr, sealed_at, idle_s, expires_at", (sid,)).fetchone()
+        assert row is not None, sid
+        conn.execute(
+            "INSERT INTO auth.session_seal (session_id, token_hash, user_id, factor_count, aal, amr, sealed_at, "
+            "last_used_at, idle_s, expires_at) VALUES (%s, %s, %s, %s, %s, %s, "
+            "least(%s, now() - make_interval(secs => %s)), now() - make_interval(secs => %s), %s, %s)",
+            (sid, row[0], row[1], row[2], row[3], row[4], row[5], idle, idle, row[6], row[7]))
+        for cid in creds:
+            conn.execute("INSERT INTO auth.seal_credential (session_id, credential_id) VALUES (%s, %s)", (sid, cid))
+        conn.commit()
 
 
 def test_r4b_the_helper_keeps_its_own_idle_time(pg_role_conn):
@@ -901,26 +931,11 @@ def test_r4b_the_helper_keeps_its_own_idle_time(pg_role_conn):
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     sid = sessions.validate_session(tok, touch=False)["id"]
-    with pg_role_conn("helper_w") as conn:
-        conn.execute(
-            "UPDATE auth.session_seal SET last_used_at = now() - interval '500 seconds' WHERE session_id = %s",
-            (sid,),
-        )
-        conn.commit()
+    _age_seal(pg_role_conn, sid, 500)
     assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok})["ok"] is True      # renews
-    with pg_role_conn("helper_w") as conn:
-        conn.execute(
-            "UPDATE auth.session_seal SET last_used_at = now() - interval '500 seconds' WHERE session_id = %s",
-            (sid,),
-        )
-        conn.commit()
+    _age_seal(pg_role_conn, sid, 500)
     assert _is_sealed(tok)                                                                            # 500 s idle
-    with pg_role_conn("helper_w") as conn:
-        conn.execute(
-            "UPDATE auth.session_seal SET last_used_at = now() - interval '700 seconds' WHERE session_id = %s",
-            (sid,),
-        )
-        conn.commit()
+    _age_seal(pg_role_conn, sid, 700)
     assert not _is_sealed(tok)                                                                        # 700 s idle
     assert setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok})["ok"] is False
 

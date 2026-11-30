@@ -12,6 +12,7 @@ import base64
 import contextlib
 import hashlib
 import secrets
+import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
@@ -60,13 +61,19 @@ def clear_helper_transport() -> None:
     helper_client.set_transport(None)
 
 
+def _spent_code(secret: str) -> str:
+    """The code of the previous time step, which the confirm accepts within its skew. The confirm spends the step it
+    matches, so a test's next `mfa.totp_code(secret)` (this step) is not refused as a replay of the enrolment's."""
+    return mfa.totp_code(secret, time.time() - 30)
+
+
 def root_factor(user_id: str) -> tuple[str, list[str]]:
     """The account's root-held factor (seed, unused recovery codes); enrolled in PostgreSQL on first use."""
     key = _cache_key(user_id)
     known = _FACTORS.get(key)
     if known is None or not root_mfa.enrolled(user_id):
         secret, codes = root_mfa.begin(user_id)
-        assert root_mfa.confirm(user_id, mfa.totp_code(secret))
+        assert root_mfa.confirm(user_id, _spent_code(secret))
         known = _FACTORS[key] = (secret, list(codes))
     return known
 
@@ -74,7 +81,7 @@ def root_factor(user_id: str) -> tuple[str, list[str]]:
 def enrol_totp(user_id: str) -> tuple[str, list[str]]:
     """Enrol a fresh TOTP + recovery codes credential for `user_id` in PostgreSQL and return `(secret, codes)`."""
     secret, codes = root_mfa.begin(user_id)
-    assert root_mfa.confirm(user_id, mfa.totp_code(secret))
+    assert root_mfa.confirm(user_id, _spent_code(secret))
     _FACTORS[_cache_key(user_id)] = (secret, list(codes))
     return secret, list(codes)
 
@@ -238,7 +245,18 @@ def mint_test_session(
 
     sess = sessions.validate_session(raw_tok, touch=False)
     assert sess is not None, f"newly minted session for {uid} did not validate"
-    return raw_tok, sess
+    return raw_tok, with_stored_fields(sess)
+
+
+def with_stored_fields(sess: dict[str, Any]) -> dict[str, Any]:
+    """`sess` (the validated view of a session) plus the columns the database stores for it: created_at,
+    last_seen_at, the lifetimes and the SAML NameID / SessionIndex and OIDC sid, which the validated view leaves out.
+    Read through root's read handle, which sees every session."""
+    st = get_store("helper")
+    with st.read.helper() as rtx:
+        stored = [r for r in sessions.list_sessions(str(sess["user_id"]), tx=rtx) if r["id"] == sess["id"]]
+    assert stored, f"session {sess['id']} is not stored"
+    return {**stored[0], **sess}
 
 
 def create_test_pkce_code(
@@ -335,7 +353,7 @@ def exchange_test_pkce_code(
         ),
     )
     assert outcome.state in ("COMPLETE", "RESTRICTED") and outcome.session_token and outcome.session is not None, outcome
-    return outcome.session_token, dict(outcome.session)
+    return outcome.session_token, with_stored_fields(dict(outcome.session))
 
 
 def s256_challenge(verifier: str) -> str:
