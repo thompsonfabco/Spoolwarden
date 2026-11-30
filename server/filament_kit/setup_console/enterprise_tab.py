@@ -410,9 +410,10 @@ def _admit_pending(store: dict, client: str, now: float, exp_at: int) -> bool:
     return True
 
 
-def _serialize_provider(prov) -> dict:
+def _serialize_provider(prov, *, enrolled: bool | None = None) -> dict:
+    # `enrolled` is a session-only field: only a signed-in caller's own list carries it
     ui = prov.ui
-    return {
+    out = {
         "id": prov.id,
         "kind": prov.kind.value if hasattr(prov.kind, "value") else str(prov.kind),
         "roles": sorted(prov.roles),
@@ -424,6 +425,9 @@ def _serialize_provider(prov) -> dict:
             "fields": list(ui.fields),
         },
     }
+    if enrolled is not None:
+        out["enrolled"] = bool(enrolled)
+    return out
 
 
 def _serialize_credential(cred) -> dict:
@@ -3137,18 +3141,29 @@ def _auth_endpoints(page) -> list[tuple]:
         return Response(status_code=200, headers=no_store)
 
     # ---------- generic factor & step-up routes (Invariant 9) ----------
+    # anonymous: the policy's first factors only (the `/api/info` methods), whatever role or name is asked for;
+    # a valid user session, restricted ones included, gets its own account's list in role first, second or all
     async def factors_available_get(request: Request):
-        role_filter = request.query_params.get("role") or None
-        if role_filter not in (None, "first", "second"):
-            raise Refused(400, "role must be first or second", field="role")
-
         def _run():
-            from ..enterprise.auth import registry
-            registry.ensure_builtins_loaded()
-            pol = policy.load_policy()
+            from ..enterprise.auth import signin
+            principal = None
+            raw_sess = request.cookies.get(SESSION_COOKIE)
+            if isinstance(raw_sess, str) and raw_sess:
+                sess = sessions.validate_session(raw_sess)
+                if sess:
+                    role_id = str(sess.get("role") or "")
+                    perms = rbac.effective_permissions(role_id) if role_id else {}
+                    principal = _principal_from_session_dict(sess, perms)
+            role_filter = None
+            if principal is not None:
+                role_filter = request.query_params.get("role") or None
+                if role_filter == "all":
+                    role_filter = None
+                if role_filter not in (None, "first", "second"):
+                    raise Refused(400, "role must be first, second or all", field="role")
             ctx = _hub_client_ctx(request, kind="browser", surface="hub")
-            provs = registry.available(None, pol, ctx, role=role_filter)
-            return {"providers": [_serialize_provider(p) for p in provs]}
+            pairs = signin.available_factors(principal, ctx, role=role_filter)
+            return {"providers": [_serialize_provider(p, enrolled=e) for p, e in pairs]}
 
         return JSONResponse(await anyio.to_thread.run_sync(_run), headers={"Cache-Control": "no-store"})
 

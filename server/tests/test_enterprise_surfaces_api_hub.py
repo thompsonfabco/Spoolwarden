@@ -630,11 +630,20 @@ def test_generic_factor_routes_serve_newly_registered_provider_on_api_and_hub(mo
         )
 
         with TestClient(app) as client:
-            # Kit API generic factor routes; the provider list needs a session
-            assert client.get("/api/auth/factors/available").status_code == 401
-            avail = client.get("/api/auth/factors/available", headers={"Authorization": "Bearer fks_custom_tok"})
+            # Kit API generic factor routes; anonymous callers get the policy's first factors, a session its own list
+            anon = client.get("/api/auth/factors/available")
+            assert anon.status_code == 200
+            assert any(p["id"] == "custom_key_test" and "enrolled" not in p for p in anon.json()["providers"])
+            own_acct = AccountRef(
+                id=prin.id, username=prin.username, display_name="", email="", source="local", issuer=None,
+                subject=None, role_id=prin.role_id, active=True, must_change_password=False, admin_class=False,
+                credential_types=frozenset({"password", "custom_key"}),
+            )
+            monkeypatch.setattr(signin, "_lookup_account", lambda _tx, **kw: (own_acct, False))
+            avail = client.get("/api/auth/factors/available", params={"role": "second"},
+                               headers={"Authorization": "Bearer fks_custom_tok"})
             assert avail.status_code == 200
-            assert any(p["id"] == "custom_key_test" for p in avail.json()["providers"])
+            assert any(p["id"] == "custom_key_test" and p["enrolled"] is True for p in avail.json()["providers"])
 
             r_beg = client.post("/api/auth/factor/begin", json={"provider": "custom_key_test"})
             assert r_beg.status_code == 200

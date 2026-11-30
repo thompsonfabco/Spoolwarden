@@ -431,17 +431,25 @@ def _web_printer_changes_ok(device: str) -> bool:
     return any(d["id"] == device and d["name"] == INTAKE_DEVICE for d in pairing.devices())
 
 
-def _enterprise_info(cfg: dict, on: frozenset[str]) -> dict:
-    """Enterprise auth capabilities for `GET /api/info`."""
+def _enterprise_info(cfg: dict, on: frozenset[str], client=None) -> dict:
+    """Enterprise auth capabilities for `GET /api/info`. `methods` comes from the same call as the anonymous factor
+    list (`registry.first_factors`), named as sign-in methods (`registry.sign_in_method`), so the two always agree."""
     if "enterprise" not in on:
         return {"enabled": False, "login_required": False, "methods": []}
+    from .enterprise import policy as ent_policy
     from .enterprise import store as ent_store
+    from .enterprise.auth import registry
+    from .enterprise.auth.types import ClientContext
     from .enterprise.store import break_glass
     from .enterprise.store.errors import StoreUnavailable
+    if client is None:
+        client = ClientContext(kind="client", surface="api", client_type="api", client_ip="")
     try:
         pub = ent_store.get("service").read.public_policy()
         toggles = set(pub.toggles_on)
         admins_local_only = bool(pub.admins_local_only)
+        registry.ensure_builtins_loaded()
+        first = registry.first_factors(ent_policy.load_policy(), client)
     except StoreUnavailable:
         if break_glass.is_active():
             return {"enabled": True, "login_required": False, "admins_local_only": False, "methods": []}
@@ -449,14 +457,10 @@ def _enterprise_info(cfg: dict, on: frozenset[str]) -> dict:
     overlay = break_glass.overlay_toggles({k: True for k in toggles})
     toggles = {k for k, v in overlay.items() if v}
     methods: list[str] = []
-    if "local_accounts" in toggles:
-        methods.append("local")
-    if "ldap_sso" in toggles:
-        methods.append("ldap")
-    if "saml_sso" in toggles:
-        methods.append("saml")
-    if "oidc_sso" in toggles:
-        methods.append("oidc")
+    for prov in first:
+        name = registry.sign_in_method(prov)
+        if name not in methods:
+            methods.append(name)
     return {
         "enabled": True,
         "login_required": "multiuser_login" in toggles,
@@ -1824,17 +1828,18 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
     def rules() -> dict:  # sync: call it from inside the threadpool
         return storage.current()
 
-    def info_body() -> dict:
+    def info_body(request: Request | None = None) -> dict:
         c = config.load()
+        client = _client_ctx(request, client_type="api", surface="api") if request is not None and "enterprise" in on else None
         return {"name": c["server_name"], "version": __version__, "api": API_VERSION,
                 "apk_version": _apk_version(), "modules": sorted(on),
                 "look": config.look(c),
                 "hub_id": pairing.hub_id(),
-                "enterprise": _enterprise_info(c, on)}
+                "enterprise": _enterprise_info(c, on, client)}
 
     @_handle
     async def info(request: Request):
-        return JSONResponse(await run_in_threadpool(info_body))
+        return JSONResponse(await run_in_threadpool(info_body, request))
 
     def _client_ctx(request: Request, *, client_type: str = "api", surface: str = "api"):
         from . import enterprise
@@ -1854,9 +1859,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             origin=request.headers.get("origin", ""),
         )
 
-    def _serialize_provider(prov) -> dict:
+    def _serialize_provider(prov, *, enrolled: bool | None = None) -> dict:
+        # `enrolled` is a session-only field: only a signed-in caller's own list carries it
         ui = prov.ui
-        return {
+        out = {
             "id": prov.id,
             "kind": prov.kind.value if hasattr(prov.kind, "value") else str(prov.kind),
             "roles": sorted(prov.roles),
@@ -1868,6 +1874,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
                 "fields": list(ui.fields),
             },
         }
+        if enrolled is not None:
+            out["enrolled"] = bool(enrolled)
+        return out
 
     def _serialize_credential(cred) -> dict:
         return {
@@ -2217,27 +2226,43 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         return _format_api_outcome(outcome, exchange_shape=True)
 
     # ---------- generic factor routes (Invariant 9) ----------
-    # the provider list is for a signed-in caller (enrolment, step-up): no public route names the sign-in methods
-    @_authed
+    # anonymous: the policy's first factors only (the `/api/info` methods), whatever role or name is asked for;
+    # a valid user session, restricted ones included, gets its own account's list in role first, second or all
+    @_handle
     async def auth_factors_available(request: Request):
         if (refused := await _refuse_web_token(request)) is not None:
             return refused
         if "enterprise" not in on:
             return _module_off("enterprise")
+        header = request.headers.get("authorization", "")
+        scheme, _, tok = header.partition(" ")
+        raw_tok = tok.strip() if scheme.lower() == "bearer" and tok.strip() else ""
 
         def _run():
-            from . import enterprise
-            from .enterprise.auth import registry
-            registry.ensure_builtins_loaded()
-            pol = enterprise.policy.load_policy()
+            from .enterprise.auth import signin
+            principal = None
+            if raw_tok:
+                _user, found, _code = _verify_enterprise_token(raw_tok)
+                if found is not None and getattr(found, "type", None) == "user":
+                    principal = found
+            role_filter = None
+            if principal is not None:
+                role_filter = request.query_params.get("role") or None
+                if role_filter == "all":
+                    role_filter = None
+                if role_filter not in (None, "first", "second"):
+                    raise BadRequest("role must be first, second or all", "role")
             ctx = _client_ctx(request, client_type="api", surface="api")
-            role_filter = request.query_params.get("role") or None
-            if role_filter not in (None, "first", "second"):
-                raise BadRequest("role must be first or second", "role")
-            provs = registry.available(None, pol, ctx, role=role_filter)
-            return {"providers": [_serialize_provider(p) for p in provs]}
+            pairs = signin.available_factors(principal, ctx, role=role_filter)
+            return {"providers": [_serialize_provider(p, enrolled=e) for p, e in pairs]}
 
-        return JSONResponse(await run_in_threadpool(_run), headers={"Cache-Control": "no-store"})
+        try:
+            body = await run_in_threadpool(_run)
+        except BadRequest:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return _map_factor_exception(exc)
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     @_handle
     async def auth_factor_begin(request: Request):

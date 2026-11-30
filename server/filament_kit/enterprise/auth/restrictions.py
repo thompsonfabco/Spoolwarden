@@ -17,17 +17,20 @@ _KNOWN_RESTRICTIONS = frozenset(
     }
 )
 
-# Routes always permitted during any active session restriction (session introspection & sign-out).
+# Routes always permitted during any active session restriction (session introspection, the factor list, and
+# sign-out). The factor list is public; a restricted session reads its own account's list there to enrol.
 _BASE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
     "api": frozenset(
         {
             ("GET", "/api/auth/me"),
+            ("GET", "/api/auth/factors/available"),
             ("POST", "/api/auth/logout"),
         }
     ),
     "hub": frozenset(
         {
             ("GET", "/auth/me"),
+            ("GET", "/auth/factors/available"),
             ("POST", "/auth/logout"),
             ("GET", "/setup/api/auth/me"),
             ("POST", "/setup/api/auth/logout"),

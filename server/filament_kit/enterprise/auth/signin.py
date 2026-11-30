@@ -1877,6 +1877,40 @@ def create_pkce_handoff(
         raise FactorError(str(exc), code="bad_request", http_status=400) from exc
 
 
+def available_factors(
+    principal: Principal | None,
+    client: ClientContext,
+    *,
+    role: str | None = None,
+) -> tuple[tuple[AuthenticatorProvider, bool | None], ...]:
+    """The factor list both surfaces serve, as `(provider, enrolled)` pairs.
+
+    No session (`principal` None): the policy's first factors (`registry.first_factors`), whatever `role` asks for,
+    with `enrolled` None. A user session, restricted ones included: the providers for its own account in `role`
+    (`first`, `second`, or None for all), with whether the account holds each one's credential. An account's
+    second-factor choices during a sign-in come only from the NEED outcome, never from this list."""
+    registry.ensure_builtins_loaded()
+    pol = _load_policy()
+    if principal is None:
+        return tuple((p, None) for p in registry.first_factors(pol, client))
+    if principal.type != "user" or not principal.id:
+        raise FactorError("user session required", code="forbidden", http_status=403)
+    if role not in (None, "first", "second"):
+        raise FactorError("role must be first, second or all", code="bad_request", http_status=400)
+    with _store().write.task("signin") as tx:
+        found = _lookup_account(tx, user_id=principal.id)
+    if found is None or not found[0].active:
+        raise FactorError("account unavailable", code="forbidden", http_status=403)
+    account = found[0]
+    if account.admin_class and not _ip_in_allowlist(client.client_ip, pol):
+        raise FactorError("admin IP denied", code="admin_ip_denied", http_status=403)
+    out: list[tuple[AuthenticatorProvider, bool | None]] = []
+    for p in registry.available(account, pol, client, role=role):
+        ctype = getattr(p, "credential_type", None)
+        out.append((p, ctype is None or ctype in account.credential_types))
+    return tuple(out)
+
+
 def enrol_begin(
     principal: Principal,
     provider_id: str,

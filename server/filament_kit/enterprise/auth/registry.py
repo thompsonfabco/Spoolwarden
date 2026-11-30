@@ -81,6 +81,18 @@ def available(
     return tuple(out)
 
 
+def first_factors(policy: dict[str, Any], client: ClientContext) -> tuple[AuthenticatorProvider, ...]:
+    """The first factors the policy enables, for any caller: the one list an anonymous factor list and the public
+    `/api/info` methods both come from. It never depends on an account, so a username changes nothing."""
+    return available(None, policy, client, role="first")
+
+
+def sign_in_method(provider: AuthenticatorProvider) -> str:
+    """The sign-in method name a first factor publishes in `/api/info` (`local`, `ldap`, `saml`, `oidc`): a
+    helper-verified first factor signs in a local account, as a session's `auth_method` records it."""
+    return "local" if getattr(provider, "verifier", "") == "helper" else str(provider.id)
+
+
 def reset_for_tests(*, mark_loaded: bool = False) -> None:
     """Reset registry state for unit tests."""
     global _BUILTINS_LOADED

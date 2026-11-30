@@ -299,6 +299,58 @@ def test_api_info_enterprise_block_on_and_off(sm):
     }
 
 
+def _sign_in_methods(providers: list[dict]) -> list[str]:
+    from filament_kit.enterprise.auth import registry
+
+    names: list[str] = []
+    for p in providers:
+        name = registry.sign_in_method(registry.get(p["id"]))
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def test_anonymous_factor_list_is_the_public_first_factor_list_on_both_surfaces(sm):
+    users.create_user("known_u", "viewer", password="known-password-123")
+    kit = TestClient(create_app(sm=sm))
+    info_methods = kit.get("/api/info").json()["enterprise"]["methods"]
+    assert info_methods
+
+    page = setup_page.SetupPage(helper=setup_helper.handle, hosts=lambda: {"workshop-hub"})
+    hub = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
+
+    bodies = []
+    for client, path in ((kit, "/api/auth/factors/available"), (hub, "/auth/factors/available")):
+        r = client.get(path)
+        assert r.status_code == 200, r.text
+        assert r.headers["cache-control"] == "no-store"
+        provs = r.json()["providers"]
+        # an anonymous list equals the /api/info methods, holds first factors only and no session-only field
+        assert _sign_in_methods(provs) == info_methods
+        assert provs and all("first" in p["roles"] for p in provs)
+        assert all("enrolled" not in p for p in provs)
+        # role=second from an anonymous caller still answers the first factors only
+        assert client.get(path, params={"role": "second"}).content == r.content
+        # a known and an unknown username give byte-identical answers
+        known = client.get(path, params={"username": "known_u", "role": "all"})
+        unknown = client.get(path, params={"username": "no_such_user_here", "role": "all"})
+        assert known.status_code == unknown.status_code == 200
+        assert known.content == unknown.content == r.content
+        bodies.append(r.json())
+    # the same shape on both routes
+    assert bodies[0] == bodies[1]
+
+    # a signed-in caller gets its own account's list, with the session-only `enrolled` field
+    login = kit.post("/api/auth/login", json={"username": "known_u", "password": "known-password-123"})
+    assert login.status_code == 200, login.text
+    own = kit.get("/api/auth/factors/available", params={"role": "all"}, headers=_auth(login.json()["token"]))
+    assert own.status_code == 200, own.text
+    assert own.headers["cache-control"] == "no-store"
+    own_provs = own.json()["providers"]
+    assert own_provs and all("enrolled" in p for p in own_provs)
+    assert {"first", "second"} <= {r for p in own_provs for r in p["roles"]}
+
+
 def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
     viewer = users.create_user("view_u", "viewer", password="viewer-password-123")
     op = users.create_user("op_u", "operator", password="operator-password-123")
