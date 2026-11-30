@@ -179,7 +179,7 @@ CREATE TABLE policy.document (
   document text NOT NULL CHECK (octet_length(document) <= 1048576),
   document_sha256 bytea NOT NULL CHECK (octet_length(document_sha256) = 32),
   toggles_on text[] NOT NULL,
-  admins_local_only boolean NOT NULL DEFAULT false,
+  admins_local_only boolean NOT NULL DEFAULT true,
   password_max_age_days integer NOT NULL DEFAULT 0 CHECK (password_max_age_days BETWEEN 0 AND 3650),
   browser_idle_s integer NOT NULL CHECK (browser_idle_s > 0),
   browser_abs_s integer NOT NULL CHECK (browser_abs_s > 0),

@@ -73,7 +73,10 @@ DEFAULTS: dict = {
         "scim_enabled": False,
         "acme_enabled": False,
         "mtls_enabled": False,
-        "admins_local_only": False,
+        # on for every new policy: an administrator is a local account (`create-admin` makes the first one), so a
+        # compromised service cannot mint a directory or SSO administrator's session; turned off on the Hub page or
+        # the command line, with the existing lock-out checks
+        "admins_local_only": True,
     },
     "sessions": {
         "browser_idle_s": 28800,
