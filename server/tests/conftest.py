@@ -7,7 +7,9 @@ import sys
 
 import pytest
 
-from fakes import spoolman_fake
+from fakes import loopback_pair, spoolman_fake
+
+loopback_pair.install()     # Windows: a socketpair whose wait is bounded, so a used-up loopback cannot hang a worker
 # a skip, skipif or xfail in test_enterprise_*.py fails the run (enterprise_no_skip.py)
 from enterprise_no_skip import (  # noqa: F401
     pytest_make_collect_report,
