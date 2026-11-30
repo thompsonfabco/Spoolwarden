@@ -887,6 +887,23 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None, account: dic
     return removed
 
 
+def clear_account_lockout(user_id: str, *, tx: Any) -> int:
+    """One account's counters, delays and markers cleared in root's helper write transaction `tx` (the root branch
+    of `clear_user_fails`), with no event of its own: the helper op that calls it (a password set, an MFA reset)
+    writes the one event for the whole change. Any other transaction is refused (PermissionDenied)."""
+    from .store.errors import PermissionDenied
+    from .store.repos import lockout as lockout_repo
+
+    if tx is None or str(getattr(tx, "context_kind", "") or "") != "task" or not lockout_repo.is_helper_writer(tx):
+        raise PermissionDenied("clearing one account's lockout here needs root's helper write transaction")
+    keys = _account_counter_keys(tx, user_id, None)
+    removed = revoke_device_markers(user_id, tx=tx)
+    removed += lockout_repo.attempt_clear(tx, keys, [f"adm_fail:{user_id}:"])
+    removed += lockout_repo.marker_delete_prefix(tx, _delay_marker_prefix(user_id))
+    removed += lockout_repo.marker_delete_prefix(tx, f"adm_delay:{user_id}:")
+    return removed
+
+
 def _account_counter_keys(tx: Any, user_id: str, account: dict | None = None) -> list[str]:
     """Every lockout counter key one account's sign-in tries count on: its account key, an administrator's bare id,
     the typed name and, for a directory account, its entry's key (`lockout_key_for_dn` of the subject the account is
