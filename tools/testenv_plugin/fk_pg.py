@@ -796,12 +796,15 @@ def pg_store(pg_db: str) -> Iterator[dict[str, Any]]:
 
 @pytest.fixture(scope="function")
 def pg_role_conn(pg_cluster: PgCluster, pg_db: str) -> Iterator[Callable[..., Any]]:
-    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 11 roles."""
+    """Factory opening connections to ``pg_db`` (or ``dbname``) as any of the 11 roles, by role name
+    (``sw_helper_w``) or by its database.xml key (``helper_w``)."""
     psycopg, sql = _import_psycopg()
     opened: list[Any] = []
     allowed = set(ALL_ROLES) | {"postgres"}
 
     def _connect(role_name: str, *, dbname: str | None = None, autocommit: bool = False) -> Any:
+        if role_name not in allowed and f"sw_{role_name}" in allowed:
+            role_name = f"sw_{role_name}"
         if role_name not in allowed:
             raise ValueError(f"unknown Enterprise PostgreSQL role: {role_name!r}")
         target_db = dbname or pg_db
