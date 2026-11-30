@@ -212,19 +212,22 @@ $$;
 
 -- -------------------------------------------------------------------------
 -- policy.federated_aal: the assurance a federated sign-in carries. The identity provider's multi-factor methods
--- (RFC 8176 amr: mfa, otp, hwk, swk, sc) make it 2; a directory password (ldap) is always 1. The kit adds 'mfa' to
--- the amr when the provider's acr is one of policy sso.mfa_contexts.
+-- (RFC 8176 amr: mfa, otp, hwk, swk, sc), or an acr / AuthnContextClassRef the current policy names in
+-- sso_mfa_contexts, make a SAML or OIDC sign-in 2; a directory password (ldap) is always 1.
 -- -------------------------------------------------------------------------
 
-CREATE FUNCTION policy.federated_aal(p_auth_method text, p_amr text[])
+CREATE FUNCTION policy.federated_aal(p_auth_method text, p_amr text[], p_idp_acr text)
 RETURNS smallint
-LANGUAGE sql IMMUTABLE
+LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT CASE
-    WHEN p_auth_method IN ('saml', 'oidc')
-         AND coalesce(p_amr, ARRAY[]::text[]) && ARRAY['mfa', 'otp', 'hwk', 'swk', 'sc']::text[]
-      THEN 2::smallint
+    WHEN p_auth_method NOT IN ('saml', 'oidc') THEN 1::smallint
+    WHEN coalesce(p_amr, ARRAY[]::text[]) && ARRAY['mfa', 'otp', 'hwk', 'swk', 'sc']::text[] THEN 2::smallint
+    WHEN coalesce(p_idp_acr, '') <> ''
+         AND p_idp_acr = ANY (coalesce(
+           (SELECT d.sso_mfa_contexts FROM policy.document d ORDER BY d.version DESC LIMIT 1),
+           ARRAY[]::text[])) THEN 2::smallint
     ELSE 1::smallint
   END
 $$;
@@ -274,7 +277,7 @@ BEGIN
     p_client_type,
     p_auth_method,
     p_amr,
-    policy.federated_aal(p_auth_method, p_amr),
+    policy.federated_aal(p_auth_method, p_amr, p_idp_acr),
     false,
     least(v_now, greatest(coalesce(p_auth_time, v_now), v_now - interval '24 hours')),
     left(coalesce(p_idp_acr, ''), 256),
@@ -344,7 +347,7 @@ BEGIN
     saml_name_id, saml_session_index, oidc_sid, expires_at
   ) VALUES (
     sha256(p_code_hash), p_user_id, coalesce(p_client_type, ''), p_code_challenge, p_redirect_uri,
-    p_auth_method, p_amr, policy.federated_aal(p_auth_method, p_amr), false, v_auth_time, left(coalesce(p_idp_acr, ''), 256),
+    p_auth_method, p_amr, policy.federated_aal(p_auth_method, p_amr, p_idp_acr), false, v_auth_time, left(coalesce(p_idp_acr, ''), 256),
     coalesce(p_saml_name_id, ''), coalesce(p_saml_session_index, ''), coalesce(p_oidc_sid, ''),
     v_now + make_interval(secs => p_ttl_s)
   );
@@ -2214,7 +2217,7 @@ $$;
 
 -- All GRANT EXECUTE statements run under SET ROLE sw_api BEFORE RESET ROLE.
 GRANT EXECUTE ON FUNCTION policy.role_for_groups(text, text[]) TO sw_api;
-GRANT EXECUTE ON FUNCTION policy.federated_aal(text, text[]) TO sw_api;
+GRANT EXECUTE ON FUNCTION policy.federated_aal(text, text[], text) TO sw_api;
 
 GRANT EXECUTE ON FUNCTION
   api.session_from_federated(bytea, text, text, text, text, text[], text, timestamptz, inet, text, text, text, text),

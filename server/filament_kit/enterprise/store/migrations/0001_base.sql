@@ -191,6 +191,8 @@ CREATE TABLE policy.document (
   manager_min_aal smallint NOT NULL DEFAULT 1 CHECK (manager_min_aal BETWEEN 1 AND 3),
   admin_min_aal smallint NOT NULL DEFAULT 1 CHECK (admin_min_aal BETWEEN 1 AND 3),
   auditor_min_aal smallint NOT NULL DEFAULT 1 CHECK (auditor_min_aal BETWEEN 1 AND 3),
+  sso_mfa_contexts text[] NOT NULL DEFAULT '{}' CHECK (cardinality(sso_mfa_contexts) <= 32),
+  step_up_directory_exempt boolean NOT NULL DEFAULT false,
   audit_keep_days integer NOT NULL CHECK (audit_keep_days BETWEEN 365 AND 3650)
 );
 

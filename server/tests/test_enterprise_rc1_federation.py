@@ -678,18 +678,30 @@ def _principal(source: str, aal: int, amr=("pwd",)):
                                                auth_time=dt.datetime.now(dt.timezone.utc)))
 
 
+REAUTH = ["reauthenticate_at_idp"]
+
+
+def _sso_refused(got) -> bool:
+    return got is not None and got["error"] == "step_up_required" and got["options"] == REAUTH
+
+
 def test_rf038_directory_and_sso_accounts_meet_the_floors():
     pol = policy._normalize_policy({"sessions": {"manager_min_aal": 2}})
     pol["manager_min_aal"] = 2
     ldap = signin.step_up_requirement("spools.inventory", 2, _principal("ldap", 1), pol)
     assert ldap is not None and ldap["error"] == "step_up_unavailable" and ldap["required_aal"] == 2
+    assert ldap["options"] == []
     assert signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 2, ("fed", "mfa")), pol) is None
-    oidc_pw = signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 1, ("fed",)), pol)
-    assert oidc_pw is not None and oidc_pw["error"] == "step_up_unavailable"
+    for src in ("oidc", "saml"):
+        got = signin.step_up_requirement("spools.inventory", 2, _principal(src, 1, ("fed",)), pol)
+        assert _sso_refused(got) and got["provider"] == src, got
+        assert signin.step_up_body(got)["options"] == REAUTH and signin.step_up_body(got)["provider"] == src
     pol["step_up"]["directory_exempt"] = True
     assert signin.step_up_requirement("spools.inventory", 2, _principal("ldap", 1), pol) is None
+    assert _sso_refused(signin.step_up_requirement("spools.inventory", 2, _principal("oidc", 1, ("fed",)), pol))
     local = signin.step_up_requirement("spools.inventory", 2, _principal("local", 1), pol)
-    assert local is not None and local["error"] == "step_up_required"           # the off switch is non-local only
+    assert local is not None and local["error"] == "step_up_required"           # the off switch is LDAP only
+    assert local["options"] != REAUTH
 
 
 def test_rf038_the_identity_providers_multi_factor_gives_a_federated_session_aal_2(env):
@@ -703,24 +715,55 @@ def test_rf038_the_identity_providers_multi_factor_gives_a_federated_session_aal
     assert out.state == "COMPLETE" and out.session["aal"] == 2, out
 
 
-def test_rf038_sso_mfa_contexts_count_an_acr_as_multi_factor():
-    from filament_kit.enterprise.auth import policy_eval
-    from filament_kit.enterprise.auth.types import AccountRef, FactorResult, Kind
+def test_rf038_an_acr_in_sso_mfa_contexts_gives_aal_2_in_the_database(env):
+    """Item 16: policy.federated_aal reads policy.document.sso_mfa_contexts for the provider's acr."""
+    _set_policy(sso={"mfa_contexts": ["urn:example:acr:strong"]})
+    u = _oidc_user("acruser")
+    for acr, want in (("urn:example:acr:strong", 2), ("urn:example:acr:weak", 1), ("", 1)):
+        tok = secrets.token_urlsafe(16)
+        with get_store("service").write.task("signin") as tx:
+            sessions_repo.mint_federated(tx, token_hash=hashlib.sha256(tok.encode()).digest(), user_id=u["id"],
+                                         kind="client", client_type="pc-sync", auth_method="oidc", amr=("fed",),
+                                         idp_acr=acr, auth_time=dt.datetime.now(dt.timezone.utc), client_ip=None,
+                                         user_agent="acr")
+        assert sessions.validate_session(tok, touch=False)["aal"] == want, acr
+    verifier = secrets.token_urlsafe(48)
+    code = enterprise_seal.create_test_pkce_code(u, "pc-sync", enterprise_seal.s256_challenge(verifier),
+                                                 "http://127.0.0.1:9999/cb", auth_method="oidc", amr=("fed",),
+                                                 idp_acr="urn:example:acr:strong")
+    out = _exchange(code, verifier)
+    assert out.state == "COMPLETE" and out.session["aal"] == 2, out
 
-    acct = AccountRef(id="usr_0000000000000002", username="s", display_name="s", email="", source="saml",  # type: ignore[arg-type]
-                      issuer=IDP_ENTITY, subject="s", role_id="operator", active=True, must_change_password=False,
-                      admin_class=False, credential_types=frozenset())
-    res = FactorResult(provider_id="saml", kind=Kind.FEDERATED, amr=("fed",), phishing_resistant=False,
-                       verified_by="kit", idp_acr="urn:example:acr:strong")
-    pol = policy._normalize_policy({"sso": {"mfa_contexts": ["urn:example:acr:strong"]}})
-    out = policy_eval.evaluate(acct, (res,), pol, _ctx(), (), second_factor_required_flag=False)
-    assert "mfa" in out.assurance.amr
-    out2 = policy_eval.evaluate(acct, (res,), policy._normalize_policy({}), _ctx(), (),
-                                second_factor_required_flag=False)
-    assert "mfa" not in out2.assurance.amr
-    assert policy._parse_xml(policy._render_xml(pol))["sso"]["mfa_contexts"] == ["urn:example:acr:strong"]
-    ex = policy._normalize_policy({"step_up": {"directory_exempt": True}})
-    assert policy._parse_xml(policy._render_xml(ex))["step_up"]["directory_exempt"] is True
+
+def test_rf038_the_new_policy_columns_round_trip_through_save_and_restore(env, pg_cluster, pg_db, pg_role_conn,
+                                                                          tmp_path):
+    from filament_kit.enterprise.store import restore
+    from filament_kit.enterprise.store.repos import policy as policy_repo
+
+    _set_policy(sso={"mfa_contexts": ["urn:a", "urn:b"]}, step_up={"directory_exempt": True})
+    with get_store("helper").read.helper() as tx:
+        rec = policy_repo.current(tx)
+    assert rec.sso_mfa_contexts == ("urn:a", "urn:b") and rec.step_up_directory_exempt is True
+    assert policy.load_policy()["sso"]["mfa_contexts"] == ["urn:a", "urn:b"]
+
+    ci = restore.make_conninfo(host=pg_cluster.connect_host, port=pg_cluster.port, dbname=pg_db, user="sw_owner")
+    live_xml = tmp_path / "live.xml"
+    assert restore._capture_live_state(ci, live_xml) == "same_host"
+    live = restore._read_live_state(live_xml)
+    doc = live["policy"]["document"]
+    assert list(doc["sso_mfa_contexts"]) == ["urn:a", "urn:b"] and bool(doc["step_up_directory_exempt"]) is True
+    conn = pg_role_conn("sw_owner")
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT max(version) FROM policy.document")
+            before = cur.fetchone()[0]
+            restore._apply_never_wider(cur, live, allow_wider=False)
+            cur.execute("SELECT version, sso_mfa_contexts, step_up_directory_exempt FROM policy.document "
+                        "ORDER BY version DESC LIMIT 1")
+            ver, ctxs, exempt = cur.fetchone()
+        assert ver > before and list(ctxs) == ["urn:a", "urn:b"] and exempt is True      # the carried live row
+    finally:
+        conn.rollback()
 
 
 def test_rf038_kit_api_refuses_a_password_only_directory_session_under_a_floor(env, sm):
@@ -740,10 +783,13 @@ def test_rf038_kit_api_refuses_a_password_only_directory_session_under_a_floor(e
     pw_user = _oidc_user("oscar")
     tok_pw, _ = enterprise_seal.mint_test_session(pw_user, kind="client", auth_method="oidc", amr=("fed", "pwd"))
     r_pw = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok_pw}"}, json={"remaining_weight": 500})
-    assert r_pw.status_code == 403 and r_pw.json()["error"] == "step_up_unavailable", r_pw.text
+    assert r_pw.status_code == 403 and r_pw.json()["error"] == "step_up_required", r_pw.text
+    assert r_pw.json()["options"] == REAUTH and r_pw.json()["provider"] == "oidc", r_pw.text
     _set_policy(step_up={"directory_exempt": True})
     r3 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok}"}, json={"remaining_weight": 500})
-    assert r3.status_code != 403, r3.text
+    assert r3.status_code != 403, r3.text                                       # LDAP exempt
+    r4 = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {tok_pw}"}, json={"remaining_weight": 500})
+    assert r4.status_code == 403 and r4.json()["error"] == "step_up_required", r4.text   # SSO never exempt
 
 
 class _IntakeRead:
@@ -777,7 +823,7 @@ def _intake_row(source: str, aal: int):
 
 
 @pytest.mark.parametrize("source,aal,expect", [("local", 1, "step_up_required"), ("ldap", 1, "step_up_unavailable"),
-                                               ("local", 2, None), ("oidc", 1, "step_up_unavailable"),
+                                               ("local", 2, None), ("oidc", 1, "step_up_required"),
                                                ("oidc", 2, None), ("saml", 2, None)])
 def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, aal, expect):
     """B-82's stated test: manager_min_aal=2, a password-only operator, a write on the phone web app expects 403."""
@@ -815,6 +861,8 @@ def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, 
         assert r.status_code != 403 or r.json().get("error") not in ("step_up_required", "step_up_unavailable"), r.text
     else:
         assert r.status_code == 403 and r.json()["error"] == expect, r.text
+        if source in ("saml", "oidc"):
+            assert r.json()["options"] == REAUTH and r.json()["provider"] == source, r.text
 
 
 def _principal_of(token: str):
@@ -836,9 +884,9 @@ def test_rf038_hub_page_passes_an_sso_mfa_session_and_refuses_the_others(env):
                                subject="uid=hubldap,dc=example,dc=test")
     ldap_tok, _ = enterprise_seal.mint_test_session(ldap_u, kind="browser", auth_method="ldap", amr=("pwd",))
     assert check("PATCH", "/api/spools/1", _principal_of(mfa_tok)) is None
-    for tok in (pw_tok, ldap_tok):
-        got = check("PATCH", "/api/spools/1", _principal_of(tok))
-        assert got is not None and got["error"] == "step_up_unavailable", got
+    assert _sso_refused(check("PATCH", "/api/spools/1", _principal_of(pw_tok)))
+    got = check("PATCH", "/api/spools/1", _principal_of(ldap_tok))
+    assert got is not None and got["error"] == "step_up_unavailable", got
 
 
 def test_rf038_client_login_hand_off_carries_the_providers_mfa(env, sm):
@@ -855,9 +903,10 @@ def test_rf038_client_login_hand_off_carries_the_providers_mfa(env, sm):
         assert out.state == "COMPLETE", out
         r = c.patch("/api/spools/1", headers={"Authorization": f"Bearer {out.session_token}"},
                     json={"remaining_weight": 500})
-        results[name] = (out.session["aal"], r.status_code, r.json().get("error") if r.status_code == 403 else "")
+        body = r.json() if r.status_code == 403 else {}
+        results[name] = (out.session["aal"], r.status_code, body.get("error", ""), body.get("options"))
     assert results["clmfa"][0] == 2 and results["clmfa"][1] != 403, results
-    assert results["clpw"] == (1, 403, "step_up_unavailable"), results
+    assert results["clpw"] == (1, 403, "step_up_required", REAUTH), results
 
 
 def test_rf038_freshness_is_met_only_by_signing_in_again_at_the_provider(env):
@@ -870,5 +919,27 @@ def test_rf038_freshness_is_met_only_by_signing_in_again_at_the_provider(env):
     fresh = SimpleNamespace(type="user", source="oidc", assurance=Assurance(
         amr=("fed", "mfa"), aal=2, phishing_resistant=False, auth_time=dt.datetime.now(dt.timezone.utc)))
     stale = signin.step_up_requirement("enterprise.users", 2, old, pol)
-    assert stale is not None and stale["error"] == "step_up_unavailable" and stale["max_age_s"] == 300
+    assert _sso_refused(stale) and stale["max_age_s"] == 300
     assert signin.step_up_requirement("enterprise.users", 2, fresh, pol) is None
+
+
+def test_rf038_the_database_floors_exempt_ldap_sessions_only(env):
+    """ctx.has (and the manager / administrator tiers) exempt an LDAP aal-1 session from the floors only while
+    step_up.directory_exempt is on; an SSO aal-1 session stays refused."""
+    _set_policy(sessions={"manager_min_aal": 2})
+    ldap_u = users.create_user("dbldap", "operator", source="ldap", issuer="ldap:dir.example.test",
+                               subject="uid=dbldap,dc=example,dc=test")
+    ldap_tok, _ = enterprise_seal.mint_test_session(ldap_u, kind="client", auth_method="ldap", amr=("pwd",))
+    sso_tok, _ = enterprise_seal.mint_test_session(_oidc_user("dbsso"), kind="client", auth_method="oidc",
+                                                   amr=("fed",))
+
+    def has_write(tok: str) -> bool:
+        with get_store("service").read.user(hashlib.sha256(tok.encode("utf-8")).digest()) as (tx, row):
+            assert row is not None and int(row.aal) == 1
+            tx.cur.execute("SELECT ctx.has('spools.inventory', 2::smallint)")
+            return bool(tx.cur.fetchone()[0])
+
+    assert has_write(ldap_tok) is False and has_write(sso_tok) is False
+    _set_policy(step_up={"directory_exempt": True})
+    assert has_write(ldap_tok) is True
+    assert has_write(sso_tok) is False

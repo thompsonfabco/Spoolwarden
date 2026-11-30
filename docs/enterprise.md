@@ -157,12 +157,15 @@ whether a phishing-resistant factor was used (`phishing_resistant`), and `auth_t
   `aal` or freshness window, the Hub returns HTTP `403` with `{"error": "step_up_required", ...}` and the user completes
   an in-session second-factor check through the root helper (`enterprise_factor_step_up`), which can only raise assurance
   upward.
-- Directory and SSO accounts meet the same floors on the Kit API, the Hub page and the phone web app. A SAML or OIDC
-  session is `aal 2` when the identity provider reports a multi-factor method (`amr` `mfa`, `otp`, `hwk`, `swk` or
-  `sc`) or its `acr` / `AuthnContextClassRef` is listed in policy `sso.mfa_contexts`; freshness comes from signing in
-  again at the provider. An LDAP password session is `aal 1`. Short of a floor these accounts get HTTP `403`
-  `{"error": "step_up_unavailable", ...}`. Policy `step_up.directory_exempt` (default `false`) lifts the floors for
-  non-local accounts in these checks; the database's manager and administrator floors still apply to its own views.
+- Directory and SSO accounts meet the same floors on the Kit API, the Hub page, the phone web app and the clients'
+  sign-in hand-off. A SAML or OIDC session is `aal 2` when the identity provider reports a multi-factor method (`amr`
+  `mfa`, `otp`, `hwk`, `swk` or `sc`) or its `acr` / `AuthnContextClassRef` is listed in policy `sso.mfa_contexts`
+  (the database decides, at sign-in); otherwise `aal 1`. An LDAP password session is `aal 1`.
+- An SSO session short of a floor or of its freshness gets HTTP `403` `{"error": "step_up_required", "options":
+  ["reauthenticate_at_idp"], "provider": "saml" | "oidc", ...}`: the Hub page and the phone web app send the user to
+  sign in again at the provider. An LDAP session gets `{"error": "step_up_unavailable", ...}`. Policy
+  `step_up.directory_exempt` (default `false`) exempts LDAP sessions from the floors, in these checks and in the
+  database's own (`ctx.has`, `ctx.at_least`, `ctx.is_admin`); SSO sessions are never exempt.
 
 ### Restricted sessions
 

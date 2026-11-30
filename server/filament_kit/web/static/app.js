@@ -142,6 +142,7 @@ function says(e, o = {}) {
   }
   else if (e.status === 403 && e.error === "bad origin") text = SW.t("shell_error_bad_origin");
   // the policy's step-up: this app cannot verify a second factor, so it says what the action needs
+  else if (e.status === 403 && e.data?.error === "step_up_required" && reauthAtIdp(e)) text = SW.t("ent_auth_step_up_reauth_text");
   else if (e.status === 403 && e.data?.error === "step_up_required") text = SW.t("ent_auth_step_up_text");
   else if (e.status === 403 && e.data?.error === "step_up_unavailable") text = SW.t("ent_auth_step_up_unavailable");
   else if (e.status === 403 && (e.error === "home network only" || e.data?.error === "home network only")) text = SW.t("common_offline_text");
@@ -149,9 +150,20 @@ function says(e, o = {}) {
   else text = e.text("") || SW.t("shell_error_status", { status: e.status });
   return o.kept && e instanceof SW.HubError && e.status === 502 ? `${text} ${SW.t("add_read_kept")}` : text;
 }
+// an SSO session short of the policy's step-up: it steps up only by signing in again at its identity provider
+function reauthAtIdp(e) {
+  return e instanceof SW.HubError && e.status === 403 && e.data?.error === "step_up_required"
+    && Array.isArray(e.data?.options) && e.data.options.includes("reauthenticate_at_idp");
+}
 // what to offer beside it: Try again when trying again can help, Reload for a page opened from another address
 function offer(e, again) {
   if (!(e instanceof SW.HubError)) return undefined;
+  if (reauthAtIdp(e)) {
+    const provider = e.data.provider === "saml" ? "saml" : "oidc";
+    const next = location.pathname + location.search + location.hash;
+    return { label: SW.t("ent_auth_step_up_reauth_btn"),
+             run: () => location.assign(`/auth/${provider}/login?next=${encodeURIComponent(next)}`) };
+  }
   if (e.status === 403 && e.error === "bad origin") return { label: SW.t("common_reload"), run: () => location.reload() };
   if (again && (e.unreachable || e.status >= 500 || !e.text(""))) return { label: SW.t("common_try_again"), run: again };
   return undefined;
