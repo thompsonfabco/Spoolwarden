@@ -381,6 +381,7 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
     if st.write is None:
         raise ScimError("Helper write handle is unavailable")
 
+    admin_lost: dict | None = None
     try:
         with st.write.helper() as tx:
             existing = users_repo.get_by_id(tx, user_id)
@@ -402,6 +403,7 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
                 return _to_scim_user(existing)
 
             deactivated = bool(existing.active) and updates.get("active") is False
+            admin_lost = _admin_loss(tx, existing, deactivated, updates.get("role_id"), deleting=False)
             if deactivated:
                 disabled_by: str | None = "scim"
             elif updates.get("active") is True:
@@ -424,7 +426,28 @@ def patch_user_from_scim(user_id: str, payload: dict) -> dict | None:
     except (ConstraintViolation, StoreError, ValueError) as exc:
         raise ScimError(str(exc)) from exc
 
+    if admin_lost is not None:
+        from . import users as users_mod
+        users_mod._alarm_admin_login_lost(admin_lost, "scim")
     return _to_scim_user(updated)
+
+
+def _admin_loss(tx: Tx, existing: UserRecord, deactivated: bool, new_role: str | None, *,
+                deleting: bool) -> dict | None:
+    """The account (as users.py describes one) when this SCIM change takes away the last administrator who can sign
+    in: deprovisioning goes through all the same, and the alarm is raised once it is stored (users.update_user's
+    rule for a deprovision). None otherwise."""
+    from . import users as users_mod
+
+    was_admin = bool(existing.active) and (bool(existing.admin_class) or users_mod._is_admin_role(existing.role_id,
+                                                                                                    tx=tx))
+    stays_admin = not deleting and not deactivated and users_mod._is_admin_role(new_role or existing.role_id, tx=tx)
+    if not was_admin or stays_admin:
+        return None
+    target = users_mod._record_to_dict(existing)
+    merged = [users_mod._record_to_dict(r) for r in users_repo.list_users(tx, include_inactive=True)]
+    lost = users_mod._check_admin_removal(target, merged, True, deleting=deleting, tx=tx)
+    return target if lost else None
 
 
 def delete_user_from_scim(user_id: str) -> bool:
@@ -432,16 +455,22 @@ def delete_user_from_scim(user_id: str) -> bool:
     st = _helper_store("SCIM provisioning")
     if st.write is None:
         raise ScimError("Helper write handle is unavailable")
+    admin_lost: dict | None = None
     try:
         with st.write.helper() as tx:
             existing = users_repo.get_by_id(tx, user_id)
             if not _scim_visible(existing):
                 return False
             assert existing is not None
+            admin_lost = _admin_loss(tx, existing, True, None, deleting=True)
             service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)
-            return users_repo.delete_user(tx, user_id)
+            deleted = users_repo.delete_user(tx, user_id)
     except (ConstraintViolation, StoreError, ValueError) as exc:
         raise ScimError(str(exc)) from exc
+    if deleted and admin_lost is not None:
+        from . import users as users_mod
+        users_mod._alarm_admin_login_lost(admin_lost, "scim_deleted")
+    return deleted
 
 
 def list_groups_response() -> dict:
