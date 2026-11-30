@@ -481,7 +481,8 @@ def chain_starts(tx: Tx) -> dict[str, int]:
     from psycopg import sql
 
     schema, table = _resolve_relation(tx, "audit", "chain_start")
-    tx.cur.execute(sql.SQL("SELECT kind, from_id FROM ") + sql.Identifier(schema, table))
+    stmt = sql.SQL("SELECT kind, from_id FROM {}").format(sql.Identifier(schema, table))
+    tx.cur.execute(stmt)
     return {str(r[0]): int(r[1]) for r in tx.cur.fetchall()}
 
 
