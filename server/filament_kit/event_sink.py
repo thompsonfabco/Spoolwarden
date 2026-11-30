@@ -87,11 +87,38 @@ class StoreSink(NullSink):
         except OSError as e:
             log.warning("event %s not written: %s", kind, e)
             return None
-        except Exception as e:  # noqa: BLE001 - PG StoreUnavailable / StoreError (already spooled by PgEventStore)
+        except Exception as e:  # noqa: BLE001 - PG StoreUnavailable (already spooled by PgEventStore) / StoreError
             if not self._is_store_error(e):
                 raise
-            log.warning("event %s not written to Enterprise database: %s", kind, e)
-            return None
+            from .enterprise.store.errors import StoreUnavailable
+            if isinstance(e, StoreUnavailable) or not event_kinds.is_security(kind) or kind == REJECTED:
+                log.warning("event %s not written to Enterprise database: %s", kind, e)
+                return None
+            # any other refusal of a security event (a missing partition, a value too long): recorded, never dropped
+            log.error("security event %s refused by the Enterprise database: %s", kind, e)
+            return self._record_refusal(st, kind, e)
+
+    def _record_refusal(self, st, kind, err):
+        """`enterprise.audit_rejected` for a security event the database refused; when that is refused too, it goes
+        to this process's audit spool, which the drain retries (and sets aside, with `audit.spool_broken`, if the
+        store still refuses it)."""
+        data = {"rejected": str(kind)[:64], "error": f"{type(err).__name__}: {err}"[:300]}
+        try:
+            return st.write(REJECTED, HUB, HUB, data)
+        except Exception as e2:  # noqa: BLE001
+            if not isinstance(e2, (events.EventError, OSError)) and not self._is_store_error(e2):
+                raise
+            from .enterprise.store.errors import StoreUnavailable
+            if isinstance(e2, StoreUnavailable):        # PgEventStore spooled it
+                return None
+            log.error("the refusal of security event %s could not be recorded in the database: %s", kind, e2)
+        try:
+            from .enterprise.store import audit_spool
+            audit_spool.spool_event(kind=REJECTED, severity="bad", subject=dict(HUB), actor=dict(HUB), data=data,
+                                    source="root" if events._is_root() else "service")
+        except Exception as e3:  # noqa: BLE001
+            log.error("the refusal of security event %s could not be spooled either: %s", kind, e3)
+        return None
 
     def next_id(self) -> int:
         try:
