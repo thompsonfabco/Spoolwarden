@@ -1555,7 +1555,15 @@ def _render_views(
 
             if recreate:
                 where_expr = _view_where_clause(sql, tbl, cols, lvl)
-                tail = sql.SQL(" ORDER BY version DESC LIMIT 1") if latest_only else sql.SQL("")
+                if latest_only:
+                    tail = sql.SQL(" ORDER BY version DESC LIMIT 1")
+                elif (tbl.schema, tbl.name) == ("audit", "event"):
+                    # a security-barrier view is planned on its own, without the reader's ORDER BY ... LIMIT: ordered
+                    # here, a feed page (id > cursor ORDER BY id LIMIT n) merges the partitions' id indexes and stops
+                    # at n rows, instead of sorting every event past the cursor
+                    tail = sql.SQL(" ORDER BY id")
+                else:
+                    tail = sql.SQL("")
                 cur.execute(
                     sql.SQL(
                         "CREATE OR REPLACE VIEW {}.{} WITH (security_barrier = true) AS "
