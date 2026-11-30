@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -351,10 +352,10 @@ def test_provider_pending_ttl_and_single_use(env, provider_id):
             satisfied=(),
             ttl_s=1,
         )
-        tx.cur.execute(
-            "UPDATE auth.signin_pending SET expires_at = now() - interval '10 seconds' WHERE ref_hash = %s",
-            (expired_hash,),
-        )
+    # the service reaches auth.signin_pending only through its api functions (storage design 4.2), so the row ages
+    # past its one-second TTL rather than being rewritten
+    time.sleep(1.5)
+    with st.write.task("signin") as tx:
         assert signin_repos.pending_get(tx, expired_hash) is None
         assert signin_repos.pending_take(tx, expired_hash) is None
 
