@@ -540,3 +540,37 @@ def test_a_managers_transaction_unlocks_a_non_administrator_it_manages_and_nothi
                 users.clear_user_fails(target_id, tx=tx)
     assert _left([users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])]) == {
         users.lockout_key_for_account(boss["id"]), users.lockout_key_for_account(mgr["id"])}
+
+
+def test_a_managers_unlock_never_clears_a_name_key_another_account_shares_by_case(pg_role_conn):
+    """Administrator "Éva" and viewer "éva" are two accounts: the database lowers ASCII letters only. Before:
+    Python's casefold() gave both the same `name:` key, so a manager's unlock of the viewer deleted the administrator's
+    typed-name key. Now every name key and lookup uses the database's fold: the two keys differ, each name finds its
+    own account, and the unlock clears only the viewer's key even when the administrator's is named too."""
+    from filament_kit.enterprise import rbac
+    from filament_kit.enterprise.store.repos import roles as roles_repo
+
+    with get_store("helper").write.helper() as tx:
+        roles_repo.create_role(tx, role_id="usermgr", name="User manager",
+                               sections=dict(rbac.BUILTIN_ROLES["viewer"]["sections"]),
+                               functions={"enterprise.users": rbac.RO})
+    mgr = users.create_user("mona", "usermgr", password="Mn5-willow-garnet-34")
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    eva_admin = users.create_user("Éva", "administrator", password="Qz3-falcon-ember-61")
+    eva_viewer = users.create_user("éva", "viewer", password="Vr2-maple-cobalt-56")
+    assert users.get_by_username("Éva")["id"] == eva_admin["id"]
+    assert users.get_by_username("éva")["id"] == eva_viewer["id"]
+    admin_key, viewer_key = users.lockout_key_for_name("Éva"), users.lockout_key_for_name("éva")
+    assert admin_key != viewer_key
+    with pg_role_conn("postgres") as conn:
+        for key in (admin_key, viewer_key):
+            conn.execute("INSERT INTO auth.attempt_counter (key) VALUES (%s)", (key,))
+        conn.commit()
+
+    tok, _ = enterprise_seal.mint_test_session(users.get_user(mgr["id"]), kind="browser", aal=2, amr=("pwd", "otp"))
+    with get_store("service").write.user(hashlib.sha256(tok.encode("utf-8")).digest()) as (tx, _row):
+        lockout_repo.account_unlock(tx, eva_viewer["id"], [admin_key, viewer_key])
+    with pg_role_conn("postgres") as conn:
+        left = {r[0] for r in conn.execute("SELECT key FROM auth.attempt_counter WHERE key = ANY (%s)",
+                                           ([admin_key, viewer_key],)).fetchall()}
+    assert left == {admin_key}

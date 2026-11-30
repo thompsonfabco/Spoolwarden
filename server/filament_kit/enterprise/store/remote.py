@@ -140,11 +140,16 @@ CATALOG_REVOKED_FUNCTIONS: tuple[str, ...] = (
     "lo_open", "lo_close", "loread", "lowrite", "lo_lseek", "lo_lseek64", "lo_tell", "lo_tell64",
     "lo_truncate", "lo_truncate64", "lo_creat", "lo_create", "lo_unlink", "lo_import", "lo_export",
     "lo_from_bytea", "lo_get", "lo_put",
+    # the function forms of NOTIFY and of a WAL message; the NOTIFY command itself takes no privilege and is
+    # bounded by cluster.CLUSTER_CONFIG_SINCE (max_notify_queue_pages)
+    "pg_notify", "pg_logical_emit_message",
 )
-# The one given back: a transaction-scoped lock, for auth.session_mint (sw_mint), the api.* functions (sw_api) and the
-# helper's attempt reservation (sw_helper_w). It ends with the transaction, so it is never a hard lock.
+# The one given back: a transaction-scoped lock, for auth.session_mint (sw_mint), the api.* functions (sw_api), the
+# helper's attempt reservation (sw_helper_w), and identity.trg_user_role_ends_sessions, which takes the account's mint
+# lock as whoever updates the account: the helper, sw_api, and the owner (restore's never-wider step). It ends with the
+# transaction, so it is never a hard lock. No other role may take it.
 XACT_LOCK_FUNCTION = "pg_catalog.pg_advisory_xact_lock(bigint)"
-XACT_LOCK_ROLE_KEYS: tuple[str, ...] = ("mint", "api", "helper_w")
+XACT_LOCK_ROLE_KEYS: tuple[str, ...] = ("mint", "api", "helper_w", "owner")
 
 _PRIVILEGED_ROLE_ATTRS: tuple[str, ...] = (
     "rolsuper",

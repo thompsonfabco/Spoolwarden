@@ -162,6 +162,9 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE
     WHEN p IS NULL THEN false
     WHEN p_tier = 'member' THEN true
+    -- the auditor floor holds for administrators too, as step-up asks it of every account reading the audit
+    WHEN p_tier = 'auditor' AND p[2] IN ('user', 'service_account')
+         AND p[5]::smallint < coalesce(d.auditor_min_aal, 1::smallint) THEN false
     WHEN ctx._is_admin_p(p) THEN true
     WHEN p[9] = '1' THEN false
     WHEN p_tier = 'manager' THEN

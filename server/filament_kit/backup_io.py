@@ -895,7 +895,9 @@ def enterprise_restore_next_step() -> str:
     marker, else (it stopped before changing the database) restore the database again from a dump."""
     from .enterprise.store import conninfo, restore as pg_restore
     if conninfo.read_restore_pending_file() is not None or pg_restore.restore_pending_row() is True:
-        return "Finish or abandon with: sudo spoolwarden enterprise db restore --resume (or --abandon)"
+        return ("The Enterprise database stays closed until the restore is finished or abandoned, which only root can "
+                "do on the Hub itself (not from this page): sudo spoolwarden enterprise db restore --resume "
+                "(or --abandon)")
     return ("The Enterprise database was not changed (the files of the backup are in place). Fix the cause above, "
             "then restore the database from a dump: sudo spoolwarden enterprise db restore FILE "
             "(or with --disaster when the live database cannot be read)")

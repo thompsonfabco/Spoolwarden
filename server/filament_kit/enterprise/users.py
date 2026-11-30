@@ -182,7 +182,7 @@ def _auth_lock_for(clean_username: str) -> threading.Lock:
 
 def account_lock(name: str) -> threading.Lock:
     """Per-account in-process lock held across administrator slow-down and verification."""
-    key = _strip_ctrl(name).strip().lower()
+    key = fold_username(name)
     with _SLOT_LOCKS_GUARD:
         lock = _SLOT_LOCKS.get(key)
         if lock is None:
@@ -494,16 +494,24 @@ def lockout_key_for_account(user_id: str) -> str:
     return f"acct:{user_id}"
 
 
+_ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def fold_username(name: str) -> str:
+    """The one username normalisation, the database's `identity.app_user.username_key`: control characters and
+    surrounding white space dropped, ASCII letters lowered, nothing else. Two names are one account exactly when they
+    fold equal, so a key built on this fold never names two accounts ("Éva" and "éva" are two)."""
+    return _strip_ctrl(name).strip().translate(_ASCII_FOLD)
+
+
 def lockout_key_for_name(name: str) -> str:
-    """The pre-authentication lockout key of a typed directory login name (normalized, hashed)."""
-    norm = _strip_ctrl(name).strip().casefold()
-    return "name:" + hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
+    """The pre-authentication lockout key of a typed login name (`fold_username`, hashed)."""
+    return "name:" + hashlib.sha256(fold_username(name).encode("utf-8")).hexdigest()[:32]
 
 
 def lockout_key_for_dn(dn: str) -> str:
-    """The lockout key of a resolved directory entry (its DN, case-insensitive, hashed)."""
-    norm = _strip_ctrl(dn).strip().casefold()
-    return "dn:" + hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
+    """The lockout key of a resolved directory entry (its subject, folded as `fold_username`, hashed)."""
+    return "dn:" + hashlib.sha256(fold_username(dn).encode("utf-8")).hexdigest()[:32]
 
 
 def _horizon(lock_window: int, *, admin: bool) -> int:
@@ -912,7 +920,7 @@ def login_precheck(
     pol = policy if policy is not None else load_policy(tx=tx)
     lock_max, lock_window = _lock_limits(pol)
     now = _now_utc()
-    clean_name = _strip_ctrl(name).strip().lower()
+    clean_name = fold_username(name)
 
     def _run(wtx: Any) -> tuple[bool, str]:
         lane = "unknown"
@@ -1025,8 +1033,8 @@ def get_user(user_id: str, *, session_token: str = "", tx: Any = None) -> dict |
 
 
 def get_by_username(username: str, *, session_token: str = "", tx: Any = None) -> dict | None:
-    """Return a user account by case-insensitive username from PostgreSQL, or None (kit server: as `get_user`)."""
-    clean = (username or "").strip().lower()
+    """Return a user account by username (`fold_username`) from PostgreSQL, or None (kit server: as `get_user`)."""
+    clean = fold_username(username or "")
     if not clean:
         return None
     from .store.repos import users as users_repo

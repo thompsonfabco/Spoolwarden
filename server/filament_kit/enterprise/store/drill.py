@@ -346,7 +346,10 @@ def never_wider_preview(
         else:
             rows.append(f"account {item} (deleted since the backup)")
     for item in restored.role_changes:
-        if "->" in item and not item.startswith("role_"):
+        if item.startswith("builtin_role_reset:"):
+            rows.append(f"built-in role {item[len('builtin_role_reset:'):]}: the backup holds other rights for it "
+                        "(this Hub's shipped rights are kept, with --allow-wider too)")
+        elif "->" in item and not item.startswith("role_"):
             rows.append(f"account role {item} (changed since the backup)")
     # rows in both whose secrets changed since the backup: --allow-wider puts the backup's back
     for item in restored.kept_live_keys:

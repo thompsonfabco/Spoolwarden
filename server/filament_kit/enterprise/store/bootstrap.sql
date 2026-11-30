@@ -107,10 +107,10 @@ BEGIN
          'lo_lseek64', 'lo_tell', 'lo_tell64', 'lo_truncate',
          'lo_truncate64', 'lo_creat', 'lo_create', 'lo_unlink',
          'lo_import', 'lo_export', 'lo_from_bytea', 'lo_get',
-         'lo_put'
+         'lo_put', 'pg_notify', 'pg_logical_emit_message'
        )
   LOOP
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', f);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) TO sw_mint, sw_api, sw_helper_w;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) TO sw_mint, sw_api, sw_helper_w, sw_owner;

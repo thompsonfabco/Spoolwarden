@@ -264,7 +264,9 @@ CREATE TABLE policy.config_secret (
 CREATE TABLE identity.app_user (
   id text PRIMARY KEY DEFAULT ops.new_id('usr') CHECK (id ~ '^usr_[0-9a-z]{1,32}$'),
   username text NOT NULL CHECK (length(username) BETWEEN 1 AND 128 AND username !~ '[[:cntrl:]]'),
-  username_key text GENERATED ALWAYS AS (lower(username)) STORED,
+  -- the one username normalisation (users.fold_username): ASCII letters lowered, nothing else, whatever the collation
+  username_key text GENERATED ALWAYS AS (
+    translate(username, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')) STORED,
   display_name text NOT NULL DEFAULT '' CHECK (length(display_name) <= 200),
   email text NOT NULL DEFAULT '' CHECK (length(email) <= 320),
   source text NOT NULL CHECK (source IN ('local', 'ldap', 'saml', 'oidc', 'scim')),
