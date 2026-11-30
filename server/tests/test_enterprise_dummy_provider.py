@@ -432,10 +432,8 @@ def test_dummy_providers_work_across_signin_hub_and_kit_api_surfaces(env, dummy_
         base_url="https://workshop-hub:8710",
     )
     origin = {"Origin": "https://workshop-hub:8710"}
-    r_hub_list = hub.get("/auth/factors")
-    assert r_hub_list.status_code == 200
-    hub_ids = {item.get("id") or item.get("provider_id") for item in r_hub_list.json().get("providers", [])}
-    assert p1.id in hub_ids
+    # the factor list belongs to a signed-in caller: anonymous asks are refused, the signed-in one sees the providers
+    assert hub.get("/auth/factors").status_code == 401
 
     r_hub_begin = hub.post("/auth/factor/begin", headers=origin, json={"provider": p1.id, "username": "dummy_alice"})
     assert r_hub_begin.status_code == 200
@@ -456,15 +454,17 @@ def test_dummy_providers_work_across_signin_hub_and_kit_api_surfaces(env, dummy_
         assert r_hub_v2.status_code == 200
         assert r_hub_v2.json().get("state") == "COMPLETE"
         assert sessions.SESSION_COOKIE in hub.cookies
+    assert sessions.SESSION_COOKIE in hub.cookies
+    r_hub_list = hub.get("/auth/factors")
+    assert r_hub_list.status_code == 200
+    hub_ids = {item.get("id") or item.get("provider_id") for item in r_hub_list.json().get("providers", [])}
+    assert p1.id in hub_ids
 
     # 3. Kit API generic factor routes discover and execute dummy providers with zero surface edits
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     kit = TestClient(api.create_app(sm=sm), client=("127.0.0.1", 1234), base_url="https://workshop-hub:8710")
-    r_api_list = kit.get("/api/auth/factors")
-    assert r_api_list.status_code == 200
-    api_ids = {item.get("id") or item.get("provider_id") for item in r_api_list.json().get("providers", [])}
-    assert p1.id in api_ids
+    assert kit.get("/api/auth/factors").status_code == 401
 
     r_api_begin = kit.post("/api/auth/factor/begin", json={"provider": p1.id, "username": "dummy_alice"})
     assert r_api_begin.status_code == 200
@@ -481,3 +481,9 @@ def test_dummy_providers_work_across_signin_hub_and_kit_api_surfaces(env, dummy_
         )
         assert r_api_v2.status_code == 200
         assert r_api_v2.json().get("token")
+    api_token = (r_api_v2 if r_api_v1.json().get("state") == "NEED" else r_api_v1).json().get("token")
+    assert api_token
+    r_api_list = kit.get("/api/auth/factors", headers={"Authorization": f"Bearer {api_token}"})
+    assert r_api_list.status_code == 200
+    api_ids = {item.get("id") or item.get("provider_id") for item in r_api_list.json().get("providers", [])}
+    assert p1.id in api_ids

@@ -11,6 +11,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from filament_kit import api, config, modules, pairing, setup_helper, setup_page, trusted
+from filament_kit.enterprise import rbac
 from filament_kit.enterprise.auth import helper_client, registry, signin
 from filament_kit.enterprise.auth.types import (
     AccountRef,
@@ -629,8 +630,9 @@ def test_generic_factor_routes_serve_newly_registered_provider_on_api_and_hub(mo
         )
 
         with TestClient(app) as client:
-            # Kit API generic factor routes
-            avail = client.get("/api/auth/factors/available")
+            # Kit API generic factor routes; the provider list needs a session
+            assert client.get("/api/auth/factors/available").status_code == 401
+            avail = client.get("/api/auth/factors/available", headers={"Authorization": "Bearer fks_custom_tok"})
             assert avail.status_code == 200
             assert any(p["id"] == "custom_key_test" for p in avail.json()["providers"])
 
@@ -686,7 +688,7 @@ def test_b02_mfa_disable_enrol_code_op_and_ldap_directory_url_text(monkeypatch):
         "network": {},
         "ldap": {"url": "ldaps://old.example:636", "bind_dn": "cn=bind", "verify_tls": True, "starttls": False},
     })
-    monkeypatch.setattr("filament_kit.enterprise.users.get_user", lambda uid: {"id": uid, "username": "bob", "role": "viewer", "active": True})
+    monkeypatch.setattr("filament_kit.enterprise.users.get_user", lambda uid, **kw: {"id": uid, "username": "bob", "role": "viewer", "active": True})
     monkeypatch.setattr("filament_kit.enterprise.users.get_secret", lambda name: "saved_pw" if name == "ldap_bind_pw" else "")
     monkeypatch.setattr(signin, "step_up_requirement", lambda *a, **kw: None)
 
@@ -875,7 +877,12 @@ def test_enterprise_overview_includes_database_panel_and_toggles_admins_local_on
     # Non-administrator role cannot change admins_local_only
     non_admin_sess = _make_session_dict(role="toggles_mgr", role_admin_class=False)
     monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: non_admin_sess)
-    monkeypatch.setattr("filament_kit.enterprise.rbac.allows", lambda role, fn_key, need: True)
+    monkeypatch.setattr("filament_kit.enterprise.rbac.allows", lambda role, fn_key, need, **kw: True)
+    # a custom role is read from the store; the fake store has none, so the session's role is given here
+    real_get_role = rbac.get_role
+    monkeypatch.setattr(rbac, "get_role", lambda rid, **kw: (
+        {"id": rid, "name": "Toggles", "builtin": False, "device": False, "admin_class": False,
+         "sections": {}, "functions": {}} if rid == "toggles_mgr" else real_get_role(rid, **kw)))
     with TestClient(app) as client:
         r_deny = client.post(
             "/setup/api/enterprise/toggles",

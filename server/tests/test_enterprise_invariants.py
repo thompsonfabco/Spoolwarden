@@ -39,8 +39,8 @@ AUTH_CORE_FILES = (
     "enterprise/auth/signin.py",
     "enterprise/auth/types.py",
 )
-# Invariant 9: adding a provider changes none of these. The root helper takes its providers from the registry
-# (ruling 3), so it is a core file too.
+# Invariant 9: adding a provider changes none of these. The root helper takes its providers from the registry,
+# so it is a core file too.
 INVARIANT_9_CORE_FILES = AUTH_CORE_FILES + ("setup_helper.py",)
 BUILTIN_PROVIDER_IDS = frozenset({"password", "totp", "recovery", "ldap", "saml", "oidc", "webauthn"})
 RETIRED_XML_NAMES = (
@@ -521,7 +521,7 @@ def test_invariant_13_zero_enterprise_xml_state_files_when_enabled(tmp_path, mon
 
 
 def test_phishing_resistant_toggles_are_refused_while_no_provider_is_phishing_resistant(monkeypatch):
-    """REF-A-04 / ruling second look: require_phishing_resistant_* is refused at save (policy and the helper's
+    """require_phishing_resistant_* is refused at save (policy and the helper's
     policy_set) while no registered provider is phishing-resistant; one registered provider lifts the refusal."""
     from filament_kit.enterprise.auth import registry
 

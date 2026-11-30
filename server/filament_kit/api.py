@@ -58,8 +58,9 @@ class BadRequest(ValueError):
         self.field = field
 
 
-def _err(status: int, code: str, message: str, **extra) -> JSONResponse:
-    return JSONResponse({"error": code, "message": message, **extra}, status_code=status)
+def _err(status: int, error: str, message: str, **extra) -> JSONResponse:
+    # `error` is positional so callers may also put a `code` key in the body (`_err(s, c, m, code=c)`)
+    return JSONResponse({"error": error, "message": message, **extra}, status_code=status)
 
 
 def _http_error(e: HTTPException) -> JSONResponse:
@@ -540,7 +541,10 @@ def _verify_service_account_token(token: str, client_ip: str) -> tuple[dict | No
             from .enterprise import service_accounts as sa_mod
         except ImportError:
             return None, None
-    sa = sa_mod.verify_token(token, client_ip=client_ip)
+    from .enterprise.auth.types import inet_or_none
+    # a client host that is no address (a name) is checked as no address: an allow-list then refuses it, and it
+    # never reaches the database as one
+    sa = sa_mod.verify_token(token, client_ip=inet_or_none(client_ip) or "")
     if sa is None:
         return None, None
     from .enterprise.auth.types import Principal
@@ -2057,8 +2061,7 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         def _run():
             from .enterprise.auth import signin
             ctx = _client_ctx(request, client_type="api", surface="api")
-            provider_id = "totp" if has_code else "recovery"
-            proof = {"code": code.strip()} if has_code else {"recovery_code": recovery_code.strip()}
+            provider_id, proof = signin.legacy_mfa_step(code if has_code else "", recovery_code if has_recovery else "")
             return signin.continue_step(mfa_token.strip(), provider_id, proof, ctx)
 
         try:
@@ -2214,7 +2217,8 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         return _format_api_outcome(outcome, exchange_shape=True)
 
     # ---------- generic factor routes (Invariant 9) ----------
-    @_handle
+    # the provider list is for a signed-in caller (enrolment, step-up): no public route names the sign-in methods
+    @_authed
     async def auth_factors_available(request: Request):
         if (refused := await _refuse_web_token(request)) is not None:
             return refused

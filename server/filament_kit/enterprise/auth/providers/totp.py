@@ -111,8 +111,10 @@ class TotpProvider:
         _ = (policy, client)
         if account is None:
             return False
-        # Local accounts only; non-local directory/federated accounts carry no local second factors.
-        return account.source == "local" and account.active and "totp" in account.credential_types
+        # Local accounts only; non-local directory/federated accounts carry no local second factors. Holding a TOTP
+        # credential is not part of it: an account without one must be able to enrol its first; the engine checks
+        # the credential before it offers or verifies the factor at sign-in.
+        return account.source == "local" and account.active
 
     def begin(
         self,

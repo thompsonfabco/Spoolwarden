@@ -81,8 +81,10 @@ class RecoveryProvider:
         _ = (policy, client)
         if account is None:
             return False
-        # Local accounts only; non-local directory/federated accounts carry no local second factors.
-        return account.source == "local" and account.active and "recovery_codes" in account.credential_types
+        # Local accounts only; non-local directory/federated accounts carry no local second factors. Holding codes is
+        # not part of it (an account without any must be able to get its first set); the engine checks the
+        # credential before it offers or verifies the factor at sign-in.
+        return account.source == "local" and account.active
 
     def begin(
         self,

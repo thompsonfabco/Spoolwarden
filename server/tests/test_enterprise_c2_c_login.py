@@ -283,8 +283,8 @@ NOT_CREDENTIALS = {
     "enterprise/users.py:create_user": "an account id",
     "enterprise/users.py:upsert_external_user": "an account id",
     "enterprise/users.py:new_device_marker": "a counter hint (P9), never accepted as a sign-in",
-    "enterprise/users.py:sign_device_marker": "the public nonce of a signed device marker: a counter hint (P9), never "
-                                              "accepted as a sign-in; the HMAC over it is what is checked",
+    "enterprise/users.py:issue_device_marker": "a device marker the server issues and keeps only as its SHA-256: a "
+                                               "counter hint (P9), never accepted as a sign-in",
     "enterprise/mfa.py:issue_enrol_code": "enrol_code",
     "enterprise/mfa.py:generate_recovery_codes": "recovery_code",
     "event_sink.py:new_batch": "a batch id",
@@ -406,6 +406,22 @@ def test_p7_every_minted_secret_is_classified_and_every_kind_decided_for_every_c
         if not s.startswith(_PG_AUTH_MINT_PREFIXES)
     )
     assert not missing, f"unclassified secret mints: {missing}"
+    # the device marker is a random token the server issues, kept as its SHA-256 in auth.network_marker: no key is
+    # derived for it, and the kit process never loads or creates the master key (only root may)
+    for gone in ("_device_signing_key", "_FALLBACK_DEVICE_KEY", "sign_device_marker", "verify_device_marker"):
+        assert not hasattr(users, gone), f"users.{gone} is still there"
+    kek_callers = sorted(
+        path.relative_to(PKG).as_posix()
+        for path in PKG.rglob("*.py")
+        if path.relative_to(PKG).as_posix() != "enterprise/secrets_store.py"
+        and any(
+            (isinstance(node, ast.Attribute) and node.attr == "_load_or_create_kek")
+            or (isinstance(node, ast.Name) and node.id == "_load_or_create_kek")
+            or (isinstance(node, ast.alias) and node.name == "_load_or_create_kek")
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        )
+    )
+    assert kek_callers == [], f"the master key is loaded outside secrets_store: {kek_callers}"
     for kind, rows in KINDS.items():
         for change in CHANGES:
             got = rows.get(change, rows.get("*", ""))
@@ -508,7 +524,7 @@ def _sc_recovery(change: str) -> str:
     u = _user("r_reset")
     _, codes = enterprise_seal.enrol_totp(u["id"])
     _apply(change, u)
-    return "refused" if not root_mfa.verify(u["id"], codes[0])[0] else "kept"
+    return "refused" if not root_mfa.verify(u["id"], codes[0]) else "kept"
 
 
 def _sc_enrol_code(change: str, app) -> str:
@@ -1444,13 +1460,13 @@ def _admin_outside_allowlist() -> tuple[dict, str]:
 
 
 def _make_pending_mfa(user: dict, *, kind: str = "client") -> str:
-    ref = auth_pending.new_ref()
+    ref, ref_hash = auth_pending.new_ref()       # the reference and its SHA-256, as the engine makes them
     st = get_store("service")
     assert st.write is not None
     with st.write.task("signin") as tx:
         signin_repos.pending_put(
             tx,
-            ref_hash=auth_pending.hash_ref(ref),
+            ref_hash=ref_hash,
             user_id=user["id"],
             client_kind="browser" if kind == "browser" else "client",
             client_type="browser" if kind == "browser" else "client",
@@ -1461,7 +1477,7 @@ def _make_pending_mfa(user: dict, *, kind: str = "client") -> str:
             first_method="local",
             amr=("pwd",),
             phishing_resistant=False,
-            satisfied=("local_password",),
+            satisfied=("password",),             # the password provider's id
             ttl_s=300,
         )
     return ref

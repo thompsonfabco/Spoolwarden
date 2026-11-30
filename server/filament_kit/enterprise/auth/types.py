@@ -1,6 +1,7 @@
 """Core authentication domain types and the pluggable authenticator protocol."""
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -143,6 +144,26 @@ class ClientContext:
     network: str = ""
     device_marker: str = ""
     origin: str = ""
+
+    @property
+    def address(self) -> str | None:
+        """The client host as an address for an inet column, or None when it is no address (a name such as a test
+        client's host): such a host is never stored as an address."""
+        return inet_or_none(self.client_ip)
+
+
+def inet_or_none(raw: object) -> str | None:
+    """Return `raw` as a canonical IP address (an IPv4-mapped IPv6 address as IPv4, a zone id dropped), or None."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        addr = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return str(addr)
 
 
 @dataclass(frozen=True)
