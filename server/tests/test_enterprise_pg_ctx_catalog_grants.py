@@ -441,16 +441,16 @@ def test_administrator_reads_follow_the_built_in_role_not_admin_class(pg_role_co
 # ---------------------------------------------------------------- the context MAC is bound to the transaction
 
 
-def test_context_mac_covers_this_transactions_id(pg_role_conn):
-    """RF-080: the MAC covers the transaction's virtual id (no transaction id is used, so it works on a hot standby): a
-    context signed over the stored text alone (what a context saved in another transaction that started in the same
-    microsecond carries), or over another virtual id, is refused; one saved in this transaction and replayed in the
-    next is refused."""
+def test_a_context_captured_in_one_transaction_yields_no_rows_in_a_later_one(pg_role_conn):
+    """The context binding (login role, backend pid, transaction start time in microseconds; no transaction id, so it
+    works on a hot standby): the MAC covers exactly those fields, and a context value captured in one transaction and
+    set again in a later transaction on the same backend opens nothing and yields no rows (RF-080, accepted)."""
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
         with owner.cursor() as cur:
             _seed_policy(cur)
-            tok = _seed_session(cur, _seed_user(cur, "alice", "operator"))
+            uid = _seed_user(cur, "alice", "operator")
+            tok = _seed_session(cur, uid)
             cur.execute("SELECT ikey, okey FROM ctx.key")
             ikey, okey = (bytes(v) for v in cur.fetchone())
 
@@ -461,30 +461,26 @@ def test_context_mac_covers_this_transactions_id(pg_role_conn):
     with svc_r.transaction():
         with svc_r.cursor() as cur:
             cur.execute("SELECT user_id FROM ctx.begin_user(%s)", (tok,))
-            assert cur.fetchone() is not None
-            cur.execute("SELECT current_setting('app.ctx', true)")
-            parts = cur.fetchone()[0].split("|")
-            assert len(parts) == 13
-            body = "|".join(parts[:12])
+            assert cur.fetchone() == (uid,)
             cur.execute(
-                "SELECT pg_current_xact_id_if_assigned(), (SELECT virtualxid FROM pg_catalog.pg_locks "
-                " WHERE locktype = 'virtualxid' AND pid = pg_backend_pid() AND mode = 'ExclusiveLock' AND granted)"
+                "SELECT current_setting('app.ctx', true), session_user::text, pg_backend_pid()::text, "
+                "       ((extract(epoch FROM transaction_timestamp()) * 1000000)::bigint)::text, "
+                "       pg_current_xact_id_if_assigned()"
             )
-            xid, vxid = cur.fetchone()
+            raw, login, pid, start_us, xid = cur.fetchone()
+            parts = raw.split("|")
+            assert len(parts) == 13 and parts[9:12] == [login, pid, start_us]
+            assert parts[12] == mac("|".join(parts[:12]))
             assert xid is None                                    # opening a context uses no transaction id
-            assert parts[12] == mac(body + "|" + vxid)
-            for forged in (mac(body), mac(body + "|" + "999/1")):
-                cur.execute("SELECT set_config('app.ctx', %s, true)", (body + "|" + forged,))
-                cur.execute("SELECT ctx.kind()")
-                assert cur.fetchone() == (None,)
-            cur.execute("SELECT set_config('app.ctx', %s, true)", ("|".join(parts),))
-            cur.execute("SELECT ctx.kind()")
-            assert cur.fetchone() == ("user",)
+            cur.execute("SELECT count(*) FROM v_self.app_user")
+            assert cur.fetchone()[0] == 1
     with svc_r.transaction():
         with svc_r.cursor() as cur:
-            cur.execute("SELECT set_config('app.ctx', %s, true)", ("|".join(parts),))
-            cur.execute("SELECT ctx.kind()")
-            assert cur.fetchone() == (None,)
+            cur.execute("SELECT set_config('app.ctx', %s, true)", (raw,))
+            cur.execute("SELECT ctx.kind(), ctx.user_id()")
+            assert cur.fetchone() == (None, None)
+            cur.execute("SELECT count(*) FROM v_self.app_user")
+            assert cur.fetchone()[0] == 0
 
 
 # ---------------------------------------------------------------- throwaway clusters (the queue bound, a hot standby)
@@ -536,8 +532,9 @@ def _drop_throwaway(cl, dirs: list[Path]) -> None:
 
 
 def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_cluster):
-    """RF-080 on a replica: the context binding needs no transaction id, so ctx.begin_user opens a context on a hot
-    standby (design 12.5's lagging reads), and a context saved there is refused in the next transaction."""
+    """On a replica: the context binding needs no transaction id, so ctx.begin_user opens a context on a hot standby
+    (design 12.5's lagging reads), and a context value captured there and set again in the next transaction on the
+    same backend opens nothing and yields no rows (RF-080, accepted)."""
     import psycopg
 
     from filament_kit.enterprise.store import render as pg_render
@@ -590,11 +587,15 @@ def test_a_context_opens_and_verifies_on_a_hot_standby_and_never_replays(pg_clus
                 cur.execute("SELECT ctx.kind(), ctx.user_id(), current_setting('app.ctx', true)")
                 kind, user_id, saved = cur.fetchone()
                 assert (kind, user_id) == ("user", uid)
+                cur.execute("SELECT count(*) FROM v_self.app_user")
+                assert cur.fetchone() == (1,)
             conn.commit()
             with conn.cursor() as cur:
                 cur.execute("SELECT set_config('app.ctx', %s, true)", (saved,))
                 cur.execute("SELECT ctx.kind(), ctx.user_id()")
                 assert cur.fetchone() == (None, None)
+                cur.execute("SELECT count(*) FROM v_self.app_user")
+                assert cur.fetchone() == (0,)
             conn.rollback()
     finally:
         if standby is not None:

@@ -863,9 +863,10 @@ def clear_user_fails(user_id: str | None = None, *, tx: Any = None, account: dic
     if kind not in ("user", "setup_code") and not root:
         raise PermissionDenied(f"unlocking an account is refused in a {kind or 'missing'} context")
     keys = _account_counter_keys(tx, user_id, account)
-    if kind == "user":
-        # a signed-in caller: one database call, which lets an administrator unlock any account and a manager only
-        # a non-administrator account it manages (that account's own keys)
+    if kind in ("user", "setup_code"):
+        # a signed-in caller or a setup-code grant: one database call, which lets the built-in administrator (or an
+        # administrator-level setup code) unlock any account and a caller that may manage it (ctx.may_manage) only
+        # that account's own keys
         removed = lockout_repo.account_unlock(tx, user_id, keys)
     else:
         removed = revoke_device_markers(user_id, tx=tx)
