@@ -475,7 +475,7 @@ def test_render_dba_script_contains_all_11_roles_grants_settings_and_hba() -> No
     acl = "\\connect spoolwarden_hub\n" + "\n".join(remote.render_catalog_acl(_CUSTOM_ROLES)) + "\n"
     assert acl in sql
     assert sql.index("CREATE DATABASE spoolwarden_hub") < sql.index(acl)
-    assert "GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) TO hub_mint, hub_api, hub_helper_w;" in sql
+    assert "GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) TO hub_mint, hub_api, hub_helper_w, hub_owner;" in sql
     assert (
         "-- hostssl  spoolwarden_hub  "
         "hub_service_r,hub_service_w,hub_web_r,hub_helper_r,hub_helper_w,hub_owner,hub_backup  "

@@ -2294,7 +2294,7 @@ def check_rls_gate(conn: Any) -> None:
             violations.append("policy.function has no manager_scope column")
 
         # 7. No login role (nor PUBLIC) may take advisory locks or touch large objects, but the transaction-scoped lock
-        #    the helper takes (remote.render_catalog_acl)
+        #    for the login roles in remote.XACT_LOCK_ROLE_KEYS (remote.render_catalog_acl)
         login_roles = sorted({roles[k] for k in _LOGIN_KEYS})
         cur.execute(
             "SELECT p.oid::regprocedure::text, 'PUBLIC' "
@@ -2307,13 +2307,13 @@ def check_rls_gate(conn: Any) -> None:
             " WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = ANY(%s) "
             "   AND r.rolname = ANY(%s) "
             "   AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE') "
-            "   AND NOT (r.rolname = %s AND p.oid = %s::regprocedure) "
+            "   AND NOT (r.rolname = ANY(%s) AND p.oid = %s::regprocedure) "
             " ORDER BY 1, 2",
             (
                 list(remote.CATALOG_REVOKED_FUNCTIONS),
                 list(remote.CATALOG_REVOKED_FUNCTIONS),
                 login_roles,
-                roles["helper_w"],
+                [roles[k] for k in remote.XACT_LOCK_ROLE_KEYS],
                 remote.XACT_LOCK_FUNCTION,
             ),
         )
