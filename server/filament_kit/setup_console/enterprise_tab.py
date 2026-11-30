@@ -2591,6 +2591,15 @@ def _auth_endpoints(page) -> list[tuple]:
         denied = _admin_login_denied(request, pol, user_view, sess.get("auth_method") or "session")
         if denied is not None:
             return denied
+        # the validated view leaves out the IdP logout binding: take it from the stored session, so the client's
+        # session ends with the browser's at a SAML or OIDC logout
+        binding = {"saml_name_id": "", "saml_session_index": "", "oidc_sid": ""}
+        if str(sess.get("source") or "local") != "local":
+            stored = await anyio.to_thread.run_sync(
+                lambda: sessions.list_sessions(sess["user_id"], session_token=token)
+            )
+            own = next((r for r in stored if str(r.get("id") or "") == str(sess.get("id") or "")), None) or {}
+            binding = {k: str(own.get(k) or sess.get(k) or "") for k in binding}
         return _pkce_consent_reply(
             user_view,
             client_type,
@@ -2603,9 +2612,9 @@ def _auth_endpoints(page) -> list[tuple]:
             phishing_resistant=bool(sess.get("phishing_resistant")),
             auth_time=sess.get("auth_time"),
             idp_acr=str(sess.get("idp_acr") or ""),
-            saml_name_id=str(sess.get("saml_name_id") or ""),
-            saml_session_index=str(sess.get("saml_session_index") or ""),
-            oidc_sid=str(sess.get("oidc_sid") or ""),
+            saml_name_id=binding["saml_name_id"],
+            saml_session_index=binding["saml_session_index"],
+            oidc_sid=binding["oidc_sid"],
             source_session=str(sess.get("id") or ""),
             source_token=token if isinstance(token, str) else "",
             mfa_satisfied=bool(sess.get("mfa_satisfied")),
