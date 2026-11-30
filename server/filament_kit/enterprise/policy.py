@@ -190,12 +190,19 @@ def _read_nofollow(path: Path, max_bytes: int = 1024 * 1024) -> bytes:
 
 
 def _write_atomic(dest: Path, data: bytes, mode: int = 0o600) -> None:
-    """Delegate atomic writes of remaining root-owned files (TLS `certs.py`, root switches) to `pairing._write_atomic`."""
+    """Delegate atomic writes of remaining root-owned files (TLS `certs.py`, root switches) to `pairing._write_atomic`.
+    The file and its folder get what perms.TABLE names for them (the settings folder keeps its setgid bit: F-075)."""
     from .. import pairing, perms
 
     safe_fs.makedirs(dest.parent)
+    fixing = perms.supported() and safe_fs.supported()
+    if fixing and perms.lookup(perms.key_of(dest.parent)) is not None:
+        try:                        # the folder first: the file is never left in a folder more open than its entry
+            perms.fix(dest.parent)
+        except OSError:
+            pass
     pairing._write_atomic(dest, data, mode)
-    if perms.supported() and safe_fs.supported():
+    if fixing:
         key = perms.key_of(dest)
         if perms.lookup(key) is not None:
             try:

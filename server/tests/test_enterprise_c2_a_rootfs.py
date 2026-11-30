@@ -500,6 +500,9 @@ def _write_everything(kit) -> None:
 
 def test_p2_every_file_the_writers_leave_is_in_the_table_with_its_mode(kit, pg_store):
     perms = _perms()
+    # pg_store wrote database.xml with the test user's umask; on a Hub its writer is the installer's
+    # cluster.write_local_database_xml (root:filament-kit 0640), which this run does not call
+    perms.fix(kit / "etc" / "enterprise" / "database.xml")
     _write_everything(kit)
     found, missing, wrong = [], [], []
     for top in (kit / "etc", kit / "state" / "enterprise", kit / "state" / "events"):
