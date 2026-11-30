@@ -696,6 +696,18 @@ def _admin_allowlist_denied_global(request: Request) -> JSONResponse | None:
     return None
 
 
+async def _in_account_gate(login_gate, place, fn):
+    """Run the engine call `fn` in a worker thread inside the account's `login_gate.account_gate` (waited for on the
+    event loop, in the try's lane), sleeping an administrator's slow-down there first; a try the cheap refusal
+    already answers, or one that names no account, runs at once. `login_gate.GateFull` is the caller's to answer."""
+    if not place.name or place.refuse:
+        return await run_in_threadpool(fn)
+    async with login_gate.account_gate(place.name, place.network, lane=place.lane):
+        if place.lane != "proven":   # a network that signed in before carries no account-wide slow-down
+            await login_gate.slow_down(place.name, place.slow_down_s)
+        return await run_in_threadpool(fn)
+
+
 def _gate_full(resp: JSONResponse) -> JSONResponse:
     """A try refused because too many already wait for its account: the wrong-secret answer, plus when to retry."""
     from .enterprise import users as ent_users
@@ -2046,10 +2058,12 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if len(username) > enterprise.users.MAX_USERNAME_LEN:
             raise BadRequest("username is too long", "username")
 
+        from .enterprise import login_gate
+        from .enterprise.auth import signin
+        ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type=client, surface="api"))
+
         def _run():
             # a compatibility form of the generic factor routes: the engine picks the provider unless one is named
-            from .enterprise.auth import signin
-            ctx = _client_ctx(request, client_type=client, surface="api")
             proof = {"username": username.strip(), "password": password}
             if raw_provider:
                 pid = "password" if raw_provider == "local" else raw_provider
@@ -2057,7 +2071,10 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             return signin.begin_identify(proof, ctx)
 
         try:
-            outcome = await run_in_threadpool(_run)
+            place = await run_in_threadpool(lambda: signin.gate_place(ctx, username=username.strip()))
+            outcome = await _in_account_gate(login_gate, place, _run)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password", code="invalid_credentials"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         return _format_api_outcome(outcome, client_type=client)
@@ -2079,14 +2096,19 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         if not has_code and not has_recovery:
             raise BadRequest("code or recovery_code is required", "code")
 
+        from .enterprise import login_gate
+        from .enterprise.auth import signin
+        ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type="api", surface="api"))
+
         def _run():
-            from .enterprise.auth import signin
-            ctx = _client_ctx(request, client_type="api", surface="api")
             provider_id, proof = signin.legacy_mfa_step(code if has_code else "", recovery_code if has_recovery else "")
             return signin.continue_step(mfa_token.strip(), provider_id, proof, ctx)
 
         try:
-            outcome = await run_in_threadpool(_run)
+            place = await run_in_threadpool(lambda: signin.gate_place(ctx, pending_ref=mfa_token.strip()))
+            outcome = await _in_account_gate(login_gate, place, _run)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_mfa_code", "invalid MFA code", code="invalid_mfa_code"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         return _format_api_outcome(outcome, legacy_mfa=True)
@@ -2301,11 +2323,12 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         }
         proof_or_init = _sanitize_proof(raw_proof)
 
+        from .enterprise import login_gate
+        from .enterprise.auth import registry, signin
+
         def _run():
-            from .enterprise.auth import registry, signin
             registry.ensure_builtins_loaded()
             registry.get(provider_id.strip())
-            ctx = _client_ctx(request, client_type=client, surface="api")
             return signin.begin(
                 provider_id.strip(),
                 proof_or_init,
@@ -2315,7 +2338,13 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             )
 
         try:
-            outcome = await run_in_threadpool(_run)
+            ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type=client, surface="api"))
+            # a proof that names an account waits in that account's gate, as /api/auth/login does
+            typed = str(proof_or_init.get("username") or "").strip() if isinstance(proof_or_init, dict) else ""
+            place = await run_in_threadpool(lambda: signin.gate_place(ctx, username=typed)) if typed else signin.GatePlace()
+            outcome = await _in_account_gate(login_gate, place, _run)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password", code="invalid_credentials"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         return _format_api_outcome(outcome, client_type=client)
@@ -2338,15 +2367,20 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         }
         proof = _sanitize_proof(raw_proof)
 
+        from .enterprise import login_gate
+        from .enterprise.auth import registry, signin
+
         def _run():
-            from .enterprise.auth import registry, signin
             registry.ensure_builtins_loaded()
             registry.get(provider_id.strip())
-            ctx = _client_ctx(request, client_type="api", surface="api")
             return signin.continue_step(pending_ref.strip(), provider_id.strip(), proof, ctx)
 
         try:
-            outcome = await run_in_threadpool(_run)
+            ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type="api", surface="api"))
+            place = await run_in_threadpool(lambda: signin.gate_place(ctx, pending_ref=pending_ref.strip()))
+            outcome = await _in_account_gate(login_gate, place, _run)
+        except login_gate.GateFull:
+            return _gate_full(_err(401, "invalid_credentials", "Invalid username or password", code="invalid_credentials"))
         except Exception as exc:  # noqa: BLE001
             return _map_factor_exception(exc)
         return _format_api_outcome(outcome)

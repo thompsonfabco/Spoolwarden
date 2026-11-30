@@ -62,7 +62,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 from .. import alerts_api, config, demo, event_sink, events, http_body, modules, pairing, redact
-from ..enterprise import certs, ldap_auth, pending_cap, policy, rbac, saml_auth, sessions, users
+from ..enterprise import certs, ldap_auth, login_gate, pending_cap, policy, rbac, saml_auth, sessions, users
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +133,24 @@ def _pop_sso_ui_meta(key: str) -> dict:
     if not entry or entry.get("exp", 0) <= now:
         return {}
     return entry
+
+
+async def _in_account_gate(place, fn):
+    """Run the engine call `fn` in a worker thread inside the account's `login_gate.account_gate` (waited for on the
+    event loop, in the try's lane), sleeping an administrator's slow-down there first; a try the cheap refusal
+    already answers, or one that names no account, runs at once. `login_gate.GateFull` is the caller's to answer."""
+    if not place.name or place.refuse:
+        return await anyio.to_thread.run_sync(fn)
+    async with login_gate.account_gate(place.name, place.network, lane=place.lane):
+        if place.lane != "proven":   # a network that signed in before carries no account-wide slow-down
+            await login_gate.slow_down(place.name, place.slow_down_s)
+        return await anyio.to_thread.run_sync(fn)
+
+
+def _gate_full_reply(message: str) -> JSONResponse:
+    """A try refused because too many already wait for its account: the wrong-secret answer, plus when to retry."""
+    return JSONResponse({"error": message}, 401, headers={
+        "Retry-After": str(max(1, int(-(-users.ADMIN_TARPIT_CAP_S // 1)))), "Cache-Control": "no-store"})
 
 
 def _check_rate_limit(page, request: Request, bucket: str) -> JSONResponse | None:
@@ -2326,14 +2344,15 @@ def _auth_endpoints(page) -> list[tuple]:
         pkce_params = _extract_pkce_from_body_or_query(request, body)
         pid = "password" if provider == "local" else provider
 
+        from ..enterprise.auth import signin
+        ctx = await anyio.to_thread.run_sync(lambda: _hub_client_ctx(
+            request,
+            kind="browser",
+            surface="hub",
+            client_type=(pkce_params["client_type"] if pkce_params else "hub"),
+        ))
+
         def _run():
-            from ..enterprise.auth import signin
-            ctx = _hub_client_ctx(
-                request,
-                kind="browser",
-                surface="hub",
-                client_type=(pkce_params["client_type"] if pkce_params else "hub"),
-            )
             return signin.begin(
                 pid,
                 {"username": username, "password": password},
@@ -2342,7 +2361,11 @@ def _auth_endpoints(page) -> list[tuple]:
                 redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
             )
 
-        outcome = await anyio.to_thread.run_sync(_run)
+        try:
+            place = await anyio.to_thread.run_sync(lambda: signin.gate_place(ctx, username=username))
+            outcome = await _in_account_gate(place, _run)
+        except login_gate.GateFull:
+            return _gate_full_reply(_LOGIN_REFUSED)
         if outcome.state == "NEED" and pkce_params is not None and outcome.pending_ref:
             _store_sso_ui_meta(outcome.pending_ref, {"pkce": pkce_params})
         if outcome.state in ("COMPLETE", "RESTRICTED"):
@@ -2896,18 +2919,23 @@ def _auth_endpoints(page) -> list[tuple]:
             raise Refused(400, "code or recovery_code is required", field="code")
         pkce_params = _extract_pkce_from_body_or_query(request, body) or _pop_sso_ui_meta(mfa_token).get("pkce")
 
+        from ..enterprise.auth import signin
+        ctx = await anyio.to_thread.run_sync(lambda: _hub_client_ctx(
+            request,
+            kind="browser",
+            surface="hub",
+            client_type=(pkce_params["client_type"] if pkce_params else "hub"),
+        ))
+
         def _run():
-            from ..enterprise.auth import signin
-            ctx = _hub_client_ctx(
-                request,
-                kind="browser",
-                surface="hub",
-                client_type=(pkce_params["client_type"] if pkce_params else "hub"),
-            )
             provider_id, proof = signin.legacy_mfa_step(code, recovery_code)
             return signin.continue_step(mfa_token, provider_id, proof, ctx)
 
-        outcome = await anyio.to_thread.run_sync(_run)
+        try:
+            place = await anyio.to_thread.run_sync(lambda: signin.gate_place(ctx, pending_ref=mfa_token))
+            outcome = await _in_account_gate(place, _run)
+        except login_gate.GateFull:
+            return _gate_full_reply("invalid MFA code")
         if outcome.state in ("COMPLETE", "RESTRICTED"):
             u = _outcome_user_dict(outcome)
             page.audit(request, f"user {u.get('username') or ''} signed in (MFA)")
@@ -3167,6 +3195,22 @@ def _auth_endpoints(page) -> list[tuple]:
 
         return JSONResponse(await anyio.to_thread.run_sync(_run), headers={"Cache-Control": "no-store"})
 
+    async def _gated(request: Request, pkce_params, fn, *, username: str = "", pending_ref: str = ""):
+        """`fn` inside the account's login gate, as the login and MFA routes run; None when the gate is full."""
+        from ..enterprise.auth import signin
+        if not username and not pending_ref:
+            return await anyio.to_thread.run_sync(fn)
+        ctx = await anyio.to_thread.run_sync(lambda: _hub_client_ctx(
+            request, kind="browser", surface="hub", client_type=(pkce_params["client_type"] if pkce_params else "hub"),
+        ))
+        place = await anyio.to_thread.run_sync(
+            lambda: signin.gate_place(ctx, username=username, pending_ref=pending_ref)
+        )
+        try:
+            return await _in_account_gate(place, fn)
+        except login_gate.GateFull:
+            return None
+
     async def factor_begin_post(request: Request):
         demo.stop()
         try:
@@ -3201,7 +3245,9 @@ def _auth_endpoints(page) -> list[tuple]:
                 redirect_uri=(pkce_params["redirect_uri"] if pkce_params else ""),
             )
 
-        outcome = await anyio.to_thread.run_sync(_run)
+        outcome = await _gated(request, pkce_params, _run, username=str(proof_or_init.get("username") or "").strip())
+        if outcome is None:
+            return _gate_full_reply(_LOGIN_REFUSED)
         if outcome.state in ("CHALLENGE", "NEED") and pkce_params is not None and outcome.pending_ref:
             _store_sso_ui_meta(outcome.pending_ref, {"pkce": pkce_params})
         return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)
@@ -3237,7 +3283,9 @@ def _auth_endpoints(page) -> list[tuple]:
             )
             return signin.continue_step(pending_ref, provider_id, proof, ctx)
 
-        outcome = await anyio.to_thread.run_sync(_run)
+        outcome = await _gated(request, pkce_params, _run, pending_ref=pending_ref)
+        if outcome is None:
+            return _gate_full_reply(_LOGIN_REFUSED)
         return _format_hub_outcome(request, outcome, pkce_params=pkce_params, json_response=True)
 
     async def factors_list_get(request: Request):

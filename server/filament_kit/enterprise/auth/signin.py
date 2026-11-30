@@ -620,6 +620,53 @@ def _constraint_violation_exc():
     return getattr(store_errors, "ConstraintViolation", ValueError)
 
 
+@dataclass(frozen=True)
+class GatePlace:
+    """Where a sign-in try waits in `login_gate.account_gate` before the engine verifies it (see `gate_place`)."""
+
+    name: str = ""            # the account the gate is keyed on; "" = the try waits in no gate
+    network: str = ""
+    lane: str = "unknown"     # proven, known or unknown (`users.login_precheck`)
+    refuse: bool = False      # the cheap refusal holds: the engine answers at once, the try never queues
+    slow_down_s: float = 0.0  # outside the proven lane, the administrator's account-wide slow-down
+
+
+def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = "") -> GatePlace:
+    """The account, network and lane a login (`username`) or an MFA verification (`pending_ref`) waits in. The
+    surfaces hold `login_gate.account_gate` around the engine call on the event loop, so one verification at a time
+    runs per account and a queue at one account never holds the thread pool. Read-only: what it decides, the engine
+    decides again when the try is counted."""
+    from .. import users
+    from ..store.repos import lockout as lockout_repo
+
+    name = str(username or "").strip()
+    network = client.network or _client_network(client.client_ip)
+    pol = _load_policy()
+    with _store().write.task("signin") as tx:
+        if pending_ref:
+            pend = pending_mod.get(tx, pending_ref)
+            found = _lookup_account(tx, user_id=pend.user_id) if pend is not None and pend.user_id else None
+            if found is None:
+                return GatePlace()
+        elif name:
+            found = _lookup_account(tx, username=name)
+        else:
+            return GatePlace()
+        user_id, admin = "", False
+        if found is not None:
+            acct = found[0]
+            name, user_id, admin = acct.username, acct.id, bool(acct.admin_class)
+        refuse, lane = users.login_precheck(
+            name=name, user_id=user_id, client=client.client_ip, policy=pol, device=client.device_marker,
+            admin=admin if user_id else None, tx=tx,
+        )
+        slow_down_s = 0.0
+        if admin and lane != "proven":
+            lock_max, lock_window_s = _lock_params(pol)
+            slow_down_s = float(users._tarpit_s(lockout_repo.attempt_count(tx, user_id, lock_window_s), lock_max))
+    return GatePlace(name=name.lower(), network=network, lane=lane, refuse=bool(refuse), slow_down_s=slow_down_s)
+
+
 def begin(
     provider_id: str,
     proof_or_init: dict[str, Any],
