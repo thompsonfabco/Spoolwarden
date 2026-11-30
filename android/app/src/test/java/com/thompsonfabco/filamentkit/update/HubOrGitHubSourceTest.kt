@@ -82,14 +82,39 @@ class HubOrGitHubSourceTest {
         assertEquals(0, hub.infoCalls)
     }
 
-    @Test fun theSwitchIsReadAtEveryCallSoTurningItOffAppliesAtOnce() = runBlocking {
+    @Test fun gitHubsOfferIsNotDownloadedOnceTheSwitchIsOffNorFetchedFromTheHub() {
         val hub = Source(github = false)
         val withGitHub = Source(github = true)
         val s = chosen(hub, withGitHub)
-        s.info()
+        runBlocking { s.info() }
         useGitHub = false
+        val e = assertThrows(ApiError::class.java) { runBlocking { s.downloadApk(File(tmp.root, "a.apk")) { _, _ -> } } }
+        assertEquals("not_found", e.code)
+        assertEquals("the Hub did not make the offer", 0, hub.downloads)
+        assertEquals("GitHub is off", 0, withGitHub.downloads)
+    }
+
+    @Test fun theDownloadComesFromTheSourceOfTheLastOfferNotFromTheSwitchAtInstall() = runBlocking {
+        val hub = Source(github = false)
+        val withGitHub = Source(github = true)
+        val s = chosen(hub, withGitHub)
+        s.info()                    // GitHub's offer
+        useGitHub = false
+        s.info()                    // the Hub's offer
+        useGitHub = true            // on again before Install
         s.downloadApk(File(tmp.root, "a.apk")) { _, _ -> }
-        assertEquals("the download after the switch went off goes to the Hub", 1, hub.downloads)
+        assertFalse(s.isGitHub)
+        assertEquals(1, hub.downloads)
+        assertEquals(0, withGitHub.downloads)
+    }
+
+    @Test fun theHubsAnswerOnTheGitHubPathIsDownloadedFromTheHub() = runBlocking {
+        val hub = Source(github = false)
+        val withGitHub = Source(github = false)      // the Hub answered first on the path with GitHub
+        val s = chosen(hub, withGitHub)
+        s.info()
+        s.downloadApk(File(tmp.root, "a.apk")) { _, _ -> }
+        assertEquals(1, hub.downloads)
         assertEquals(0, withGitHub.downloads)
     }
 }
