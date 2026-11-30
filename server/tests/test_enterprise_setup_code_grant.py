@@ -202,14 +202,16 @@ def _under_grant(env, names: tuple[str, ...]) -> None:
 # the routes whose code-authorised database work runs under the grant, after a root helper op
 CHANGE_ROUTES = [
     ("sessions_revoke", f"/setup/api/enterprise/sessions/{SID}/revoke", {}, "session_seals_drop", ("revoke",)),
-    ("users_update", f"/setup/api/enterprise/users/{UID}", {"active": False}, "enterprise_user_op",
-     ("revocation_note", "marker_delete_prefix", "revoke_user")),
+]
+
+# account changes: the whole change (sessions, unlock, event) is the root helper op's one transaction, so the route
+# checks the grant and opens no write of its own (delegated administration writes: no second write per account)
+ACCOUNT_ROUTES = [
+    ("users_update", f"/setup/api/enterprise/users/{UID}", {"active": False}, "enterprise_user_op"),
     ("users_password", f"/setup/api/enterprise/users/{UID}/password", {"password": "Zx9-long-pass-word-77"},
-     "enterprise_user_op", ("revocation_note", "marker_delete_prefix", "revoke_user", "attempt_clear")),
-    ("users_delete", f"/setup/api/enterprise/users/{UID}/delete", {}, "enterprise_user_op",
-     ("revocation_note", "marker_delete_prefix", "revoke_user")),
-    ("users_reset_mfa", f"/setup/api/enterprise/users/{UID}/reset-mfa", {}, "enterprise_mfa_reset",
-     ("revocation_note", "marker_delete_prefix", "revoke_user")),
+     "enterprise_user_op"),
+    ("users_delete", f"/setup/api/enterprise/users/{UID}/delete", {}, "enterprise_user_op"),
+    ("users_reset_mfa", f"/setup/api/enterprise/users/{UID}/reset-mfa", {}, "enterprise_mfa_reset"),
 ]
 
 
@@ -226,35 +228,31 @@ def test_code_authorised_change_runs_under_the_setup_code_handle(env, name, path
     assert not _denied(env)
 
 
-def test_users_password_clears_markers_in_the_same_transaction(env):
+@pytest.mark.parametrize("name,path,extra,helper_op", ACCOUNT_ROUTES, ids=[r[0] for r in ACCOUNT_ROUTES])
+def test_an_account_change_is_the_helper_ops_alone(env, name, path, extra, helper_op):
+    """The grant is checked on the read handle before the helper op; the helper op then makes the whole change
+    (sessions, unlock, its one event) in its own transaction: the route writes nothing beside it."""
     with TestClient(env.app) as client:
-        r = client.post(f"/setup/api/enterprise/users/{UID}/password",
-                        json={"code": CODE, "password": "Zx9-long-pass-word-77"})
+        r = client.post(path, json={"code": CODE, **extra})
     assert r.status_code == 200, r.text
-    markers = [c for c in env.db if c[0] == "marker_delete_prefix"]
-    # revoke_user_sessions' and clear_user_fails' known-device markers, then the account's two back-off delays
-    assert sorted(a[0] for _n, _tx, a in markers) == sorted(
-        [f"known:{UID}|", f"known:{UID}|", f"delay:{UID}|", f"adm_delay:{UID}:"])
-    assert len(env.store.write_txs()) == 1
-    assert all(tx is env.store.write_txs()[0] for _n, tx, _a in markers)
+    assert _ops(env).count(helper_op) == 1
+    reads = env.store.setup_code_opens("read")
+    assert reads and all(o == ("read", "setup_code", _hash(GRANT)) for o in reads)
+    assert env.store.setup_code_opens("write") == []
+    writes = {"revoke", "revoke_user", "revocation_note", "marker_delete_prefix", "attempt_clear", "note_set"}
+    assert not [c for c in env.db if c[0] in writes] and env.store.other_handles() == []
+    assert not [e for e in env.events if e[0] == "enterprise.user_changed"]
+    assert not _denied(env)
 
 
-def test_users_password_clears_lockout_counters_in_the_same_transaction(env):
-    """An administrator's password reset unlocks the account: its lockout counters go in the reset's own
-    setup-code transaction (api.attempt_clear), as well as its markers."""
+@pytest.mark.parametrize("name,path,extra,helper_op", ACCOUNT_ROUTES, ids=[r[0] for r in ACCOUNT_ROUTES])
+def test_a_refused_grant_stops_an_account_change_before_the_helper(env, name, path, extra, helper_op):
+    env.store.valid = set()
     with TestClient(env.app) as client:
-        r = client.post(f"/setup/api/enterprise/users/{UID}/password",
-                        json={"code": CODE, "password": "Zx9-long-pass-word-77"})
-    assert r.status_code == 200, r.text
-    clears = [c for c in env.db if c[0] == "attempt_clear"]
-    assert len(clears) == 1
-    _n, tx, (keys, prefixes) = clears[0]
-    assert tx is env.store.write_txs()[0] and len(env.store.write_txs()) == 1
-    assert keys == [f"acct:{UID}", UID]                   # no account record in this store: no name or DN key
-    assert prefixes == [f"adm_fail:{UID}:"]
-    assert env.store.other_handles() == []                # no signin or maintenance handle opened beside it
-    # the unlock is recorded once, in that same transaction
-    assert [(k, d["action"], d["target"]) for k, d in tx.events] == [("enterprise.user_changed", "unlock", UID)]
+        r = client.post(path, json={"code": CODE, **extra})
+    assert r.status_code == 401
+    assert helper_op not in _ops(env)
+    assert env.db == [] and env.store.setup_code_opens("write") == []
 
 
 @pytest.mark.parametrize("name,path,extra,helper_op,db_calls", CHANGE_ROUTES, ids=[r[0] for r in CHANGE_ROUTES])

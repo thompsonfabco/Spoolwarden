@@ -672,6 +672,148 @@ def test_a_restore_that_leaves_enterprise_off_is_the_builtin_administrators(ente
             _restore(tok, sha)
 
 
+# ---------------------------------------------------------------- delegated administration writes: one op each
+
+
+def _lock_out(uid: str) -> str:
+    """Failed tries and a delay marker on the account, as the sign-in engine leaves them; the marker key."""
+    from datetime import datetime, timedelta, timezone
+    from filament_kit.enterprise.store.repos import lockout as lockout_repo
+    marker = users._delay_marker_prefix(uid) + "probe"
+    with get_store("service").write.task("signin") as tx:
+        for _ in range(3):
+            lockout_repo.attempt_reserve(tx, users.lockout_key_for_account(uid), 600, 100)
+        lockout_repo.marker_set(tx, marker, datetime.now(timezone.utc) + timedelta(hours=1))
+    return marker
+
+
+def _locked_state(uid: str, marker: str) -> tuple[int, object]:
+    from filament_kit.enterprise.store.repos import lockout as lockout_repo
+    with get_store("service").write.task("signin") as tx:
+        return (lockout_repo.attempt_count(tx, users.lockout_key_for_account(uid), 600),
+                lockout_repo.marker_live(tx, marker))
+
+
+def _user_changed_events(username: str) -> list[dict]:
+    from filament_kit import audit_read, events
+    evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
+    return [dict(e.get("data") or {}) for e in evs
+            if e["kind"] == "enterprise.user_changed" and (e.get("data") or {}).get("target") == username]
+
+
+def _password_ok(username: str, password: str) -> bool:
+    r = _call("enterprise_factor_verify", pending_ref=secrets.token_urlsafe(24), provider="password",
+              username=username, proof={"password": password}, client_ip="127.0.0.1")
+    return bool(r.get("ok"))
+
+
+def test_a_delegated_superset_role_resets_a_peers_password_in_one_op(enterprise_env):
+    """A custom admin-class role whose role is a superset of the peer's: the password changes, the account is
+    unlocked and its sessions revoked, and one enterprise.user_changed event is written, all by the one helper op."""
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    helpdesk = _role_user("helpdesk", {"enterprise.users": rbac.RW, "system.logs": rbac.RW}, "hd")
+    rbac.create_role("logsrw", "Logs", sections={}, functions={"system.logs": rbac.RW})
+    peer = users.create_user("peer", "logsrw", password=OPS_PW)
+    assert rbac.is_admin_role("logsrw") and rbac.is_admin_role("helpdesk")
+    marker = _lock_out(peer["id"])
+    peer_tok, _ = enterprise_seal.mint_test_session(peer)
+    before = len(_user_changed_events("peer"))
+    new_pw = "Peer-new-passw0rd-77"
+    r = _call("enterprise_user_op", helpdesk, action="set_password", user_id=peer["id"], password=new_pw)
+    assert r.get("ok") is True, r
+    assert _password_ok("peer", new_pw) and not _password_ok("peer", OPS_PW)
+    assert _locked_state(peer["id"], marker) == (0, None)
+    from filament_kit.enterprise import sessions as ent_sessions
+    assert ent_sessions.validate_session(peer_tok, touch=False) is None
+    after = _user_changed_events("peer")[before:]
+    assert len(after) == 1 and after[0].get("action") == "password_reset", after
+    # the MFA reset is the same: one op, unlocked, one event
+    marker = _lock_out(peer["id"])
+    before = len(_user_changed_events("peer"))
+    r = _call("enterprise_mfa_reset", helpdesk, user_id=peer["id"])
+    assert r.get("ok") is True, r
+    assert _locked_state(peer["id"], marker) == (0, None)
+    after = _user_changed_events("peer")[before:]
+    assert len(after) == 1 and after[0].get("action") == "mfa_reset", after
+
+
+def test_a_peer_whose_role_is_not_a_subset_is_refused_and_unchanged(enterprise_env):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    helpdesk = _role_user("helpdesk", {"enterprise.users": rbac.RW, "system.logs": rbac.RW}, "hd")
+    rbac.create_role("spoolsrw", "Spools", sections={}, functions={"spools.inventory": rbac.RW})
+    peer = users.create_user("peer2", "spoolsrw", password=OPS_PW)
+    marker = _lock_out(peer["id"])
+    r = _call("enterprise_user_op", helpdesk, action="set_password", user_id=peer["id"], password="Other-passw0rd-55")
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert _password_ok("peer2", OPS_PW)
+    assert _locked_state(peer["id"], marker)[0] == 3                   # nothing changed, not even the unlock
+
+
+def test_an_account_holding_the_builtin_administrator_role_is_the_builtin_administrators(enterprise_env):
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    target = users.create_user("boss2", "administrator", password=ADMIN_PW)
+    _multiuser()
+    every = {fn: rbac.RW for fns in rbac.SECTIONS.values() for fn in fns}
+    custom = _role_user("everything", every, "ev")
+    r = _call("enterprise_user_op", custom, action="set_password", user_id=target["id"], password="Boss2-new-pass-123")
+    assert r.get("ok") is False and r["status"] == 403, r
+    assert _password_ok("boss2", ADMIN_PW)
+    boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
+    r = _call("enterprise_user_op", boss_tok, action="set_password", user_id=target["id"],
+              password="Boss2-new-pass-123")
+    assert r.get("ok") is True, r
+    assert boss["id"] != target["id"]
+
+
+def test_no_console_or_api_handler_writes_an_account_twice():
+    """Static: a Setup Console or Kit API handler that asks the helper to change an account makes no second write for
+    it (a session revoke, an unlock, a transaction of its own, an enterprise.user_changed event)."""
+    import ast
+    pkg = Path(setup_helper.__file__).parent
+    account_ops = {"enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_ldap_claim"}
+    second_writes = {"revoke_user_sessions", "clear_user_fails", "account_unlock", "attempt_clear",
+                     "account_markers_clear", "revoke_session"}
+    offenders = []
+
+    def own_nodes(fn):
+        """The nodes of `fn` itself, not of the handlers defined inside it (a routes() factory holds many)."""
+        out, todo = [], list(ast.iter_child_nodes(fn))
+        while todo:
+            n = todo.pop()
+            out.append(n)
+            if not isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef)):
+                todo.extend(ast.iter_child_nodes(n))
+        return out
+
+    for rel in ("setup_console/enterprise_tab.py", "api.py"):
+        tree = ast.parse((pkg / rel).read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
+                continue
+            nodes = own_nodes(fn)                   # a lambda in the handler is its own (ast.Lambda is walked)
+            consts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+            asks_helper = bool(consts & account_ops) or (
+                any(isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "ask" for n in nodes)
+                and bool(consts & {"delete", "patch"}))
+            if not asks_helper:
+                continue
+            for n in nodes:
+                if not isinstance(n, ast.Call):
+                    continue
+                name = n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", "")
+                if name in second_writes:
+                    offenders.append(f"{rel}:{n.lineno} {fn.name} calls {name}")
+                if name == "code_tx" and not any(k.arg == "write" and isinstance(k.value, ast.Constant)
+                                                 and k.value.value is False for k in n.keywords):
+                    offenders.append(f"{rel}:{n.lineno} {fn.name} opens a write transaction of its own")
+                if name == "_emit" and n.args and isinstance(n.args[0], ast.Constant) \
+                        and n.args[0].value == "enterprise.user_changed":
+                    offenders.append(f"{rel}:{n.lineno} {fn.name} writes a second user_changed event")
+    assert offenders == [], "\n".join(offenders)
+
+
 # ---------------------------------------------------------------- the setup-code grant
 
 

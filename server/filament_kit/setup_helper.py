@@ -1896,8 +1896,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
             target = _pg_resolve_target_user_optional(req)
             if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
                 return "cannot manage user whose role exceeds caller permissions"
-            if target is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target.role_id):
-                return "only an administrator may manage an administrator-class account"
+            if target is not None and not _is_builtin_administrator(caller_role) and _is_builtin_administrator(target.role_id):
+                return "only the built-in administrator may manage an account holding the administrator role"
             if action == "update" and req.get("role") is not None:
                 new_role = req.get("role")
                 if not isinstance(new_role, str) or not _pg_role_is_subset(new_role, caller_role):
@@ -1908,8 +1908,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
         target = _pg_resolve_target_user_optional(req)
         if target is not None and not _pg_role_is_subset(target.role_id, caller_role):
             return "cannot manage second factor for user whose role exceeds caller permissions"
-        if target is not None and not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target.role_id):
-            return "only an administrator may manage an administrator-class account"
+        if target is not None and not _is_builtin_administrator(caller_role) and _is_builtin_administrator(target.role_id):
+            return "only the built-in administrator may manage an account holding the administrator role"
     elif op == "enterprise_service_account_op":
         if action == "create":
             target_role = req.get("role") or "viewer"
@@ -2011,8 +2011,8 @@ def _enterprise_subset_violation(op: str, req: dict, caller_role: str) -> str | 
                 for target_role in target_roles:
                     if not _pg_role_is_subset(target_role, caller_role):
                         return "cannot drop session seal for user whose role exceeds caller permissions"
-                    if not _is_builtin_administrator(caller_role) and _pg_role_is_admin(target_role):
-                        return "only an administrator may drop session seals for an administrator-class account"
+                    if not _is_builtin_administrator(caller_role) and _is_builtin_administrator(target_role):
+                        return "only the built-in administrator may drop the seals of an administrator's session"
     return None
 
 
@@ -2095,6 +2095,30 @@ def _touches_builtin_administrator_role(op: str, req: dict) -> bool:
     if op == "enterprise_role_op" and action in ("create", "update", "delete"):
         return _is_admin_role_id(req.get("id") if req.get("id") is not None else req.get("role_id"))
     return False
+
+
+def _manage_floor_violation(op: str, req: dict, row) -> str | None:
+    """Delegated management of one account (`ctx.may_manage`'s rule in the helper): a caller that is not the
+    built-in administrator acting on an account whose role is admin-class needs `sessions.admin_min_aal`; on any other
+    account, `sessions.manager_min_aal`. None when the floor is met."""
+    if _is_builtin_administrator(getattr(row, "role_id", "")):
+        return None
+    if op not in ("enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue"):
+        return None
+    if op == "enterprise_user_op" and req.get("action") not in ("update", "delete", "set_password"):
+        return None
+    target = _pg_resolve_target_user_optional(req)
+    if target is None:
+        return None
+    sess = _pg_load_policy().get("sessions") or {}
+    key = "admin_min_aal" if _pg_role_is_admin(target.role_id) else "manager_min_aal"
+    try:
+        floor = int(sess.get(key) or 1)
+    except (TypeError, ValueError):
+        floor = 1
+    if int(getattr(row, "aal", 0) or 0) < floor:
+        return f"this account needs a sign-in at assurance level {floor} to be managed ({key})"
+    return None
 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
@@ -2635,6 +2659,8 @@ def _access(req: dict) -> None:
                         "session_seals_drop",
                     ):
                         denied = _enterprise_subset_violation(op, req, row.role_id)
+                        if denied is None:
+                            denied = _manage_floor_violation(op, req, row)
                 if denied is None:
                     # the session id only from the seal (root-held), never from an unsealed session (F-090)
                     if row.sealed:
@@ -3356,6 +3382,8 @@ def _enterprise_user_op(req: dict) -> dict:
                 if active is False:
                     _repos().sessions.clear_seals(tx, user_id=uid)
                     _disable_owned_service_accounts_helper(tx, uid, target.username)
+                if active is False or (new_role is not None and new_role != target.role_id):
+                    _delete_user_sessions_helper(tx, uid)              # with the change, in this transaction
                 tx.event(
                     "enterprise.user_changed",
                     {"type": "hub", "id": rec.id, "name": rec.username},
@@ -3384,6 +3412,7 @@ def _enterprise_user_op(req: dict) -> dict:
             with _helper_write_tx() as tx:
                 _disable_owned_service_accounts_helper(tx, uid, target.username)
                 _repos().sessions.clear_seals(tx, user_id=uid)
+                _delete_user_sessions_helper(tx, uid)                  # with the delete, in this transaction
                 _repos().users.delete_user(tx, uid)
                 tx.event(
                     "enterprise.user_changed",
@@ -3406,10 +3435,14 @@ def _enterprise_user_op(req: dict) -> dict:
         new_phc = _hash_password_phc(pw)
         # F-090: only the caller's own session (as _access resolved it) may be kept
         keep_session_id = _caller_session_or_none(req.get("keep_session_id"))
+        from .enterprise import users as ent_users
         with _helper_write_tx() as tx:
+            # the whole reset in one transaction: password, sessions (with their hand-off codes, known-device
+            # markers and, revoking all, the revocation note), unlock (attempts, markers, delays), one event
             _repos().credentials.set_password(tx, uid, new_phc, history_keep=history_keep, clear_must_change=True)
             _repos().sessions.clear_seals(tx, user_id=uid)
             _delete_user_sessions_helper(tx, uid, except_session_id=keep_session_id)
+            ent_users.clear_account_lockout(uid, tx=tx)
             tx.event(
                 "enterprise.user_changed",
                 {"type": "hub", "id": uid, "name": target.username},
@@ -3581,10 +3614,13 @@ def _enterprise_mfa_reset(req: dict) -> dict:
         target = _resolve_enterprise_user_pg(req, tx=rtx)
     uid = target.id
     demo.stop()
+    from .enterprise import users as ent_users
     with _helper_write_tx() as tx:
+        # the whole reset in one transaction: factors, sessions (and the revocation note), unlock, one event
         _repos().credentials.clear_second_factors(tx, uid)
         _repos().sessions.clear_seals(tx, user_id=uid)
         _delete_user_sessions_helper(tx, uid)
+        ent_users.clear_account_lockout(uid, tx=tx)
         tx.event(
             "enterprise.user_changed",
             {"type": "hub", "id": uid, "name": target.username},

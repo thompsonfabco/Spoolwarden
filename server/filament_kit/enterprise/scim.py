@@ -441,6 +441,10 @@ def patch_user_from_scim(user_id: str, payload: dict, *, client_ip: str = "") ->
             )
             if deactivated:
                 service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)
+            if deactivated or (updates.get("role_id") is not None and updates["role_id"] != existing.role_id):
+                from .store.repos import sessions as sessions_repo
+                sessions_repo.clear_seals(tx, user_id=existing.id)
+                sessions_repo.delete_user_sessions(tx, existing.id)    # in this transaction, with the change
             _audit_change(tx, updated, "scim_updated", old_role=existing.role_id, client_ip=client_ip)
     except ScimError:
         raise
@@ -485,6 +489,8 @@ def delete_user_from_scim(user_id: str, *, client_ip: str = "") -> bool:
             assert existing is not None
             admin_lost = _admin_loss(tx, existing, True, None, deleting=True)
             service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)
+            from .store.repos import sessions as sessions_repo
+            sessions_repo.delete_user_sessions(tx, existing.id)        # in this transaction, with the delete
             deleted = users_repo.delete_user(tx, user_id)
             if deleted:
                 _audit_change(tx, existing, "scim_deleted", old_role=existing.role_id, client_ip=client_ip)
