@@ -1629,7 +1629,7 @@
     <string name="settings_security_always_certs">Paired devices check the Hub\'s certificate, so their token never goes to another machine.</string>
     <string name="settings_security_always_connector">The connector sign-in returns only to the connector\'s own addresses, so other web sites cannot get access to your inventory.</string>
     <string name="settings_security_always_files">The setup code, passwords and keys can be read only by the Hub\'s administrator account, and every change goes through one checked helper.</string>
-    <string name="settings_security_always_headers">The Hub\'s pages carry strict browser protections and refuse oversized requests.</string>
+    <string name="settings_security_always_headers">The Hub\'s pages carry strict browser protections, and the Hub page refuses oversized requests.</string>
     <string name="settings_security_always_hint">These protect the Hub without a switch: turning one off would gain you nothing, or would break the Hub.</string>
     <string name="settings_security_always_origin">The Hub page refuses changes sent from other web sites, and answers only to its own names.</string>
     <string name="settings_security_always_pace">Printer and key tests wait 3 seconds between tries, so this page cannot be used to flood other machines.</string>
@@ -1650,6 +1650,7 @@
     <string name="settings_security_backups">Backups and updates</string>
     <string name="settings_security_changes">Changes on the Hub page</string>
     <string name="settings_security_desc">Who can reach and change the Hub, and the safeguards that are always on.</string>
+    <string name="settings_security_devices_see">See paired devices</string>
     <string name="settings_security_enterprise">Sign-in, roles, MFA, certificates and audit are set in the Enterprise tab.</string>
     <string name="settings_security_enterprise_open">Open Enterprise</string>
     <string name="settings_security_hosts_explain">Other names this page answers to, separated by spaces. The Hub\'s own names and addresses, and a local name that points at this Hub, always work. Empty: only those.</string>

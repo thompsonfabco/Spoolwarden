@@ -3,6 +3,7 @@ android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTabl
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | app:update_check | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | app:update_github | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | link:backups | not text: a config key or policy name from security_table.xml
+android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | link:devices | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | link:enterprise | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | link:features | not text: a config key or policy name from security_table.xml
 android/app/src/main/java/com/thompsonfabco/filamentkit/ui/settings/SecurityTable.kt | multiuser_login | not text: a config key or policy name from security_table.xml

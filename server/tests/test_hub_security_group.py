@@ -4,7 +4,8 @@ as on the Devices tab; the moved fields and the passphrase sent to their old rou
 or Remote access on; backup encryption and automatic updates as states with their links; the folded "Always on" list from
 catalogue keys; and the Enterprise line only with an Enterprise feature on. The group is built by setup_settings.js
 (groupSecurity). The Hub's side is a stub here: the page's `api` is wrapped, so trust, trust/enabled, backups/list,
-settings/general, passphrase and backups/password answer from the test, the features the test sets stay in every fresh read
+settings/general, passphrase and backups/password answer from the test (each Security write must carry the unlocked
+code: the stub notes whether it did, the tests assert it, and a write without it is refused as the Hub would), the features the test sets stay in every fresh read
 of the state, and the group is drawn with the Web access and Remote access states the test sets. The same skip rules as the page audit: no Node 22 or no browser is a skip (a failure with AUT5_REQUIRED=1)."""
 from __future__ import annotations
 
@@ -15,10 +16,17 @@ from test_hub_presets_ui import _drive, T, TEXTS, hub  # noqa: F401
 from test_hub_settings import PRELUDE
 from test_setup_page import STATIC
 
+# the "Always on" lines of the page, in order (SEC_ALWAYS); tests/test_security_table.py holds the table to the same keys
+ALWAYS = re.findall(r'"(settings_security_always_[a-z_]+)"', re.search(r"^const SEC_ALWAYS = \[(.*?)\];",
+                    (STATIC / "setup_settings.js").read_text(encoding="utf-8"), re.S | re.M).group(1))
+
 
 HELPERS = r"""
 // the stub Hub: every request the group makes is recorded; the trust switch and the backup password are the test's
 const calls = [];
+const codes = [];             // [route, whether it carried the unlocked code], one per Security write
+const coded = (path, body) => { const ok = !!body && body.code === "__CODE__"; codes.push([path, ok]);
+  if (!ok) throw hubError(403, { error: "wrong code", field: "code" }); const { code, ...rest } = body; return rest; };
 const trust = { enabled: true };
 const plan = { web: true, remote: false, password: false, backupsFail: false, backupsLocked: false, trustFail: false };
 const modules = {};          // the features the test switched; a fresh read of the state (loadGroup fresh) keeps them
@@ -31,16 +39,16 @@ api = async (path, body) => {
     if (plan.trustFail) throw hubError(500, { error: "no answer" });
     return { enabled: trust.enabled, trusted: false, id: null, name: null, expires: null };
   }
-  if (path === "trust/enabled") { const { code, ...rest } = body; calls.push(["trust/enabled", rest]); trust.enabled = rest.enabled; return {}; }
+  if (path === "trust/enabled") { const rest = coded(path, body); calls.push(["trust/enabled", rest]); trust.enabled = rest.enabled; return {}; }
   if (path === "backups/list") {
     calls.push(["backups/list"]);
     if (plan.backupsLocked) throw hubError(403, { error: "wrong code", field: "code" });
     if (plan.backupsFail) throw hubError(500, { error: "no answer" });
     return { backups: [], keep_days: 30, folder: "/var/backups", password_set: plan.password };
   }
-  if (path === "settings/general" && body && body.values) { calls.push(["general", body.values]); return { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }; }
+  if (path === "settings/general" && body && body.values) { calls.push(["general", coded(path, body).values]); return { ok: true, keys: Object.keys(body.values), restarts: false, applies: false }; }
   if (path === "backups/password") { calls.push(["backups/password"]); plan.password = true; return {}; }
-  if (path === "passphrase") { const { code, ...rest } = body; calls.push(["passphrase", rest]); return {}; }
+  if (path === "passphrase") { calls.push(["passphrase", coded(path, body)]); return {}; }
   return realApi(path, body);
 };
 const entry = SET_GROUPS.find((x) => x[0] === "security");
@@ -74,8 +82,10 @@ out.form = grp().tagName === "FORM";
 out.save = text($("#set-security .group__foot [type=submit]"));
 """)
     assert page["title"] == T("settings_group_security")
-    assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("settings_security_web"), T("settings_security_backups")]
-    assert page["rows"] == ["trusted", "lan", "hosts", "spoolman_allow", "public_changes", "passphrase", "backup_password", "auto_updates"]
+    assert page["headings"] == [T("settings_security_changes"), T("settings_security_reach"), T("devices_paired_title"),
+                                T("settings_security_web"), T("settings_security_backups")]
+    assert page["rows"] == ["trusted", "lan", "hosts", "spoolman_allow", "devices_link", "public_changes", "passphrase", "backup_password",
+                            "auto_updates"] + [k.replace("settings_security_", "") for k in ALWAYS]
     assert page["trustedLink"] == T("settings_security_trusted_see")
     assert page["form"] is True and page["save"] == T("settings_security_save")
 
@@ -96,7 +106,9 @@ $("#set-security [type=submit]").click();
 await until(() => calls.filter((c) => c[0] === "general").length === 2 && calls.some((c) => c[0] === "passphrase"), "the saves");
 await sleep(200);
 out.calls = calls.slice(before).filter((c) => c[0] !== "backups/list");
+out.codes = codes;
 """)
+    assert page["codes"] == [["settings/general", True], ["passphrase", True], ["settings/general", True]]
     assert page["calls"] == [
         ["general", {"setup.hosts": ["hub.example"], "web.printer_changes": not page["was"]}],
         ["passphrase", {"passphrase": "twelve chars ok"}],
@@ -146,7 +158,9 @@ sw().click();
 await until(() => trustCalls().length === 2, "the switch on");
 await sleep(200);
 out.on = { call: trustCalls()[1], dialog: !!$("dialog[open]"), checked: sw().checked };
+out.codes = codes;
 """)
+    assert page["codes"] == [["trust/enabled", True], ["trust/enabled", True]]
     assert page["start"] == {"checked": True, "label": T("settings_security_trusted_label"), "hint": T("settings_security_trusted_explain")}
     assert page["ask"] == {"title": T("devices_off_title"), "body": T("devices_off_body"), "confirm": T("common_turn_off")}
     assert page["cancelled"] == {"checked": True, "calls": 0}
@@ -259,7 +273,7 @@ out.lines = [...box.querySelectorAll("li")].map((li) => [li.dataset.key, text(li
 out.switches = box.querySelectorAll("input, select, button").length;
 """)
     assert page["open"] is False and page["summary"] == T("settings_security_always")
-    assert len(page["lines"]) >= 7 and page["switches"] == 0
+    assert [key for key, _ in page["lines"]] == ALWAYS and page["switches"] == 0
     for key, words in page["lines"]:
         assert key.startswith("settings_security_always_") and key in TEXTS and words == T(key), key
     assert len({key for key, _ in page["lines"]}) == len(page["lines"])
@@ -311,7 +325,9 @@ $("#set-security [type=submit]").click();
 await until(() => calls.some((c) => c[0] === "passphrase"), "the passphrase save");
 await sleep(300);
 out.calls = calls.slice(before).filter((c) => c[0] !== "backups/list");
+out.codes = codes;
 """)
+    assert page["codes"] == [["passphrase", True]]
     assert page["fields"] == ["passphrase", "again"]
     assert page["calls"] == [["passphrase", {"passphrase": "remote only phrase"}]]
 
@@ -332,3 +348,18 @@ def test_the_catalogue_has_every_text_the_group_names():
     keys = set(re.findall(r'"((?:settings_security|settings_group_security)[a-z_]*)"', src[start:end]))
     keys |= {"settings_group_security"}
     assert len(keys) > 20 and not sorted(k for k in keys if k not in TEXTS), sorted(k for k in keys if k not in TEXTS)
+
+
+def test_the_paired_devices_block_links_to_the_devices_tab(hub, tmp_path):
+    page = _drive_security(hub, tmp_path, r"""
+const row = $('#set-security [data-row="devices_link"]');
+const heads = [...document.querySelectorAll("#set-security .settings__heading")];
+const head = heads.find((x) => text(x) === SW.t("devices_paired_title"));
+out.link = row ? { text: text($("a", row)), href: $("a", row).getAttribute("href"), inputs: row.querySelectorAll("input, select, button").length } : null;
+out.after = head ? head.nextElementSibling === row : null;
+$("a", row).click();
+await until(() => location.hash === "#devices", "the Devices tab");
+out.hash = location.hash;
+""")
+    assert page["link"] == {"text": T("settings_security_devices_see"), "href": "#devices", "inputs": 0}
+    assert page["after"] is True and page["hash"] == "#devices"

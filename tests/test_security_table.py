@@ -31,7 +31,7 @@ CONTRACT_IDS = ["require_code", "code_tries", "trusted", "trusted_days", "lan", 
                 "spoolman_allow", "device_idle_days", "public_changes", "passphrase", "passphrase_required", "login_tries",
                 "connector_days", "push", "backup_password", "auto_updates", "update_schedule", "app_fingerprint",
                 "app_update_check", "app_update_github"]
-LINK_TARGETS = {"backups", "features", "enterprise"}
+LINK_TARGETS = {"backups", "features", "devices", "enterprise"}
 # Keys the setup helper's GENERAL table does not know yet: the helper is an Enterprise-touched file, so its entries wait for
 # the merge (LATER). A key listed here that the helper has learned fails, so the list shrinks to nothing.
 PENDING_HELPER_KEYS = {
@@ -130,7 +130,7 @@ def test_the_interim_choices_sit_in_the_table():
     by_id = {r["id"]: r for r in rows()}
     assert by_id["require_code"]["self_guard"] == "off-asks-once"                     # Q1
     assert by_id["app_update_check"]["default"] == "true" and by_id["app_update_github"]["default"] == "true"   # Q5
-    assert all(r["kind"] == "info" and r["where"] == "" for r in rows() if r["id"].startswith("always_"))     # Q2
+    assert all(r["kind"] == "info" and r["where"] == "hub" and r["key"] == "" for r in rows() if r["id"].startswith("always_"))  # Q2
     assert by_id["enterprise"]["kind"] == "link" and by_id["enterprise"]["needs_module"] == "enterprise"  # Q3
     assert [r["id"] for r in rows() if r["where"] == "app"] == ["app_fingerprint", "app_update_check", "app_update_github"]
 
@@ -167,10 +167,32 @@ def test_catalogue_keys_of_built_rows_exist():
     assert not missing, "\n".join(missing)
 
 
-def test_the_hub_rows_are_the_rows_the_hub_page_marks():
+def security_page():
     page = (ROOT / "server" / "filament_kit" / "setup_static" / "setup_settings.js").read_text(encoding="utf-8")
-    page = page[page.index("const secRow"):page.index("// ----- Filament Catalog")]
+    return page[page.index("const secRow"):page.index("// ----- Filament Catalog")]
+
+
+def page_always_keys():
+    """The catalogue keys of the page's "Always on" lines, in order (SEC_ALWAYS)."""
+    block = re.search(r"^const SEC_ALWAYS = \[(.*?)\];", security_page(), re.S | re.M).group(1)
+    return re.findall(r'"(settings_security_always_[a-z_]+)"', block)
+
+
+def test_the_always_rows_are_the_always_on_lines_of_the_hub_page():
+    keys = page_always_keys()
+    assert len(keys) == 13 and len(set(keys)) == 13, keys
+    always = [r for r in rows() if r["group"] == "always"]
+    assert [r["label"] for r in always] == keys
+    assert [r["id"] for r in always] == [k.replace("settings_security_", "") for k in keys]
+    assert all(r["id"].startswith("always_") for r in always) and all(r["group"] == "always" for r in rows() if r["id"].startswith("always_"))
+    # the page sets each line's data-row from its key the same way
+    assert '"data-row": k.replace("settings_security_", "")' in security_page()
+
+
+def test_the_hub_rows_are_the_rows_the_hub_page_marks():
+    page = security_page()
     marked = set(re.findall(r'\), "([a-z_]+)"\)', page))               # the end of each secRow(element, "id") call
+    marked |= {k.replace("settings_security_", "") for k in page_always_keys()}   # the "Always on" lines' data-row
     hub = {r["id"] for r in rows() if "hub" in r["where"].split()}
     assert hub == marked, (sorted(hub - marked), sorted(marked - hub))
 

@@ -965,7 +965,8 @@ function remoteBlock(g) {
 // settings/general keys; the Web passphrase group is folded in (POST passphrase), and #settings/passphrase opens this
 // group (SET_MOVED). Each row carries its id in data-row, the ids of the shared security table.
 const secRow = (el, id) => { el.dataset.row = id; return el; };
-// "Always on": the safeguards without a switch, one catalogue line each. A new one is a line here and its text.
+// "Always on": the safeguards without a switch, one catalogue line each. A new one is a line here, its text and its
+// always_* row in the security table (the row id is the key without "settings_security_").
 const SEC_ALWAYS = ["settings_security_always_origin", "settings_security_always_signatures", "settings_security_always_certs",
   "settings_security_always_tokens", "settings_security_always_pace", "settings_security_always_connector", "settings_security_always_files",
   "settings_security_always_pairing", "settings_security_always_restore", "settings_security_always_secrets", "settings_security_always_audit",
@@ -989,7 +990,10 @@ function groupSecurity({ g, trust }) {
       placeholder: SW.t("settings_network_hosts_placeholder"), hint: SW.t("settings_security_hosts_explain") }), "hosts"),
     secRow(plainField({ name: "spoolman.allow", mono: true, label: SW.t("settings_security_spoolman_allow_label"), value: (v["spoolman.allow"] || []).join(" "),
       placeholder: SW.t("settings_network_spoolman_allow_placeholder"), hint: SW.t("settings_security_spoolman_allow_explain"), effect: "applies" }), "spoolman_allow"));
-  // 4. the web app and remote access (3, paired devices, has no switch yet)
+  // 3. paired devices: their list stays on Devices
+  body.push(heading("devices_paired_title"),
+    secRow(h("p", {}, h("a", { href: "#devices", textContent: SW.t("settings_security_devices_see") })), "devices_link"));
+  // 4. the web app and remote access
   let pass = null;
   if (secWebShown(g)) {
     body.push(heading("settings_security_web"));
@@ -1003,7 +1007,7 @@ function groupSecurity({ g, trust }) {
   // 6. always on, folded
   body.push(h("details", { class: "settings__sec-always" }, h("summary", { textContent: SW.t("settings_security_always") }),
     h("p", { class: "muted", textContent: SW.t("settings_security_always_hint") }),
-    h("ul", { class: "settings__lines" }, SEC_ALWAYS.map((k) => h("li", { "data-key": k, textContent: SW.t(k) })))));
+    h("ul", { class: "settings__lines" }, SEC_ALWAYS.map((k) => h("li", { "data-key": k, "data-row": k.replace("settings_security_", ""), textContent: SW.t(k) })))));
   // 7. Enterprise
   if (secEnterpriseOn()) body.push(secRow(h("p", { class: "settings__sec-line" }, h("span", { textContent: SW.t("settings_security_enterprise") }), " ",
     h("a", { href: "#enterprise", textContent: SW.t("settings_security_enterprise_open") })), "enterprise"));
