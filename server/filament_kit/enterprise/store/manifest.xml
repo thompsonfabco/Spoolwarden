@@ -462,6 +462,7 @@
   </table>
 
   <table schema="audit" name="spool_seen" template="audit" backup="data">
+    <column name="written_by" class="internal"/>
     <write role="service_w" access="api" functions="event_append"/>
     <write role="helper_w" access="api" functions="event_append"/>
     <read role="helper_r" access="direct"/>

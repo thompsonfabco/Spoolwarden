@@ -291,6 +291,23 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
             new_last_id = max(db_last_id, file_last_id, max_imported_id)
             chained_imported = [e for e in to_import if e.get("entry_hash")]
 
+            # first enable of a file trail whose oldest events were pruned: its first chained event follows a hash
+            # the database never holds, so record it as the prune anchor the verifier starts from (audit verify)
+            first_prev = str(chained_imported[0].get("prev_hash") or "") if chained_imported else ""
+            if db_last_id == 0 and _HEX64.match(first_prev) and first_prev != events.ZERO_HASH:
+                below_id = int(chained_imported[0]["id"]) - 1
+                anchor = bytes.fromhex(first_prev)
+                cur.execute(
+                    "INSERT INTO audit.prune_log (partition_name, below_id, anchor_hash, removed, keep_days) "
+                    "VALUES ('events-files', %s, %s, 0, 0)",
+                    (below_id, anchor),
+                )
+                cur.execute(
+                    "UPDATE audit.chain_head SET pruned_below = greatest(pruned_below, %s), "
+                    "pruned_anchor_hash = coalesce(pruned_anchor_hash, %s)",
+                    (below_id, anchor),
+                )
+
             needs_merge = bool(
                 db_chain_id > 0
                 and chained_imported

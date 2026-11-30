@@ -88,10 +88,23 @@ DECLARE
   v_cond_state text;
   v_names text[];
   v_values text[];
+  v_helper boolean;
 BEGIN
   SELECT * INTO k FROM audit.kind WHERE name = p_kind;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'unknown event kind' USING ERRCODE = '22023';
+  END IF;
+
+  -- the writer is the login role (session_user), never what the caller says: the owner's own kinds (chain merges,
+  -- prunes, restores) are never appended here, root's kinds and the command line's actor only by the root helper
+  v_helper := EXISTS (
+    SELECT 1 FROM ops.process_role pr WHERE pr.process = 'helper_w' AND pr.role = session_user
+  ) OR (
+    NOT EXISTS (SELECT 1 FROM ops.process_role pr WHERE pr.process = 'helper_w')
+    AND session_user = 'sw_helper_w'
+  );
+  IF k.writer = 'owner' OR (k.writer = 'helper' AND NOT v_helper) THEN
+    RAISE EXCEPTION 'event kind not permitted for this writer' USING ERRCODE = '42501';
   END IF;
 
   IF p_subject IS NULL OR cardinality(p_subject) < 1 OR p_subject[1] IS NULL OR p_subject[1] = '' THEN
@@ -102,17 +115,38 @@ BEGIN
     RAISE EXCEPTION 'bad actor' USING ERRCODE = '22023';
   END IF;
 
+  IF p_actor[1] = 'cli' AND NOT v_helper THEN
+    RAISE EXCEPTION 'actor not permitted for this writer' USING ERRCODE = '42501';
+  END IF;
+
+  -- the hashed time stays in a range every reader formats the same way
+  IF p_at IS NOT NULL
+     AND (p_at < timestamptz '2000-01-01 00:00:00+00' OR p_at > statement_timestamp() + interval '1 day') THEN
+    RAISE EXCEPTION 'bad event time' USING ERRCODE = '22023';
+  END IF;
+
   IF p_condition IS NOT NULL THEN
     IF cardinality(p_condition) <> 2
        OR p_condition[1] IS NULL OR p_condition[1] = ''
        OR p_condition[2] NOT IN ('raised', 'cleared') THEN
       RAISE EXCEPTION 'bad condition' USING ERRCODE = '22023';
     END IF;
+    -- a kind raises or clears only the conditions of its own base (condition.cleared: any key, clearing only)
+    IF k.condition IS NULL
+       OR (p_condition[2] = 'raised' AND k.condition <> 'raises')
+       OR (p_condition[2] = 'cleared' AND k.condition <> 'clears')
+       OR (k.condition_base IS NOT NULL
+           AND p_condition[1] <> k.condition_base
+           AND left(p_condition[1], length(k.condition_base) + 1) <> k.condition_base || ':') THEN
+      RAISE EXCEPTION 'condition not owned by this kind' USING ERRCODE = '22023';
+    END IF;
     v_cond_key := p_condition[1];
     v_cond_state := p_condition[2];
   END IF;
 
-  IF p_spool_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id) THEN
+  IF p_spool_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id AND written_by = session_user
+  ) THEN
     RETURN NULL;
   END IF;
 
@@ -128,7 +162,9 @@ BEGIN
 
   SELECT * INTO h FROM audit.chain_head FOR UPDATE;
 
-  IF p_spool_id IS NOT NULL AND EXISTS (SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id) THEN
+  IF p_spool_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM audit.spool_seen WHERE spool_id = p_spool_id AND written_by = session_user
+  ) THEN
     RETURN NULL;
   END IF;
 

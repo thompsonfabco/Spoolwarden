@@ -76,6 +76,17 @@ class AuditExportResult:
     chain_head: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class AuditVerifyResult:
+    ok: bool
+    count: int                      # chained events checked
+    first_id: int
+    last_id: int
+    anchors: int                    # anchors checked: the chain head's own plus the file's
+    start_hashes: list[str]
+    pruned_below: int
+
+
 def database_xml_path() -> Path:
     return config.paths().etc / "enterprise" / "database.xml"
 
@@ -715,9 +726,12 @@ def event_record_to_dict(ev: Any) -> dict[str, Any]:
         if getattr(ev, "condition_key", None)
         else None
     )
+    from ... import events as events_mod
+
     out: dict[str, Any] = {
         "id": int(ev.id),
-        "at": _iso_utc(ev.at),
+        # the text the verifier rebuilds from the hashed payload (whole seconds carry no fraction)
+        "at": events_mod._fmt_pg_at(ev.at) if isinstance(ev.at, datetime) else _iso_utc(ev.at),
         "stored_at": _iso_utc(ev.stored_at),
         "kind": str(ev.kind),
         "severity": str(ev.severity),
@@ -744,6 +758,8 @@ def event_record_to_dict(ev: Any) -> dict[str, Any]:
         out["prev_hash"] = prev_h
     if entry_h:
         out["entry_hash"] = entry_h
+    if getattr(ev, "written_by", None):
+        out["written_by"] = str(ev.written_by)     # the login role that wrote it: not hashed, shown for attribution
     return out
 
 
@@ -909,6 +925,111 @@ def audit_export(
         text=text,
         out_path=written,
         chain_head=head_dict,
+    )
+
+
+_ANCHORS_MAX_BYTES = 64 * 1024 * 1024
+
+
+def read_anchors_file(path: Path) -> list[dict[str, Any]]:
+    """The SIEM's anchors from FILE: a JSON list (or `{"anchors": [...]}`) or JSON lines, each an anchor
+    `{"head_id", "head_hash"}` or a forwarded `siem.anchor` event carrying them in `data`. Refuses a link, an
+    oversized file and any entry that is not a positive id with a 64-hex hash (AdminOpError)."""
+    import re
+
+    if safe_fs.is_link(path):
+        raise AdminOpError(f"{path} is a symbolic link; refusing to read it")
+    try:
+        fd = safe_fs.open_path(path, os.O_RDONLY, 0)
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(_ANCHORS_MAX_BYTES + 1)
+    except OSError as exc:
+        raise AdminOpError(f"cannot read {path}: {exc.strerror or exc}") from None
+    if len(raw) > _ANCHORS_MAX_BYTES:
+        raise AdminOpError(f"{path} is larger than {_ANCHORS_MAX_BYTES} bytes")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise AdminOpError(f"{path} is not UTF-8 text") from None
+
+    items: list[Any]
+    try:
+        doc = json.loads(text)
+        items = doc.get("anchors", []) if isinstance(doc, dict) else doc
+    except ValueError:
+        try:
+            items = [json.loads(line) for line in text.splitlines() if line.strip()]
+        except ValueError:
+            raise AdminOpError(f"{path} is neither JSON nor JSON lines") from None
+    if not isinstance(items, list):
+        raise AdminOpError(f"{path} holds no list of anchors")
+
+    hex64 = re.compile(r"^[0-9a-f]{64}$")
+    out: list[dict[str, Any]] = []
+    for n, item in enumerate(items, 1):
+        src = item.get("data") if isinstance(item, dict) and isinstance(item.get("data"), dict) else item
+        if not isinstance(src, dict):
+            raise AdminOpError(f"{path}: anchor {n} is not an object")
+        try:
+            head_id = int(str(src.get("head_id", "")))
+        except ValueError:
+            head_id = 0
+        head_hash = str(src.get("head_hash") or "").lower()
+        if head_id <= 0 or not hex64.match(head_hash):
+            raise AdminOpError(f"{path}: anchor {n} needs a positive head_id and a 64-hex head_hash")
+        out.append({"head_id": head_id, "head_hash": head_hash})
+    return out
+
+
+def audit_verify(
+    *,
+    anchors: list[dict[str, Any]] | None = None,
+    helper_store: Any | None = None,
+) -> AuditVerifyResult:
+    """Verify the whole kept security trail in PostgreSQL as root (`sw_helper_r`, one transaction), even when the
+    Enterprise module is off: every chained row and link, the start of the chain against the genesis hash, the chain
+    head's prune anchor and `audit.prune_log`, the chain head itself as an anchor, and the SIEM's `anchors`."""
+    from ... import events as events_mod
+    from .. import siem
+    from . import get as get_store
+    from .repos import events as events_repo
+
+    st = helper_store if helper_store is not None else get_store("helper")
+    rows: list[dict[str, Any]] = []
+    with st.read.helper() as tx:
+        head = events_repo.chain_head(tx)
+        prune_hashes = events_repo.prune_anchor_hashes(tx)
+        cursor = 0
+        while True:
+            batch = events_repo.read(tx, since_id=cursor, limit=_EXPORT_PAGE_SIZE, order="asc")
+            if not batch:
+                break
+            for rec in batch:
+                if rec.hash is not None:
+                    rows.append(event_record_to_dict(rec))
+            new_cursor = max(int(rec.id) for rec in batch)
+            if len(batch) < _EXPORT_PAGE_SIZE or new_cursor <= cursor:
+                break
+            cursor = new_cursor
+
+    start_hashes = [events_mod.ZERO_HASH]
+    for h in ([head.pruned_anchor_hash] if head.pruned_anchor_hash is not None else []) + prune_hashes:
+        if h.hex() not in start_hashes:
+            start_hashes.append(h.hex())
+    checked = list(anchors or [])
+    if int(head.chain_id) > 0:
+        checked.append({"head_id": int(head.chain_id), "head_hash": bytes(head.chain_hash).hex()})
+    start = {"hashes": start_hashes, "pruned_below": int(head.pruned_below)}
+    ok = siem.verify_chain(rows, checked, start=start)
+    ids = [int(r["id"]) for r in rows]
+    return AuditVerifyResult(
+        ok=bool(ok),
+        count=len(rows),
+        first_id=min(ids) if ids else 0,
+        last_id=max(ids) if ids else 0,
+        anchors=len(checked),
+        start_hashes=start_hashes,
+        pruned_below=int(head.pruned_below),
     )
 
 

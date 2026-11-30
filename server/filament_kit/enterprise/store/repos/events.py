@@ -225,6 +225,7 @@ def _event_select_exprs(cols: set[str]):
         ("chain_version", "2::smallint"),
         ("prev_hash", "NULL::bytea"),
         ("hash", "NULL::bytea"),
+        ("written_by", "NULL::name"),
     )
     exprs = []
     for name, fallback in specs:
@@ -259,6 +260,7 @@ def _row_to_event_record(row: tuple[Any, ...]) -> EventRecord:
         chain_version=int(row[18]),
         prev_hash=_to_bytes_opt(row[19]),
         hash=_to_bytes_opt(row[20]),
+        written_by=str(row[21]) if row[21] is not None else None,
     )
 
 
@@ -457,6 +459,21 @@ def chain_head(tx: Tx) -> ChainHeadRecord:
         pruned_below=int(row[3]),
         pruned_anchor_hash=_to_bytes_opt(row[4]),
     )
+
+
+def prune_anchor_hashes(tx: Tx) -> list[bytes]:
+    """Every `audit.prune_log.anchor_hash` recorded (oldest first): the chain hashes a verifier may find as the
+    `prev_hash` of the first kept chained row."""
+    from psycopg import sql
+
+    schema, table = _resolve_relation(tx, "audit", "prune_log")
+    stmt = (
+        sql.SQL("SELECT anchor_hash FROM ")
+        + sql.Identifier(schema, table)
+        + sql.SQL(" WHERE anchor_hash IS NOT NULL ORDER BY id")
+    )
+    tx.cur.execute(stmt)
+    return [bytes(r[0]) for r in tx.cur.fetchall()]
 
 
 def conditions(tx: Tx) -> list[ConditionRecord]:
