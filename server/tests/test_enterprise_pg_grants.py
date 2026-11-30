@@ -135,9 +135,11 @@ def test_all_seven_login_roles_can_select_restore_pending_and_self_check_tables(
         if role != "sw_owner":
             with conn.transaction():
                 with conn.cursor() as cur:
+                    # read-write first: the grants are the barrier, not a read role's read-only default (25006)
+                    cur.execute("SET TRANSACTION READ WRITE")
                     with pytest.raises(Exception) as exc_info:
                         cur.execute("DELETE FROM restore_state.restore_pending")
-                    assert getattr(exc_info.value, "sqlstate", "") in ("42501", "25006")
+                    assert getattr(exc_info.value, "sqlstate", "") == "42501"
 
 
 # ---------------------------------------------------------------- owns-nothing & role attributes
@@ -269,10 +271,13 @@ def test_independent_forbidden_matrix_and_ddl_refusals(pg_role_conn):
         for stmt in forbidden_stmts:
             with conn.transaction():
                 with conn.cursor() as cur:
+                    # read-write first, so a read role's read-only default (25006) never stands in for a missing
+                    # grant: only a privilege refusal counts
+                    cur.execute("SET TRANSACTION READ WRITE")
                     with pytest.raises(Exception) as exc_info:
                         cur.execute(stmt)
                     sqlstate = getattr(exc_info.value, "sqlstate", "")
-                    assert sqlstate in ("42501", "25006", "58P01"), (
+                    assert sqlstate == "42501", (
                         f"{role} executing {stmt!r} gave unexpected sqlstate={sqlstate!r}"
                     )
 
