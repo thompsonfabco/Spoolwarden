@@ -415,7 +415,9 @@ def revoke_sessions_by_oidc(user_id: str = "", sid: str = "", *, tx: Any = None)
 
     if tx is not None:
         return sessions_repo.revoke_by_sid(tx, "oidc", sid, "")
-    with store.get("service").write.task("maintenance") as wtx:
+    # task signin, as the back-channel logout runs it (`oidc_auth`): the sid is matched only for accounts at the
+    # policy's OIDC issuer, and that task reads the account and source rows the match needs
+    with store.get("service").write.task("signin") as wtx:
         return sessions_repo.revoke_by_sid(wtx, "oidc", sid, "")
 
 
