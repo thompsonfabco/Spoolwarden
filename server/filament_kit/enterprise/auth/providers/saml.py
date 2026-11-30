@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hmac
-from datetime import datetime, timezone
 from typing import Any
 
 from ..helper_client import HelperRefused
@@ -169,7 +168,8 @@ class SamlProvider:
         idp_amr = oidc_auth.filter_rfc8176_amr(info.get("idp_amr") or ())
         amr = ("fed", *idp_amr)
         idp_acr = str(info.get("idp_acr") or "").strip()[:256]
-        auth_time = info.get("auth_time") or datetime.now(timezone.utc)
+        # an answer that names no sign-in time never counts as a fresh sign-in
+        auth_time = info.get("auth_time") or oidc_auth.no_auth_time()
         groups = tuple(info.get("groups") or ())
         issuer = str(info.get("issuer") or "")
         subject = str(info.get("subject") or "")

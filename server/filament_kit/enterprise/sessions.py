@@ -232,7 +232,8 @@ def create_federated_pkce_code(
     elif isinstance(auth_time, (int, float)):
         auth_dt = datetime.fromtimestamp(float(auth_time), tz=timezone.utc)
     else:
-        auth_dt = datetime.now(timezone.utc)
+        from .oidc_auth import no_auth_time       # a sign-in without a time never counts as a fresh one
+        auth_dt = no_auth_time()
     raw_code = secrets.token_urlsafe(32)
     code_hash = _sha256_bytes(raw_code)
     norm_amr = tuple(str(a) for a in (amr or (("pwd",) if method == "ldap" else ("fed",))) if str(a))
