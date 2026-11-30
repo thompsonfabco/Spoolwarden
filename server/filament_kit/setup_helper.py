@@ -2372,11 +2372,16 @@ _FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
     "enterprise_service_account_op": frozenset({"list"}),
     "enterprise_ldap_sync_op": frozenset({"accounts"}),
 }
+# jobs that change the installed software (system.updates RW); settings, other modules and report download are not
+# in the window
+_FRESH_PROOF_JOBS = frozenset({"update", "rollback"})
 
 
 def _needs_fresh_proof(op: str, req: dict) -> bool:
     if op in ("module", "mode", "apply"):
         return _drops_enterprise(op, req)
+    if op == "job" and req.get("name") in _FRESH_PROOF_JOBS:
+        return True
     if op == "job" and req.get("name") == "apply":
         return _drops_enterprise("apply", req)
     if op not in _FRESH_PROOF_OPS:
