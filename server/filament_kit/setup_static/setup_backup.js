@@ -311,7 +311,10 @@ function backupsGroup() {
       const result = said;
       said = null;
       warn.hidden = !!r.password_set;                // "the zip is not encrypted" holds only while no password is set
-      list.replaceChildren(passwordPane(r, async (text) => { said = text; await show(); const s1 = list.querySelector(".backup-password > p"); if (s1) s1.focus(); }, result), backupList(r), keepForm(r));
+      list.replaceChildren(passwordPane(r, async (text) => {
+        said = text; await show(); const s1 = list.querySelector(".backup-password > p"); if (s1) s1.focus();
+        loadGroup("security", { quiet: true });       // Settings > Security shows whether backups are encrypted
+      }, result), backupList(r), keepForm(r));
     } catch (e) { if (e.locked) throw e; say(list, hubText(e.message), false); }
   };
   // Back up now: the job's strip follows it; the list reads again when it has ended

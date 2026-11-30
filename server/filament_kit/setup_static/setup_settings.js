@@ -1048,7 +1048,9 @@ function secPassphrase() {
     S.passphrase.web ? null : h("p", {}, SW.status("note", { small: true }), " ", SW.t("settings_passphrase_web_off")), one, two), "passphrase");
   return { row };
 }
-// whether backups are encrypted: the backup list's answer, which needs the page unlocked; set in Backups
+// whether backups are encrypted: the backup list's answer, which needs the page unlocked; set in Backups, which draws this
+// group again when its password changes (setup_backup.js). A refused code locks the page as in Backups; any other failure says
+// the state is unknown
 function secBackup() {
   const state = h("span", {}), line = secRow(h("div", { class: "settings__sec-info" },
     h("p", { class: "settings__sec-line" }, h("span", { class: "field__label", textContent: SW.t("settings_security_backup_password_label") }), " ", state),
@@ -1057,7 +1059,7 @@ function secBackup() {
   devWhenOpen(line, async (open) => {
     if (!open) { state.replaceChildren(h("span", { class: "muted", textContent: SW.t("settings_security_backup_locked") })); line.dataset.read = "locked"; return; }
     let r = null;
-    try { r = await api("backups/list", { code: theCode() }); } catch { /* said below; the Backups group says why */ }
+    try { r = await api("backups/list", { code: theCode() }); } catch (e) { if (e.locked) throw e; /* said below; the Backups group says why */ }
     state.replaceChildren(r ? SW.status(r.password_set ? "ok" : "needs_look", { small: true, text: SW.t(r.password_set ? "settings_security_backup_on" : "settings_security_backup_off") })
       : h("span", { class: "muted", textContent: SW.t("settings_security_backup_unknown") }));
     line.dataset.read = r ? (r.password_set ? "on" : "off") : "error";
