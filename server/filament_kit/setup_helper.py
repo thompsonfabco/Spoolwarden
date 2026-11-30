@@ -3997,11 +3997,13 @@ def _enterprise_factor_verify(req: dict) -> dict:
                         _refund_helper_attempt(tx, attempt_id)
                         satisfied = _merge_signin_proof(tx, ref_hash, user.id, "totp", ("otp",), cred_id)
                         verified_ok = True
+        # an unusable key fails closed like a wrong code: the password alone never signs in, and a caller holding
+        # only the password learns nothing about the store (the audit event tells the administrator)
         if broken_exc is not None:
             _root_store_broken(broken_exc)
-            raise Refused(409, _NO_ROOT_FACTOR, code="factor_not_applicable", verified=False, wait_s=0)
+            raise Refused(401, "invalid MFA code", code="invalid_credentials", verified=False, wait_s=0)
         if missing_factor:
-            raise Refused(409, _NO_ROOT_FACTOR, code="factor_not_applicable", verified=False, wait_s=0)
+            raise Refused(400, _NO_ROOT_FACTOR, code="factor_not_applicable", verified=False, wait_s=0)
         if not verified_ok:
             raise Refused(401, "invalid MFA code", code="invalid_credentials", verified=False, wait_s=0)
         return {
@@ -4378,11 +4380,11 @@ def _enterprise_factor_step_up(req: dict) -> dict:
                 {"method": provider, "aal": str(new_aal), "ip": str(client_ip or "")},
             )
 
-    if broken_exc is not None:
+    if broken_exc is not None:                  # fails closed like a wrong code, as at sign-in
         _root_store_broken(broken_exc)
-        raise Refused(409, _NO_ROOT_FACTOR, code="factor_not_applicable")
+        raise Refused(401, "invalid MFA code", code="invalid_credentials")
     if missing_factor:
-        raise Refused(409, _NO_ROOT_FACTOR, code="factor_not_applicable")
+        raise Refused(400, _NO_ROOT_FACTOR, code="factor_not_applicable")
     if not verified_ok:
         raise Refused(401, "invalid MFA code" if provider == "totp" else "invalid recovery code", code="invalid_credentials")
     return {
