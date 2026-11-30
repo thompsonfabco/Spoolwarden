@@ -90,6 +90,7 @@ const WIDEST = `(() => {
   return path.join(" > ") + " reaches " + Math.round(best.right) + " px: " + (best.e.textContent || "").trim().replace(/\s+/g, " ").slice(0, 40);
 })()`;
 const BUSY_LIMIT = 10000;
+const BUSY_FINDING = "region still aria-busy after load";      // page_audit.js
 const COUNTS = (args.count || "").split(";").filter(Boolean).map((c) => { const [view, sel, n] = c.split("|"); return { view, sel, n: Number(n) }; });
 const CALL_TIMEOUT = 30000;
 const LOAD_TIMEOUT = 30000;      // a deadline measured in time, not in polls: a loaded machine can take longer than 5 s to finish a load
@@ -282,7 +283,13 @@ async function main() {
           await evaluate(`location.hash = ${JSON.stringify(view)}`);
           await sleep(SETTLE);
           await settled();
-          const found = (await evaluate(AUDIT)) || [];      // page_audit.js: one expression, the findings list
+          let found = (await evaluate(AUDIT)) || [];      // page_audit.js: one expression, the findings list
+          // a region that began loading after the calm looks above (a slow host starts its fetch late) is waited for,
+          // by the same bound; one that is still busy when the bound ends stays a finding
+          for (let t0 = Date.now(); found.some((f) => f.check === BUSY_FINDING) && Date.now() - t0 < BUSY_LIMIT;) {
+            await settled();
+            found = (await evaluate(AUDIT)) || [];
+          }
           const page = await evaluate(`({ hash: location.hash, title: document.title,
             sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
             width: document.documentElement.clientWidth, innerWidth: innerWidth,
