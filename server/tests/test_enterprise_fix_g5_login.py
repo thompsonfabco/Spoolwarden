@@ -100,7 +100,12 @@ def _enrol(uid: str) -> str:
     return secret
 
 
-def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = "local") -> str:
+def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = "local",
+                      client_ip: str = "127.0.0.1") -> str:
+    """A pending sign-in that passed its password, as the engine leaves it. It counts against `client_ip`'s cap of
+    pending sign-ins (and its IPv6 /64's), so a test that needs many gives each its own client address."""
+    from filament_kit.enterprise import pending_cap
+
     ref, ref_hash = auth_pending.new_ref()       # the reference and its SHA-256, as the engine makes them
     st = get_store("service")
     assert st.write is not None
@@ -111,8 +116,8 @@ def _make_pending_mfa(user: dict, *, kind: str = "browser", first_method: str = 
             user_id=user["id"],
             client_kind=kind,
             client_type="browser" if kind == "browser" else "client",
-            client_ip="127.0.0.1",
-            network="lan",
+            client_ip=client_ip,
+            network=pending_cap.network_of(client_ip),
             pkce_challenge="",
             redirect_uri="",
             first_method=first_method,
@@ -1417,7 +1422,7 @@ def test_d15_mfa_known_network_admin_goes_right_after_the_verification_in_progre
     pub = users.get_user(admin["id"])
     ips = _fresh_networks("mix60" if route == "api" else "lan60")
     kind = "client" if route == "api" else "browser"
-    tokens = [_make_pending_mfa(pub, kind=kind) for _ in range(len(ips) + 1)]
+    tokens = [_make_pending_mfa(pub, kind=kind, client_ip=ip) for ip in [*ips, admin_ip]]
     if route == "api":
         app, path, hdr = api_app, "/api/auth/mfa/verify", {}
     else:
