@@ -1,4 +1,4 @@
-"""Shared test vectors for the one assurance-floor rule (consolidated ruling, W-04).
+"""Shared test vectors for the one assurance-floor rule (W-04).
 
 The SQL implementation (`ctx._floor_ok_p`) and the Python implementation (`policy_eval.floor_ok`) must both
 give `expected` for every row. Each implementation's test loads this table and maps the row onto its own inputs.
