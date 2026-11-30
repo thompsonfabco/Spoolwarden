@@ -278,9 +278,12 @@ def test_api_info_enterprise_block_on_and_off(sm):
     c = TestClient(create_app(sm=sm))
     r = c.get("/api/info")
     assert r.status_code == 200
+    # the admins_local_only setting (revision 5 §5.6) is published with Enterprise on, so a client can tell an
+    # administrator to sign in with a local account; the block with Enterprise off is unchanged
     assert r.json()["enterprise"] == {
         "enabled": True,
         "login_required": False,
+        "admins_local_only": False,
         "methods": ["local"],
     }
 
