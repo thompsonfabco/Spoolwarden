@@ -1275,10 +1275,20 @@ BEGIN
          false) THEN
       RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
     END IF;
+    -- the name key comes from username_key, the one username normalisation (ASCII letters lowered, nothing else),
+    -- which is unique: no other account has it. The entry key is the target's only when no other directory account's
+    -- subject folds to the same value.
     SELECT ARRAY['acct:' || u.id, u.id,
-                 'name:' || left(encode(sha256(convert_to(lower(btrim(u.username)), 'UTF8')), 'hex'), 32)]
+                 'name:' || left(encode(sha256(convert_to(u.username_key, 'UTF8')), 'hex'), 32)]
            || CASE WHEN u.source = 'ldap' AND u.subject IS NOT NULL
-                   THEN ARRAY['dn:' || left(encode(sha256(convert_to(lower(btrim(u.subject)), 'UTF8')), 'hex'), 32)]
+                        AND NOT EXISTS (
+                          SELECT 1 FROM identity.app_user o
+                           WHERE o.id <> u.id AND o.source = 'ldap'
+                             AND translate(o.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+                               = translate(u.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))
+                   THEN ARRAY['dn:' || left(encode(sha256(convert_to(
+                          translate(u.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'UTF8')),
+                          'hex'), 32)]
                    ELSE '{}'::text[] END
       INTO v_own
       FROM identity.app_user u
@@ -1606,7 +1616,8 @@ BEGIN
       FROM identity.app_user u
       JOIN policy.role r ON r.id = u.role_id
      WHERE (p_user_id IS NOT NULL AND u.id = p_user_id)
-        OR (p_username IS NOT NULL AND u.username_key = lower(p_username))
+        OR (p_username IS NOT NULL
+            AND u.username_key = translate(p_username, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))
      LIMIT 1;
 END
 $$;
