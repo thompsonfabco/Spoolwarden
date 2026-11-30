@@ -141,6 +141,16 @@ def test_last_active_admin_guard_on_update_and_delete():
 # ---------------------------------------------------------------------------
 
 
+def _age_session(pg_role_conn, statement: str, params: tuple) -> None:
+    """Move a session's absolute expiry for a test. The session guard trigger keeps abs_expires_at immutable for
+    every database role (that is what it is for), so the test clock runs as the superuser with triggers off for
+    this one transaction."""
+    with pg_role_conn("postgres") as conn:
+        conn.execute("SET LOCAL session_replication_role = replica")
+        conn.execute(statement, params)
+        conn.commit()
+
+
 def test_browser_session_idle_and_absolute_expiry(pg_role_conn):
     u = users.create_user("dana", "operator", password="strong-secret-123!")
     tok, sess = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
@@ -173,13 +183,12 @@ def test_browser_session_absolute_cap(pg_role_conn):
     tok, sess = enterprise_seal.mint_test_session(u, kind="browser", auth_method="local")
 
     # Even if idle expires_at is in the future, passing abs_expires_at expires the session
-    with pg_role_conn("sw_owner") as conn:
-        conn.execute(
-            "UPDATE auth.session SET abs_expires_at = now() - interval '1 second', "
-            "expires_at = now() + interval '1 hour' WHERE id = %s",
-            (sess["id"],),
-        )
-        conn.commit()
+    _age_session(
+        pg_role_conn,
+        "UPDATE auth.session SET abs_expires_at = now() - interval '1 second', "
+        "expires_at = now() + interval '1 hour' WHERE id = %s",
+        (sess["id"],),
+    )
     assert sessions.validate_session(tok) is None
 
 
@@ -471,24 +480,22 @@ def test_client_abs_s_cap_max_sessions_and_revoke_all(pg_role_conn):
     assert s1["abs_expires_at"] >= s1["expires_at"]
 
     # Touching caps sliding extension at abs_expires_at
-    with pg_role_conn("sw_owner") as conn:
-        conn.execute(
-            "UPDATE auth.session SET expires_at = now() + interval '100 seconds', "
-            "abs_expires_at = now() + interval '500 seconds' WHERE id = %s",
-            (s1["id"],),
-        )
-        conn.commit()
+    _age_session(
+        pg_role_conn,
+        "UPDATE auth.session SET expires_at = now() + interval '100 seconds', "
+        "abs_expires_at = now() + interval '500 seconds' WHERE id = %s",
+        (s1["id"],),
+    )
     v1 = sessions.validate_session(tok1, touch=True)
     assert v1 is not None
     assert v1["expires_at"] <= v1["abs_expires_at"] + 1.0
 
     # Past abs_expires_at -> expired
-    with pg_role_conn("sw_owner") as conn:
-        conn.execute(
-            "UPDATE auth.session SET abs_expires_at = now() - interval '1 second' WHERE id = %s",
-            (s1["id"],),
-        )
-        conn.commit()
+    _age_session(
+        pg_role_conn,
+        "UPDATE auth.session SET abs_expires_at = now() - interval '1 second' WHERE id = %s",
+        (s1["id"],),
+    )
     assert sessions.validate_session(tok1) is None
 
     # max_sessions_per_user = 2 evicts oldest in auth.session_mint
