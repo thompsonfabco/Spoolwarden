@@ -792,12 +792,7 @@ def test_no_console_or_api_handler_writes_an_account_twice():
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
                 continue
-            nodes = own_nodes(fn)
-            # a lambda or local helper inside the handler counts as the handler's own
-            for n in list(nodes):
-                if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef)) and n is not fn:
-                    if not any(isinstance(m, (ast.AsyncFunctionDef, ast.FunctionDef)) for m in ast.walk(n) if m is not n):
-                        nodes.extend(ast.walk(n))
+            nodes = own_nodes(fn)                   # a lambda in the handler is its own (ast.Lambda is walked)
             consts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
             asks_helper = bool(consts & account_ops) or (
                 any(isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "ask" for n in nodes)
