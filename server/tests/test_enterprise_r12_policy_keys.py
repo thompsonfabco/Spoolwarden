@@ -93,11 +93,12 @@ def test_service_accounts_exempt_defaults_to_true_in_every_layer_without_a_datab
 
 def test_service_accounts_exempt_false_is_kept_through_xml_and_the_flat_key():
     pol = policy._normalize_policy({"step_up": {"service_accounts_exempt": False, "directory_exempt": True}})
-    assert pol["step_up"] == {"directory_exempt": True, "service_accounts_exempt": False}
+    # admin_max_age_s: the administrator freshness limit stored in this section since RG-018 (default 0, no limit)
+    assert pol["step_up"] == {"directory_exempt": True, "service_accounts_exempt": False, "admin_max_age_s": 0}
     xml = policy._render_xml(pol).decode("utf-8")
     assert 'service_accounts_exempt="false"' in xml
     back = policy._parse_xml(xml)
-    assert back["step_up"] == {"directory_exempt": True, "service_accounts_exempt": False}
+    assert back["step_up"] == {"directory_exempt": True, "service_accounts_exempt": False, "admin_max_age_s": 0}
     assert policy._extract_pg_rows(back)[0]["step_up_service_accounts_exempt"] is False
 
 

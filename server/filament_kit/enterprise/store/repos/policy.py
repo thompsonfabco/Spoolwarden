@@ -40,6 +40,7 @@ def _row_to_policy(row: tuple[Any, ...]) -> PolicyDocumentRecord:
         sso_mfa_contexts=tuple(row[23] or ()),
         step_up_directory_exempt=bool(row[24]),
         step_up_service_accounts_exempt=bool(row[25]),
+        service_accounts_delegated_max_days=int(row[26]),
     )
 
 
@@ -88,6 +89,7 @@ def _build_policy_select(tx: Tx) -> Any | None:
         _col("sso_mfa_contexts", "'{}'::text[]"),
         _col("step_up_directory_exempt", "false"),
         _col("step_up_service_accounts_exempt", "true"),
+        _col("service_accounts_delegated_max_days", "90"),
     ])
 
     return sql.Composed([
@@ -213,14 +215,16 @@ def _insert_version(
         "  browser_idle_s, browser_abs_s, client_sliding_s, client_abs_s, "
         "  sso_client_sliding_s, sso_client_abs_s, max_sessions_per_user, "
         "  manager_min_aal, admin_min_aal, audit_keep_days, auditor_min_aal, "
-        "  sso_mfa_contexts, step_up_directory_exempt, step_up_service_accounts_exempt"
+        "  sso_mfa_contexts, step_up_directory_exempt, step_up_service_accounts_exempt, "
+        "  service_accounts_delegated_max_days"
         ") VALUES ("
         "  %s, %s, %s, %s, %s, %s, "
         "  %s, %s, %s, "
         "  %s, %s, %s, %s, "
         "  %s, %s, %s, "
         "  %s, %s, %s, %s, "
-        "  %s, %s, %s"
+        "  %s, %s, %s, "
+        "  %s"
         ") RETURNING version",
         (
             actor_type,
@@ -246,6 +250,7 @@ def _insert_version(
             [str(c) for c in (typed_cols.get("sso_mfa_contexts") or ())],
             bool(typed_cols.get("step_up_directory_exempt", False)),
             bool(typed_cols.get("step_up_service_accounts_exempt", True)),
+            int(typed_cols.get("service_accounts_delegated_max_days", 90)),
         ),
     )
     version = int(cur.fetchone()[0])

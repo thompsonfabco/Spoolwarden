@@ -92,6 +92,8 @@ def test_policy_save_load_roundtrip_and_mode(enterprise_env):
             "auditor_min_aal": 1,
             # the root helper's recent-proof window (document only), a non-default value to show it round-trips
             "root_op_max_age_s": 600,
+            # the freshness limit of account management (document only), stored since RG-018
+            "manage_step_up_max_age_s": 300,
         },
         "password": {
             "min_length": 16,

@@ -228,6 +228,7 @@ class PolicyDocumentRecord:
     sso_mfa_contexts: tuple[str, ...] = ()
     step_up_directory_exempt: bool = False
     step_up_service_accounts_exempt: bool = True
+    service_accounts_delegated_max_days: int = 90
 
 
 @dataclass(frozen=True)

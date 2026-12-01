@@ -97,6 +97,9 @@ DEFAULTS: dict = {
         "root_op_max_age_s": 900,
         # the auditor tier's floor (security events): 1 changes nothing; a task `siem` context is exempt
         "auditor_min_aal": 1,
+        # how recent (seconds) a session's sign-in must be for writes that change another account and for
+        # manager-level reads (signin.step_up_requirement); 0 is no limit, and everyday functions never prompt
+        "manage_step_up_max_age_s": 0,
     },
     "password": {
         "min_length": 12,
@@ -175,9 +178,18 @@ DEFAULTS: dict = {
     # step-up for LDAP accounts: an LDAP password session meets no floor above 1; `directory_exempt` lifts the floors
     # and freshness for LDAP accounts (the documented off switch). Service-account keys meet every floor and skip the
     # recent-proof window while `service_accounts_exempt` is on.
+    # `admin_max_age_s`: how recent (seconds) a session's sign-in must be for writes that need RW on an admin-class
+    # function (0: no limit). Per-function step-up is stored here too, one key per function: "<function>" or
+    # "<function>:RW" / "<function>:RO" -> {"aal", "max_age_s", "min_level"} (signin.step_up_requirement).
     "step_up": {
         "directory_exempt": False,
         "service_accounts_exempt": True,
+        "admin_max_age_s": 0,
+    },
+    # a service-account key created or renewed by a caller other than the built-in administrator lives at most this
+    # many days; 3650 (the global maximum) turns the cap off
+    "service_accounts": {
+        "delegated_max_days": 90,
     },
     # SSO assurance: a federated sign-in is aal 2 only when the provider asserts a multi-factor sign-in: `amr` holds
     # `mfa`, or values from two distinct factor classes (knowledge pwd/pin/kba, possession otp/hwk/swk/sms/tel/sc,
@@ -381,6 +393,36 @@ def _parse_id_attribute(raw: object) -> str:
     return text if _ID_ATTRIBUTE_RE.fullmatch(text) else ID_ATTRIBUTE_DEFAULT
 
 
+# A per-function step-up key in section `step_up`: a function, alone or with the level it applies to.
+_STEP_UP_FN_RE = re.compile(r"([a-z]+\.[a-z_]+)(?::R[WO])?")
+MAX_STEP_UP_FUNCTIONS = 64
+
+
+def _normalize_step_up_functions(raw_step: dict) -> dict[str, dict[str, int]]:
+    """The per-function step-up entries of a `step_up` section: "<function>[:RW|:RO]" -> {"aal" 1-3, "max_age_s"
+    0-ROOT_OP_MAX_AGE_LIMIT_S, "min_level" 0-2}. A value of None removes the entry. A key that names no function, or a
+    value that is not an object, is refused (never dropped: a step-up asked for must not silently not apply)."""
+    from . import rbac
+
+    out: dict[str, dict[str, int]] = {}
+    for key, val in raw_step.items():
+        if key in DEFAULTS["step_up"] or val is None:
+            continue
+        m = _STEP_UP_FN_RE.fullmatch(str(key))
+        if m is None or m.group(1) not in rbac.ALL_FUNCTIONS:
+            raise PolicyError(f"step_up.{key} names no function (use <function> or <function>:RW / :RO)")
+        if not isinstance(val, dict):
+            raise PolicyError(f"step_up.{key} must be an object with aal, max_age_s and min_level")
+        out[str(key)] = {
+            "aal": _parse_int(val.get("aal"), 1, minimum=1, maximum=3),
+            "max_age_s": _parse_int(val.get("max_age_s"), 0, minimum=0, maximum=ROOT_OP_MAX_AGE_LIMIT_S),
+            "min_level": _parse_int(val.get("min_level"), 0, minimum=0, maximum=2),
+        }
+    if len(out) > MAX_STEP_UP_FUNCTIONS:
+        raise PolicyError(f"step_up holds more than {MAX_STEP_UP_FUNCTIONS} per-function entries")
+    return out
+
+
 def _normalize_policy(data: dict | None) -> dict:
     out = copy.deepcopy(DEFAULTS)
     if not isinstance(data, dict):
@@ -398,7 +440,7 @@ def _normalize_policy(data: dict | None) -> dict:
             if key in raw_sessions:
                 if key in ("manager_min_aal", "admin_min_aal", "auditor_min_aal"):
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=3)
-                elif key == "root_op_max_age_s":
+                elif key in ("root_op_max_age_s", "manage_step_up_max_age_s"):
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=0, maximum=ROOT_OP_MAX_AGE_LIMIT_S)
                 elif key == "max_sessions_per_user":
                     out["sessions"][key] = _parse_int(raw_sessions[key], default, minimum=1, maximum=1000)
@@ -526,6 +568,20 @@ def _normalize_policy(data: dict | None) -> dict:
         out["step_up"]["directory_exempt"] = _parse_bool(raw_step["directory_exempt"], False)
     if isinstance(raw_step, dict) and "service_accounts_exempt" in raw_step:
         out["step_up"]["service_accounts_exempt"] = _parse_bool(raw_step["service_accounts_exempt"], True)
+    if isinstance(raw_step, dict) and "admin_max_age_s" in raw_step:
+        out["step_up"]["admin_max_age_s"] = _parse_int(raw_step["admin_max_age_s"], 0, minimum=0,
+                                                       maximum=ROOT_OP_MAX_AGE_LIMIT_S)
+    if isinstance(raw_step, dict):
+        out["step_up"].update(_normalize_step_up_functions(raw_step))
+
+    raw_sa = data.get("service_accounts")
+    if isinstance(raw_sa, dict) and "delegated_max_days" in raw_sa:
+        from .service_accounts import MAX_LIFETIME_DAYS
+
+        out["service_accounts"]["delegated_max_days"] = _parse_int(
+            raw_sa["delegated_max_days"], DEFAULTS["service_accounts"]["delegated_max_days"], minimum=1,
+            maximum=MAX_LIFETIME_DAYS,
+        )
 
     raw_sso = data.get("sso")
     if isinstance(raw_sso, dict) and "mfa_contexts" in raw_sso:
@@ -694,7 +750,19 @@ def _parse_xml(raw: bytes | str) -> dict:
     step_el = root.find("step_up")
     if step_el is not None:
         data["step_up"] = {
-            key: step_el.attrib[key] for key in ("directory_exempt", "service_accounts_exempt") if key in step_el.attrib
+            key: step_el.attrib[key] for key in DEFAULTS["step_up"] if key in step_el.attrib
+        }
+        for fn_el in step_el.findall("function"):
+            name = fn_el.attrib.get("name", "")
+            level = fn_el.attrib.get("level", "")
+            data["step_up"][f"{name}:{level}" if level else name] = {
+                key: fn_el.attrib[key] for key in ("aal", "max_age_s", "min_level") if key in fn_el.attrib
+            }
+
+    sa_el = root.find("service_accounts")
+    if sa_el is not None:
+        data["service_accounts"] = {
+            key: sa_el.attrib[key] for key in DEFAULTS["service_accounts"] if key in sa_el.attrib
         }
 
     sso_el = root.find("sso")
@@ -748,7 +816,8 @@ def _render_xml(pol: dict) -> bytes:
         f'manager_min_aal={quoteattr(str(int(s.get("manager_min_aal", 1))))} '
         f'admin_min_aal={quoteattr(str(int(s.get("admin_min_aal", 1))))} '
         f'root_op_max_age_s={quoteattr(str(int(s.get("root_op_max_age_s", DEFAULTS["sessions"]["root_op_max_age_s"]))))} '
-        f'auditor_min_aal={quoteattr(str(int(s.get("auditor_min_aal", 1))))}/>'
+        f'auditor_min_aal={quoteattr(str(int(s.get("auditor_min_aal", 1))))} '
+        f'manage_step_up_max_age_s={quoteattr(str(int(s.get("manage_step_up_max_age_s", 0))))}/>'
     )
 
     p = pol["password"]
@@ -863,9 +932,28 @@ def _render_xml(pol: dict) -> bytes:
     lines.append("  </network>")
 
     su = pol.get("step_up") or DEFAULTS["step_up"]
+    fn_entries = sorted((k, v) for k, v in su.items() if k not in DEFAULTS["step_up"] and isinstance(v, dict))
     lines.append(
         f'  <step_up directory_exempt={quoteattr("true" if su.get("directory_exempt") else "false")}'
-        f' service_accounts_exempt={quoteattr("true" if su.get("service_accounts_exempt", True) else "false")}/>'
+        f' service_accounts_exempt={quoteattr("true" if su.get("service_accounts_exempt", True) else "false")}'
+        f' admin_max_age_s={quoteattr(str(int(su.get("admin_max_age_s", 0) or 0)))}'
+        + (">" if fn_entries else "/>")
+    )
+    for key, entry in fn_entries:
+        name, _sep, level = key.partition(":")
+        lines.append(
+            f"    <function name={quoteattr(_strip_ctrl(name))}"
+            + (f" level={quoteattr(_strip_ctrl(level))}" if level else "")
+            + f" aal={quoteattr(str(int(entry.get('aal', 1))))}"
+            f" max_age_s={quoteattr(str(int(entry.get('max_age_s', 0))))}"
+            f" min_level={quoteattr(str(int(entry.get('min_level', 0))))}/>"
+        )
+    if fn_entries:
+        lines.append("  </step_up>")
+    sa = pol.get("service_accounts") or DEFAULTS["service_accounts"]
+    lines.append(
+        f'  <service_accounts delegated_max_days='
+        f'{quoteattr(str(int(sa.get("delegated_max_days", DEFAULTS["service_accounts"]["delegated_max_days"]))))}/>'
     )
     lines.append("  <sso>")
     lines.append("    <mfa_contexts>")
@@ -911,6 +999,10 @@ def _extract_pg_rows(pol: dict) -> tuple[dict[str, Any], list[dict[str, Any]], l
         "sso_mfa_contexts": list((pol.get("sso") or {}).get("mfa_contexts") or []),
         "step_up_directory_exempt": bool((pol.get("step_up") or {}).get("directory_exempt", False)),
         "step_up_service_accounts_exempt": bool((pol.get("step_up") or {}).get("service_accounts_exempt", True)),
+        "service_accounts_delegated_max_days": int(
+            (pol.get("service_accounts") or {}).get("delegated_max_days",
+                                                    DEFAULTS["service_accounts"]["delegated_max_days"])
+        ),
         "audit_keep_days": int(keep_days),
     }
 

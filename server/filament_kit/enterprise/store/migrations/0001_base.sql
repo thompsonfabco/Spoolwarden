@@ -199,6 +199,9 @@ CREATE TABLE policy.document (
   ]::text[] CHECK (cardinality(sso_mfa_contexts) <= 32),
   step_up_directory_exempt boolean NOT NULL DEFAULT false,
   step_up_service_accounts_exempt boolean NOT NULL DEFAULT true,
+  -- the lifetime cap of a key a caller other than the built-in administrator creates or renews; 3650 is no cap
+  service_accounts_delegated_max_days integer NOT NULL DEFAULT 90
+    CHECK (service_accounts_delegated_max_days BETWEEN 1 AND 3650),
   audit_keep_days integer NOT NULL CHECK (audit_keep_days BETWEEN 365 AND 3650)
 );
 
