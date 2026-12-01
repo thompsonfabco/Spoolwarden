@@ -57,6 +57,7 @@ KEEP_DAYS, KEEP_MIN, KEEP_MAX = 400, 30, 3650
 WAIT_MAX = 55
 POLL = 0.25                            # seconds between looks at next-id while a request waits
 LIMIT_DEFAULT, LIMIT_MAX = 100, 1000
+READ_ROWS_MAX = 1000                   # the rows one filtered read, or one undo check, reads from PostgreSQL
 _MONTH = re.compile(r"^(\d{4})-(\d{2})\.xml$")
 _EVENT = re.compile(r"<event\b.*?</event>", re.S)
 _BAD_CHARS = re.compile("[^\u0009\u000a\u000d -퟿-�\U00010000-\U0010ffff]")
@@ -1177,6 +1178,32 @@ def _use_pg() -> bool:
     return on
 
 
+def spool_unplaced(kind: str, subject, actor, data: dict | None = None, *, severity: str | None = None,
+                   key: str | None = None, now: datetime | None = None, undo_of: int | None = None) -> None:
+    """Keep an event whose store cannot be chosen (`_use_pg` refused it: the settings cannot be read on a Hub with an
+    Enterprise database) in this process's audit spool; the drain writes it to the database. An event that is not
+    valid, or a spool that cannot be written either, is logged as an error. Never raises."""
+    from . import iso_time
+    from .enterprise.store import audit_spool
+
+    try:
+        ev = EventStore._prepare(EventStore(), kind, subject, actor, data, severity, key, now, undo_of)
+        cond = ev.get("condition")
+        audit_spool.spool_event(
+            kind=ev["kind"],
+            severity=ev["severity"],
+            subject=dict(ev["subject"]),
+            actor=dict(ev["actor"]),
+            data=dict(ev["data"]),
+            condition=(cond["key"], cond["state"]) if cond else None,
+            undo_of=ev.get("undo_of"),
+            at=iso_time.parse_utc(ev["at"]),
+            source="root" if _is_root() else "service",
+        )
+    except Exception as exc:  # noqa: BLE001 - the caller's change must not fail; the loss is logged
+        log.error("event %s could not be stored or spooled: %s", kind, exc)
+
+
 def _fmt_pg_at(dt: datetime) -> str:
     utc = dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     if utc.microsecond:
@@ -1392,31 +1419,44 @@ class PgEventStore:
             return events_repo.oldest_id(tx)
 
     def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None, *,
-                      audit=None, first: int | None = None, last: int | None = None, match=None) -> list[dict]:
+                      audit=None, first: int | None = None, last: int | None = None, match=None,
+                      rows: int | None = None, stop: list[int] | None = None) -> list[dict]:
         """The events after `since` that `kinds`, `since_at` and `match` (a predicate on the event) let through, oldest
         first. `first=N` stops at the oldest N of them, `last=N` reads back from the newest and keeps the newest N:
         the database is asked for at most N rows a batch, never for the whole tail (a feed or the SIEM forwarder
-        reading from 0 costs one page). Neither: every one of them."""
+        reading from 0 costs one page); a read the database cannot filter by itself asks for LIMIT_MAX rows a batch.
+        Neither: every one of them. `rows=N` reads at most N rows in all; when it stops there before the end, the id it
+        stopped at is put in `stop`, so the caller pages on from it."""
         from . import audit_read
         from .enterprise.store.repos import events as events_repo
 
         sql_kinds = kinds if all(k.endswith(".") or k in event_kinds.KINDS for k in kinds) else ()
         want = first if first is not None else last
-        batch_n = min(max(int(want), 1), LIMIT_MAX) if want is not None else LIMIT_MAX
+        filtered = match is not None or bool(since_at) or (bool(kinds) and not sql_kinds)
+        batch_n = min(max(int(want), 1), LIMIT_MAX) if want is not None and not filtered else LIMIT_MAX
+        if rows is not None:
+            batch_n = min(batch_n, max(int(rows), 1))
         out: list[dict] = []
         since = max(int(since or 0), 0)
         cursor = since
         before: int | None = None
+        read_n = 0
         st = self._store()
         with self._open_feed(st, audit, consistency="lagging") as tx:
             while True:
+                n = batch_n if rows is None else min(batch_n, rows - read_n)
+                if n <= 0:
+                    if stop is not None:
+                        stop.append(before if last is not None else cursor)
+                    break
                 if last is not None:
-                    batch = events_repo.read(tx, since_id=since, before_id=before, kinds=sql_kinds, limit=batch_n,
+                    batch = events_repo.read(tx, since_id=since, before_id=before, kinds=sql_kinds, limit=n,
                                              order="desc")
                 else:
-                    batch = events_repo.read(tx, since_id=cursor, kinds=sql_kinds, limit=batch_n, order="asc")
+                    batch = events_repo.read(tx, since_id=cursor, kinds=sql_kinds, limit=n, order="asc")
                 if not batch:
                     break
+                read_n += len(batch)
                 if last is not None:
                     before = batch[-1].id
                 else:
@@ -1433,7 +1473,7 @@ class PgEventStore:
                     out.append(ev)
                 if want is not None and len(out) >= want:
                     break
-                if len(batch) < batch_n:
+                if len(batch) < n:
                     break
         if last is not None:
             out = out[:last]
@@ -1445,8 +1485,25 @@ class PgEventStore:
     def all_events(self, since_at: datetime | str | None = None, *, audit=None) -> list[dict]:
         return self._events_after(0, (), _iso(since_at), audit=audit)
 
+    def _enrich(self, evs: list[dict], audit) -> list[dict]:
+        """`undo.enrich` for `evs` from what it needs and nothing more: the changes of undoable kinds from the first of
+        them on (an undo is one of them), at most READ_ROWS_MAX rows. When there are more than that, an undo that may
+        have been overtaken by a change past them is not offered."""
+        from . import undo
+
+        if not evs:
+            return evs
+        later = self._events_after(min(e["id"] for e in evs) - 1, tuple(sorted(undo.UNDOABLE_KINDS)), audit=audit,
+                                   first=READ_ROWS_MAX, rows=READ_ROWS_MAX)
+        evs = undo.enrich(evs, all_evs=later)
+        if len(later) >= READ_ROWS_MAX:
+            for ev in evs:
+                if (ev.get("undo") or {}).get("possible"):
+                    ev["undo"] = {"possible": False, "why_not": "changed_since"}
+        return evs
+
     def get(self, event_id: int, *, audit=None) -> dict | None:
-        from . import audit_read, undo
+        from . import audit_read
         from .enterprise.store.repos import events as events_repo
 
         try:
@@ -1461,9 +1518,7 @@ class PgEventStore:
             return None
         if not shows and audit_read.is_hidden_record(rec):
             return None
-        ev = _record_to_event_dict(rec)
-        all_evs = self._events_after(0, (), audit=audit)
-        return undo.enrich([ev], all_evs=all_evs)[0]
+        return self._enrich([_record_to_event_dict(rec)], audit)[0]
 
     def read(self, since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *,
              since_at: datetime | str | None = None, activity: bool = False,
@@ -1484,20 +1539,25 @@ class PgEventStore:
                 seen = top
                 match = ((lambda e: EventStore._matches(e, activity, subject, actor))
                          if (activity or subject or actor) else None)
+                # a filtered read reads at most READ_ROWS_MAX rows; when it stops short, `next` is where it stopped
+                rows = READ_ROWS_MAX if match is not None else None
+                stop: list[int] = []
                 # the limit goes to the database: one more than asked shows whether more follow
                 if newest is not None:
-                    found = self._events_after(since, prefixes, at_text, audit=audit, last=newest, match=match)
+                    found = self._events_after(since, prefixes, at_text, audit=audit, last=newest, match=match,
+                                               rows=rows)
                 else:
-                    found = self._events_after(since, prefixes, at_text, audit=audit, first=limit + 1, match=match)
+                    found = self._events_after(since, prefixes, at_text, audit=audit, first=limit + 1, match=match,
+                                               rows=rows, stop=stop)
                 cut = newest is None and len(found) > limit
                 evs = copy.deepcopy(found if newest is not None else found[:limit])
                 if evs:
                     if activity or include_undo:
-                        from . import undo
-                        all_evs = self._events_after(0, (), audit=audit)
-                        evs = undo.enrich(evs, all_evs=all_evs)
-                    return {"events": evs, "next": evs[-1]["id"] if cut else max(evs[-1]["id"], top),
-                            "oldest": self.oldest(audit=audit)}
+                        evs = self._enrich(evs, audit)
+                    nxt = evs[-1]["id"] if cut else (stop[0] if stop else max(evs[-1]["id"], top))
+                    return {"events": evs, "next": nxt, "oldest": self.oldest(audit=audit)}
+                if stop:
+                    return {"events": [], "next": stop[0], "oldest": self.oldest(audit=audit)}
             left = deadline - time.monotonic()
             if left <= 0:
                 return {"events": [], "next": self.last_id(), "oldest": self.oldest(audit=audit)}

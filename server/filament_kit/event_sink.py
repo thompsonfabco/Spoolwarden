@@ -66,7 +66,14 @@ class StoreSink(NullSink):
         return type(exc).__module__.startswith("filament_kit.enterprise.store")
 
     def write(self, kind, subject, actor=None, data=None, **kw):
-        st = self.store
+        try:
+            st = self.store
+        except events.EventError as e:
+            # the store cannot be chosen (settings unreadable on a Hub with an Enterprise database): the event waits in
+            # this process's audit spool, which the drain writes to the database; it is never dropped with a log line
+            log.error("event %s goes to the audit spool: %s", kind, e)
+            events.spool_unplaced(kind, subject, actor or current_actor(), data, **kw)
+            return None
         if event_kinds.is_security(kind) and not isinstance(st, events.PgEventStore):
             record_chain_start(st, kind)
         try:
