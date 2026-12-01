@@ -363,6 +363,15 @@ def request_id_for(pending_ref: str) -> str:
     return "fk_" + hashlib.sha256(b"saml-request:" + pending_ref.encode("utf-8")).hexdigest()[:32]
 
 
+def relay_state_for(pending_ref: str) -> str:
+    """The RelayState sent with the AuthnRequest of the pending sign-in `pending_ref`: opaque, and never the reference
+    itself, which stays in the browser cookie that began the sign-in. The ACS takes a posted RelayState only when it
+    is the one worked out from that browser's cookie, so a captured POST completes no sign-in in another browser."""
+    if not isinstance(pending_ref, str) or not pending_ref:
+        raise SamlError("SAML request needs a pending sign-in")
+    return "fk_rs_" + hashlib.sha256(b"saml-relay:" + pending_ref.encode("utf-8")).hexdigest()[:32]
+
+
 def build_authn_request(
     cfg: dict, relay_state: str = "", *, client: str = "", request_id: str = ""
 ) -> tuple[str, str]:

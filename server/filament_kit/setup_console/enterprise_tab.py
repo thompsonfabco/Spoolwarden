@@ -2758,6 +2758,17 @@ def _auth_endpoints(page) -> list[tuple]:
                 {"username": "", "method": "saml", "ip": page._client_key(request), "reason": "nonce_missing"},
             )
             raise Refused(401, "SAML authentication failed")
+        # the RelayState answers only the browser that began the sign-in: it must be the one worked out from this
+        # browser's cookie (a response posted with another sign-in's RelayState is not this browser's)
+        if not isinstance(relay_state, str) or not secrets.compare_digest(
+            relay_state.encode("utf-8"), saml_auth.relay_state_for(cookie_nonce).encode("utf-8")
+        ):
+            _emit(
+                "auth.login_failed",
+                {"type": "hub", "id": "saml"},
+                {"username": "", "method": "saml", "ip": page._client_key(request), "reason": "nonce_mismatch"},
+            )
+            raise Refused(401, "SAML authentication failed")
         ui_meta = _pop_sso_ui_meta(cookie_nonce)
 
         def _run():
@@ -2775,7 +2786,8 @@ def _auth_endpoints(page) -> list[tuple]:
         if outcome.state in ("COMPLETE", "RESTRICTED"):
             u = _outcome_user_dict(outcome)
             page.audit(request, f"user {u.get('username') or 'saml'} signed in via SAML")
-        target = _safe_relay_state(relay_state or ui_meta.get("next_path"))
+        # the RelayState is opaque: the page to return to is the one this browser's sign-in started from
+        target = _safe_relay_state(ui_meta.get("next_path"))
         return _format_hub_outcome(
             request,
             outcome,
@@ -3327,6 +3339,26 @@ def _auth_endpoints(page) -> list[tuple]:
         if not pending_ref:
             raise Refused(400, "pending_ref is required", field="pending_ref")
         provider_id = _str_field(body, "provider", required=True, max_len=64)
+
+        def _redirect_federated() -> bool:
+            from ..enterprise.auth import registry
+            from ..enterprise.auth.types import Kind
+            registry.ensure_builtins_loaded()
+            try:
+                prov = registry.get(provider_id)
+            except KeyError:
+                return False
+            return prov.kind == Kind.FEDERATED and prov.ui.input_kind == "redirect"
+
+        # a redirect sign-in (SAML, OIDC) completes only on its own return route, bound to the browser's cookie: a
+        # reference and a provider's answer sent here complete nothing
+        if await anyio.to_thread.run_sync(_redirect_federated):
+            _emit(
+                "auth.login_failed",
+                {"type": "hub", "id": provider_id},
+                {"username": "", "method": provider_id, "ip": page._client_key(request), "reason": "factor_not_applicable"},
+            )
+            raise Refused(400, "this sign-in completes on the provider's return page", code="factor_not_applicable")
         pkce_params = _extract_pkce_from_body_or_query(request, body) or _pop_sso_ui_meta(pending_ref).get("pkce")
         raw_proof = body.get("proof") if isinstance(body.get("proof"), dict) else {
             k: v for k, v in body.items()

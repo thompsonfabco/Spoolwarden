@@ -688,7 +688,9 @@ def test_hub_console_ldap_oidc_and_saml_signin(monkeypatch):
     r_s1 = c_saml.get("/auth/saml/login", follow_redirects=False)
     assert r_s1.status_code == 302
     assert len(_set_cookie_headers(r_s1, "__Host-fk_sso_nonce")) == 1
-    r_s2 = c_saml.post("/auth/saml/acs", data={"SAMLResponse": saml_resp_b64, "RelayState": "/setup"}, follow_redirects=False)
+    # the IdP echoes the opaque RelayState of this browser's sign-in (saml_auth.relay_state_for its cookie)
+    relay = saml_auth.relay_state_for(c_saml.cookies.get("__Host-fk_sso_nonce"))
+    r_s2 = c_saml.post("/auth/saml/acs", data={"SAMLResponse": saml_resp_b64, "RelayState": relay}, follow_redirects=False)
     assert r_s2.status_code == 302
     assert r_s2.headers["location"] == "/setup"
     tok_saml = c_saml.cookies.get(sessions.SESSION_COOKIE)

@@ -284,7 +284,8 @@ def test_f031_saml_loopback_sign_in_needs_the_users_allow(monkeypatch):
     monkeypatch.setattr(saml_auth, "process_acs_response", lambda resp, cfg: {
         "in_response_to": req_id, "issuer": "https://idp.example.com/entity", "subject": "alice@example.com",
         "username": "alice", "groups": [], "email": "", "display_name": "", "session_index": ""})
-    r = c.post("/auth/saml/acs", data={"SAMLResponse": base64.b64encode(b"<x/>").decode(), "RelayState": ""},
+    relay = saml_auth.relay_state_for(c.cookies.get(enterprise_tab._SSO_NONCE_COOKIE))
+    r = c.post("/auth/saml/acs", data={"SAMLResponse": base64.b64encode(b"<x/>").decode(), "RelayState": relay},
                follow_redirects=False)
     fields, _ = _to_consent(c, r)
     assert _allow(c, fields, verifier)["state"] == ["pc-state"]

@@ -185,7 +185,8 @@ def test_rc4_saml_reauth_still_short_returns_to_the_page_with_sso_error(monkeypa
         "in_response_to": req_id, "issuer": "https://idp.example.com/entity", "subject": "wire-saml-short",
         "username": "wire-saml-short", "groups": [], "email": "", "display_name": "", "session_index": "",
         "idp_amr": (), "idp_acr": "", "auth_time": dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=5)})
-    r = c.post("/auth/saml/acs", data={"SAMLResponse": base64.b64encode(b"<x/>").decode(), "RelayState": ""},
+    relay = saml_auth.relay_state_for(c.cookies.get(enterprise_tab._SSO_NONCE_COOKIE))
+    r = c.post("/auth/saml/acs", data={"SAMLResponse": base64.b64encode(b"<x/>").decode(), "RelayState": relay},
                follow_redirects=False)
     assert r.status_code == 302, r.text
     assert r.headers["location"] == "/setup?sso_error=step_up_unavailable#enterprise/sso"
