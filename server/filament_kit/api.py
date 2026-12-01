@@ -264,9 +264,33 @@ def _handle(fn):
         try:
             return await fn(request)
         except Exception as e:  # noqa: BLE001 - every failure becomes a JSON error
+            await run_in_threadpool(_emit_store_refusal, request, e)
             refused = await run_in_threadpool(_key_floor_refusal, getattr(request.state, "principal", None), e)
             return refused if refused is not None else _to_response(e)
     return wrapper
+
+
+def _emit_store_refusal(request: Request, e: Exception) -> None:
+    """A request the database refused (store PermissionDenied, SQLSTATE 42501) is an `auth.denied` naming the caller the
+    request was checked as, like a refusal of the Kit API's own checks."""
+    try:
+        from .enterprise.store.errors import PermissionDenied
+    except ImportError:
+        return
+    if not isinstance(e, PermissionDenied):
+        return
+    user = getattr(request.state, "user", None)
+    device = getattr(request.state, "device", None)
+    if isinstance(user, dict) and user.get("id"):
+        if str(user.get("type") or "") in ("service", "service_account"):
+            actor = {"type": "service", "id": str(user["id"]), "name": str(user.get("name") or "")}
+        else:
+            actor = {"type": "user", "id": str(user["id"]), "name": str(user.get("username") or "")}
+    elif device:
+        actor = {"type": "device", "id": str(device)}
+    else:
+        actor = dict(event_sink.HUB)
+    _emit_auth_denied(request.scope["path"], request.method, "database", actor)
 
 
 STATION_PREFIX = "/api/station/"  # all a `pair --station` token may call (and /api/info, which needs none)
@@ -417,13 +441,22 @@ def _is_intake_device(device: str) -> bool:
 def _actor_name(actor: dict, device: str) -> str:
     """The name of the device an event is written for, looked up when the first event is written (`event_sink.acting`).
     The command line's own pairing (CLI_DEVICE, the one `spoolwarden` asks this server with) writes as `cli`:
-    the actor becomes {type: cli} here, before the event takes it."""
+    the actor becomes {type: cli} here, before the event takes it. With Enterprise on it stays the device it is: the
+    audit trail keeps actor `cli` for root's own writes, which the Hub cannot make."""
     name = _device_name(device)
-    if name == CLI_DEVICE:
+    if name == CLI_DEVICE and not _enterprise_on():
         actor.pop("id", None)
         actor["type"] = "cli"
         return ""
     return name
+
+
+def _enterprise_on() -> bool:
+    """Whether the Enterprise module is on; a settings read that fails counts as on (its audit rules then apply)."""
+    try:
+        return "enterprise" in modules.enabled(config.load())
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _web_may(method: str, path: str) -> bool:
