@@ -3863,6 +3863,9 @@ def _enterprise_service_account_op(req: dict) -> dict:
             role = req.get("role") or "viewer"
             if not isinstance(role, str) or not role.strip():
                 raise Refused(400, "role must be a string", field="role")
+            # a key is exempt from the assurance floors, so it never holds the administrator role
+            if _is_builtin_administrator(role):
+                raise Refused(403, "a service account cannot hold the administrator role", field="role")
             from .enterprise.service_accounts import MAX_LIFETIME_DAYS
             raw_exp = req.get("expires_in_days") if req.get("expires_in_days") is not None else req.get("expires_days")
             if raw_exp is None:
