@@ -1143,6 +1143,15 @@ def _emit_maintenance_event(report: MaintenanceReport, now: datetime) -> None:
         log.warning("could not record maintenance audit event: %s", exc)
 
 
+def _check_admin_sign_in() -> None:
+    """`users.check_admin_sign_in` for the maintenance pass; never raises (the rest of the pass still reports)."""
+    try:
+        from .. import users
+        users.check_admin_sign_in("maintenance")
+    except Exception as exc:  # noqa: BLE001 - the next pass checks again
+        log.error("could not check that an administrator can sign in: %s", exc)
+
+
 def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
     """Run the scheduled Enterprise PostgreSQL maintenance pass (`spoolwarden enterprise db maintain`)."""
     from . import pool, render
@@ -1215,6 +1224,10 @@ def run_maintenance(*, include_drill: bool = False) -> MaintenanceReport:
             _set_ops_note(owner_conn, "db_last_drill", _fmt_utc(drill_result.at), now)
     finally:
         owner_conn.close()
+
+    # 8. The admin-login-lost condition: raised while multi-user login is on and no administrator can sign in,
+    #    cleared when one can.
+    _check_admin_sign_in()
 
     report = MaintenanceReport(
         spool_drained=spool_drained,

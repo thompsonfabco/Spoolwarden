@@ -1269,6 +1269,14 @@ def admin_login_lost(toggles: dict, users: list[dict], *, tx: Any = None) -> boo
     )
 
 
+def admin_sign_in_lost(toggles: dict, users: list[dict]) -> bool:
+    """The `enterprise.admin_login_lost` condition: multi-user login is on and no active built-in administrator in
+    `users` can sign in under `toggles` (`admin_login_path_exists`, the one "can sign in" rule). The setup-code
+    fallback does not enter into it: a Hub left at zero (a `--disaster` restore, an account expired in the directory
+    without a sync) raises the condition until an administrator can sign in again."""
+    return bool(toggles.get("multiuser_login")) and not admin_login_path_exists(toggles, users)
+
+
 def check_admins_local_only_user(
     source: str,
     role_id: str,

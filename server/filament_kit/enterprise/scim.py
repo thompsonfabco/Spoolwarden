@@ -402,7 +402,6 @@ def patch_user_from_scim(user_id: str, payload: dict, *, client_ip: str = "") ->
 
     from . import users as users_mod
 
-    admin_lost: dict | None = None
     existing: UserRecord | None = None
     try:
         with st.write.helper() as tx:
@@ -425,7 +424,7 @@ def patch_user_from_scim(user_id: str, payload: dict, *, client_ip: str = "") ->
                 return _to_scim_user(existing)
 
             deactivated = bool(existing.active) and updates.get("active") is False
-            admin_lost = _admin_loss(tx, existing, deactivated, updates.get("role_id"), deleting=False)
+            _admin_loss(tx, existing, deactivated, updates.get("role_id"), deleting=False)
             if deactivated:
                 disabled_by: str | None = "scim"
             elif updates.get("active") is True:
@@ -457,29 +456,24 @@ def patch_user_from_scim(user_id: str, payload: dict, *, client_ip: str = "") ->
     except (ConstraintViolation, StoreError, ValueError) as exc:
         raise ScimError(str(exc)) from exc
 
-    if admin_lost is not None:
-        users_mod._alarm_admin_login_lost(admin_lost, "scim")
     return _to_scim_user(updated)
 
 
 def _admin_loss(tx: Tx, existing: UserRecord, deactivated: bool, new_role: str | None, *,
-                deleting: bool) -> dict | None:
-    """The account (as users.py describes one) when this SCIM change leaves the alarm's condition
-    (users.update_user's rule for a deprovision). None otherwise. A change that takes away the last active built-in
-    administrator who can sign in (an admin-class custom role does not count) raises
-    `users.LastBuiltinAdministrator` (the last-administrator rule): nothing is changed."""
+                deleting: bool) -> None:
+    """A SCIM change that takes away the last active built-in administrator who can sign in (an admin-class custom
+    role does not count) raises `users.LastBuiltinAdministrator` (the last-administrator rule): nothing is changed."""
     from . import users as users_mod
 
     was_admin = bool(existing.active) and existing.role_id == "administrator"
     stays_admin = not deleting and not deactivated and (new_role or existing.role_id) == "administrator"
     if not was_admin or stays_admin:
-        return None
+        return
     target = users_mod._record_to_dict(existing)
     # counted under the built-in administrators' row locks, in the transaction that writes (as update_user does)
     users_repo.lock_active_builtin_admins(tx)
     merged = [users_mod._record_to_dict(r) for r in users_repo.list_users(tx, include_inactive=True)]
-    lost = users_mod._check_admin_removal(target, merged, True, deleting=deleting, tx=tx)
-    return target if lost else None
+    users_mod._check_admin_removal(target, merged, deleting=deleting, tx=tx)
 
 
 def _admin_loss_refused(existing: UserRecord, exc: Exception, *, client_ip: str = "") -> ScimError:
@@ -500,7 +494,6 @@ def delete_user_from_scim(user_id: str, *, client_ip: str = "") -> bool:
         raise ScimError("Helper write handle is unavailable")
     from . import users as users_mod
 
-    admin_lost: dict | None = None
     existing: UserRecord | None = None
     try:
         with st.write.helper() as tx:
@@ -508,7 +501,7 @@ def delete_user_from_scim(user_id: str, *, client_ip: str = "") -> bool:
             if not _scim_visible(existing):
                 return False
             assert existing is not None
-            admin_lost = _admin_loss(tx, existing, True, None, deleting=True)
+            _admin_loss(tx, existing, True, None, deleting=True)
             service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)
             from .store.repos import sessions as sessions_repo
             sessions_repo.delete_user_sessions(tx, existing.id)        # in this transaction, with the delete
@@ -520,8 +513,6 @@ def delete_user_from_scim(user_id: str, *, client_ip: str = "") -> bool:
         raise _admin_loss_refused(existing, exc, client_ip=client_ip) from exc
     except (ConstraintViolation, StoreError, ValueError) as exc:
         raise ScimError(str(exc)) from exc
-    if deleted and admin_lost is not None:
-        users_mod._alarm_admin_login_lost(admin_lost, "scim_deleted")
     return deleted
 
 

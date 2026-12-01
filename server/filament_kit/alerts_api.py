@@ -166,6 +166,7 @@ MESSAGES = {
     "event_auth_setup_code_used": "The setup code was used in place of a sign-in ({op}).",
     "event_enterprise_setup_code_fallback": "The setup code fallback was turned {state} at the Hub.",
     "event_enterprise_admin_login_lost": "Removing {target} left no administrator able to sign in ({reason}).",
+    "event_enterprise_admin_sign_in_lost": "No administrator can sign in ({reason}).",
     "event_enterprise_db_config_missing": "Enterprise database configuration missing: Enterprise sign-in is closed ({process})",
     "event_siem_gap": "{count} events were not sent to the SIEM ({reason}).",
     "event_siem_anchor": "Audit chain anchor sent to the SIEM (event {head_id}).",
@@ -198,6 +199,9 @@ MESSAGES = {
     "check_siem_cursor": "SIEM forwarding cannot save how far it got ({error}); the position is kept in memory until the Hub restarts",
     "check_siem_cursor_fix": "Check the Enterprise database connection and permissions: sudo {command} enterprise db status",
     "check_siem_not_delivered": "SIEM forwarding: {count} events never reached the SIEM (see the siem.gap events)",
+    "check_admin_sign_in_ok": "Administrator sign-in: no alarm raised",
+    "check_admin_sign_in_lost": "No administrator can sign in: multi-user login is on and no active built-in administrator has a sign-in method that is on",
+    "check_admin_sign_in_lost_fix": "Turn on an administrator's sign-in method, or make a local administrator active, then run: sudo {command} enterprise db maintain",
     "check_siem_no_tls": "SIEM syslog is sent without TLS",
     "check_siem_no_tls_fix": "turn on Use TLS for Syslog under Enterprise, SIEM Forwarding",
     "check_siem_unknown": "SIEM forwarding state could not be read ({reason})",
@@ -596,7 +600,7 @@ def words(ev: dict) -> tuple[str, str]:
         target = _d(ev, "target") or sub.get("name") or sub.get("id") or ""
         action, role = _d(ev, "action"), _d(ev, "role")
         title = say("event_enterprise_user_changed", user=target, action=action)
-        return title, ", ".join(p for p in (target, action, role) if p)
+        return title, ", ".join(p for p in (target, action, role, _d(ev, "reason"), _d(ev, "directory")) if p)
     if kind == "enterprise.policy_changed":
         setting, state = _d(ev, "setting"), _d(ev, "state")
         title = say("event_enterprise_policy_changed", policy=setting)
@@ -626,6 +630,8 @@ def words(ev: dict) -> tuple[str, str]:
         return say("event_enterprise_setup_code_fallback", state=_d(ev, "state")), ""
     if kind == "enterprise.admin_login_lost":
         target, reason = _d(ev, "target"), _d(ev, "reason")
+        if not target:          # the state check: no account's removal, the Hub's state
+            return say("event_enterprise_admin_sign_in_lost", reason=reason), reason
         return (say("event_enterprise_admin_login_lost", target=target, reason=reason),
                 ", ".join(p for p in (target, reason) if p))
     if kind == "enterprise.db_config_missing":

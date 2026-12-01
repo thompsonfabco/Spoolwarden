@@ -6484,6 +6484,8 @@
     <string name="event_enterprise_setup_code_fallback">The setup code fallback was turned %1$s at the Hub.</string>
     <!-- 1=target 2=reason -->
     <string name="event_enterprise_admin_login_lost">Removing %1$s left no administrator able to sign in (%2$s).</string>
+    <!-- 1=reason -->
+    <string name="event_enterprise_admin_sign_in_lost">No administrator can sign in (%1$s).</string>
     <!-- 1=count 2=reason -->
     <string name="event_siem_gap">%1$d events were not sent to the SIEM (%2$s).</string>
     <!-- 1=head_id -->
@@ -6500,6 +6502,9 @@
     <string name="check_siem_cursor_fix">Check the Enterprise database connection and permissions: sudo spoolwarden enterprise db status</string>
     <!-- 1=count -->
     <string name="check_siem_not_delivered">SIEM forwarding: %1$d events never reached the SIEM (see the siem.gap events)</string>
+    <string name="check_admin_sign_in_ok">Administrator sign-in: no alarm raised</string>
+    <string name="check_admin_sign_in_lost">No administrator can sign in: multi-user login is on and no active built-in administrator has a sign-in method that is on</string>
+    <string name="check_admin_sign_in_lost_fix">Turn on an administrator\'s sign-in method, or make a local administrator active, then run: sudo spoolwarden enterprise db maintain</string>
     <string name="check_siem_no_tls">SIEM syslog is sent without TLS</string>
     <string name="check_siem_no_tls_fix">turn on Use TLS for Syslog under Enterprise, SIEM Forwarding</string>
     <!-- 1=reason -->
