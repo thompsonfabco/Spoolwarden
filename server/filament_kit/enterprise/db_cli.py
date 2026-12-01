@@ -481,6 +481,7 @@ def _cmd_db_restore(
     if not res.ok:
         err_line(res.details or "Enterprise database restore failed")
         return 1
+    _remember_restored_network_policy()
     output.result(res.details or f"Enterprise database restore complete (mode: {res.mode}, id: {res.restore_id}).")
     if res.removed_accounts:
         output.out(f"Removed accounts (never-wider): {', '.join(res.removed_accounts)}")
@@ -491,6 +492,20 @@ def _cmd_db_restore(
     if res.policy_carried:
         output.out("Live Enterprise policy carried forward.")
     return 0
+
+
+def _remember_restored_network_policy() -> None:
+    """After a restore (a --disaster one brings the dump's policy back): network-lkg.xml follows the policy now in
+    force, the copy the Hub uses while the database is down. A read that fails leaves the file and says so."""
+    from . import policy
+
+    try:
+        pol = policy.load_policy(apply_break_glass=False)
+    except Exception as exc:  # noqa: BLE001 - the restore stands; the next policy save or modules apply writes it
+        output.note(f"The last known Enterprise network policy was not rewritten ({type(exc).__name__}); the next "
+                    "policy save or `sudo spoolwarden modules apply` writes it.")
+        return
+    policy.remember_network_policy(pol)
 
 
 def _cmd_db_drill(args: Any, *, err_line: Callable[[str], None]) -> int:
@@ -790,7 +805,8 @@ def _cmd_policy_set(
         try:
             helper_client.require_root("setting the Enterprise policy")     # the helper's role is root's only
             with get_store("helper").write.helper() as tx:
-                pol = policy.load_policy(tx=tx)
+                # the stored policy: break-glass's overlay (login and RBAC off) is never saved as the policy
+                pol = policy.load_policy(tx=tx, apply_break_glass=False)
                 current_toggles = dict(pol.get("toggles") or {})
                 was = bool(pol.get("toggles", {}).get("admins_local_only", pol.get("admins_local_only", False)))
                 pol.setdefault("toggles", {})["admins_local_only"] = want
@@ -798,7 +814,7 @@ def _cmd_policy_set(
                     pol["admins_local_only"] = want
                 user_list = users.list_users(tx=tx)
                 policy.validate_policy_change(pol, user_list, tx=tx, current_toggles=current_toggles)
-                policy.save_policy(pol, tx=tx)
+                saved = policy.save_policy(pol, tx=tx)
                 tx.event(
                     "enterprise.policy_changed",
                     {"type": "hub", "id": "enterprise", "name": "Enterprise"},
@@ -815,6 +831,7 @@ def _cmd_policy_set(
             return 1
         except StoreError as exc:
             return _handle_store_error(exc, err_line=err_line)
+        policy.remember_network_policy(saved)       # committed: the last known network policy follows
 
         output.emit({"ok": True, "setting": "admins_local_only", "value": want})
         output.result(

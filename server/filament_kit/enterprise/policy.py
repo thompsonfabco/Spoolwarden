@@ -965,6 +965,11 @@ def _extract_pg_rows(pol: dict) -> tuple[dict[str, Any], list[dict[str, Any]], l
     return typed_cols, source_settings, group_rules, device_roles
 
 
+# The toggles break-glass overlays off (store/break_glass.overlay_toggles): a policy save never stores them off from
+# on while it is active.
+BREAK_GLASS_OVERLAY_KEYS = ("multiuser_login", "rbac")
+
+
 def _apply_break_glass_toggles(toggles: dict[str, bool]) -> dict[str, bool]:
     from .store import break_glass
 
@@ -1105,8 +1110,15 @@ def save_policy(
     tx: Any = None,
 ) -> dict:
     """Normalize and append a new enterprise policy version in one PostgreSQL transaction
-    (`policy.document` + `source_setting` + `group_rule` + `device_role`)."""
+    (`policy.document` + `source_setting` + `group_rule` + `device_role`).
+
+    `data` must come from `load_policy(apply_break_glass=False)`: while break-glass is on, a policy that turns
+    multi-user login or RBAC off where the stored one has it on is refused (it is the overlay, not a choice).
+    Without `tx` the last known network policy (network-lkg.xml) is written once the save is committed; with `tx` the
+    caller writes it with `remember_network_policy` after its own commit, never before (a rollback must not leave a
+    network policy that was never saved)."""
     from . import store
+    from .store import break_glass
     from .store.errors import ConstraintViolation
     from .store.repos import policy as policy_repo
 
@@ -1120,6 +1132,15 @@ def save_policy(
     typed_cols, source_settings, group_rules, device_roles = _extract_pg_rows(pol)
 
     def _run(wtx: Any) -> dict:
+        if break_glass.is_active():
+            stored = policy_repo.current(wtx)
+            stored_on = set(stored.toggles_on) if stored is not None else set()
+            overlaid = [k for k in BREAK_GLASS_OVERLAY_KEYS if k in stored_on and not pol["toggles"].get(k)]
+            if overlaid:
+                raise PolicyError(
+                    f"break-glass is on, and this save would store its overlay ({', '.join(overlaid)} off) as the "
+                    "policy; nothing was saved"
+                )
         try:
             policy_repo.append_version(
                 wtx,
@@ -1139,10 +1160,9 @@ def save_policy(
         return pol
 
     if tx is not None:
-        saved = _run(tx)
-    else:
-        with store.get("helper").write.helper() as wtx:
-            saved = _run(wtx)
+        return _run(tx)
+    with store.get("helper").write.helper() as wtx:
+        saved = _run(wtx)
     remember_network_policy(saved)
     return saved
 

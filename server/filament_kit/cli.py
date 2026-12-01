@@ -6194,7 +6194,7 @@ def _enterprise_devices(args) -> int:
         parsed_changes.append((kind, role))
     try:
         with get_store("helper").write.helper() as tx:
-            pol = policy.load_policy(tx=tx)
+            pol = policy.load_policy(tx=tx, apply_break_glass=False)     # the stored policy, never break-glass's overlay
             for kind, role in parsed_changes:
                 if rbac.get_role(role, tx=tx) is None:
                     _err_line(f"There is no role {role!r}; nothing was changed")
@@ -6211,6 +6211,7 @@ def _enterprise_devices(args) -> int:
     except policy.PolicyError as e:
         _err_line(f"{e}; nothing was changed")
         return 1
+    policy.remember_network_policy(saved)                   # committed: the last known network policy follows
     output.emit({"allow_legacy_device_tokens": saved["toggles"]["allow_legacy_device_tokens"],
                  "devices": saved["devices"]})
     output.result("Device sign-in settings saved.")
@@ -6540,11 +6541,17 @@ def _cmd_enterprise_core(args) -> int:
         if stop is not None:
             return stop
         from .enterprise.store import get as get_store
-        with get_store("helper").write.helper() as tx:
-            pol = policy.load_policy(tx=tx)
-            pol["toggles"]["local_accounts"] = True
-            policy.save_policy(pol, tx=tx)
-            _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "local_accounts", "state": "on"})
+        try:
+            with get_store("helper").write.helper() as tx:
+                # the stored policy: break-glass's overlay (login and RBAC off) is never saved as the policy
+                pol = policy.load_policy(tx=tx, apply_break_glass=False)
+                pol["toggles"]["local_accounts"] = True
+                saved = policy.save_policy(pol, tx=tx)
+                _queue_enterprise_event(tx, "enterprise.policy_changed", {"setting": "local_accounts", "state": "on"})
+        except policy.PolicyError as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        policy.remember_network_policy(saved)
         output.emit({"local_accounts": True})
         output.result("Local account sign-in is on again.")
         return 0
@@ -6620,20 +6627,25 @@ def _cmd_enterprise_core(args) -> int:
         if stop is not None:
             return stop
         from .enterprise.store import get as get_store
-        with get_store("helper").write.helper() as tx:
-            pol = policy.load_policy(tx=tx)
-            was = list(pol.setdefault("network", {}).get("admin_allowlist") or [])
-            pol["network"]["admin_allowlist"] = []
-            policy.save_policy(pol, tx=tx)
-            _queue_enterprise_event(
-                tx,
-                "enterprise.policy_changed",
-                {
-                    "setting": "admin_allowlist",
-                    "state": "cleared",
-                    "changes": f"network.admin_allowlist: {json.dumps(was)} -> []",
-                },
-            )
+        try:
+            with get_store("helper").write.helper() as tx:
+                pol = policy.load_policy(tx=tx, apply_break_glass=False)     # never break-glass's overlay
+                was = list(pol.setdefault("network", {}).get("admin_allowlist") or [])
+                pol["network"]["admin_allowlist"] = []
+                saved = policy.save_policy(pol, tx=tx)
+                _queue_enterprise_event(
+                    tx,
+                    "enterprise.policy_changed",
+                    {
+                        "setting": "admin_allowlist",
+                        "state": "cleared",
+                        "changes": f"network.admin_allowlist: {json.dumps(was)} -> []",
+                    },
+                )
+        except policy.PolicyError as e:
+            _err_line(f"{e}; nothing was changed")
+            return 1
+        policy.remember_network_policy(saved)                   # committed: the outage copy has no allow-list either
         output.emit({"admin_allowlist": []})
         output.result("Enterprise admin IP allowlist cleared.")
         return 0
@@ -6740,7 +6752,7 @@ def _enterprise_egress(args, policy) -> int:
         return 0
     proxy = "" if getattr(args, "no_proxy", False) else getattr(args, "proxy", None)
     if proxy is not None:
-        pol = policy.load_policy()
+        pol = policy.load_policy(apply_break_glass=False)       # the stored policy, never break-glass's overlay
         before = copy.deepcopy(pol)
         pol.setdefault("network", {})["egress_proxy"] = proxy
         try:
