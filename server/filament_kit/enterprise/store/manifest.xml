@@ -298,6 +298,9 @@
   <table schema="auth" name="signin_pending" template="capability" vacuum="churn" backup="schema-only">
     <column name="ref_hash" class="secret_hash"/>
     <column name="client_ip" class="personal"/>
+    <column name="reauth" class="internal"/>
+    <column name="reauth_min_aal" class="internal"/>
+    <column name="reauth_requested_at" class="internal"/>
     <write role="service_w" access="api" functions="pending_put pending_add_satisfied pending_fail pending_take cleanup_expired_flows"/>
     <read role="service_w" access="api" functions="pending_get"/>
     <definer role="sw_api" ops="select insert update delete" tasks="signin maintenance"/>
@@ -558,7 +561,7 @@
     <function schema="api"    name="session_revoke_by_subject" args="text, text, text"                                                                                        owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="revocation_note"        args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="manager|admin|task:maintenance"/>
     <function schema="api"    name="revoked_at"             args="text"                                                                                                          owner="sw_api" execute="sw_service_w" context="any"/>
-    <function schema="api"    name="pending_put"            args="bytea, text, text, text, inet, text, text, text, text, text[], boolean, text[], integer"                       owner="sw_api" execute="sw_service_w" context="task:signin"/>
+    <function schema="api"    name="pending_put"            args="bytea, text, text, text, inet, text, text, text, text, text[], boolean, text[], integer, smallint"             owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="pending_get"            args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="pending_add_satisfied"  args="bytea, text, text, text, text[], boolean"                                                                      owner="sw_api" execute="sw_service_w" context="task:signin"/>
     <function schema="api"    name="pending_fail"           args="bytea"                                                                                                         owner="sw_api" execute="sw_service_w" context="task:signin"/>

@@ -24,8 +24,11 @@ def _row_to_pending(row: tuple[Any, ...]) -> PendingRow:
         phishing_resistant=bool(row[9]),
         satisfied=tuple(row[10] or ()),
         fails=int(row[11]),
-        created_at=row[12],
-        expires_at=row[13],
+        reauth=bool(row[12]),
+        reauth_min_aal=int(row[13]) if row[13] is not None else None,
+        reauth_requested_at=row[14],
+        created_at=row[15],
+        expires_at=row[16],
     )
 
 
@@ -45,11 +48,15 @@ def pending_put(
     phishing_resistant: bool,
     satisfied: tuple[str, ...],
     ttl_s: int = 300,
+    reauth_min_aal: int | None = None,
 ) -> None:
-    """Create a pending sign-in flow via api.pending_put. Handle: W."""
+    """Create a pending sign-in flow via api.pending_put. Handle: W.
+
+    `reauth_min_aal`: set for a reauthentication (2: a floor, 1: freshness only); the row then records it with its
+    request time."""
     h = _require_hash32(ref_hash, "ref_hash")
     tx.cur.execute(
-        "SELECT api.pending_put(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "SELECT api.pending_put(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::smallint)",
         (
             h,
             user_id,
@@ -64,6 +71,7 @@ def pending_put(
             bool(phishing_resistant),
             list(satisfied),
             ttl_s,
+            reauth_min_aal,
         ),
     )
 
@@ -74,7 +82,7 @@ def pending_get(tx: Tx, ref_hash: bytes) -> PendingRow | None:
     tx.cur.execute(
         "SELECT user_id, client_kind, client_type, client_ip, network, "
         "pkce_challenge, redirect_uri, first_method, amr, phishing_resistant, "
-        "satisfied, fails, created_at, expires_at "
+        "satisfied, fails, reauth, reauth_min_aal, reauth_requested_at, created_at, expires_at "
         "FROM api.pending_get(%s)",
         (h,),
     )
@@ -118,7 +126,7 @@ def pending_take(tx: Tx, ref_hash: bytes) -> PendingRow | None:
     tx.cur.execute(
         "SELECT user_id, client_kind, client_type, client_ip, network, "
         "pkce_challenge, redirect_uri, first_method, amr, phishing_resistant, "
-        "satisfied, fails, created_at, expires_at "
+        "satisfied, fails, reauth, reauth_min_aal, reauth_requested_at, created_at, expires_at "
         "FROM api.pending_take(%s)",
         (h,),
     )

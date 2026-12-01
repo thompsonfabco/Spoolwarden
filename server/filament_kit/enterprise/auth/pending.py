@@ -40,6 +40,11 @@ class PendingSignIn:
     fails: int
     created_at: datetime
     expires_at: datetime
+    # a reauthentication of a session at its identity provider: the aal the answer must bring (2) or freshness only
+    # (1), and when it was asked for; stored on the row, so they outlive this process
+    reauth: bool = False
+    reauth_min_aal: int | None = None
+    reauth_requested_at: datetime | None = None
 
 
 def hash_ref(ref: str) -> bytes:
@@ -80,6 +85,11 @@ def from_row(ref: str, ref_hash: bytes, row: Any) -> PendingSignIn:
         fails=int(row.fails or 0),
         created_at=_utc(row.created_at),
         expires_at=_utc(row.expires_at),
+        reauth=bool(getattr(row, "reauth", False)),
+        reauth_min_aal=getattr(row, "reauth_min_aal", None),
+        reauth_requested_at=(
+            _utc(row.reauth_requested_at) if getattr(row, "reauth_requested_at", None) is not None else None
+        ),
     )
 
 
@@ -95,9 +105,11 @@ def create(
     phishing_resistant: bool = False,
     satisfied: tuple[str, ...] = (),
     ttl_s: int = DEFAULT_PENDING_TTL_S,
+    reauth_min_aal: int | None = None,
 ) -> PendingSignIn:
     """Persist a new pending sign-in row via `repos.signin.pending_put` and return PendingSignIn.
 
+    `reauth_min_aal` (2 or 1) marks the row as a reauthentication.
     Raises PendingCapFull when the database refuses the row at its cap."""
     from .. import pending_cap
     from ..store.errors import ConstraintViolation, translate_db_error
@@ -124,6 +136,7 @@ def create(
             phishing_resistant=bool(phishing_resistant),
             satisfied=tuple(satisfied),
             ttl_s=ttl,
+            reauth_min_aal=reauth_min_aal,
         )
     except Exception as exc:  # noqa: BLE001
         translated = translate_db_error(exc)
@@ -147,6 +160,9 @@ def create(
         fails=0,
         created_at=now,
         expires_at=now + timedelta(seconds=ttl),
+        reauth=reauth_min_aal is not None,
+        reauth_min_aal=reauth_min_aal,
+        reauth_requested_at=now if reauth_min_aal is not None else None,
     )
 
 

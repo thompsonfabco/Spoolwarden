@@ -455,6 +455,9 @@ CREATE TABLE auth.signin_pending (
   phishing_resistant boolean NOT NULL DEFAULT false,
   satisfied text[] NOT NULL DEFAULT '{}',
   fails smallint NOT NULL DEFAULT 0 CHECK (fails BETWEEN 0 AND 100),
+  reauth boolean NOT NULL DEFAULT false,
+  reauth_min_aal smallint CHECK (reauth_min_aal BETWEEN 1 AND 2),
+  reauth_requested_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL
 );

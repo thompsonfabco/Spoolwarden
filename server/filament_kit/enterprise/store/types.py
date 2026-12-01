@@ -151,6 +151,9 @@ class PendingRow:
     fails: int
     created_at: datetime
     expires_at: datetime
+    reauth: bool = False
+    reauth_min_aal: int | None = None
+    reauth_requested_at: datetime | None = None
 
 
 @dataclass(frozen=True)

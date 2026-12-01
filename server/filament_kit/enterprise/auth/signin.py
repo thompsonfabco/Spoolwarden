@@ -773,37 +773,13 @@ def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = 
     return GatePlace(name=name.lower(), network=network, lane=lane, refuse=bool(refuse), slow_down_s=slow_down_s)
 
 
-# The federated sign-ins begun to reauthenticate a session, by their pending reference's hash: the aal the answer
-# must bring (2) or freshness only (1), until the pending sign-in expires. Kept in this process only, as the SSO
-# routes keep their redirect state: lost, the answer is an ordinary sign-in whose session still falls short.
-_REAUTH_LOCK = threading.Lock()
-_REAUTH_PENDING: dict[bytes, tuple[int, datetime]] = {}
-_MAX_REAUTH_PENDING = 1000
-
-
-def _remember_reauth(pend: PendingSignIn, required_aal: int) -> None:
-    now = datetime.now(timezone.utc)
-    with _REAUTH_LOCK:
-        for key in [k for k, (_aal, until) in _REAUTH_PENDING.items() if until <= now]:
-            del _REAUTH_PENDING[key]
-        if len(_REAUTH_PENDING) >= _MAX_REAUTH_PENDING:
-            oldest = min(_REAUTH_PENDING, key=lambda k: _REAUTH_PENDING[k][1])
-            del _REAUTH_PENDING[oldest]
-        _REAUTH_PENDING[bytes(pend.ref_hash)] = (2 if required_aal >= 2 else 1, pend.expires_at)
-
-
-def _forget_reauth(pend: PendingSignIn) -> None:
-    with _REAUTH_LOCK:
-        _REAUTH_PENDING.pop(bytes(pend.ref_hash), None)
-
-
 def _reauth_aal_of(pend: PendingSignIn) -> int:
-    """The aal a reauthentication begun as `pend` needs (1: freshness only), or 0 for an ordinary sign-in."""
-    with _REAUTH_LOCK:
-        entry = _REAUTH_PENDING.get(bytes(pend.ref_hash))
-    if entry is None or entry[1] <= datetime.now(timezone.utc):
+    """The aal a reauthentication begun as `pend` needs (1: freshness only), or 0 for an ordinary sign-in. Read from
+    the pending row (`auth.signin_pending.reauth*`), never from this process, so a restart between the request and
+    the answer never turns a reauthentication into an ordinary sign-in."""
+    if not pend.reauth:
         return 0
-    return entry[0]
+    return 2 if int(pend.reauth_min_aal or 2) >= 2 else 1
 
 
 def _reauth_of(pend: PendingSignIn, pol: dict[str, Any]) -> Any:
@@ -815,7 +791,8 @@ def _reauth_of(pend: PendingSignIn, pol: dict[str, Any]) -> Any:
 
     sso_cfg = pol.get("sso") if isinstance(pol.get("sso"), dict) else {}
     contexts = tuple(str(c) for c in (sso_cfg.get("mfa_contexts") or ()) if str(c).strip())
-    return oidc_auth.Reauth(required_aal=required, requested_at=pend.created_at.timestamp(), mfa_contexts=contexts)
+    requested_at = pend.reauth_requested_at or pend.created_at
+    return oidc_auth.Reauth(required_aal=required, requested_at=requested_at.timestamp(), mfa_contexts=contexts)
 
 
 def _reauth_short(session: dict[str, Any], reauth: Any) -> bool:
@@ -894,6 +871,9 @@ def begin(
 
         st = _store()
         if _is_init_only(provider, proof_or_init):
+            reauth_min_aal = None
+            if int(reauth_aal or 0) > 0 and provider.kind == Kind.FEDERATED:
+                reauth_min_aal = 2 if int(reauth_aal) >= 2 else 1
             with st.write.task("signin") as tx:
                 pend = pending_mod.create(
                     tx,
@@ -901,18 +881,15 @@ def begin(
                     client=client,
                     pkce_challenge=pkce_challenge,
                     redirect_uri=redirect_uri,
+                    reauth_min_aal=reauth_min_aal,
                 )
-            reauth = None
-            if int(reauth_aal or 0) > 0 and provider.kind == Kind.FEDERATED:
-                _remember_reauth(pend, int(reauth_aal))
-                reauth = _reauth_of(pend, pol)
+            reauth = _reauth_of(pend, pol)
             from .. import oidc_auth
 
             try:
                 with oidc_auth.reauth_scope(reauth):
                     challenge = provider.begin(pend, None, pol, client)
             except HelperRefused as exc:
-                _forget_reauth(pend)
                 with st.write.task("signin") as tx:
                     pending_mod.take(tx, pend.ref)
                 return helper_client.map_refusal_to_outcome(exc)
@@ -920,7 +897,6 @@ def begin(
                 code = str(getattr(exc, "code", None) or "bad_request")
                 status = int(getattr(exc, "http_status", 400))
                 wait_s = int(getattr(exc, "retry_after_s", 0))
-                _forget_reauth(pend)
                 with st.write.task("signin") as tx:
                     pending_mod.take(tx, pend.ref)
                 return SignInOutcome(

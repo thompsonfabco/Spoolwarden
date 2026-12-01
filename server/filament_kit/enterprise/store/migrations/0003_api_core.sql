@@ -783,7 +783,8 @@ CREATE FUNCTION api.pending_put(
   p_amr text[],
   p_phishing_resistant boolean,
   p_satisfied text[],
-  p_ttl_s integer
+  p_ttl_s integer,
+  p_reauth_min_aal smallint
 ) RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -802,7 +803,8 @@ BEGIN
      OR p_client_kind NOT IN ('browser', 'client')
      OR p_ttl_s IS NULL OR p_ttl_s NOT BETWEEN 1 AND 600
      OR length(coalesce(p_redirect_uri, '')) > 2048
-     OR (p_first_method IS NOT NULL AND p_first_method NOT IN ('local', 'ldap', 'saml', 'oidc')) THEN
+     OR (p_first_method IS NOT NULL AND p_first_method NOT IN ('local', 'ldap', 'saml', 'oidc'))
+     OR (p_reauth_min_aal IS NOT NULL AND p_reauth_min_aal NOT BETWEEN 1 AND 2) THEN
     RAISE EXCEPTION 'bad pending arguments' USING ERRCODE = '22023';
   END IF;
 
@@ -839,12 +841,17 @@ BEGIN
   INSERT INTO auth.signin_pending (
     ref_hash, user_id, client_kind, client_type, client_ip, network,
     pkce_challenge, redirect_uri, first_method, amr, phishing_resistant,
-    satisfied, created_at, expires_at
+    satisfied, reauth, reauth_min_aal, reauth_requested_at, created_at, expires_at
   ) VALUES (
     p_ref_hash, p_user_id, p_client_kind, coalesce(p_client_type, ''), p_client_ip, v_net,
     coalesce(p_pkce_challenge, ''), coalesce(p_redirect_uri, ''), p_first_method,
     coalesce(p_amr, '{}'), coalesce(p_phishing_resistant, false),
-    coalesce(p_satisfied, '{}'), v_now, v_now + make_interval(secs => p_ttl_s)
+    coalesce(p_satisfied, '{}'),
+    -- a reauthentication's required aal and request time live on its row, so a restart never turns its answer
+    -- into an ordinary sign-in
+    p_reauth_min_aal IS NOT NULL, p_reauth_min_aal,
+    CASE WHEN p_reauth_min_aal IS NOT NULL THEN v_now END,
+    v_now, v_now + make_interval(secs => p_ttl_s)
   );
 END
 $$;
@@ -863,6 +870,9 @@ RETURNS TABLE (
   phishing_resistant boolean,
   satisfied text[],
   fails smallint,
+  reauth boolean,
+  reauth_min_aal smallint,
+  reauth_requested_at timestamptz,
   created_at timestamptz,
   expires_at timestamptz
 )
@@ -882,7 +892,8 @@ BEGIN
   RETURN QUERY
     SELECT sp.user_id, sp.client_kind, sp.client_type, sp.client_ip, sp.network,
            sp.pkce_challenge, sp.redirect_uri, sp.first_method, sp.amr,
-           sp.phishing_resistant, sp.satisfied, sp.fails, sp.created_at, sp.expires_at
+           sp.phishing_resistant, sp.satisfied, sp.fails, sp.reauth, sp.reauth_min_aal,
+           sp.reauth_requested_at, sp.created_at, sp.expires_at
       FROM auth.signin_pending sp
      WHERE sp.ref_hash = p_ref_hash
        AND sp.expires_at > statement_timestamp();
@@ -980,6 +991,9 @@ RETURNS TABLE (
   phishing_resistant boolean,
   satisfied text[],
   fails smallint,
+  reauth boolean,
+  reauth_min_aal smallint,
+  reauth_requested_at timestamptz,
   created_at timestamptz,
   expires_at timestamptz
 )
@@ -1003,6 +1017,7 @@ BEGIN
     RETURN QUERY SELECT v_row.user_id, v_row.client_kind, v_row.client_type, v_row.client_ip,
                         v_row.network, v_row.pkce_challenge, v_row.redirect_uri, v_row.first_method,
                         v_row.amr, v_row.phishing_resistant, v_row.satisfied, v_row.fails,
+                        v_row.reauth, v_row.reauth_min_aal, v_row.reauth_requested_at,
                         v_row.created_at, v_row.expires_at;
   END IF;
 END
@@ -2379,7 +2394,7 @@ GRANT EXECUTE ON FUNCTION
   api.session_revoke_by_subject(text, text, text),
   api.revocation_note(text),
   api.revoked_at(text),
-  api.pending_put(bytea, text, text, text, inet, text, text, text, text, text[], boolean, text[], integer),
+  api.pending_put(bytea, text, text, text, inet, text, text, text, text, text[], boolean, text[], integer, smallint),
   api.pending_get(bytea),
   api.pending_add_satisfied(bytea, text, text, text, text[], boolean),
   api.pending_fail(bytea),
