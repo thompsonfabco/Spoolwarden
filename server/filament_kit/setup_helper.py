@@ -2486,8 +2486,7 @@ def _fresh_or_code(row, op: str, req: dict) -> bool:
         return False
     if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
         return False
-    _CALLER.clear()
-    raise _step_up_refused(max_age)
+    raise _step_up_refused(max_age)         # the caller stays named, for the refusal's event
 
 
 # The caller as _access resolved it from root-held state (ctx.begin_user + auth.session_seal), for the handlers:
@@ -2812,7 +2811,6 @@ def _access(req: dict) -> None:
             _emit_code_used(op, req, "confirm")
             return
         if not fallback_allowed:
-            _CALLER.clear()
             raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
         if not isinstance(code, str) or not code.strip():
             raise Refused(403, CONFIRM_CODE, field="code")
@@ -2873,7 +2871,6 @@ def _access(req: dict) -> None:
                         return
                     if not row.sealed and not fallback_allowed:
                         # F-084: with the fallback off the code does not make an unsealed record a login
-                        _CALLER.clear()
                         raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
                     # a sealed session with an op that always needs it, or (fallback on) an unsealed one: the code
                     if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
@@ -5955,7 +5952,12 @@ def _audit_refusal(op_label: str, req, e: Refused) -> None:
     """Never raises: the refusal goes back to the caller whatever happens here."""
     client = req.get("client") if isinstance(req, dict) else None
     ip = client if isinstance(client, str) and client else "?"
-    user = str(_CALLER.get("username") or "")
+    try:
+        # the session the request came with names the user, also when the refusal came before `_access` resolved it
+        actor = _request_actor(req)
+    except Exception:  # noqa: BLE001 - the page, then
+        actor = {"type": "page"}
+    user = str(actor.get("name") or actor.get("id") or "") if actor.get("type") == "user" else ""
     _SECURITY_LOG.warning("setup helper: op=%s refused status=%d reason=%s ip=%s user=%s",
                           op_label, e.status, e.message, ip, user)
     try:
@@ -5964,7 +5966,7 @@ def _audit_refusal(op_label: str, req, e: Refused) -> None:
             {"type": "hub", "id": op_label},
             {"method": "setup_helper", "path": op_label, "required": f"{e.status} {e.message}"[:200], "ip": ip,
              "user": user},
-            _caller_actor(),
+            actor,
         )
     except Exception:  # noqa: BLE001 - the journal line above is written
         log.exception("setup helper: could not record the refusal of %s", op_label)
@@ -6011,6 +6013,8 @@ def _handle(req) -> dict:
         mapped = _translate_store_error(exc)
         if mapped is not None:
             log.warning("setup helper: op=%s store refusal status=%d code=%s", op_label, mapped.status, mapped.extra.get("code"))
+            if mapped.status in _DENIED_STATUSES and _is_enterprise_request():
+                _audit_refusal(op_label, req, mapped)       # the database refused who is asking: as any refusal
             return _with_events({"ok": False, "status": mapped.status, "error": mapped.message, **mapped.extra})
         log.exception("setup helper: %s failed", op_label)
         return _with_events({"ok": False, "status": 500,
