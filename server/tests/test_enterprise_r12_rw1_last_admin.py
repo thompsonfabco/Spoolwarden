@@ -403,12 +403,18 @@ def test_a_same_host_restore_that_would_leave_no_admin_is_refused_with_nothing_c
 
 
 def test_step_4_checks_the_rows_it_wrote_and_rolls_back(pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):
-    """The check before step 2 is a forecast; step 4 checks the rows the never-wider rules left and refuses."""
+    """The check before step 2 is a forecast; step 4 makes it again (here it disagrees) and refuses."""
     dump = _newboss_live_oldboss_in_dump(pg_role_conn, tmp_path)
     ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     marker = tmp_path / "restore-pending.xml"
-    monkeypatch.setattr(restore, "_accounts_after_never_wider", lambda *_a, **_k: [
-        {"id": "usr_x", "source": "local", "active": True, "role": "administrator"}])
+    real, calls = restore._accounts_after_never_wider, []
+
+    def forecast(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            return [{"id": "usr_x", "source": "local", "active": True, "role": "administrator"}]
+        return real(*a, **k)
+    monkeypatch.setattr(restore, "_accounts_after_never_wider", forecast)
     with pytest.raises(StoreError, match="step 4 was rolled back"):
         restore.run(dump, target_conninfo=ci, live_conninfo=ci, marker_path=marker, work_dir=tmp_path / "work")
     assert marker.exists() and restore._has_restore_pending_row(ci)

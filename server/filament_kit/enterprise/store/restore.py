@@ -2497,6 +2497,11 @@ _NO_ADMIN_LEFT_RESUMED = (
     "restore stopped before loading the dump again: the database stays as the earlier attempt left it and the store "
     "stays closed; --abandon puts the pre-restore state back"
 )
+_NO_ADMIN_LEFT_STEP_4 = (
+    "the restore would leave no active built-in administrator who can sign in under the live policy; step 4 was "
+    "rolled back and the store stays closed, with the restore left at its loaded step: --abandon puts the "
+    "pre-restore database back, or restore with --disaster to keep the dump's accounts as they are"
+)
 _NO_ADMIN_LEFT_ZIP = (
     "this backup's Enterprise database would leave no active built-in administrator who can sign in under this "
     "Hub's policy (root can restore that database alone on the Hub itself: "
@@ -2572,7 +2577,8 @@ def _accounts_after_never_wider(
     dump_accounts: list[dict[str, Any]], live: dict[str, Any], *, allow_wider: bool
 ) -> list[dict[str, Any]]:
     """The accounts `_apply_never_wider`'s account rules leave of `dump_accounts` (`id`, `source`, `active`,
-    `role`), worked out before step 2 changes anything; step 4 checks the rows it wrote again."""
+    `role`), worked out before step 2 changes anything; step 4 works it out again on the same inputs (the dump's
+    accounts and the live state saved before step 2, which the closed store cannot change in between)."""
     live_roles = {str(r["id"]): r for r in (live.get("roles") or [])}
     live_admin_role_ids = {rid for rid, r in live_roles.items() if bool(r.get("admin_class"))}
     live_users = {str(u["id"]): u for u in (live.get("users") or [])}
@@ -2653,17 +2659,21 @@ def _execute_steps_2_to_5(
 ) -> RestoreResult:
     """Steps 2 to 5. With `keep_admin` (a same-host restore in place, not disaster mode) the last-administrator rule
     holds: a restore after which no active built-in administrator could sign in is refused before step 2, nothing
-    changed, and checked again on the rows step 4 wrote."""
+    changed, and checked again in step 4 by the same forecast on the same inputs; a refusal there rolls step 4 back
+    and leaves the restore at its loaded step, for --abandon or a restore with --disaster."""
     _psycopg_mod, sql, _ts = _psycopg()
     pg_restore_bin = find_pg_binary("pg_restore")
     # Only the manifest's data tables are loaded, and nothing else the dump may hold runs (checked before step 2).
     list_path, toc_tables = _prepare_restore_load(pg_restore_bin, dump_file, work_dir)
     dump_ver, dump_manifest = _infer_dump_version(dump_file, pg_restore_bin)
     keep_admin = keep_admin and not disaster and result_mode_override is None
+    dump_accounts: list[dict[str, Any]] = []
     if keep_admin:
         live_before = _read_live_state(live_xml)
+        if live_before["mode"] == "same_host":
+            dump_accounts = _dump_accounts(pg_restore_bin, dump_file, list_path, toc_tables)
         left = _accounts_after_never_wider(
-            _dump_accounts(pg_restore_bin, dump_file, list_path, toc_tables), live_before, allow_wider=allow_wider
+            dump_accounts, live_before, allow_wider=allow_wider
         ) if live_before["mode"] == "same_host" else []
         if live_before["mode"] == "same_host" and _takes_admin_sign_in_to_zero(live_before, left):
             _refuse_no_admin_left(marker_path, work_dir, dump_sha256, resumed=resumed)
@@ -2813,16 +2823,10 @@ def _execute_steps_2_to_5(
                 )
                 role_changes.extend(nw_role_changes)
                 kept_live_keys = kept_live_keys + _carry_live_sets(cur, live)
-                if keep_admin:
-                    cur.execute("SELECT id, source, active, role_id FROM identity.app_user")
-                    left = [{"id": str(r[0]), "source": str(r[1]), "active": bool(r[2]), "role": str(r[3])}
-                            for r in cur.fetchall()]
-                    if _takes_admin_sign_in_to_zero(live, left):
-                        raise StoreError(
-                            "the restore would leave no active built-in administrator who can sign in under the live "
-                            "policy; step 4 was rolled back and the store stays closed (--abandon puts the "
-                            "pre-restore database back)"
-                        )
+                # the forecast made before step 2, again on the same inputs: a refusal rolls this transaction back
+                if keep_admin and _takes_admin_sign_in_to_zero(
+                        live, _accounts_after_never_wider(dump_accounts, live, allow_wider=allow_wider)):
+                    raise StoreError(_NO_ADMIN_LEFT_STEP_4)
             else:
                 kept_live_keys = _apply_disaster_invalidation(cur)
             _revoke_all_restored_sessions(cur)
