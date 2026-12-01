@@ -129,6 +129,31 @@ def _store_error_response(e: Exception) -> JSONResponse | None:
     return None
 
 
+def _key_floor_refusal(principal, e: Exception) -> JSONResponse | None:
+    """A database refusal (SQLSTATE 42501) of a service account's key that is short of an assurance floor, because
+    `step_up.service_accounts_exempt` is off and a key counts as aal 1: 403 `step_up_unavailable`, as every other layer
+    answers a key short of a floor (a key cannot step up). Access is unchanged; only the answer's code is. None for
+    any other caller or error."""
+    if principal is None or getattr(principal, "type", None) not in ("service", "service_account"):
+        return None
+    try:
+        from .enterprise.store.errors import PermissionDenied
+    except ImportError:
+        return None
+    if not isinstance(e, PermissionDenied):
+        return None
+    from . import enterprise
+    from .enterprise.auth import policy_eval
+    try:
+        pol = enterprise.policy.load_policy()
+    except Exception:  # noqa: BLE001 - no policy to read: the plain mapping answers
+        return None
+    if all(policy_eval.floor_ok(principal, f, pol) for f in ("manager", "auditor", "admin", "admin_function")):
+        return None
+    return _err(403, "step_up_unavailable", "this needs a stronger sign-in, which a service account cannot provide",
+                code="step_up_unavailable")
+
+
 def _to_response(e: Exception) -> JSONResponse:
     mapped = _store_error_response(e)
     if mapped is not None:
@@ -239,7 +264,8 @@ def _handle(fn):
         try:
             return await fn(request)
         except Exception as e:  # noqa: BLE001 - every failure becomes a JSON error
-            return _to_response(e)
+            refused = await run_in_threadpool(_key_floor_refusal, getattr(request.state, "principal", None), e)
+            return refused if refused is not None else _to_response(e)
     return wrapper
 
 
