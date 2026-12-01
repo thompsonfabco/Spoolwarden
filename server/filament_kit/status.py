@@ -452,6 +452,7 @@ def rows(cfg: dict | None = None, client_factory=None, *, live_key: bool = True,
         yield from siem_rows(cfg)
     if "enterprise" in on:
         yield from enterprise_db_rows(cfg)
+        yield from admin_sign_in_rows(cfg)
 
     station_url = (cfg.get("station") or {}).get("url")
     if station_url:
@@ -602,6 +603,27 @@ def enterprise_db_rows(cfg: dict | None = None) -> Iterator[Row]:
     state = OK if raw_state == "ok" else INFO if raw_state == "info" else FAIL
     yield Row(state, str(row.get("text") or ""), str(row.get("fix") or ""),
               group="Hub", key=str(row.get("key") or "hub.enterprise-db"))
+
+
+def admin_sign_in_rows(cfg: dict | None = None) -> Iterator[Row]:
+    """With the Enterprise module on: the `enterprise.admin_login_lost` condition's Checks row (`hub.admin-sign-in`),
+    as the state check (database maintenance, an LDAP pass that could not disable the last administrator) left it.
+    Nothing when the condition cannot be read."""
+    cfg = cfg if cfg is not None else config.load()
+    if "enterprise" not in modules.enabled(cfg):
+        return
+    from . import alerts_api
+    try:
+        from .enterprise import users
+        lost = users.admin_sign_in_condition_raised()
+    except Exception:  # noqa: BLE001 - a status view never fails because one row could not be built
+        return
+    say = alerts_api.say
+    if lost:
+        yield Row(FAIL, say("check_admin_sign_in_lost"), say("check_admin_sign_in_lost_fix"), group="Hub",
+                  key=users.ADMIN_SIGN_IN_CHECK)
+    else:
+        yield Row(OK, say("check_admin_sign_in_ok"), group="Hub", key=users.ADMIN_SIGN_IN_CHECK)
 
 
 def _oauth_state(old: Path) -> dict:

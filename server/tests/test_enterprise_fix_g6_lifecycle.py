@@ -1065,8 +1065,9 @@ def test_scim_delete_of_the_last_admin_goes_through():
 
 
 def test_ldap_sync_removal_of_the_last_ldap_admin_who_can_sign_in_is_refused(monkeypatch, emitted):
-    """Before: the sync deactivated lea and raised enterprise.admin_login_lost. Now the deactivation is refused
-    (boss cannot sign in: local accounts are off); the pass records that it could not disable lea."""
+    """Before: the sync deactivated lea and raised enterprise.admin_login_lost. Now the deactivation is refused whole
+    (boss cannot sign in: local accounts are off): lea and its sessions stay, the pass records the refusal and raises
+    the admin-login-lost condition so a person acts."""
     _federated_admins_allowed()
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pol = policy.load_policy()
@@ -1080,8 +1081,11 @@ def test_ldap_sync_removal_of_the_last_ldap_admin_who_can_sign_in_is_refused(mon
     monkeypatch.setattr(ldap_auth, "sync_user_status", lambda name, cfg, bind_pw="", ca_pem="", **kw: None)
     scheduler._sync_ldap_users(policy.load_policy())
     assert users.get_user(u["id"])["active"] is True
-    assert ("enterprise.user_changed", {"target": "lea", "action": "ldap_sync_disable_failed", "role": ""}) in emitted
-    assert not [k for k, _ in emitted if k == "enterprise.admin_login_lost"]
+    assert sessions.validate_session(tok, touch=False) is not None
+    assert ("enterprise.user_changed", {"target": "lea", "action": "ldap_disable_refused", "role": "administrator",
+                                        "reason": "last_admin", "directory": "gone"}) in emitted
+    assert not [d for k, d in emitted if d.get("action") == "ldap_sync_disable_failed"]
+    assert [k for k, _ in _stored_events() if k == "enterprise.admin_login_lost"] == ["enterprise.admin_login_lost"]
 
 
 def test_all_rw_role_cannot_create_an_admin_service_account():

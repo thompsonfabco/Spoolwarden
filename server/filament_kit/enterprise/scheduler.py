@@ -205,6 +205,29 @@ def _sync_event(user: dict, action: str, role: str = "") -> None:
         log.warning("Could not record the LDAP sync event %s of %s", action, user.get("username"))
 
 
+def _ldap_disable_refused(user: dict, change: dict, res: dict) -> None:
+    """A deactivation the last-administrator rule refused: one enterprise.user_changed event (action
+    `ldap_disable_refused`, the reason, and what the directory says: `gone` or `disabled`) and the admin-login-lost
+    condition raised. Never raises."""
+    name = user.get("username") or user["id"]
+    log.warning("LDAP sync: %s is the last administrator who can sign in; not deactivated, sessions kept", name)
+    try:
+        event_sink.emit(
+            "enterprise.user_changed",
+            {"type": "hub", "id": name},
+            {"target": name, "action": "ldap_disable_refused", "role": res.get("role") or "",
+             "reason": res.get("reason") or "", "directory": "disabled" if change.get("reason") == "disabled"
+             else "gone"},
+            actor={"type": "hub", "name": "scheduler"},
+        )
+    except Exception:  # noqa: BLE001
+        log.warning("Could not record the refused LDAP deactivation of %s", name)
+    try:
+        users.raise_admin_sign_in_condition("ldap_disable_refused")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Could not raise the admin-login-lost condition: %s", exc)
+
+
 def _sync_ldap_users(pol: dict) -> int:
     """The scheduled pass (on while ldap_sso is on and sync_interval_s > 0); returns the count of accounts checked.
     Root only: the hourly filament-kit-ldap-sync.timer runs `enterprise ldap-sync --scheduled`; the kit server's
@@ -289,10 +312,10 @@ def _ldap_accounts(credential: dict | None = None) -> list[dict]:
 def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool = True) -> dict[str, dict]:
     """Root only (the CLI pass, or the helper for a Hub-started one): each change is `{"user_id", "deactivate": True}`
     (with `"reason": "disabled"` when the directory marks the entry disabled), `{"user_id", "reactivate": True}` or
-    `{"user_id", "groups": [...]}`. Deactivation of a leaver is never refused (the cycle-2 rule; update_user raises
-    the admin-login-lost alarm), except for an account holding `administrator`: that one only when the caller is the
-    built-in administrator (`caller_builtin`: root's own pass, the setup code, or that role's session), and never when
-    it is the last active built-in administrator, or the last one who can sign in (admin_refused, nothing changed).
+    `{"user_id", "groups": [...]}`. Deactivation of a leaver is never refused, except for an account holding
+    `administrator`: that one only when the caller is the built-in administrator (`caller_builtin`: root's own pass,
+    the setup code, or that role's session), and never when it is the last active built-in administrator who can sign
+    in (admin_refused with `"reason": "last_admin"`, nothing changed; the pass raises the admin-login-lost condition).
     Groups give the role `api.user_upsert_federated` would: the mapped role
     (`users.federated_role_for_groups`), an administrator-class mapping refused, an existing administrator-class role
     kept. Only active LDAP accounts of the configured directory; a reactivation only for an inactive one this sync
@@ -327,16 +350,17 @@ def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool =
             if change.get("deactivate") is True:
                 holds_admin = str(target.get("role") or "").strip().lower() == "administrator"
                 if holds_admin and not caller_builtin:
-                    results[uid] = {"result": "admin_refused", "role": target.get("role") or ""}
+                    results[uid] = {"result": "admin_refused", "role": target.get("role") or "",
+                                    "reason": "caller_not_administrator"}
                     continue
                 by = LDAP_SYNC_DIRECTORY_DISABLED if change.get("reason") == "disabled" else "ldap_sync"
                 try:
                     # the last-built-in-administrator count is taken under the built-in administrators' row locks,
                     # in the transaction that deactivates
-                    users.update_user(uid, active=False, disabled_by=by, deprovision=True,
-                                      keep_builtin_admin=True)
+                    users.update_user(uid, active=False, disabled_by=by, keep_builtin_admin=True)
                 except users.LastBuiltinAdministrator:
-                    results[uid] = {"result": "admin_refused", "role": target.get("role") or ""}
+                    results[uid] = {"result": "admin_refused", "role": target.get("role") or "",
+                                    "reason": "last_admin"}
                     continue
                 results[uid] = {"result": "deactivated", "role": ""}
                 continue
@@ -623,6 +647,10 @@ def ldap_sync_apply(
                     _sync_event(user, "ldap_sync_reactivated")
                 else:
                     log.warning("LDAP sync could not turn %s back on (%s)", user.get("username"), res.get("result"))
+            elif change.get("deactivate") and res.get("reason") == "last_admin":
+                # refused whole by the last-administrator rule: the account and its sessions stay as they are; a
+                # person must act, so the admin-login-lost condition is raised
+                _ldap_disable_refused(user, change, res)
             elif change.get("deactivate"):
                 if res.get("result") != "deactivated":
                     log.warning("Could not mark LDAP user %s inactive; revoking sessions anyway", user.get("username"))

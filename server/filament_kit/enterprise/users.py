@@ -989,29 +989,13 @@ def login_precheck(
 
 # ---------- User Management CRUD (PostgreSQL `identity.app_user` + `identity.credential*`) ----------
 
-def _active_admin_count(user_list: list[dict], *, exclude_id: str | None = None) -> int:
-    """Active accounts holding the built-in `administrator` role; an admin-class custom role does not count."""
-    return sum(
-        1
-        for u in user_list
-        if u["id"] != exclude_id and u.get("active", True) and u.get("role") == "administrator"
-    )
-
-
-def _admin_login_path_lost(remaining: list[dict], *, tx: Any = None) -> bool:
-    from .policy import admin_login_lost
-
-    return admin_login_lost(load_policy(tx=tx)["toggles"], remaining, tx=tx)
-
-
 def _leaves_no_admin_who_signs_in(target: dict, merged: list[dict], *, tx: Any = None) -> bool:
     from .policy import leaves_no_admin_who_signs_in
 
     return leaves_no_admin_who_signs_in(load_policy(tx=tx)["toggles"], merged, target["id"])
 
 
-def _check_admin_removal(target: dict, merged: list[dict], deprovision: bool, *, deleting: bool, tx: Any = None) -> bool:
-    remaining = [u for u in merged if u["id"] != target["id"]]
+def _check_admin_removal(target: dict, merged: list[dict], *, deleting: bool, tx: Any = None) -> None:
     # the last-administrator rule, for a deprovision (SCIM, LDAP sync) too
     if _leaves_no_admin_who_signs_in(target, merged, tx=tx):
         raise LastBuiltinAdministrator(
@@ -1019,19 +1003,56 @@ def _check_admin_removal(target: dict, merged: list[dict], deprovision: bool, *,
             if deleting
             else "Cannot demote or disable the last active administrator who can sign in"
         )
-    if not deprovision:
-        return False
-    return _active_admin_count(merged, exclude_id=target["id"]) == 0 or _admin_login_path_lost(remaining, tx=tx)
 
 
-def _alarm_admin_login_lost(target: dict, reason: str) -> None:
+# ---------- The `enterprise.admin_login_lost` condition: a state, checked, never a removal's side effect ----------
+
+# The Checks row the condition is raised on (status.admin_sign_in_rows), and its condition key
+ADMIN_SIGN_IN_CHECK = "hub.admin-sign-in"
+ADMIN_SIGN_IN_CONDITION = f"check:{ADMIN_SIGN_IN_CHECK}"
+
+
+def admin_sign_in_condition_raised() -> bool:
+    """The `enterprise.admin_login_lost` condition is raised (its Checks row needs a look)."""
+    from .. import events
+
+    return bool(events.store().is_raised(ADMIN_SIGN_IN_CONDITION))
+
+
+def raise_admin_sign_in_condition(reason: str) -> bool:
+    """Raise the `enterprise.admin_login_lost` condition: the Checks row's `check.failed`, and the security event a
+    person is alerted by, once per raise (`reason` says what found it). False when it was raised already."""
     from .. import event_sink
+    from ..alerts_api import say
 
-    event_sink.emit(
-        "enterprise.admin_login_lost",
-        {"type": "hub", "id": target.get("username") or target.get("id", "")},
-        {"target": target.get("username") or target.get("id", ""), "reason": reason},
-    )
+    if admin_sign_in_condition_raised():
+        return False
+    hub = {"type": "hub", "id": "enterprise", "name": "Enterprise"}
+    event_sink.emit_stored("check.failed", hub, {"text": say("check_admin_sign_in_lost")}, key=ADMIN_SIGN_IN_CHECK)
+    event_sink.emit_stored("enterprise.admin_login_lost", hub, {"target": "", "reason": str(reason or "")[:64]})
+    return True
+
+
+def check_admin_sign_in(reason: str = "maintenance") -> bool:
+    """The state check behind `enterprise.admin_login_lost` (root: the accounts are the helper role's): raise the
+    condition when multi-user login is on and no active built-in administrator can sign in
+    (`policy.admin_sign_in_lost`), clear it when one can. Returns whether none can sign in."""
+    from .. import event_sink
+    from ..alerts_api import say
+    from . import store
+    from .policy import admin_sign_in_lost
+
+    _require_root("checking that an administrator can sign in")
+    with store.get("helper").read.helper() as rtx:
+        toggles = load_policy(tx=rtx)["toggles"]
+        accounts = list_users(include_inactive=False, tx=rtx)
+    lost = admin_sign_in_lost(toggles, accounts)
+    if lost:
+        raise_admin_sign_in_condition(reason)
+    elif admin_sign_in_condition_raised():
+        event_sink.emit_stored("check.ok", {"type": "hub", "id": "enterprise", "name": "Enterprise"},
+                               {"text": say("check_admin_sign_in_ok")}, key=ADMIN_SIGN_IN_CHECK)
+    return lost
 
 
 def _disable_owned_service_accounts(user_id: str, username: str = "") -> None:
@@ -1195,7 +1216,6 @@ def update_user(
     active: bool | None = None,
     must_change_password: bool | None = None,
     disabled_by: str = "hub",
-    deprovision: bool = False,
     keep_builtin_admin: bool = False,
     tx: Any = None,
 ) -> dict:
@@ -1209,13 +1229,11 @@ def update_user(
     from .store.errors import ConstraintViolation
     from .store.repos import users as users_repo
 
-    admin_lost = False
     deactivated = False
     role_changed = False
-    target_dict: dict | None = None
 
     def _run(wtx: Any) -> dict:
-        nonlocal admin_lost, deactivated, role_changed, target_dict
+        nonlocal deactivated, role_changed
         if keep_builtin_admin:
             # locked before the target is read: a concurrent removal of another built-in administrator waits, and
             # whichever runs second sees what the first left
@@ -1242,7 +1260,7 @@ def update_user(
             # under the built-in administrators' row locks a policy save also takes (the last-administrator rule)
             users_repo.lock_active_builtin_admins(wtx)
             merged = [_record_to_dict(r) for r in users_repo.list_users(wtx, include_inactive=True)]
-            admin_lost = _check_admin_removal(_record_to_dict(found), merged, deprovision, deleting=False, tx=wtx)
+            _check_admin_removal(_record_to_dict(found), merged, deleting=False, tx=wtx)
 
         dis_by: str | None = None
         if deactivated:
@@ -1263,8 +1281,7 @@ def update_user(
             )
         except ConstraintViolation as exc:
             raise UserError(str(exc)) from exc
-        target_dict = _enrich_user(wtx, updated)
-        return target_dict
+        return _enrich_user(wtx, updated)
 
     if tx is not None:
         out = _run(tx)
@@ -1281,21 +1298,18 @@ def update_user(
         revoke_device_markers(user_id)
     if deactivated:
         _disable_owned_service_accounts(user_id, out.get("username", ""))
-    if admin_lost and target_dict is not None:
-        _alarm_admin_login_lost(target_dict, disabled_by or "deprovisioned")
     return out
 
 
-def delete_user(user_id: str, *, deprovision: bool = False, tx: Any = None) -> None:
+def delete_user(user_id: str, *, tx: Any = None) -> None:
     """Delete a user account in PostgreSQL; enforces last-admin guard, revokes sessions & E22(a) device markers."""
     from . import sessions, store
     from .store.repos import users as users_repo
 
-    admin_lost = False
     target_dict: dict | None = None
 
     def _run(wtx: Any) -> None:
-        nonlocal admin_lost, target_dict
+        nonlocal target_dict
         found = users_repo.get_by_id(wtx, user_id)
         if found is None:
             raise UserError(f"User {user_id!r} not found")
@@ -1303,7 +1317,7 @@ def delete_user(user_id: str, *, deprovision: bool = False, tx: Any = None) -> N
         if found.active and found.role_id == "administrator":
             users_repo.lock_active_builtin_admins(wtx)      # as update_user: the lock a policy save also takes
             merged = [_record_to_dict(r) for r in users_repo.list_users(wtx, include_inactive=True)]
-            admin_lost = _check_admin_removal(target_dict, merged, deprovision, deleting=True, tx=wtx)
+            _check_admin_removal(target_dict, merged, deleting=True, tx=wtx)
         users_repo.delete_user(wtx, user_id)
 
     if tx is not None:
@@ -1320,8 +1334,6 @@ def delete_user(user_id: str, *, deprovision: bool = False, tx: Any = None) -> N
     revoke_device_markers(user_id)
     if target_dict is not None:
         _disable_owned_service_accounts(user_id, target_dict.get("username", ""))
-        if admin_lost:
-            _alarm_admin_login_lost(target_dict, "scim_deleted")
 
 
 def set_password(
