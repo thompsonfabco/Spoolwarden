@@ -2403,9 +2403,9 @@ _FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
     "enterprise_service_account_op": frozenset({"list"}),
     "enterprise_ldap_sync_op": frozenset({"accounts"}),
 }
-# jobs that change the installed software (system.updates RW); settings, other modules and report download are not
-# in the window
-_FRESH_PROOF_JOBS = frozenset({"update", "rollback"})
+# jobs that change the installed software (system.updates RW) or create device credentials (a Weigh Station paired,
+# the local label reader installed with its token); settings, other modules and report download are not in the window
+_FRESH_PROOF_JOBS = frozenset({"update", "rollback", "station_pair", "local_intake_install"})
 
 
 def _needs_fresh_proof(op: str, req: dict) -> bool:
