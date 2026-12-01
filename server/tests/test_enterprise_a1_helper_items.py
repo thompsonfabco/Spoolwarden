@@ -87,24 +87,34 @@ def test_a1_4_a_service_account_is_never_made_with_the_administrator_role(env):
 # ---------------------------------------------------------------- A1-11: the stricter floor governs
 
 
-def test_a1_11_a_delegated_aal_1_caller_is_refused_a_user_op_at_admin_floor_2(env):
-    """The manager floor 1 does not govern a write on another account: it needs enterprise.users RW, an admin-class
-    function, so the administrator floor 2 refuses an aal-1 delegated caller; at administrator floor 1 it passes."""
+def test_a1_11_a_delegated_caller_is_refused_a_user_op_below_the_admin_floor(env):
+    """The manager floor does not govern a write on another account: it needs enterprise.users RW, an admin-class
+    function, so the administrator floor governs. With manager floor 1 and administrator floor 2 an aal-1 delegated
+    session is refused (the helper takes no session below aal 2 under multi-user login); one step up, with manager
+    floor 2 and administrator floor 3, a sealed aal-2 delegated session is refused by the administrator floor, and
+    passes once that floor is 2."""
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     rbac.create_role("deleg", "Delegated", sections={},
                      functions={"enterprise.users": rbac.RW, "enterprise.toggles": rbac.RO})
-    users.create_user("dana", "deleg", password=OPS_PW)
-    peer = users.create_user("peer", "viewer", password=OPS_PW)
-    tok, _ = enterprise_seal.seal_local_browser_session("dana", OPS_PW)
-    assert sessions.validate_session(tok, touch=False)["aal"] == 1
+    dana = users.create_user("dana", "deleg", password=OPS_PW)
+    rbac.create_role("togglesro", "Toggles read", sections={}, functions={"enterprise.toggles": rbac.RO})
+    assert not rbac.is_admin_role("togglesro")                  # a target of the manager class
+    peer = users.create_user("peer", "togglesro", password=OPS_PW)
     _policy(sessions_={"manager_min_aal": 1, "admin_min_aal": 2})
+    tok1, _ = enterprise_seal.mint_test_session(dana, aal=1)
+    r = _call("enterprise_user_op", tok1, action="update", user_id=peer["id"], active=False)
+    assert r.get("ok") is False and r["status"] in (401, 403), r
+    assert users.get_user(peer["id"])["active"] is True
+    tok, _ = enterprise_seal.seal_local_browser_session("dana", OPS_PW)
+    assert sessions.validate_session(tok, touch=False)["aal"] == 2
+    _policy(sessions_={"manager_min_aal": 2, "admin_min_aal": 3})
     r = _call("enterprise_user_op", tok, action="set_password", user_id=peer["id"], password="Peer-new-passw0rd-77")
     assert r.get("ok") is False and r["status"] == 403 and "admin_min_aal" in r.get("error", ""), r
     r = _call("enterprise_user_op", tok, action="update", user_id=peer["id"], active=False)
-    assert r.get("ok") is False and r["status"] == 403, r
+    assert r.get("ok") is False and r["status"] == 403 and "admin_min_aal" in r.get("error", ""), r
     assert users.get_user(peer["id"])["active"] is True
-    _policy(sessions_={"admin_min_aal": 1})
+    _policy(sessions_={"admin_min_aal": 2})
     r = _call("enterprise_user_op", tok, action="set_password", user_id=peer["id"], password="Peer-new-passw0rd-77")
     assert r.get("ok") is True, r
 
