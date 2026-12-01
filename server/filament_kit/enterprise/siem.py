@@ -1451,8 +1451,11 @@ def _prune_holds(rid: int, body: dict, rows: list[dict]) -> bool:
     year, month = int(m.group(1)), int(m.group(2))
     if not 1 <= month <= 12:
         return False
-    month_end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=timezone.utc)
-    return month_end + timedelta(days=keep) <= at <= datetime.now(timezone.utc) + timedelta(days=1)
+    try:                                            # a partition or keep_days no calendar holds is no prune
+        month_end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=timezone.utc)
+        return month_end + timedelta(days=keep) <= at <= datetime.now(timezone.utc) + timedelta(days=1)
+    except (ValueError, OverflowError):
+        return False
 
 
 def _is_file_row(r: dict) -> bool:
@@ -1461,7 +1464,42 @@ def _is_file_row(r: dict) -> bool:
     return ver in (None, "") or _int(ver, 0) == 1
 
 
-def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: bool = False) -> bool:
+def _is_db_row(r: dict) -> bool:
+    """A row hashed as the database chains it (chain_version 2, or a v2 export payload): only those can be an
+    `audit.chain_merge`, `audit.pruned` or `audit.restored` the verifier acts on. A chain_version 1 row is the file
+    store's, which the service writes, carried into the trail by the import."""
+    pay = r.get("payload")
+    if isinstance(pay, (bytes, bytearray)) or (isinstance(pay, str) and pay.startswith("sw-event-v2|")):
+        return True
+    return _int(r.get("chain_version"), 0) == 2
+
+
+def _restore_erased(head: int, anchors: list[dict], bodies: dict[int, dict],
+                    rows_by_id: dict[int, dict]) -> tuple[int, int, int] | None:
+    """The verified chained `audit.restored` that erased anchored id `head`, as `(event id, erased_from, erased_to)`,
+    or None. The restore's event follows the dump's head (`dump_chain_hash`), its erased range holds `head`, and the
+    live head it names agrees with the SIEM: the newest anchor below the event is not past that head, and an anchor
+    at the head's id has its hash."""
+    for rid in sorted(bodies):
+        body = bodies[rid]
+        if rid <= head or body.get("kind") != "audit.restored" or not _is_db_row(rows_by_id[rid]):
+            continue
+        data = body.get("data") or {}
+        lo, hi = _int(data.get("erased_from_id"), 0) or 0, _int(data.get("erased_to_id"), 0) or 0
+        live_id, live_hash = _int(data.get("live_chain_id"), 0) or 0, str(data.get("live_chain_hash") or "")
+        if not (0 < lo <= head <= live_id <= hi) or rows_by_id[rid].get("prev_hash") != data.get("dump_chain_hash"):
+            continue
+        below = [a for a in anchors if _int(a.get("head_id"), -1) < rid]
+        newest = max(below, key=lambda a: _int(a.get("head_id"), -1))
+        n_id = _int(newest.get("head_id"), -1)
+        if n_id > live_id or (n_id == live_id and newest.get("head_hash") != live_hash):
+            continue
+        return rid, lo, hi
+    return None
+
+
+def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: bool = False,
+                 notes: list[str] | None = None) -> bool:
     """Check exported or stored chained events across chain_version 1 (file store), chain_version 2 (PostgreSQL
     `audit.payload_v2`), cross-version transitions, and `audit.chain_merge` branch merges.
 
@@ -1483,7 +1521,13 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
     that anchor's SIEM time is past the partition's retention; every anchored id the rows no longer hold was removed
     by such a retention prune (never an imported file trail's record) at a SIEM time when that anchor was already
     older than keep_days. Without anchors nothing proves the start (the caller says so). Without `whole` (a partial
-    export) the start is not checked and earlier anchors are skipped."""
+    export) the start is not checked and earlier anchors are skipped.
+
+    Merges, prunes and restores count only as rows the database chained (`_is_db_row`): the file store's rows come
+    from a store the service writes. An anchored id the rows no longer hold, above the oldest row, counts as removed
+    only inside the erased range of a verified chained `audit.restored` after it (`_restore_erased`). `notes`, when
+    given, receives one line for each such anchored id and one for a start that only an imported file trail's record
+    accounts for (the file store cannot prove what it held before)."""
     left_out = [r for r in rows if r.get("prev_hash") == OUTSIDE_CHAIN and not r.get("entry_hash")]
     if any(str(r.get("kind")) not in event_kinds.LATE_SECURITY_KINDS for r in left_out):
         return False                                # an always-chained kind with its hash taken off
@@ -1503,7 +1547,7 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
             return False
         rid = int(r["id"])
         verified_bodies[rid] = body
-        if body.get("kind") == "audit.chain_merge":
+        if body.get("kind") == "audit.chain_merge" and _is_db_row(r):
             merges.append((rid, r, body))
 
     first = int(rows[0]["id"])
@@ -1524,7 +1568,7 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
     start_hashes = {events.ZERO_HASH}
     prunes: list[tuple[int, int, int, datetime | None, bool]] = []
     for rid, body in verified_bodies.items():
-        if body.get("kind") != "audit.pruned":
+        if body.get("kind") != "audit.pruned" or not _is_db_row(rows_by_id[rid]):
             continue
         p_data = body.get("data") or {}
         below = _int(p_data.get("below_id"), 0) or 0
@@ -1544,6 +1588,11 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
             start_hashes.add(str(p_data["anchor_hash"]))
     if whole and first_prev not in start_hashes:
         return False                                # the oldest kept row follows nothing the trail accounts for
+    if whole and notes is not None and first_prev != events.ZERO_HASH and not any(
+            not files and str((verified_bodies[p_id].get("data") or {}).get("anchor_hash") or "") == first_prev
+            for p_id, _below, _keep, _told, files in prunes):
+        notes.append(f"the trail starts at the imported file-store history (event {first}); the file store, which "
+                     "the service writes, cannot prove what it held before")
 
     by_id: dict[int, dict] = {}
     seen_hashes: dict[str, int] = {events.ZERO_HASH: 0}
@@ -1604,7 +1653,15 @@ def verify_chain(rows: list[dict], anchors: list[dict] | None = None, *, whole: 
         if head > last:
             return False                            # the chain ends before an event the SIEM was told of
         row = by_id.get(head)
-        if row is None or row["entry_hash"] != a.get("head_hash"):
+        if row is None:
+            restored = _restore_erased(head, anchor_list, verified_bodies, rows_by_id)
+            if restored is None:
+                return False
+            if notes is not None:
+                notes.append(f"anchored event {head} was erased by the restore recorded at event {restored[0]} "
+                             f"(events {restored[1]} to {restored[2]})")
+            continue
+        if row["entry_hash"] != a.get("head_hash"):
             return False
     if whole:
         # an anchored id the rows no longer hold was removed by a retention prune (never an imported file trail's
