@@ -1263,10 +1263,9 @@ def _pin_summary(m, sha: str) -> dict:
     """What the page shows of a pinned upload before the restore is confirmed: its summary, and by name every file the
     restore writes under /etc/filament-kit (`etc_files`; this Hub's host-bound files are not among them)."""
     from . import backup
-    etc_files = sorted(i.path for i in m.files if i.root == "etc/filament-kit" and i.kind == "file")
     return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
                           "replaces_data": (config.paths().etc / "config.json").exists(),
-                          "etc_files": etc_files}
+                          "etc_files": m.etc_files()}
 
 
 def _restore_pin(req: dict) -> dict:

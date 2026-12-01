@@ -8,8 +8,6 @@ LDAP pass's per-account checks for a Hub caller, and the pin naming the files a 
 Each test names in its docstring what it saw before the change."""
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import enterprise_seal
 import pytest
 from test_enterprise_r12_helper_ops import (  # noqa: F401  (enterprise_env is a fixture)
@@ -499,7 +497,7 @@ def test_rg006_the_pin_names_every_file_the_restore_writes_under_etc():
              backup.Item("etc/filament-kit", "enterprise", "dir", 0o750, "root", "root"),
              backup.Item("etc/filament-kit", "enterprise/saml_sp_cert.pem", "file", 0o640, "root", "root"),
              backup.Item("var/lib/filament-kit", "state.xml", "file", 0o640, "root", "root")]
-    m = SimpleNamespace(files=items, host="", summary=lambda: {"files": len(items)})
+    m = backup.Manifest(kit="0", api="1", host="", created="", source="", modules=[], units={}, items=items)
     got = setup_helper._pin_summary(m, "a" * 64)
     assert got["etc_files"] == ["config.xml", "enterprise/saml_sp_cert.pem"], got
 
