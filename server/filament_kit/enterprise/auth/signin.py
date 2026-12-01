@@ -53,6 +53,9 @@ _REDIRECT_PROOF_KEYS = _CHALLENGE_PROOF_KEYS | {"SAMLResponse", "saml_response"}
 _PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 _ADMIN_PERM_PREFIXES = ("enterprise.", "system.")
 _ADMIN_PERM_EXACT = frozenset({"devices.paired"})
+# the functions whose reads of other accounts' rows are manager-level and whose writes change another account (the
+# manifest's manager scopes, policy.function.manager_scope)
+_MANAGER_SCOPE_FNS = frozenset({"enterprise.users"})
 
 
 @dataclass(frozen=True)
@@ -2756,6 +2759,34 @@ def _session_step_up_kind(method: str) -> tuple[bool, bool]:
     return False, prov.verifier == "kit" and "first" in prov.roles
 
 
+def _step_up_floors(fn_key: str, level: int) -> list[str]:
+    """The assurance floors (policy_eval.FLOORS) a request for `fn_key` at `level` is measured against."""
+    floors: list[str] = []
+    if (fn_key in _ADMIN_PERM_EXACT or fn_key.startswith(_ADMIN_PERM_PREFIXES)) and int(level) >= 2:
+        floors.append("admin_function")
+    if fn_key == "enterprise.audit" and int(level) >= 1:
+        # the auditor tier's floor, which ctx._at_least_p applies to the security events in the database
+        floors.append("auditor")
+    return floors
+
+
+def _key_step_up(fn_key: str, level: int, policy: dict[str, Any]) -> dict[str, Any] | None:
+    """A service-account key's answer: None while it meets every floor of the request (always, while
+    `step_up.service_accounts_exempt` is on), else `step_up_unavailable`, since a key has no sign-in to step up."""
+    floors = _step_up_floors(fn_key, level)
+    who = {"kind": "service_account"}
+    short = [floor for floor in floors if not policy_eval.floor_ok(who, floor, policy)]
+    if not short:
+        return None
+    return {
+        "error": "step_up_unavailable",
+        "required_aal": max(policy_eval.floor_aal(floor, policy) for floor in short),
+        "max_age_s": 0,
+        "pending_ref": "",
+        "options": [],
+    }
+
+
 def step_up_requirement(
     fn_key: str,
     level: int,
@@ -2771,10 +2802,17 @@ def step_up_requirement(
     signed in with, never its id: a federated provider's session short of a floor or of freshness gets
     `step_up_required` with the one option `reauthenticate_at_idp` (sign in again at the provider, `begin` with
     `reauth_aal`); a kit-verified directory password's session gets `step_up_unavailable`, unless policy
-    `step_up.directory_exempt` exempts it (as `ctx` does for LDAP sessions)."""
-    if principal.type != "user":
-        return None
+    `step_up.directory_exempt` exempts it (as `ctx` does for LDAP sessions).
+
+    Freshness (`sessions.manage_step_up_max_age_s`) applies only to writes that change another account and to
+    manager-level reads; self, member and everyday functions (spools, printers) never get a freshness prompt. A
+    service-account key short of a floor, with `step_up.service_accounts_exempt` off, gets `step_up_unavailable`: a
+    key cannot step up."""
     if not isinstance(policy, dict):
+        return None
+    if principal.type in ("service", "service_account"):
+        return _key_step_up(fn_key, level, policy)
+    if principal.type != "user":
         return None
     local = principal.source == "local"
     method = str(getattr(principal, "auth_method", "") or principal.source or "")
@@ -2798,29 +2836,25 @@ def step_up_requirement(
     override_aal = required_aal
 
     # the assurance floors this request is measured against; policy_eval.floor_ok alone decides whether they are met
-    floors: list[str] = []
-    is_admin_fn = (
-        fn_key in _ADMIN_PERM_EXACT or fn_key.startswith(_ADMIN_PERM_PREFIXES)
-    ) and int(level) >= 2
-    if is_admin_fn:
-        floors.append("admin_function")
+    floors = _step_up_floors(fn_key, level)
+    if "admin_function" in floors:
         admin_max_age = int(
             policy.get("admin_step_up_max_age_s")
             or step_up_cfg.get("admin_max_age_s")
             or 0
         )
         max_age_s = max(max_age_s, admin_max_age)
-    elif int(level) >= 2:
-        # a write on an everyday function (spools, printers, ...) has no floor; only its freshness setting applies
-        mgr_max_age = int(
-            policy.get("manager_step_up_max_age_s")
-            or step_up_cfg.get("manager_max_age_s")
+    if fn_key in _MANAGER_SCOPE_FNS and int(level) >= 1:
+        # a write that changes another account, or a manager-level read; a write on an everyday function (spools,
+        # printers, ...) has no floor and so no freshness limit
+        sess_cfg = policy.get("sessions") if isinstance(policy.get("sessions"), dict) else {}
+        manage_max_age = int(
+            sess_cfg.get("manage_step_up_max_age_s")
+            or policy.get("manage_step_up_max_age_s")
+            or step_up_cfg.get("manage_max_age_s")
             or 0
         )
-        max_age_s = max(max_age_s, mgr_max_age)
-    if fn_key == "enterprise.audit" and int(level) >= 1:
-        # the auditor tier's floor, which ctx._at_least_p applies to the security events in the database
-        floors.append("auditor")
+        max_age_s = max(max_age_s, manage_max_age)
     for floor in floors:
         required_aal = max(required_aal, policy_eval.floor_aal(floor, policy))
 
