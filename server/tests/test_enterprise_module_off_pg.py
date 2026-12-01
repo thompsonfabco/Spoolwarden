@@ -20,6 +20,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,37 @@ import pytest
 from filament_kit import apply, audit_read, config, event_sink, events, pairing, setup_code, setup_helper
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
+PROOF_APP_NAME = "fk-module-off-proof"     # libpq's default application_name in the proof's subprocess (PGAPPNAME)
+HOLD = "\nsys.stdout.flush()\nsys.stdin.readline()\n"   # the subprocess's last step: wait, its connections still open
+
+
+def _proof_connections(conninfo: str) -> list[tuple[int, str]]:
+    """The cluster's connections from a proof subprocess: the kit names its own `spoolwarden-*`, and any other
+    libpq connection in that process takes PGAPPNAME."""
+    import psycopg
+
+    with psycopg.connect(conninfo) as conn:
+        return [(int(pid), str(name)) for pid, name in conn.execute(
+            "SELECT pid, application_name FROM pg_stat_activity "
+            "WHERE application_name LIKE 'spoolwarden-%%' OR application_name = %s", (PROOF_APP_NAME,)).fetchall()]
+
+
+def _run_held(script: str, env: dict, conninfo: str, timeout: float = 120) -> tuple[subprocess.CompletedProcess, list]:
+    """Run `script` (ending in HOLD) and read the cluster's connections from it while it is still alive, after its
+    work and before it exits (a connection is gone once its process ends). Returns the finished process and them."""
+    proc = subprocess.Popen([sys.executable, "-c", script], env={**env, "PGAPPNAME": PROOF_APP_NAME},
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    timer = threading.Timer(timeout, proc.kill)
+    timer.start()
+    try:
+        first = proc.stdout.readline()          # the script's result line, printed before HOLD
+        alive = proc.poll() is None
+        during = _proof_connections(conninfo) if alive else None
+        out, err = proc.communicate(input="\n")
+    finally:
+        timer.cancel()
+    assert alive, f"the subprocess ended before the check:\nSTDOUT:\n{first}{out}\nSTDERR:\n{err}"
+    return subprocess.CompletedProcess(proc.args, proc.returncode, first + out, err), during
 
 
 def test_module_off_subprocess_never_imports_psycopg_or_connects_to_pg(tmp_path):
@@ -96,7 +129,6 @@ print(json.dumps(out))
 def test_module_off_opens_zero_pg_connections_on_running_cluster(tmp_path, pg_cluster):
     """With a PostgreSQL cluster live and named by database.xml (the module was on once), a Module-OFF subprocess
     opens zero connections to it, whatever it serves or runs."""
-    import psycopg
     from fk_pg import write_database_xml
 
     for name in ("etc", "state", "opt", "backups"):
@@ -142,18 +174,33 @@ for _ in range(2):
         apply._step(ex, a)
 print(json.dumps({"psycopg_loaded": sorted(m for m in sys.modules
                                             if m.split(".")[0] in ("psycopg", "psycopg_c", "psycopg_binary"))}))
-"""
+""" + HOLD
     (tmp_path / "root").mkdir(exist_ok=True)
-    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=120)
-    assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout.strip().splitlines()[-1])["psycopg_loaded"] == [], proc.stdout
-
     conninfo = f"host={pg_cluster.connect_host} port={pg_cluster.port} user=postgres dbname=postgres"
-    with psycopg.connect(conninfo) as conn:
-        rows = conn.execute(
-            "SELECT application_name FROM pg_stat_activity WHERE application_name LIKE 'spoolwarden-%'"
-        ).fetchall()
-    assert rows == [], f"unexpected PG connections while Enterprise module is OFF: {rows}"
+    proc, during = _run_held(script, env, conninfo)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip().splitlines()[0])["psycopg_loaded"] == [], proc.stdout
+    # read while the subprocess still runs: a connection it held would show here
+    assert during == [], f"unexpected PG connections while Enterprise module is OFF: {during}"
+
+
+def test_rg060_the_connection_check_sees_a_connection_the_subprocess_holds(pg_cluster):
+    """The check above can fail: a subprocess holding a connection shows while it runs, and a query made only after
+    it exited (what the check did before) finds nothing."""
+    conninfo = f"host={pg_cluster.connect_host} port={pg_cluster.port} user=postgres dbname=postgres"
+    env = dict(os.environ, FK_PROOF_CONNINFO=conninfo)
+    script = r"""
+import os, sys, psycopg
+conn = psycopg.connect(os.environ["FK_PROOF_CONNINFO"])
+print("held")
+""" + HOLD
+    proc, during = _run_held(script, env, conninfo)
+    assert proc.returncode == 0, proc.stderr
+    assert [name for _pid, name in during] == [PROOF_APP_NAME]
+    deadline = time.monotonic() + 10                # the server ends the backend just after the client exits
+    while _proof_connections(conninfo) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _proof_connections(conninfo) == []
 
 
 def test_module_off_apply_plan_has_zero_pg_actions_packages_or_units(tmp_path, monkeypatch):
