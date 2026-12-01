@@ -321,9 +321,9 @@ $$;
 
 -- The public checks verify the context once (ctx._get) and pass it to the internal helpers above.
 
--- A restricted context holds no function; a write (level 2) on an administrator-class function (enterprise.*,
--- system.*, devices.paired, and their sections) needs the administrator floor (ctx._floor_ok_p); other functions
--- have none.
+-- A restricted context holds no function; p_fn must name a row of policy.function (a section is not a function); a
+-- write (level 2) on an administrator-class function (enterprise.*, system.*, devices.paired, and their sections)
+-- needs the administrator floor (ctx._floor_ok_p); other functions have none.
 CREATE FUNCTION ctx.has(p_fn text, p_level smallint) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
@@ -331,6 +331,7 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce(
     c.p IS NOT NULL
     AND c.p[9] <> '1'
+    AND EXISTS (SELECT 1 FROM policy.function f WHERE f.name = p_fn)
     AND ctx._has_p(c.p, p_fn, p_level)
     AND (p_level < 2
          OR NOT (split_part(p_fn, '.', 1) IN ('enterprise', 'system') OR p_fn IN ('devices', 'devices.paired'))
