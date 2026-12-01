@@ -399,7 +399,8 @@ def test_f099_a_crafted_zip_brings_back_no_backup_password_reader_answers_or_mas
     assert not (kit / "etc" / "reader-setup.xml").exists()
     assert secrets_store._master_key_path().read_bytes() == own_key
     m = backup.verify(z)
-    assert sorted(m.left_out) == sorted(f"etc/filament-kit/{r}" for r in ("backup_password", "reader-setup.xml", KEY))
+    assert sorted(m.left_out) == sorted(f"etc/filament-kit/{r}" for r in ("backup_password", "reader-setup.xml", KEY,
+                                                                           "enterprise/database.xml"))
 
 
 # ---------------------------------------------------------------- F-100: the command line restores what it checked
@@ -412,8 +413,8 @@ def test_f100_a_zip_swapped_after_the_check_is_not_what_is_restored(kit, monkeyp
     (kit / "state" / "devices.json").write_text('[{"id": "now"}]\n')
     real = backup.verify
 
-    def verify_then_swap(path):
-        m = real(path)
+    def verify_then_swap(path, **kw):
+        m = real(path, **kw)
         good.write_bytes(bad.read_bytes())          # the folder's owner swaps the file once it was checked
         return m
     monkeypatch.setattr(backup, "verify", verify_then_swap)
@@ -563,6 +564,9 @@ ATTRIBUTES = {
     # backup_io: the wrapper; each is a descriptor-anchored call, a stream helper or a re-exported class or constant
     "bio": {"BadZip", "BytesIO", "DAMAGED", "DIRTYPE", "Element", "REGTYPE", "RESTORE_ERRORS", "SqliteError",
             "StatResult", "SubElement", "TarError", "TarInfo", "ZIP_DEFLATED", "ZipInfo", "ask_hidden", "chmod_folder",
+            # a zip restore keeps this Hub's audit spools (read and written back by descriptor) and says when it
+            # could not keep an active break-glass
+            "read_dir_files", "carry_dir_files", "break_glass_dropped",
             "close", "copy_in", "copy_stream", "create_excl", "decrypt_file", "dup_rewound", "encrypt_file",
             "enterprise_dump", "enterprise_dump_manifest_bytes", "enterprise_dump_manifest_element",
             "enterprise_restore", "enterprise_restore_next_step", "enterprise_restore_unfinished", "env", "exists", "extract_member", "fchmod", "fchown", "fdopen", "fds_on",

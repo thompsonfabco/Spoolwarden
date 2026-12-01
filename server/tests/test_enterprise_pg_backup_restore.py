@@ -631,8 +631,8 @@ def test_f100_cli_restore_uses_pinned_copy_not_mutated_source(kit_env, tmp_path,
 
     real_verify = backup.verify
 
-    def swap_after_verify(path):
-        m = real_verify(path)
+    def swap_after_verify(path, **kw):
+        m = real_verify(path, **kw)
         good.write_bytes(bad.read_bytes())
         return m
 

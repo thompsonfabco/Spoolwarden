@@ -2623,20 +2623,31 @@ def _refuse_no_admin_left(marker_path: Path, work_dir: Path, dump_sha256: str, *
 def last_admin_refusal(dump_path: Path, *, conninfo_str: str | None = None) -> str:
     """For a caller that must decide before it changes anything else (the zip restore swaps files first): why a
     same-host restore of `dump_path` would be refused by the last-administrator rule, "" when it would not. Reads
-    the live state and the dump only (scratch beside the dump, removed again)."""
-    t_conninfo = conninfo_str if conninfo_str is not None else _build_conninfo_for_role("owner")[0]
-    scratch = Path(tempfile.mkdtemp(prefix=".last-admin-", dir=str(Path(dump_path).parent)))
+    the live state and the dump only (scratch beside the dump, removed again).
+    A check that cannot decide raises, after recording the refusal as a security event (the caller refuses).
+    """
     try:
-        live_xml = scratch / "live.xml"
-        _capture_live_state(t_conninfo, live_xml)
-        live = _read_live_state(live_xml)
-        pg_restore_bin = find_pg_binary("pg_restore")
-        list_path, tables = _prepare_restore_load(pg_restore_bin, Path(dump_path), scratch)
-        left = _accounts_after_never_wider(_dump_accounts(pg_restore_bin, Path(dump_path), list_path, tables), live,
-                                           allow_wider=False)
-        return _NO_ADMIN_LEFT_ZIP if _takes_admin_sign_in_to_zero(live, left) else ""
-    finally:
-        _remove_work_dir(scratch)
+        t_conninfo = conninfo_str if conninfo_str is not None else _build_conninfo_for_role("owner")[0]
+        scratch = Path(tempfile.mkdtemp(prefix=".last-admin-", dir=str(Path(dump_path).parent)))
+        try:
+            live_xml = scratch / "live.xml"
+            _capture_live_state(t_conninfo, live_xml)
+            live = _read_live_state(live_xml)
+            pg_restore_bin = find_pg_binary("pg_restore")
+            list_path, tables = _prepare_restore_load(pg_restore_bin, Path(dump_path), scratch)
+            left = _accounts_after_never_wider(_dump_accounts(pg_restore_bin, Path(dump_path), list_path, tables),
+                                               live, allow_wider=False)
+            return _NO_ADMIN_LEFT_ZIP if _takes_admin_sign_in_to_zero(live, left) else ""
+        finally:
+            _remove_work_dir(scratch)
+    except Exception as exc:
+        try:
+            sha = _sha256_file(Path(dump_path))
+        except OSError:
+            sha = ""
+        _record_refused_restore(f"the backup's database could not be checked against this Hub first "
+                                f"({type(exc).__name__}); nothing was changed", sha)
+        raise
 
 
 def _execute_steps_2_to_5(

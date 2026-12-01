@@ -71,6 +71,17 @@ KEY_FILES = re.compile(
 )
 EXCLUDE_GLOB = {"var/lib/filament-kit": (re.compile(r"profiles/builds/[^/]+\.tmp(/.*)?"),),
                 "etc/filament-kit": (KEY_FILES,)}
+# This Hub's host-bound files in etc/filament-kit: a zip restore keeps the live copies and brings a backup's back only
+# with `with_host_files` (moving to a new host). The Enterprise ones always; the base install's (its certificate, the
+# setup code, trusted computers and lockout) when Enterprise is on here or in the backup, so a restore with Enterprise
+# off on both sides is as it was. enterprise/db, network-lkg.xml, break-glass.xml and the audit spools are in no
+# backup (EXCLUDE) and are kept too.
+HOST_FILES = ("enterprise/database.xml", "enterprise/csr_key.pem", "enterprise/acme_csr_key.pem",
+              "enterprise/mtls_ca.pem", "enterprise/network-lkg.xml", "enterprise/break-glass.xml")
+HOST_FILES_GLOB = re.compile(r"enterprise/mtls_client\.[^/]+")
+BASE_HOST_FILES = ("cert.pem", "key.pem", "setup_code", "setup_code.plain", "setup_trusted.xml", "setup_lockout.xml")
+HOST_SPOOLS = (("etc/filament-kit", "enterprise/audit-spool"), ("var/lib/filament-kit", "enterprise/audit-spool"))
+BREAK_GLASS = "enterprise/break-glass.xml"
 NAME = re.compile(r"(filament-kit-backup|spoolwarden-backup|pre-restore)-[A-Za-z0-9-]{1,63}-\d{8}-\d{4}(-\d+)?-v\d+\.\d+\.\d+\.zip(\.enc)?")
 DAILY = re.compile(r"\d{4}-\d{2}-\d{2}\.tar\.gz(\.enc)?")
 PASSWORD_FILE = "backup_password"
@@ -226,6 +237,24 @@ def _excluded(root: str, rel: str) -> bool:
     if any(rel == p or rel.startswith(p + "/") for p in EXCLUDE.get(root, ())):
         return True
     return any(rx.fullmatch(rel) for rx in EXCLUDE_GLOB.get(root, ()))
+
+
+def _host_bound(root: str, rel: str, base_too: bool) -> bool:
+    """`rel` below `root` is one of this Hub's host-bound files (HOST_FILES; BASE_HOST_FILES when `base_too`)."""
+    if root != "etc/filament-kit":
+        return False
+    return rel in HOST_FILES or bool(HOST_FILES_GLOB.fullmatch(rel)) or (base_too and rel in BASE_HOST_FILES)
+
+
+def _base_host_files_kept(m_modules: Iterable[str]) -> bool:
+    """The base install's host-bound files are kept when Enterprise is on here or in the backup (fail closed: settings
+    that cannot be read count as on)."""
+    if "enterprise" in m_modules:
+        return True
+    try:
+        return "enterprise" in _modules_here()
+    except Exception:  # noqa: BLE001 - unreadable settings: keep this Hub's files
+        return True
 
 
 def _octal(mode: int) -> str:
@@ -858,6 +887,10 @@ class Manifest:
     def files(self) -> list[Item]:
         return [i for i in self.items if i.kind == "file"]
 
+    def etc_files(self) -> list[str]:
+        """Every file the restore writes under /etc/filament-kit, by name (the pin lists them)."""
+        return sorted(i.path for i in self.files if i.root == "etc/filament-kit")
+
     def summary(self) -> dict:
         return {"kit": self.kit, "host": self.host, "created": self.created, "modules": self.modules,
                 "files": len(self.files), "spoolman": self.spoolman is not None,
@@ -897,19 +930,20 @@ def _size(text: str | None) -> int:
 DAMAGED = bio.DAMAGED     # what a damaged or crafted zip may raise: each one is a BackupError (F-112)
 
 
-def verify(path: Path) -> Manifest:
+def verify(path: Path, *, with_host_files: bool = False) -> Manifest:
     """Read and check a backup zip: its manifest, that it lists exactly what the zip holds, and every hash. Anything
     damaged is a BackupError. The EXCLUDE names (written by an older kit, or crafted) are left out of the manifest's
-    items, so no restore puts one back (F-099)."""
+    items, so no restore puts one back (F-099); so are this Hub's host-bound files (_host_bound) unless
+    `with_host_files`."""
     try:
-        return _verify(path)
+        return _verify(path, with_host_files=with_host_files)
     except BackupError:
         raise
     except DAMAGED as e:
         raise BackupError(f"the backup is damaged ({type(e).__name__})") from None
 
 
-def _verify(path: Path) -> Manifest:
+def _verify(path: Path, *, with_host_files: bool = False) -> Manifest:
     names = {r for r, _ in roots()}
     try:
         zf = bio.open_zip(path)
@@ -939,6 +973,7 @@ def _verify(path: Path) -> Manifest:
                                      if e.get("name") in modules.MODULES}),
                      units={e.get("name"): (e.get("enabled") or "")[:40] for e in root.iterfind("units/unit")
                             if re.fullmatch(r"[A-Za-z0-9@._-]{1,100}", e.get("name") or "")})
+        base_too = _base_host_files_kept(m.modules)
         expected = {"manifest.xml"}
         seen_paths = set()
         for e in root.iterfind("files/*"):
@@ -959,8 +994,8 @@ def _verify(path: Path) -> Manifest:
                 if not re.fullmatch(r"[0-9a-f]{64}", item.sha256) or item.size < 0:
                     raise BackupError("the manifest has a bad hash or size")
                 expected |= {f"files/{item.root}/{rel}"}
-            if rel and _excluded(item.root, rel):
-                m.left_out.append(f"{item.root}/{rel}")         # in the zip, never restored
+            if rel and (_excluded(item.root, rel) or (not with_host_files and _host_bound(item.root, rel, base_too))):
+                m.left_out.append(f"{item.root}/{rel}")         # in the zip, never restored (or kept from this Hub)
                 continue
             m.items.append(item)
         sp = root.find("spoolman")
@@ -1299,6 +1334,56 @@ def _carry_enterprise_db(kept: dict[str, bytes]) -> None:
         log.error("restore: could not put the Enterprise database credentials back (%s)", e)
 
 
+class _HostFiles(NamedTuple):
+    files: dict[tuple[str, str], bytes]               # (root, path) -> this Hub's bytes
+    spools: dict[tuple[str, str], dict[str, bytes]]   # (root, spool folder) -> its files
+
+
+def _host_files_bytes(base_too: bool) -> _HostFiles:
+    """This Hub's host-bound files and audit spools as they are now, read after the services stopped. A file or spool
+    that is there but cannot be read raises OSError: the restore stops before it swaps anything (fail closed)."""
+    here = dict(roots())
+    etc = here["etc/filament-kit"]
+    names = list(HOST_FILES) + (list(BASE_HOST_FILES) if base_too else [])
+    names += [f"enterprise/{n}" for n, _st in bio.list_regular(etc / "enterprise")
+              if HOST_FILES_GLOB.fullmatch(f"enterprise/{n}")]
+    files: dict[tuple[str, str], bytes] = {}
+    for rel in names:
+        path = etc / rel
+        if bio.lstat(path) is None:
+            continue
+        files[("etc/filament-kit", rel)] = bio.read_nofollow(path, max_bytes=16 * 2**20)
+    spools = {(root, rel): bio.read_dir_files(here[root] / rel) for root, rel in HOST_SPOOLS if root in here}
+    return _HostFiles(files, spools)
+
+
+def _carry_host_files(m: Manifest, kept: _HostFiles) -> bool:
+    """Put this Hub's host-bound files and audit spools back after the folder swap. A file the backup brought (only
+    with `with_host_files`) stays the backup's; a spool keeps every file of this Hub's, beside any the restored folder
+    has. False when one could not be put back (the earlier folders are kept then); an active break-glass that could not
+    be put back is a security event, never silent."""
+    here = dict(roots())
+    restored = {(i.root, i.path) for i in m.files}
+    ok = True
+    for (root, rel), data in sorted(kept.files.items()):
+        if (root, rel) in restored:
+            continue
+        try:
+            bio.write_atomic(here[root] / rel, data, 0o600)
+        except OSError as e:
+            ok = False
+            log.error("restore: could not put this Hub's %s back (%s)", rel, e)
+            if rel == BREAK_GLASS:
+                bio.break_glass_dropped(type(e).__name__)
+    for (root, rel), files in sorted(kept.spools.items()):
+        try:
+            bio.carry_dir_files(here[root] / rel, files)
+        except OSError as e:
+            ok = False
+            log.error("restore: could not put the audit spool %s/%s back (%s)", root, rel, e)
+    return ok
+
+
 def _revoke_sessions() -> None:
     """Ensure no enterprise session or seal survives a restore (F-002, F-040): legacy XML files are removed, and on a
     Hub with an Enterprise database every PostgreSQL session and seal is ended. A dump excludes them (`backup=
@@ -1405,9 +1490,11 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
             run: Callable[[list[str]], int] | None = None, out=print,
             step: Callable[[str], None] | None = None,
             password: str | None = None, password_file: Path | None = None,
-            actor: str = "hub") -> int:
+            actor: str = "hub", with_host_files: bool = False) -> int:
     """Bring this machine to the state in the backup. 0 when the data is back and the apply worked. `step(sentence)` is
-    told when each of the restore_steps() steps starts (steps.py). 1 while the demo is on: nothing is restored."""
+    told when each of the restore_steps() steps starts (steps.py). 1 while the demo is on: nothing is restored.
+    This Hub's host-bound files and audit spools are kept (_host_bound, HOST_SPOOLS); `with_host_files` brings the
+    backup's host-bound files back instead (moving to a new host; the caller checks who may)."""
     if demo.is_on():
         out(f"Error: {demo.NOT_IN_DEMO}")
         return 1
@@ -1436,19 +1523,23 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 out(f"Error: {e}")
                 return 1
         try:
-            m = verify(work_zip)
+            m = verify(work_zip, with_host_files=with_host_files)
         except BackupError as e:
             out(f"error: {e}. Nothing was changed.")
             return 1
-        why = refusal(m) or bio.enterprise_restore_unfinished("enterprise" in _modules_here())
+        why = refusal(m) or bio.enterprise_restore_unfinished("enterprise" in _modules_here(),
+                                                              has_dump=m.enterprise_db is not None)
         if not why and m.enterprise_db is not None and "enterprise" in _modules_here():
-            # the last-administrator rule is decided before any file is swapped in (the database step comes last)
+            # the last-administrator rule is decided before any file is swapped in (the database step comes last);
+            # a check that cannot decide is a refusal (fail closed): nothing is swapped in
             try:
                 with bio.open_zip(work_zip) as zf:
                     bio.extract_member(zf, "enterprise/spoolwarden.dump", dec_dir / "check.dump")
                 why = bio.enterprise_restore(dec_dir / "check.dump", check_only=True)
-            except Exception as e:  # noqa: BLE001 - undecided here: the database step decides, before it changes it
+            except Exception as e:  # noqa: BLE001 - undecided: refused
                 log.warning("restore: the Enterprise database could not be checked first (%s)", type(e).__name__)
+                why = (f"this backup's Enterprise database could not be checked against this Hub first "
+                       f"({type(e).__name__})")
         if why:
             out(f"error: {why}. Nothing was changed.")
             return 1
@@ -1465,7 +1556,11 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         if m.left_out:
             out(f"Left out ({len(m.left_out)}): files a backup never brings back, such as a backup password or the "
                 "enterprise master key (sudo spoolwarden enterprise key-import moves that one).")
-        out("The Hub restarts, and afterwards the setup code is the one from the backup.")
+        base_kept = _base_host_files_kept(m.modules) and not with_host_files
+        if base_kept:
+            out("The Hub restarts and keeps its own setup code, certificate and database connection.")
+        else:
+            out("The Hub restarts, and afterwards the setup code is the one from the backup.")
         if not yes:
             try:
                 said = ask("Type restore to go on: ")
@@ -1494,6 +1589,16 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         kept_key_mode = _key_mode_bytes()       # nor changes where the key is kept (the switch is in no backup)
         kept_root_mfa = _root_mfa_bytes()       # nor loses the root helper's own MFA key and seeds (in no backup)
         kept_enterprise_db = _enterprise_db_files()   # nor loses per-unit remote DB credentials (in no backup)
+        try:                                    # nor its host-bound files, network-lkg.xml, break-glass and spools
+            kept_host = _host_files_bytes(_base_host_files_kept(m.modules))
+        except OSError as e:
+            if _has_data() and run([WRAPPER, "modules", "apply", "--no-pair"]) == 0:      # it was stopped above
+                out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed and "
+                    "the Hub is running again.")
+            else:
+                out(f"error: this Hub's own files could not be read ({type(e).__name__}); nothing was changed. "
+                    "Start Spoolwarden again with: sudo spoolwarden features apply")
+            return 1
         last_event = _last_event_id()       # the ids this Hub has given: the restored store must go on above them
         here = dict(roots())
         folders = {}            # each root folder's owner and mode on this install: the restored one keeps them
@@ -1550,6 +1655,7 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
         _carry_key_mode(kept_key_mode)
         _carry_root_mfa(kept_root_mfa)
         _carry_enterprise_db(kept_enterprise_db)
+        host_carried = _carry_host_files(m, kept_host)
         _revoke_sessions()
         if ent_dump is None:                # before the services start: to the SIEM that was set before
             _audit_restore(audit_before)
@@ -1563,7 +1669,10 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 write_password(opened_with)
             except (OSError, ValueError) as e:
                 log.warning("restore: could not save backup password (%s)", e)
-        if other_host:
+        if other_host and base_kept:        # this Hub's own certificate stayed
+            out(f"The backup is from {m.host}, this machine is {host()}: pair the phones and Slicer Sync again (Devices "
+                "on the Hub page). Tag Readers set up for this Hub must be set up again.")
+        elif other_host:
             for n in ("cert.pem", "key.pem"):
                 bio.unlink(config.paths().etc / n)
             out(f"The backup is from {m.host}, this machine is {host()}: the Hub gets a new certificate. Pair the phones "
@@ -1621,6 +1730,10 @@ def restore(zip_path: Path, *, yes: bool = False, ask: Callable[[str], str] = in
                 run(["systemctl", "try-restart", *services])
         if rc != 0:
             out("error: the data is back, but setting up the features failed. Finish with: sudo spoolwarden features apply"
+                + "".join(f"\n  the earlier {t} is in {o}" for t, o in swapped if o is not None))
+            return 1
+        if not host_carried:                # the earlier folders hold what could not be put back: they are kept
+            out("error: the data is back, but some of this Hub's own files or audit spools could not be put back"
                 + "".join(f"\n  the earlier {t} is in {o}" for t, o in swapped if o is not None))
             return 1
         for _target, old in swapped:
