@@ -1996,6 +1996,7 @@ def _auth_endpoints(page) -> list[tuple]:
         _principal_from_session_dict,
         _store_error_json,
         db_unavailable_reply,
+        trusted_proxy_nets,
     )
 
     def guard_auth(fn, *, check_origin: bool = False, sign_in: bool = False, page_route: bool = False):
@@ -2014,6 +2015,7 @@ def _auth_endpoints(page) -> list[tuple]:
                                 {"error": "forbidden", "message": "the web unit's token is for the web unit's routes only"},
                                 403,
                             )
+                await anyio.to_thread.run_sync(trusted_proxy_nets)     # any reread off the event loop
                 if not page._lan(request):
                     return JSONResponse({"error": HOME_ONLY}, 403)
                 if not page._host_ok(request):
@@ -3626,8 +3628,9 @@ def auth_routes(page) -> list[Route]:
 
     async def _scim_gate(request: Request):
         from ..enterprise.auth.helper_client import HelperRefused
-        from ..setup_page import BAD_HOST, HOME_ONLY, _store_error_json
+        from ..setup_page import BAD_HOST, HOME_ONLY, _store_error_json, trusted_proxy_nets
         try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
             if not page._lan(request):
                 return JSONResponse({"detail": HOME_ONLY}, 403)
             if not page._host_ok(request):
