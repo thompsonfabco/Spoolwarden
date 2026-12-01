@@ -329,7 +329,7 @@ def test_single_use_races_pkce_pending_proof_saml_oidc_recovery(pg_store: Any, p
                     _ConnTx(cur),
                     code_hash=fed_code_h,
                     verifier_s256=challenge,
-                    redirect_uri=None,
+                    redirect_uri="spoolwarden://auth/callback",      # the code's own: the exchange requires it
                     token_hash=_sha256(f"f-tok-{idx}"),
                     client_ip=None,
                     user_agent="",

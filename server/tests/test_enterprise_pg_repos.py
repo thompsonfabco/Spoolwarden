@@ -744,7 +744,7 @@ def test_pkce_helper_required_and_real_auth_method(pg_store: Any) -> None:
             tx,
             code_hash=fed_code_hash,
             verifier_s256=challenge,
-            redirect_uri=None,
+            redirect_uri="spoolwarden://auth/callback",      # the code's own: the exchange requires it
             token_hash=_sha256("tok-fed-pkce-minted"),
             client_ip="10.0.0.1",
             user_agent="android",
