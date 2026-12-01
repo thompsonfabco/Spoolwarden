@@ -5404,6 +5404,8 @@
   "ent_db_check_restore_incomplete_fix": "Wiederherstellung abschließen oder abbrechen: sudo {command} enterprise db restore --resume (oder --abandon)",
   "ent_db_check_spool_backlog": "In der Enterprise-Audit-Warteschlange warten {count} Ereignisse auf die Übernahme",
   "ent_db_check_spool_backlog_fix": "Stellen Sie sicher, dass die Datenbank läuft, und führen Sie aus: sudo {command} enterprise db maintain",
+  "ent_db_check_spool_refused": "Die Enterprise-Audit-Warteschlange enthält {count} Ereignisse, die die Datenbank abgelehnt hat; sie fehlen im Audit-Protokoll",
+  "ent_db_check_spool_refused_fix": "Lesen Sie die audit.spool_broken-Ereignisse und die .refused-Dateien in den Ordnern der Audit-Warteschlange, halten Sie ihren Inhalt fest und entfernen Sie dann die Dateien",
   "ent_db_check_drill_ok": "Letzte Enterprise-Wiederherstellungsübung bestanden ({at})",
   "ent_db_check_drill_failed": "Enterprise-Wiederherstellungsübung fehlgeschlagen ({failures} in Folge; zuletzt: {reason})",
   "ent_db_check_drill_failed_fix": "Übung ausführen, um den Fehler zu prüfen: sudo {command} enterprise db drill",

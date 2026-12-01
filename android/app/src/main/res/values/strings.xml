@@ -6853,6 +6853,9 @@
     <!-- 1=count -->
     <string name="ent_db_check_spool_backlog">Enterprise audit spool has %1$d events waiting to drain</string>
     <string name="ent_db_check_spool_backlog_fix">Ensure the database is running and run: sudo spoolwarden enterprise db maintain</string>
+    <!-- 1=count -->
+    <string name="ent_db_check_spool_refused">Enterprise audit spool holds %1$d events the database refused; they are not in the audit trail</string>
+    <string name="ent_db_check_spool_refused_fix">Read the audit.spool_broken events and the .refused files in the audit spool folders, record what they hold, then remove the files</string>
     <!-- 1=at -->
     <string name="ent_db_check_drill_ok">Last Enterprise restore drill passed (%1$s)</string>
     <!-- 1=failures 2=reason -->

@@ -204,6 +204,10 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
         backlog = int(audit_spool.backlog_count(source="all"))
     except OSError:
         backlog = int(summary.get("spool_backlog", 0) or 0)
+    try:
+        refused = int(audit_spool.refused_count(source="all"))
+    except OSError:
+        refused = int(summary.get("spool_refused", 0) or 0)
 
     cluster_doc: dict[str, Any] | None = None
     if cinfo is not None:
@@ -224,6 +228,7 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
         "cluster": cluster_doc,
         "break_glass": bg_active,
         "spool_backlog": backlog,
+        "spool_refused": refused,
     }
     output.emit(doc)
 
@@ -244,6 +249,8 @@ def _cmd_db_status(*, err_line: Callable[[str], None]) -> int:
         )
     output.out(f"Break-glass override: {'active' if bg_active else 'off'}")
     output.out(f"Audit spool backlog: {backlog}")
+    if refused:
+        output.out(f"Audit spool files the database refused (not in the trail): {refused}")
     if summary.get("restore_incomplete"):
         output.out("Restore: incomplete (run sudo spoolwarden enterprise db restore --resume or --abandon)")
     if summary.get("last_drill"):

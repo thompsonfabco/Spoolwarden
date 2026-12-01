@@ -4973,6 +4973,8 @@ window.SW_TEXT = Object.freeze({
   "ent_db_check_restore_incomplete_fix": "Finish or abandon the restore: sudo spoolwarden enterprise db restore --resume (or --abandon)",
   "ent_db_check_spool_backlog": "Enterprise audit spool has {count} events waiting to drain",
   "ent_db_check_spool_backlog_fix": "Ensure the database is running and run: sudo spoolwarden enterprise db maintain",
+  "ent_db_check_spool_refused": "Enterprise audit spool holds {count} events the database refused; they are not in the audit trail",
+  "ent_db_check_spool_refused_fix": "Read the audit.spool_broken events and the .refused files in the audit spool folders, record what they hold, then remove the files",
   "ent_db_check_drill_ok": "Last Enterprise restore drill passed ({at})",
   "ent_db_check_drill_failed": "Enterprise restore drill failed ({failures} in a row; last: {reason})",
   "ent_db_check_drill_failed_fix": "Run a drill to inspect the failure: sudo spoolwarden enterprise db drill",

@@ -255,6 +255,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
     restore_step = _restore_pending_file_step()
     bg_active = break_glass.is_active()
     backlog = audit_spool.backlog_count(source="all")
+    refused = audit_spool.refused_count(source="all")
     last_drill = _last_drill_safe()
     req_ver, _ = _schema_requirement_safe()
 
@@ -352,6 +353,7 @@ def _collect_health_snapshot() -> dict[str, Any]:
         "schema_new": schema_new,
         "unreachable_since": unreachable_since,
         "spool_backlog": backlog,
+        "spool_refused": refused,
         "last_drill": last_drill,
         "disk_percent": disk_percent,
         "bloat_percent": bloat_percent,
@@ -499,6 +501,22 @@ def _row_from_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
             "key": CHECK_KEY,
         }
 
+    if snap.get("spool_refused", 0) > 0:
+        return {
+            "state": "warn",
+            "text": catalogue_text(
+                "ent_db_check_spool_refused",
+                "Enterprise audit spool holds {count} events the database refused; they are not in the audit trail",
+                count=str(snap["spool_refused"]),
+            ),
+            "fix": catalogue_text(
+                "ent_db_check_spool_refused_fix",
+                "Read the audit.spool_broken events and the .refused files in the audit spool folders, record what "
+                "they hold, then remove the files",
+            ),
+            "key": CHECK_KEY,
+        }
+
     if snap["spool_backlog"] > 0:
         return {
             "state": "warn",
@@ -576,6 +594,7 @@ def db_panel_summary() -> dict[str, Any]:
         "pool_max": snap["pool_max"],
         "last_drill": drill_dict,
         "spool_backlog": snap["spool_backlog"],
+        "spool_refused": snap.get("spool_refused", 0),
         "restore_incomplete": snap["restore_incomplete"],
         "break_glass": snap["break_glass"],
     }

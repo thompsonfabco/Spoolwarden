@@ -5692,6 +5692,8 @@
   "ent_db_check_restore_incomplete_fix": "Завершите или отмените восстановление: sudo {command} enterprise db restore --resume (или --abandon)",
   "ent_db_check_spool_backlog": "В буфере аудита Enterprise ожидают записи события: {count}",
   "ent_db_check_spool_backlog_fix": "Убедитесь, что база данных запущена, и выполните: sudo {command} enterprise db maintain",
+  "ent_db_check_spool_refused": "В буфере аудита Enterprise есть события, которые база данных отклонила: {count}; их нет в журнале аудита",
+  "ent_db_check_spool_refused_fix": "Прочитайте события audit.spool_broken и файлы .refused в папках буфера аудита, зафиксируйте их содержимое, затем удалите файлы",
   "ent_db_check_drill_ok": "Последняя проверка восстановления Enterprise пройдена ({at})",
   "ent_db_check_drill_failed": "Проверка восстановления Enterprise не удалась ({failures} подряд; последняя: {reason})",
   "ent_db_check_drill_failed_fix": "Запустите проверку, чтобы изучить ошибку: sudo {command} enterprise db drill",

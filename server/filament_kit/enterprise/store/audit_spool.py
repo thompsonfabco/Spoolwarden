@@ -798,6 +798,21 @@ def backlog_count(*, source: Literal["root", "service", "all"] = "all") -> int:
     return len(_list_spool_files(spool_dir(source)))
 
 
+def refused_count(*, source: Literal["root", "service", "all"] = "all") -> int:
+    """Return the count of spool files the store refused for good, set aside as `<name>.refused` for `source`: events
+    that never reached the trail, kept for the operator (Checks names them)."""
+    if source == "all":
+        return refused_count(source="root") + refused_count(source="service")
+    if source not in _VALID_SOURCES:
+        raise ValueError(f"unknown spool source: {source!r}")
+    directory = spool_dir(source)
+    try:
+        names = safe_fs.listdir(directory) if safe_fs.supported() else os.listdir(directory)
+    except (FileNotFoundError, PermissionError, OSError):
+        return 0
+    return sum(1 for n in names if n.endswith(REFUSED_SUFFIX))
+
+
 def _mark_service_drain_due() -> None:
     global _service_drain_due
     _service_drain_due = True
