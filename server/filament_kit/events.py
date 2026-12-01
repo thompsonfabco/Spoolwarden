@@ -1502,6 +1502,23 @@ class PgEventStore:
                     ev["undo"] = {"possible": False, "why_not": "changed_since"}
         return evs
 
+    def undo_window(self, event_id: int) -> tuple[dict | None, list[dict], bool]:
+        """What an undo of `event_id` is checked against (`undo.undo_event`): the event, read by its id, and the changes
+        of undoable kinds from it on (an undo is one of them), at most READ_ROWS_MAX rows; True when the read stopped
+        there, so a change past them may have overtaken it (the undo is then refused, `changed_since`)."""
+        from . import audit_read, undo
+        from .enterprise.store.repos import events as events_repo
+
+        eid = int(event_id)
+        st = self._store()
+        with self._open_feed(st, None, consistency="fresh") as tx:
+            rec = events_repo.get_by_id(tx, eid)
+        if rec is None or audit_read.is_hidden_record(rec):
+            return None, [], False
+        later = self._events_after(eid - 1, tuple(sorted(undo.UNDOABLE_KINDS)), first=READ_ROWS_MAX,
+                                   rows=READ_ROWS_MAX)
+        return _record_to_event_dict(rec), later, len(later) >= READ_ROWS_MAX
+
     def get(self, event_id: int, *, audit=None) -> dict | None:
         from . import audit_read
         from .enterprise.store.repos import events as events_repo
