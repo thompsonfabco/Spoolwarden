@@ -721,7 +721,25 @@ def _drain_service_spool() -> int:
         return 0
 
 
+def _check_admin_sign_in_at_start() -> None:
+    """At service start, the state check behind `enterprise.admin_login_lost` (also run by every maintenance pass):
+    the accounts are the helper role's, so the kit server asks the root helper (op `enterprise_admin_sign_in_check`).
+    Never raises: the next maintenance pass checks again."""
+    if demo.is_on():
+        return
+    try:
+        if _root():
+            users.check_admin_sign_in("service_start")
+        else:
+            from .auth import helper_client
+
+            helper_client.call("enterprise_admin_sign_in_check")
+    except Exception as exc:  # noqa: BLE001
+        log.warning("The administrator sign-in check at start could not run: %s", exc)
+
+
 def _loop(interval_s: float) -> None:
+    _check_admin_sign_in_at_start()
     while not _STOP_EVENT.is_set():
         try:
             run_once()

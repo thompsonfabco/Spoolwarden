@@ -438,6 +438,7 @@ _SCHEMAS: dict[str, dict] = {
     "enterprise_approver_check": {**_USER_REF, "token": _n_raw(512), "recheck": _n_flag,
                                   "approved_at": _n_number, "approval": _n_raw(128)},
     "enterprise_sso_status": {},
+    "enterprise_admin_sign_in_check": {},
     "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
                                 "changes": _n_list(_n_obj, 500), "grant_ref": _n_raw(256)},
     "enterprise_sessions_revoke_all": {},
@@ -5710,6 +5711,16 @@ def _enterprise_sso_status(req: dict) -> dict:
     return {"scim_token_set": bool(token_hash)}
 
 
+def _enterprise_admin_sign_in_check(req: dict) -> dict:
+    """The kit server's start: the state check behind `enterprise.admin_login_lost` (`users.check_admin_sign_in`),
+    which reads every account and so is the helper role's. Answers nothing about the accounts; the Checks row and
+    the alert say what it found."""
+    from .enterprise import users as ent_users
+
+    ent_users.check_admin_sign_in("service_start")
+    return {}
+
+
 def _enterprise_sessions_revoke_all(req: dict) -> dict:
     """The Hub page's "revoke all sessions": every seal and every session, with the wildcard revocation note, in
     one helper transaction (deleting every session is the helper's, design 4.2)."""
@@ -5752,6 +5763,7 @@ OPS = {"check": _check, "key_set": _key_set, "key_remove": _key_remove, "passphr
        "enterprise_scim_op": _enterprise_scim_op,
        "enterprise_approver_check": _enterprise_approver_check,
        "enterprise_sso_status": _enterprise_sso_status,
+       "enterprise_admin_sign_in_check": _enterprise_admin_sign_in_check,
        "enterprise_ldap_sync_op": _enterprise_ldap_sync_op,
        "enterprise_sessions_revoke_all": _enterprise_sessions_revoke_all,
        "cert_info": _cert_info, "cert_renew_self": _cert_renew_self, "cert_csr": _cert_csr,
@@ -5774,6 +5786,7 @@ NO_CODE_OPS = ("trust_status",                    # it answers only about the to
                "enterprise_scim_op",              # SCIM bearer-token authenticated user provisioning
                "enterprise_approver_check",       # one boolean: is this account an active administrator (F-069)
                "enterprise_sso_status",           # one boolean: is a SCIM token set (asked on every SSO page load)
+               "enterprise_admin_sign_in_check",  # the kit server's start: the admin sign-in state check, no answer
                "acme_csr", "acme_install")        # scheduled ACME renewal: only a cert for root's own pending key
 # the ones of the base install; every other one is Enterprise's and is refused while the module is off
 BASE_NO_CODE_OPS = ("trust_status", "backup_last")
