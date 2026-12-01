@@ -124,8 +124,8 @@ $$;
 --   'manager'         manager-level reads of other accounts' rows: manager_min_aal;
 --   'auditor'         auditor-level reads: auditor_min_aal;
 --   'admin'           administrator-level reads: admin_min_aal;
---   'manage'          writes that change another account: admin_min_aal when p_target_admin (the target's role is
---                     administrator-class), manager_min_aal otherwise;
+--   'manage'          writes that change another account: admin_min_aal whatever p_target_admin says, as every
+--                     such write needs RW on enterprise.users, an administrator-class function;
 --   'admin_function'  writes that need RW on an administrator-class function: admin_min_aal.
 -- Who is measured: a user by its session's aal, except an LDAP session while step_up.directory_exempt is on, which
 -- meets every floor (an LDAP password session is aal 1 and cannot step up). A service account is exempt while
@@ -170,7 +170,7 @@ BEGIN
     WHEN 'auditor' THEN d.auditor_min_aal
     WHEN 'admin' THEN d.admin_min_aal
     WHEN 'admin_function' THEN d.admin_min_aal
-    WHEN 'manage' THEN CASE WHEN coalesce(p_target_admin, true) THEN d.admin_min_aal ELSE d.manager_min_aal END
+    WHEN 'manage' THEN d.admin_min_aal
   END, 1::smallint);
 
   IF p[2] = 'service_account' THEN
@@ -204,8 +204,9 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE
     WHEN p IS NULL OR p[9] = '1' THEN false
     WHEN p[2] = 'setup_code' THEN p[8] = '1'
-    -- the built-in administrator role, never admin-class alone: a custom role reads through its manager scopes
-    WHEN p[2] IN ('user', 'service_account') THEN
+    -- the built-in administrator role, never admin-class alone: a custom role reads through its manager scopes. A
+    -- service account is never administrator level, whatever role it holds.
+    WHEN p[2] = 'user' THEN
       p[4] = 'administrator'
       AND EXISTS (SELECT 1 FROM policy.role r WHERE r.id = p[4] AND r.builtin)
       AND ctx._floor_ok_p(p, 'admin', false)
@@ -320,9 +321,9 @@ $$;
 
 -- The public checks verify the context once (ctx._get) and pass it to the internal helpers above.
 
--- A restricted context holds no function; a write (level 2) on an administrator-class function (enterprise.*,
--- system.*, devices.paired, and their sections) needs the administrator floor (ctx._floor_ok_p); other functions
--- have none.
+-- A restricted context holds no function; p_fn must name a row of policy.function (a section is not a function); a
+-- write (level 2) on an administrator-class function (enterprise.*, system.*, devices.paired, and their sections)
+-- needs the administrator floor (ctx._floor_ok_p); other functions have none.
 CREATE FUNCTION ctx.has(p_fn text, p_level smallint) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
@@ -330,6 +331,7 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT coalesce(
     c.p IS NOT NULL
     AND c.p[9] <> '1'
+    AND EXISTS (SELECT 1 FROM policy.function f WHERE f.name = p_fn)
     AND ctx._has_p(c.p, p_fn, p_level)
     AND (p_level < 2
          OR NOT (split_part(p_fn, '.', 1) IN ('enterprise', 'system') OR p_fn IN ('devices', 'devices.paired'))
@@ -425,9 +427,10 @@ $$;
 
 -- Never for the caller's own account (ctx._own_account_p: a user's own, a service account key's owner; whatever its
 -- role, the built-in administrator included) nor for a restricted context. Otherwise true for the built-in
--- administrator (ctx._is_admin_p), or when the caller holds p_fn RW at the floor for writes on another account
--- (ctx._floor_ok_p 'manage', by the target's class), the target's role is a subset of the caller's, and the target does
--- not hold the built-in administrator role.
+-- administrator (ctx._is_admin_p), or when a user context (never a service account's key or a device) holds p_fn RW at
+-- the floor for writes on another account (ctx._floor_ok_p 'manage': admin_min_aal), the target's role is a subset of
+-- the caller's, and the target does not hold the built-in administrator role. A key is exempt from the floors, so it
+-- never administers accounts; its manager-level reads stay.
 CREATE FUNCTION ctx._may_manage_p(p text[], p_user_id text, p_fn text) RETURNS boolean
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp AS $$
@@ -435,7 +438,7 @@ SET search_path = pg_catalog, pg_temp AS $$
     WHEN p IS NULL OR p[9] = '1' OR p_user_id IS NULL THEN false
     WHEN p_user_id = ctx._own_account_p(p) THEN false
     WHEN ctx._is_admin_p(p) THEN true
-    WHEN p[2] NOT IN ('user', 'service_account') OR p_fn IS NULL THEN false
+    WHEN p[2] <> 'user' OR p_fn IS NULL THEN false
     ELSE coalesce((
       SELECT u.role_id <> 'administrator'
              AND ctx._has_p(p, p_fn, 2::smallint)
@@ -461,10 +464,11 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT ctx._may_manage_p(ctx._get(), p_user_id, p_fn)
 $$;
 
--- Whether this context may disable service account p_id: the built-in administrator; or a holder of enterprise.users
--- RW whose role covers the key's role, at the floor for writes on another account by the key's role's class
--- (ctx._floor_ok_p 'manage', the per-target floors of ctx.may_manage), unless the key is an ownerless command-line key
--- or holds the built-in administrator role (both the built-in administrator's alone).
+-- Whether this context may disable service account p_id: the built-in administrator; a user context disabling a key
+-- it owns (narrowing one's own access is never refused); or a user context holding enterprise.users RW whose role
+-- covers the key's role, at the floor for writes on another account (ctx._floor_ok_p 'manage', as ctx.may_manage),
+-- unless the key is an ownerless command-line key or holds the built-in administrator role (both the built-in
+-- administrator's alone). A key never disables a key.
 CREATE FUNCTION ctx.may_disable_service_account(p_id text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
@@ -472,13 +476,14 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE
     WHEN c.p IS NULL OR c.p[9] = '1' THEN false
     WHEN ctx._is_admin_p(c.p) THEN true
-    WHEN c.p[2] NOT IN ('user', 'service_account') THEN false
+    WHEN c.p[2] <> 'user' THEN false
     ELSE coalesce((
-      SELECT NOT (s.owner_id IS NULL AND s.created_by = 'cli')
-             AND s.role_id <> 'administrator'
-             AND ctx._has_p(c.p, 'enterprise.users', 2::smallint)
-             AND ctx._floor_ok_p(c.p, 'manage', r.admin_class)
-             AND ctx.role_is_subset(s.role_id, c.p[4])
+      SELECT (s.owner_id IS NOT NULL AND s.owner_id = nullif(c.p[3], ''))
+             OR (NOT (s.owner_id IS NULL AND s.created_by = 'cli')
+                 AND s.role_id <> 'administrator'
+                 AND ctx._has_p(c.p, 'enterprise.users', 2::smallint)
+                 AND ctx._floor_ok_p(c.p, 'manage', r.admin_class)
+                 AND ctx.role_is_subset(s.role_id, c.p[4]))
         FROM identity.service_account s
         JOIN policy.role r ON r.id = s.role_id
        WHERE s.id = p_id), false)

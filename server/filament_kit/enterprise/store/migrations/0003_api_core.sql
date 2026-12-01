@@ -1996,8 +1996,8 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  -- maintenance; the built-in administrator; or an enterprise.users RW holder whose role covers the key's role, an
-  -- ownerless command-line key excepted (ctx.may_disable_service_account)
+  -- maintenance; the built-in administrator; the key's owner; or a user holding enterprise.users RW whose role covers
+  -- the key's role, an ownerless command-line key excepted (ctx.may_disable_service_account); never a key
   IF NOT coalesce((SELECT ctx.task()) = 'maintenance' OR (SELECT ctx.may_disable_service_account(p_id)), false) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;

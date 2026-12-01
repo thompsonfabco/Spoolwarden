@@ -119,8 +119,8 @@ def test_may_manage_follows_the_rw_right_the_subset_rule_the_floors_and_never_th
     _owner, w = _world(pg_role_conn)
     svc = pg_role_conn("sw_helper_w")                        # ctx.may_manage: sw_api and the helper roles only
     q = "SELECT ctx.may_manage(%s, 'enterprise.users')"
-    # aal 1: a non-administrator-class peer it covers, nothing else (administrator-class peers need admin_min_aal 2)
-    assert [_as(svc, w["d1"], q, (w[t],))[1] for t in ("peer", "wide", "adm_peer", "boss2")] == [True, False, False, False]
+    # aal 1: nothing, as every write on another account needs admin_min_aal 2 (enterprise.users is administrator-class)
+    assert [_as(svc, w["d1"], q, (w[t],))[1] for t in ("peer", "wide", "adm_peer", "boss2")] == [False] * 4
     assert [_as(svc, w["d2"], q, (w[t],))[1] for t in ("peer", "wide", "adm_peer", "boss2")] == [True, False, True, False]
     assert _as(svc, w["d2"], "SELECT ctx.may_manage(%s, 'spools.inventory')", (w["peer"],))[1] is True
     assert _as(svc, w["d2"], "SELECT ctx.may_manage(%s, 'printers.control')", (w["peer"],))[1] is False   # no RW
@@ -179,16 +179,18 @@ def test_account_writes_follow_may_manage_and_all_sessions_stay_the_builtin_admi
     revoke = "SELECT api.session_revoke_user(%s, NULL)"
     note = "SELECT api.revocation_note(%s)"
 
-    st, n = _as(svc, w["d1"], unlock, (w["peer"], ["acct:" + w["peer"]]))
+    for stmt, args in ((unlock, (w["peer"], [])), (revoke, (w["peer"],)), (note, (w["peer"],))):
+        assert _as(svc, w["d1"], stmt, args)[0] == "42501", (stmt, args)          # below admin_min_aal
+    st, n = _as(svc, w["d2"], unlock, (w["peer"], ["acct:" + w["peer"]]))
     assert st == "" and n >= 2                                     # its counter and markers
     for stmt, args in ((unlock, (w["wide"], [])), (markers, (w["wide"],)), (revoke, (w["wide"],)),
                        (note, (w["wide"],)), (unlock, (w["boss2"], [])), (revoke, (w["boss2"],)),
-                       (note, (w["boss2"],)), (note, ("*",)), (unlock, (w["adm_peer"], []))):
-        assert _as(svc, w["d1"], stmt, args)[0] == "42501", (stmt, args)
+                       (note, (w["boss2"],)), (note, ("*",))):
+        assert _as(svc, w["d2"], stmt, args)[0] == "42501", (stmt, args)
     assert _as(svc, w["d2"], unlock, (w["adm_peer"], ["acct:" + w["adm_peer"]]))[0] == ""
     assert _as(svc, w["d2"], note, ("*",))[0] == "42501"                 # all sessions: never a delegated caller
-    assert _as(svc, w["d1"], note, (w["peer"],))[0] == ""
-    st, n = _as(svc, w["d1"], revoke, (w["peer"],))
+    assert _as(svc, w["d2"], note, (w["peer"],))[0] == ""
+    st, n = _as(svc, w["d2"], revoke, (w["peer"],))
     assert st == "" and n == 1
     # the built-in administrator: every account, and all sessions
     assert _as(svc, w["a2"], unlock, (w["boss2"], ["acct:" + w["boss2"]]))[0] == ""
@@ -205,7 +207,8 @@ def test_account_writes_follow_may_manage_and_all_sessions_stay_the_builtin_admi
                 "INSERT INTO auth.network_marker (key, until) VALUES (%s, now() + interval '1 hour')",
                 (f"adm_delay:{w['peer']}:10.0.0.0/24",),
             )
-    st, n = _as(svc, w["d1"], markers, (w["peer"],))
+    assert _as(svc, w["d1"], markers, (w["peer"],))[0] == "42501"
+    st, n = _as(svc, w["d2"], markers, (w["peer"],))
     assert st == "" and n == 1
     assert _as(svc, w["a2"], note, ("*",))[0] == ""                    # last: it ends every session
 
@@ -216,7 +219,7 @@ def test_service_account_disable_follows_the_subset_rule_and_cli_keys_stay_the_b
     with owner.transaction():
         with owner.cursor() as cur:
             ids = {}
-            for name, role, owner_id, created_by in (("sa-peer", "peer_role", w["deleg"], "usr"),
+            for name, role, owner_id, created_by in (("sa-peer", "peer_role", w["peer"], "usr"),
                                                      ("sa-wide", "wider", w["admin"], "usr"),
                                                      ("sa-cli", "peer_role", None, "cli")):
                 cur.execute(
@@ -227,9 +230,9 @@ def test_service_account_disable_follows_the_subset_rule_and_cli_keys_stay_the_b
                 ids[name] = cur.fetchone()[0]
     svc = pg_role_conn("sw_service_w")
     dis = "SELECT api.sa_disable(%s, 'test')"
-    assert _as(svc, w["d1"], dis, (ids["sa-peer"],))[0] == ""
-    assert _as(svc, w["d1"], dis, (ids["sa-wide"],))[0] == "42501"
-    assert _as(svc, w["d1"], dis, (ids["sa-cli"],))[0] == "42501"
+    assert _as(svc, w["d2"], dis, (ids["sa-peer"],))[0] == ""
+    assert _as(svc, w["d2"], dis, (ids["sa-wide"],))[0] == "42501"
+    assert _as(svc, w["d2"], dis, (ids["sa-cli"],))[0] == "42501"
     assert _as(svc, w["a2"], dis, (ids["sa-cli"],))[0] == ""
     with owner.transaction():
         with owner.cursor() as cur:
@@ -291,8 +294,9 @@ def test_attempt_clear_one_account_form_follows_may_manage(pg_role_conn):
                            ([f"acct:{peer}", wide], []),                   # a key of another account
                            ([f"acct:{peer}"], [f"adm_fail:{wide}:"]),      # a prefix of another account
                            ([peer], [])):                                  # no account named
-        assert _as(svc, w["d1"], clear, (keys, prefixes))[0] == "42501", (keys, prefixes)
-    assert _as(svc, w["d1"], clear, ([f"acct:{peer}", f"acct:{peer}", peer], [f"adm_fail:{peer}:"])) == ("", 3)
+        assert _as(svc, w["d2"], clear, (keys, prefixes))[0] == "42501", (keys, prefixes)
+    assert _as(svc, w["d1"], clear, ([f"acct:{peer}"], []))[0] == "42501"          # below admin_min_aal
+    assert _as(svc, w["d2"], clear, ([f"acct:{peer}", f"acct:{peer}", peer], [f"adm_fail:{peer}:"])) == ("", 3)
     with owner.transaction():
         with owner.cursor() as cur:
             cur.execute("SELECT key FROM auth.attempt_counter WHERE key LIKE %s OR key LIKE %s",
@@ -301,10 +305,10 @@ def test_attempt_clear_one_account_form_follows_may_manage(pg_role_conn):
     assert _as(svc, w["a2"], clear, ([f"acct:{wide}", wide], [f"adm_fail:{wide}:"])) == ("", 3)
 
 
-def test_sa_disable_applies_the_manager_floor_to_other_keys(pg_role_conn):
-    """Before: the database applied no floor to a key whose role is not administrator-class, while the helper applied
-    manager_min_aal. Now both layers do: with manager_min_aal 2, an aal-1 holder of enterprise.users RW whose role
-    covers the key's is refused, and at aal 2 it disables the key."""
+def test_sa_disable_applies_the_manage_floor_to_other_accounts_keys(pg_role_conn):
+    """Before: the database applied no floor to a key whose role is not administrator-class. Now it applies the floor
+    for writes on another account, admin_min_aal: with it at 2, an aal-1 holder of enterprise.users RW whose role
+    covers the key's is refused another account's key, and at aal 2 it disables the key."""
     owner, w = _world(pg_role_conn, manager_min_aal=2)
     future = datetime.now(timezone.utc) + timedelta(days=1)
     with owner.transaction():
@@ -312,7 +316,7 @@ def test_sa_disable_applies_the_manager_floor_to_other_keys(pg_role_conn):
             cur.execute(
                 "INSERT INTO identity.service_account (name, token_hash, role_id, owner_id, created_by, expires_at) "
                 "VALUES ('sa-peer', %s, 'peer_role', %s, 'usr', %s) RETURNING id",
-                (secrets.token_bytes(32), w["deleg"], future),
+                (secrets.token_bytes(32), w["peer"], future),
             )
             sa_id = cur.fetchone()[0]
     svc = pg_role_conn("sw_service_w")
@@ -343,7 +347,8 @@ def test_one_session_revoke_follows_may_manage_and_ones_own_session_stays_revoca
     svc = pg_role_conn("sw_service_w")
     assert _as(svc, w["ro"], revoke, (_sid(owner, peer_tok),)) == ("", False)      # reading rights alone
     assert _as(svc, w["d1"], revoke, (_sid(owner, wide_tok),)) == ("", False)      # not a subset
-    assert _as(svc, w["d1"], revoke, (_sid(owner, peer_tok),)) == ("", True)       # may manage
+    assert _as(svc, w["d1"], revoke, (_sid(owner, peer_tok),)) == ("", False)      # below admin_min_aal
+    assert _as(svc, w["d2"], revoke, (_sid(owner, peer_tok),)) == ("", True)       # may manage
     own = _sid(owner, w["d2"])
     assert _as(svc, w["d1"], revoke, (own,)) == ("", True)                         # its own account's session
     assert _as(svc, w["d1"], "SELECT api.session_revoke_user(%s, NULL)", (w["deleg"],))[0] == ""
@@ -433,7 +438,8 @@ def test_a_direct_session_delete_follows_the_revoke_rule_not_reading_rights(pg_r
         raise AssertionError("unreachable")
 
     assert run(ro) == (1, 0)                    # reads the session, may not delete it
-    assert run(w["d1"]) == (1, 1)               # may manage the peer
+    assert run(w["d1"]) == (1, 0)               # below admin_min_aal
+    assert run(w["d2"]) == (1, 1)               # may manage the peer
     # a task context names the process of its login role: this test's superuser session stands in for the service
     with su.transaction():
         su.execute("UPDATE ops.process_role SET role = 'postgres' WHERE process = 'service_w'")

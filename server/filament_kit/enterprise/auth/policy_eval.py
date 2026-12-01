@@ -44,7 +44,7 @@ class EvalOutcome:
 
 FLOORS = ("none", "manager", "auditor", "admin", "manage", "admin_function")
 _FLOOR_KEY = {"manager": "manager_min_aal", "auditor": "auditor_min_aal", "admin": "admin_min_aal",
-              "admin_function": "admin_min_aal"}
+              "manage": "admin_min_aal", "admin_function": "admin_min_aal"}
 
 
 def _pick(obj: Any, *names: str) -> Any:
@@ -93,9 +93,9 @@ def floor_ok(principal: Any, floor: str, policy: Any, *, target_admin: bool = Fa
 
     `floor` is "none" (self and member reads and writes), "manager" (manager-level reads of other accounts' rows,
     `manager_min_aal`), "auditor" (`auditor_min_aal`), "admin" (administrator-level reads, `admin_min_aal`), "manage"
-    (writes that change another account: `admin_min_aal` when `target_admin`, the target's role being admin-class, else
-    `manager_min_aal`) or "admin_function" (writes that need RW on an admin-class function, the helper's boundary ops
-    and connector approval: `admin_min_aal`). An unknown floor is never met.
+    (writes that change another account, which need RW on enterprise.users, an admin-class function: `admin_min_aal`
+    whatever `target_admin` says) or "admin_function" (writes that need RW on an admin-class function, the helper's
+    boundary ops and connector approval: `admin_min_aal`). An unknown floor is never met.
 
     Who is subject: a user by its session's aal, an LDAP session meeting every floor while `step_up.directory_exempt`
     is on; a service account is exempt while `step_up.service_accounts_exempt` is on (the default) and counts as aal 1
@@ -144,11 +144,7 @@ def floor_aal(floor: str, policy: Any, *, target_admin: bool = False) -> int:
         return 1
     if floor not in FLOORS:
         return 3
-    if floor == "manage":
-        key = "admin_min_aal" if target_admin else "manager_min_aal"
-    else:
-        key = _FLOOR_KEY[floor]
-    return _min_aal(policy, key)
+    return _min_aal(policy, _FLOOR_KEY[floor])
 
 
 def _admins_local_only(policy: dict[str, Any]) -> bool:

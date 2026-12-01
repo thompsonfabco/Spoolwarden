@@ -176,13 +176,14 @@ def test_floor_ok_p_fails_closed_on_an_unknown_floor_a_missing_context_and_a_pla
     plain[7] = "0"                                            # a setup-code grant without admin level
     assert su.execute(q, (plain, "manager", False)).fetchone()[0] is False
     assert su.execute(q, (plain, "none", False)).fetchone()[0] is True
-    # 'manage' with the target's class unknown takes the higher floor
+    # 'manage' takes admin_min_aal whatever the target's class, an unknown class included
     with w["owner"].transaction():
         with w["owner"].cursor() as cur:
             _seed_policy(cur, manager_min_aal=1, admin_min_aal=3)
     _kind, user2 = w["ctxs"][("user", 2, False)]
-    assert su.execute(q, (user2, "manage", False)).fetchone()[0] is True
+    assert su.execute(q, (user2, "manage", False)).fetchone()[0] is False
     assert su.execute(q, (user2, "manage", None)).fetchone()[0] is False
+    assert su.execute(q, (user3, "manage", None)).fetchone()[0] is True
 
 
 def test_ctx_has_puts_the_administrator_floor_on_writes_to_administrator_class_functions_only(pg_role_conn, su):
@@ -213,9 +214,9 @@ def test_ctx_has_puts_the_administrator_floor_on_writes_to_administrator_class_f
             assert cur.fetchone() == (True, True, True, True, True)
 
 
-def test_a_service_account_meets_the_administrator_floor_until_the_switch_is_off(pg_role_conn, su):
-    """ctx.is_admin for a key holding the built-in administrator role: exempt from admin_min_aal by default, held to
-    it as aal 1 when step_up.service_accounts_exempt is off."""
+def test_a_service_account_holding_the_administrator_role_is_never_administrator_level(pg_role_conn, su):
+    """ctx.is_admin for a key holding the built-in administrator role: false whatever admin_min_aal and
+    step_up.service_accounts_exempt say."""
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
         with owner.cursor() as cur:
@@ -235,7 +236,7 @@ def test_a_service_account_meets_the_administrator_floor_until_the_switch_is_off
                 assert session_id is None                      # the key's id is never handed out as a session
                 return bool(admin)
 
-    assert is_admin() is True
+    assert is_admin() is False
     with owner.transaction():
         with owner.cursor() as cur:
             _seed_policy(cur, admin_min_aal=3, step_up_service_accounts_exempt=False)
@@ -243,4 +244,4 @@ def test_a_service_account_meets_the_administrator_floor_until_the_switch_is_off
     with owner.transaction():
         with owner.cursor() as cur:
             _seed_policy(cur, admin_min_aal=1, step_up_service_accounts_exempt=False)
-    assert is_admin() is True
+    assert is_admin() is False
