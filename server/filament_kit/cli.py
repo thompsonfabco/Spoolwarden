@@ -512,7 +512,9 @@ def _restore_out(text: str) -> None:
 
 
 def cmd_restore(zip_path: str | None, *, uploaded: bool = False, yes: bool = False,
-                password_file: str | None = None) -> int:
+                password_file: str | None = None, with_host_files: bool = False) -> int:
+    """`with_host_files`: also bring back this Hub's host-bound files (moving to a new host); backup.restore decides
+    who may (the built-in administrator with a fresh proof or the code)."""
     from . import backup
     if not _is_root():
         return output.need_sudo(_sudo_command("sudo spoolwarden restore <backup.zip>"))
@@ -548,6 +550,8 @@ def cmd_restore(zip_path: str | None, *, uploaded: bool = False, yes: bool = Fal
         with waiting:
             kw = {"yes": yes, "ask": ask, "out": say, "step": steps.Steps(backup.restore_steps()).next,
                   "password_file": Path(password_file) if password_file else None, "actor": _cli_actor()}
+            if with_host_files:
+                kw["with_host_files"] = True
             rc = backup.restore(path, **kw)
         if rc == 0:                     # a restored Hub starts with Getting started hidden
             firstrun.hide_after_restore()
@@ -8304,6 +8308,9 @@ def _build_parser():
     rs_what.add_argument("zip", nargs="?", help="the backup zip")
     rs_what.add_argument("--uploaded", action="store_true", help="the zip the setup page received")
     rs.add_argument("--password-file", default=None, help="read the backup password from this file")
+    rs.add_argument("--with-host-files", action="store_true",
+                    help="also restore this Hub's host-bound files (database settings, TLS and mTLS keys, the setup "
+                         "code, trusted computers, the audit spools): for moving to a new host")
     _add_yes(rs, "ask nothing, the typed word included (no terminal: the installer, the setup page)")
     rm_ = sub.add_parser("remote", help="remote access: get the certificate, show the firewall rules")
     rmsub = rm_.add_subparsers(dest="remote_cmd", required=True)
@@ -8676,7 +8683,8 @@ def _dispatch(args, *, client_factory=None, manager_factory=None, sm_factory=Non
                           yes=getattr(args, "yes", False))
     if args.cmd == "restore":
         return cmd_restore(args.zip, uploaded=args.uploaded, yes=args.yes,
-                           password_file=getattr(args, "password_file", None))
+                           password_file=getattr(args, "password_file", None),
+                           with_host_files=bool(getattr(args, "with_host_files", False)))
     if args.cmd == "remote":
         from . import remote
         cfg = config.load()
