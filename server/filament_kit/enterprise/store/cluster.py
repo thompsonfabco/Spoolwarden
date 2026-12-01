@@ -1048,9 +1048,9 @@ def migrate_and_import_events(
 ) -> tuple[int, int]:
     """Run migrations as sw_owner, import file-store events, and run the §7.7 start-up self-check.
 
-    `end_sessions` (the module going from off to on): every session and seal from before ends in the same
-    transaction, before any unit starts, so nothing minted while the module was last on, or brought back by a
-    restore made while it was off, is honoured again.
+    `end_sessions` (the module going from off to on): every session and seal from before ends in one transaction,
+    committed before the import (an import that fails cannot keep them) and before any unit starts, so nothing minted
+    while the module was last on, or brought back by a restore made while it was off, is honoured again.
 
     Returns (schema_version, imported_event_count).
     """
@@ -1060,9 +1060,10 @@ def migrate_and_import_events(
     kwargs = _owner_connect_kwargs(db_cfg)
     with psycopg.connect(**kwargs) as conn:
         version = migrate.run_migrations(conn)
-        imported = event_import.import_from_files(conn, events_dir=events_dir)
         if end_sessions:
             end_all_sessions(conn)
+            conn.commit()
+        imported = event_import.import_from_files(conn, events_dir=events_dir)
     if run_self_check:
         from . import get as get_store
         st = get_store("helper")

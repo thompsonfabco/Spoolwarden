@@ -114,12 +114,11 @@ def _ensure_event_month_partition(cur: Any, dt: datetime, backup_role: str | Non
     cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"audit.{part_name}",))
     exists = bool((cur.fetchone() or [False])[0])
     if not exists:
-        stmt = (
-            sql.SQL("CREATE TABLE ")
-            + sql.Identifier("audit", part_name)
-            + sql.SQL(" PARTITION OF audit.event FOR VALUES FROM (%s) TO (%s)")
+        # DDL takes no bound parameters: the bounds go in as literals
+        stmt = sql.SQL("CREATE TABLE {} PARTITION OF audit.event FOR VALUES FROM ({}) TO ({})").format(
+            sql.Identifier("audit", part_name), sql.Literal(start.isoformat()), sql.Literal(end.isoformat())
         )
-        cur.execute(stmt, (start, end))
+        cur.execute(stmt)
     cur.execute(sql.SQL("REVOKE ALL ON TABLE ") + sql.Identifier("audit", part_name) + sql.SQL(" FROM PUBLIC"))
     if backup_role:
         cur.execute(
