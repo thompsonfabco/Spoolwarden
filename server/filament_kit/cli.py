@@ -6372,6 +6372,13 @@ def _enterprise_off_refusal(what: str) -> int:
     return 1
 
 
+def _enterprise_module_off_refusal() -> int:
+    """An Enterprise command on a base install: nothing is read or written (no Enterprise file, no spool, no
+    database)."""
+    _err_line("Enterprise is off on this Hub; nothing was changed")
+    return 1
+
+
 def _enterprise_db_reachable() -> bool:
     from .enterprise import policy
     from .enterprise.store.errors import StoreUnavailable
@@ -6651,6 +6658,8 @@ def _cmd_enterprise_core(args) -> int:
         return 0
 
     if sub == "setup-code-fallback":
+        if not _enterprise_module_on():
+            return _enterprise_module_off_refusal()
         # break-glass (I4): the only way to let the setup code stand in for a login again once an administrator exists
         on = args.state == "on"
         if on:
@@ -6690,6 +6699,8 @@ def _cmd_enterprise_core(args) -> int:
             checked = scheduler._sync_ldap_users(policy.load_policy())
             output.emit({"checked": checked})
             return 0
+        if not _enterprise_module_on():
+            return _enterprise_module_off_refusal()
         confirm = bool(getattr(args, "confirm", False))
         if confirm:
             stop = _confirm("Apply the removals of the LDAP sync even if many directory entries look gone?",

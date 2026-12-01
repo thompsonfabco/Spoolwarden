@@ -321,6 +321,7 @@ def test_setup_code_fallback_works_with_db_down_and_spools(monkeypatch, capsys):
     monkeypatch.setattr(policy, "set_setup_code_fallback_break_glass", lambda on: written.append(on))
     monkeypatch.setattr(event_sink, "emit_stored", lambda *a, **kw: (_ for _ in ()).throw(StoreUnavailable("down")))
     monkeypatch.setattr(audit_spool, "spool_event", lambda **kw: spooled.append(kw))
+    monkeypatch.setattr(config, "load", lambda: {"modules": {"enterprise": True}})     # a base install refuses (RG-045)
 
     rc, _out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "setup-code-fallback", "on", "--yes"])
     assert rc == 0

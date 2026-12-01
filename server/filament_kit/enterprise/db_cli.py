@@ -139,6 +139,12 @@ def add_parsers(entsub: Any, *, add_yes: Callable[..., None]) -> None:
     add_yes(pol_set)
 
 
+def _enterprise_module_on() -> bool:
+    from .. import config, modules
+
+    return "enterprise" in modules.enabled(config.load())
+
+
 def _handle_store_error(exc: Exception, *, err_line: Callable[[str], None]) -> int:
     from .store.errors import RestorePendingError, StoreUnavailable
 
@@ -879,6 +885,10 @@ def dispatch(
         return output.USAGE
 
     if sub == "break-glass":
+        if not _enterprise_module_on():
+            # a base install: no break-glass file is written or removed, nothing is spooled
+            err_line("Enterprise is off on this Hub, so there is no login to break glass on; nothing was changed")
+            return 1
         if getattr(args, "network_open", False) and not args.break_glass_cmd:
             return _cmd_break_glass_network_open(args, confirm=confirm, err_line=err_line)
         if args.break_glass_cmd == "clear":
