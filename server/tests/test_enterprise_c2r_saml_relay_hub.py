@@ -67,7 +67,7 @@ def test_rg003_captured_relay_state_and_response_complete_nothing_on_factor_veri
     victim = _client()
     ref, relay = _start(victim)
     _idp_answers(monkeypatch, _saml_request_id(ref), "rg003-victim")
-    attacker = _client("203.0.113.66")
+    attacker = _client("192.168.1.66")
     for pending_ref in (relay, ref):
         r = attacker.post("/auth/factor/verify", headers=ORIGIN,
                           json={"pending_ref": pending_ref, "provider": "saml", "proof": {"saml_response": _RESP}})
@@ -86,7 +86,7 @@ def test_rg003_factor_verify_refuses_an_oidc_answer_too(monkeypatch, emitted):
     def _never(*a, **kw):
         raise AssertionError("an OIDC code was redeemed through factor/verify")
     monkeypatch.setattr(oidc_auth, "exchange_and_verify", _never)
-    c = _client("203.0.113.66")
+    c = _client("192.168.1.66")
     r = c.post("/auth/factor/verify", headers=ORIGIN,
                json={"pending_ref": secrets.token_urlsafe(24), "provider": "oidc",
                      "proof": {"code": "leaked", "state": "leaked"}})
@@ -102,7 +102,7 @@ def test_rg003_acs_refuses_a_relay_state_not_of_this_browser(monkeypatch, emitte
     ref, relay = _start(c)
     _idp_answers(monkeypatch, _saml_request_id(ref), "rg003-acs")
     if posted == "other-browser":
-        posted = _start(_client("203.0.113.66"))[1]
+        posted = _start(_client("192.168.1.66"))[1]
     r = c.post("/auth/saml/acs", data={"SAMLResponse": _RESP, "RelayState": posted}, follow_redirects=False)
     assert r.status_code == 401, r.text
     assert not _signed_in(c)
