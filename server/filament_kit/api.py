@@ -2507,8 +2507,31 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             registry.get(provider_id.strip())
             return signin.continue_step(pending_ref.strip(), provider_id.strip(), proof, ctx)
 
+        def _redirect_federated() -> bool:
+            from .enterprise.auth.types import Kind
+            registry.ensure_builtins_loaded()
+            try:
+                prov = registry.get(provider_id.strip())
+            except KeyError:
+                return False
+            return prov.kind == Kind.FEDERATED and prov.ui.input_kind == "redirect"
+
         try:
             ctx = await run_in_threadpool(lambda: _client_ctx(request, client_type="api", surface="api"))
+            # a redirect sign-in (SAML, OIDC) completes only on its own return route, bound to the browser's cookie:
+            # a reference and a provider's answer sent here complete nothing
+            if await run_in_threadpool(_redirect_federated):
+                try:
+                    event_sink.emit(
+                        "auth.login_failed",
+                        {"type": "hub", "id": provider_id.strip()},
+                        {"username": "", "method": provider_id.strip(), "ip": ctx.client_ip,
+                         "reason": "factor_not_applicable"},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                return _err(400, "factor_not_applicable", "this sign-in completes on the provider's return page",
+                            code="factor_not_applicable")
             # a first factor on a sign-in begun without a name waits in the gate of the account its proof names
             typed = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
             place = await run_in_threadpool(
