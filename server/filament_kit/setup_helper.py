@@ -3105,22 +3105,31 @@ def _hub_list_filter(tx):
     id, ownerless command-line key) -> bool`, or None when it sees every row. Accounts and keys whose role is not
     admin-class, its own account, and every account it may manage by the rule of the writes (`ctx.may_manage` on
     enterprise.users: RW, not the built-in administrator's, a subset of its role, at the floors of
-    `policy_eval.floor_ok`); never an account holding `administrator`."""
+    `policy_eval.floor_ok`); never an account holding `administrator`. The reads themselves have floors: other
+    accounts' rows are manager-level reads (`manager`), and the built-in administrator's view of every row is an
+    administrator-level read (`admin`); a session short of one sees what the next lower view gives it."""
     from .enterprise import rbac
     from .enterprise.auth import policy_eval
+    row = _CALLER.get("row")
+    who = _row_principal(row) if row is not None else None
+    pol = _pg_load_policy(tx)
     if not _caller_hides_admin_records(tx):
-        return None
+        # every row is an administrator-level read: a session meets the administrator floor for it (a session below
+        # it sees what the rule below gives it); the code with no session meets every floor
+        if who is None or policy_eval.floor_ok(who, "admin", pol):
+            return None
     roles = {r.id: r for r in _repos().roles.list_roles(tx)}
     caller_id = _CALLER.get("user_id") or ""
-    row = _CALLER.get("row")
     rec = roles.get(_CALLER.get("role"))
     mine = _role_effective_perms(rec) if rec is not None else {}
-    pol = _pg_load_policy(tx)
-    who = _row_principal(row) if row is not None else None
+    # another account's row is a manager-level read: below the manager floor a session sees only itself
+    reads_others = who is None or policy_eval.floor_ok(who, "manager", pol)
 
     def visible(target_id: str, role_id: str, cli_key: bool = False) -> bool:
         if caller_id and target_id == caller_id:
             return True
+        if not reads_others:
+            return False
         if _is_builtin_administrator(role_id):
             return False
         trec = roles.get(role_id)
