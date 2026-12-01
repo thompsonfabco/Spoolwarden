@@ -763,6 +763,7 @@ def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
             "pruned_below": res.pruned_below,
             "prune_log_unmatched": res.prune_log_unmatched,
             "start_proven": res.start_proven,
+            "notes": list(res.notes),
         }
     )
     span = f"ids {res.first_id} to {res.last_id}" if res.count else "no chained events"
@@ -773,8 +774,12 @@ def _cmd_audit_verify(args: Any, *, err_line: Callable[[str], None]) -> int:
         err_line(
             f"Audit chain verification FAILED: {res.count} chained event(s) ({span}), {res.anchors} anchor(s). {why}"
         )
+        for note in res.notes:
+            err_line(f"  Note: {note}")
         return 1
     output.result(f"Audit chain verified: {res.count} chained event(s) ({span}), {res.anchors} anchor(s) matched.")
+    for note in res.notes:
+        output.result(f"  Note: {note}")
     if not res.start_proven:
         # exit 0, but never silent (not even with --quiet): only the SIEM's anchors prove the start and every prune
         output.err(

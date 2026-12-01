@@ -245,6 +245,8 @@ def test_rg013_verify_with_an_anchor_a_same_host_restore_erased(pg_cluster, pg_d
     assert _run(pg_cluster, pg_db, tmp_path, dump, "rg013").ok
     res = admin_ops.audit_verify(anchors=anchors, helper_store=pg_store["helper"])
     assert res.ok, res
+    # `enterprise audit verify` says why it accepted the missing anchored event
+    assert any(f"anchored event {ids[-1]} was erased by the restore" in n for n in res.notes), res.notes
     rows = admin_ops.audit_export(fmt="jsonl", since_id=0, security_only=True, helper_store=pg_store["helper"]).events
     notes: list[str] = []
     assert siem.verify_chain(rows, anchors, whole=True, notes=notes)

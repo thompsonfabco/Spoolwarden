@@ -86,6 +86,7 @@ class AuditVerifyResult:
     pruned_below: int               # the chain head's record (not trusted by the check)
     prune_log_unmatched: int        # audit.prune_log rows with no matching chained audit.pruned event
     start_proven: bool = False      # SIEM anchors were checked: without them nothing proves the start or the prunes
+    notes: tuple[str, ...] = ()     # what the check accepted and why (a restored range, an imported start)
 
 
 def database_xml_path() -> Path:
@@ -1066,7 +1067,8 @@ def audit_verify(
             cursor = new_cursor
 
     checked = list(anchors or [])
-    ok = siem.verify_chain(rows, checked, whole=True)
+    notes: list[str] = []
+    ok = siem.verify_chain(rows, checked, whole=True, notes=notes)
     chained = [r for r in rows if r.get("entry_hash")]
     newest = max(chained, key=lambda r: int(r["id"])) if chained else None
     if newest is None:
@@ -1093,6 +1095,7 @@ def audit_verify(
         anchors=len(checked),
         pruned_below=int(head.pruned_below),
         prune_log_unmatched=unmatched,
+        notes=tuple(notes),
     )
 
 
