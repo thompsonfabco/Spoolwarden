@@ -336,9 +336,29 @@ def never_wider_preview(
     --allow-wider` may bring back (revision 5 §11.5). The drill is recorded as any other. A failed drill gives no
     list (the caller refuses then). `resuming`: the preview of an unfinished restore, on its saved dump, against
     the live state its resume applies (`live_state_xml`, or the untouched live database when None)."""
-    result, restored = _drill(dump_path, live_state_xml=live_state_xml, check_pending=not resuming)
+    result, rows, _sha = never_wider_preview_pinned(dump_path, live_state_xml=live_state_xml, resuming=resuming)
+    return result, rows
+
+
+def never_wider_preview_pinned(
+    dump_path: Path,
+    *,
+    live_state_xml: Path | None = None,
+    resuming: bool = False,
+) -> tuple[DrillResult, tuple[str, ...], str]:
+    """`never_wider_preview` and the sha256 of the dump it drilled (`restore.dump_sha256`): the drill refuses any
+    other content, and the caller passes it to `restore.run(expect_sha256=)` so the restore is of the dump the
+    operator saw listed."""
+    sha = restore.dump_sha256(Path(dump_path))
+    result, restored = _drill(dump_path, live_state_xml=live_state_xml, check_pending=not resuming,
+                              expect_sha256=sha)
     if not result.ok or restored is None:
-        return result, ()
+        return result, (), sha
+    return result, _wider_rows(result, restored), sha
+
+
+def _wider_rows(result: DrillResult, restored: RestoreResult) -> tuple[str, ...]:
+    """The preview's rows: what the never-wider rules changed in the drill, which --allow-wider would bring back."""
     rows: list[str] = []
     for item in restored.removed_accounts:
         if item.startswith("disabled:"):
@@ -360,6 +380,19 @@ def never_wider_preview(
         elif item.startswith("sa_cidrs_carried:"):
             rows.append(f"service account {item[len('sa_cidrs_carried:'):]}: its address limits from the backup "
                         "(changed since)")
+        elif item.startswith("sa_disabled_carried:"):
+            rows.append(f"service account {item[len('sa_disabled_carried:'):]} (disabled since the backup)")
+        elif item.startswith("sa_expiry_carried:"):
+            rows.append(f"service account {item[len('sa_expiry_carried:'):]}: its expiry from the backup "
+                        "(changed or expired since)")
+        elif item.startswith("sa_role_carried:"):
+            rows.append(f"service account role {item[len('sa_role_carried:'):]} (changed since the backup)")
+        elif item.startswith("sa_owner_carried:"):
+            rows.append(f"service account {item[len('sa_owner_carried:'):]}: its owner from the backup "
+                        "(changed since)")
+        elif item.startswith("sa_owner_missing:"):
+            rows.append(f"service account {item[len('sa_owner_missing:'):]}: its owner is not in the backup "
+                        "(kept off without --allow-wider)")
         elif item.startswith("credentials_carried:"):
             rows.append(f"account {item[len('credentials_carried:'):]}: its password and factors from the backup "
                         "(changed or revoked since)")
@@ -368,7 +401,7 @@ def never_wider_preview(
                         "from the backup (changed since)")
     for tbl, cnt in sorted(result.removed_by_never_wider.items()):
         rows.append(f"{tbl}: {cnt} row(s)")
-    return result, tuple(rows)
+    return tuple(rows)
 
 
 def _drill(
@@ -376,6 +409,7 @@ def _drill(
     *,
     live_state_xml: Path | None = None,
     check_pending: bool = True,
+    expect_sha256: str | None = None,
 ) -> tuple[DrillResult, RestoreResult | None]:
     started = time.monotonic()
     now = _utc_now()
@@ -433,6 +467,7 @@ def _drill(
             marker_path=drill_marker,
             work_dir=drill_work,
             live_state_xml=live_state_xml,
+            expect_sha256=expect_sha256,
         )
         if not res.ok:
             raise StoreError(f"drill restore did not succeed: {res.details}")

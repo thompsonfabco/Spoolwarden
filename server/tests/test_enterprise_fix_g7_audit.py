@@ -744,7 +744,9 @@ def test_f007_a_database_restore_that_stops_forwarding_is_noticed_from_the_resto
     z = backup.create()
     order = []
 
-    def restored_policy_off(dump_path):
+    def restored_policy_off(dump_path, check_only=False):
+        if check_only:                      # the zip restore's check before it swaps files: no refusal
+            return ""
         order.append("enterprise_restore")
         _forwarding(False)                  # the policy the restored database holds
 

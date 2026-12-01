@@ -851,6 +851,50 @@ def restore_dir_files(folder: Path, files: dict[str, bytes], *, dir_mode: int = 
     chmod_folder(folder, dir_mode)
 
 
+def read_dir_files(folder: Path, max_bytes: int = 16 * 2**20) -> dict[str, bytes]:
+    """Every regular file directly inside `folder` (no links, no hard links), keyed by filename, empty ones too: {}
+    when the folder is not there. A folder or file that is there but cannot be read raises OSError (an audit spool is
+    never dropped unread)."""
+    folder = Path(folder)
+    if lstat(folder) is None:
+        return {}
+    if safe_fs.supported():                 # opened first so a folder that cannot be read raises (list_regular: [])
+        os.close(safe_fs.open_dir(folder))
+    else:
+        os.listdir(folder)
+    return {name: read_nofollow(folder / name, max_bytes=max(max_bytes, st.st_size + 1))
+            for name, st in list_regular(folder)}
+
+
+def carry_dir_files(folder: Path, files: dict[str, bytes]) -> None:
+    """Put carried files back into `folder` (made when missing) by descriptor, each a new file beside those there;
+    the folder and its files get their perms.TABLE owner and mode (root 0700/0600 where the table has none)."""
+    if not files:
+        return
+    from . import perms
+    folder = Path(folder)
+    make_dirs(folder, 0o700)
+    for name, data in sorted(files.items()):
+        write_atomic(folder / name, data, 0o600)
+    if perms.supported() and perms.lookup(perms.key_of(folder)) is not None:
+        perms.fix(folder)
+    else:
+        chmod_folder(folder, 0o700)
+
+
+def break_glass_dropped(why: str) -> None:
+    """A restore could not keep this Hub's break-glass override: a security event (to the root spool when the database
+    is down), never silent."""
+    import logging
+    from datetime import datetime, timezone
+    try:
+        from .enterprise.store import break_glass
+        break_glass._emit_break_glass_event(state="off", actor="restore", reason=f"dropped by a restore ({why})",
+                                            severity="high", at=datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001 - logged; the restore keeps the earlier folders
+        logging.getLogger(__name__).error("restore: the dropped break-glass could not be recorded", exc_info=True)
+
+
 def remove_legacy_enterprise_sessions() -> None:
     """Unlink any legacy XML enterprise session/seal files brought back by an older archive."""
     from . import config
@@ -908,11 +952,12 @@ def enterprise_restore_next_step() -> str:
             "leave no administrator who can sign in)")
 
 
-def enterprise_restore_unfinished(module_on: bool) -> str:
+def enterprise_restore_unfinished(module_on: bool, has_dump: bool = False) -> str:
     """Why a zip restore waits for an unfinished Enterprise database restore ('' when there is none): swapping etc/
     would drop its marker, and a new restore would then measure never-wider against half-restored data. The marker
     file is read whatever the modules (an unreadable path counts as present); the database row only with the module
-    on and database.xml present (nothing else opens the store)."""
+    on and database.xml present (nothing else opens the store). A backup with a dump (`has_dump`) is refused when the
+    row cannot be read: its database step could not run either, after the files were swapped."""
     from .enterprise.store import conninfo
     if conninfo.read_restore_pending_file() is not None:
         return ("an Enterprise database restore has not finished: sudo spoolwarden enterprise db restore --resume "
@@ -920,7 +965,11 @@ def enterprise_restore_unfinished(module_on: bool) -> str:
     if not module_on or not is_file(conninfo.database_xml_path()):
         return ""
     from .enterprise.store import restore as pg_restore
-    if pg_restore.restore_pending_row() is True:
+    row = pg_restore.restore_pending_row()
+    if row is True:
         return ("an Enterprise database restore has not finished (the database still marks it): "
                 "sudo spoolwarden enterprise db restore --abandon, then restore the database again")
+    if row is None and has_dump:
+        return ("the Enterprise database cannot be read, so this backup's database cannot be restored now; "
+                "restore when the database answers again")
     return ""
