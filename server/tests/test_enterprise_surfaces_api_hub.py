@@ -256,7 +256,7 @@ def test_setup_page_pre_signin_unlock_gate_uses_public_policy_active_admin_exist
         return {"ok": True, "users": [], "roles": [], "sessions": []}
 
     app = _build_app(monkeypatch, helper_fn=fake_helper)
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda: {"toggles": {"multiuser_login": True}, "network": {}})
+    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True}, "network": {}})
     monkeypatch.setattr("filament_kit.enterprise.policy.setup_code_fallback_break_glass", lambda: None)
 
     # No active admin exists yet -> explicit X-Setup-Code unlocks
@@ -299,7 +299,7 @@ def test_setup_code_grant_ref_captured_and_dropped_on_explicit_code_and_trusted_
         "web": {"lan": ["127.0.0.0/8"]},
     })
     monkeypatch.setattr("filament_kit.setup_code.is_set", lambda: True)
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda: {"toggles": {"multiuser_login": False}, "network": {}})
+    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": False}, "network": {}})
     pub = _make_pub_policy(toggles=("local_accounts", "setup_code_fallback"), active_admin_exists=True)
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(pub))
 
@@ -357,7 +357,7 @@ def test_client_login_redirect_and_consent_flow_local_and_federated(monkeypatch)
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
     pub = _make_pub_policy(admins_local_only=False)
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(pub))
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda: {"toggles": {"multiuser_login": True}, "network": {}})
+    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True}, "network": {}})
     challenge = "A" * 43
     q = f"redirect_uri=http://127.0.0.1:43210/cb&code_challenge={challenge}&code_challenge_method=S256&state=st1&client_type=pc-sync"
 
@@ -605,7 +605,7 @@ def test_generic_factor_routes_serve_newly_registered_provider_on_api_and_hub(mo
     try:
         app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
         monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
-        monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda: {"toggles": {"local_accounts": True}, "network": {}})
+        monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"local_accounts": True}, "network": {}})
         sess = _make_session_dict()
         prin = _make_principal()
         monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: sess)
@@ -720,7 +720,7 @@ def test_b02_mfa_disable_enrol_code_op_and_ldap_directory_url_text(monkeypatch):
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
     sess = _make_session_dict()
     monkeypatch.setattr("filament_kit.enterprise.sessions.validate_session", lambda tok, **kw: sess)
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda: {
+    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {
         "toggles": {"multiuser_login": True, "rbac": True},
         "network": {},
         "ldap": {"url": "ldaps://old.example:636", "bind_dn": "cn=bind", "verify_tls": True, "starttls": False},
@@ -794,8 +794,8 @@ def test_permission_denied_maps_to_401(monkeypatch):
 def test_non_interactive_tokens_resolve_to_principal_and_step_up_enforced(monkeypatch):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy(), device_role="device"))
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda: {"toggles": {"multiuser_login": True, "rbac": True, "allow_legacy_device_tokens": True}, "network": {}})
-    monkeypatch.setattr("filament_kit.enterprise.policy.get_toggles", lambda: {"multiuser_login": True, "rbac": True, "allow_legacy_device_tokens": True})
+    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True, "allow_legacy_device_tokens": True}, "network": {}})
+    monkeypatch.setattr("filament_kit.enterprise.policy.get_toggles", lambda *a, **kw: {"multiuser_login": True, "rbac": True, "allow_legacy_device_tokens": True})
 
     # Device token resolves via ctx.begin_device
     monkeypatch.setattr(pairing, "authorize", lambda tok, client=None: ("dev_1", None) if tok == "dev_tok" else None)
@@ -849,7 +849,7 @@ def test_non_interactive_tokens_resolve_to_principal_and_step_up_enforced(monkey
 def test_restrictions_enforced_via_auth_restrictions_module(monkeypatch):
     app = _build_app(monkeypatch, helper_fn=lambda req: {"ok": True})
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda: {"toggles": {"multiuser_login": True, "rbac": True}, "network": {}})
+    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True}, "network": {}})
 
     # enrol_factor restriction blocks normal routes, allows /api/auth/me and /api/auth/mfa/enroll
     sess_mfa = _make_session_dict(restrictions=["enrol_factor"])
@@ -878,8 +878,8 @@ def test_enterprise_overview_includes_database_panel_and_toggles_admins_local_on
 
     app = _build_app(monkeypatch, helper_fn=fake_helper)
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store(_make_pub_policy()))
-    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda: {"toggles": {"multiuser_login": True, "rbac": True}, "network": {}})
-    monkeypatch.setattr("filament_kit.enterprise.policy.get_toggles", lambda: {"multiuser_login": True, "rbac": True, "admins_local_only": False})
+    monkeypatch.setattr("filament_kit.enterprise.policy.load_policy", lambda *a, **kw: {"toggles": {"multiuser_login": True, "rbac": True}, "network": {}})
+    monkeypatch.setattr("filament_kit.enterprise.policy.get_toggles", lambda *a, **kw: {"multiuser_login": True, "rbac": True, "admins_local_only": False})
     monkeypatch.setattr(signin, "step_up_requirement", lambda *a, **kw: None)
 
     db_summary = {

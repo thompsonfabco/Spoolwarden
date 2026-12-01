@@ -1516,7 +1516,7 @@ def _enterprise_enabled() -> bool:
     try:
         return "enterprise" in modules.enabled(config.load())
     except Exception:  # noqa: BLE001
-        log.warning("setup helper: the settings could not be read; treating the Enterprise module as on")
+        log.warning("setup helper: the settings could not be read; treating Enterprise as on")
         return True
 
 
