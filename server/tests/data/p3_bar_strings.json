@@ -226,6 +226,12 @@
    "|5|rt="
   ]
  },
+ "enterprise/siem.py::_is_db_row": {
+  "reason": "framing tag of the stored event payload, not a federated id",
+  "values": [
+   "sw-event-v2|"
+  ]
+ },
  "enterprise/siem.py::_parse_payload_v2_body": {
   "reason": "framing tag of the stored event payload, not a federated id",
   "values": [
