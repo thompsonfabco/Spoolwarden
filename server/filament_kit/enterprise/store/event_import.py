@@ -90,6 +90,23 @@ def _verify_file_events(
         prev_hash = entry_hash
 
 
+def _file_high_water(file_store: events.EventStore) -> int:
+    """The file store's high-water mark: the highest id its prune, a restore or a disable's carry accounted for."""
+    with file_store._reader() as d:
+        return file_store._high_water(d)
+
+
+def _refuse_owner_kinds(cur: Any, file_events: list[dict[str, Any]]) -> None:
+    """Raise ValueError when a file event has a kind only the database owner writes (`audit.kind.writer = 'owner'`:
+    a merge, a prune, a restore): the file store never writes one, and imported as is it would bypass the writer
+    check of `api.event_append`."""
+    cur.execute("SELECT name FROM audit.kind WHERE writer = 'owner'")
+    owner_kinds = {str(r[0]) for r in cur.fetchall()}
+    for ev in file_events:
+        if str(ev.get("kind") or "") in owner_kinds:
+            raise ValueError(f"File event {ev['id']} has kind {ev['kind']}, which only the database writes")
+
+
 def _backup_role_name(cur: Any) -> str | None:
     cur.execute("SELECT role FROM ops.process_role WHERE process = 'backup' LIMIT 1")
     row = cur.fetchone()
@@ -252,6 +269,7 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
     file_conditions = file_store.conditions()
     chain_starts = _chain_starts_from_file(file_store)
     _note_id, note_chain_id, note_hash = _read_db_high_note(file_store)
+    high_water = _file_high_water(file_store)
 
     with conn.transaction():
         with conn.cursor() as cur:
@@ -265,6 +283,7 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
 
             to_import = [ev for ev in all_file_events if int(ev["id"]) > db_last_id]
             _verify_file_events(to_import, chain_starts)
+            _refuse_owner_kinds(cur, to_import)
 
             backup_role = _backup_role_name(cur)
             ensured_months: set[tuple[int, int]] = set()
@@ -292,11 +311,18 @@ def import_from_files(conn: Any, *, events_dir: Path | None = None) -> int:
 
             # first enable of a file trail whose oldest events were pruned: its first chained event follows a hash
             # the database never holds, so record it as a prune (prune_log, the chain head, and a chained
-            # audit.pruned event appended below: the only record the verifier trusts)
+            # audit.pruned event appended below: the only record the verifier trusts). Only when the file store's
+            # own high-water mark (its prune, a restore or a disable's carry) covers the missing ids: a start missing
+            # otherwise was never pruned, and stays unaccounted for, so `enterprise audit verify` reports it
             first_prev = str(chained_imported[0].get("prev_hash") or "") if chained_imported else ""
             files_pruned_below = 0
             if db_last_id == 0 and _HEX64.match(first_prev) and first_prev != events.ZERO_HASH:
-                files_pruned_below = int(chained_imported[0]["id"]) - 1
+                if high_water < int(chained_imported[0]["id"]) - 1:
+                    log.warning("the imported file trail starts at event %s after a hash nothing in the file store "
+                                "accounts for; it is not recorded as a prune", chained_imported[0]["id"])
+                else:
+                    files_pruned_below = int(chained_imported[0]["id"]) - 1
+            if files_pruned_below:
                 below_id = files_pruned_below
                 anchor = bytes.fromhex(first_prev)
                 cur.execute(
