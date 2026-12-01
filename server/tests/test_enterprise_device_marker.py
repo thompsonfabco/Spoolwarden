@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import hashlib
 
+import pytest
+
 from filament_kit.enterprise import users
+from filament_kit.enterprise.store.errors import PermissionDenied
 
 
 def test_no_signing_key_or_signed_marker_remains():
@@ -45,7 +48,14 @@ def test_a_marker_deleted_by_revoke_device_markers_stops_counting_as_known(pg_st
         mine = users.remember_network("usr_a", "192.0.2.10", "", tx=tx)
         theirs = users.remember_network("usr_b", "192.0.2.11", "", tx=tx)
         assert users.device_marker_known(tx, "usr_a", mine) is True
+    # Sign-in never deletes markers by prefix; revocation runs where production runs it with a transaction: root's
+    # helper write handle (the password set and MFA reset ops through clear_account_lockout).
+    with pytest.raises(PermissionDenied):
+        with pg_store["service"].write.task("signin") as tx:
+            users.revoke_device_markers("usr_a", tx=tx)
+    with pg_store["helper"].write.helper() as tx:
         assert users.revoke_device_markers("usr_a", tx=tx) >= 1
+    with pg_store["service"].write.task("signin") as tx:
         assert users.device_marker_known(tx, "usr_a", mine) is False
         assert users.device_marker_known(tx, "usr_b", theirs) is True
         # The revoked marker is not reused: the next full sign-in gets a fresh one.
