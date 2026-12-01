@@ -336,11 +336,15 @@ def test_web_app_hub_approver_ok_calls_hub_route_and_fails_closed(monkeypatch):
 
     monkeypatch.setattr(slots, "_http_json", fake_http_json)
     kit = SimpleNamespace(base="https://127.0.0.1:8710", _token=lambda: "webtok", _ctx=lambda: None)
-    assert web_app.hub_approver_ok(lambda: kit, "usr_boss", 1234.5) is True
+    assert web_app.hub_approver_ok(lambda: kit, "usr_boss", 1234.5, "stamp1") is True
     assert calls == [
-        ("POST", "https://127.0.0.1:8710/api/auth/approver", {"user_id": "usr_boss", "approved_at": 1234.5, "recheck": True},
-         "Bearer webtok")
+        ("POST", "https://127.0.0.1:8710/api/auth/approver",
+         {"user_id": "usr_boss", "approved_at": 1234.5, "recheck": True, "approval": "stamp1"}, "Bearer webtok")
     ]
+    # a grant without the Hub's stamp of its approval is not re-checked: no approval
+    calls.clear()
+    assert web_app.hub_approver_ok(lambda: kit, "usr_boss", 1234.5) is False
+    assert calls == []
 
     # HTTP 503 -> fail closed (False)
     def err_503(req, timeout, ctx):
@@ -349,7 +353,7 @@ def test_web_app_hub_approver_ok_calls_hub_route_and_fails_closed(monkeypatch):
         )
 
     monkeypatch.setattr(slots, "_http_json", err_503)
-    assert web_app.hub_approver_ok(lambda: kit, "usr_boss", 1234.5) is False
+    assert web_app.hub_approver_ok(lambda: kit, "usr_boss", 1234.5, "stamp1") is False
 
 
 def test_web_app_hub_admin_approval_r5_relay_uses_sw_web_r(monkeypatch):
@@ -394,7 +398,7 @@ def test_web_app_hub_admin_approval_r5_relay_uses_sw_web_r(monkeypatch):
             # the Hub's answer (POST /api/auth/approver -> the root helper's enterprise_approver_check): the
             # administrator holds devices.paired RW and every permission of the web unit's role; others do not
             uid = json.loads(req.data.decode("utf-8")).get("user_id")
-            return {"approver": uid == "usr_admin01"}
+            return {"approver": True, "approval": "stamp-admin01"} if uid == "usr_admin01" else {"approver": False}
         raise AssertionError(path)
 
     monkeypatch.setattr(slots, "_http_json", fake_http)
@@ -407,7 +411,8 @@ def test_web_app_hub_admin_approval_r5_relay_uses_sw_web_r(monkeypatch):
     http_trace.clear()
     seen_procs.clear()
     got = web_app.hub_admin_approval(lambda: kit, "boss", "pw", "123456", "192.168.1.20")
-    assert got == {"id": "usr_admin01"}
+    assert isinstance(got, dict) and isinstance(got.pop("approved_at"), float), got
+    assert got == {"id": "usr_admin01", "approval": "stamp-admin01"}
     assert seen_procs == ["web"]
     assert http_trace == [
         ("POST", "/api/auth/login"),
@@ -568,7 +573,7 @@ def test_web_auth_approver_ttl_zero_and_login_maps_503_and_403(tmp_path):
         oauth_store,
         PUBLIC,
         admin_required=lambda: (_ for _ in ()).throw(StoreUnavailable("db down")),
-        approver_ok=lambda uid, ts: False,
+        approver_ok=lambda uid, ts, approval: False,
     )
     tok = prov._issue("cid", ["filament"], None, approved_by="usr_boss", approved_at=time.time())
     assert asyncio.run(prov.load_access_token(tok.access_token)) is None

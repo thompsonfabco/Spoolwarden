@@ -553,10 +553,13 @@ def _mcp_grant(tmp: Path, flag: dict, approved_by: str = "", approver_ok=None):
     prov = auth.Provider(store, "https://mcp.example.test/filament",
                          **_kw(auth.Provider, admin_required=lambda: flag["on"], approver_ok=approver_ok))
     code = "code-" + (approved_by or "none")
+    at = time.time()
+    # an approval the Hub accepted carries the helper's stamp of it (the web unit keeps it with the grant)
     store.d["codes"][auth._h(code)] = {"scopes": ["filament"], "expires_at": time.time() + 300, "client_id": "cid",
                                        "code_challenge": "x", "redirect_uri": cb,
                                        "redirect_uri_provided_explicitly": True, "resource": None,
-                                       **({"approved_by": approved_by, "approved_at": time.time()}
+                                       **({"approved_by": approved_by, "approved_at": at,
+                                           "approval": setup_helper._approval_stamp(approved_by, at)}
                                           if approved_by else {})}
     client = asyncio.run(prov.get_client("cid"))
     return prov, client, code
@@ -566,9 +569,10 @@ def _hub_approver(app):
     """The web unit's real question to the Hub (web.app.hub_approver_ok's call), through the kit API."""
     web = _web_token()
 
-    def ok(user_id: str, approved_at: float = 0.0) -> bool:
+    def ok(user_id: str, approved_at: float = 0.0, approval: str = "") -> bool:
         r = _api_client(app).post("/api/auth/approver", headers=_h(web),
-                                  json={"user_id": user_id, "approved_at": approved_at, "recheck": True})
+                                  json={"user_id": user_id, "approved_at": approved_at, "recheck": True,
+                                        "approval": approval})
         return r.status_code == 200 and r.json().get("approver") is True
     return ok
 
@@ -860,9 +864,14 @@ def test_f069_only_the_web_unit_may_ask_about_an_approver(api_app):
     assert c.post("/api/auth/approver", headers=_h(phone), json={"user_id": boss["id"]}).status_code == 403
     assert c.post("/api/auth/approver", json={"user_id": boss["id"]}).status_code == 401
     web = _web_token()
-    # a grant's re-check is answered; a request with no approval session is no approval
-    assert c.post("/api/auth/approver", headers=_h(web), json={"user_id": boss["id"], "recheck": True}).json() == \
+    # a grant's re-check of an approval the helper stamped is answered; a bare re-check, or a request with no
+    # approval session, is no approval
+    stamp = setup_helper._approval_stamp(boss["id"], 5.0)
+    assert c.post("/api/auth/approver", headers=_h(web),
+                  json={"user_id": boss["id"], "approved_at": 5.0, "recheck": True, "approval": stamp}).json() == \
         {"approver": True}
+    assert c.post("/api/auth/approver", headers=_h(web), json={"user_id": boss["id"], "recheck": True}).json() == \
+        {"approver": False}
     assert c.post("/api/auth/approver", headers=_h(web), json={"user_id": boss["id"]}).json() == {"approver": False}
 
 

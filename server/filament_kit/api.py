@@ -2693,7 +2693,9 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         an MCP connector grant is still an active enterprise administrator (F-069). The web unit asks it before it
         honours such a grant (`recheck`); at the approval itself it sends the approval sign-in's session `token`,
         whose assurance the root helper reads itself and holds to the floor of an admin-class function write
-        (`admin_min_aal`). An assurance level sent with the request is never taken: such a request is refused."""
+        (`admin_min_aal`), and an approval that passes is answered with the helper's `approval` stamp for the grant to
+        keep. A re-check sends that stamp back: the helper answers it only for an approval this account made. An
+        assurance level sent with the request is never taken: such a request is refused."""
         device = getattr(request.state, "device", None)
         if not device or await run_in_threadpool(_device_kind, device, "web") != "web":
             return _err(403, "forbidden", "this route is for the web unit only")
@@ -2701,37 +2703,46 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
         uid = body.get("user_id")
         approved_at = body.get("approved_at", 0)
         token, recheck = body.get("token"), body.get("recheck") is True
+        approval = body.get("approval")
         if "aal" in body or "auth_method" in body:
             return JSONResponse({"approver": False})
         if not recheck and not (isinstance(token, str) and token and len(token) <= 512):
             return JSONResponse({"approver": False})
-        ask: dict = {"user_id": uid, "recheck": True} if recheck else {"user_id": uid, "token": token}
-        if ("enterprise" not in on or not isinstance(uid, str) or not uid or len(uid) > 64
-                or isinstance(approved_at, bool) or not isinstance(approved_at, (int, float))):
+        if recheck and not (isinstance(approval, str) and approval and len(approval) <= 128):
             return JSONResponse({"approver": False})
+        if ("enterprise" not in on or not isinstance(uid, str) or not uid or len(uid) > 64
+                or isinstance(approved_at, bool) or not isinstance(approved_at, (int, float))
+                or not math.isfinite(approved_at)):
+            return JSONResponse({"approver": False})
+        ask: dict = ({"user_id": uid, "approved_at": approved_at, "recheck": True, "approval": approval} if recheck
+                     else {"user_id": uid, "approved_at": approved_at, "token": token})
         from . import enterprise
         from .enterprise.auth import helper_client
 
-        def _check() -> bool:
-            # the account row is the helper's to read here (no session of that account): one boolean from it
+        def _check() -> dict:
+            # the account row is the helper's to read here (no session of that account): one boolean from it, and
+            # at an approval the helper's stamp for the grant
             try:
                 reply = helper_client.call("enterprise_approver_check", ask)
             except helper_client.HelperRefused as exc:
                 if exc.status == 503:
                     raise
-                return False
+                return {"approver": False}
             if reply.get("approver") is not True:
-                return False
+                return {"approver": False}
             # the Hub revoked this account's sessions after the approval (E14): the grant ends with them
-            return enterprise.sessions.sessions_revoked_at(uid) <= float(approved_at)
+            if enterprise.sessions.sessions_revoked_at(uid) > float(approved_at):
+                return {"approver": False}
+            stamp = reply.get("approval")
+            return {"approver": True, **({"approval": stamp} if not recheck and isinstance(stamp, str) else {})}
         try:
-            ok = await run_in_threadpool(_check)
+            answer = await run_in_threadpool(_check)
         except Exception as exc:  # noqa: BLE001 - DB outage returns 503; other errors approve nothing
             mapped = _store_error_response(exc)
             if mapped is not None:
                 return mapped
-            ok = False
-        return JSONResponse({"approver": ok})
+            answer = {"approver": False}
+        return JSONResponse(answer)
 
     @_authed
     async def auth_me(request: Request):

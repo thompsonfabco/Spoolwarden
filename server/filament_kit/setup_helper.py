@@ -264,6 +264,13 @@ def _n_int(key, v):
     return v
 
 
+def _n_number(key, v):
+    """A finite number (a time in epoch seconds); never true or false."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+        raise _bad(key, "must be a number")
+    return v
+
+
 def _n_port(key, v):
     if isinstance(v, bool) or not isinstance(v, (int, str)):
         raise _bad(key, "must be a port number")
@@ -428,7 +435,8 @@ _SCHEMAS: dict[str, dict] = {
                            "action": _n_choice("auth", "list", "get", "groups", "create", "delete", "patch"),
                            "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
                            "filter": _n_raw(1024)},
-    "enterprise_approver_check": {**_USER_REF, "token": _n_raw(512), "recheck": _n_flag},
+    "enterprise_approver_check": {**_USER_REF, "token": _n_raw(512), "recheck": _n_flag,
+                                  "approved_at": _n_number, "approval": _n_raw(128)},
     "enterprise_sso_status": {},
     "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
                                 "changes": _n_list(_n_obj, 500), "grant_ref": _n_raw(256)},
@@ -5598,19 +5606,36 @@ def _enterprise_scim_op(req: dict) -> dict:
         raise Refused(400, str(e)) from e
 
 
+def _approval_stamp(user_id: str, approved_at: float) -> str:
+    """The helper's mark of one connector approval, `user_id` approving at `approved_at` (epoch seconds, to the
+    millisecond): a MAC under the root-only key, which the web unit keeps with the grant and sends back with each
+    re-check."""
+    msg = f"sw:connector-approval:{user_id}:{float(approved_at):.3f}".encode("utf-8")
+    return hmac.new(_mfa_key(create=True), msg, hashlib.sha256).hexdigest()
+
+
 def _enterprise_approver_check(req: dict) -> dict:
     """For the kit server's web-unit approver check (F-069): whether one account is an active administrator. The
     account row is not the service's to read without that account's session (design 4.2); this answers one
     boolean and nothing else. At the approval itself the request carries the approval sign-in's session `token`:
     the helper reads that session through `ctx.begin_user` (never an assurance level sent by the web unit), and it
     must be the account's own, unrestricted, and meet the floor of an admin-class function write
-    (`policy_eval.floor_ok`, `admin_min_aal`). A request without a token is refused, unless it is a grant's later
-    re-check (`recheck`), which applies the approver rule without a floor."""
+    (`policy_eval.floor_ok`, `admin_min_aal`); an approval that passes with its `approved_at` is answered with the
+    helper's `approval` stamp, which the grant keeps. A grant's later re-check (`recheck`) applies the approver rule
+    without a floor, and only for an approval this account made: its `approval` must be the stamp the helper gave
+    for this account and `approved_at`. Any other request is refused."""
     from .enterprise.auth import policy_eval
     uid = _text(req, "user_id", 128, word=True)
     token = req.get("token")
     recheck = req.get("recheck") is True
-    if not recheck and not (isinstance(token, str) and token.strip()):
+    approved_at = req.get("approved_at")
+    if recheck:
+        approval = req.get("approval")
+        if (approved_at is None or not isinstance(approval, str)
+                or not hmac.compare_digest(approval.encode("utf-8"),
+                                           _approval_stamp(uid, approved_at).encode("utf-8"))):
+            return {"approver": False}
+    elif not (isinstance(token, str) and token.strip()):
         return {"approver": False}
     with _store().read.helper() as tx:
         rec = _repos().users.get_by_id(tx, uid)
@@ -5620,6 +5645,8 @@ def _enterprise_approver_check(req: dict) -> dict:
         row = _validate_helper_session(token)
         ok = bool(row is not None and row.user_id == uid and not row.restrictions
                   and policy_eval.floor_ok(_row_principal(row), "admin_function", pol))
+        if ok and approved_at is not None:
+            return {"approver": True, "approval": _approval_stamp(uid, approved_at)}
     return {"approver": ok}
 
 

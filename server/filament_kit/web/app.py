@@ -137,16 +137,10 @@ def hub_admin_check(kit_factory, username: str, password: str, code: str, client
     return None if isinstance(got, dict) else got
 
 
-def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0, *, token: str | None = None) -> bool:
-    """Whether the account `user_id` that approved a connector grant at `approved_at` is still an active enterprise
-    administrator whose sessions the Hub has not revoked since, asked of the Hub with this unit's own token
-    (POST /api/auth/approver, so `sw_web_r` never calls `api.*`). At the approval itself `token` is the approval
-    sign-in's session token: the Hub reads that session's assurance itself and holds it to the floor of an
-    admin-class function write (`admin_min_aal`). Without it this is a grant's later re-check, which applies no
-    floor. False on any failure (fail closed, F-069)."""
+def _ask_approver(kit_factory, body: dict) -> dict | None:
+    """POST /api/auth/approver with this unit's own token (so `sw_web_r` never calls `api.*`): the Hub's answer
+    when it approves, else None (fail closed, F-069)."""
     kit = kit_factory()
-    body: dict = {"user_id": user_id, "approved_at": approved_at}
-    body.update({"token": token} if token is not None else {"recheck": True})
     req = urllib.request.Request(kit.base + "/api/auth/approver",
                                  data=json.dumps(body).encode(),
                                  method="POST", headers={"Content-Type": "application/json",
@@ -154,8 +148,28 @@ def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0, *, toke
     try:
         r = slots._http_json(req, 5, kit._ctx())
     except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return r if isinstance(r, dict) and r.get("approver") is True else None
+
+
+def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0, approval: str = "") -> bool:
+    """A grant's re-check: whether the account `user_id` that approved a connector grant at `approved_at` is still
+    an active enterprise administrator whose sessions the Hub has not revoked since. `approval` is the Hub's stamp
+    the grant kept from the approval (`hub_approval`): without the stamp the Hub gave this account for this approval
+    the answer is False, since a re-check applies no floor. False on any failure (fail closed, F-069)."""
+    if not approval:
         return False
-    return isinstance(r, dict) and r.get("approver") is True
+    return _ask_approver(kit_factory, {"user_id": user_id, "approved_at": approved_at, "recheck": True,
+                                       "approval": approval}) is not None
+
+
+def hub_approval(kit_factory, user_id: str, approved_at: float, token: str) -> str | None:
+    """The approval itself: `token` is the approval sign-in's session token, whose assurance the Hub reads itself
+    and holds to the floor of an admin-class function write (`admin_min_aal`). The Hub's `approval` stamp for the
+    grant to keep when `user_id` approves at `approved_at`, else None (fail closed, F-069)."""
+    got = _ask_approver(kit_factory, {"user_id": user_id, "approved_at": approved_at, "token": token})
+    stamp = got.get("approval") if got is not None else None
+    return stamp if isinstance(stamp, str) and stamp else None
 
 
 def _approval_error_key(exc: urllib.error.HTTPError) -> str:
@@ -176,7 +190,7 @@ def _approval_session_status(token: str) -> tuple[bool, bool, str] | None:
     """Read `(may_approve, restricted, user_id)` for an approval session via `sw_web_r` (`ctx.begin_user`).
     `may_approve` is plain RBAC: the account's role holds `devices.paired` RW. The floor of an admin-class function
     write (`admin_min_aal`) on the approval session and the subset rule against the web unit's device role are the
-    Hub's (`hub_approver_ok`, the root helper's `enterprise_approver_check`, which reads the session itself), asked
+    Hub's (`hub_approval`, the root helper's `enterprise_approver_check`, which reads the session itself), asked
     next."""
     from ..enterprise import rbac, store
     token_hash = hashlib.sha256(token.encode("utf-8")).digest()
@@ -193,7 +207,8 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
     `ctx.begin_user`, and the short-lived approval session ended. The browser's address `client` goes with it as one
     more proxy hop (X-Forwarded-For, vouched for by this unit's own token in X-Spoolwarden-Web-Unit), so the Hub's
     admin allow-list is checked against the browser, not the loopback. `{"id": <account id>}` when the account is an
-    administrator's, else the catalogue key of the refusal."""
+    administrator's (with `approved_at` and the Hub's `approval` stamp, which the grant keeps for its re-checks),
+    else the catalogue key of the refusal."""
     if not username or not password:
         return "signin_admin_wrong"
     kit = kit_factory()
@@ -241,9 +256,11 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
             return "signin_admin_wrong"
         # the whole approver rule (devices.paired RW, the subset of the web unit's role and the approval session at
         # admin_min_aal) is the Hub's to answer, on the approval session itself
-        if not hub_approver_ok(kit_factory, uid, time.time(), token=token):
+        approved_at = time.time()
+        stamp = hub_approval(kit_factory, uid, approved_at, token)
+        if stamp is None:
             return "signin_admin_not_admin"
-        return {"id": uid}
+        return {"id": uid, "approved_at": approved_at, "approval": stamp}
     except urllib.error.HTTPError as e:
         return _approval_error_key(e)
     except (urllib.error.URLError, OSError, ValueError):

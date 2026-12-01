@@ -143,7 +143,8 @@ class Provider:
     (`approved_by`, set by /login from the Hub's answer); codes, access and refresh tokens without it, or whose
     approver `approver_ok(user_id)` no longer confirms (demoted, disabled, deleted, or the Hub cannot say), are refused
     while multi-user login is on, so the connector must be approved again by an administrator. The Hub also refuses
-    an approver whose sessions it revoked after the approval (`approved_at`). Both are checked on every use (the
+    an approver whose sessions it revoked after the approval (`approved_at`), and answers only for an approval it
+    stamped (`approval`, the Hub's mark kept with the grant). All are checked on every use (the
     approver's answer may be kept `APPROVER_TTL` seconds), off the event loop, so they hold across the toggle going off
     and on."""
 
@@ -153,20 +154,20 @@ class Provider:
         self.approver_ok = approver_ok
         self._approvers: dict[tuple[str, float], tuple[float, bool]] = {}
 
-    def _approver_still(self, user_id: str, approved_at: float) -> bool:
+    def _approver_still(self, user_id: str, approved_at: float, approval: str) -> bool:
         if self.approver_ok is None:
             return False
         now = time.time()
-        hit = self._approvers.get((user_id, approved_at))
+        hit = self._approvers.get((user_id, approved_at, approval))
         if hit is not None and now - hit[0] < APPROVER_TTL:
             return hit[1]
         try:
-            ok = bool(self.approver_ok(user_id, approved_at))
+            ok = bool(self.approver_ok(user_id, approved_at, approval))
         except Exception:  # noqa: BLE001 - no answer approves nothing
             ok = False
         if len(self._approvers) > 256:
             self._approvers.clear()
-        self._approvers[(user_id, approved_at)] = (now, ok)
+        self._approvers[(user_id, approved_at, approval)] = (now, ok)
         return ok
 
     def _grant_ok_sync(self, entry: dict) -> bool:
@@ -183,7 +184,8 @@ class Provider:
             approved_at = float(entry.get("approved_at") or 0)
         except (TypeError, ValueError):
             approved_at = 0.0
-        if approver and self._approver_still(approver, approved_at):
+        approval = str(entry.get("approval") or "")
+        if approver and self._approver_still(approver, approved_at, approval):
             return True
         log.debug("oauth grant refused: not approved by a current administrator")
         return False
@@ -240,13 +242,15 @@ class Provider:
         if not await self._grant_ok(c):
             return None
         return AuthorizationCode(code=authorization_code,
-                                 **{k: v for k, v in c.items() if k not in ("code", "approved_by", "approved_at")})
+                                 **{k: v for k, v in c.items()
+                                    if k not in ("code", "approved_by", "approved_at", "approval")})
 
     def _issue(self, client_id: str, scopes: list[str], resource: str | None, approved_by: str = "",
-               approved_at: float = 0.0) -> OAuthToken:
+               approved_at: float = 0.0, approval: str = "") -> OAuthToken:
         st = self.store
         access, refresh, now = secrets.token_urlsafe(32), secrets.token_urlsafe(40), int(time.time())
-        mark = {"approved_by": approved_by, "approved_at": float(approved_at)} if approved_by else {}
+        mark = ({"approved_by": approved_by, "approved_at": float(approved_at), "approval": approval}
+                if approved_by else {})
         st.d["access"][_h(access)] = {"client_id": client_id, "scopes": scopes, "resource": resource,
                                       "expires_at": now + ACCESS_TTL, **mark}
         st.d["refresh"][_h(refresh)] = {"client_id": client_id, "scopes": scopes, "resource": resource,
@@ -268,7 +272,8 @@ class Provider:
                 self.store.save()
                 raise TokenError("invalid_grant", "an administrator must approve this connector")
             return self._issue(client.client_id, authorization_code.scopes, authorization_code.resource,
-                               str(c.get("approved_by") or ""), float(c.get("approved_at") or 0))
+                               str(c.get("approved_by") or ""), float(c.get("approved_at") or 0),
+                               str(c.get("approval") or ""))
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
         st, key = self.store, _h(refresh_token)
@@ -306,7 +311,8 @@ class Provider:
                 st.save()
                 raise TokenError("invalid_grant", "an administrator must approve this connector")
             return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource,
-                               str(old.get("approved_by") or ""), float(old.get("approved_at") or 0))
+                               str(old.get("approved_by") or ""), float(old.get("approved_at") or 0),
+                               str(old.get("approval") or ""))
 
     def _end_client(self, client_id: str) -> None:
         """Revoke every token of a client whose rotated-out refresh token came back (the copy leaked)."""
@@ -609,7 +615,7 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
         if not ok:
             log.debug("login refused: wrong_passphrase")
             return _page(intro, 401, **ask, form=_form(rid, _say("signin_wrong"), admin=admin))
-        approved_by = ""
+        approved_by, approved_at, approval = "", 0.0, ""
         if admin:
             refused = "signin_admin_wrong"
             if admin_check is not None:
@@ -629,7 +635,12 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                 log.warning("login: Enterprise database unavailable reported by Hub")
                 return _page(_db_unavailable_text(), 503, path=request.url.path)
             if isinstance(refused, dict):       # accepted, with the approver's account id (F-069)
-                approved_by, refused = str(refused.get("id") or ""), None
+                approved_by, approval = str(refused.get("id") or ""), str(refused.get("approval") or "")
+                try:
+                    approved_at = float(refused.get("approved_at") or 0)
+                except (TypeError, ValueError):
+                    approved_at = 0.0
+                refused = None
             if refused is not None:
                 log.debug("login refused: administrator sign-in (%s)", refused)
                 if refused == "ent_auth_admins_local_only_denied":
@@ -645,7 +656,8 @@ def login_routes(store: Store, public_url: str, passphrase_file: Path | str, *, 
                                           "redirect_uri": p["redirect_uri"],
                                           "redirect_uri_provided_explicitly": p["redirect_uri_provided_explicitly"],
                                           "resource": p.get("resource"),
-                                          **({"approved_by": approved_by, "approved_at": now} if approved_by else {})}
+                                          **({"approved_by": approved_by, "approved_at": approved_at or now,
+                                              "approval": approval} if approved_by else {})}
             store.save()
         return RedirectResponse(construct_redirect_uri(p["redirect_uri"], code=code, state=p.get("state")), 302)
 

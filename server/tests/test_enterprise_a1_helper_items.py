@@ -214,8 +214,10 @@ def test_a1_17_the_approver_check_reads_the_approval_session_itself(env):
     assert check({"user_id": pairer["id"], "token": tok2}) == {"approver": True}
     assert check({"user_id": pairer["id"], "token": tok_other}) == {"approver": False}   # another account's session
     assert check({"user_id": pairer["id"], "token": "not-a-session"}) == {"approver": False}
-    # a grant's later re-check: the approver rule without a session and without a floor
-    assert check({"user_id": pairer["id"], "recheck": True}) == {"approver": True}
+    # a grant's later re-check: the approver rule without a session and without a floor, for an approval the helper
+    # stamped
+    assert check({"user_id": pairer["id"], "recheck": True, "approved_at": 1.0,
+                  "approval": setup_helper._approval_stamp(pairer["id"], 1.0)}) == {"approver": True}
     r = _call("enterprise_approver_check", user_id=pairer["id"], token=tok2)
     assert r.get("ok") is True and r.get("approver") is True, r
 
@@ -243,4 +245,5 @@ def test_a1_17_the_kit_route_never_passes_an_assurance_level(env, spoolman_url):
     assert ask() is False
     assert ask(token=tok1) is False
     assert ask(token=tok2) is True
-    assert ask(recheck=True) is True
+    at = time.time()
+    assert ask(recheck=True, approved_at=at, approval=setup_helper._approval_stamp(pairer["id"], at)) is True

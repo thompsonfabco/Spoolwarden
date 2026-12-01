@@ -913,14 +913,15 @@ def test_web_unit_hub_admin_approval_relay(api_app, monkeypatch):
         # Wrong password refused with signin_admin_wrong.
         assert web_app.hub_admin_approval(_KitProxy, "relay_boss", "bad-pw-000", "", client="127.0.0.1") == "signin_admin_wrong"
         # Admin without MFA succeeds and cleans up its temporary session.
-        assert web_app.hub_admin_approval(_KitProxy, "relay_boss", ADMIN_PW, "", client="127.0.0.1") == {"id": admin["id"]}
+        res = web_app.hub_admin_approval(_KitProxy, "relay_boss", ADMIN_PW, "", client="127.0.0.1")
+        assert isinstance(res, dict) and res["id"] == admin["id"] and res.get("approval"), res
         assert sessions.list_sessions(admin["id"]) == []
 
         # Admin with MFA: missing code -> signin_admin_code_needed; valid TOTP -> {"id": admin["id"]}.
         secret, _ = _enrol_totp(api_app, "relay_boss", ADMIN_PW)
         assert web_app.hub_admin_approval(_KitProxy, "relay_boss", ADMIN_PW, "", client="127.0.0.1") == "signin_admin_code_needed"
         res = web_app.hub_admin_approval(_KitProxy, "relay_boss", ADMIN_PW, _next_totp(secret), client="127.0.0.1")
-        assert res == {"id": admin["id"]}
+        assert isinstance(res, dict) and res["id"] == admin["id"] and res.get("approval"), res
         assert sessions.list_sessions(admin["id"]) == []
         assert sessions.list_sessions(op["id"]) == []
     finally:

@@ -288,7 +288,8 @@ def test_the_hub_holds_the_approval_session_to_admin_min_aal(env):
     tok1, _ = enterprise_seal.mint_test_session(pairer, aal=1)
     tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
     check = setup_helper._enterprise_approver_check
-    assert check({"user_id": pairer["id"], "recheck": True}) == {"approver": True}   # a grant's later re-check
+    assert check({"user_id": pairer["id"], "recheck": True, "approved_at": 1.0,          # a grant's later re-check
+                  "approval": setup_helper._approval_stamp(pairer["id"], 1.0)}) == {"approver": True}
     assert check({"user_id": pairer["id"], "token": tok1}) == {"approver": False}
     assert check({"user_id": pairer["id"], "token": tok2}) == {"approver": True}
 
@@ -313,7 +314,8 @@ def test_the_kit_route_passes_the_approval_session_to_the_helper(env, spoolman_u
     tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
     assert ask(token=tok1) is False
     assert ask(token=tok2) is True
-    assert ask(recheck=True) is True
+    at = time.time()
+    assert ask(recheck=True, approved_at=at, approval=setup_helper._approval_stamp(pairer["id"], at)) is True
     assert ask() is False                                                     # no approval session: no approval
     assert ask(aal=2, auth_method="local") is False                           # an assurance level is never taken
 

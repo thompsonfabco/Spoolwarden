@@ -304,9 +304,14 @@ def test_admin_class_grants_nothing_only_the_builtin_administrator_does(enterpri
     assert _call("trust_list", secops, code=CODE)["status"] == 401
     boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
     assert _call("trust_list", boss_tok, code=CODE).get("ok") is True
-    assert setup_helper._enterprise_approver_check({"user_id": users.get_by_username("sec")["id"],
-                                                    "recheck": True}) == {"approver": False}
-    assert setup_helper._enterprise_approver_check({"user_id": boss["id"], "recheck": True}) == {"approver": True}
+    assert setup_helper._enterprise_approver_check(_recheck(users.get_by_username("sec")["id"])) == {"approver": False}
+    assert setup_helper._enterprise_approver_check(_recheck(boss["id"])) == {"approver": True}
+
+
+def _recheck(user_id: str) -> dict:
+    """A grant's re-check of an approval `user_id` made: it carries the helper's stamp of that approval."""
+    return {"user_id": user_id, "recheck": True, "approved_at": 1.0,
+            "approval": setup_helper._approval_stamp(user_id, 1.0)}
 
 
 def _all_system_and_enterprise_rw() -> dict:
@@ -541,7 +546,7 @@ def test_connector_approval_is_devices_paired_rw_and_the_subset_of_the_web_role(
     for name, role in (("p1", "pairer"), ("p2", "paironly"), ("p3", "ssoadmin"), ("p4", "viewer")):
         ids[name] = users.create_user(name, role, password=OPS_PW)["id"]
     def check(req: dict) -> dict:
-        return setup_helper._enterprise_approver_check({**req, "recheck": True})
+        return setup_helper._enterprise_approver_check(_recheck(req["user_id"]))
     assert check({"user_id": ids["p1"]}) == {"approver": True}                  # devices.paired RW + subset
     if any(lvl for fn, lvl in web_perms.items() if fn != "devices.paired"):
         assert check({"user_id": ids["p2"]}) == {"approver": False}             # lacks the web role's permissions
