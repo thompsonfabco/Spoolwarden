@@ -4674,7 +4674,9 @@ def _enterprise_pkce_exchange(req: dict) -> dict:
     if not isinstance(verifier, str) or not _PKCE_VERIFIER_RE.fullmatch(verifier):
         raise Refused(400, "invalid code_verifier", field="code_verifier")
     raw_redirect = req.get("redirect_uri")
-    redirect_uri = raw_redirect.strip() if isinstance(raw_redirect, str) and raw_redirect.strip() else None
+    # every code this helper mints carries its redirect_uri (`_enterprise_pkce_create_local`), so the exchange always
+    # names it: none given is compared as "" and the code is spent unredeemed, as with a wrong one
+    redirect_uri = raw_redirect.strip() if isinstance(raw_redirect, str) else ""
     client_ip = _inet_or_none(req.get("client_ip") or req.get("client"))
     user_agent = str(req.get("user_agent") or "")[:512]
     code_hash = _sha256_bytes(raw_code.strip())
