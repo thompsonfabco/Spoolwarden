@@ -2418,17 +2418,22 @@ def _append_owner_security_event(
 ) -> int:
     """Append a hash-chained security event as ``sw_owner`` using ``audit.payload_v2``."""
     at = _utc_now()
-    cur.execute("SELECT last_id, chain_hash FROM audit.chain_head WHERE singleton FOR UPDATE")
+    # stored no earlier than the event before it (api.event_append's rule): ids and partitions advance together
+    cur.execute(
+        "SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) "
+        "FROM audit.chain_head WHERE singleton FOR UPDATE"
+    )
     row = cur.fetchone()
     if row is None:
         cur.execute(
             "INSERT INTO audit.chain_head (singleton, last_id, chain_id, chain_hash) "
             "VALUES (true, 0, 0, decode(repeat('00', 32), 'hex'))"
         )
-        prev_last, prev_hash = 0, bytes(32)
+        prev_last, prev_hash, stored_at = 0, bytes(32), at
     else:
         prev_last = int(row[0])
         prev_hash = _to_bytes(row[1]) or bytes(32)
+        stored_at = row[2] or at
 
     nid = prev_last + 1
     names = sorted(values.keys())
@@ -2443,8 +2448,9 @@ def _append_owner_security_event(
     ev_hash = _to_bytes(cur.fetchone()[0]) or bytes(32)
 
     cur.execute(
-        "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s WHERE singleton",
-        (nid, nid, ev_hash),
+        "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s, last_stored_at = %s "
+        "WHERE singleton",
+        (nid, nid, ev_hash, stored_at),
     )
     cur.execute(
         "INSERT INTO audit.event ("
@@ -2458,7 +2464,7 @@ def _append_owner_security_event(
         ")",
         (
             nid,
-            at,
+            stored_at,
             at,
             kind,
             severity,

@@ -627,7 +627,8 @@ CREATE TABLE audit.chain_head (
   chain_id bigint NOT NULL DEFAULT 0,
   chain_hash bytea NOT NULL DEFAULT decode(repeat('00', 32), 'hex'),
   pruned_below bigint NOT NULL DEFAULT 0,
-  pruned_anchor_hash bytea
+  pruned_anchor_hash bytea,
+  last_stored_at timestamptz
 ) WITH (fillfactor = 50);
 INSERT INTO audit.chain_head (singleton) VALUES (true);
 
@@ -646,6 +647,7 @@ CREATE TABLE audit.condition (
   actor_name text NOT NULL,
   value_names text[] NOT NULL,
   value_values text[] NOT NULL,
+  raised_by name NOT NULL DEFAULT session_user,
   CHECK (audit.values_ok(value_names, value_values))
 );
 

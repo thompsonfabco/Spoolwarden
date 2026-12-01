@@ -270,7 +270,7 @@ class EventRecord:
     actor_name: str
     actor_user_id: str | None
     condition_key: str | None
-    condition_state: Literal["raised", "cleared"] | None
+    condition_state: Literal["raised", "cleared", "clear_refused"] | None
     undo_of: int | None
     security: bool
     values: dict[str, str]

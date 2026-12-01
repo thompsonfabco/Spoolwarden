@@ -430,12 +430,15 @@ def _append_files_pruned(
 ) -> None:
     """Append the chained `audit.pruned` event (partition `events-files`) recording where an imported file trail
     starts, on the chain head, as the owner's retention job does for a dropped partition."""
-    cur.execute("SELECT last_id, chain_hash FROM audit.chain_head FOR UPDATE")
-    last_id, chain_hash = cur.fetchone()
+    # stored no earlier than the event before it (api.event_append's rule): ids and partitions advance together
+    cur.execute("SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) FROM audit.chain_head "
+                "FOR UPDATE")
+    last_id, chain_hash, stored_at = cur.fetchone()
     nid = int(last_id) + 1
     at = datetime.now(timezone.utc).replace(microsecond=0)
-    if (at.year, at.month) not in ensured_months:
-        _ensure_event_month_partition(cur, at, backup_role)
+    stored_at = stored_at or at
+    if (stored_at.year, stored_at.month) not in ensured_months:
+        _ensure_event_month_partition(cur, stored_at, backup_role)
     values_map = {"anchor_hash": anchor_hex, "below_id": str(below_id), "keep_days": "0", "partition": "events-files",
                   "removed": "0"}
     names = sorted(values_map)
@@ -453,9 +456,10 @@ def _append_files_pruned(
         "undo_of, security, value_names, value_values, chain_version, prev_hash, hash"
         ") VALUES (%s, %s, %s, 'audit.pruned', 'info', %s, %s, %s, %s, %s, %s, NULL, NULL, NULL, NULL, true, "
         "%s, %s, 2, %s, %s)",
-        (nid, at, at, *subject, *actor, names, vals, bytes(chain_hash), new_hash),
+        (nid, stored_at, at, *subject, *actor, names, vals, bytes(chain_hash), new_hash),
     )
-    cur.execute("UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s", (nid, nid, new_hash))
+    cur.execute("UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s, last_stored_at = %s",
+                (nid, nid, new_hash, stored_at))
 
 
 def carry_to_files(*, conn: Any | None = None, events_dir: Path | None = None) -> int:

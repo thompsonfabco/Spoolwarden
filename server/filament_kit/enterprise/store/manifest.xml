@@ -452,13 +452,14 @@
   </table>
 
   <table schema="audit" name="condition" template="audit" backup="data">
+    <column name="raised_by" class="internal"/>
     <write role="service_w" access="api" functions="event_append"/>
     <write role="helper_w" access="api" functions="event_append"/>
     <read role="service_r" access="views" levels="self auditor" consistency="lagging"/>
     <read role="helper_r" access="direct"/>
     <!-- R5-03: sw_api directly upserts/deletes audit.condition from api.event_append. ON CONFLICT (key) and
          DELETE ... WHERE key need SELECT on the key column and a SELECT policy (4 single-command policies) -->
-    <definer role="sw_api" ops="select(key) insert update delete"/>
+    <definer role="sw_api" ops="select(key,raised_by) insert update delete"/>
     <policy name="condition_api_select" command="select" roles="sw_api" using="true"/>
     <policy name="condition_api_insert" command="insert" roles="sw_api" with-check="true"/>
     <policy name="condition_api_update" command="update" roles="sw_api" using="true" with-check="true"/>

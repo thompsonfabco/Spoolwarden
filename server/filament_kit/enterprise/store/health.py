@@ -818,8 +818,10 @@ def _prune_audit_partition(conn: Any, schema: str, table: str, part_name: str, k
                     if arow is not None and arow[0] is not None:
                         anchor_hash = bytes(arow[0])
 
+                # the event's storage time: no earlier than the event before it (api.event_append's rule)
                 cur.execute(
-                    "SELECT last_id, chain_id, chain_hash, pruned_below, pruned_anchor_hash "
+                    "SELECT last_id, chain_id, chain_hash, pruned_below, pruned_anchor_hash, "
+                    "greatest(clock_timestamp(), last_stored_at) "
                     "FROM audit.chain_head FOR UPDATE"
                 )
                 head = cur.fetchone()
@@ -829,6 +831,7 @@ def _prune_audit_partition(conn: Any, schema: str, table: str, part_name: str, k
                 chain_hash = bytes(head[2])
                 pruned_below = int(head[3])
                 pruned_anchor_hash = bytes(head[4]) if head[4] is not None else None
+                stored_at = head[5]
 
                 below_id = max(pruned_below, max_id) if max_id is not None else pruned_below
                 new_anchor = anchor_hash if anchor_hash is not None else pruned_anchor_hash
@@ -891,19 +894,20 @@ def _prune_audit_partition(conn: Any, schema: str, table: str, part_name: str, k
                 new_hash = bytes(cur.fetchone()[0])
 
                 cur.execute(
-                    "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s",
-                    (nid, nid, new_hash),
+                    "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s, last_stored_at = %s",
+                    (nid, nid, new_hash, stored_at),
                 )
                 cur.execute(
                     "INSERT INTO audit.event ("
-                    "id, at, kind, severity, subject_type, subject_id, subject_name, "
+                    "id, stored_at, at, kind, severity, subject_type, subject_id, subject_name, "
                     "actor_type, actor_id, actor_name, actor_user_id, condition_key, condition_state, "
                     "undo_of, security, value_names, value_values, chain_version, prev_hash, hash"
                     ") VALUES ("
-                    "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, NULL, NULL, NULL, true, %s, %s, 2, %s, %s"
+                    "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, NULL, NULL, NULL, true, %s, %s, 2, %s, %s"
                     ")",
                     (
                         nid,
+                        stored_at,
                         now,
                         "audit.pruned",
                         "info",

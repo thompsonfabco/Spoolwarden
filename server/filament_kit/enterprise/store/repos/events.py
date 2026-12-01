@@ -253,7 +253,7 @@ def _row_to_event_record(row: tuple[Any, ...]) -> EventRecord:
         actor_name=str(row[10] or ""),
         actor_user_id=str(row[11]) if row[11] is not None else None,
         condition_key=str(row[12]) if row[12] is not None else None,
-        condition_state=row[13] if row[13] in ("raised", "cleared") else None,
+        condition_state=row[13] if row[13] in ("raised", "cleared", "clear_refused") else None,
         undo_of=int(row[14]) if row[14] is not None else None,
         security=bool(row[15]),
         values={str(k): str(v) for k, v in zip(names, values)},
@@ -358,6 +358,10 @@ def read(
         raise ValueError("order must be 'asc' or 'desc'")
     limit = max(int(limit), 1)
     schema, table = _event_relation(tx)
+    if order == "desc" and schema != "audit":
+        # the view's newest-first companion: a security-barrier view is not flattened, so only a view in that
+        # order walks the id index backwards (render.EVENT_NEWEST_VIEW)
+        table = "event_newest"
     cols = _relation_columns(tx, schema, table)
     select_list = _event_select_exprs(cols)
 
