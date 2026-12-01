@@ -1209,7 +1209,7 @@ def test_the_phishing_resistant_toggles_are_security_critical(enterprise_env):
 
 def test_session_unseal_needs_a_live_session_token(enterprise_env):
     fake = "fks_" + "x" * 43
-    r = _call("session_unseal", fake, token=fake)
+    r = _call("session_unseal", fake)
     assert r.get("ok") is False and r["status"] == 403, r
 
 

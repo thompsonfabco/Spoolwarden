@@ -484,7 +484,7 @@ def request_root_unseal(raw_token: str) -> None:
     from .auth import helper_client
 
     try:
-        helper_client.call("session_unseal", {"token": raw_token}, enterprise_session=raw_token)
+        helper_client.call("session_unseal", {}, enterprise_session=raw_token)
     except helper_client.HelperRefused:
         return
 

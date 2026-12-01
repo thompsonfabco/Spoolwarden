@@ -575,9 +575,12 @@ def test_a2d_sign_out_drops_the_seal_and_only_its_own_token_may():
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    other = setup_helper.handle({"op": "session_unseal", "token": tok, "enterprise_session": "fks_someone_else"})
+    other = setup_helper.handle({"op": "session_unseal", "enterprise_session": "fks_someone_else"})
     assert other.get("ok") is False and _is_sealed(tok)
-    assert setup_helper.handle({"op": "session_unseal", "token": tok, "enterprise_session": tok}).get("ok") is True
+    # the request names no other session: a token field is no field of the op
+    named = setup_helper.handle({"op": "session_unseal", "token": tok, "enterprise_session": "fks_someone_else"})
+    assert named.get("ok") is False and named["status"] == 400 and _is_sealed(tok)
+    assert setup_helper.handle({"op": "session_unseal", "enterprise_session": tok}).get("ok") is True
     assert not _is_sealed(tok)
 
 

@@ -451,7 +451,7 @@ _SCHEMAS: dict[str, dict] = {
     "cert_ca_bundle": {"delete": _n_flag, "bundle": _n_raw(), "ldap_bind_password": _n_raw(1024)},
     "cert_acme_renew": {"directory_url": _n_text(2048), "domains": _n_list(_n_text(253), 100),
                         "email": _n_text(320), "ca_pem": _n_raw()},
-    "session_unseal": {"token": _n_raw(256)},
+    "session_unseal": {},
     "session_seals_drop": dict(_SEALS),
     "session_seals_forget": dict(_SEALS),
     "acme_csr": {},
@@ -2702,12 +2702,11 @@ def _access(req: dict) -> None:
                           trust_gone=True)
     confirmed = False
     if op == "session_unseal":
-        # the kit server's sign-out: holding the token is the proof (both fields come from the same caller, so their
-        # match is only a form check); root checks the token itself is a live session (ctx.begin_user), and its seal
-        # is all that goes, which gives nothing
-        tok = req.get("token")
-        if isinstance(tok, str) and tok.strip() and isinstance(ent_tok, str) and hmac.compare_digest(tok, ent_tok):
-            row = _validate_helper_session(tok.strip(), renew_seal=False)
+        # the kit server's sign-out: holding the session's own token is the proof, and the request names no other
+        # session; root checks the token is a live session (ctx.begin_user), and that session's seal is all that
+        # goes, which gives nothing
+        if isinstance(ent_tok, str) and ent_tok.strip():
+            row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
             if row is not None:
                 _CALLER.update(user_id=row.user_id, username=row.username, role=row.role_id,
                                session_id=row.session_id, sealed=row.sealed, row=row)
@@ -5155,8 +5154,8 @@ def _session_seals_forget(req: dict) -> dict:
 
 
 def _session_unseal(req: dict) -> dict:
-    """The kit server's sign-out (`_access` checked the token is the caller's own)."""
-    row = _validate_helper_session(req.get("token"), renew_seal=False)
+    """The kit server's sign-out: the seal of the session `_access` resolved from the request's own token."""
+    row = _CALLER.get("row")
     if row is not None and row.sealed:
         with _helper_write_tx() as tx:
             _repos().sessions.clear_seals(tx, session_ids=[row.session_id])
