@@ -465,7 +465,7 @@ SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- Whether this context may disable service account p_id: the built-in administrator; a user context disabling a key
--- it owns (narrowing one's own access is never refused); or a user context holding enterprise.users RW whose role
+-- it owns, restricted or not (narrowing one's own access is never refused); or an unrestricted user context holding enterprise.users RW whose role
 -- covers the key's role, at the floor for writes on another account (ctx._floor_ok_p 'manage', as ctx.may_manage),
 -- unless the key is an ownerless command-line key or holds the built-in administrator role (both the built-in
 -- administrator's alone). A key never disables a key.
@@ -474,7 +474,11 @@ LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
   WITH c AS (SELECT ctx._get() AS p)
   SELECT CASE
-    WHEN c.p IS NULL OR c.p[9] = '1' THEN false
+    WHEN c.p IS NULL THEN false
+    WHEN c.p[9] = '1' THEN c.p[2] = 'user' AND coalesce((
+      SELECT s.owner_id IS NOT NULL AND s.owner_id = nullif(c.p[3], '')
+        FROM identity.service_account s
+       WHERE s.id = p_id), false)
     WHEN ctx._is_admin_p(c.p) THEN true
     WHEN c.p[2] <> 'user' THEN false
     ELSE coalesce((
