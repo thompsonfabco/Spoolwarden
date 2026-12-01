@@ -1237,8 +1237,10 @@ def _render_table_grants_and_rls(
                 existing=existing_pols, additive=additive,
             )
         elif key == ("auth", "session_revocation"):
+            # as api.revocation_note: a signed-in user records the revocation of its own account's sessions
             write_expr = sql.SQL(
                 "(SELECT ctx.at_least('manager', 'enterprise.users')) OR "
+                "((SELECT ctx.kind()) = 'user' AND subject = (SELECT ctx.user_id())) OR "
             ) + _task_in_expr(sql, api_tasks)
             _create_policy(
                 cur, sql, schema, table, f"{table}_api_select",
@@ -1460,6 +1462,11 @@ def _existing_view_columns(cur: Any, view_schema: str, view_name: str) -> list[s
     return rows if rows else None
 
 
+# Each event view has a companion with the same rows and readers, ordered newest first: a newest-first page
+# (ORDER BY id DESC LIMIT n) reads it and walks the partitions' id indexes backwards instead of sorting the trail.
+EVENT_NEWEST_VIEW = "event_newest"
+
+
 def _render_views(
     cur: Any,
     sql: Any,
@@ -1516,6 +1523,9 @@ def _render_views(
             if (v_schema, v_name) not in seen_views:
                 view_specs.append((v_schema, v_name, tbl, lvl, readers, latest_only))
                 seen_views.add((v_schema, v_name))
+            if key == ("audit", "event") and (v_schema, EVENT_NEWEST_VIEW) not in seen_views:
+                view_specs.append((v_schema, EVENT_NEWEST_VIEW, tbl, lvl, readers, False))
+                seen_views.add((v_schema, EVENT_NEWEST_VIEW))
 
     for v_schema in active_v_schemas:
         schema_usage.setdefault(v_schema, set()).add(views_role)
@@ -1576,8 +1586,9 @@ def _render_views(
                 elif (tbl.schema, tbl.name) == ("audit", "event"):
                     # a security-barrier view is planned on its own, without the reader's ORDER BY ... LIMIT: ordered
                     # here, a feed page (id > cursor ORDER BY id LIMIT n) merges the partitions' id indexes and stops
-                    # at n rows, instead of sorting every event past the cursor
-                    tail = sql.SQL(" ORDER BY id")
+                    # at n rows, instead of sorting every event past the cursor; the newest-first page reads the
+                    # companion view ordered the other way (EVENT_NEWEST_VIEW), the same rows walked backwards
+                    tail = sql.SQL(" ORDER BY id DESC" if v_name == EVENT_NEWEST_VIEW else " ORDER BY id")
                 else:
                     tail = sql.SQL("")
                 cur.execute(
@@ -2031,35 +2042,62 @@ _CREATE_POLICY_RE = re.compile(r'^CREATE POLICY ("(?:[^"]|"")+"|[a-z_][a-z0-9_]*
 
 class _PolicyRecorder:
     """A cursor stand-in for check_rls_gate: _render_table_grants_and_rls runs against it to name the policies it would
-    create. Catalogue reads (plain SELECT text) go to the real cursor; every other statement is recorded, never run."""
+    create, each with its CREATE POLICY statement. Catalogue reads (plain SELECT text) go to the real cursor; every
+    other statement is recorded, never run."""
 
     def __init__(self, cur: Any) -> None:
         self._cur = cur
         self.policy_names: set[str] = set()
+        self.statements: dict[str, str] = {}
 
     def execute(self, query: Any, params: Any = None) -> None:
         if isinstance(query, str):
             if query.lstrip().upper().startswith("SELECT"):
                 self._cur.execute(query, params)
             return
-        m = _CREATE_POLICY_RE.match(query.as_string(self._cur))
+        text = query.as_string(self._cur)
+        m = _CREATE_POLICY_RE.match(text)
         if m:
             name = m.group(1)
             if name.startswith('"'):
                 name = name[1:-1].replace('""', '"')
             self.policy_names.add(name)
+            self.statements[name] = text
 
     def fetchall(self) -> list[Any]:
         return self._cur.fetchall()
 
 
-def _expected_policy_names(
+def _expected_policies(
     cur: Any, sql: Any, manifest: _Manifest, tbl: _TableEntry, cols: list[str], roles: dict[str, str],
-) -> set[str]:
-    """The policy names apply_manifest (non-additive) creates on `tbl`."""
+) -> dict[str, str]:
+    """The policies apply_manifest (non-additive) creates on `tbl`: name -> CREATE POLICY statement."""
     rec = _PolicyRecorder(cur)
     _render_table_grants_and_rls(rec, sql, manifest, tbl, cols, roles, {}, additive=False)
-    return rec.policy_names
+    return rec.statements
+
+
+_GATE_PROBE_POLICY = "sw_rls_gate_probe"
+
+
+def _policy_differs(conn: Any, schema: str, table: str, name: str, statement: str) -> bool:
+    """True when the live policy `name` on schema.table is not what `statement` creates: its command, roles, kind or
+    either expression differ. The statement is run under a probe name in a transaction that is always rolled back, so
+    PostgreSQL itself writes both in the same form; nothing of it stays."""
+    probe = _CREATE_POLICY_RE.sub(f"CREATE POLICY {_GATE_PROBE_POLICY} ON ", statement, count=1)
+    with conn.transaction(force_rollback=True):
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout = '5s'")
+            cur.execute(probe)
+            cur.execute(
+                "SELECT policyname::text, permissive, "
+                "       ARRAY(SELECT r FROM unnest(roles) r ORDER BY r)::text[], cmd, qual, with_check "
+                "  FROM pg_catalog.pg_policies "
+                " WHERE schemaname = %s AND tablename = %s AND policyname IN (%s, %s)",
+                (schema, table, name, _GATE_PROBE_POLICY),
+            )
+            got = {row[0]: tuple(row[1:]) for row in cur.fetchall()}
+    return got.get(name) != got.get(_GATE_PROBE_POLICY)
 
 
 def ensure_partitions(conn: Any) -> None:
@@ -2279,18 +2317,22 @@ def check_rls_gate(conn: Any) -> None:
             if bad:
                 violations.append(f"internal function {nsp}.{fname} granted to {sorted(bad)}")
 
-        # 5. Every table carries exactly the policies apply_manifest renders: a missing one, or one added by hand
+        # 5. Every table carries exactly the policies apply_manifest renders: a missing one, one added by hand, or one
+        #    whose command, roles or expressions were changed under its own name
         from psycopg import sql
 
         for key, tbl in manifest.tables.items():
             if key not in base_tables_now:
                 continue
-            expected = _expected_policy_names(cur, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles)
+            expected = _expected_policies(cur, sql, manifest, tbl, _table_columns(cur, key[0], key[1]), roles)
             actual = _existing_policies(cur, key[0], key[1])
-            for name in sorted(expected - actual):
+            for name in sorted(set(expected) - actual):
                 violations.append(f"missing RLS policy {name} on {key[0]}.{key[1]}")
-            for name in sorted(actual - expected):
+            for name in sorted(actual - set(expected)):
                 violations.append(f"unexpected RLS policy {name} on {key[0]}.{key[1]}")
+            for name in sorted(actual & set(expected)):
+                if _policy_differs(conn, key[0], key[1], name, expected[name]):
+                    violations.append(f"RLS policy {name} on {key[0]}.{key[1]} differs from the manifest")
 
         # 6. The manager scopes in policy.function are exactly the manifest's (ctx._at_least_p admits no other)
         if "manager_scope" in _table_columns(cur, "policy", "function"):
