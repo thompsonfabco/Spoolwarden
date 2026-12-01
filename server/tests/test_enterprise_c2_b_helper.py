@@ -725,11 +725,15 @@ def test_a4_code_only_guard_reads_roots_marker_not_the_kit_store():
 
 
 def test_f084_code_and_an_unsealed_session_reach_no_break_glass_op():
-    """Fallback off + unsealed AAL-1 session: break-glass and policy writes refused; sealed AAL-2 succeeds."""
+    """Fallback off + unsealed AAL-1 session: break-glass and policy writes refused once policy asks a second factor
+    of administrators; sealed AAL-2 succeeds. While it asks none, the built-in administrator's own unsealed session
+    with the code passes (the owner's rule for second factors off)."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     assert policy.setup_code_fallback_effective() is False
     forged, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local", seal=False)
+    assert _call("trust_revoke_all", forged, code=CODE).get("ok") is True
+    _multiuser(mfa_require_admins=True)
     r = _call("trust_revoke_all", forged, code=CODE)
     assert r.get("ok") is False and r["status"] == 401, r
     r = _call("enterprise_policy_set", forged, code=CODE, toggles={"activity_audit": True})

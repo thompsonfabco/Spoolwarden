@@ -1,6 +1,6 @@
-"""Owner ruling 3 (RC-6): while policy asks no second factor of administrators, the built-in administrator's own
-session without a seal, with the setup code checked by the helper in the same request, passes for the ops only the
-built-in administrator may do. Once policy asks a second factor of administrators the seal is needed again; a
+"""The owner's rule for second factors off: while policy asks no second factor of administrators, the built-in
+administrator's own session without a seal, with the setup code checked by the helper in the same request, passes for
+the ops only the built-in administrator may do. Once policy asks a second factor of administrators the seal is needed again; a
 session of another role, a session without the code, and a revoked session are refused.
 
 Each test first shows the unsealed built-in administrator with the code passing, which was refused before (401 "this

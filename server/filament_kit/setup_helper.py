@@ -2359,7 +2359,7 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
 
 def _builtin_admin_code_suffices(row, toggles: dict) -> bool:
     """Whether the built-in administrator's own session, without a seal, together with the setup code the helper
-    checks in the same request, passes for the ops only the built-in administrator may do (owner ruling 3, RC-6): only
+    checks in the same request, passes for the ops only the built-in administrator may do (the owner's rule): only
     while policy asks no second factor of administrators (`mfa_require_admins` and `mfa_require_all_local` both off).
     The code proves presence at the Hub, the session the identity; it seals nothing and never moves `auth_time`. Once
     policy asks a second factor of administrators, a seal is needed (or root turns the setup-code fallback on)."""
@@ -2916,7 +2916,7 @@ def _access(req: dict) -> None:
                             and _builtin_admin_code_suffices(row, toggles)):
                         # F-084: with the fallback off the code does not make an unsealed record a login, except
                         # the built-in administrator's on its own ops while policy asks no second factor of
-                        # administrators (RC-6): the code below is then checked as for any unsealed session
+                        # administrators: the code below is then checked as for any unsealed session
                         raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
                     # a sealed session with an op that always needs it, or (fallback on) an unsealed one: the code
                     if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():

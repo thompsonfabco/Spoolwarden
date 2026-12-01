@@ -781,10 +781,13 @@ def test_n1c_a_seal_is_bound_to_its_session_record(pg_role_conn):
 
 
 def test_n1d_dropping_every_seal_takes_no_unsealed_session():
-    """Cycle 2 (F-113): an unsealed record (an SSO session, or one without a seal) never drops every seal;
-    that needs the code with a sealed session, or the root command line."""
+    """Cycle 2 (F-113): while policy asks a second factor of administrators, an unsealed record (an SSO session, or
+    one without a seal) never drops every seal; that needs the code with a sealed session, or the root command line.
+    (While it asks none, an administrator's own session with the code does: the owner's rule for second factors
+    off.)"""
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser(admins_local_only=False)     # the SSO administrator below: off, as a new policy has it on
+    # the SSO administrator below: admins_local_only off, as a new policy has it on
+    _multiuser(admins_local_only=False, mfa_require_admins=True)
     # an SSO administrator is made on the Hub: sign-in never provisions an administrator (storage design 4.3)
     ext = users.create_user("sso-admin", "administrator", source="oidc", external_id="https://idp.example|x")
     sso_tok, _ = enterprise_seal.mint_test_session(ext, kind="browser", auth_method="oidc", aal=1)
