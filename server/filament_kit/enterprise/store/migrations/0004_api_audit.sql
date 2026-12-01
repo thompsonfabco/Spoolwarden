@@ -89,6 +89,9 @@ DECLARE
   v_names text[];
   v_values text[];
   v_helper boolean;
+  v_stored_at timestamptz;
+  v_raised_by name;
+  v_by_helper boolean;
 BEGIN
   SELECT * INTO k FROM audit.kind WHERE name = p_kind;
   IF NOT FOUND THEN
@@ -174,6 +177,28 @@ BEGIN
   END IF;
 
   nid := h.last_id + 1;
+  -- ids and storage times advance together under the head lock, so a higher id never lands in an older partition
+  v_stored_at := greatest(clock_timestamp(), h.last_stored_at);
+
+  -- a condition the root helper raised is cleared by the root helper only: another writer's clear is stored as
+  -- clear_refused and the condition stays raised; a raise keeps the helper as its raiser
+  IF v_cond_state IS NOT NULL THEN
+    SELECT c.raised_by INTO v_raised_by FROM audit.condition c WHERE c.key = v_cond_key;
+    v_by_helper := v_raised_by IS NOT NULL AND (
+      EXISTS (
+        SELECT 1 FROM ops.process_role pr WHERE pr.process = 'helper_w' AND pr.role = v_raised_by
+      ) OR (
+        NOT EXISTS (SELECT 1 FROM ops.process_role pr WHERE pr.process = 'helper_w')
+        AND v_raised_by = 'sw_helper_w'
+      )
+    );
+    IF v_cond_state = 'cleared' AND v_by_helper AND NOT v_helper THEN
+      v_cond_state := 'clear_refused';
+    END IF;
+    IF NOT (v_by_helper AND NOT v_helper) THEN
+      v_raised_by := session_user;
+    END IF;
+  END IF;
 
   IF k.security THEN
     pay := audit.payload_v2(
@@ -189,19 +214,19 @@ BEGIN
       v_values
     );
     hh := sha256(h.chain_hash || pay);
-    UPDATE audit.chain_head SET last_id = nid, chain_id = nid, chain_hash = hh;
+    UPDATE audit.chain_head SET last_id = nid, chain_id = nid, chain_hash = hh, last_stored_at = v_stored_at;
   ELSE
-    UPDATE audit.chain_head SET last_id = nid;
+    UPDATE audit.chain_head SET last_id = nid, last_stored_at = v_stored_at;
   END IF;
 
   INSERT INTO audit.event (
-    id, at, kind, severity,
+    id, stored_at, at, kind, severity,
     subject_type, subject_id, subject_name,
     actor_type, actor_id, actor_name,
     actor_user_id, condition_key, condition_state, undo_of, security,
     value_names, value_values, chain_version, prev_hash, hash
   ) VALUES (
-    nid, v_at, p_kind, p_severity,
+    nid, v_stored_at, v_at, p_kind, p_severity,
     v_subj_type, v_subj_id, v_subj_name,
     v_act_type, v_act_id, v_act_name,
     (SELECT ctx.user_id()), v_cond_key, v_cond_state, p_undo_of, k.security,
@@ -215,15 +240,15 @@ BEGIN
       key, state, event_id, event_at, event_kind, event_severity,
       subject_type, subject_id, subject_name,
       actor_type, actor_id, actor_name,
-      value_names, value_values
+      value_names, value_values, raised_by
     ) VALUES (
       v_cond_key, 'raised', nid, v_at, p_kind, p_severity,
       v_subj_type, v_subj_id, v_subj_name,
       v_act_type, v_act_id, v_act_name,
-      v_names, v_values
+      v_names, v_values, v_raised_by
     )
     -- set from the function's own values, not EXCLUDED: reading EXCLUDED.<col> needs SELECT on <col>, and
-    -- sw_api holds SELECT on audit.condition(key) only (the conflict target and the DELETE below)
+    -- sw_api holds SELECT on audit.condition(key, raised_by) only (the conflict target, the raiser, the DELETE)
     ON CONFLICT (key) DO UPDATE SET
       state = 'raised',
       event_id = nid,
@@ -237,7 +262,8 @@ BEGIN
       actor_id = v_act_id,
       actor_name = v_act_name,
       value_names = v_names,
-      value_values = v_values;
+      value_values = v_values,
+      raised_by = v_raised_by;
   ELSIF v_cond_state = 'cleared' THEN
     DELETE FROM audit.condition WHERE key = v_cond_key;
   END IF;
