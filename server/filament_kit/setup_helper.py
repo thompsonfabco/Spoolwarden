@@ -3574,6 +3574,9 @@ def _enterprise_user_op(req: dict) -> dict:
                 phc = _hash_password_phc(pw)
             else:
                 issuer, subject = _split_external_id(source, req.get("external_id") or "", pol)
+            # an account a delegated administrator makes with a password starts with a password change: the password
+            # it chose does not outlive the window it was made in
+            delegated = _delegated_caller() and source == "local"
             with _helper_write_tx() as tx:
                 if source == "local":
                     rec = _repos().users.create_local(
@@ -3583,7 +3586,7 @@ def _enterprise_user_op(req: dict) -> dict:
                         email=req.get("email") or "",
                         role_id=role_id,
                         phc=phc,
-                        must_change_password=req.get("must_change_password") is True,
+                        must_change_password=req.get("must_change_password") is True or delegated,
                         active=active is not False,
                     )
                 else:
@@ -3602,7 +3605,8 @@ def _enterprise_user_op(req: dict) -> dict:
                     "enterprise.user_changed",
                     {"type": "hub", "id": rec.id, "name": rec.username},
                     _caller_actor(),
-                    {"target": rec.username, "action": "created", "role": rec.role_id},
+                    {"target": rec.username, "action": "created", "role": rec.role_id,
+                     **({"delegated": "1"} if delegated else {})},
                 )
             return {"user": _user_rec_dict(rec)}
 
@@ -3922,6 +3926,10 @@ def _enterprise_service_account_op(req: dict) -> dict:
                               field="expires_in_days")
             else:
                 expires_in_days = raw_exp
+            delegated = _delegated_caller()
+            if delegated:
+                # a key a delegated administrator makes outlives the window it was made in by at most this much
+                expires_in_days = min(expires_in_days, _delegated_max_days(_pg_load_policy()))
             raw_cidrs = req.get("allowed_cidrs") if req.get("allowed_cidrs") is not None else req.get("cidr_allowlist")
             cidrs: tuple[str, ...] = ()
             if raw_cidrs is not None:
@@ -3959,7 +3967,8 @@ def _enterprise_service_account_op(req: dict) -> dict:
                     "enterprise.service_account_changed",
                     {"type": "hub", "id": rec.id},
                     _caller_actor(),
-                    {"target": rec.name, "action": "created", "role": rec.role_id},
+                    {"target": rec.name, "action": "created", "role": rec.role_id,
+                     **({"delegated": "1"} if delegated else {})},
                 )
             return {"token": raw_token, "service_account": _sa_rec_dict(rec)}
         sa_id = _text(req, "sa_id", 128, word=True)
@@ -3978,6 +3987,31 @@ def _enterprise_service_account_op(req: dict) -> dict:
         raise
     except (store_errors.ConstraintViolation, ValueError, KeyError) as e:
         raise Refused(400, str(e)) from e
+
+
+def _delegated_caller() -> bool:
+    """A caller other than the built-in administrator: a session whose role is not `administrator`. The setup code
+    with no session (or a grant from it) is the administrator's own credential, and root's command line is root."""
+    role = _CALLER.get("role")
+    return isinstance(role, str) and bool(role.strip()) and not _is_builtin_administrator(role)
+
+
+def _delegated_max_days(pol: dict) -> int:
+    """`service_accounts.delegated_max_days` of the policy in force (default 90, at most the global maximum): the
+    longest key a caller other than the built-in administrator may make. An unreadable value is the default."""
+    from .enterprise.service_accounts import MAX_LIFETIME_DAYS
+    sect = pol.get("service_accounts") if isinstance(pol.get("service_accounts"), dict) else {}
+    raw = sect.get("delegated_max_days", pol.get("service_accounts_delegated_max_days"))
+    if isinstance(raw, bool):
+        return _DELEGATED_MAX_DAYS_DEFAULT
+    try:
+        days = int(raw) if raw is not None else _DELEGATED_MAX_DAYS_DEFAULT
+    except (TypeError, ValueError):
+        return _DELEGATED_MAX_DAYS_DEFAULT
+    return max(1, min(days, MAX_LIFETIME_DAYS))
+
+
+_DELEGATED_MAX_DAYS_DEFAULT = 90
 
 
 def _multiuser_on() -> bool:
@@ -5083,7 +5117,8 @@ def _enterprise_enrol_code_issue(req: dict) -> dict:
             "enterprise.user_changed",
             {"type": "hub", "id": target.id, "name": target.username},
             _caller_actor(),
-            {"target": target.username, "action": "mfa_enrol_code_issued", "role": target.role_id},
+            {"target": target.username, "action": "mfa_enrol_code_issued", "role": target.role_id,
+             **({"delegated": "1"} if _delegated_caller() else {})},
         )
     return {"enrol_code": code, "expires_at": int(expires_at.timestamp()), "ttl_s": _ENROL_CODE_TTL_S}
 
