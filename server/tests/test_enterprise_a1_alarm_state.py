@@ -35,11 +35,12 @@ def enterprise_env(tmp_path, monkeypatch, pg_cluster, pg_db, pg_store):
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     enterprise_seal.fast_scrypt(monkeypatch)
     helper_client.set_transport(setup_helper.handle)
-    event_sink.set_sink(None)               # as the root command line: events go to the store directly
+    event_sink.set_sink(event_sink.StoreSink())     # as the root command line (maintain, ldap-sync) sets it
     try:
         yield
     finally:
         helper_client.set_transport(None)
+        event_sink.set_sink(None)
 
 
 def _policy(**toggles) -> None:
