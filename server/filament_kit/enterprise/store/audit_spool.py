@@ -65,6 +65,9 @@ _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _BAD_CHARS = re.compile("[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _OPEN_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
 REFUSED_SUFFIX = ".refused"     # a spool file the store refused, set aside under a name the drain never lists
+# Kinds only the owner may store (api.event_append refuses them to every writer) that root spools: a refused restore
+# changed nothing in the database, so its audit.restored waits in the root spool and the owner writes it at the drain.
+_OWNER_SPOOLED_KINDS = frozenset({"audit.restored"})
 
 # The service drains its own spool (design 10.3): after a write of its own reached the database again, and on the
 # scheduler's tick. True at start, since files may be left from before this process started.
@@ -514,12 +517,15 @@ def _emit_spool_broken(
     expected_prev: str = "",
     actual_prev: str = "",
     spool_id: str = "",
+    kind: str = "",
 ) -> None:
     from .repos import events as events_repo
 
     data: dict[str, str] = {"source": source, "reason": reason}
     if filename:
         data["file"] = filename
+    if kind:
+        data["kind"] = kind
     if expected_prev:
         data["expected_prev"] = expected_prev
     if actual_prev:
@@ -553,6 +559,66 @@ def _emit_spool_broken_kept(store: Any, **kw: Any) -> None:
                   kw.get("source"), kw.get("filename"), exc)
 
 
+def _append_as_owner(ev: dict[str, Any], data: dict[str, str]) -> int | None:
+    """Store one spooled event of an owner-only kind through the owner connection, as the restore stores its own
+    audit.restored: chained, under the head lock, with this spool's id in audit.spool_seen so a second drain of the same
+    file adds nothing (None then). Database errors arrive as their StoreError."""
+    from .errors import translate_db_error
+    from .health import _open_owner_conn
+
+    conn = _open_owner_conn()
+    try:
+        try:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT EXISTS (SELECT 1 FROM audit.spool_seen WHERE spool_id = %s AND written_by = session_user)",
+                        (ev["spool_id"],),
+                    )
+                    if cur.fetchone()[0]:
+                        return None
+                    cur.execute(
+                        "SELECT last_id, chain_hash, greatest(clock_timestamp(), last_stored_at) "
+                        "FROM audit.chain_head WHERE singleton FOR UPDATE"
+                    )
+                    last_id, prev_hash, stored_at = cur.fetchone()
+                    nid = int(last_id) + 1
+                    names = sorted(data)
+                    values = [data[n] for n in names]
+                    subj = [ev["subject"]["type"], ev["subject"]["id"][:1000], ev["subject"]["name"][:1000]]
+                    act = [ev["actor"]["type"], ev["actor"]["id"][:1000], ev["actor"]["name"][:1000]]
+                    cur.execute(
+                        "SELECT sha256(%s || audit.payload_v2(%s, %s, %s, %s, %s, %s, NULL::text[], NULL::bigint, "
+                        "%s, %s))",
+                        (bytes(prev_hash), nid, ev["at"], ev["kind"], ev["severity"], subj, act, names, values),
+                    )
+                    entry_hash = bytes(cur.fetchone()[0])
+                    cur.execute(
+                        "UPDATE audit.chain_head SET last_id = %s, chain_id = %s, chain_hash = %s, last_stored_at = %s "
+                        "WHERE singleton",
+                        (nid, nid, entry_hash, stored_at),
+                    )
+                    cur.execute(
+                        "INSERT INTO audit.event (id, stored_at, at, kind, severity, subject_type, subject_id, "
+                        "subject_name, actor_type, actor_id, actor_name, security, value_names, value_values, "
+                        "chain_version, prev_hash, hash) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true, %s, %s, 2, %s, %s)",
+                        (nid, stored_at, ev["at"], ev["kind"], ev["severity"], *subj, *act, names, values,
+                         bytes(prev_hash), entry_hash),
+                    )
+                    cur.execute(
+                        "INSERT INTO audit.spool_seen (spool_id, event_id) VALUES (%s, %s)", (ev["spool_id"], nid)
+                    )
+                    return nid
+        except Exception as exc:
+            translated = translate_db_error(exc)
+            if translated is None or translated is exc:
+                raise
+            raise translated from exc
+    finally:
+        conn.close()
+
+
 def _quarantine_file(path: Path) -> None:
     """Set a refused spool file aside in its own folder as `<name>.refused`: kept for the operator, never drained
     again, so it cannot hold up the files after it."""
@@ -571,8 +637,12 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
     - Each file is deleted only after its database transaction commits.
     - `audit.spool_seen` guarantees idempotency across crashes/re-drains.
     - Broken local chains or corrupt files emit a high-severity `audit.spool_broken` event.
-    - A file the store refuses (any store error but "unavailable") is set aside as `<name>.refused` with an
-      `audit.spool_broken` event (reason `refused:<error>`), and the drain goes on with the next file.
+    - A file the store refuses for a reason that may pass (a lost transaction, a timeout, a month with no partition
+      yet: `errors.is_transient_refusal`) stays where it is, and the drain stops there, so it and the files after it
+      are tried again, in order, on the next pass.
+    - A file the store refuses for good (a bad kind, value or size) is set aside as `<name>.refused` with an
+      `audit.spool_broken` event (reason `refused:<error>`, and the kind), and the drain goes on with the next file.
+    - An owner-only kind in the root spool (`_OWNER_SPOOLED_KINDS`) is written by the owner connection.
     """
     if source not in _VALID_SOURCES:
         raise ValueError(f"unknown spool source: {source!r}")
@@ -592,7 +662,7 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
             return (0, 0)
 
         from . import get as get_store
-        from .errors import StoreError, StoreUnavailable
+        from .errors import StoreError, StoreUnavailable, is_transient_refusal
         from .repos import events as events_repo
 
         store = get_store("helper" if source == "root" else "service")
@@ -649,22 +719,32 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
             act = (ev["actor"]["type"], ev["actor"]["id"], ev["actor"]["name"])
 
             try:
-                with _open_drain_tx(store, source) as tx:
-                    event_id = events_repo.append_via_api(
-                        tx,
-                        at=ev["at"],
-                        kind=ev["kind"],
-                        severity=ev["severity"],
-                        subject=subj,
-                        actor=act,
-                        condition=ev["condition"],
-                        undo_of=ev["undo_of"],
-                        data=out_data,
-                        spool_id=ev["spool_id"],
-                    )
+                if source == "root" and ev["kind"] in _OWNER_SPOOLED_KINDS and ev["condition"] is None \
+                        and ev["undo_of"] is None:
+                    event_id = _append_as_owner(ev, out_data)
+                else:
+                    with _open_drain_tx(store, source) as tx:
+                        event_id = events_repo.append_via_api(
+                            tx,
+                            at=ev["at"],
+                            kind=ev["kind"],
+                            severity=ev["severity"],
+                            subject=subj,
+                            actor=act,
+                            condition=ev["condition"],
+                            undo_of=ev["undo_of"],
+                            data=out_data,
+                            spool_id=ev["spool_id"],
+                        )
             except StoreUnavailable:
                 raise
             except StoreError as exc:
+                if is_transient_refusal(exc):
+                    # Refused for now, not for good: this file and the ones after it wait for the next pass.
+                    log.warning("audit spool (%s): %s is kept for the next drain: %s", source, name, exc)
+                    if source == "service":
+                        _mark_service_drain_due()
+                    return (drained_count, broken_count)
                 # The store refuses this one event: set it aside, record that, and go on with the rest.
                 broken_count += 1
                 _quarantine_file(path)
@@ -674,6 +754,7 @@ def drain(*, source: Literal["root", "service"] = "service") -> tuple[int, int]:
                     reason=f"refused:{type(exc).__name__}",
                     filename=name,
                     spool_id=ev["spool_id_str"],
+                    kind=ev["kind"],
                 )
                 event_id = None
             else:
