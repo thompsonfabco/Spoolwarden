@@ -105,12 +105,12 @@ def _kinds() -> dict[str, Kind]:
     add("auth.mfa_failed", "warn", ("username", "method", "ip", "reason"))
     # reason, directory: a change refused (ldap_disable_refused: why, and what the directory says of the account)
     add("enterprise.user_changed", "info", ("target", "action", "role", "old_role", "active", "ip", "reason",
-                                            "directory"))
+                                            "directory", "delegated"))
     add("enterprise.policy_changed", "info", ("setting", "state", "changes"))
     add("enterprise.role_changed", "info", ("role", "action"))
     add("enterprise.session_revoked", "info", ("target", "session_id", "reason"))
     add("enterprise.sso_changed", "info", ("provider", "action"))
-    add("enterprise.service_account_changed", "info", ("target", "action", "role"))
+    add("enterprise.service_account_changed", "info", ("target", "action", "role", "delegated"))
     add("cert.changed", "ok", ("action", "subject", "expires", "fingerprint"))
     add("cert.expiring", ("warn", "bad"), ("subject", "expires", "days_left", "fingerprint"))
     # F-006 / I4: the setup code taken in place of (or to confirm) an enterprise login, and its break-glass switch

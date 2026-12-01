@@ -394,7 +394,7 @@ _SCHEMAS: dict[str, dict] = {
     "enterprise_get": {},
     "enterprise_policy_set": {"policy": _n_obj, **{k: _n_obj for k in (
         "toggles", "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up",
-        "sso")},
+        "sso", "service_accounts")},
                               "ldap_bind_password": _n_raw(1024)},
     "enterprise_user_op": {"action": _n_choice("list", "create", "update", "delete", "set_password"), **_USER_REF,
                            "password": _n_raw(1024), "role": _n_role, "display_name": _n_text(200),
@@ -1863,6 +1863,8 @@ _SECURITY_CRITICAL_TOGGLES = frozenset({
 })
 _SECURITY_CRITICAL_SECTIONS = frozenset({
     "sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up", "sso",
+    # the cap on the keys a caller other than the built-in administrator may make: that caller never moves it
+    "service_accounts",
 })
 _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
     "enterprise_get": ("enterprise.toggles", _RO),
@@ -3294,6 +3296,10 @@ def _pg_save_policy(tx, norm_pol: dict, *, actor_type: str, actor_id: str, actor
         "step_up_directory_exempt": bool((norm_pol.get("step_up") or {}).get("directory_exempt", False)),
         "step_up_service_accounts_exempt": bool(
             (norm_pol.get("step_up") or {}).get("service_accounts_exempt", True)
+        ),
+        "service_accounts_delegated_max_days": int(
+            (norm_pol.get("service_accounts") or {}).get("delegated_max_days",
+                                                         policy.DEFAULTS["service_accounts"]["delegated_max_days"])
         ),
         "audit_keep_days": eff_keep,
     }

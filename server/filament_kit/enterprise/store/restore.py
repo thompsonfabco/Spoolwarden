@@ -1243,7 +1243,8 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
                 "browser_idle_s, browser_abs_s, client_sliding_s, client_abs_s, "
                 "sso_client_sliding_s, sso_client_abs_s, max_sessions_per_user, "
                 "manager_min_aal, admin_min_aal, audit_keep_days, auditor_min_aal, "
-                "sso_mfa_contexts, step_up_directory_exempt, step_up_service_accounts_exempt "
+                "sso_mfa_contexts, step_up_directory_exempt, step_up_service_accounts_exempt, "
+                "service_accounts_delegated_max_days "
                 "FROM policy.document ORDER BY version DESC LIMIT 1"
             )
             pol_row = cur.fetchone()
@@ -1263,6 +1264,7 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
                 "sso_client_sliding_s", "sso_client_abs_s", "max_sessions_per_user",
                 "manager_min_aal", "admin_min_aal", "audit_keep_days", "auditor_min_aal",
                 "sso_mfa_contexts", "step_up_directory_exempt", "step_up_service_accounts_exempt",
+                "service_accounts_delegated_max_days",
             )
             pol_ver = int(pol_row[0])
             pol_el = ET.SubElement(root, "policy")
@@ -2021,10 +2023,11 @@ def _apply_never_wider(
             "browser_idle_s, browser_abs_s, client_sliding_s, client_abs_s, "
             "sso_client_sliding_s, sso_client_abs_s, max_sessions_per_user, "
             "manager_min_aal, admin_min_aal, audit_keep_days, auditor_min_aal, "
-            "sso_mfa_contexts, step_up_directory_exempt, step_up_service_accounts_exempt"
+            "sso_mfa_contexts, step_up_directory_exempt, step_up_service_accounts_exempt, "
+            "service_accounts_delegated_max_days"
             ") VALUES ("
             "'restore', 'restore', 'restore', 'restore: live policy carried', "
-            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s"
+            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s"
             ") RETURNING version",
             (
                 live_doc["document"],
@@ -2046,6 +2049,7 @@ def _apply_never_wider(
                 list(live_doc.get("sso_mfa_contexts") or []),
                 bool(live_doc.get("step_up_directory_exempt", False)),
                 bool(live_doc.get("step_up_service_accounts_exempt", True)),
+                int(live_doc.get("service_accounts_delegated_max_days", 90)),
             ),
         )
         carried_ver = int(cur.fetchone()[0])
