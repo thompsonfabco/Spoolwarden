@@ -214,9 +214,9 @@ def test_ctx_has_puts_the_administrator_floor_on_writes_to_administrator_class_f
             assert cur.fetchone() == (True, True, True, True, True)
 
 
-def test_a_service_account_meets_the_administrator_floor_until_the_switch_is_off(pg_role_conn, su):
-    """ctx.is_admin for a key holding the built-in administrator role: exempt from admin_min_aal by default, held to
-    it as aal 1 when step_up.service_accounts_exempt is off."""
+def test_a_service_account_holding_the_administrator_role_is_never_administrator_level(pg_role_conn, su):
+    """ctx.is_admin for a key holding the built-in administrator role: false whatever admin_min_aal and
+    step_up.service_accounts_exempt say."""
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
         with owner.cursor() as cur:
@@ -236,7 +236,7 @@ def test_a_service_account_meets_the_administrator_floor_until_the_switch_is_off
                 assert session_id is None                      # the key's id is never handed out as a session
                 return bool(admin)
 
-    assert is_admin() is True
+    assert is_admin() is False
     with owner.transaction():
         with owner.cursor() as cur:
             _seed_policy(cur, admin_min_aal=3, step_up_service_accounts_exempt=False)
@@ -244,4 +244,4 @@ def test_a_service_account_meets_the_administrator_floor_until_the_switch_is_off
     with owner.transaction():
         with owner.cursor() as cur:
             _seed_policy(cur, admin_min_aal=1, step_up_service_accounts_exempt=False)
-    assert is_admin() is True
+    assert is_admin() is False

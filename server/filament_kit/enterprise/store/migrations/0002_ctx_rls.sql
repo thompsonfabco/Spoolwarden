@@ -204,8 +204,9 @@ SET search_path = pg_catalog, pg_temp AS $$
   SELECT CASE
     WHEN p IS NULL OR p[9] = '1' THEN false
     WHEN p[2] = 'setup_code' THEN p[8] = '1'
-    -- the built-in administrator role, never admin-class alone: a custom role reads through its manager scopes
-    WHEN p[2] IN ('user', 'service_account') THEN
+    -- the built-in administrator role, never admin-class alone: a custom role reads through its manager scopes. A
+    -- service account is never administrator level, whatever role it holds.
+    WHEN p[2] = 'user' THEN
       p[4] = 'administrator'
       AND EXISTS (SELECT 1 FROM policy.role r WHERE r.id = p[4] AND r.builtin)
       AND ctx._floor_ok_p(p, 'admin', false)
@@ -425,9 +426,10 @@ $$;
 
 -- Never for the caller's own account (ctx._own_account_p: a user's own, a service account key's owner; whatever its
 -- role, the built-in administrator included) nor for a restricted context. Otherwise true for the built-in
--- administrator (ctx._is_admin_p), or when the caller holds p_fn RW at the floor for writes on another account
--- (ctx._floor_ok_p 'manage', by the target's class), the target's role is a subset of the caller's, and the target does
--- not hold the built-in administrator role.
+-- administrator (ctx._is_admin_p), or when a user context (never a service account's key or a device) holds p_fn RW at
+-- the floor for writes on another account (ctx._floor_ok_p 'manage': admin_min_aal), the target's role is a subset of
+-- the caller's, and the target does not hold the built-in administrator role. A key is exempt from the floors, so it
+-- never administers accounts; its manager-level reads stay.
 CREATE FUNCTION ctx._may_manage_p(p text[], p_user_id text, p_fn text) RETURNS boolean
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp AS $$
@@ -435,7 +437,7 @@ SET search_path = pg_catalog, pg_temp AS $$
     WHEN p IS NULL OR p[9] = '1' OR p_user_id IS NULL THEN false
     WHEN p_user_id = ctx._own_account_p(p) THEN false
     WHEN ctx._is_admin_p(p) THEN true
-    WHEN p[2] NOT IN ('user', 'service_account') OR p_fn IS NULL THEN false
+    WHEN p[2] <> 'user' OR p_fn IS NULL THEN false
     ELSE coalesce((
       SELECT u.role_id <> 'administrator'
              AND ctx._has_p(p, p_fn, 2::smallint)
