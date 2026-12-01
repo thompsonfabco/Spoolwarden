@@ -124,8 +124,8 @@ $$;
 --   'manager'         manager-level reads of other accounts' rows: manager_min_aal;
 --   'auditor'         auditor-level reads: auditor_min_aal;
 --   'admin'           administrator-level reads: admin_min_aal;
---   'manage'          writes that change another account: admin_min_aal when p_target_admin (the target's role is
---                     administrator-class), manager_min_aal otherwise;
+--   'manage'          writes that change another account: admin_min_aal whatever p_target_admin says, as every
+--                     such write needs RW on enterprise.users, an administrator-class function;
 --   'admin_function'  writes that need RW on an administrator-class function: admin_min_aal.
 -- Who is measured: a user by its session's aal, except an LDAP session while step_up.directory_exempt is on, which
 -- meets every floor (an LDAP password session is aal 1 and cannot step up). A service account is exempt while
@@ -170,7 +170,7 @@ BEGIN
     WHEN 'auditor' THEN d.auditor_min_aal
     WHEN 'admin' THEN d.admin_min_aal
     WHEN 'admin_function' THEN d.admin_min_aal
-    WHEN 'manage' THEN CASE WHEN coalesce(p_target_admin, true) THEN d.admin_min_aal ELSE d.manager_min_aal END
+    WHEN 'manage' THEN d.admin_min_aal
   END, 1::smallint);
 
   IF p[2] = 'service_account' THEN

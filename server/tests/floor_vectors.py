@@ -12,11 +12,12 @@ Row fields:
     "manager"         manager-level reads of other accounts' rows;
     "auditor"         auditor-level reads;
     "admin"           administrator-level reads (v_admin);
-    "manage"          writes that change another account (may_manage): manager_min_aal, or admin_min_aal
-                      when target_admin;
+    "manage"          writes that change another account (may_manage): admin_min_aal whatever target_admin
+                      says, as every such write needs RW on enterprise.users, an admin-class function
+                      (manager_min_aal governs manager-level reads only);
     "admin_function"  writes that need RW on an admin-class function, every helper op on the boundary
                       lists, connector approval: admin_min_aal.
-- target_admin: the target account's role is admin-class (only read for floor "manage").
+- target_admin: the target account's role is admin-class (passed for floor "manage"; it no longer changes the answer).
 - policy: manager_min_aal, auditor_min_aal, admin_min_aal, directory_exempt (step_up.directory_exempt),
   sa_exempt (step_up.service_accounts_exempt, default True).
 - expected: True when the floor is met.
@@ -46,8 +47,10 @@ VECTORS: list[dict] = [
     {"kind": "user", "aal": 2, "ldap": False, "floor": "auditor", "target_admin": False, "policy": _p(auditor_min_aal=2), "expected": True},
     {"kind": "user", "aal": 2, "ldap": False, "floor": "admin", "target_admin": False, "policy": _p(admin_min_aal=3), "expected": False},
     {"kind": "user", "aal": 3, "ldap": False, "floor": "admin", "target_admin": False, "policy": _p(admin_min_aal=3), "expected": True},
-    # writes on another account: the target's class picks the floor
-    {"kind": "user", "aal": 2, "ldap": False, "floor": "manage", "target_admin": False, "policy": _p(manager_min_aal=2, admin_min_aal=3), "expected": True},
+    # writes on another account: admin_min_aal, whatever the target's class
+    {"kind": "user", "aal": 2, "ldap": False, "floor": "manage", "target_admin": False, "policy": _p(manager_min_aal=2, admin_min_aal=3), "expected": False},
+    {"kind": "user", "aal": 3, "ldap": False, "floor": "manage", "target_admin": False, "policy": _p(manager_min_aal=2, admin_min_aal=3), "expected": True},
+    {"kind": "user", "aal": 1, "ldap": False, "floor": "manage", "target_admin": False, "policy": _p(manager_min_aal=1, admin_min_aal=2), "expected": False},
     {"kind": "user", "aal": 2, "ldap": False, "floor": "manage", "target_admin": True, "policy": _p(manager_min_aal=2, admin_min_aal=3), "expected": False},
     {"kind": "user", "aal": 3, "ldap": False, "floor": "manage", "target_admin": True, "policy": _p(manager_min_aal=2, admin_min_aal=3), "expected": True},
     # admin-class function writes and boundary ops: admin_min_aal, whatever the target

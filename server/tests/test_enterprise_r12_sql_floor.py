@@ -176,13 +176,14 @@ def test_floor_ok_p_fails_closed_on_an_unknown_floor_a_missing_context_and_a_pla
     plain[7] = "0"                                            # a setup-code grant without admin level
     assert su.execute(q, (plain, "manager", False)).fetchone()[0] is False
     assert su.execute(q, (plain, "none", False)).fetchone()[0] is True
-    # 'manage' with the target's class unknown takes the higher floor
+    # 'manage' takes admin_min_aal whatever the target's class, an unknown class included
     with w["owner"].transaction():
         with w["owner"].cursor() as cur:
             _seed_policy(cur, manager_min_aal=1, admin_min_aal=3)
     _kind, user2 = w["ctxs"][("user", 2, False)]
-    assert su.execute(q, (user2, "manage", False)).fetchone()[0] is True
+    assert su.execute(q, (user2, "manage", False)).fetchone()[0] is False
     assert su.execute(q, (user2, "manage", None)).fetchone()[0] is False
+    assert su.execute(q, (user3, "manage", None)).fetchone()[0] is True
 
 
 def test_ctx_has_puts_the_administrator_floor_on_writes_to_administrator_class_functions_only(pg_role_conn, su):
