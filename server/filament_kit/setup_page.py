@@ -955,7 +955,8 @@ class SetupPage:
 
     @staticmethod
     def _step_up_check(method: str, path: str, principal) -> dict | None:
-        if principal is None or getattr(principal, "type", None) != "user":
+        # a user's session, or a service account's key (short of a floor: `step_up_unavailable`)
+        if principal is None or getattr(principal, "type", None) not in ("user", "service", "service_account"):
             return None
         perm = rbac.route_permission(method, path)
         if perm is None:

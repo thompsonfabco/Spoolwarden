@@ -179,7 +179,9 @@ def routes(page) -> list[tuple]:
                     role = str(user.get("role") or "")
                     if not await anyio.to_thread.run_sync(rbac.allows, role, fn_key, rbac.RW):
                         raise Refused(403, "insufficient permission")
-                if toggles.get("multiuser_login") and principal is not None and getattr(principal, "type", None) == "user":
+                if toggles.get("multiuser_login") and principal is not None and getattr(principal, "type", None) in (
+                    "user", "service", "service_account"
+                ):
                     from ..enterprise.auth import signin
                     pol = await anyio.to_thread.run_sync(policy.load_policy)
                     step_up = await anyio.to_thread.run_sync(signin.step_up_requirement, fn_key, rbac.RW, principal, pol)

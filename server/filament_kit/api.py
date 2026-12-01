@@ -756,8 +756,11 @@ def _gate_full(resp: JSONResponse) -> JSONResponse:
 
 
 def _step_up_denied(principal, method: str, path: str) -> dict | None:
-    """Check RBAC step-up requirement for a user Principal; returns denial payload or None."""
-    if path.startswith("/api/auth/") or principal is None or getattr(principal, "type", None) != "user":
+    """Check RBAC step-up requirement for a user's or a service account's Principal; returns denial payload or None.
+    A key short of a floor (`step_up.service_accounts_exempt` off) gets `step_up_unavailable`."""
+    if path.startswith("/api/auth/") or principal is None or getattr(principal, "type", None) not in (
+        "user", "service", "service_account"
+    ):
         return None
     from . import enterprise
     req = enterprise.rbac.route_permission(method, path)
@@ -930,6 +933,11 @@ def _authed(fn):
                     if denied is not None:
                         await run_in_threadpool(_emit_auth_denied, path, request.method, denied, actor)
                         return _err(403, "forbidden", f"permission denied: {denied} required")
+                    step_up = await run_in_threadpool(_step_up_denied, sa_principal, request.method, path)
+                    if step_up is not None:
+                        from .enterprise.auth import signin
+                        return JSONResponse(signin.step_up_body(step_up), status_code=403,
+                                            headers={"Cache-Control": "no-store"})
                     request.state.user = sa_user
                     request.state.device = f"service:{sa['id']}"
                     request.state.token = raw_tok
