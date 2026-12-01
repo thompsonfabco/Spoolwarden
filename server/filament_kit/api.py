@@ -2378,13 +2378,14 @@ def create_app(sm: Spoolman | None = None, claude=None, printers=None, camera_hu
             raise BadRequest("code is required", "code")
         if not isinstance(verifier, str) or not verifier.strip():
             raise BadRequest("code_verifier is required", "code_verifier")
-        if redirect_uri is not None and not isinstance(redirect_uri, str):
-            raise BadRequest("redirect_uri must be text", "redirect_uri")
+        # every code is minted for a redirect: the exchange names it (RFC 6749 4.1.3)
+        if not isinstance(redirect_uri, str) or not redirect_uri.strip():
+            raise BadRequest("redirect_uri is required", "redirect_uri")
 
         def _run():
             from .enterprise.auth import signin
             ctx = _client_ctx(request, client_type="client", surface="pkce")
-            return signin.exchange_pkce(code.strip(), verifier.strip(), redirect_uri.strip() if isinstance(redirect_uri, str) and redirect_uri.strip() else None, ctx)
+            return signin.exchange_pkce(code.strip(), verifier.strip(), redirect_uri.strip(), ctx)
 
         try:
             outcome = await run_in_threadpool(_run)

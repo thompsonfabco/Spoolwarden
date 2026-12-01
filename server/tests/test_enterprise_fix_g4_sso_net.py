@@ -184,7 +184,7 @@ def _allow(c: TestClient, fields: dict, verifier: str, netloc: str = "127.0.0.1:
     assert (loc.netloc, loc.path) == (netloc, "/cb")
     qs = parse_qs(loc.query)
     ex_out = signin.exchange_pkce(
-        qs["code"][0], verifier, None,
+        qs["code"][0], verifier, f"http://{netloc}/cb",
         ClientContext(kind="client", surface="pkce", client_type="pc-sync", client_ip="127.0.0.1"),
     )
     assert ex_out.state == "COMPLETE"

@@ -361,21 +361,22 @@ def test_pkce_code_single_use_even_after_wrong_verifier(api_app):
 
     # Happy path exchanges once; the second use fails.
     code1 = _mint_pkce_code(hub, challenge)
-    r_ok = c_api.post("/api/auth/exchange", json={"code": code1, "code_verifier": verifier})
+    r_ok = c_api.post("/api/auth/exchange", json={"code": code1, "code_verifier": verifier, "redirect_uri": REDIR})
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["token"].startswith("fks_")
     sess = sessions.validate_session(r_ok.json()["token"], touch=False)
     assert sess is not None and SES_ID_RE.fullmatch(sess["id"]) and sess["kind"] == "client"
-    r_reuse = c_api.post("/api/auth/exchange", json={"code": code1, "code_verifier": verifier})
+    r_reuse = c_api.post("/api/auth/exchange", json={"code": code1, "code_verifier": verifier, "redirect_uri": REDIR})
     assert r_reuse.status_code == 401
     assert r_reuse.json()["error"] == "invalid_code"
 
     # A wrong verifier consumes the code, so a retry with the right verifier fails too.
     code2 = _mint_pkce_code(hub, challenge)
-    r_wrong = c_api.post("/api/auth/exchange", json={"code": code2, "code_verifier": "wrong-" + "x" * 44})
+    r_wrong = c_api.post("/api/auth/exchange", json={"code": code2, "code_verifier": "wrong-" + "x" * 44,
+                                                      "redirect_uri": REDIR})
     assert r_wrong.status_code == 401
     assert r_wrong.json()["error"] == "invalid_code"
-    r_retry = c_api.post("/api/auth/exchange", json={"code": code2, "code_verifier": verifier})
+    r_retry = c_api.post("/api/auth/exchange", json={"code": code2, "code_verifier": verifier, "redirect_uri": REDIR})
     assert r_retry.status_code == 401
     assert r_retry.json()["error"] == "invalid_code"
 

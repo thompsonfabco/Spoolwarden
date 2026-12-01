@@ -469,3 +469,29 @@ def test_client_login_password_mfa_and_must_change_password(tmp_path):
         assert ei_pcr.value.status == 200
         assert ei_pcr.value.code == "password_change_required"
         assert "rotate password" in ei_pcr.value.message
+
+
+def test_browser_sign_in_exchanges_the_code_with_the_redirect_it_was_minted_for(monkeypatch):
+    """The Hub requires the exchange to name the code's redirect. Before: the loopback sign-in sent none."""
+    import webbrowser
+
+    def browser(url):           # the Hub's sign-in page sends the browser back to the loopback redirect
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        back = q["redirect_uri"][0] + "?" + urllib.parse.urlencode({"code": "c0de", "state": q["state"][0]})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        threading.Thread(target=lambda: opener.open(back, timeout=10).read(), daemon=True).start()
+        return True
+
+    seen: dict = {}
+
+    class Hub:
+        def exchange_pkce(self, code, verifier, redirect_uri=None):
+            seen.update(code=code, verifier=verifier, redirect_uri=redirect_uri)
+            return {"token": USER_TOKEN}
+
+    monkeypatch.setattr(webbrowser, "open", browser)
+    monkeypatch.setattr(cli, "_out", lambda *a, **k: None)
+    assert cli._loopback_browser_login({"host": "hub.test", "port": 8443}, Hub(), timeout=20)["token"] == USER_TOKEN
+    assert seen["code"] == "c0de" and seen["verifier"]
+    assert seen["redirect_uri"] and seen["redirect_uri"].startswith("http://127.0.0.1:")
+    assert seen["redirect_uri"].endswith("/callback")

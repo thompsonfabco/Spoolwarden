@@ -364,8 +364,9 @@ def _fed_code(user: dict, *, amr=("fed",), oidc_sid: str = "") -> tuple[str, str
 
 
 def _exchange(code: str, verifier: str):
-    return signin.exchange_pkce(code, verifier, None, ClientContext(kind="client", surface="pkce",
-                                                                     client_type="client", client_ip="127.0.0.1"))
+    return signin.exchange_pkce(code, verifier, "http://127.0.0.1:9999/cb",       # the redirect _fed_code minted for
+                                ClientContext(kind="client", surface="pkce", client_type="client",
+                                              client_ip="127.0.0.1"))
 
 
 def test_rf035_an_administrators_revoke_ends_an_unredeemed_federated_code(env):

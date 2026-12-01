@@ -387,7 +387,7 @@ def test_pkce_session_carries_saml_name_id_and_slo_ends_it():
         u, "android", challenge, "http://127.0.0.1:5000/cb",
         auth_method="saml", saml_name_id="nid-fay", saml_session_index="idx-1",
     )
-    raw, sess = enterprise_seal.exchange_test_pkce_code(code, verifier)
+    raw, sess = enterprise_seal.exchange_test_pkce_code(code, verifier, "http://127.0.0.1:5000/cb")
     assert sess["saml_name_id"] == "nid-fay"
     assert sessions.validate_session(raw, touch=False) is not None
     assert sessions.revoke_sessions_by_saml("nid-fay", "idx-1") == 1
@@ -413,7 +413,7 @@ def test_client_login_route_carries_saml_name_id_from_browser_session():
                follow_redirects=False)
     assert r.status_code == 302, r.text
     code = r.headers["location"].split("code=", 1)[1].split("&", 1)[0]
-    raw, _ = enterprise_seal.exchange_test_pkce_code(code, verifier)
+    raw, _ = enterprise_seal.exchange_test_pkce_code(code, verifier, "http://127.0.0.1:5000/cb")
     c.cookies.clear()
     assert sessions.revoke_sessions_by_saml("nid-gus") == 2          # browser session and the client token
     assert sessions.validate_session(raw) is None
@@ -431,7 +431,7 @@ def test_sso_client_tokens_take_the_sso_lifetime():
     assert abs(s_sso["expires_at"] - s_sso["created_at"] - 1800) < 5
     verifier, challenge = _pkce_pair()
     code = enterprise_seal.create_test_pkce_code(ext, "android", challenge, "http://127.0.0.1:5000/cb", auth_method="oidc")
-    _, s_pkce = enterprise_seal.exchange_test_pkce_code(code, verifier)
+    _, s_pkce = enterprise_seal.exchange_test_pkce_code(code, verifier, "http://127.0.0.1:5000/cb")
     assert abs(s_pkce["abs_expires_at"] - s_pkce["created_at"] - 3600) < 5
     local = users.create_user("ivy", "viewer", password=ADMIN_PW)
     _, s_local = enterprise_seal.mint_test_session(local, kind="client", auth_method="local")

@@ -761,7 +761,7 @@ def test_pkce_client_login_consent_desktop_sync_and_exchange(api_app):
 
     # POST /api/auth/exchange trades code + verifier for a client token.
     c_api = _api_client(api_app)
-    r_ex = c_api.post("/api/auth/exchange", json={"code": raw_code, "code_verifier": verifier})
+    r_ex = c_api.post("/api/auth/exchange", json={"code": raw_code, "code_verifier": verifier, "redirect_uri": redir})
     assert r_ex.status_code == 200, r_ex.text
     ex_body = r_ex.json()
     assert ex_body["token"].startswith("fks_")
@@ -776,7 +776,8 @@ def test_pkce_client_login_consent_desktop_sync_and_exchange(api_app):
     _assert_pkce_auth_method(_audit_events("auth.login")[-1]["data"]["method"], "local")
 
     # Reusing the code fails with 401 invalid_code + auth.login_failed(reason="invalid_code").
-    r_ex_again = c_api.post("/api/auth/exchange", json={"code": raw_code, "code_verifier": verifier})
+    r_ex_again = c_api.post("/api/auth/exchange", json={"code": raw_code, "code_verifier": verifier,
+                                                         "redirect_uri": redir})
     assert r_ex_again.status_code == 401
     assert r_ex_again.json()["error"] == "invalid_code"
     assert _audit_events("auth.login_failed")[-1]["data"]["reason"] == "invalid_code"

@@ -426,7 +426,8 @@ BEGIN
 
   -- A revocation of the account's sessions (an administrator's, a password change's, '*') after the code was issued
   -- ends the code too, as the helper's exchange does for local codes. A code lives at most 120 s
-  -- (pkce_put_federated), so it was issued no earlier than expires_at - 120 s.
+  -- (pkce_put_federated), so it was issued no earlier than expires_at - 120 s. The exchange names the redirect the
+  -- code was minted for (every code carries one); a missing one is a wrong one, and the code is spent either way.
   IF v_row.expires_at <= v_now
      OR EXISTS (
        SELECT 1 FROM auth.session_revocation v
@@ -435,7 +436,7 @@ BEGIN
      )
      OR p_verifier_s256 IS NULL
      OR sha256(convert_to(v_row.code_challenge, 'UTF8')) <> sha256(convert_to(p_verifier_s256, 'UTF8'))
-     OR (p_redirect_uri IS NOT NULL AND v_row.redirect_uri <> p_redirect_uri) THEN
+     OR p_redirect_uri IS NULL OR v_row.redirect_uri IS DISTINCT FROM p_redirect_uri THEN
     RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text, NULL::text,
                         NULL::text[], NULL::smallint, NULL::boolean, NULL::timestamptz, NULL::text;
     RETURN;

@@ -510,10 +510,16 @@ def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
     monkeypatch.setattr(signin, "exchange_pkce", fake_exchange)
     # the route's store check reads the public policy before the exchange: a store that answers it
     monkeypatch.setattr("filament_kit.enterprise.store.get", lambda proc="service": _fake_store())
+    cb = "http://127.0.0.1:43210/cb"
     with TestClient(app) as client:
-        r_ok = client.post("/api/auth/exchange", json={"code": "good", "code_verifier": "ver_123"})
+        # every code is minted for a redirect: an exchange that names none is refused before any code is tried
+        r_none = client.post("/api/auth/exchange", json={"code": "good", "code_verifier": "ver_123"})
+        assert r_none.status_code == 400 and r_none.json()["field"] == "redirect_uri", r_none.text
+        assert seen_args == []
+
+        r_ok = client.post("/api/auth/exchange", json={"code": "good", "code_verifier": "ver_123", "redirect_uri": cb})
         assert r_ok.status_code == 200
-        assert seen_args[-1] == ("good", "ver_123", None)
+        assert seen_args[-1] == ("good", "ver_123", cb)
         body = r_ok.json()
         assert body["token"] == "fks_client_tok"
         assert body["user"] == {"id": "usr_1111222233334444", "username": "alice"}
@@ -521,15 +527,16 @@ def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
         assert isinstance(body["permissions"], list)
         assert body["must_change_password"] is False
 
-        r_bad = client.post("/api/auth/exchange", json={"code": "bad", "code_verifier": "v"})
+        r_bad = client.post("/api/auth/exchange", json={"code": "bad", "code_verifier": "v", "redirect_uri": cb})
         assert r_bad.status_code == 401
         assert r_bad.json()["error"] == "invalid_code"
 
-        r_local = client.post("/api/auth/exchange", json={"code": "localonly", "code_verifier": "v"})
+        r_local = client.post("/api/auth/exchange", json={"code": "localonly", "code_verifier": "v",
+                                                          "redirect_uri": cb})
         assert r_local.status_code == 403
         assert r_local.json()["error"] == "admins_local_only"
 
-        r_down = client.post("/api/auth/exchange", json={"code": "dbdown", "code_verifier": "v"})
+        r_down = client.post("/api/auth/exchange", json={"code": "dbdown", "code_verifier": "v", "redirect_uri": cb})
         assert r_down.status_code == 503
         assert r_down.json()["error"] == "ent_db_unavailable"
 
@@ -537,7 +544,8 @@ def test_api_auth_exchange_frozen_wire_shape_and_errors(monkeypatch):
         tries = len(seen_args)
         monkeypatch.setattr("filament_kit.enterprise.store.get",
                             lambda proc="service": _fake_store(read_error=StoreUnavailable("pg down")))
-        r_unread = client.post("/api/auth/exchange", json={"code": "good", "code_verifier": "ver_123"})
+        r_unread = client.post("/api/auth/exchange", json={"code": "good", "code_verifier": "ver_123",
+                                                           "redirect_uri": cb})
         assert r_unread.status_code == 503 and r_unread.json()["error"] == "ent_db_unavailable"
         assert len(seen_args) == tries
 

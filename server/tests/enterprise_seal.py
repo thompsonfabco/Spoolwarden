@@ -346,6 +346,7 @@ def create_test_pkce_code(
 def exchange_test_pkce_code(
     code: str,
     verifier: str,
+    redirect_uri: str,
     *,
     client_ip: str = "127.0.0.1",
     user_agent: str = "pytest",
@@ -357,7 +358,7 @@ def exchange_test_pkce_code(
     outcome = signin.exchange_pkce(
         code,
         verifier,
-        None,
+        redirect_uri,
         ClientContext(
             kind="client",
             surface="pkce",

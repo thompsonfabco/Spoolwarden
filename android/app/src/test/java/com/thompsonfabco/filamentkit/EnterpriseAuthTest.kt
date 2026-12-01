@@ -333,6 +333,8 @@ class EnterpriseAuthTest {
         assertEquals("/api/auth/exchange", recorded.url.encodedPath)
         val bodyJson = Json.parseToJsonElement(recorded.body!!.utf8()).jsonObject
         assertEquals("code-123", bodyJson["code"]?.jsonPrimitive?.content)
+        // the Hub requires the redirect the code was minted for
+        assertEquals(EnterpriseLoginViewModel.CALLBACK_URI, bodyJson["redirect_uri"]?.jsonPrimitive?.content)
         val verifier = bodyJson["code_verifier"]?.jsonPrimitive?.content
         assertNotNull(verifier)
         assertTrue(Regex("^[A-Za-z0-9_-]{43}$").matches(verifier!!))

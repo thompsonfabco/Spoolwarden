@@ -189,7 +189,7 @@ class EnterpriseLoginViewModel(
         viewModelScope.launch {
             _state.update { it.copy(busy = true, error = null, dbUnavailable = false) }
             try {
-                val res = api.exchangePkce(code, verifier)
+                val res = api.exchangePkce(code, verifier, CALLBACK_URI)   // the redirect the code was minted for
                 val resolvedName = res.user?.username ?: ""
                 settings.saveUserSession(UserSession(resolvedName, res.role, res.permissions))
                 session.applyUserToken(res.token)

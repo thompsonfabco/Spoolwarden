@@ -401,14 +401,16 @@ def test_api_auth_login_exchange_me_logout_rbac_and_pairing(sm):
     # /api/auth/exchange with PKCE S256
     verifier = "client-pkce-verifier-1234567890-0123456789a"
     code = enterprise_seal.create_test_pkce_code(op, "android", _s256(verifier), "spoolwarden://cb")
-    ex = c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier})
+    ex = c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier,
+                                            "redirect_uri": "spoolwarden://cb"})
     assert ex.status_code == 200, ex.text
     ex_tok = ex.json()["token"]
     assert ex.json()["role"] == "operator"
     assert c.get("/api/auth/me", headers=_auth(ex_tok)).status_code == 200
 
     # Replay /api/auth/exchange fails with 401
-    assert c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier}).status_code == 401
+    assert c.post("/api/auth/exchange", json={"code": code, "code_verifier": verifier,
+                                              "redirect_uri": "spoolwarden://cb"}).status_code == 401
 
     # Existing pairing.issue() device tokens still work alongside enterprise, held to their role while RBAC is on
     dev_tok = pairing.redeem_code(pairing.issue().code)

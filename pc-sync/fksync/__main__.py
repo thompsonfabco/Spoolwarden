@@ -723,7 +723,7 @@ def _loopback_browser_login(cfg: dict, cl: client.Client, timeout: float = 120.0
         if err_code == client.ENT_DB_UNAVAILABLE_CODE:
             raise client.ApiError(503, client.ENT_DB_UNAVAILABLE_CODE, client.ENT_DB_UNAVAILABLE_MSG)
         raise client.ApiError(401, "login_failed", err_code or "no authorization code received")
-    return cl.exchange_pkce(result_box["code"], verifier)
+    return cl.exchange_pkce(result_box["code"], verifier, redirect_uri)   # the Hub requires the redirect it minted for
 
 
 _loopback_sso_login = _loopback_browser_login
