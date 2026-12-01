@@ -119,6 +119,7 @@ Root commands refuse to follow symbolic links or hard links in Enterprise folder
 
 - Turn on multi-user login and require MFA for administrators (`mfa_require_admins`). MFA is off by default.
 - Consider enabling `admins_local_only` once you have verified a local administrator with MFA (see "The access model").
+- Set `sessions.root_op_max_age_s` to 300 or lower where administrators use the Hub page from shared or exposed networks.
 - Set a strong backup password. A backup password is required while Enterprise is on because dumps contain password hashes, personal data and the audit trail. Keep an offline copy of the master key (`key-export`).
 - Keep Spoolman bound to `127.0.0.1` if no external printer or tool needs direct port 7912 access, and configure an admin IP allow-list.
 - Configure trusted proxies only for reverse proxies actually in front of the Hub, and **include `127.0.0.1/32` (and `::1/128`) if a reverse proxy runs on the Hub host itself** (see "Network").
