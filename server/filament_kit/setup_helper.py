@@ -5743,8 +5743,9 @@ def _connector_approver_role(role_id: str, pol: dict) -> bool:
     )
 
 
+# scim_managed: SCIM is the account's only role source, so the pass leaves its role alone
 _LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id",
-                     "disabled_by", "admin_class")
+                     "disabled_by", "admin_class", "scim_managed")
 
 
 def _enterprise_ldap_sync_op(req: dict) -> dict:
@@ -5779,9 +5780,73 @@ def _enterprise_ldap_sync_op(req: dict) -> dict:
         # administrator's credential
         role = _CALLER.get("role")
         caller_builtin = not role or _is_builtin_administrator(role)
-        return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes,
-                                                        caller_builtin=caller_builtin)}
+        caller_user_id = str(_CALLER.get("user_id") or "")
+        pol = policy_mod.load_policy()
+        refused = _ldap_sync_refusals(pol, changes, role, caller_builtin, caller_user_id)
+        allowed = [ch for ch in changes if ch["user_id"] not in refused]
+        results = scheduler.apply_ldap_changes(pol, allowed, caller_builtin=caller_builtin,
+                                               caller_role_id=str(role or ""),
+                                               caller_user_id=caller_user_id) if allowed else {}
+        results.update(refused)
+        # every change refused to this caller (here, or by the scheduler's own check of it) is left out, named in
+        # the reply and one security event; the last-administrator refusals are the scheduler's own events
+        names = {uid: str((users.get_user(uid) or {}).get("username") or uid) for uid, res in results.items()
+                 if _ldap_sync_caller_refused(res)}
+        if names:
+            with _helper_write_tx() as tx:
+                for uid, name in names.items():
+                    res = results[uid]
+                    tx.event(
+                        "enterprise.user_changed",
+                        {"type": "hub", "id": uid, "name": name},
+                        _caller_actor(),
+                        {"target": name, "action": "ldap_sync_refused", "role": res.get("role") or "",
+                         "reason": res.get("reason") or ""},
+                    )
+        return {"results": results}
     raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
+
+
+def _ldap_sync_caller_refused(res: dict) -> bool:
+    """A result of `scheduler.apply_ldap_changes` that refused the change to this caller (not to the rule of the last
+    administrator, which is the scheduler's own event)."""
+    return res.get("result") == "refused" or (res.get("result") == "admin_refused"
+                                              and res.get("reason") == "caller_not_administrator")
+
+
+def _ldap_sync_refusals(pol: dict, changes: list[dict], caller_role, caller_builtin: bool,
+                        caller_user_id: str) -> dict[str, dict]:
+    """The changes of a Hub-started LDAP pass its caller may not make, each on its own, as the results the scheduler
+    gives them: `{user_id: {"result", "role", "reason"}}`. The caller's own account is never changed
+    (`own_account`); an account holding `administrator` only by the built-in administrator (`admin_refused`,
+    `caller_not_administrator`); for any other caller, a deactivation or reactivation needs its role to cover the
+    account's current role, and a role change to cover the old and the new one (`not_subset`). The last-
+    administrator rule is the scheduler's, in the transaction that deactivates. Root's own timer pass is not this
+    op."""
+    from .enterprise import users
+    ldap_cfg = pol.get("ldap") or {}
+    out: dict[str, dict] = {}
+    for ch in changes:
+        uid = ch["user_id"]
+        target = users.get_user(uid)
+        if target is None:
+            continue                                    # the scheduler skips an account that is not there
+        current = str(target.get("role") or "")
+        why = ""
+        if caller_user_id and uid == caller_user_id:
+            why = "own_account"
+        elif _is_builtin_administrator(current) and not caller_builtin:
+            why = "caller_not_administrator"
+        elif not caller_builtin and not _pg_role_is_subset(current, caller_role):
+            why = "not_subset"
+        elif not caller_builtin and isinstance(ch.get("groups"), list) and not target.get("scim_managed"):
+            mapped = users.federated_role_for_groups(ldap_cfg, [g for g in ch["groups"] if isinstance(g, str)])
+            if mapped != current and _pg_get_role(mapped) is not None and not _pg_role_is_subset(mapped, caller_role):
+                why = "not_subset"
+        if why:
+            out[uid] = {"result": "admin_refused" if why == "caller_not_administrator" else "refused",
+                        "role": current, "reason": why}
+    return out
 
 
 def _enterprise_sso_status(req: dict) -> dict:
