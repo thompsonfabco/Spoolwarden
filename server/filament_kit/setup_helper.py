@@ -1818,7 +1818,10 @@ def _code_grant_admin_level(toggles: dict) -> bool:
     (`_is_builtin_administrator`)."""
     if not bool(toggles.get("multiuser_login")) or _pg_setup_code_fallback_effective(toggles):
         return True
-    return bool(_CALLER.get("sealed")) and _is_builtin_administrator(_CALLER.get("role"))
+    if bool(_CALLER.get("sealed")) and _is_builtin_administrator(_CALLER.get("role")):
+        return True
+    row = _CALLER.get("row")
+    return row is not None and _builtin_admin_code_suffices(row, toggles)
 
 
 _RO, _RW = 1, 2
@@ -2855,7 +2858,7 @@ def _access(req: dict) -> None:
             _check_code(code, req.get("client"))
             _emit_code_used(op, req, "confirm")
             return
-        if not fallback_allowed:
+        if not fallback_allowed and not _builtin_admin_code_suffices(row, toggles):
             raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
         if not isinstance(code, str) or not code.strip():
             raise Refused(403, CONFIRM_CODE, field="code")
@@ -2914,11 +2917,9 @@ def _access(req: dict) -> None:
                     )
                     if row.sealed and not code_always and _fresh_or_code(row, op, req):
                         return
-                    if not row.sealed and not fallback_allowed and not (
-                            (not rbac_on or _enterprise_requires_admin(op, req))
-                            and _builtin_admin_code_suffices(row, toggles)):
+                    if not row.sealed and not fallback_allowed and not _builtin_admin_code_suffices(row, toggles):
                         # F-084: with the fallback off the code does not make an unsealed record a login, except
-                        # the built-in administrator's on its own ops while policy asks no second factor of
+                        # a local built-in administrator's browser session while policy asks no second factor of
                         # administrators: the code below is then checked as for any unsealed session
                         raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
                     # a sealed session with an op that always needs it, or (fallback on) an unsealed one: the code
@@ -3702,6 +3703,12 @@ def _enterprise_user_op(req: dict) -> dict:
                     code="admins_local_only",
                     field="role",
                 )
+            if _delegated_caller() and target.source == "local" and req.get("must_change_password") is False:
+                raise Refused(
+                    403,
+                    "only the built-in administrator may clear must_change_password",
+                    field="must_change_password",
+                )
             disabled_by = (_CALLER.get("username") or _CALLER.get("user_id") or "root") if active is False else None
             with _helper_write_tx() as tx:
                 # the last-administrator rule: the last active built-in administrator who can sign in stays, whatever
@@ -3768,10 +3775,15 @@ def _enterprise_user_op(req: dict) -> dict:
         # F-090: only the caller's own session (as _access resolved it) may be kept
         keep_session_id = _caller_session_or_none(req.get("keep_session_id"))
         from .enterprise import users as ent_users
+        delegated = _delegated_caller()
         with _helper_write_tx() as tx:
             # the whole reset in one transaction: password, sessions (with their hand-off codes, known-device
             # markers and, revoking all, the revocation note), unlock (attempts, markers, delays), one event
-            _repos().credentials.set_password(tx, uid, new_phc, history_keep=history_keep, clear_must_change=True)
+            _repos().credentials.set_password(
+                tx, uid, new_phc, history_keep=history_keep, clear_must_change=not delegated,
+            )
+            if delegated:
+                _repos().users.update_user(tx, uid, must_change_password=True)
             _repos().sessions.clear_seals(tx, user_id=uid)
             _delete_user_sessions_helper(tx, uid, except_session_id=keep_session_id)
             ent_users.clear_account_lockout(uid, tx=tx)
@@ -4086,7 +4098,7 @@ _DELEGATED_MAX_DAYS_DEFAULT = 90
 def _multiuser_on() -> bool:
     if not _enterprise_enabled():
         return False
-    return bool(_pg_get_toggles().get("multiuser_login"))
+    return bool(_pg_load_policy().get("toggles", {}).get("multiuser_login"))
 
 
 # Secrets that have their own op, with the rules of that op (the CA bundle clears a stored LDAP bind password, F-071;

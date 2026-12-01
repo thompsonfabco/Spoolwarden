@@ -1520,6 +1520,8 @@
   "settings_restore_summary_other_host": "Резервная копия сделана на компьютере с другим именем: хаб получит новый сертификат, поэтому телефоны и Slicer Sync нужно будет привязать заново. Считыватели меток, настроенные для этого хаба, потребуется настроить повторно.",
   "settings_restore_summary_other_hub": "другого хаба",
   "settings_restore_summary_replaces": "Это заменит катушки, настройки, принтеры и привязки на этом хабе. Текущие данные предварительно сохраняются в резервную копию.",
+  "settings_restore_summary_etc_files": "Файлы конфигурации: {list}",
+  "settings_restore_summary_host_files": "Файлы этого хоста: {list}",
   "settings_restore_summary_sha": "Проверенная копия: SHA-256 {hash}. Будет восстановлена только эта копия.",
   "settings_restore_title": "Восстановить эту резервную копию?",
   "settings_restore_uploading": "Загрузка и проверка…",

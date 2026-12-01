@@ -1331,6 +1331,8 @@ window.SW_TEXT = Object.freeze({
   "settings_restore_summary_other_host": "The backup is from another computer name: the Hub gets a new certificate, so phones and Slicer Sync pair again. Tag Readers set up for this Hub must be set up again.",
   "settings_restore_summary_other_hub": "another Hub",
   "settings_restore_summary_replaces": "This replaces the spools, settings, printers and pairings on this Hub. What is here now is saved as a backup first.",
+  "settings_restore_summary_etc_files": "Configuration files: {list}",
+  "settings_restore_summary_host_files": "Host-bound files: {list}",
   "settings_restore_summary_sha": "Checked copy: SHA-256 {hash}. Only this copy is restored.",
   "settings_restore_title": "Restore this backup?",
   "settings_restore_uploading": "Uploading and checking…",

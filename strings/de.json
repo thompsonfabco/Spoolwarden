@@ -1444,6 +1444,8 @@
   "settings_restore_summary_other_host": "Die Sicherung stammt von einem anderen Computernamen: Der Hub erhält ein neues Zertifikat, daher müssen Smartphones und Slicer Sync erneut gekoppelt werden. Für diesen Hub eingerichtete Tag-Leser müssen neu eingerichtet werden.",
   "settings_restore_summary_other_hub": "einem anderen Hub",
   "settings_restore_summary_replaces": "Dadurch werden die Spulen, Einstellungen, Drucker und Kopplungen auf diesem Hub ersetzt. Der aktuelle Stand wird vorher als Sicherung gespeichert.",
+  "settings_restore_summary_etc_files": "Konfigurationsdateien: {list}",
+  "settings_restore_summary_host_files": "Hostgebundene Dateien: {list}",
   "settings_restore_summary_sha": "Geprüfte Kopie: SHA-256 {hash}. Nur diese Kopie wird wiederhergestellt.",
   "settings_restore_title": "Diese Sicherung wiederherstellen?",
   "settings_restore_uploading": "Wird hochgeladen und geprüft…",

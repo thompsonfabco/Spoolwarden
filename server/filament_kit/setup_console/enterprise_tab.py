@@ -552,6 +552,7 @@ def _db_panel_summary() -> dict | None:
     except Exception as exc:  # noqa: BLE001
         from ..setup_page import _is_store_unavailable
         if _is_store_unavailable(exc):
+            from ..enterprise.store import break_glass
             return {
                 "mode": "local",
                 "connected": False,
@@ -562,7 +563,7 @@ def _db_panel_summary() -> dict | None:
                 "last_drill": None,
                 "spool_backlog": 0,
                 "restore_incomplete": None,
-                "break_glass": False,
+                "break_glass": break_glass.is_active(),
             }
         log.debug("enterprise db_panel_summary skipped", exc_info=True)
         return None
@@ -593,9 +594,39 @@ def routes(page) -> list[tuple]:
             }
         cfg = config.load()
         on = modules.enabled(cfg)
-        toggles = await anyio.to_thread.run_sync(lambda: policy.get_toggles(apply_break_glass=False))
-        pol = copy.deepcopy(await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False)))
-        eff_toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+        try:
+            toggles = await anyio.to_thread.run_sync(lambda: policy.get_toggles(apply_break_glass=False))
+            pol = copy.deepcopy(await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False)))
+            eff_toggles = await anyio.to_thread.run_sync(policy.get_toggles)
+        except Exception as exc:
+            from ..enterprise.store import break_glass, network_lkg
+            from ..setup_page import _is_store_unavailable
+            if not (_is_store_unavailable(exc) and break_glass.is_active()):
+                raise
+            pol = copy.deepcopy(policy.DEFAULTS)
+            try:
+                lkg = await anyio.to_thread.run_sync(network_lkg.fallback)
+            except Exception:
+                lkg = {}
+            if isinstance(lkg, dict):
+                pol["toggles"]["mtls_enabled"] = bool(lkg.get("mtls_enabled", pol["toggles"].get("mtls_enabled", False)))
+                net = pol.setdefault("network", {})
+                if lkg.get("trusted_proxies") is not None:
+                    net["trusted_proxies"] = list(lkg["trusted_proxies"])
+                if lkg.get("admin_allowlist") is not None:
+                    net["admin_allowlist"] = list(lkg["admin_allowlist"])
+            toggles = dict(pol["toggles"])
+            database = await anyio.to_thread.run_sync(_db_panel_summary)
+            return {
+                "enabled": "enterprise" in on,
+                "toggles": toggles,
+                "policy": pol,
+                "counts": {"users": 0, "roles": 0, "sessions": 0},
+                "cert_summary": None,
+                "rbac": _rbac_schema(),
+                "database": database,
+                "db_unavailable": True,
+            }
         known = redact.known_values()
         for sec_name, url_keys in (
             ("ldap", ("url",)),
@@ -662,7 +693,7 @@ def routes(page) -> list[tuple]:
         sections_arg = {
             k: body[k]
             for k in ("sessions", "password", "ldap", "saml", "oidc", "siem", "acme", "network", "devices", "step_up",
-                      "sso")
+                      "sso", "service_accounts")
             if k in body and body[k] is not None
         }
         if toggles is None and pol_arg is None and not sections_arg:
@@ -686,6 +717,7 @@ def routes(page) -> list[tuple]:
                 "multiuser_login", "setup_code_fallback", "rbac", "local_accounts",
                 "ldap_sso", "saml_sso", "oidc_sso", "scim_enabled",
                 "mfa_enabled", "mfa_require_admins", "mfa_require_all_local",
+                "require_phishing_resistant_admins", "require_phishing_resistant_all_local",
                 "siem_forwarding", "activity_audit", "allow_legacy_device_tokens",
                 "mtls_enabled", "cert_management", "acme_enabled",
                 "admins_local_only",
@@ -701,7 +733,10 @@ def routes(page) -> list[tuple]:
                     )
                 ):
                     raise Refused(403, "only administrators may change security-critical toggles")
-            restricted_sections = {"password", "sessions", "ldap", "saml", "oidc", "network", "siem", "acme", "devices"}
+            restricted_sections = {
+                "password", "sessions", "ldap", "saml", "oidc", "network", "siem", "acme", "devices",
+                "step_up", "sso", "service_accounts",
+            }
             if any(k in restricted_sections for k in sections_arg) or (
                 isinstance(pol_arg, dict) and any(k in restricted_sections and pol_arg[k] is not None for k in pol_arg)
             ):
@@ -757,7 +792,7 @@ def routes(page) -> list[tuple]:
             target_role = role or "viewer"
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, target_role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
-            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, target_role):
+            if caller.get("role") != "administrator" and target_role == "administrator":
                 raise Refused(403, "only an administrator may assign an administrator-class role")
         email = _str_field(body, "email", max_len=256)
         active = _bool_field(body, "active")
@@ -789,7 +824,7 @@ def routes(page) -> list[tuple]:
         if caller is not None and role is not None:
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
-            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, role):
+            if caller.get("role") != "administrator" and role == "administrator":
                 raise Refused(403, "only an administrator may assign an administrator-class role")
         email = _str_field(body, "email", max_len=256)
         active = _bool_field(body, "active")
@@ -909,8 +944,8 @@ def routes(page) -> list[tuple]:
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, cand_perms, caller.get("role", "")):
                 raise Refused(403, "cannot grant permissions exceeding your own role")
             if caller.get("role") != "administrator" and (
-                rbac.is_admin_permissions(cand_perms)
-                or (existing is not None and await anyio.to_thread.run_sync(rbac.is_admin_role, existing["id"]))
+                role_id == "administrator"
+                or (existing is not None and existing["id"] == "administrator")
             ):
                 raise Refused(403, "only an administrator may create or change an administrator-class role")
         r = await page._helper({
@@ -936,9 +971,7 @@ def routes(page) -> list[tuple]:
                 rbac.is_subset_of, existing["id"], caller.get("role", "")
             ):
                 raise Refused(403, "cannot delete a role with higher permissions than your own")
-            if existing is not None and caller.get("role") != "administrator" and await anyio.to_thread.run_sync(
-                rbac.is_admin_role, existing["id"]
-            ):
+            if existing is not None and caller.get("role") != "administrator" and existing["id"] == "administrator":
                 raise Refused(403, "only an administrator may delete an administrator-class role")
         await page._helper({
             "op": "enterprise_role_op",
@@ -1029,14 +1062,27 @@ def routes(page) -> list[tuple]:
             return _redacted_sso(copy.deepcopy(policy.DEFAULTS), scim_token_set=None, include_secrets=False)
         # one boolean, asked without the code: no lockout count and no code_used event per page load
         from ..enterprise.auth import helper_client
+        from ..enterprise.store import break_glass
+        from ..setup_page import _is_store_unavailable
         try:
-            r = await anyio.to_thread.run_sync(lambda: helper_client.call("enterprise_sso_status"))
-            token_set = bool(r.get("scim_token_set"))
-        except helper_client.HelperRefused as e:
-            if e.status >= 500:
+            try:
+                r = await anyio.to_thread.run_sync(lambda: helper_client.call("enterprise_sso_status"))
+                token_set = bool(r.get("scim_token_set"))
+            except helper_client.HelperRefused as e:
+                if e.status >= 500:
+                    raise
+                token_set = None    # e.g. a demo: shown as unknown
+            return await anyio.to_thread.run_sync(lambda: _redacted_sso(scim_token_set=token_set))
+        except Exception as exc:
+            is_unavailable = _is_store_unavailable(exc) or (
+                isinstance(exc, helper_client.HelperRefused) and exc.status == 503
+            )
+            if not (is_unavailable and break_glass.is_active()):
                 raise
-            token_set = None    # e.g. a demo: shown as unknown
-        return await anyio.to_thread.run_sync(lambda: _redacted_sso(scim_token_set=token_set))
+            out = _redacted_sso(copy.deepcopy(policy.DEFAULTS), scim_token_set=None, include_secrets=False)
+            out["db_unavailable"] = True
+            out["break_glass"] = True
+            return out
 
     async def ldap_save(request, body):
         demo.stop()
@@ -1339,13 +1385,24 @@ def routes(page) -> list[tuple]:
             acme_cfg = dict(pol.get("acme") or {})
             acme_out = {**acme_cfg, "enabled": bool(toggles.get("acme_enabled", False))}
             return {"cert": None, "ca_installed": False, "acme": acme_out, "demo": True}
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
-        acme_cfg = dict(pol.get("acme") or {})
-        acme_out = {**acme_cfg, "enabled": bool(toggles.get("acme_enabled", False))}
-        r = await page._helper({"op": "cert_info"})
-        ca_installed = await anyio.to_thread.run_sync(lambda: bool(users.get_secret("ca_bundle")))
-        return {"cert": r.get("cert"), "ca_installed": ca_installed, "acme": acme_out}
+        try:
+            pol = await anyio.to_thread.run_sync(policy.load_policy)
+            toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
+            acme_cfg = dict(pol.get("acme") or {})
+            acme_out = {**acme_cfg, "enabled": bool(toggles.get("acme_enabled", False))}
+            r = await page._helper({"op": "cert_info"})
+            ca_installed = await anyio.to_thread.run_sync(lambda: bool(users.get_secret("ca_bundle")))
+            return {"cert": r.get("cert"), "ca_installed": ca_installed, "acme": acme_out}
+        except Exception as exc:
+            from ..enterprise.store import break_glass
+            from ..setup_page import _is_store_unavailable
+            if not (_is_store_unavailable(exc) and break_glass.is_active()):
+                raise
+            pol = copy.deepcopy(policy.DEFAULTS)
+            toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
+            acme_cfg = dict(pol.get("acme") or {})
+            acme_out = {**acme_cfg, "enabled": bool(toggles.get("acme_enabled", False))}
+            return {"cert": None, "ca_installed": False, "acme": acme_out, "db_unavailable": True, "break_glass": True}
 
     async def certs_renew(request, body):
         demo.stop()
@@ -1510,20 +1567,45 @@ def routes(page) -> list[tuple]:
                     "warnings": [],
                 },
             }
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
-        toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
-        siem_cfg = dict(pol.get("siem") or {})
-        known = redact.known_values()
-        if siem_cfg.get("webhook_url"):
-            siem_cfg["webhook_url"] = redact.text(str(siem_cfg["webhook_url"]), known)
-        webhook_secret_set = await anyio.to_thread.run_sync(lambda: bool(users.get_secret("siem_webhook_secret")))
-        from ..enterprise import siem
-        return {
-            "enabled": bool(toggles.get("siem_forwarding", False)),
-            "siem": siem_cfg,
-            "webhook_secret_set": webhook_secret_set,
-            "status": await anyio.to_thread.run_sync(siem.status),
-        }
+        try:
+            pol = await anyio.to_thread.run_sync(policy.load_policy)
+            toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
+            siem_cfg = dict(pol.get("siem") or {})
+            known = redact.known_values()
+            if siem_cfg.get("webhook_url"):
+                siem_cfg["webhook_url"] = redact.text(str(siem_cfg["webhook_url"]), known)
+            webhook_secret_set = await anyio.to_thread.run_sync(lambda: bool(users.get_secret("siem_webhook_secret")))
+            from ..enterprise import siem
+            return {
+                "enabled": bool(toggles.get("siem_forwarding", False)),
+                "siem": siem_cfg,
+                "webhook_secret_set": webhook_secret_set,
+                "status": await anyio.to_thread.run_sync(siem.status),
+            }
+        except Exception as exc:
+            from ..enterprise.store import break_glass
+            from ..setup_page import _is_store_unavailable
+            if not (_is_store_unavailable(exc) and break_glass.is_active()):
+                raise
+            pol = copy.deepcopy(policy.DEFAULTS)
+            siem_cfg = dict(pol.get("siem") or {})
+            return {
+                "enabled": False,
+                "siem": siem_cfg,
+                "webhook_secret_set": False,
+                "status": {
+                    "forwarding": False,
+                    "waiting": 0,
+                    "not_delivered": 0,
+                    "failures": 0,
+                    "failing": False,
+                    "last_error": "",
+                    "cursor_error": "",
+                    "warnings": [],
+                },
+                "db_unavailable": True,
+                "break_glass": True,
+            }
     async def siem_save(request, body):
         demo.stop()
         caller = getattr(request.state, "enterprise_user", None)
@@ -1663,7 +1745,7 @@ def routes(page) -> list[tuple]:
         if caller is not None:
             if not await anyio.to_thread.run_sync(rbac.is_subset_of, role, caller.get("role", "")):
                 raise Refused(403, "cannot assign a role with higher permissions than your own")
-            if caller.get("role") != "administrator" and await anyio.to_thread.run_sync(rbac.is_admin_role, role):
+            if caller.get("role") != "administrator" and role == "administrator":
                 raise Refused(403, "only an administrator may give a service account an administrator-class role")
         req: dict = {
             "op": "enterprise_service_account_op",
@@ -1888,7 +1970,29 @@ def routes(page) -> list[tuple]:
                 "trusted_proxies": list(net_cfg.get("trusted_proxies") or []),
                 "admin_allowlist": list(net_cfg.get("admin_allowlist") or []),
             }
-        pol = await anyio.to_thread.run_sync(policy.load_policy)
+        try:
+            pol = await anyio.to_thread.run_sync(policy.load_policy)
+        except Exception as exc:
+            from ..enterprise.store import break_glass, network_lkg
+            from ..setup_page import _is_store_unavailable
+            if not (_is_store_unavailable(exc) and break_glass.is_active()):
+                raise
+            try:
+                lkg = await anyio.to_thread.run_sync(network_lkg.fallback)
+            except Exception:
+                lkg = {}
+            proxies = list(lkg.get("trusted_proxies") or []) if isinstance(lkg, dict) else []
+            allowlist = list(lkg.get("admin_allowlist") or []) if isinstance(lkg, dict) else []
+            net_cfg = dict(copy.deepcopy(policy.DEFAULTS).get("network") or {})
+            net_cfg["trusted_proxies"] = proxies
+            net_cfg["admin_allowlist"] = allowlist
+            return {
+                "network": net_cfg,
+                "trusted_proxies": proxies,
+                "admin_allowlist": allowlist,
+                "db_unavailable": True,
+                "break_glass": True,
+            }
         net_cfg = dict(pol.get("network") or {})
         return {
             "network": net_cfg,

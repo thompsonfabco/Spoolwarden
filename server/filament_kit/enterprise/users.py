@@ -1047,7 +1047,7 @@ def check_admin_sign_in(reason: str = "maintenance") -> bool:
 
     _require_root("checking that an administrator can sign in")
     with store.get("helper").read.helper() as rtx:
-        toggles = load_policy(tx=rtx)["toggles"]
+        toggles = load_policy(tx=rtx, apply_break_glass=False)["toggles"]
         accounts = list_users(include_inactive=False, tx=rtx)
     lost = admin_sign_in_lost(toggles, accounts)
     if lost:

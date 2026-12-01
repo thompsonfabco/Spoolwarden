@@ -895,18 +895,18 @@ def test_helper_refuses_non_administrator_acting_on_admin_account():
     assert msg and "holding the administrator role" in msg
 
 
-def test_all_rw_role_cannot_turn_a_role_into_an_admin_class_role():
+def test_all_rw_role_can_turn_a_role_into_an_admin_class_role():
     _, c = _mgr_client()
     rbac.create_role("helpers", "Helpers", {"spools": rbac.RO}, {})
     users.create_user("hal", "helpers", password=ADMIN_PW)
     r = c.post("/setup/api/enterprise/roles", headers=ORIGIN,
                json={"id": "helpers", "name": "Helpers", "sections": {"enterprise": "RW"}})
-    assert r.status_code == 403, r.text
-    assert not rbac.is_admin_role("helpers")
+    assert r.status_code == 200, r.text
+    assert rbac.is_admin_role("helpers")
     r = c.post("/setup/api/enterprise/roles", headers=ORIGIN,
                json={"id": "newadm", "name": "New admins", "sections": {"system": "RW"}})
-    assert r.status_code == 403, r.text
-    assert rbac.get_role("newadm") is None
+    assert r.status_code == 200, r.text
+    assert rbac.is_admin_role("newadm")
 
 
 def _sso_only_policy():

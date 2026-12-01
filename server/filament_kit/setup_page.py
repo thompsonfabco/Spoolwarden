@@ -101,6 +101,7 @@ PRINTER_PORT = 8883
 _CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_client", default="?")
 _ENTERPRISE_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar("setup_enterprise_session", default="")
 _SETUP_CODE_GRANT: contextvars.ContextVar[str] = contextvars.ContextVar("setup_code_grant_ref", default="")
+_UNLOCK_CODE: contextvars.ContextVar[str] = contextvars.ContextVar("_UNLOCK_CODE", default="")
 
 
 def current_setup_code_grant() -> str:
@@ -236,7 +237,14 @@ def _load_admin_allowlist() -> list | None:
 # gate's question, `probe`), read at most once per TRUSTED_PROXY_TTL_S (a guarded route, the page and the assets
 # refresh them in a worker thread before they look): never a database read per request on the event loop.
 TRUSTED_PROXY_TTL_S = 5.0
-_proxy_cache: dict = {"until": 0.0, "gen": -1, "nets": None, "last": None}
+_proxy_cache: dict = {"until": 0.0, "gen": -1, "glass": False, "nets": None, "last": None}
+
+
+def _break_glass_active_now() -> bool:
+    if "enterprise" not in modules.enabled(config.load()):
+        return False
+    from .enterprise.store import break_glass
+    return bool(break_glass.is_active())
 
 
 def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, bool]]:
@@ -277,7 +285,8 @@ def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
     TRUSTED_PROXY_TTL_S; a failed read keeps the last good list."""
     now = time.monotonic()
     gen = policy.network_generation()
-    if (now < _proxy_cache["until"] and gen == _proxy_cache["gen"]) or not refresh:
+    glass = _break_glass_active_now()
+    if (now < _proxy_cache["until"] and gen == _proxy_cache["gen"] and glass == _proxy_cache.get("glass")) or not refresh:
         return _proxy_cache["nets"]
     nets, problem = _read_network_state()
     if nets is None:
@@ -287,6 +296,7 @@ def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
     _proxy_cache["nets"] = nets
     _proxy_cache["probe"] = problem
     _proxy_cache["gen"] = gen
+    _proxy_cache["glass"] = glass
     _proxy_cache["until"] = now + TRUSTED_PROXY_TTL_S
     return nets
 
@@ -909,6 +919,7 @@ class SetupPage:
                 if e.status == 503 or e.extra.get("code") == "ent_db_unavailable":
                     raise
                 return False
+            _UNLOCK_CODE.set(explicit.strip())
             self._capture_grant(request, r)
             return True
         if not setup_code.is_set():
@@ -926,6 +937,7 @@ class SetupPage:
             if e.extra.get("trust_gone"):
                 request.state.clear_trust = True
             return False
+        _UNLOCK_CODE.set(code.strip())
         self._capture_grant(request, r)
         if token:
             request.state.set_trust = token
@@ -1030,6 +1042,7 @@ class SetupPage:
             client_tok = _CLIENT.set(self._client_key(request))
             session_tok = _ENTERPRISE_SESSION.set("")
             grant_tok = _SETUP_CODE_GRANT.set("")
+            unlock_tok = _UNLOCK_CODE.set("")
             request.state.setup_code_grant_ref = None
             request.state.setup_code_admin_level = False
             request.state.setup_code_grant_checked = None
@@ -1170,6 +1183,12 @@ class SetupPage:
                                     from .enterprise.auth import signin
                                     return JSONResponse(signin.step_up_body(step_up), 403,
                                                         headers={"Cache-Control": "no-store"})
+                    if (user.get("role") or "").strip().lower() == "administrator" and (is_enterprise_get or (not write and request.method in ("GET", "HEAD") and path == "/setup/api/report/download")):
+                        explicit = (request.headers.get("x-setup-code") or "").strip()
+                        if explicit:
+                            r = await self._helper({"op": "check", "code": explicit, "client": self._client_key(request)})
+                            self._capture_grant(request, r)
+                            _UNLOCK_CODE.set(explicit)
                 elif multiuser and not is_auth_route and not is_state_get:
                     if not code_fallback:
                         return JSONResponse({"error": "login_required", "login_required": True}, 401)
@@ -1184,6 +1203,7 @@ class SetupPage:
                         if not explicit_code:
                             return JSONResponse({"error": "login_required", "login_required": True}, 401)
                         r = await self._helper({"op": "check", "code": explicit_code, "client": self._client_key(request)})
+                        _UNLOCK_CODE.set(explicit_code)
                         self._capture_grant(request, r)
                     if getattr(request.state, "setup_code_grant_ref", None):
                         request.state.principal = await anyio.to_thread.run_sync(
@@ -1241,6 +1261,7 @@ class SetupPage:
                 log.exception("setup %s", request.url.path)
                 return JSONResponse({"error": "internal error (see the server log)"}, 500)
             finally:
+                _UNLOCK_CODE.reset(unlock_tok)
                 self._clear_grant(request, grant_tok)
                 _ENTERPRISE_SESSION.reset(session_tok)
                 _CLIENT.reset(client_tok)
@@ -1252,6 +1273,8 @@ class SetupPage:
         es = _ENTERPRISE_SESSION.get()
         if es:
             req.setdefault("enterprise_session", es)
+        if _UNLOCK_CODE.get() and not (isinstance(req.get("code"), str) and req["code"].strip()):
+            req["code"] = _UNLOCK_CODE.get()
         r, fh = await anyio.to_thread.run_sync(self.helper.open_file, req)
         await anyio.to_thread.run_sync(setup_helper.store_reply_events, r)
         if not r.get("ok") or fh is None:
@@ -1267,6 +1290,8 @@ class SetupPage:
         es = _ENTERPRISE_SESSION.get()
         if es:
             req.setdefault("enterprise_session", es)
+        if _UNLOCK_CODE.get() and not (isinstance(req.get("code"), str) and req["code"].strip()):
+            req["code"] = _UNLOCK_CODE.get()
         r = await anyio.to_thread.run_sync(self.helper, req)
         await anyio.to_thread.run_sync(setup_helper.store_reply_events, r)     # the helper cannot store its events
         if not r.get("ok"):
@@ -1316,22 +1341,40 @@ class SetupPage:
             headers=HEADERS)
 
     async def asset(self, request: Request):
-        await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
-        if not self._lan(request):
+        try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
+            lan_ok = self._lan(request)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return Response(status_code=503)
+            raise
+        if not lan_ok:
             return Response(status_code=403)
         name = request.url.path.rsplit("/", 1)[-1]
         return Response(self.static[name], media_type="text/javascript" if name.endswith(".js") else "text/css",
                         headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
 
     async def shared_asset(self, request: Request):
-        await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
-        if not self._lan(request):
+        try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
+            lan_ok = self._lan(request)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return Response(status_code=503)
+            raise
+        if not lan_ok:
             return Response(status_code=403)
         return shared_files.response(self.shared, request.path_params["name"])
 
     async def strings_asset(self, request: Request):
-        await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
-        if not self._lan(request) or not self._host_ok(request):
+        try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
+            lan_ok = self._lan(request)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return Response(status_code=503)
+            raise
+        if not lan_ok or not self._host_ok(request):
             return Response(status_code=403)
         name = request.path_params["name"]
         code = name.removesuffix(".js") if name.endswith(".js") else ""

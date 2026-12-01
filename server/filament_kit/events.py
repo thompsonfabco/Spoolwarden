@@ -1557,7 +1557,9 @@ class PgEventStore:
                 match = ((lambda e: EventStore._matches(e, activity, subject, actor))
                          if (activity or subject or actor) else None)
                 # a filtered read reads at most READ_ROWS_MAX rows; when it stops short, `next` is where it stopped
-                rows = READ_ROWS_MAX if match is not None else None
+                sql_kinds = prefixes if all(k.endswith(".") or k in event_kinds.KINDS for k in prefixes) else ()
+                filtered = match is not None or bool(at_text) or (bool(prefixes) and not sql_kinds)
+                rows = READ_ROWS_MAX if filtered else None
                 stop: list[int] = []
                 # the limit goes to the database: one more than asked shows whether more follow
                 if newest is not None:

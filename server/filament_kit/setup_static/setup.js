@@ -23,7 +23,7 @@ function h(tag, props, ...kids) {
 async function api(path, body, steppedUp = false) {
   const init = { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: {} };
   if (body !== undefined) { init.body = JSON.stringify(body); init.headers["Content-Type"] = "application/json"; }
-  if ((path === "state" || path === "printers/states") && SW.lock && SW.lock.state !== "locked" && theCode()) {
+  if ((path === "state" || path === "printers/states" || path.startsWith("enterprise/")) && SW.lock && SW.lock.state !== "locked" && theCode()) {
     init.headers["X-Setup-Code"] = theCode();
   }
   const ctrl = new AbortController();

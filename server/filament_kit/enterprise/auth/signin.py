@@ -985,22 +985,7 @@ def begin(
             if account is not None and not account.active:
                 account = None
 
-            if account is not None and account.admin_class and not _ip_in_allowlist(client.client_ip, pol):
-                password_hash.dummy_verify()
-                _emit_tx_event(
-                    tx,
-                    provider.events.fail_kind,
-                    {"type": "hub", "id": account.username},
-                    {"type": "hub", "id": "", "name": ""},
-                    {
-                        "username": account.username,
-                        "provider": provider.id,
-                        "ip": client.client_ip,
-                        "surface": _event_surface(client),
-                        "reason": "admin_ip_denied",
-                    },
-                )
-                return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
+            admin_ip_denied = account is not None and account.admin_class and not _ip_in_allowlist(client.client_ip, pol)
 
             if account is not None or username:
                 reserved_for = account.id if account is not None else ""
@@ -1046,6 +1031,28 @@ def begin(
                 pkce_challenge=pkce_challenge,
                 redirect_uri=redirect_uri,
             )
+
+        if admin_ip_denied:
+            # Mirror continue_step: run attempt reservation + dummy verification work, record delay, and emit event
+            # so neither timing nor response distinguishes an IP-denied admin from any other bad credential.
+            password_hash.dummy_verify()
+            with st.write.task("signin") as tx:
+                _record_admin_delay(tx, delay_key, admin_delay_s)
+                pending_mod.take(tx, pend.ref)
+                _emit_tx_event(
+                    tx,
+                    provider.events.fail_kind,
+                    {"type": "hub", "id": account.username},
+                    {"type": "hub", "id": "", "name": ""},
+                    {
+                        "username": account.username,
+                        "provider": provider.id,
+                        "ip": client.client_ip,
+                        "surface": _event_surface(client),
+                        "reason": "admin_ip_denied",
+                    },
+                )
+            return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
 
         try:
             result = provider.verify(pend, account, proof_or_init, pol, client)

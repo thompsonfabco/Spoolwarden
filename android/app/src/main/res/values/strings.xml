@@ -1783,6 +1783,10 @@
     <string name="settings_restore_summary_other_host">The backup is from another computer name: the Hub gets a new certificate, so phones and Slicer Sync pair again. Tag Readers set up for this Hub must be set up again.</string>
     <string name="settings_restore_summary_other_hub">another Hub</string>
     <string name="settings_restore_summary_replaces">This replaces the spools, settings, printers and pairings on this Hub. What is here now is saved as a backup first.</string>
+    <!-- 1=list -->
+    <string name="settings_restore_summary_etc_files">Configuration files: %1$s</string>
+    <!-- 1=list -->
+    <string name="settings_restore_summary_host_files">Host-bound files: %1$s</string>
     <!-- 1=hash -->
     <string name="settings_restore_summary_sha">Checked copy: SHA-256 %1$s. Only this copy is restored.</string>
     <string name="settings_restore_title">Restore this backup?</string>
