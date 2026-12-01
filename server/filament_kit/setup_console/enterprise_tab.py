@@ -593,8 +593,9 @@ def routes(page) -> list[tuple]:
             }
         cfg = config.load()
         on = modules.enabled(cfg)
-        toggles = await anyio.to_thread.run_sync(policy.get_toggles)
-        pol = copy.deepcopy(await anyio.to_thread.run_sync(policy.load_policy))
+        toggles = await anyio.to_thread.run_sync(lambda: policy.get_toggles(apply_break_glass=False))
+        pol = copy.deepcopy(await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False)))
+        eff_toggles = await anyio.to_thread.run_sync(policy.get_toggles)
         known = redact.known_values()
         for sec_name, url_keys in (
             ("ldap", ("url",)),
@@ -608,7 +609,7 @@ def routes(page) -> list[tuple]:
                 for key in url_keys:
                     if sec.get(key):
                         sec[key] = redact.text(str(sec[key]), known)
-        if not toggles.get("multiuser_login") and not await page._is_unlocked(request):
+        if not eff_toggles.get("multiuser_login") and not await page._is_unlocked(request):
             for sec_name, mask_keys in (
                 ("ldap", ("url", "bind_dn", "base_dn", "user_filter", "group_attr", "group_map", "group_rules")),
                 ("saml", ("sp_base_url", "idp_entity_id", "idp_sso_url", "idp_slo_url", "idp_cert_pem", "idp_certs_pem", "group_map", "group_rules")),
@@ -1189,8 +1190,16 @@ def routes(page) -> list[tuple]:
         removals the share guard stopped."""
         demo.stop()
         caller = getattr(request.state, "enterprise_user", None)
-        if caller is not None and (caller.get("role") or "").strip().lower() != "administrator":
-            raise Refused(403, "Administrator role required")
+        if caller is not None:
+            rbac_on = (await anyio.to_thread.run_sync(policy.get_toggles)).get("rbac")
+            if rbac_on:
+                allowed = await anyio.to_thread.run_sync(
+                    lambda: rbac.allows(caller.get("role", ""), "enterprise.sso", rbac.RW)
+                )
+                if not allowed:
+                    raise Refused(403, "enterprise.sso RW permission required")
+            elif (caller.get("role") or "").strip().lower() != "administrator":
+                raise Refused(403, "Administrator role required")
         confirm = _bool_field(body, "confirm") is True
         from ..enterprise import scheduler
         pol = await anyio.to_thread.run_sync(policy.load_policy)

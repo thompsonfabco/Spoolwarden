@@ -882,6 +882,7 @@ class Manifest:
     enterprise_db: Item | None = None
     enterprise_db_xml: bytes = b""
     left_out: list[str] = field(default_factory=list)      # EXCLUDE names the zip holds: never restored (F-099)
+    host_etc_files: list[str] = field(default_factory=list)  # host-bound etc/filament-kit paths in the archive
 
     @property
     def files(self) -> list[Item]:
@@ -890,6 +891,10 @@ class Manifest:
     def etc_files(self) -> list[str]:
         """Every file the restore writes under /etc/filament-kit, by name (the pin lists them)."""
         return sorted(i.path for i in self.files if i.root == "etc/filament-kit")
+
+    def host_files(self) -> list[str]:
+        """Every host-bound file under /etc/filament-kit in the archive that `--with-host-files` would write."""
+        return sorted(self.host_etc_files)
 
     def summary(self) -> dict:
         return {"kit": self.kit, "host": self.host, "created": self.created, "modules": self.modules,
@@ -994,9 +999,15 @@ def _verify(path: Path, *, with_host_files: bool = False) -> Manifest:
                 if not re.fullmatch(r"[0-9a-f]{64}", item.sha256) or item.size < 0:
                     raise BackupError("the manifest has a bad hash or size")
                 expected |= {f"files/{item.root}/{rel}"}
-            if rel and (_excluded(item.root, rel) or (not with_host_files and _host_bound(item.root, rel, base_too))):
-                m.left_out.append(f"{item.root}/{rel}")         # in the zip, never restored (or kept from this Hub)
+            if rel and _excluded(item.root, rel):
+                m.left_out.append(f"{item.root}/{rel}")         # in the zip, never restored
                 continue
+            if rel and _host_bound(item.root, rel, base_too):
+                if item.kind == "file":
+                    m.host_etc_files.append(rel)
+                if not with_host_files:
+                    m.left_out.append(f"{item.root}/{rel}")     # kept from this Hub unless --with-host-files
+                    continue
             m.items.append(item)
         sp = root.find("spoolman")
         if sp is not None:

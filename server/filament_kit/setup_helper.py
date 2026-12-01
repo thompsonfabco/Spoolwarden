@@ -1261,11 +1261,12 @@ def _backup_last() -> dict:
 
 def _pin_summary(m, sha: str) -> dict:
     """What the page shows of a pinned upload before the restore is confirmed: its summary, and by name every file the
-    restore writes under /etc/filament-kit (`etc_files`; this Hub's host-bound files are not among them)."""
+    restore writes under /etc/filament-kit (`etc_files`; this Hub's host-bound files are in `host_files`)."""
     from . import backup
     return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
                           "replaces_data": (config.paths().etc / "config.json").exists(),
-                          "etc_files": m.etc_files()}
+                          "etc_files": m.etc_files(),
+                          "host_files": m.host_files()}
 
 
 def _restore_pin(req: dict) -> dict:
@@ -2358,13 +2359,15 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
 
 
 def _builtin_admin_code_suffices(row, toggles: dict) -> bool:
-    """Whether the built-in administrator's own session, without a seal, together with the setup code the helper
-    checks in the same request, passes for the ops only the built-in administrator may do (the owner's rule): only
+    """Whether a local built-in administrator's Hub browser session, without a seal, together with the setup code the
+    helper checks in the same request, passes for the ops only the built-in administrator may do (the owner's rule):
+    only for a local built-in administrator's Hub browser session (`auth_method == "local"` and `kind == "browser"`)
     while policy asks no second factor of administrators (`mfa_require_admins` and `mfa_require_all_local` both off).
     The code proves presence at the Hub, the session the identity; it seals nothing and never moves `auth_time`. Once
     policy asks a second factor of administrators, a seal is needed (or root turns the setup-code fallback on)."""
     from .enterprise import policy
-    if row is None or row.restrictions or not _is_builtin_administrator(row.role_id):
+    if (row is None or row.restrictions or not _is_builtin_administrator(row.role_id)
+            or row.auth_method != "local" or row.kind != "browser"):
         return False
     defaults = policy.DEFAULTS["toggles"]
     return not any(bool(toggles.get(k, defaults[k])) for k in ("mfa_require_admins", "mfa_require_all_local"))
@@ -3426,6 +3429,22 @@ def _enterprise_policy_set(req: dict) -> dict:
         _repos().users.lock_active_builtin_admins(tx)
         locked_users = [_user_rec_dict(u) for u in _repos().users.list_users(tx, include_inactive=False)]
         locked_cur = _pg_load_policy(tx)
+        from .enterprise.store import break_glass
+        if break_glass.is_active():
+            stored_on = {k for k in policy.BREAK_GLASS_OVERLAY_KEYS if (locked_cur.get("toggles") or {}).get(k)}
+            overlaid = [k for k in policy.BREAK_GLASS_OVERLAY_KEYS if k in stored_on and not norm_pol["toggles"].get(k)]
+            if overlaid:
+                _helper_event(
+                    "enterprise.policy_changed",
+                    {"type": "hub"},
+                    {"setting": ",".join(sorted(updates)), "state": "refused",
+                     "changes": f"break-glass overlay ({', '.join(overlaid)} off)"},
+                    _caller_actor(),
+                )
+                raise Refused(
+                    400,
+                    f"break-glass is on, and this save would store its overlay ({', '.join(overlaid)} off) as the policy; nothing was saved",
+                )
         if policy.policy_takes_admin_sign_in_to_zero(locked_cur.get("toggles") or {}, norm_pol, locked_users):
             _helper_event(
                 "enterprise.policy_changed",
