@@ -568,7 +568,7 @@ def _hub_approver(app):
 
     def ok(user_id: str, approved_at: float = 0.0) -> bool:
         r = _api_client(app).post("/api/auth/approver", headers=_h(web),
-                                  json={"user_id": user_id, "approved_at": approved_at})
+                                  json={"user_id": user_id, "approved_at": approved_at, "recheck": True})
         return r.status_code == 200 and r.json().get("approver") is True
     return ok
 
