@@ -273,8 +273,9 @@ def _audit_change(tx: Tx, user: UserRecord, action: str, *, old_role: str = "", 
 
 
 def create_user_from_scim(payload: dict, source: str | None = None, *, client_ip: str = "") -> dict:
-    """Provision a federated user from a SCIM 2.0 User payload using separate `issuer` and `subject` columns. SCIM is
-    then the only source of the account's role (`scim_managed`): a later SSO sign-in keeps it."""
+    """Provision a federated user from a SCIM 2.0 User payload using separate `issuer` and `subject` columns. When the
+    payload supplies a role, SCIM is then the only source of the account's role (`scim_managed`): a later SSO sign-in
+    or LDAP sync keeps it."""
     if not isinstance(payload, dict):
         raise ScimError("SCIM payload must be a JSON object")
     username = str(payload.get("userName") or "").strip()
@@ -286,7 +287,8 @@ def create_user_from_scim(payload: dict, source: str | None = None, *, client_ip
     subject = str(payload.get("externalId") or username).strip()
     display_name = _extract_display_name(payload) or ""
     email = _extract_email(payload.get("emails")) or ""
-    role = _extract_role(payload) or "viewer"
+    supplied_role = _extract_role(payload)
+    role = supplied_role or "viewer"
     active = _parse_bool(payload["active"], default=True) if "active" in payload else True
 
     pol = policy.load_policy()
@@ -310,7 +312,7 @@ def create_user_from_scim(payload: dict, source: str | None = None, *, client_ip
                 email=email,
                 role_id=role,
                 active=active,
-                scim_managed=True,
+                scim_managed=supplied_role is not None,
             )
             if not active:
                 created = users_repo.update_user(tx, created.id, active=False, disabled_by="scim")
@@ -324,8 +326,9 @@ def create_user_from_scim(payload: dict, source: str | None = None, *, client_ip
 
 
 def patch_user_from_scim(user_id: str, payload: dict, *, client_ip: str = "") -> dict | None:
-    """Apply SCIM 2.0 `PatchOp` or direct `PUT` updates; DB trigger ends sessions on deactivation or role change. The
-    account becomes SCIM-managed: its role comes from SCIM only from now on."""
+    """Apply SCIM 2.0 `PatchOp` or direct `PUT` updates; DB trigger ends sessions on deactivation or role change. A
+    request that supplies a role makes the account SCIM-managed: its role comes from SCIM only from now on. One
+    without a role leaves that as it is."""
     if not isinstance(payload, dict):
         raise ScimError("SCIM payload must be a JSON object")
 
@@ -439,7 +442,7 @@ def patch_user_from_scim(user_id: str, payload: dict, *, client_ip: str = "") ->
                 role_id=updates.get("role_id"),
                 active=updates.get("active"),
                 disabled_by=disabled_by,
-                scim_managed=True,
+                scim_managed=True if "role_id" in updates else None,
             )
             if deactivated:
                 service_accounts.disable_owned_by(existing.id, existing.username, tx=tx)

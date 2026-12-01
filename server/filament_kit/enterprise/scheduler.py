@@ -34,6 +34,11 @@ LDAP_SYNC_MAX_DISABLE_SHARE = 0.25
 # entry enabled again turns it back on. An account disabled because its entry is gone keeps "ldap_sync" and stays off.
 LDAP_SYNC_DIRECTORY_DISABLED = "ldap_sync_directory"
 
+# How long a pass's note of stable ids no entry carried (`ldap_auth.ID_NOT_FOUND`) waits for the next pass: such an
+# account is removed only when the next pass finds no entry with its id either. Longer than the hourly timer's period,
+# so one late or failed run does not drop the note.
+LDAP_SYNC_PENDING_TTL_S = 3 * 3600
+
 
 def _check_cert_expiry() -> dict | None:
     try:
@@ -154,18 +159,21 @@ def _save_gone_snapshot(gone_ids: list[str], *, tx: Any = None) -> None:
     from .store.repos import ops as ops_repo
 
     ids = sorted({str(x).strip() for x in gone_ids if str(x).strip()})
+    # a note of unconfirmed ids must outlive the time to the next pass
+    ttl_s = (LDAP_SYNC_PENDING_TTL_S if any(x.startswith("pending:") for x in ids)
+             else ldap_auth.LDAP_SYNC_SNAPSHOT_TTL_S)
     if tx is not None:
         if not ids:
             ops_repo.ldap_snapshot_clear(tx)
             return
         ops_repo.ldap_snapshot_put(
             tx, pass_id=f"lsnap_{secrets.token_hex(12)}", server="", checked_count=0,
-            gone_user_ids=ids, ttl_s=ldap_auth.LDAP_SYNC_SNAPSHOT_TTL_S,
+            gone_user_ids=ids, ttl_s=ttl_s,
         )
         return
     try:
         if ids:
-            ldap_auth.save_stopped_sync_snapshot("", 0, ids)
+            ldap_auth.save_stopped_sync_snapshot("", 0, ids, ttl_s=ttl_s)
         else:
             ldap_auth.clear_stopped_sync_snapshot()
     except Exception:  # noqa: BLE001
@@ -309,19 +317,47 @@ def _ldap_accounts(credential: dict | None = None) -> list[dict]:
         offset += len(page)
 
 
-def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool = True) -> dict[str, dict]:
+def _caller_refusal(caller_builtin: bool, caller_role_id: str, current: str, new: str = "") -> str:
+    """Why the caller of a Hub-started pass may not make one change, "" when it may: an account holding
+    `administrator` only for the built-in administrator ("caller_not_administrator"); otherwise the caller's role must
+    cover the account's current role and, for a role change, the new one too ("not_subset"; a caller whose role is
+    not known covers nothing). The built-in administrator (root's own pass, the setup code, that role's session) covers
+    every account."""
+    if caller_builtin:
+        return ""
+    if str(current or "").strip().lower() == "administrator":
+        return "caller_not_administrator"
+    caller = str(caller_role_id or "").strip()
+    if not caller or not all(rbac.is_subset_of(r, caller) for r in (current, new) if r):
+        return "not_subset"
+    return ""
+
+
+def apply_ldap_changes(
+    pol: dict,
+    changes: list[dict],
+    *,
+    caller_builtin: bool = True,
+    caller_role_id: str = "",
+    caller_user_id: str = "",
+) -> dict[str, dict]:
     """Root only (the CLI pass, or the helper for a Hub-started one): each change is `{"user_id", "deactivate": True}`
     (with `"reason": "disabled"` when the directory marks the entry disabled), `{"user_id", "reactivate": True}` or
     `{"user_id", "groups": [...]}`. Deactivation of a leaver is never refused, except for an account holding
     `administrator`: that one only when the caller is the built-in administrator (`caller_builtin`: root's own pass,
     the setup code, or that role's session), and never when it is the last active built-in administrator who can sign
     in (admin_refused with `"reason": "last_admin"`, nothing changed; the pass raises the admin-login-lost condition).
+    A caller other than the built-in administrator (`caller_role_id`, its account `caller_user_id`) is checked per
+    change (`_caller_refusal`): a deactivation or reactivation needs its role to cover the account's role, a role
+    change the old and the new role; its own account and an account holding `administrator` are refused. A refused
+    change is left out (`"result": "refused"` or `"admin_refused"`, with the `"reason"`); the rest is made.
     Groups give the role `api.user_upsert_federated` would: the mapped role
     (`users.federated_role_for_groups`), an administrator-class mapping refused, an existing administrator-class role
-    kept. Only active LDAP accounts of the configured directory; a reactivation only for an inactive one this sync
+    kept, and a SCIM-managed account's role (`scim_managed`: SCIM is its role's only source) kept. Only active LDAP
+    accounts of the configured directory; a reactivation only for an inactive one this sync
     disabled because the directory marked it disabled (`LDAP_SYNC_DIRECTORY_DISABLED`). Returns
     `{user_id: {"result", "role"}}`, result one of deactivated, reactivated, role_changed, unchanged, kept,
-    admin_refused, skipped, failed."""
+    admin_refused, refused, skipped, failed."""
     from .auth import helper_client
 
     helper_client.require_root("the LDAP sync's account changes")
@@ -337,9 +373,17 @@ def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool =
             if target is None or target.get("source") != "ldap" or users.ldap_dn(target, server) is None:
                 results[uid] = {"result": "skipped", "role": ""}
                 continue
+            if caller_user_id and uid == caller_user_id:
+                results[uid] = {"result": "refused", "role": target.get("role") or "", "reason": "own_account"}
+                continue
             if change.get("reactivate") is True:
                 if target.get("active") or target.get("disabled_by") != LDAP_SYNC_DIRECTORY_DISABLED:
                     results[uid] = {"result": "skipped", "role": ""}
+                    continue
+                why = _caller_refusal(caller_builtin, caller_role_id, target.get("role") or "")
+                if why:
+                    results[uid] = {"result": "admin_refused" if why == "caller_not_administrator" else "refused",
+                                    "role": target.get("role") or "", "reason": why}
                     continue
                 users.update_user(uid, active=True)
                 results[uid] = {"result": "reactivated", "role": ""}
@@ -348,10 +392,10 @@ def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool =
                 results[uid] = {"result": "skipped", "role": ""}
                 continue
             if change.get("deactivate") is True:
-                holds_admin = str(target.get("role") or "").strip().lower() == "administrator"
-                if holds_admin and not caller_builtin:
-                    results[uid] = {"result": "admin_refused", "role": target.get("role") or "",
-                                    "reason": "caller_not_administrator"}
+                why = _caller_refusal(caller_builtin, caller_role_id, target.get("role") or "")
+                if why:
+                    results[uid] = {"result": "admin_refused" if why == "caller_not_administrator" else "refused",
+                                    "role": target.get("role") or "", "reason": why}
                     continue
                 by = LDAP_SYNC_DIRECTORY_DISABLED if change.get("reason") == "disabled" else "ldap_sync"
                 try:
@@ -370,10 +414,12 @@ def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool =
                 results[uid] = {"result": "failed", "role": mapped}
             elif rbac.is_admin_role(mapped):
                 results[uid] = {"result": "admin_refused", "role": mapped}
-            elif rbac.is_admin_role(target.get("role") or ""):
+            elif rbac.is_admin_role(target.get("role") or "") or target.get("scim_managed"):
                 results[uid] = {"result": "kept", "role": target.get("role") or ""}
             elif mapped == target.get("role"):
                 results[uid] = {"result": "unchanged", "role": mapped}
+            elif why := _caller_refusal(caller_builtin, caller_role_id, target.get("role") or "", mapped):
+                results[uid] = {"result": "refused", "role": target.get("role") or "", "reason": why}
             else:
                 users.update_user(uid, role=mapped)
                 results[uid] = {"result": "role_changed", "role": mapped}
@@ -385,9 +431,9 @@ def apply_ldap_changes(pol: dict, changes: list[dict], *, caller_builtin: bool =
 
 def _role_moves(ldap_cfg: dict, user: dict, status: dict) -> bool:
     """Whether a pass's groups would give `user` another role (`apply_ldap_changes`' rule, without the database). A
-    Hub-given administrator-class role is kept, so it never counts."""
+    Hub-given administrator-class role and a SCIM-managed account's role are kept, so they never count."""
     current = str(user.get("role") or "")
-    if user.get("admin_class") or current.strip().lower() == "administrator":
+    if user.get("admin_class") or current.strip().lower() == "administrator" or user.get("scim_managed"):
         return False
     groups = [str(g) for g in (status.get("groups") or []) if isinstance(g, str)]
     return users.federated_role_for_groups(ldap_cfg, groups) != current
@@ -499,6 +545,8 @@ def ldap_sync_apply(
         "reactivated": 0,
         "gone_ids": [],
         "held_ids": [],
+        "pending": 0,
+        "refused": [],
     }
     if checked is None:
         return out
@@ -510,16 +558,37 @@ def ldap_sync_apply(
     def _load() -> set[str] | None:
         return _load_gone_snapshot(tx=tx) if tx is not None else _load_gone_snapshot()
 
-    def _clear() -> None:
-        _save([])
-
     ldap_cfg = pol.get("ldap") or {}
-    # accounts the sync disabled for the directory's mark are only ever turned back on: never counted, never guarded
+    loaded: list[set[str] | None] = []
+
+    def _previous() -> set[str] | None:
+        """The last pass's note (its held changes and unconfirmed ids), read once."""
+        if not loaded:
+            loaded.append({str(x) for x in expected_gone} if expected_gone is not None else _load())
+        return loaded[0]
+
+    def _unconfirmed(status: dict | None) -> bool:
+        return isinstance(status, dict) and status.get("unconfirmed") is True
+
     live = [(u, status) for u, status in checked if u.get("active") is not False]
-    gone = [u for u, status in live if status is None]
-    disabled = [u for u, status in live if status is not None and not status.get("active", False)]
+    # a stable id no entry carries (`ldap_auth.ID_NOT_FOUND`) is no authoritative answer: the account counts as gone
+    # only when the pass before found no entry with it either; until then it is noted and nothing changes
+    previous = _previous() if any(_unconfirmed(status) for _u, status in live) else None
+    seen_gone = previous or set()
+    gone = [u for u, status in live if status is None
+            or (_unconfirmed(status) and {f"pending:{u['id']}", f"gone:{u['id']}"} & seen_gone)]
+    gone_set = {str(u["id"]) for u in gone}
+    pending = [u for u, status in live if _unconfirmed(status) and str(u["id"]) not in gone_set]
+    pending_tags = [f"pending:{u['id']}" for u in pending]
+    disabled = [u for u, status in live if status is not None and not _unconfirmed(status)
+                and not status.get("active", False)]
     moved = [u for u, status in live if status is not None and status.get("active", False)
              and _role_moves(ldap_cfg, u, status)]
+    # accounts the sync disabled for the directory's mark come back on: guarded as a kind of their own, so a lock
+    # attribute the bind account can no longer read does not turn every one of them back on in one pass
+    back = [u for u, status in checked if u.get("active") is False and status is not None
+            and not _unconfirmed(status) and status.get("active", False)]
+    statuses = {str(u["id"]): status for u, status in checked}
     gone_ids = sorted(str(u["id"]) for u in gone)
     out.update(
         checked=len(checked),
@@ -527,11 +596,26 @@ def ldap_sync_apply(
         gone_ids=gone_ids,
         disabled=len(disabled),
         role_changes=len(moved),
+        pending=len(pending),
     )
-    # each kind on its own: "entry gone", "the directory marks it disabled", "its groups give another role"
+    # each kind on its own: "entry gone", "the directory marks it disabled", "its groups give another role", "the
+    # directory no longer marks it disabled"
     allowed = max(1, int(LDAP_SYNC_MAX_DISABLE_SHARE * len(live)))
     over = [(kind, group) for kind, group in (("gone", gone), ("disabled", disabled), ("role", moved))
             if len(group) > allowed]
+    if len(back) > max(1, int(LDAP_SYNC_MAX_DISABLE_SHARE * len(checked))):
+        over.append(("reactivate", back))
+
+    def _tag(kind: str, user: dict) -> str:
+        """One held change as the note keeps it: its kind and account, and for a role change the role it gives, so
+        a confirm makes only the very changes the stopped pass held."""
+        if kind == "role":
+            groups = [str(g) for g in ((statuses.get(str(user["id"])) or {}).get("groups") or [])
+                      if isinstance(g, str)]
+            return f"role:{users.federated_role_for_groups(ldap_cfg, groups)}:{user['id']}"
+        return f"{kind}:{user['id']}"
+
+    held_tags = sorted({_tag(kind, u) for kind, group in over for u in group})
     held_ids = sorted({str(u["id"]) for _kind, group in over for u in group})
     stopped = False
     action: str | None = None
@@ -539,7 +623,7 @@ def ldap_sync_apply(
     if over:
         if not confirm:
             stopped = True
-            _save(held_ids)
+            _save(held_tags + pending_tags)
             log.warning(
                 "LDAP sync: %s of %d accounts (more than %d each); none of these changes made until confirmed",
                 ", ".join(f"{len(group)} {kind}" for kind, group in over),
@@ -550,31 +634,28 @@ def ldap_sync_apply(
         else:
             # F-070 snapshot confirm: verify no unexpected additional account joined the held changes since the
             # stopped pass.
-            snapshot = (
-                {str(uid) for uid in expected_gone}
-                if expected_gone is not None
-                else _load()
-            )
+            snapshot = _previous()
             if snapshot is None:
                 # nothing stored (or unreadable) to compare with: stop, never change without comparison; this
                 # pass's answers become the snapshot a later confirm is checked against
                 stopped = True
-                _save(held_ids)
+                _save(held_tags + pending_tags)
                 log.warning("LDAP sync confirm refused: no stopped pass is on record to compare with")
                 action = f"sync_stopped_no_snapshot:{len(held_ids)}/{len(live)}"
-            elif set(held_ids) - snapshot:
+            elif set(held_tags) - snapshot:
+                # another account, or another kind of change for one (or another role), than the stopped pass held
                 stopped = True
-                _save(held_ids)
+                _save(held_tags + pending_tags)
                 log.warning(
-                    "LDAP sync confirm refused: %d unexpected additional account(s) changed since snapshot",
-                    len(set(held_ids) - snapshot),
+                    "LDAP sync confirm refused: %d unexpected additional change(s) since snapshot",
+                    len(set(held_tags) - snapshot),
                 )
                 action = f"sync_stopped_snapshot_mismatch:{len(held_ids)}/{len(live)}"
             else:
-                _clear()
+                _save(pending_tags)
                 action = f"sync_confirmed:{len(held_ids)}/{len(live)}"
     else:
-        _clear()
+        _save(pending_tags)
 
     out["stopped"] = stopped
     out["held_ids"] = held_ids if stopped else []
@@ -621,14 +702,18 @@ def ldap_sync_apply(
         if str(user["id"]) in held:
             continue
         if user.get("active") is False:
-            if status is not None and status.get("active", False):
+            if status is not None and not _unconfirmed(status) and status.get("active", False):
                 planned.append((user, {"user_id": str(user["id"]), "reactivate": True}))
             continue
-        if status is None:
+        if str(user["id"]) in gone_set:
             out["removed"] += 1
             planned.append((user, {"user_id": str(user["id"]), "deactivate": True}))
+        elif status is None or _unconfirmed(status):
+            continue                    # noted for the next pass; nothing changes on one empty search
         elif not status.get("active", False):
             planned.append((user, {"user_id": str(user["id"]), "deactivate": True, "reason": "disabled"}))
+        elif user.get("scim_managed"):
+            continue                    # SCIM is this account's role's only source
         else:
             planned.append((user, {"user_id": str(user["id"]), "groups": list(status.get("groups") or [])}))
     try:
@@ -641,7 +726,14 @@ def ldap_sync_apply(
         res = results.get(change["user_id"]) or {"result": "failed", "role": ""}
         emitted_fail = False
         try:
-            if change.get("reactivate"):
+            if res.get("result") == "refused" or res.get("reason") == "caller_not_administrator":
+                # the caller may not make this change: left out, the account and its sessions as they are (the
+                # helper records the refusal)
+                log.warning("LDAP sync: the caller may not change %s (%s); left as it is",
+                            user.get("username"), res.get("reason"))
+                out["refused"].append({"id": str(user["id"]), "username": user.get("username") or "",
+                                       "reason": res.get("reason") or ""})
+            elif change.get("reactivate"):
                 if res.get("result") == "reactivated":
                     out["reactivated"] += 1
                     _sync_event(user, "ldap_sync_reactivated")
