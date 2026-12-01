@@ -58,11 +58,13 @@ def _reserve_dn(
 
 
 def _refund_dn(dn_key: str, reservation: Any) -> None:
+    """Give back one entry try whose proof went no further. Never clears the entry's count: only a sign-in that
+    minted a session does (the engine, with `FactorResult.held_reservations`)."""
     from ... import users
     from ...store import get as get_store
 
     with get_store("service").write.task("signin") as tx:
-        users.refund_attempt(dn_key, reservation, clear=True, tx=tx)
+        users.refund_attempt(dn_key, reservation, clear=False, tx=tx)
 
 
 class LdapProvider:
@@ -180,8 +182,8 @@ class LdapProvider:
             # the client gets the wrong-password answer whatever the directory said (an entry without a stable id
             # tells no name apart); `directory_error` goes into the failure event only
             raise FactorError(str(exc), code="invalid_credentials", reason=reason, http_status=401) from exc
-        for dn_key, reservation in dn_held:      # the directory took the password: no failure on that entry
-            _refund_dn(dn_key, reservation)
+        # the directory took the password: the entry's tries go back with the sign-in's own reservation, and its count
+        # is cleared only once a session is minted (`held_reservations`)
 
         groups = tuple(info.get("groups") or ())
         issuer = str(info.get("issuer") or "")
@@ -207,6 +209,8 @@ class LdapProvider:
                     )
                     account_id = upserted.user_id
             except PermissionDenied as exc:
+                for dn_key, reservation in dn_held:
+                    _refund_dn(dn_key, reservation)
                 msg = str(exc).lower()
                 if "jit" in msg:
                     code = "jit_disabled"
@@ -216,6 +220,8 @@ class LdapProvider:
                     code = "forbidden"
                 raise FactorError(str(exc), code=code, reason=code, http_status=403) from exc
             except ConstraintViolation as exc:
+                for dn_key, reservation in dn_held:
+                    _refund_dn(dn_key, reservation)
                 raise FactorError(
                     str(exc),
                     code="invalid_credentials",
@@ -238,6 +244,7 @@ class LdapProvider:
             username=verified_username,
             display_name=verified_display_name,
             email=verified_email,
+            held_reservations=tuple(dn_held),
         )
 
     def enrol_begin(

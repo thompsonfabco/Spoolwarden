@@ -226,6 +226,9 @@ class FactorResult:
     username: str = ""
     display_name: str = ""
     email: str = ""
+    # lockout reservations the provider took on other keys for this proof, as (key, reservation): the engine gives
+    # them back with its own, clearing their keys only once the session is minted
+    held_reservations: tuple[tuple[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)

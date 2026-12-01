@@ -257,10 +257,22 @@ def _admin_delay_seconds(recent: int, lock_max: int) -> int:
 @dataclass(frozen=True)
 class _Reservation:
     """One sign-in attempt's reservations: the lockout tiers' (`users.reserve_attempt`) and, for an administrator,
-    the engine's own per-account-and-network failure count that drives the growing delay."""
+    the engine's own per-account-and-network failure count that drives the growing delay. `held`: the provider's
+    reservations on other keys for the same proof (`FactorResult.held_reservations`), given back with these."""
 
     tiers: Any
     admin: UUID | None = None
+    held: tuple[tuple[str, Any], ...] = ()
+
+
+def _hold(reservation: Any, result: FactorResult) -> Any:
+    """The sign-in's reservation carrying the provider's own (a directory entry's tries) for the same proof."""
+    held = tuple(result.held_reservations or ())
+    if not held:
+        return reservation
+    if isinstance(reservation, _Reservation):
+        return _Reservation(tiers=reservation.tiers, admin=reservation.admin, held=(*reservation.held, *held))
+    return _Reservation(tiers=reservation, held=held)
 
 
 def _reserve_attempt(
@@ -383,6 +395,8 @@ def _refund_attempt(tx: Any, reservation: Any, *, clear_key: bool = False) -> No
             from ..store.repos import lockout as lockout_repo
 
             lockout_repo.attempt_refund(tx, reservation.admin, clear_key=clear_key)
+        for held_key, held_res in reservation.held:
+            users.refund_attempt(held_key, held_res, clear=clear_key, tx=tx)
         return
     users.refund_attempt("", reservation, clear=clear_key, tx=tx)
 
@@ -1168,6 +1182,7 @@ def begin(
                         http_status=429 if provider.kind == Kind.FEDERATED else 401,
                         retry_after_s=admin_delay_s,
                     )
+            reservation = _hold(reservation, result)
 
             if account.admin_class and not _ip_in_allowlist(client.client_ip, pol):
                 pending_mod.take(tx, pend.ref)
@@ -1717,6 +1732,7 @@ def continue_step(
                         http_status=429,
                         retry_after_s=admin_delay_s,
                     )
+            reservation = _hold(reservation, result)
 
             if account.admin_class and not _ip_in_allowlist(client.client_ip, pol):
                 pending_mod.take(tx, pend.ref)
