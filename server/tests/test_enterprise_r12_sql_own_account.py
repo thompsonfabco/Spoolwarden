@@ -109,7 +109,7 @@ def _world(pg_role_conn) -> dict:
             w["boss"] = _seed_user(cur, "boss", "administrator")
             w["boss_tok"] = _seed_session(cur, w["boss"])
             w["other"] = _seed_user(cur, "other", "operator")
-            # a key holding the built-in administrator role, owned by boss: the built-in administrator by its role
+            # a key whose row holds the built-in administrator role (set directly here), owned by boss
             w["key_tok"] = secrets.token_bytes(32)
             cur.execute(
                 "INSERT INTO identity.service_account (name, token_hash, role_id, owner_id, created_by, expires_at) "
@@ -149,9 +149,12 @@ def test_w12_a_service_account_context_never_clears_its_key_owners_account(pg_ro
     ):
         assert _run(svc_w, _AS_KEY, w["key_tok"], stmt, params) == "42501", (stmt, params)
     assert _lockout_rows(su, boss) == (1, 3)
-    # the same key reaches every other account, as the built-in administrator it holds the role of
-    assert _run(svc_w, _AS_KEY, w["key_tok"], "SELECT api.attempt_clear(%s, NULL)", ([f"acct:{other}"],)) == ""
-    assert _run(svc_w, _AS_KEY, w["key_tok"], "SELECT api.marker_delete_prefix(%s)", (f"known:{other}|",)) == ""
-    assert _run(svc_w, _AS_KEY, w["key_tok"], "SELECT api.account_unlock(%s, %s)", (other, [f"acct:{other}"])) == ""
-    assert _run(svc_w, _AS_KEY, w["key_tok"], "SELECT api.marker_delete_prefix(%s)", (f"delay:acct:{other}|",)) == ""
-    assert _lockout_rows(su, other) == (0, 0)
+    # nor any other account: a key never administers accounts and is never the built-in administrator, whatever role
+    # its row holds (ctx._may_manage_p, ctx._is_admin_p)
+    assert _run(svc_w, _AS_KEY, w["key_tok"], "SELECT api.attempt_clear(%s, NULL)", ([f"acct:{other}"],)) == "42501"
+    assert _run(svc_w, _AS_KEY, w["key_tok"], "SELECT api.marker_delete_prefix(%s)", (f"known:{other}|",)) == "42501"
+    assert _run(svc_w, _AS_KEY, w["key_tok"], "SELECT api.account_unlock(%s, %s)",
+                (other, [f"acct:{other}"])) == "42501"
+    assert _run(svc_w, _AS_KEY, w["key_tok"], "SELECT api.marker_delete_prefix(%s)",
+                (f"delay:acct:{other}|",)) == "42501"
+    assert _lockout_rows(su, other) == (1, 3)

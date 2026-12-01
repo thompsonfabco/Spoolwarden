@@ -716,18 +716,20 @@ AS $$
 DECLARE
   v_now timestamptz := statement_timestamp();
   v_at timestamptz;
-  v_is_admin_or_maint boolean := coalesce((SELECT ctx.is_builtin_admin()) OR (SELECT ctx.task()) = 'maintenance',
-                                          false);
+  v_is_admin_or_root boolean := coalesce((SELECT ctx.is_builtin_admin()) OR (SELECT ctx.is_root_task()), false);
 BEGIN
   IF p_subject IS NULL OR (p_subject <> '*' AND p_subject !~ '^usr_[0-9a-z]{1,32}$') THEN
     RAISE EXCEPTION 'bad revocation subject' USING ERRCODE = '22023';
   END IF;
 
-  -- all sessions ('*') stay the built-in administrator's (or maintenance's); one account follows ctx.may_manage;
-  -- a signed-in caller's own account is always allowed (it records the caller's own revoke-all)
-  IF NOT v_is_admin_or_maint
+  -- all sessions ('*') stay the built-in administrator's (or the helper's maintenance, ctx.is_root_task); one account
+  -- follows ctx.may_manage, or any maintenance task; a signed-in caller's own account is always allowed (it records
+  -- the caller's own revoke-all)
+  IF NOT v_is_admin_or_root
      AND NOT coalesce((SELECT ctx.kind()) = 'user' AND p_subject = (SELECT ctx.user_id()), false)
-     AND (p_subject = '*' OR NOT coalesce((SELECT ctx.may_manage(p_subject, 'enterprise.users')), false)) THEN
+     AND (p_subject = '*'
+          OR NOT coalesce((SELECT ctx.task()) = 'maintenance'
+                          OR (SELECT ctx.may_manage(p_subject, 'enterprise.users')), false)) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
@@ -1125,6 +1127,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_key text;
+  v_at timestamptz;
 BEGIN
   IF (SELECT ctx.task()) IS DISTINCT FROM 'signin' THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
@@ -1134,8 +1137,10 @@ BEGIN
     RETURN;
   END IF;
 
-  DELETE FROM auth.attempt a WHERE a.reservation = p_reservation RETURNING a.key INTO v_key;
-  IF coalesce(p_clear, false) AND v_key IS NOT NULL THEN
+  -- the reservation itself always goes back; the key's other tries go only with a success of the key's account
+  -- (api._signin_fresh: a session minted within 120 s, signed in at or after this reservation)
+  DELETE FROM auth.attempt a WHERE a.reservation = p_reservation RETURNING a.key, a.at INTO v_key, v_at;
+  IF coalesce(p_clear, false) AND v_key IS NOT NULL AND api._signin_fresh(v_key, v_at) THEN
     DELETE FROM auth.attempt_counter c WHERE c.key = v_key;
   END IF;
 END
@@ -1209,10 +1214,11 @@ DECLARE
   v_self text;
   v_own text[];
 BEGIN
-  -- any prefix: maintenance or the built-in administrator only. Sign-in lifts its own account's delay through
-  -- api.signin_admin_delay_clear; a manager clears one account's markers through api.account_markers_clear.
+  -- any prefix: the helper's maintenance (ctx.is_root_task) or the built-in administrator only. Sign-in lifts its own
+  -- account's delay through api.signin_admin_delay_clear; a manager, or the service's maintenance, clears one
+  -- account's markers through api.account_markers_clear.
   IF NOT coalesce(
-    (SELECT ctx.task()) = 'maintenance'
+    (SELECT ctx.is_root_task())
     OR (SELECT ctx.is_builtin_admin()),
     false
   ) THEN
@@ -1229,7 +1235,7 @@ BEGIN
   IF v_self IS NOT NULL THEN
     v_own := ARRAY['known:' || v_self || '|', 'adm_delay:' || v_self || ':']
              || ARRAY(SELECT 'delay:' || k || '|'
-                        FROM unnest(coalesce(api._account_own_keys(v_self), ARRAY[v_self])) k);
+                        FROM unnest(coalesce(api._account_self_keys(v_self), ARRAY[v_self])) k);
     IF EXISTS (SELECT 1 FROM unnest(v_own) o WHERE starts_with(o, p_prefix) OR starts_with(p_prefix, o)) THEN
       RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
     END IF;
@@ -1272,6 +1278,57 @@ BEGIN
 END
 $$;
 
+-- The same keys as the caller's own (the own-account rule) or as a signed-in account's (a sign-in's success): the
+-- directory-entry key always, even when another directory account's subject folds to the same value, since that key
+-- counts this account's tries as well. Each key also stands for its tiers (<key>|...). NULL for no such account.
+-- Internal: never granted, used by the own-account checks and api._signin_fresh.
+CREATE FUNCTION api._account_self_keys(p_user_id text)
+RETURNS text[]
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_own text[];
+BEGIN
+    SELECT ARRAY['acct:' || u.id, u.id,
+                 'name:' || left(encode(sha256(convert_to(u.username_key, 'UTF8')), 'hex'), 32)]
+           || CASE WHEN u.source = 'ldap' AND u.subject IS NOT NULL
+                   THEN ARRAY['dn:' || left(encode(sha256(convert_to(
+                          translate(u.subject, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'UTF8')),
+                          'hex'), 32)]
+                   ELSE '{}'::text[] END
+      INTO v_own
+      FROM identity.app_user u
+     WHERE u.id = p_user_id;
+  RETURN v_own;
+END
+$$;
+
+-- Whether a sign-in of the account counter or marker key p_key belongs to succeeded just now: a session of that
+-- account minted within the last 120 s, with an auth_time at or after p_since (NULL: any). p_key is a counter key
+-- (an account key, a tier of one, <key>|..., or adm_fail:<id>:...). For local accounts only the helper mints
+-- sessions, so a sign-in task cannot make one up. Internal: never granted.
+CREATE FUNCTION api._signin_fresh(p_key text, p_since timestamptz)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_key IS NULL THEN
+    RETURN false;
+  END IF;
+  RETURN EXISTS (
+    SELECT 1
+      FROM auth.session s
+     WHERE s.created_at >= statement_timestamp() - interval '120 seconds'
+       AND (p_since IS NULL OR s.auth_time >= p_since)
+       AND (split_part(p_key, '|', 1) = ANY (coalesce(api._account_self_keys(s.user_id), '{}'::text[]))
+            OR starts_with(p_key, 'adm_fail:' || s.user_id || ':')));
+END
+$$;
+
 -- Attempt counters, named exactly or by an account-scoped prefix, go with their attempts (ON DELETE CASCADE). The
 -- built-in administrator may name any; a signed-in caller that may manage one account (ctx.may_manage,
 -- enterprise.users) may name that account's own keys and its adm_fail: prefix only: the one-account form, which names
@@ -1299,14 +1356,18 @@ BEGIN
   END IF;
 
   -- never the caller's own account (ctx.own_account: a user's own, a service account key's owner), whatever its role
-  -- (the built-in administrator included): no own key, and no prefix that reaches one of them. Root and the helper
-  -- clear directly, with no account of their own.
+  -- (the built-in administrator included): no own key or tier of one (<key>|...), no adm_fail: counter of its own, and
+  -- no prefix that reaches one of them. Root and the helper clear directly, with no account of their own.
   IF v_self IS NOT NULL THEN
-    v_own := api._account_own_keys(v_self)
-             || ARRAY['adm_fail:' || v_self || ':'];
-    IF EXISTS (SELECT 1 FROM unnest(coalesce(p_keys, '{}'::text[])) k WHERE k = ANY (v_own))
-       OR EXISTS (SELECT 1 FROM unnest(coalesce(p_prefixes, '{}'::text[])) pr, unnest(v_own) o
-                   WHERE starts_with(o, pr) OR starts_with(pr, 'adm_fail:' || v_self || ':')) THEN
+    v_own := coalesce(api._account_self_keys(v_self), ARRAY[v_self]);
+    IF EXISTS (SELECT 1 FROM unnest(coalesce(p_keys, '{}'::text[])) k
+                WHERE starts_with(k, 'adm_fail:' || v_self || ':')
+                   OR EXISTS (SELECT 1 FROM unnest(v_own) o WHERE k = o OR starts_with(k, o || '|')))
+       OR EXISTS (SELECT 1 FROM unnest(coalesce(p_prefixes, '{}'::text[])) pr
+                   WHERE starts_with('adm_fail:' || v_self || ':', pr)
+                      OR starts_with(pr, 'adm_fail:' || v_self || ':')
+                      OR EXISTS (SELECT 1 FROM unnest(v_own) o
+                                  WHERE starts_with(o, pr) OR starts_with(pr, o || '|'))) THEN
       RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
     END IF;
   END IF;
@@ -1359,6 +1420,7 @@ DECLARE
   v_admin boolean := coalesce((SELECT ctx.is_builtin_admin()), false);
   v_keys text[] := coalesce(p_keys, '{}'::text[]);
   v_own text[];
+  v_self text;
   v_rows integer := 0;
   v_n integer;
 BEGIN
@@ -1372,6 +1434,16 @@ BEGIN
   -- administrator's included (ctx.may_manage refuses it too)
   IF p_user_id = (SELECT ctx.own_account()) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+  END IF;
+  -- nor, on any branch, a key of the caller's own account or a tier of one (<key>|...), or its adm_fail: counters
+  v_self := (SELECT ctx.own_account());
+  IF v_self IS NOT NULL THEN
+    v_own := coalesce(api._account_self_keys(v_self), ARRAY[v_self]);
+    IF EXISTS (SELECT 1 FROM unnest(v_keys) k
+                WHERE starts_with(k, 'adm_fail:' || v_self || ':')
+                   OR EXISTS (SELECT 1 FROM unnest(v_own) o WHERE k = o OR starts_with(k, o || '|'))) THEN
+      RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   IF NOT v_admin THEN
@@ -1442,7 +1514,8 @@ END
 $$;
 
 -- A sign-in's success lifts the signing-in account's administrator delay on the address that succeeded (the marker
--- adm_delay:<id>:<address>|), and nothing else: task signin only.
+-- adm_delay:<id>:<address>|), and nothing else: task signin only, and only once that account's session was minted
+-- (api._signin_fresh); otherwise it removes nothing.
 CREATE FUNCTION api.signin_admin_delay_clear(p_user_id text, p_address text)
 RETURNS integer
 LANGUAGE plpgsql
@@ -1459,6 +1532,9 @@ BEGIN
      OR p_address IS NULL OR length(p_address) > 200 OR strpos(p_address, '|') > 0 THEN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
   END IF;
+  IF NOT api._signin_fresh(p_user_id, NULL) THEN
+    RETURN 0;
+  END IF;
   DELETE FROM auth.network_marker m
    WHERE starts_with(m.key, 'adm_delay:' || p_user_id || ':' || p_address || '|');
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -1467,7 +1543,8 @@ END
 $$;
 
 -- A sign-in's success lifts the back-off delay of one name or account key on the address that succeeded: exactly one
--- marker, delay:<key>|net:a:<16 hex>, never a prefix. Task signin only.
+-- marker, delay:<key>|net:a:<16 hex>, never a prefix. Task signin only, and only once a session of the key's account
+-- was minted (api._signin_fresh); otherwise it removes nothing.
 CREATE FUNCTION api.signin_address_delay_clear(p_key text)
 RETURNS integer
 LANGUAGE plpgsql
@@ -1482,6 +1559,9 @@ BEGIN
   END IF;
   IF p_key IS NULL OR length(p_key) > 300 OR p_key !~ '^delay:[^|]+[|]net:a:[0-9a-f]{16}$' THEN
     RAISE EXCEPTION 'bad arguments' USING ERRCODE = '22023';
+  END IF;
+  IF NOT api._signin_fresh(substr(p_key, 7), NULL) THEN
+    RETURN 0;
   END IF;
   DELETE FROM auth.network_marker m WHERE m.key = p_key;
   GET DIAGNOSTICS v_rows = ROW_COUNT;
@@ -2011,9 +2091,10 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  -- maintenance; the built-in administrator; the key's owner; or a user holding enterprise.users RW whose role covers
-  -- the key's role, an ownerless command-line key excepted (ctx.may_disable_service_account); never a key
-  IF NOT coalesce((SELECT ctx.task()) = 'maintenance' OR (SELECT ctx.may_disable_service_account(p_id)), false) THEN
+  -- the helper's maintenance (ctx.is_root_task); the built-in administrator; the key's owner; or a user holding
+  -- enterprise.users RW whose role covers the key's role, an ownerless command-line key excepted
+  -- (ctx.may_disable_service_account); never a key, and never the service's maintenance task
+  IF NOT coalesce((SELECT ctx.is_root_task()) OR (SELECT ctx.may_disable_service_account(p_id)), false) THEN
     RAISE EXCEPTION 'not permitted' USING ERRCODE = '42501';
   END IF;
 
@@ -2381,6 +2462,8 @@ $$;
 -- All GRANT EXECUTE statements run under SET ROLE sw_api BEFORE RESET ROLE.
 GRANT EXECUTE ON FUNCTION policy.role_for_groups(text, text[]) TO sw_api;
 GRANT EXECUTE ON FUNCTION api._account_own_keys(text) TO sw_api;
+GRANT EXECUTE ON FUNCTION api._account_self_keys(text) TO sw_api;
+GRANT EXECUTE ON FUNCTION api._signin_fresh(text, timestamptz) TO sw_api;
 GRANT EXECUTE ON FUNCTION policy.federated_aal(text, text[], text) TO sw_api;
 
 GRANT EXECUTE ON FUNCTION

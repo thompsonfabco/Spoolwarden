@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from filament_kit.enterprise.store import repos
-from filament_kit.enterprise.store.errors import ConstraintViolation
+from filament_kit.enterprise.store.errors import ConstraintViolation, PermissionDenied
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _STORE_DIR = _REPO_ROOT / "filament_kit" / "enterprise" / "store"
@@ -958,14 +958,18 @@ def test_repos_roundtrips_credentials_signin_lockout_federation_sa_ops(pg_store:
         assert r2.reservation is not None and r2.recent == 2
         r3 = repos.lockout.attempt_reserve(tx, "u:tech1", 60, 2)
         assert r3.reservation is None and r3.recent == 2
+        # no session of an account behind the key was minted just now: the refund returns r2 alone, never r1
         repos.lockout.attempt_refund(tx, r2.reservation, clear_key=True)
         r4 = repos.lockout.attempt_reserve(tx, "u:tech1", 60, 2)
-        assert r4.reservation is not None and r4.recent == 1
+        assert r4.reservation is not None and r4.recent == 2
 
         repos.lockout.marker_set(tx, "dev:abc", now + timedelta(minutes=10))
         assert repos.lockout.marker_live(tx, "dev:abc") is not None
-    # a prefix delete is maintenance's (or the built-in administrator's), never the sign-in task's
-    with svc.write.task("maintenance") as tx:
+    # a prefix delete is the helper's maintenance (or the built-in administrator's), never the service's tasks
+    with pytest.raises(PermissionDenied):
+        with svc.write.task("maintenance") as tx:
+            repos.lockout.marker_delete_prefix(tx, "dev:")
+    with helper.write.helper() as tx:
         assert repos.lockout.marker_delete_prefix(tx, "dev:") == 1
     with svc.write.task("signin") as tx:
         assert repos.lockout.marker_live(tx, "dev:abc") is None
@@ -1002,8 +1006,13 @@ def test_repos_roundtrips_credentials_signin_lockout_federation_sa_ops(pg_store:
         # Ops note
         repos.ops.note_set(tx, "forwarded_loopback", "127.0.0.1")
 
+    # disabling a key is the helper's maintenance, never the service's
+    with pytest.raises(PermissionDenied):
+        with svc.write.task("maintenance") as tx:
+            repos.service_accounts.disable(tx, sa.id, "owner_removed")
+    with helper.write.helper() as tx:
+        repos.service_accounts.disable_as_helper(tx, sa.id, "owner_removed")
     with svc.write.task("maintenance") as tx:
-        repos.service_accounts.disable(tx, sa.id, "owner_removed")
         rev_at = repos.sessions.revocation_note(tx, u.id)
         assert repos.sessions.revoked_at(tx, u.id) == rev_at
         cleaned = repos.ops.cleanup_expired_flows(tx, limit=100)
