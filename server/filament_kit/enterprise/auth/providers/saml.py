@@ -76,7 +76,7 @@ class SamlProvider:
         try:
             redirect_url, req_id = saml_auth.build_authn_request(
                 saml_cfg,
-                relay_state=pending.ref,
+                relay_state=saml_auth.relay_state_for(pending.ref),
                 client=client.client_ip,
                 request_id=saml_auth.request_id_for(pending.ref),
             )
