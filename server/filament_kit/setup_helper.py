@@ -2157,7 +2157,8 @@ def _manage_floor_violation(op: str, req: dict, row) -> str | None:
     for role_id in roles:
         target_admin = _pg_role_is_admin(role_id)
         if not policy_eval.floor_ok(who, "manage", pol, target_admin=target_admin):
-            return _floor_refusal(pol, "admin_min_aal" if target_admin else "manager_min_aal")
+            # every write on another account needs the administrator floor, whatever the target's class
+            return _floor_refusal(pol, "admin_min_aal")
     return None
 
 
@@ -2261,7 +2262,7 @@ def _recheck_in_tx(tx, op: str, req: dict, caller_id: str, caller_role: str, cal
             raise Refused(403, "cannot manage an account whose role exceeds your permissions")
         target_admin = rbac.is_admin_permissions(theirs)
         if not policy_eval.floor_ok(caller, "manage", pol, target_admin=target_admin):
-            raise Refused(403, _floor_refusal(pol, "admin_min_aal" if target_admin else "manager_min_aal"))
+            raise Refused(403, _floor_refusal(pol, "admin_min_aal"))
 
 
 def _enterprise_requires_admin(op: str, req: dict) -> bool:
