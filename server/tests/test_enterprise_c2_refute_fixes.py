@@ -189,12 +189,14 @@ def test_rc6_local_client_builtin_admin_with_code_is_refused_403(enterprise_env)
 def test_low1_delegated_enterprise_sso_rw_role_can_call_ldap_sync(enterprise_env, monkeypatch):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(ldap_sso=True)
-    pol = policy.load_policy()
-    pol["ldap"]["url"] = "ldaps://ldap.example.com"
-    policy.save_policy(pol)
-
     rbac.create_role("ssorw", "SSO RW", sections={}, functions={"enterprise.sso": rbac.RW})
     rbac.create_role("ssoro", "SSO RO", sections={}, functions={"enterprise.sso": rbac.RO})
+
+    pol = policy.load_policy()
+    pol["ldap"]["url"] = "ldaps://ldap.example.com"
+    pol["ldap"]["default_role"] = "ssoro"
+    policy.save_policy(pol)
+
     sam = users.create_user("sam", "ssorw", password=OPS_PW)
     ron = users.create_user("ron", "ssoro", password=OPS_PW)
     users.create_user(
@@ -207,7 +209,18 @@ def test_low1_delegated_enterprise_sso_rw_role_can_call_ldap_sync(enterprise_env
     enterprise_seal.enrol_totp(sam["id"])
     enterprise_seal.enrol_totp(ron["id"])
 
+    monkeypatch.setattr(scheduler, "_root", lambda: False)
     monkeypatch.setattr(ldap_auth, "sync_user_status", lambda *a, **kw: {"active": True, "groups": []})
+
+    helper_calls: list[tuple[str | None, str | None]] = []
+    real_handle = setup_helper.handle
+
+    def _spy_handle(req: dict) -> dict:
+        helper_calls.append((req.get("op"), req.get("action")))
+        return real_handle(req)
+
+    monkeypatch.setattr(setup_helper, "handle", _spy_handle)
+    helper_client.set_transport(_spy_handle)
 
     _, client = _make_page_and_client()
 
@@ -216,11 +229,20 @@ def test_low1_delegated_enterprise_sso_rw_role_can_call_ldap_sync(enterprise_env
     )
     assert r_denied.status_code == 403, r_denied.text
 
+    r_unsealed = _signed_in(client, sam, mfa_satisfied=True, seal=False).post(
+        "/setup/api/enterprise/ldap/sync", headers=ORIGIN, json={}
+    )
+    assert r_unsealed.status_code == 401, r_unsealed.text
+
+    helper_calls.clear()
     r_ok = _signed_in(client, sam, mfa_satisfied=True, seal=True).post(
         "/setup/api/enterprise/ldap/sync", headers=ORIGIN, json={}
     )
     assert r_ok.status_code == 200 and r_ok.json().get("ok") is True, r_ok.text
     assert r_ok.json().get("checked") == 1, r_ok.json()
+    assert not r_ok.json().get("refused"), r_ok.json()
+    assert ("enterprise_ldap_sync_op", "accounts") in helper_calls
+    assert ("enterprise_ldap_sync_op", "apply") in helper_calls
 
 
 def test_ldap_sync_apply_propagates_helper_refused_without_revoking_sessions(enterprise_env, monkeypatch):
