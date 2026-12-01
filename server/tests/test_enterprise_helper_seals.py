@@ -328,12 +328,13 @@ def test_session_unseal_and_seals_drop_and_forget(pg_seal_env):
     s2 = _mint_local("boss", ADMIN_PW, kind="browser", recovery=rec_codes[0])
     assert s1["sealed"] is True and s2["sealed"] is True
 
-    # session_unseal refuses mismatched token
+    # session_unseal names no other session: a token field is refused
     r_bad_unseal = _call("session_unseal", tok=s1["token"], token=s2["token"])
-    assert r_bad_unseal["ok"] is False and r_bad_unseal["status"] == 403
+    assert r_bad_unseal["ok"] is False and r_bad_unseal["status"] == 400
+    assert _begin_user_row(pg_seal_env, s2["token"]).sealed is True
 
     # session_unseal drops own seal
-    r_unseal = _call("session_unseal", tok=s2["token"], token=s2["token"])
+    r_unseal = _call("session_unseal", tok=s2["token"])
     assert r_unseal["ok"] is True
     assert _begin_user_row(pg_seal_env, s2["token"]).sealed is False
 

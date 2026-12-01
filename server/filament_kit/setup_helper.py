@@ -114,6 +114,9 @@ JOBS = {"apply": ("modules", "apply", "--no-pair"), "update": ("update", "--yes"
         "library_update": ("library", "update"), "library_rollback": ("library", "rollback", "--yes"),
         "remote_issue": ("remote", "issue", "--yes"),
         "backup": ("backup", "create"), "restore": ("restore", "--uploaded", "--yes"),
+        # the same restore bringing back this Hub's host-bound files too (moving to a new host): the built-in
+        # administrator's, asked as the restore job with `with_host_files`
+        "restore_host_files": ("restore", "--uploaded", "--yes", "--with-host-files"),
         # the local label reader: the page showed the release's sizes and the owner confirmed (tier: local_intake.tier)
         "local_intake_plan": ("local-intake", "plan"),         # the server cannot reach GitHub: a job, as `check`
         "local_intake_install": ("local-intake", "install", "--yes", "--planned"),
@@ -148,6 +151,7 @@ BUSY = {"apply": APPLYING, "update": "an update is running; wait until it has fi
         "remote_issue": "the certificate is being issued; wait until it has finished",
         "backup": "a backup is being written; wait until it has finished",
         "restore": "a restore is running; wait until it has finished",
+        "restore_host_files": "a restore is running; wait until it has finished",
         "local_intake_plan": "the reader's release is being checked; try again in a moment",
         "local_intake_install": "the local label reader is being installed; wait until it has finished",
         "local_intake_remove": "the local label reader is being removed; wait until it has finished",
@@ -365,7 +369,7 @@ _SCHEMAS: dict[str, dict] = {
     "spoolman_url": {"url": _n_raw(300)},
     "apply": {},
     "mode": {"mode": _n_text(64), "settings": _n_obj},
-    "job": {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128)},
+    "job": {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag},
     "journal": {"unit": _n_text(200), "lines": _n_int},
     "backup_keep": {"days": _n_int},
     "backup_list": {},
@@ -424,7 +428,8 @@ _SCHEMAS: dict[str, dict] = {
     "enterprise_ldap_claim": {"old_host": _n_text(512)},
     "enterprise_saml_sp_key": {},
     "enterprise_change_password": {**_USER_REF, "current_password": _n_raw(1024), "new_password": _n_raw(1024),
-                                   "password": _n_raw(1024), "keep_session_id": _n_text(128)},
+                                   "password": _n_raw(1024), "keep_session_id": _n_text(128),
+                                   "step_up_proof": _n_obj},
     "enterprise_mfa_reset": dict(_USER_REF),
     "enterprise_service_account_op": {"action": _n_choice("list", "create", "revoke"), "name": _n_text(128),
                                       "role": _n_role, "expires_in_days": _n_int, "expires_days": _n_int,
@@ -450,7 +455,7 @@ _SCHEMAS: dict[str, dict] = {
     "cert_ca_bundle": {"delete": _n_flag, "bundle": _n_raw(), "ldap_bind_password": _n_raw(1024)},
     "cert_acme_renew": {"directory_url": _n_text(2048), "domains": _n_list(_n_text(253), 100),
                         "email": _n_text(320), "ca_pem": _n_raw()},
-    "session_unseal": {"token": _n_raw(256)},
+    "session_unseal": {},
     "session_seals_drop": dict(_SEALS),
     "session_seals_forget": dict(_SEALS),
     "acme_csr": {},
@@ -1254,6 +1259,16 @@ def _backup_last() -> dict:
     return {"last": time.strftime("%Y-%m-%d %H:%M", time.localtime(found[0].at)) if found else None}
 
 
+def _pin_summary(m, sha: str) -> dict:
+    """What the page shows of a pinned upload before the restore is confirmed: its summary, and by name every file the
+    restore writes under /etc/filament-kit (`etc_files`; this Hub's host-bound files are not among them)."""
+    from . import backup
+    etc_files = sorted(i.path for i in m.files if i.root == "etc/filament-kit" and i.kind == "file")
+    return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
+                          "replaces_data": (config.paths().etc / "config.json").exists(),
+                          "etc_files": etc_files}
+
+
 def _restore_pin(req: dict) -> dict:
     from . import backup
     try:
@@ -1266,8 +1281,7 @@ def _restore_pin(req: dict) -> dict:
         raise Refused(400, str(e)) from None
     except OSError as e:
         raise Refused(500, f"the uploaded backup cannot be kept ({type(e).__name__})") from None
-    return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
-                          "replaces_data": (config.paths().etc / "config.json").exists()}
+    return _pin_summary(m, sha)
 
 
 def _restore_password(req: dict) -> dict:
@@ -1285,8 +1299,7 @@ def _restore_password(req: dict) -> dict:
         raise Refused(400, str(e), code="bad_backup") from None
     except OSError as e:
         raise Refused(500, f"the uploaded backup cannot be read ({type(e).__name__})") from None
-    return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
-                          "replaces_data": (config.paths().etc / "config.json").exists()}
+    return _pin_summary(m, sha)
 
 
 def _restore_forget(req: dict) -> dict:
@@ -1339,6 +1352,8 @@ def _job(req: dict) -> dict:
         raise Refused(400, "the Tag Reader is set up from the Flash a device tab (op reader_usb)")
     if name == "port_change":
         raise Refused(400, "change the Hub port using the port_change operation")
+    if name == "restore_host_files":
+        raise Refused(400, "ask the restore job with with_host_files")
     _not_applying()
     if name in ("update", "rollback"):
         from . import updates
@@ -1353,6 +1368,8 @@ def _job(req: dict) -> dict:
             backup.confirm_pending(req.get("sha256"))
         except (backup.BackupError, OSError) as e:
             raise Refused(409, str(e)) from None
+    if name == "restore" and req.get("with_host_files") is True:
+        name = "restore_host_files"            # `_access` held it to the built-in administrator
     if name == "apply":
         _start_apply(checked=True)
     else:
@@ -1494,10 +1511,13 @@ _CODE_GRANT_TTL_S = 60
 
 
 def _enterprise_enabled() -> bool:
+    """Whether the Enterprise module is on. A settings file that cannot be read counts as on (fail closed): the
+    base install's rules would take the setup code alone where multi-user login refuses it."""
     try:
         return "enterprise" in modules.enabled(config.load())
     except Exception:  # noqa: BLE001
-        return False
+        log.warning("setup helper: the settings could not be read; treating the Enterprise module as on")
+        return True
 
 
 def _is_enterprise_request() -> bool:
@@ -1888,6 +1908,8 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
 _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "backup": ("system.backups", _RW),
     "restore": ("system.backups", _RW),
+    # never asked by this name (`_job` refuses it): the restore job with `with_host_files` runs it
+    "restore_host_files": ("system.backups", _RW),
     "update": ("system.updates", _RW),
     "rollback": ("system.updates", _RW),
     "report": ("system.logs", _RW),
@@ -2151,13 +2173,29 @@ def _floor_refusal(pol: dict, key: str) -> str:
     return f"this needs a sign-in at assurance level {(pol.get('sessions') or {}).get(key, 1)} ({key})"
 
 
+def _needs_admin_function_floor(op: str, req: dict) -> bool:
+    """Whether a session's op is held to the administrator floor whether or not it names an account: every op inside
+    the recent-proof window, and every write that needs RW on an admin-class function (`enterprise.*`, `system.*`,
+    `devices.paired`). The read actions of the window's ops are no writes."""
+    from .enterprise import rbac
+    if _needs_fresh_proof(op, req):
+        return True
+    if req.get("action") in _FRESH_PROOF_READ_ACTIONS.get(op, frozenset()):
+        return False
+    if op == "job":
+        perm = _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
+    else:
+        perm = _ENTERPRISE_OP_PERMS.get(op)
+    return perm is not None and rbac.is_admin_permissions({perm[0]: perm[1]})
+
+
 def _manage_floor_violation(op: str, req: dict, row) -> str | None:
-    """The assurance floors of an op that acts on another account (`policy_eval.floor_ok`): the op needs RW on an
-    admin-class function (`admin_function`), and each target is a write on another account (`manage`, with the
-    target's class). None when the floors are met."""
+    """The assurance floors of a session's op (`policy_eval.floor_ok`): an op inside the window or one that needs RW
+    on an admin-class function meets `admin_function`, target or not; each account it acts on is besides a write on
+    another account (`manage`, with the target's class). None when the floors are met."""
     from .enterprise.auth import policy_eval
     roles = _target_roles(op, req)
-    if not roles:
+    if not roles and not _needs_admin_function_floor(op, req):
         return None
     pol = _pg_load_policy()
     who = _row_principal(row)
@@ -2280,7 +2318,11 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
     # a restore that puts back the Enterprise database (accounts, roles, credentials, the audit trail): the built-in
     # administrator only; a zip with no Enterprise dump keeps plain RBAC (system.backups RW)
     if op == "job" and req.get("name") == "restore":
-        return _pending_restore_carries_enterprise_db(req)
+        # this Hub's host-bound files (database.xml, TLS keys, mTLS files, the setup code, the spools) come back only
+        # on the built-in administrator's word
+        return req.get("with_host_files") is True or _pending_restore_carries_enterprise_db(req)
+    if op == "job" and req.get("name") == "restore_host_files":
+        return True
     if op in _BUILTIN_ADMIN_OPS:
         return True
     if op in ("module", "mode", "apply") and _drops_enterprise(op, req):
@@ -2316,12 +2358,17 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
 
 def _admin_session(tok) -> bool:
     """A live enterprise session of an active administrator that this helper sealed: what the code must come with
-    when the fallback is off. Validated once via `ctx.begin_user`; renews `session_seal.last_used_at` (F-084)."""
+    when the fallback is off. Validated once via `ctx.begin_user`; renews `session_seal.last_used_at` (F-084). Its
+    ops are the built-in administrator's, so a session below the administrator floor is refused 403."""
+    from .enterprise.auth import policy_eval
     row = _validate_helper_session(tok, renew_seal=False)
     if row is None or not row.sealed or row.restrictions:
         return False
     if not _is_builtin_administrator(row.role_id):
         return False
+    pol = _pg_load_policy()
+    if not policy_eval.floor_ok(_row_principal(row), "admin_function", pol):
+        raise Refused(403, _floor_refusal(pol, "admin_min_aal"))
     _touch_seal(row.session_id)
     _CALLER.update(
         user_id=row.user_id,
@@ -2382,15 +2429,17 @@ _FRESH_PROOF_READ_ACTIONS: dict[str, frozenset] = {
     "enterprise_service_account_op": frozenset({"list"}),
     "enterprise_ldap_sync_op": frozenset({"accounts"}),
 }
-# jobs that change the installed software (system.updates RW); settings, other modules and report download are not
-# in the window
-_FRESH_PROOF_JOBS = frozenset({"update", "rollback"})
+# jobs that change the installed software (system.updates RW) or create device credentials (a Weigh Station paired,
+# the local label reader installed with its token); settings, other modules and report download are not in the window
+_FRESH_PROOF_JOBS = frozenset({"update", "rollback", "station_pair", "local_intake_install"})
 
 
 def _needs_fresh_proof(op: str, req: dict) -> bool:
     if op in ("module", "mode", "apply"):
         return _drops_enterprise(op, req)
     if op == "job" and req.get("name") in _FRESH_PROOF_JOBS:
+        return True
+    if op == "job" and req.get("name") == "restore" and req.get("with_host_files") is True:
         return True
     if op == "job" and req.get("name") == "apply":
         return _drops_enterprise("apply", req)
@@ -2461,8 +2510,7 @@ def _fresh_or_code(row, op: str, req: dict) -> bool:
         return False
     if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
         return False
-    _CALLER.clear()
-    raise _step_up_refused(max_age)
+    raise _step_up_refused(max_age)         # the caller stays named, for the refusal's event
 
 
 # The caller as _access resolved it from root-held state (ctx.begin_user + auth.session_seal), for the handlers:
@@ -2677,12 +2725,11 @@ def _access(req: dict) -> None:
                           trust_gone=True)
     confirmed = False
     if op == "session_unseal":
-        # the kit server's sign-out: holding the token is the proof (both fields come from the same caller, so their
-        # match is only a form check); root checks the token itself is a live session (ctx.begin_user), and its seal
-        # is all that goes, which gives nothing
-        tok = req.get("token")
-        if isinstance(tok, str) and tok.strip() and isinstance(ent_tok, str) and hmac.compare_digest(tok, ent_tok):
-            row = _validate_helper_session(tok.strip(), renew_seal=False)
+        # the kit server's sign-out: holding the session's own token is the proof, and the request names no other
+        # session; root checks the token is a live session (ctx.begin_user), and that session's seal is all that
+        # goes, which gives nothing
+        if isinstance(ent_tok, str) and ent_tok.strip():
+            row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
             if row is not None:
                 _CALLER.update(user_id=row.user_id, username=row.username, role=row.role_id,
                                session_id=row.session_id, sealed=row.sealed, row=row)
@@ -2698,12 +2745,12 @@ def _access(req: dict) -> None:
                 return
         if not isinstance(code, str) or not code.strip() or code.startswith(trusted.PREFIX):
             raise Refused(403, "dropping another session's seal needs the setup code", field="code")
-        # every seal, as session_seals_drop all: under multi-user login with the fallback off the code comes with the
-        # built-in administrator's sealed session
-        if req.get("all") is True and multiuser and not _pg_setup_code_fallback_effective(toggles):
+        # every seal, or any list of other sessions' seals (which can name every one), as session_seals_drop all:
+        # under multi-user login with the fallback off the code comes with the built-in administrator's sealed session
+        if multiuser and not _pg_setup_code_fallback_effective(toggles):
             if not _admin_session(ent_tok):
-                raise Refused(403, "dropping every seal needs the built-in administrator's session with the setup "
-                                   "code")
+                raise Refused(403, "dropping other sessions' seals needs the built-in administrator's session with "
+                                   "the setup code")
             confirmed = True
         _check_code(code, req.get("client"))
         if multiuser:
@@ -2788,7 +2835,6 @@ def _access(req: dict) -> None:
             _emit_code_used(op, req, "confirm")
             return
         if not fallback_allowed:
-            _CALLER.clear()
             raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
         if not isinstance(code, str) or not code.strip():
             raise Refused(403, CONFIRM_CODE, field="code")
@@ -2849,7 +2895,6 @@ def _access(req: dict) -> None:
                         return
                     if not row.sealed and not fallback_allowed:
                         # F-084: with the fallback off the code does not make an unsealed record a login
-                        _CALLER.clear()
                         raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
                     # a sealed session with an op that always needs it, or (fallback on) an unsealed one: the code
                     if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
@@ -3080,22 +3125,31 @@ def _hub_list_filter(tx):
     id, ownerless command-line key) -> bool`, or None when it sees every row. Accounts and keys whose role is not
     admin-class, its own account, and every account it may manage by the rule of the writes (`ctx.may_manage` on
     enterprise.users: RW, not the built-in administrator's, a subset of its role, at the floors of
-    `policy_eval.floor_ok`); never an account holding `administrator`."""
+    `policy_eval.floor_ok`); never an account holding `administrator`. The reads themselves have floors: other
+    accounts' rows are manager-level reads (`manager`), and the built-in administrator's view of every row is an
+    administrator-level read (`admin`); a session short of one sees what the next lower view gives it."""
     from .enterprise import rbac
     from .enterprise.auth import policy_eval
+    row = _CALLER.get("row")
+    who = _row_principal(row) if row is not None else None
+    pol = _pg_load_policy(tx)
     if not _caller_hides_admin_records(tx):
-        return None
+        # every row is an administrator-level read: a session meets the administrator floor for it (a session below
+        # it sees what the rule below gives it); the code with no session meets every floor
+        if who is None or policy_eval.floor_ok(who, "admin", pol):
+            return None
     roles = {r.id: r for r in _repos().roles.list_roles(tx)}
     caller_id = _CALLER.get("user_id") or ""
-    row = _CALLER.get("row")
     rec = roles.get(_CALLER.get("role"))
     mine = _role_effective_perms(rec) if rec is not None else {}
-    pol = _pg_load_policy(tx)
-    who = _row_principal(row) if row is not None else None
+    # another account's row is a manager-level read: below the manager floor a session sees only itself
+    reads_others = who is None or policy_eval.floor_ok(who, "manager", pol)
 
     def visible(target_id: str, role_id: str, cli_key: bool = False) -> bool:
         if caller_id and target_id == caller_id:
             return True
+        if not reads_others:
+            return False
         if _is_builtin_administrator(role_id):
             return False
         trec = roles.get(role_id)
@@ -3483,6 +3537,23 @@ def _leaves_no_admin_who_signs_in(tx, user_id: str, *, locked: bool = False) -> 
     return policy.leaves_no_admin_who_signs_in(_pg_get_toggles(tx), accounts, user_id)
 
 
+def _assert_keeps_an_admin_who_signs_in(tx, user_id: str, takes_builtin: bool, refusal: str) -> None:
+    """The last-administrator rule for a change of the account `user_id` in the write transaction `tx`: the built-in
+    administrators' rows and the target's are locked first, and the target's role and `active` flag are read under
+    those locks, never taken from a read before the transaction. `takes_builtin`: whether the change takes the
+    built-in administrator role away from an account that holds it (a disable, a delete, another role). Refused 400
+    with `refusal` when it would leave no built-in administrator who can sign in."""
+    users_repo = _repos().users
+    users_repo.lock_active_builtin_admins(tx)
+    held = users_repo.lock_for_share(tx, [user_id]).get(user_id)
+    if held is None:
+        raise Refused(404, f"user {user_id!r} not found", field="user_id")
+    cur_role, cur_active = held
+    if cur_active and _is_builtin_administrator(cur_role) and takes_builtin \
+            and _leaves_no_admin_who_signs_in(tx, user_id, locked=True):
+        raise Refused(400, refusal)
+
+
 def _enterprise_user_op(req: dict) -> dict:
     from .enterprise.store import errors as store_errors
     action = _text(req, "action", 32, word=True)
@@ -3527,6 +3598,9 @@ def _enterprise_user_op(req: dict) -> dict:
                 phc = _hash_password_phc(pw)
             else:
                 issuer, subject = _split_external_id(source, req.get("external_id") or "", pol)
+            # an account a delegated administrator makes with a password starts with a password change: the password
+            # it chose does not outlive the window it was made in
+            delegated = _delegated_caller() and source == "local"
             with _helper_write_tx() as tx:
                 if source == "local":
                     rec = _repos().users.create_local(
@@ -3536,7 +3610,7 @@ def _enterprise_user_op(req: dict) -> dict:
                         email=req.get("email") or "",
                         role_id=role_id,
                         phc=phc,
-                        must_change_password=req.get("must_change_password") is True,
+                        must_change_password=req.get("must_change_password") is True or delegated,
                         active=active is not False,
                     )
                 else:
@@ -3555,7 +3629,8 @@ def _enterprise_user_op(req: dict) -> dict:
                     "enterprise.user_changed",
                     {"type": "hub", "id": rec.id, "name": rec.username},
                     _caller_actor(),
-                    {"target": rec.username, "action": "created", "role": rec.role_id},
+                    {"target": rec.username, "action": "created", "role": rec.role_id,
+                     **({"delegated": "1"} if delegated else {})},
                 )
             return {"user": _user_rec_dict(rec)}
 
@@ -3582,24 +3657,17 @@ def _enterprise_user_op(req: dict) -> dict:
                     code="admins_local_only",
                     field="role",
                 )
-            # the last-administrator rule: the last active built-in administrator who can sign in stays, whatever
-            # admin-class custom roles are held (the root command line's create-admin makes another)
-            removing_builtin = (
-                target.active
-                and _is_builtin_administrator(target.role_id)
-                and (active is False or (new_role is not None and not _is_builtin_administrator(new_role)))
-            )
-            losing_builtin = removing_builtin and (not admins_local or target.source == "local")
             disabled_by = (_CALLER.get("username") or _CALLER.get("user_id") or "root") if active is False else None
             with _helper_write_tx() as tx:
-                # decided under row locks on the built-in administrators, in the transaction that writes: two
-                # requests disabling each other wait on each other's locks, and the second sees what the first left
-                if losing_builtin:
-                    _repos().users.lock_active_builtin_admins(tx, local_only=admins_local)
-                if removing_builtin and _leaves_no_admin_who_signs_in(
-                        tx, uid, locked=losing_builtin):
-                    raise Refused(400, "cannot disable or demote the last active built-in administrator who can "
-                                       "sign in")
+                # the last-administrator rule: the last active built-in administrator who can sign in stays, whatever
+                # admin-class custom roles are held (the root command line's create-admin makes another). Decided
+                # under row locks on the built-in administrators and on the target, on the target as this
+                # transaction reads it: two requests disabling each other wait on each other's locks, the second
+                # sees what the first left, and a promotion that committed after the read above is seen here
+                if active is False or new_role is not None:
+                    _assert_keeps_an_admin_who_signs_in(
+                        tx, uid, active is False or not _is_builtin_administrator(new_role),
+                        "cannot disable or demote the last active built-in administrator who can sign in")
                 rec = _repos().users.update_user(
                     tx,
                     uid,
@@ -3626,13 +3694,9 @@ def _enterprise_user_op(req: dict) -> dict:
 
         if action == "delete":
             with _helper_write_tx() as tx:
-                if (target.active and _is_builtin_administrator(target.role_id)
-                        and (not admins_local or target.source == "local")):
-                    _repos().users.lock_active_builtin_admins(tx, local_only=admins_local)
-                if (target.active and _is_builtin_administrator(target.role_id)
-                        and _leaves_no_admin_who_signs_in(
-                            tx, uid, locked=not admins_local or target.source == "local")):
-                    raise Refused(400, "cannot delete the last active built-in administrator who can sign in")
+                _assert_keeps_an_admin_who_signs_in(
+                    tx, uid, True,
+                    "cannot delete the last active built-in administrator who can sign in")
                 _disable_owned_service_accounts_helper(tx, uid, target.username)
                 _repos().sessions.clear_seals(tx, user_id=uid)
                 _delete_user_sessions_helper(tx, uid)                  # with the delete, in this transaction
@@ -3886,6 +3950,10 @@ def _enterprise_service_account_op(req: dict) -> dict:
                               field="expires_in_days")
             else:
                 expires_in_days = raw_exp
+            delegated = _delegated_caller()
+            if delegated:
+                # a key a delegated administrator makes outlives the window it was made in by at most this much
+                expires_in_days = min(expires_in_days, _delegated_max_days(_pg_load_policy()))
             raw_cidrs = req.get("allowed_cidrs") if req.get("allowed_cidrs") is not None else req.get("cidr_allowlist")
             cidrs: tuple[str, ...] = ()
             if raw_cidrs is not None:
@@ -3923,7 +3991,8 @@ def _enterprise_service_account_op(req: dict) -> dict:
                     "enterprise.service_account_changed",
                     {"type": "hub", "id": rec.id},
                     _caller_actor(),
-                    {"target": rec.name, "action": "created", "role": rec.role_id},
+                    {"target": rec.name, "action": "created", "role": rec.role_id,
+                     **({"delegated": "1"} if delegated else {})},
                 )
             return {"token": raw_token, "service_account": _sa_rec_dict(rec)}
         sa_id = _text(req, "sa_id", 128, word=True)
@@ -3942,6 +4011,31 @@ def _enterprise_service_account_op(req: dict) -> dict:
         raise
     except (store_errors.ConstraintViolation, ValueError, KeyError) as e:
         raise Refused(400, str(e)) from e
+
+
+def _delegated_caller() -> bool:
+    """A caller other than the built-in administrator: a session whose role is not `administrator`. The setup code
+    with no session (or a grant from it) is the administrator's own credential, and root's command line is root."""
+    role = _CALLER.get("role")
+    return isinstance(role, str) and bool(role.strip()) and not _is_builtin_administrator(role)
+
+
+def _delegated_max_days(pol: dict) -> int:
+    """`service_accounts.delegated_max_days` of the policy in force (default 90, at most the global maximum): the
+    longest key a caller other than the built-in administrator may make. An unreadable value is the default."""
+    from .enterprise.service_accounts import MAX_LIFETIME_DAYS
+    sect = pol.get("service_accounts") if isinstance(pol.get("service_accounts"), dict) else {}
+    raw = sect.get("delegated_max_days", pol.get("service_accounts_delegated_max_days"))
+    if isinstance(raw, bool):
+        return _DELEGATED_MAX_DAYS_DEFAULT
+    try:
+        days = int(raw) if raw is not None else _DELEGATED_MAX_DAYS_DEFAULT
+    except (TypeError, ValueError):
+        return _DELEGATED_MAX_DAYS_DEFAULT
+    return max(1, min(days, MAX_LIFETIME_DAYS))
+
+
+_DELEGATED_MAX_DAYS_DEFAULT = 90
 
 
 def _multiuser_on() -> bool:
@@ -4646,7 +4740,9 @@ def _enterprise_pkce_exchange(req: dict) -> dict:
     if not isinstance(verifier, str) or not _PKCE_VERIFIER_RE.fullmatch(verifier):
         raise Refused(400, "invalid code_verifier", field="code_verifier")
     raw_redirect = req.get("redirect_uri")
-    redirect_uri = raw_redirect.strip() if isinstance(raw_redirect, str) and raw_redirect.strip() else None
+    # every code this helper mints carries its redirect_uri (`_enterprise_pkce_create_local`), so the exchange always
+    # names it: none given is compared as "" and the code is spent unredeemed, as with a wrong one
+    redirect_uri = raw_redirect.strip() if isinstance(raw_redirect, str) else ""
     client_ip = _inet_or_none(req.get("client_ip") or req.get("client"))
     user_agent = str(req.get("user_agent") or "")[:512]
     code_hash = _sha256_bytes(raw_code.strip())
@@ -5045,7 +5141,8 @@ def _enterprise_enrol_code_issue(req: dict) -> dict:
             "enterprise.user_changed",
             {"type": "hub", "id": target.id, "name": target.username},
             _caller_actor(),
-            {"target": target.username, "action": "mfa_enrol_code_issued", "role": target.role_id},
+            {"target": target.username, "action": "mfa_enrol_code_issued", "role": target.role_id,
+             **({"delegated": "1"} if _delegated_caller() else {})},
         )
     return {"enrol_code": code, "expires_at": int(expires_at.timestamp()), "ttl_s": _ENROL_CODE_TTL_S}
 
@@ -5113,8 +5210,8 @@ def _session_seals_forget(req: dict) -> dict:
 
 
 def _session_unseal(req: dict) -> dict:
-    """The kit server's sign-out (`_access` checked the token is the caller's own)."""
-    row = _validate_helper_session(req.get("token"), renew_seal=False)
+    """The kit server's sign-out: the seal of the session `_access` resolved from the request's own token."""
+    row = _CALLER.get("row")
     if row is not None and row.sealed:
         with _helper_write_tx() as tx:
             _repos().sessions.clear_seals(tx, session_ids=[row.session_id])
@@ -5130,16 +5227,21 @@ def _enterprise_change_password(req: dict) -> dict:
         raise Refused(400, "password change is only supported for local accounts", field="user_id")
     ent_tok = req.get("enterprise_session")
     row = None
+    need_factor_proof = False
     if isinstance(ent_tok, str) and ent_tok.strip():
         row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
         if row is None or row.user_id != uid:
             raise Refused(403, "valid enterprise session required for password change")
-        # a sealed session (the Hub's, which the service relays) changes the password only with a recent factor:
-        # the current password alone is no fresh proof against a service that saw it at sign-in
-        if row.sealed and "enterprise_change_password" in _FRESH_PROOF_OPS:
+        # a session of an account that holds a second factor, sealed or not (the Hub's, which the service relays, or
+        # a client's), changes the password only with a recent factor: one the helper verified within the window,
+        # or a second-factor code in this request (`step_up_proof`, checked below in the write). The current
+        # password alone is no fresh proof against a service that saw it at sign-in.
+        if (row.sealed or _pg_has_second_factor(uid)) and "enterprise_change_password" in _FRESH_PROOF_OPS:
             max_age = _root_op_max_age_s()
             if not _session_proof_fresh(row, max_age):
-                raise _step_up_refused(max_age)
+                if not isinstance(req.get("step_up_proof"), dict):
+                    raise _step_up_refused(max_age)
+                need_factor_proof = True
     else:
         if not _pg_setup_code_fallback_effective():
             raise Refused(401, "enterprise session required")
@@ -5168,6 +5270,8 @@ def _enterprise_change_password(req: dict) -> dict:
     new_phc = _hash_password_phc(new_pw)
     actor = {"type": "user", "id": uid, "name": target.username} if row is not None else {"type": "page"}
     with _helper_write_tx() as tx:
+        if need_factor_proof and not _verify_step_up_proof_in_tx(tx, uid, req.get("step_up_proof")):
+            raise _step_up_refused(_root_op_max_age_s())      # nothing changed; the try stays counted
         _refund_helper_attempt(tx, attempt_id)
         new_pw_cred_id = _repos().credentials.set_password(
             tx, uid, new_phc, history_keep=history_keep, clear_must_change=True,
@@ -5663,8 +5767,9 @@ def _connector_approver_role(role_id: str, pol: dict) -> bool:
     )
 
 
+# scim_managed: SCIM is the account's only role source, so the pass leaves its role alone
 _LDAP_SYNC_FIELDS = ("id", "username", "role", "source", "active", "issuer", "subject", "external_id",
-                     "disabled_by", "admin_class")
+                     "disabled_by", "admin_class", "scim_managed")
 
 
 def _enterprise_ldap_sync_op(req: dict) -> dict:
@@ -5699,9 +5804,73 @@ def _enterprise_ldap_sync_op(req: dict) -> dict:
         # administrator's credential
         role = _CALLER.get("role")
         caller_builtin = not role or _is_builtin_administrator(role)
-        return {"results": scheduler.apply_ldap_changes(policy_mod.load_policy(), changes,
-                                                        caller_builtin=caller_builtin)}
+        caller_user_id = str(_CALLER.get("user_id") or "")
+        pol = policy_mod.load_policy()
+        refused = _ldap_sync_refusals(pol, changes, role, caller_builtin, caller_user_id)
+        allowed = [ch for ch in changes if ch["user_id"] not in refused]
+        results = scheduler.apply_ldap_changes(pol, allowed, caller_builtin=caller_builtin,
+                                               caller_role_id=str(role or ""),
+                                               caller_user_id=caller_user_id) if allowed else {}
+        results.update(refused)
+        # every change refused to this caller (here, or by the scheduler's own check of it) is left out, named in
+        # the reply and one security event; the last-administrator refusals are the scheduler's own events
+        names = {uid: str((users.get_user(uid) or {}).get("username") or uid) for uid, res in results.items()
+                 if _ldap_sync_caller_refused(res)}
+        if names:
+            with _helper_write_tx() as tx:
+                for uid, name in names.items():
+                    res = results[uid]
+                    tx.event(
+                        "enterprise.user_changed",
+                        {"type": "hub", "id": uid, "name": name},
+                        _caller_actor(),
+                        {"target": name, "action": "ldap_sync_refused", "role": res.get("role") or "",
+                         "reason": res.get("reason") or ""},
+                    )
+        return {"results": results}
     raise Refused(400, f"unknown LDAP sync action {action!r}", field="action")
+
+
+def _ldap_sync_caller_refused(res: dict) -> bool:
+    """A result of `scheduler.apply_ldap_changes` that refused the change to this caller (not to the rule of the last
+    administrator, which is the scheduler's own event)."""
+    return res.get("result") == "refused" or (res.get("result") == "admin_refused"
+                                              and res.get("reason") == "caller_not_administrator")
+
+
+def _ldap_sync_refusals(pol: dict, changes: list[dict], caller_role, caller_builtin: bool,
+                        caller_user_id: str) -> dict[str, dict]:
+    """The changes of a Hub-started LDAP pass its caller may not make, each on its own, as the results the scheduler
+    gives them: `{user_id: {"result", "role", "reason"}}`. The caller's own account is never changed
+    (`own_account`); an account holding `administrator` only by the built-in administrator (`admin_refused`,
+    `caller_not_administrator`); for any other caller, a deactivation or reactivation needs its role to cover the
+    account's current role, and a role change to cover the old and the new one (`not_subset`). The last-
+    administrator rule is the scheduler's, in the transaction that deactivates. Root's own timer pass is not this
+    op."""
+    from .enterprise import users
+    ldap_cfg = pol.get("ldap") or {}
+    out: dict[str, dict] = {}
+    for ch in changes:
+        uid = ch["user_id"]
+        target = users.get_user(uid)
+        if target is None:
+            continue                                    # the scheduler skips an account that is not there
+        current = str(target.get("role") or "")
+        why = ""
+        if caller_user_id and uid == caller_user_id:
+            why = "own_account"
+        elif _is_builtin_administrator(current) and not caller_builtin:
+            why = "caller_not_administrator"
+        elif not caller_builtin and not _pg_role_is_subset(current, caller_role):
+            why = "not_subset"
+        elif not caller_builtin and isinstance(ch.get("groups"), list) and not target.get("scim_managed"):
+            mapped = users.federated_role_for_groups(ldap_cfg, [g for g in ch["groups"] if isinstance(g, str)])
+            if mapped != current and _pg_get_role(mapped) is not None and not _pg_role_is_subset(mapped, caller_role):
+                why = "not_subset"
+        if why:
+            out[uid] = {"result": "admin_refused" if why == "caller_not_administrator" else "refused",
+                        "role": current, "reason": why}
+    return out
 
 
 def _enterprise_sso_status(req: dict) -> dict:
@@ -5907,7 +6076,12 @@ def _audit_refusal(op_label: str, req, e: Refused) -> None:
     """Never raises: the refusal goes back to the caller whatever happens here."""
     client = req.get("client") if isinstance(req, dict) else None
     ip = client if isinstance(client, str) and client else "?"
-    user = str(_CALLER.get("username") or "")
+    try:
+        # the session the request came with names the user, also when the refusal came before `_access` resolved it
+        actor = _request_actor(req)
+    except Exception:  # noqa: BLE001 - the page, then
+        actor = {"type": "page"}
+    user = str(actor.get("name") or actor.get("id") or "") if actor.get("type") == "user" else ""
     _SECURITY_LOG.warning("setup helper: op=%s refused status=%d reason=%s ip=%s user=%s",
                           op_label, e.status, e.message, ip, user)
     try:
@@ -5916,7 +6090,7 @@ def _audit_refusal(op_label: str, req, e: Refused) -> None:
             {"type": "hub", "id": op_label},
             {"method": "setup_helper", "path": op_label, "required": f"{e.status} {e.message}"[:200], "ip": ip,
              "user": user},
-            _caller_actor(),
+            actor,
         )
     except Exception:  # noqa: BLE001 - the journal line above is written
         log.exception("setup helper: could not record the refusal of %s", op_label)
@@ -5963,6 +6137,8 @@ def _handle(req) -> dict:
         mapped = _translate_store_error(exc)
         if mapped is not None:
             log.warning("setup helper: op=%s store refusal status=%d code=%s", op_label, mapped.status, mapped.extra.get("code"))
+            if mapped.status in _DENIED_STATUSES and _is_enterprise_request():
+                _audit_refusal(op_label, req, mapped)       # the database refused who is asking: as any refusal
             return _with_events({"ok": False, "status": mapped.status, "error": mapped.message, **mapped.extra})
         log.exception("setup helper: %s failed", op_label)
         return _with_events({"ok": False, "status": 500,
