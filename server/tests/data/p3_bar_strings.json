@@ -187,6 +187,12 @@
    "0x[0-9a-f]*|[0-9]+"
   ]
  },
+ "enterprise/ldap_auth.py::_id_filter": {
+  "reason": "an LDAP search filter (either form of a stable id), not a federated external id",
+  "values": [
+   "(|"
+  ]
+ },
  "enterprise/oidc_auth.py::_logout_jti_hash": {
   "reason": "replay-store key of a logout token, hashed at once",
   "values": [

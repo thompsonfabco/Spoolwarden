@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 import secrets
 import ssl
 import uuid
@@ -376,20 +377,35 @@ def _id_attributes(cfg: dict) -> tuple[str, ...]:
     return (mode,)
 
 
-def _id_text(raw) -> str:
-    """One stable-id value as text: a 16-byte GUID (objectGUID, read without a schema) in its usual form."""
+# Stable-id attributes whose values are bytes, whatever they happen to decode to.
+_BINARY_ID_ATTRIBUTES = frozenset({"objectguid", "objectsid"})
+
+
+def _id_text(name: str, raw) -> str:
+    """One stable-id value as the subject keeps it, without loss: objectGUID and any other binary value as the
+    lower-case hex of its raw bytes, entryUUID lower-cased (its syntax ignores case), any other attribute exactly as
+    read. Two different values never give one subject."""
+    low = name.casefold()
+    binary = low in _BINARY_ID_ATTRIBUTES
     if isinstance(raw, (bytes, bytearray)):
-        if len(raw) == 16:
-            return str(uuid.UUID(bytes_le=bytes(raw)))
+        data = bytes(raw)
+        if not binary:
+            try:
+                raw = data.decode("utf-8")
+            except UnicodeDecodeError:
+                binary = True
+        if binary:
+            return data.hex()
+    text = str(raw)
+    if binary:
+        # a binary attribute read with a schema arrives as text: objectGUID in its GUID form
         try:
-            raw = bytes(raw).decode("utf-8")
-        except UnicodeDecodeError:
-            return bytes(raw).hex()
-    text = str(raw).strip()
-    try:
-        return str(uuid.UUID(text.strip("{}")))
-    except ValueError:
-        return text
+            return uuid.UUID(text.strip().strip("{}")).bytes_le.hex()
+        except ValueError:
+            return text
+    if low == "entryuuid":
+        return text.lower()
+    return text
 
 
 def _entry_id_values(entry, name: str) -> list[str]:
@@ -402,7 +418,7 @@ def _entry_id_values(entry, name: str) -> list[str]:
     if not vals:
         one = getattr(attr, "value", None)
         vals = [one] if one is not None else []
-    out = [_id_text(v) for v in vals if v is not None]
+    out = [_id_text(name, v) for v in vals if v is not None]
     return [v for v in out if v]
 
 
@@ -429,13 +445,43 @@ def is_entry_id(subject: str, cfg: dict | None = None) -> bool:
     return bool(sep and rest and head.casefold() in names)
 
 
+def _bytes_filter(name: str, hex_value: str) -> str:
+    return f"({name}=" + "".join(f"\\{b:02x}" for b in bytes.fromhex(hex_value)) + ")"
+
+
 def _id_filter(subject: str) -> str:
-    """The search filter that finds the entry a stable-id subject names."""
+    """The search filter that finds the entry a stable-id subject names (`_id_text`'s forms): the raw bytes of a
+    binary attribute, the text of any other; a custom attribute whose subject reads as hex may be either."""
     name, _sep, value = subject.partition(":")
-    if name.lower() == "objectguid":
-        raw = uuid.UUID(value).bytes_le
-        return "(objectGUID=" + "".join(f"\\{b:02x}" for b in raw) + ")"
-    return f"({name}={_escape_filter_chars(value)})"
+    if name.casefold() in _BINARY_ID_ATTRIBUTES:
+        try:
+            return _bytes_filter(name, value)
+        except ValueError as exc:
+            raise LdapError(f"LDAP stable id {name} is not hex") from exc
+    text = f"({name}={_escape_filter_chars(value)})"
+    if (name.casefold() != "entryuuid" and value and len(value) % 2 == 0
+            and all(c in "0123456789abcdef" for c in value)):
+        return f"(|{text}{_bytes_filter(name, value)})"
+    return text
+
+
+_USER_FILTER_DEFAULT = "(&(objectClass=person)(uid={username}))"
+
+
+def _name_attributes(cfg: dict) -> tuple[str, ...]:
+    """The attributes the user filter matches the typed name against, in its order, then `uid`: the account's Hub
+    name is the entry's own value of the first one it holds, never the alias that was typed."""
+    tpl = str(cfg.get("user_filter") or _USER_FILTER_DEFAULT)
+    found = re.findall(r"\(([A-Za-z][A-Za-z0-9-]*)=\{username\}\)", tpl)
+    return tuple(dict.fromkeys([*found, "uid"]))
+
+
+def _entry_name(entry, cfg: dict, typed: str) -> str:
+    for name in _name_attributes(cfg):
+        vals = [v.strip() for v in _entry_attr(entry, name) if v.strip()]
+        if vals:
+            return vals[0]
+    return typed
 
 
 def _resolve_groups(conn, entry, user_dn: str, base_dn: str, cfg: dict) -> list[str]:
@@ -491,7 +537,8 @@ def authenticate_ldap(
     user_filter_tpl = cfg.get("user_filter") or "(&(objectClass=person)(uid={username}))"
     search_filter = user_filter_tpl.replace("{username}", _escape_filter_chars(clean_user))
     group_attr = (cfg.get("group_attr") or "memberOf").strip()
-    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", *_id_attributes(cfg)]))
+    attrs = list(dict.fromkeys([group_attr, "uid", "cn", "displayName", "mail", *_name_attributes(cfg),
+                                *_id_attributes(cfg)]))
 
     try:
         conn = _open_connection(
@@ -545,19 +592,60 @@ def authenticate_ldap(
 
     display_vals = _entry_attr(entry, "displayName") or _entry_attr(entry, "cn")
     mail_vals = _entry_attr(entry, "mail")
+    # the entry's own name, whichever alias found it: the Hub name never flips between aliases
+    entry_name = _entry_name(entry, cfg, clean_user)
 
     return {
         "issuer": server_identity(cfg),
         "subject": subject,
         "dn": user_dn,
-        "username": clean_user,
-        "display_name": display_vals[0] if display_vals else clean_user,
+        "username": entry_name,
+        "display_name": display_vals[0] if display_vals else entry_name,
         "email": mail_vals[0] if mail_vals else "",
         "groups": groups,
     }
 
 
 _LOCKED_ATTRS = ("userAccountControl", "nsAccountLock", "pwdAccountLockedTime")
+
+# `sync_user_status` for a stable-id account whose id no entry carries: gone, unless the search missed it. Never read
+# as "the directory marks it disabled" (`unconfirmed`); the sync removes it only when the next pass says so again.
+ID_NOT_FOUND = {"active": False, "unconfirmed": True, "groups": (), "dn": ""}
+
+
+def resolve_subject(username: str, cfg: dict, bind_pw: str = "", ca_pem: str = "") -> str:
+    """The subject (`entry_subject`) of the one entry the typed name finds, by the service bind and the name search
+    a sign-in makes (no user bind, no password sent); "" when none, several, or the directory cannot answer. Never
+    raises."""
+    try:
+        clean_user = (username or "").strip()
+        base_dn = (cfg.get("base_dn") or "").strip()
+        if not clean_user or not base_dn:
+            return ""
+        ldap3, _exc = _import_ldap3()
+        server, use_ssl = _build_server(ldap3, cfg, ca_pem=ca_pem)
+        conn = _open_connection(
+            ldap3,
+            server,
+            use_ssl,
+            bool(cfg.get("starttls", False)),
+            bind_dn=(cfg.get("bind_dn") or "").strip(),
+            bind_pw=bind_pw,
+            allow_insecure=bool(cfg.get("allow_insecure_ldap", False)),
+        )
+        try:
+            tpl = cfg.get("user_filter") or _USER_FILTER_DEFAULT
+            entries = _search(conn, search_base=base_dn,
+                              search_filter=tpl.replace("{username}", _escape_filter_chars(clean_user)),
+                              attributes=list(dict.fromkeys(["uid", *_id_attributes(cfg)])))
+        finally:
+            conn.unbind()
+        if len(entries) != 1:
+            return ""
+        user_dn = str(entries[0].entry_dn or "").strip()
+        return entry_subject(entries[0], user_dn, cfg) if user_dn else ""
+    except Exception:  # noqa: BLE001 - the gate then keys on the typed name, as before the search
+        return ""
 
 
 def _normalize_dn(dn: str) -> str:
@@ -656,7 +744,8 @@ def sync_user_status(
     a name that finds nothing when no DN is stored; the caller keeps the account as it is. When the name finds no
     entry, or another one (a reused username), the stored DN itself is read: the account follows its entry.
     `entry_id`: the stable id the account is keyed on (`entry_subject`) in place of a DN; the entry is the one that
-    carries it, wherever it now sits, and a directory that answers no entry with it says the entry is gone.
+    carries it, wherever it now sits. A directory that answers no entry with it gives `ID_NOT_FOUND` (`unconfirmed`),
+    not None: an empty search is no noSuchObject.
     """
     demo.stop()
     clean_user = (username or "").strip()
@@ -698,7 +787,9 @@ def sync_user_status(
                         log.warning("LDAP sync: %r now names a different entry; finding the stored id", clean_user)
                     mine = _search(conn, search_base=base_dn, search_filter=_id_filter(entry_id), attributes=attrs)
                     if not mine:
-                        return None
+                        # no entry carries the id: a search that finds nothing may be an ACL slip or a replica
+                        # that lags, not an answer that the entry is gone (the sync wants it on two passes)
+                        return dict(ID_NOT_FOUND)
                 if len(mine) > 1:
                     raise LdapError("Ambiguous LDAP entry id match")
                 entry = mine[0]
