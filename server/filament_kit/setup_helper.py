@@ -1495,6 +1495,8 @@ _CODE_GRANT_TTL_S = 60
 
 
 def _enterprise_enabled() -> bool:
+    """Whether the Enterprise module is on. A settings file that cannot be read counts as on (fail closed): the
+    base install's rules would take the setup code alone where multi-user login refuses it."""
     try:
         return "enterprise" in modules.enabled(config.load())
     except Exception:  # noqa: BLE001
@@ -1511,7 +1513,8 @@ def _break_glass_active() -> bool:
         from .enterprise.store import break_glass
         return bool(break_glass.is_active())
     except Exception:  # noqa: BLE001
-        return False
+        log.warning("setup helper: the settings could not be read; treating the Enterprise module as on")
+        return True
 
 
 def _store():
