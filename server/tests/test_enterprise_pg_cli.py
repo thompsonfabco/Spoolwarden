@@ -469,8 +469,9 @@ def test_db_restore_dispatches_all_modes(monkeypatch, capsys, tmp_path):
     dump_file.write_bytes(b"PGDMP")
     calls: list[dict] = []
 
-    def fake_run(dump_path, *, allow_wider=False, resume=False, abandon=False, **kw):
-        calls.append({"dump_path": dump_path, "allow_wider": allow_wider, "resume": resume, "abandon": abandon})
+    def fake_run(dump_path, *, allow_wider=False, resume=False, abandon=False, expect_sha256=None, **kw):
+        calls.append({"dump_path": dump_path, "allow_wider": allow_wider, "resume": resume, "abandon": abandon,
+                      "expect_sha256": expect_sha256})
         return RestoreResult(
             ok=True,
             mode="abandoned" if abandon else "same_host",
@@ -483,13 +484,15 @@ def test_db_restore_dispatches_all_modes(monkeypatch, capsys, tmp_path):
         )
 
     monkeypatch.setattr(restore, "run", fake_run)
-    # --allow-wider lists what would come back first (revision 5 section 11.5): the drill on the same dump
+    # --allow-wider lists what would come back first (revision 5 section 11.5): the drill on the same dump, whose
+    # sha256 the restore then requires
     monkeypatch.setattr(
         drill,
-        "never_wider_preview",
+        "never_wider_preview_pinned",
         lambda path: (
             DrillResult(True, datetime.now(timezone.utc), 0.1, 0, {}),
             ("account usr_old (deleted since the backup)",),
+            "ab" * 32,
         ),
     )
 
@@ -497,18 +500,21 @@ def test_db_restore_dispatches_all_modes(monkeypatch, capsys, tmp_path):
         monkeypatch, capsys, ["enterprise", "db", "restore", str(dump_file), "--allow-wider", "-y", "--json"]
     )
     assert rc == 0
-    assert calls[-1] == {"dump_path": dump_file, "allow_wider": True, "resume": False, "abandon": False}
+    assert calls[-1] == {"dump_path": dump_file, "allow_wider": True, "resume": False, "abandon": False,
+                         "expect_sha256": "ab" * 32}
     doc = json.loads(out)
     assert doc["policy_carried"] is True
     assert doc["removed_accounts"] == ["usr_old"]
 
     rc, _out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "db", "restore", "--resume", "-y"])
     assert rc == 0
-    assert calls[-1] == {"dump_path": None, "allow_wider": False, "resume": True, "abandon": False}
+    assert calls[-1] == {"dump_path": None, "allow_wider": False, "resume": True, "abandon": False,
+                         "expect_sha256": None}
 
     rc, _out, _err = _run_cli(monkeypatch, capsys, ["enterprise", "db", "restore", "--abandon", "-y"])
     assert rc == 0
-    assert calls[-1] == {"dump_path": None, "allow_wider": False, "resume": False, "abandon": True}
+    assert calls[-1] == {"dump_path": None, "allow_wider": False, "resume": False, "abandon": True,
+                         "expect_sha256": None}
 
 
 # ---------------------------------------------------------------- 4. db upgrade (§7.6)

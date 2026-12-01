@@ -384,6 +384,7 @@ def _cmd_db_restore(
         return 1
 
     wider_rows: tuple[str, ...] | None = None
+    pinned_sha: str | None = None       # the dump the --allow-wider preview listed: the restore refuses any other
     if resume:
         # an unfinished restore started with --allow-wider resumes only with it, after the list is shown again,
         # drilled on the dump that restore saved (not on any file given here)
@@ -417,9 +418,10 @@ def _cmd_db_restore(
                          "see: spoolwarden enterprise db restore -h")
             return output.USAGE
         if resume:
-            preview, wider_rows = drill.never_wider_preview(dump_path, live_state_xml=resume_live, resuming=True)
+            preview, wider_rows, pinned_sha = drill.never_wider_preview_pinned(
+                dump_path, live_state_xml=resume_live, resuming=True)
         else:
-            preview, wider_rows = drill.never_wider_preview(dump_path)
+            preview, wider_rows, pinned_sha = drill.never_wider_preview_pinned(dump_path)
         if not preview.ok:
             err_line(f"the --allow-wider preview drill failed ({preview.reason}); nothing was changed")
             return 1
@@ -467,6 +469,7 @@ def _cmd_db_restore(
             resume=resume,
             abandon=abandon,
             disaster=disaster,
+            expect_sha256=pinned_sha,
         )
     except (StoreError, ValueError, OSError) as exc:
         return _handle_store_error(exc, err_line=err_line)

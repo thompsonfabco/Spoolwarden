@@ -862,9 +862,9 @@ def test_rf086_rf020_the_cli_resume_shows_the_preview_of_the_saved_dump_again(tm
 
     def preview(path, **kw):
         previews.append((path, kw))
-        return SimpleNamespace(ok=True, reason=""), ("account bob (deleted since the backup)",)
+        return SimpleNamespace(ok=True, reason=""), ("account bob (deleted since the backup)",), "cd" * 32
 
-    monkeypatch.setattr(drill, "never_wider_preview", preview)
+    monkeypatch.setattr(drill, "never_wider_preview_pinned", preview)
     ran: list[dict] = []
     monkeypatch.setattr(restore, "run", lambda dump, **kw: ran.append({"dump": dump, **kw}) or RestoreResult(
         ok=True, mode="same_host", restore_id="x", details="ok"))
@@ -882,6 +882,7 @@ def test_rf086_rf020_the_cli_resume_shows_the_preview_of_the_saved_dump_again(tm
     assert rc == 0
     assert previews == [(saved, {"live_state_xml": saved.parent / "live.xml", "resuming": True})]
     assert ran and ran[0]["allow_wider"] is True and ran[0]["resume"] is True
+    assert ran[0]["expect_sha256"] == "cd" * 32         # the resume restores only the dump the preview drilled
 
 
 # ---------------------------------------------------------------- RF-028: disaster mode on request only
