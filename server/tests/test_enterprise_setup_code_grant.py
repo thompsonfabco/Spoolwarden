@@ -520,7 +520,8 @@ def test_ldap_sync_confirm_without_a_snapshot_stops(env, monkeypatch, with_tx):
     assert res["stopped"] is True and res["removed"] == 0
     assert updated == []                                  # never removed without comparison
     assert [c for c in env.db if c[0] in ("revocation_note", "revoke_user")] == []
-    assert saved == [["usr_aaaa", "usr_bbbb"]]            # this pass becomes the snapshot a later confirm checks
+    # this pass becomes the snapshot a later confirm checks, each account with the kind of change held for it
+    assert saved == [["gone:usr_aaaa", "gone:usr_bbbb"]]
     actions = [(e[2] or {}).get("action") for e in env.events if e[0] == "enterprise.sso_changed"]
     assert actions == ["sync_stopped_no_snapshot:2/2"]
 
