@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import hmac
 import logging
 import os
 import re
@@ -97,6 +98,10 @@ _NEVER_WIDER_REDUCIBLE_TABLES: frozenset[str] = frozenset({
     "policy.role",
     "policy.role_grant",
     "policy.config_secret",
+    "ops.acme_account",
+    "audit.condition",
+    "audit.siem_target",
+    "audit.chain_start",
 })
 
 # Tables whose rows may legitimately increase during step 4 (policy/roles/disables/audit/migrations).
@@ -117,6 +122,11 @@ _STEP4_GROWABLE_TABLES: frozenset[str] = frozenset({
     "audit.event",
     "ops.schema_migration",
     "policy.config_secret",
+    "ops.acme_account",
+    "audit.condition",
+    "audit.siem_target",
+    "audit.chain_start",
+    "audit.spool_seen",
     "auth.session_revocation",
     "federation.saml_assertion_seen",
     "federation.oidc_logout_jti",
@@ -148,6 +158,19 @@ _LIVE_CARRIED_SETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "SELECT jti_hash, until FROM federation.oidc_logout_jti ORDER BY jti_hash",
         ("jti_hash", "until"),
     ),
+)
+
+# live.xml tables step 4 carries over whole (every column, read from the catalog): the live rows replace the dump's
+# (ACME account keys, raised conditions, forwarding cursors, chain starts) or are added to them (drained spool ids:
+# more entries only refuse more replays). A same-host restore never takes these from a backup.
+_LIVE_REPLACED_TABLES: tuple[tuple[str, str, str], ...] = (
+    ("acme-accounts", "ops", "acme_account"),
+    ("conditions", "audit", "condition"),
+    ("siem-targets", "audit", "siem_target"),
+    ("chain-starts", "audit", "chain_start"),
+)
+_LIVE_UNION_TABLES: tuple[tuple[str, str, str], ...] = (
+    ("spool-seen", "audit", "spool_seen"),
 )
 
 # Test-only crash injection hook: called as ``_after_step_hook(step_num, restore_id)``.
@@ -1423,6 +1446,22 @@ def _capture_live_state(live_conninfo: str, live_xml_path: Path) -> str:
                     for name, val in zip(cols, row):
                         _append_field_el(item, name, val)
 
+            # 9. ACME account keys, conditions, forwarding cursors, chain starts and drained spool ids, every column
+            for el_name, sch, tbl in _LIVE_REPLACED_TABLES + _LIVE_UNION_TABLES:
+                tcols = _secret_table_cols(cur, sch, tbl)
+                set_el = ET.SubElement(root, el_name)
+                cur.execute(
+                    sql.SQL("SELECT {cols} FROM {sch}.{tbl}").format(
+                        cols=sql.SQL(", ").join(sql.Identifier(c) for c in tcols),
+                        sch=sql.Identifier(sch),
+                        tbl=sql.Identifier(tbl),
+                    )
+                )
+                for row in cur.fetchall():
+                    item = ET.SubElement(set_el, "row")
+                    for name, val in zip(tcols, row):
+                        _append_field_el(item, name, val)
+
             conn.rollback()
     except psycopg.Error as exc:
         try:
@@ -1489,6 +1528,9 @@ def _read_live_state(live_xml_path: Path) -> dict[str, Any]:
     out["chain_head"] = _row_dict(ch_el) if ch_el is not None else None
     for el_name, _query, _cols in _LIVE_CARRIED_SETS:
         out[el_name] = [_row_dict(r) for r in root.findall(f"{el_name}/row")]
+    for el_name, _sch, _tbl in _LIVE_REPLACED_TABLES + _LIVE_UNION_TABLES:
+        if root.find(el_name) is not None:
+            out[el_name] = [_row_dict(r) for r in root.findall(f"{el_name}/row")]
     return out
 
 
@@ -1888,6 +1930,43 @@ def _carry_live_sets(cur: Any, live: dict[str, Any]) -> list[str]:
             "ON CONFLICT (jti_hash) DO UPDATE SET until = greatest(federation.oidc_logout_jti.until, EXCLUDED.until)",
             (r["jti_hash"], r["until"]),
         )
+    carried.extend(_carry_live_tables(cur, live))
+    return carried
+
+
+def _carry_live_tables(cur: Any, live: dict[str, Any]) -> list[str]:
+    """Step 4, same host: the live ACME account keys, conditions, forwarding cursors and chain starts replace the
+    dump's, and the live drained spool ids are added to them; a table whose rows differed from the live ones is
+    listed (``live_carried:<table>``). A live.xml without a table's element (an older one) leaves it as loaded."""
+    _psycopg_mod, sql, _ts = _psycopg()
+    carried: list[str] = []
+    for el_name, sch, tbl in _LIVE_REPLACED_TABLES + _LIVE_UNION_TABLES:
+        if el_name not in live:
+            continue
+        rows = live.get(el_name) or []
+        tcols = _secret_table_cols(cur, sch, tbl)
+        ident = sql.SQL("{}.{}").format(sql.Identifier(sch), sql.Identifier(tbl))
+        cur.execute(sql.SQL("SELECT {cols} FROM {t}").format(
+            cols=sql.SQL(", ").join(sql.Identifier(c) for c in tcols), t=ident))
+        restored = {tuple(_canon(v) for v in row) for row in cur.fetchall()}
+        live_set = {tuple(_canon(r.get(c)) for c in tcols) for r in rows}
+        union = (el_name, sch, tbl) in _LIVE_UNION_TABLES
+        if union and live_set <= restored or not union and live_set == restored:
+            continue
+        if not union:
+            cur.execute(sql.SQL("DELETE FROM {}").format(ident))
+        for r in rows:
+            cols = [c for c in tcols if c in r]
+            cur.execute(
+                sql.SQL("INSERT INTO {t} ({cols}) VALUES ({ph}){tail}").format(
+                    t=ident,
+                    cols=sql.SQL(", ").join(sql.Identifier(c) for c in cols),
+                    ph=sql.SQL(", ").join(sql.Placeholder() for _ in cols),
+                    tail=sql.SQL(" ON CONFLICT DO NOTHING") if union else sql.SQL(""),
+                ),
+                [r[c] for c in cols],
+            )
+        carried.append(f"live_carried:{sch}.{tbl}")
     return carried
 
 
@@ -2137,8 +2216,13 @@ def _apply_never_wider(
             live_cidrs_by_sa.setdefault(str(row["service_account_id"]), []).append(str(row["cidr"]))
         live_disables = {str(d["service_account_id"]): d for d in (live.get("service_account_disables") or [])}
 
-        cur.execute("SELECT id, name, token_hash FROM identity.service_account ORDER BY id")
-        for sa_id, sa_name, r_token_hash in cur.fetchall():
+        cur.execute("SELECT id FROM identity.app_user")
+        restored_user_ids = {str(r[0]) for r in cur.fetchall()}
+        cur.execute(
+            "SELECT id, name, token_hash, role_id, owner_id, created_by, expires_at, active "
+            "FROM identity.service_account ORDER BY id"
+        )
+        for sa_id, sa_name, r_token_hash, r_role, r_owner, r_created_by, r_expires, r_active in cur.fetchall():
             sa_id_s = str(sa_id)
             lsa = live_sas.get(sa_id_s)
             if lsa is None or str(lsa["role_id"]) not in live_roles:
@@ -2153,11 +2237,30 @@ def _apply_never_wider(
             )
             if sorted(str(r[0]) for r in cur.fetchall()) != sorted(live_cidrs_by_sa.get(sa_id_s, [])):
                 kept_live_keys.append(f"sa_cidrs_carried:{sa_name}")
+            # The live state, disables, expiry, role and owner binding stand; each one that differs from the
+            # backup's is what --allow-wider would bring back, so it is listed.
+            live_active = bool(lsa["active"]) and sa_id_s not in live_disables
+            if bool(r_active) and not live_active:
+                kept_live_keys.append(f"sa_disabled_carried:{sa_name}")
+            if _canon(r_expires) != _canon(lsa["expires_at"]):
+                kept_live_keys.append(f"sa_expiry_carried:{sa_name}")
+            if str(r_role) != str(lsa["role_id"]):
+                kept_live_keys.append(f"sa_role_carried:{sa_name}:{r_role}->{lsa['role_id']}")
+            live_owner = str(lsa["owner_id"]) if lsa.get("owner_id") is not None else None
+            live_created_by = str(lsa.get("created_by") or r_created_by)
+            if (str(r_owner) if r_owner is not None else None) != live_owner or str(r_created_by) != live_created_by:
+                kept_live_keys.append(f"sa_owner_carried:{sa_name}")
+            sa_active = bool(lsa["active"])
+            if live_owner is not None and live_owner not in restored_user_ids:
+                # the live owner is not among the restored accounts: never an ownerless key, the key stays off
+                live_owner, sa_active = None, False
+                kept_live_keys.append(f"sa_owner_missing:{sa_name}")
             cur.execute(
                 "UPDATE identity.service_account "
-                "SET token_hash = %s, role_id = %s, expires_at = %s, active = %s "
+                "SET token_hash = %s, role_id = %s, expires_at = %s, active = %s, owner_id = %s, created_by = %s "
                 "WHERE id = %s",
-                (lsa["token_hash"], lsa["role_id"], lsa["expires_at"], bool(lsa["active"]), sa_id_s),
+                (lsa["token_hash"], lsa["role_id"], lsa["expires_at"], sa_active, live_owner, live_created_by,
+                 sa_id_s),
             )
             cur.execute("DELETE FROM identity.service_account_cidr WHERE service_account_id = %s", (sa_id_s,))
             for cidr in live_cidrs_by_sa.get(sa_id_s, []):
@@ -2709,6 +2812,7 @@ def _execute_steps_2_to_5(
     # the row's step. A dump the server refuses (columns, rows) rolls all of it back: the database is not changed.
     builtin_seed: tuple[list[str], list[tuple[Any, ...]], list[str], list[tuple[Any, ...]]] | None = None
     row_before: bool | None = None
+    committing = False
     conn = _connect(target_conninfo, autocommit=False)
     try:
         with conn.cursor() as cur:
@@ -2760,11 +2864,19 @@ def _execute_steps_2_to_5(
         _load_restore_data(conn, pg_restore_bin, dump_file, list_path, toc_tables)
         with conn.cursor() as cur:
             cur.execute("UPDATE restore_state.restore_pending SET step = 'loaded' WHERE singleton")
+        committing = True
         conn.commit()
     except BaseException as exc:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001 - a connection a failed commit left broken: the outcome is decided below
+            pass
         refused = isinstance(exc, (StoreError, _psycopg_mod.Error))
-        if row_before is False and not isinstance(exc, _psycopg_mod.OperationalError):
+        # Only a server's refusal of the commit itself shows it did not land; an interrupt or a lost connection
+        # inside the COMMIT leaves it unknown, so the marker and the pre-restore dump stay for --resume or --abandon.
+        commit_unknown = committing and not (
+            isinstance(exc, _psycopg_mod.Error) and not isinstance(exc, _psycopg_mod.OperationalError))
+        if row_before is False and not isinstance(exc, _psycopg_mod.OperationalError) and not commit_unknown:
             # nothing in the database changed: this restore ends here, leaving no marker and no work files
             try:
                 _unlink_path(marker_path)
@@ -2981,6 +3093,30 @@ def _copy_dump_in(src_dump: Path, saved_dump: Path) -> Path:
     return manifest_sidecar_path(src_dump)
 
 
+def dump_sha256(dump_path: Path) -> str:
+    """The sha256 of the dump a restore of `dump_path` loads (a dump sealed with this Hub's backup password is opened
+    first, in a private scratch folder removed again): what a preview shows is pinned by it (`run(expect_sha256=)`)."""
+    from ... import backup_crypt
+
+    src = Path(dump_path)
+    if not backup_crypt.is_encrypted(src):
+        return _sha256_file(src)
+    base = config.paths().backups
+    scratch = Path(tempfile.mkdtemp(prefix=".dump-sha-", dir=str(base) if base.is_dir() else None))
+    try:
+        _copy_dump_in(src, scratch / "dump")
+        return _sha256_file(scratch / "dump")
+    finally:
+        _remove_work_dir(scratch)
+
+
+def _refuse_unpinned(expect_sha256: str | None, dump_sha256: str) -> None:
+    """A dump that is not the one the --allow-wider preview listed is refused: the consent was for that one."""
+    if expect_sha256 is not None and not hmac.compare_digest(str(expect_sha256), dump_sha256):
+        raise StoreError("the dump is not the one the --allow-wider preview listed (its sha256 changed since); "
+                         "nothing was changed")
+
+
 def seal_dump_at_rest(dump_path: Path) -> Path:
     """Encrypt a dump kept in the backups folder (pre-migrate, pre-upgrade) with this Hub's backup password, as the
     nightly backups are (revision 5 §11.3), and remove the plain file. Returns the file now holding the dump: the
@@ -3051,6 +3187,7 @@ def run(
     marker_path: Path | None = None,
     work_dir: Path | None = None,
     live_state_xml: Path | None = None,
+    expect_sha256: str | None = None,
 ) -> RestoreResult:
     """Execute the 6-step crash-safe in-place Enterprise PostgreSQL restore (§11.5).
 
@@ -3060,6 +3197,8 @@ def run(
     ``resume`` takes ``allow_wider`` from the caller only: a restore started with it does not resume without it,
     so the caller shows what would widen again first. ``live_state_xml`` (a drill onto another target only) takes
     the live state from an unfinished restore's saved ``live.xml`` instead of reading the live database.
+    ``expect_sha256`` (``dump_sha256`` of the dump a preview showed): a dump with any other content is refused before
+    anything changes, fresh or resumed, so what was consented to is what is restored.
     """
     if resume and abandon:
         raise StoreError("cannot combine --resume and --abandon")
@@ -3195,6 +3334,7 @@ def run(
             raise StoreError(f"cannot resume restore {restore_id}: saved dump {dump_file} is missing")
         if _sha256_file(dump_file) != dump_sha256:
             raise StoreError(f"cannot resume restore {restore_id}: saved dump sha256 mismatch")
+        _refuse_unpinned(expect_sha256, dump_sha256)
 
         if step in ("started", "schema") and not row:
             # The database was never changed (step 2 did not commit): redo step 1 against it.
@@ -3280,6 +3420,7 @@ def run(
     try:
         src_sidecar = _copy_dump_in(src_dump, saved_dump)
         dump_sha256 = _sha256_file(saved_dump)
+        _refuse_unpinned(expect_sha256, dump_sha256)
         if src_sidecar.is_file():
             dm = read_dump_manifest(src_sidecar)
             if dm.sha256 and dm.sha256 != dump_sha256:
