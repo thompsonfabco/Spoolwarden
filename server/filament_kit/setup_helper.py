@@ -424,7 +424,8 @@ _SCHEMAS: dict[str, dict] = {
     "enterprise_ldap_claim": {"old_host": _n_text(512)},
     "enterprise_saml_sp_key": {},
     "enterprise_change_password": {**_USER_REF, "current_password": _n_raw(1024), "new_password": _n_raw(1024),
-                                   "password": _n_raw(1024), "keep_session_id": _n_text(128)},
+                                   "password": _n_raw(1024), "keep_session_id": _n_text(128),
+                                   "step_up_proof": _n_obj},
     "enterprise_mfa_reset": dict(_USER_REF),
     "enterprise_service_account_op": {"action": _n_choice("list", "create", "revoke"), "name": _n_text(128),
                                       "role": _n_role, "expires_in_days": _n_int, "expires_days": _n_int,
@@ -5157,16 +5158,21 @@ def _enterprise_change_password(req: dict) -> dict:
         raise Refused(400, "password change is only supported for local accounts", field="user_id")
     ent_tok = req.get("enterprise_session")
     row = None
+    need_factor_proof = False
     if isinstance(ent_tok, str) and ent_tok.strip():
         row = _validate_helper_session(ent_tok.strip(), renew_seal=False)
         if row is None or row.user_id != uid:
             raise Refused(403, "valid enterprise session required for password change")
-        # a sealed session (the Hub's, which the service relays) changes the password only with a recent factor:
-        # the current password alone is no fresh proof against a service that saw it at sign-in
-        if row.sealed and "enterprise_change_password" in _FRESH_PROOF_OPS:
+        # a session of an account that holds a second factor, sealed or not (the Hub's, which the service relays, or
+        # a client's), changes the password only with a recent factor: one the helper verified within the window,
+        # or a second-factor code in this request (`step_up_proof`, checked below in the write). The current
+        # password alone is no fresh proof against a service that saw it at sign-in.
+        if (row.sealed or _pg_has_second_factor(uid)) and "enterprise_change_password" in _FRESH_PROOF_OPS:
             max_age = _root_op_max_age_s()
             if not _session_proof_fresh(row, max_age):
-                raise _step_up_refused(max_age)
+                if not isinstance(req.get("step_up_proof"), dict):
+                    raise _step_up_refused(max_age)
+                need_factor_proof = True
     else:
         if not _pg_setup_code_fallback_effective():
             raise Refused(401, "enterprise session required")
@@ -5195,6 +5201,8 @@ def _enterprise_change_password(req: dict) -> dict:
     new_phc = _hash_password_phc(new_pw)
     actor = {"type": "user", "id": uid, "name": target.username} if row is not None else {"type": "page"}
     with _helper_write_tx() as tx:
+        if need_factor_proof and not _verify_step_up_proof_in_tx(tx, uid, req.get("step_up_proof")):
+            raise _step_up_refused(_root_op_max_age_s())      # nothing changed; the try stays counted
         _refund_helper_attempt(tx, attempt_id)
         new_pw_cred_id = _repos().credentials.set_password(
             tx, uid, new_phc, history_keep=history_keep, clear_must_change=True,
