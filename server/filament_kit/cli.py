@@ -5079,6 +5079,7 @@ def _run_apply(*, pairing: bool = True) -> int:
     except apply.ApplyError as e:
         _err_line(str(e))
         return 1
+    _remember_network_lkg()
     return 0
 
 
@@ -6377,6 +6378,22 @@ def _enterprise_module_off_refusal() -> int:
     database)."""
     _err_line("Enterprise is off on this Hub; nothing was changed")
     return 1
+
+
+def _remember_network_lkg() -> None:
+    """Root, Enterprise on: write the stored policy's network controls to network-lkg.xml, the copy the Hub uses while
+    the database is down. An upgraded Hub, or one restored from a zip, has none until then. The store being down
+    leaves the file as it is."""
+    if not _enterprise_module_on():
+        return
+    from .enterprise import policy
+    try:
+        pol = policy.load_policy(apply_break_glass=False)
+    except Exception as e:  # noqa: BLE001 - the apply itself stands; the next save or apply writes it
+        output.note(f"The last known Enterprise network policy was not written ({type(e).__name__}); the next policy "
+                    "save or modules apply writes it.")
+        return
+    policy.remember_network_policy(pol)
 
 
 def _enterprise_db_reachable() -> bool:

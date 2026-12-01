@@ -239,11 +239,14 @@ def serve_options(cfg: dict, etc) -> dict:
         try:
             mtls = enterprise.policy.get_toggles().get("mtls_enabled")
         except StoreUnavailable as exc:
-            # the base functions run with the database down (design 10.1): the server starts, and asks for client
+            # the base functions run with the database down (design 10.1): the server starts with the last known
+            # network policy's client-certificate setting (network-lkg.xml); with none, it asks for client
             # certificates wherever they could be on (mTLS cannot be turned on without the Enterprise CA)
-            mtls = ca_path.is_file()
+            from .enterprise.store import network_lkg
+            mtls = bool(network_lkg.fallback()["mtls_enabled"])
             log.warning("The Enterprise database is unavailable (%s); starting with client certificates %s", exc,
-                        "required (the Enterprise CA is installed)" if mtls else "off (no Enterprise CA)")
+                        "required (the last known network policy, or the Enterprise CA with none)" if mtls
+                        else "off (the last known network policy, or no Enterprise CA)")
             from .enterprise.auth import signin
             signin._note_store_state(True, str(getattr(exc, "reason", "") or ""))
         if mtls:

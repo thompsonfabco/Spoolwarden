@@ -212,7 +212,9 @@ def _public_policy():
         raise
 
 
-def _load_admin_allowlist() -> list:
+def _load_admin_allowlist() -> list | None:
+    """The admin allow-list ([] = every address), or None when it is not known: the store is down under break-glass
+    and there is no last known network policy (network-lkg.xml). None refuses every admin path."""
     from .enterprise.store import break_glass, network_lkg
     from .enterprise.store.errors import StoreUnavailable
     try:
@@ -220,35 +222,54 @@ def _load_admin_allowlist() -> list:
     except StoreUnavailable:
         if break_glass.is_active():
             # break-glass keeps the last known allow-list (network-lkg.xml), never "every address"
-            return list(network_lkg.fallback()["admin_allowlist"])
+            known = network_lkg.fallback()["admin_allowlist"]
+            if known is None:
+                log.warning("setup: the Enterprise database is unavailable and there is no last known network "
+                            "policy; admin paths are refused")
+                return None
+            return list(known)
         raise
     return list((pol.get("network") or {}).get("admin_allowlist") or [])
 
 
-# The trusted proxies every request's address walk uses, read at most once per TRUSTED_PROXY_TTL_S (a guarded route
-# refreshes it in a worker thread before it looks): never a database read per request on the event loop.
+# The trusted proxies every request's address walk uses, and whether the policy could be read (the home-network
+# gate's question, `probe`), read at most once per TRUSTED_PROXY_TTL_S (a guarded route, the page and the assets
+# refresh them in a worker thread before they look): never a database read per request on the event loop.
 TRUSTED_PROXY_TTL_S = 5.0
 _proxy_cache: dict = {"until": 0.0, "gen": -1, "nets": None, "last": None}
 
 
-def _read_trusted_proxies() -> tuple | None:
-    """The trusted proxies, parsed, or None when they cannot be read. The Enterprise module off: none, without any
-    database read (a leftover database.xml is never opened). On: the policy's, or the last known network policy's
-    while the store is unavailable (`policy.network_policy`)."""
+def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, bool]]:
+    """One policy read: (the trusted proxies, parsed, or None when they are not known; (what the read raised, or None,
+    and whether break-glass is on)). The Enterprise module off: no proxies, without any database read (a leftover
+    database.xml is never opened). On: the policy's proxies, or the last known network policy's while the store is
+    unavailable (store/network_lkg.fallback); a read that fails otherwise leaves them unknown, never "no proxies"."""
     if "enterprise" not in modules.enabled(config.load()):
-        return ()
+        return (), (None, False)
+    from .enterprise.store import break_glass, network_lkg
+    from .enterprise.store.errors import StoreUnavailable
+    problem: tuple[BaseException | None, bool] = (None, False)
     try:
-        raw = policy.network_policy()["trusted_proxies"]
-    except Exception as exc:  # noqa: BLE001 - unknown, never "no proxies"
-        log.warning("trusted proxies could not be read: %s", exc)
-        return None
+        raw = network_lkg.from_policy(policy.load_policy(apply_break_glass=False))["trusted_proxies"]
+    except Exception as exc:  # noqa: BLE001 - kept for the home-network gate to decide on
+        problem = (exc, break_glass.is_active())
+        raw = None
+        if isinstance(exc, StoreUnavailable):
+            try:
+                raw = network_lkg.fallback()["trusted_proxies"]
+            except Exception as lkg_exc:  # noqa: BLE001 - unknown, never "no proxies"
+                log.warning("the last known trusted proxies could not be read: %s", lkg_exc)
+        else:
+            log.warning("trusted proxies could not be read: %s", exc)
+    if raw is None:         # not known: the store is down and there is no last known network policy, or unreadable
+        return None, problem
     nets = []
-    for cidr in raw or []:
+    for cidr in raw:
         try:
             nets.append(ipaddress.ip_network(str(cidr).strip(), strict=False))
         except ValueError:
             continue
-    return tuple(nets)
+    return tuple(nets), problem
 
 
 def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
@@ -258,15 +279,23 @@ def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
     gen = policy.network_generation()
     if (now < _proxy_cache["until"] and gen == _proxy_cache["gen"]) or not refresh:
         return _proxy_cache["nets"]
-    nets = _read_trusted_proxies()
+    nets, problem = _read_network_state()
     if nets is None:
         nets = _proxy_cache["last"]
     else:
         _proxy_cache["last"] = nets
     _proxy_cache["nets"] = nets
+    _proxy_cache["probe"] = problem
     _proxy_cache["gen"] = gen
     _proxy_cache["until"] = now + TRUSTED_PROXY_TTL_S
     return nets
+
+
+def policy_read_state() -> tuple[BaseException | None, bool]:
+    """The cached (policy read error or None, break-glass on), refreshed with the trusted proxies when older than
+    TRUSTED_PROXY_TTL_S (trusted_proxy_nets)."""
+    trusted_proxy_nets()
+    return _proxy_cache.get("probe") or (None, False)
 
 
 def _toggles_from_public(pub) -> dict[str, bool]:
@@ -705,7 +734,10 @@ class SetupPage:
         return "loopback" if addr.is_loopback else ip
 
     @classmethod
-    def _admin_ip_allowed(cls, request: Request, allowlist: list) -> bool:
+    def _admin_ip_allowed(cls, request: Request, allowlist: list | None) -> bool:
+        """Whether the client may reach an admin path: an empty list allows every address; None (not known) none."""
+        if allowlist is None:
+            return False
         if not allowlist:
             return True
         ip = cls._effective_client_ip(request)
@@ -729,15 +761,15 @@ class SetupPage:
         # behind a trusted proxy (an Enterprise setting) the peer is the proxy: decide on the client it forwarded for
         if "enterprise" not in modules.enabled(cfg):
             return lan.is_lan(self._ip(request), nets)
-        try:
-            policy.load_policy()
-        except Exception as exc:  # noqa: BLE001 - an unreadable policy cannot say who the proxies are: not home
-            if _is_store_unavailable(exc):
-                from .enterprise.store import break_glass
+        # the policy read is cached with the trusted proxies and refreshed in a worker thread before this runs
+        # (policy_read_state): no database read here, on the event loop
+        problem, glass = policy_read_state()
+        if problem is not None:     # an unreadable policy cannot say who the proxies are: not home
+            if _is_store_unavailable(problem):
                 from .enterprise.store.errors import StoreUnavailable
-                if isinstance(exc, StoreUnavailable) and break_glass.is_active():
+                if isinstance(problem, StoreUnavailable) and glass:
                     return lan.is_lan(self._effective_client_ip(request), nets)
-                raise
+                raise problem
             log.warning("setup: the Enterprise policy cannot be read; refusing as not on the home network")
             return False
         return lan.is_lan(self._effective_client_ip(request), nets)
@@ -1048,7 +1080,7 @@ class SetupPage:
                 )
                 if ent_on and is_admin_allowlist_path:
                     allowlist = await anyio.to_thread.run_sync(_load_admin_allowlist)
-                    if allowlist and not self._admin_ip_allowed(request, allowlist):
+                    if not self._admin_ip_allowed(request, allowlist):
                         return JSONResponse({"error": "admin_ip_denied"}, 403)
                 pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
                 toggles = _toggles_from_public(pub) if pub is not None else {}
@@ -1072,7 +1104,7 @@ class SetupPage:
                         request.state.principal = principal
                         if principal.admin_class or await anyio.to_thread.run_sync(rbac.is_admin_role, user.get("role", "")):
                             allowlist = await anyio.to_thread.run_sync(_load_admin_allowlist)
-                            if allowlist and not self._admin_ip_allowed(request, allowlist):
+                            if not self._admin_ip_allowed(request, allowlist):
                                 return JSONResponse({"error": "admin_ip_denied"}, 403)
 
                 is_auth_route = path.startswith("/setup/api/auth/")
@@ -1090,7 +1122,7 @@ class SetupPage:
                     or request.cookies.get(trusted.COOKIE)
                 ):
                     allowlist = await anyio.to_thread.run_sync(_load_admin_allowlist)
-                    if allowlist and not self._admin_ip_allowed(request, allowlist):
+                    if not self._admin_ip_allowed(request, allowlist):
                         return JSONResponse({"error": "admin_ip_denied"}, 403)
 
                 body = {}
@@ -1244,6 +1276,7 @@ class SetupPage:
     # ---------- the page ----------
     async def page(self, request: Request):
         try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)     # any reread off the event loop
             lan_ok = self._lan(request)
         except Exception as exc:  # noqa: BLE001
             if _is_store_unavailable(exc):
@@ -1281,6 +1314,7 @@ class SetupPage:
             headers=HEADERS)
 
     async def asset(self, request: Request):
+        await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
         if not self._lan(request):
             return Response(status_code=403)
         name = request.url.path.rsplit("/", 1)[-1]
@@ -1288,11 +1322,13 @@ class SetupPage:
                         headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
 
     async def shared_asset(self, request: Request):
+        await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
         if not self._lan(request):
             return Response(status_code=403)
         return shared_files.response(self.shared, request.path_params["name"])
 
     async def strings_asset(self, request: Request):
+        await anyio.to_thread.run_sync(trusted_proxy_nets)         # any reread off the event loop
         if not self._lan(request) or not self._host_ok(request):
             return Response(status_code=403)
         name = request.path_params["name"]
