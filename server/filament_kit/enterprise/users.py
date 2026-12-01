@@ -418,8 +418,10 @@ def revoke_device_markers(user_id: str, *, tx: Any = None) -> int:
         if helper_client.root_process():
             with store.get("helper").write.helper() as wtx:
                 return lockout_repo.marker_delete_prefix(wtx, prefix)
+        # the service's maintenance task deletes no prefix (that stays the helper's): it clears the one account's
+        # markers (api.account_markers_clear)
         with store.get("service").write.task("maintenance") as wtx:
-            return lockout_repo.marker_delete_prefix(wtx, prefix)
+            return lockout_repo.account_markers_clear(wtx, user_id)
     except Exception:  # noqa: BLE001 - best-effort marker revocation when DB write handle is unavailable
         return 0
 

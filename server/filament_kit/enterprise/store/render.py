@@ -156,6 +156,7 @@ _BUILTIN_FUNCTION_GRANTS: dict[tuple[str, str], frozenset[str]] = {
     ("ctx", "aal"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "session_id"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "task"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
+    ("ctx", "is_root_task"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "restricted"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "has"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
     ("ctx", "is_admin"): frozenset({"views", "api", "service_r", "service_w", "web_r", "helper_r", "helper_w"}),
