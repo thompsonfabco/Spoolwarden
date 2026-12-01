@@ -74,8 +74,20 @@ class PermissionDenied(StoreError):
         self.sqlstate = sqlstate
 
 
+class TransactionConflict(StoreError):
+    """The transaction lost to another one (SQLSTATE class 40: serialization failure, deadlock): the same work may
+    succeed when run again."""
+
+    def __init__(self, message: str, *, sqlstate: str = "") -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
 _UNAVAILABLE_SQLSTATES = frozenset({"55P03", "57014"})
 _UNAVAILABLE_PREFIXES = ("08", "53", "57", "58")
+_TRANSIENT_SQLSTATES = frozenset({"55P03", "57014"})
+_TRANSIENT_PREFIXES = ("40", "08")
+_NO_PARTITION_TEXT = "no partition of relation"
 _UNAVAILABLE_CLASS_NAMES = frozenset({
     "OperationalError",
     "InterfaceError",
@@ -107,6 +119,21 @@ def is_lock_or_operational_error(exc: BaseException) -> bool:
     return False
 
 
+def is_transient_refusal(exc: BaseException) -> bool:
+    """True when a refusal says nothing about the statement itself, so running it again later may succeed: a lost
+    transaction (class 40), a lock or statement timeout (55P03, 57014), a connection failure (class 08), or a row
+    whose month has no partition yet (the maintenance pass creates it). False for a bad kind, value or size."""
+    if isinstance(exc, TransactionConflict):
+        return True
+    sqlstate = getattr(exc, "sqlstate", None)
+    if isinstance(sqlstate, str) and sqlstate:
+        if sqlstate in _TRANSIENT_SQLSTATES or sqlstate[:2] in _TRANSIENT_PREFIXES:
+            return True
+        if sqlstate == "23514" and _NO_PARTITION_TEXT in str(exc):
+            return True
+    return False
+
+
 def translate_db_error(exc: BaseException) -> StoreError | None:
     """Translate a psycopg / psycopg_pool exception into a StoreError subclass.
 
@@ -126,6 +153,8 @@ def translate_db_error(exc: BaseException) -> StoreError | None:
             return PermissionDenied(str(exc), sqlstate=sqlstate)
         if sqlstate in _UNAVAILABLE_SQLSTATES or sqlstate[:2] in _UNAVAILABLE_PREFIXES:
             return StoreUnavailable(str(exc), reason=sqlstate)
+        if sqlstate[:2] == "40":
+            return TransactionConflict(str(exc), sqlstate=sqlstate)
         if sqlstate[:2] in ("22", "23"):
             diag = getattr(exc, "diag", None)
             constraint = getattr(diag, "constraint_name", "") or ""
@@ -145,6 +174,8 @@ __all__ = [
     "RoleCheckError",
     "ConstraintViolation",
     "PermissionDenied",
+    "TransactionConflict",
     "is_lock_or_operational_error",
+    "is_transient_refusal",
     "translate_db_error",
 ]
