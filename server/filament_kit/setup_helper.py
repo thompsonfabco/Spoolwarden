@@ -114,6 +114,9 @@ JOBS = {"apply": ("modules", "apply", "--no-pair"), "update": ("update", "--yes"
         "library_update": ("library", "update"), "library_rollback": ("library", "rollback", "--yes"),
         "remote_issue": ("remote", "issue", "--yes"),
         "backup": ("backup", "create"), "restore": ("restore", "--uploaded", "--yes"),
+        # the same restore bringing back this Hub's host-bound files too (moving to a new host): the built-in
+        # administrator's, asked as the restore job with `with_host_files`
+        "restore_host_files": ("restore", "--uploaded", "--yes", "--with-host-files"),
         # the local label reader: the page showed the release's sizes and the owner confirmed (tier: local_intake.tier)
         "local_intake_plan": ("local-intake", "plan"),         # the server cannot reach GitHub: a job, as `check`
         "local_intake_install": ("local-intake", "install", "--yes", "--planned"),
@@ -148,6 +151,7 @@ BUSY = {"apply": APPLYING, "update": "an update is running; wait until it has fi
         "remote_issue": "the certificate is being issued; wait until it has finished",
         "backup": "a backup is being written; wait until it has finished",
         "restore": "a restore is running; wait until it has finished",
+        "restore_host_files": "a restore is running; wait until it has finished",
         "local_intake_plan": "the reader's release is being checked; try again in a moment",
         "local_intake_install": "the local label reader is being installed; wait until it has finished",
         "local_intake_remove": "the local label reader is being removed; wait until it has finished",
@@ -365,7 +369,7 @@ _SCHEMAS: dict[str, dict] = {
     "spoolman_url": {"url": _n_raw(300)},
     "apply": {},
     "mode": {"mode": _n_text(64), "settings": _n_obj},
-    "job": {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128)},
+    "job": {"name": _n_text(64), "confirm": _n_text(32), "sha256": _n_text(128), "with_host_files": _n_flag},
     "journal": {"unit": _n_text(200), "lines": _n_int},
     "backup_keep": {"days": _n_int},
     "backup_list": {},
@@ -1255,6 +1259,16 @@ def _backup_last() -> dict:
     return {"last": time.strftime("%Y-%m-%d %H:%M", time.localtime(found[0].at)) if found else None}
 
 
+def _pin_summary(m, sha: str) -> dict:
+    """What the page shows of a pinned upload before the restore is confirmed: its summary, and by name every file the
+    restore writes under /etc/filament-kit (`etc_files`; this Hub's host-bound files are not among them)."""
+    from . import backup
+    etc_files = sorted(i.path for i in m.files if i.root == "etc/filament-kit" and i.kind == "file")
+    return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
+                          "replaces_data": (config.paths().etc / "config.json").exists(),
+                          "etc_files": etc_files}
+
+
 def _restore_pin(req: dict) -> dict:
     from . import backup
     try:
@@ -1267,8 +1281,7 @@ def _restore_pin(req: dict) -> dict:
         raise Refused(400, str(e)) from None
     except OSError as e:
         raise Refused(500, f"the uploaded backup cannot be kept ({type(e).__name__})") from None
-    return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
-                          "replaces_data": (config.paths().etc / "config.json").exists()}
+    return _pin_summary(m, sha)
 
 
 def _restore_password(req: dict) -> dict:
@@ -1286,8 +1299,7 @@ def _restore_password(req: dict) -> dict:
         raise Refused(400, str(e), code="bad_backup") from None
     except OSError as e:
         raise Refused(500, f"the uploaded backup cannot be read ({type(e).__name__})") from None
-    return m.summary() | {"sha256": sha, "other_host": bool(m.host) and m.host != backup.host(),
-                          "replaces_data": (config.paths().etc / "config.json").exists()}
+    return _pin_summary(m, sha)
 
 
 def _restore_forget(req: dict) -> dict:
@@ -1340,6 +1352,8 @@ def _job(req: dict) -> dict:
         raise Refused(400, "the Tag Reader is set up from the Flash a device tab (op reader_usb)")
     if name == "port_change":
         raise Refused(400, "change the Hub port using the port_change operation")
+    if name == "restore_host_files":
+        raise Refused(400, "ask the restore job with with_host_files")
     _not_applying()
     if name in ("update", "rollback"):
         from . import updates
@@ -1354,6 +1368,8 @@ def _job(req: dict) -> dict:
             backup.confirm_pending(req.get("sha256"))
         except (backup.BackupError, OSError) as e:
             raise Refused(409, str(e)) from None
+    if name == "restore" and req.get("with_host_files") is True:
+        name = "restore_host_files"            # `_access` held it to the built-in administrator
     if name == "apply":
         _start_apply(checked=True)
     else:
@@ -1892,6 +1908,8 @@ _ENTERPRISE_OP_PERMS: dict[str, tuple[str, int]] = {
 _JOB_PERMISSIONS: dict[str, tuple[str, int]] = {
     "backup": ("system.backups", _RW),
     "restore": ("system.backups", _RW),
+    # never asked by this name (`_job` refuses it): the restore job with `with_host_files` runs it
+    "restore_host_files": ("system.backups", _RW),
     "update": ("system.updates", _RW),
     "rollback": ("system.updates", _RW),
     "report": ("system.logs", _RW),
@@ -2300,7 +2318,11 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
     # a restore that puts back the Enterprise database (accounts, roles, credentials, the audit trail): the built-in
     # administrator only; a zip with no Enterprise dump keeps plain RBAC (system.backups RW)
     if op == "job" and req.get("name") == "restore":
-        return _pending_restore_carries_enterprise_db(req)
+        # this Hub's host-bound files (database.xml, TLS keys, mTLS files, the setup code, the spools) come back only
+        # on the built-in administrator's word
+        return req.get("with_host_files") is True or _pending_restore_carries_enterprise_db(req)
+    if op == "job" and req.get("name") == "restore_host_files":
+        return True
     if op in _BUILTIN_ADMIN_OPS:
         return True
     if op in ("module", "mode", "apply") and _drops_enterprise(op, req):
@@ -2416,6 +2438,8 @@ def _needs_fresh_proof(op: str, req: dict) -> bool:
     if op in ("module", "mode", "apply"):
         return _drops_enterprise(op, req)
     if op == "job" and req.get("name") in _FRESH_PROOF_JOBS:
+        return True
+    if op == "job" and req.get("name") == "restore" and req.get("with_host_files") is True:
         return True
     if op == "job" and req.get("name") == "apply":
         return _drops_enterprise("apply", req)

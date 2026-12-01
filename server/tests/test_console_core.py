@@ -1060,5 +1060,5 @@ def test_helper_ops_are_the_closed_list():
                                      "acme_install"}
     assert set(setup_helper.JOBS) == {"apply", "update", "rollback", "check", "station_pair", "library_update",
                                       "library_rollback", "remote_issue",
-                                      "backup", "restore", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change"}
+                                      "backup", "restore", "restore_host_files", "report", "local_intake_plan", "local_intake_install", "local_intake_remove", "local_intake_share", "corrections_send", "reader_setup", "port_change"}
     assert set(setup_helper.BUSY) == set(setup_helper.JOBS)
