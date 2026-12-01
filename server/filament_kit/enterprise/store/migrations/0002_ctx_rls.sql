@@ -584,19 +584,21 @@ BEGIN
   RETURN QUERY SELECT s.id, s.role_id;
 END $$;
 
-CREATE FUNCTION ctx.begin_setup_code(p_grant_hash bytea) RETURNS boolean
+-- A grant opens only for the client the helper issued it to (auth.code_grant.client: the page's client key).
+CREATE FUNCTION ctx.begin_setup_code(p_grant_hash bytea, p_client text) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   g auth.code_grant%ROWTYPE;
 BEGIN
   PERFORM set_config('app.ctx', '', true);
-  IF p_grant_hash IS NULL OR octet_length(p_grant_hash) <> 32 THEN
+  IF p_grant_hash IS NULL OR octet_length(p_grant_hash) <> 32 OR p_client IS NULL THEN
     RETURN false;
   END IF;
   SELECT * INTO g
     FROM auth.code_grant
    WHERE ref_hash = sha256(p_grant_hash)
+     AND client = p_client
      AND expires_at > statement_timestamp();
   IF NOT FOUND THEN
     RETURN false;
@@ -862,7 +864,7 @@ GRANT EXECUTE ON FUNCTION
 
 GRANT EXECUTE ON FUNCTION
   ctx.begin_service_account(bytea, inet),
-  ctx.begin_setup_code(bytea),
+  ctx.begin_setup_code(bytea, text),
   ctx.begin_device(text)
   TO sw_service_r, sw_service_w;
 

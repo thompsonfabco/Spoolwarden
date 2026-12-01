@@ -94,11 +94,11 @@ def test_a_setup_code_unlock_is_one_account_unlock_call(pg_role_conn):
 
     keys = _seed_lockout(pg_role_conn, vic["id"])
     with pytest.raises(PermissionDenied):
-        with get_store("service").write.setup_code(grants[False]) as tx:
+        with get_store("service").write.setup_code(grants[False], "127.0.0.1") as tx:
             users.clear_user_fails(vic["id"], tx=tx)
     assert _left(pg_role_conn, keys) == set(keys)
 
-    with get_store("service").write.setup_code(grants[True]) as tx:
+    with get_store("service").write.setup_code(grants[True], "127.0.0.1") as tx:
         assert users.clear_user_fails(vic["id"], tx=tx) >= len(keys)
     assert _left(pg_role_conn, keys) == set()
     with pg_role_conn("postgres") as conn:

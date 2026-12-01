@@ -366,25 +366,27 @@ class GrantRefused(Exception):
     """The database refused the request's setup-code grant (`ctx.begin_setup_code` false: unknown or expired)."""
 
 
-def run_under_setup_code_grant(grant_ref: str, fn, *, write: bool = True):
-    """`fn(tx)` in one transaction of the service's own roles, opened by `ctx.begin_setup_code(sha256(grant_ref))`
-    (store.write/read.setup_code). GrantRefused, before `fn` runs, when there is no grant or the database refuses it."""
+def run_under_setup_code_grant(grant_ref: str, fn, *, write: bool = True, client: str | None = None):
+    """`fn(tx)` in one transaction of the service's own roles, opened by `ctx.begin_setup_code(sha256(grant_ref),
+    client)` (store.write/read.setup_code): `client` is the client key the grant was issued to, this request's
+    (`_CLIENT`) when not given. GrantRefused, before `fn` runs, when there is no grant or the database refuses it."""
     import hashlib
     from .enterprise import store
     from .enterprise.store.errors import PermissionDenied
     if not isinstance(grant_ref, str) or not grant_ref:
         raise GrantRefused("no setup code grant for this request")
     grant_hash = hashlib.sha256(grant_ref.encode("utf-8")).digest()
+    who = client if client is not None else _CLIENT.get()
     st = store.get("service")
     entered = False
     try:
         if write:
             if st.write is None:
                 raise GrantRefused("this process has no write handle")
-            with st.write.setup_code(grant_hash) as tx:
+            with st.write.setup_code(grant_hash, who) as tx:
                 entered = True
                 return fn(tx)
-        with st.read.setup_code(grant_hash) as (tx, ok):
+        with st.read.setup_code(grant_hash, who) as (tx, ok):
             if not ok:
                 raise GrantRefused("setup code grant rejected by ctx.begin_setup_code")
             entered = True

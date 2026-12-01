@@ -776,20 +776,24 @@ def test_setup_code_task_and_public_policy(pg_role_conn):
             cur.execute("SELECT toggles_on, admins_local_only, active_admin_exists FROM ctx.public_policy()")
             assert cur.fetchone() == (["multiuser_login"], False, True)
 
-            # setup_code admin_level=true
-            cur.execute("SELECT ctx.begin_setup_code(%s)", (grant_admin,))
+            # setup_code admin_level=true, for the client it was issued to only
+            cur.execute("SELECT ctx.begin_setup_code(%s, 'other-client')", (grant_admin,))
+            assert cur.fetchone() == (False,)
+            cur.execute("SELECT ctx.begin_setup_code(%s, NULL)", (grant_admin,))
+            assert cur.fetchone() == (False,)
+            cur.execute("SELECT ctx.begin_setup_code(%s, 'hub')", (grant_admin,))
             assert cur.fetchone() == (True,)
             cur.execute("SELECT ctx.kind(), ctx.is_admin()")
             assert cur.fetchone() == ("setup_code", True)
 
             # setup_code admin_level=false
-            cur.execute("SELECT ctx.begin_setup_code(%s)", (grant_noadmin,))
+            cur.execute("SELECT ctx.begin_setup_code(%s, 'hub')", (grant_noadmin,))
             assert cur.fetchone() == (True,)
             cur.execute("SELECT ctx.kind(), ctx.is_admin()")
             assert cur.fetchone() == ("setup_code", False)
 
             # expired setup_code refused and clears context
-            cur.execute("SELECT ctx.begin_setup_code(%s)", (grant_exp,))
+            cur.execute("SELECT ctx.begin_setup_code(%s, 'hub')", (grant_exp,))
             assert cur.fetchone() == (False,)
             cur.execute("SELECT ctx.kind()")
             assert cur.fetchone() == (None,)

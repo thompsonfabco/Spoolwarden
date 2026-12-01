@@ -153,13 +153,14 @@ class ReadHandle:
     def setup_code(
         self,
         grant_hash: bytes,
+        client: str,
         *,
         consistency: Consistency = "fresh",
     ) -> Iterator[tuple[Tx, bool]]:
-        """Open a read transaction bound to a per-request setup-code grant."""
+        """Open a read transaction bound to a per-request setup-code grant issued to `client`."""
         raw_hash = _require_bytes(grant_hash, "grant_hash")
         with self._open_read_tx(consistency=consistency) as (_conn, cur):
-            cur.execute("SELECT ctx.begin_setup_code(%s)", (raw_hash,))
+            cur.execute("SELECT ctx.begin_setup_code(%s, %s)", (raw_hash, str(client or "")))
             row = cur.fetchone()
             ok = bool(row[0]) if row is not None else False
             tx = Tx(cur, read_only=True, context_kind="setup_code")
@@ -304,11 +305,11 @@ class WriteHandle:
             yield tx, auth_row
 
     @contextmanager
-    def setup_code(self, grant_hash: bytes) -> Iterator[Tx]:
-        """Open a write transaction bound to a per-request setup-code grant."""
+    def setup_code(self, grant_hash: bytes, client: str) -> Iterator[Tx]:
+        """Open a write transaction bound to a per-request setup-code grant issued to `client`."""
         raw_hash = _require_bytes(grant_hash, "grant_hash")
         with self._open_write_tx(context_kind="setup_code") as (cur, tx):
-            cur.execute("SELECT ctx.begin_setup_code(%s)", (raw_hash,))
+            cur.execute("SELECT ctx.begin_setup_code(%s, %s)", (raw_hash, str(client or "")))
             row = cur.fetchone()
             if not (row is not None and bool(row[0])):
                 raise PermissionDenied("setup code grant rejected by ctx.begin_setup_code")

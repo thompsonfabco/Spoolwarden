@@ -436,7 +436,7 @@ def test_administrator_reads_follow_the_built_in_role_not_admin_class(pg_role_co
             cur.execute("SELECT ctx.begin_user(%s)", (tok_adm,))
             admin, adm_users, adm_sessions, mgr_users = reads(cur)
             assert admin is True and others | {uid_logs, uid_adm} <= adm_users and others <= adm_sessions
-            cur.execute("SELECT ctx.begin_setup_code(%s)", (grant,))
+            cur.execute("SELECT ctx.begin_setup_code(%s, 'hub')", (grant,))
             admin, adm_users, adm_sessions, mgr_users = reads(cur)
             assert admin is True and others | {uid_logs, uid_adm} <= adm_users and others <= adm_sessions
 
@@ -849,9 +849,9 @@ def test_a_stored_token_hash_opens_nothing(pg_role_conn):
             assert cur.fetchone() is None
             cur.execute("SELECT service_account_id FROM ctx.begin_service_account(%s, NULL)", (h_sa,))
             assert cur.fetchone() == (sa.id,)
-            cur.execute("SELECT ctx.begin_setup_code(%s)", (s_grant,))
+            cur.execute("SELECT ctx.begin_setup_code(%s, '127.0.0.1')", (s_grant,))
             assert cur.fetchone() == (False,)
-            cur.execute("SELECT ctx.begin_setup_code(%s)", (h_grant,))
+            cur.execute("SELECT ctx.begin_setup_code(%s, '127.0.0.1')", (h_grant,))
             assert cur.fetchone() == (True,)
 
     with helper.transaction():

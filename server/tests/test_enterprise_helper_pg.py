@@ -282,8 +282,10 @@ def test_check_issues_code_grant_on_explicit_code_and_trusted_token(pg_helper_en
     assert isinstance(r_code["expires_at"], float)
 
     grant_hash = hashlib.sha256(r_code["grant_ref"].encode("utf-8")).digest()
-    with pg_helper_env["service"].read.setup_code(grant_hash) as (_tx, ok):
+    with pg_helper_env["service"].read.setup_code(grant_hash, "10.1.2.3") as (_tx, ok):
         assert ok is True
+    with pg_helper_env["service"].read.setup_code(grant_hash, "10.9.9.9") as (_tx, ok):
+        assert ok is False                      # another client cannot open the grant
 
     # Trusted computer token -> ALSO creates a 60 s auth.code_grant
     r_add = _call("trust_add", code=CODE, name="Desk Browser", client="10.1.2.3")
@@ -295,7 +297,7 @@ def test_check_issues_code_grant_on_explicit_code_and_trusted_token(pg_helper_en
     assert isinstance(r_trust.get("grant_ref"), str) and len(r_trust["grant_ref"]) >= 32
     assert r_trust["admin_level"] is True
     trust_grant_hash = hashlib.sha256(r_trust["grant_ref"].encode("utf-8")).digest()
-    with pg_helper_env["service"].read.setup_code(trust_grant_hash) as (_tx, ok):
+    with pg_helper_env["service"].read.setup_code(trust_grant_hash, "10.1.2.3") as (_tx, ok):
         assert ok is True
 
     # Under multiuser_login, trusted token is refused

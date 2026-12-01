@@ -1266,7 +1266,7 @@ def _caller_read(st, who, consistency: str):
                 raise PermissionDenied("the caller's service account token is not valid")
             yield tx
     else:
-        with st.read.setup_code(proof, consistency=consistency) as (tx, ok):
+        with st.read.setup_code(proof, who.ip or "", consistency=consistency) as (tx, ok):
             if not ok:
                 raise PermissionDenied("the caller's setup code grant is not valid")
             yield tx

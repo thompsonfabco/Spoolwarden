@@ -540,7 +540,7 @@
     <function schema="auth" name="second_factor_required" args="text"                                                   owner="sw_ctx" execute="sw_ctx sw_api sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="begin_user"            args="bytea"                                                   owner="sw_ctx" execute="sw_service_r sw_service_w sw_web_r sw_helper_r sw_helper_w"/>
     <function schema="ctx"  name="begin_service_account" args="bytea, inet"                                             owner="sw_ctx" execute="sw_service_r sw_service_w"/>
-    <function schema="ctx"  name="begin_setup_code"      args="bytea"                                                   owner="sw_ctx" execute="sw_service_r sw_service_w"/>
+    <function schema="ctx"  name="begin_setup_code"      args="bytea, text"                                             owner="sw_ctx" execute="sw_service_r sw_service_w"/>
     <function schema="ctx"  name="begin_device"          args="text"                                                    owner="sw_ctx" execute="sw_service_r sw_service_w"/>
     <function schema="ctx"  name="begin_task"            args="text"                                                    owner="sw_ctx" execute="sw_service_r sw_service_w sw_helper_r sw_helper_w"/>
 

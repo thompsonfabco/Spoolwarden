@@ -130,7 +130,7 @@ def _world(pg_role_conn) -> dict:
         else:
             ctxs[key] = _capture(svc_r, "SELECT user_id FROM ctx.begin_user(%s)", (tok,))
     ctxs["device"] = _capture(svc_r, "SELECT ctx.begin_device(%s)", ("station_role",))
-    ctxs["setup_code_admin"] = _capture(svc_r, "SELECT ctx.begin_setup_code(%s)", (grant,))
+    ctxs["setup_code_admin"] = _capture(svc_r, "SELECT ctx.begin_setup_code(%s, 'hub')", (grant,))
     ctxs["task"] = _capture(svc_r, "SELECT ctx.begin_task(%s)", ("siem",))
     return {"owner": owner, "ctxs": ctxs}
 

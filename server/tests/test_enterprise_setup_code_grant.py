@@ -50,7 +50,7 @@ class _FakeStore:
                 return store.pub
 
             @contextmanager
-            def setup_code(self, grant_hash, *, consistency="fresh"):
+            def setup_code(self, grant_hash, client, *, consistency="fresh"):
                 store.opened.append(("read", "setup_code", bytes(grant_hash)))
                 tx = SimpleNamespace(kind="setup_code", read_only=True)
                 store.txs.append(tx)
@@ -68,7 +68,7 @@ class _FakeStore:
 
         class _Write:
             @contextmanager
-            def setup_code(self, grant_hash):
+            def setup_code(self, grant_hash, client):
                 store.opened.append(("write", "setup_code", bytes(grant_hash)))
                 if bytes(grant_hash) not in store.valid:
                     raise PermissionDenied("setup code grant rejected by ctx.begin_setup_code")
@@ -590,10 +590,13 @@ def test_sessions_revoke_with_tx_uses_only_that_tx(env):
 # ---------------------------------------------------------------- against PostgreSQL
 
 
+CLIENT = "127.0.0.1"           # the client key the grants below are issued to
+
+
 def _issue(pg_store, ref: str, *, admin_level: bool = True, ttl_s: int = 60) -> None:
     from filament_kit.enterprise.store import repos
     with pg_store["helper"].write.helper() as tx:
-        repos.sessions.code_grant_issue(tx, ref_hash=_hash(ref), client="127.0.0.1", admin_level=admin_level,
+        repos.sessions.code_grant_issue(tx, ref_hash=_hash(ref), client=CLIENT, admin_level=admin_level,
                                         ttl_s=ttl_s)
 
 
@@ -605,22 +608,28 @@ def test_pg_grant_opens_setup_code_context_and_expires(pg_store):
         tx.cur.execute("SELECT ctx.kind(), ctx.is_admin()")
         return tuple(tx.cur.fetchone())
 
-    assert setup_page.run_under_setup_code_grant(ref, probe, write=False) == ("setup_code", True)
+    assert setup_page.run_under_setup_code_grant(ref, probe, write=False, client=CLIENT) == ("setup_code", True)
+    # the grant opens only for the client it was issued to
+    with pytest.raises(setup_page.GrantRefused):
+        setup_page.run_under_setup_code_grant(ref, probe, write=False, client="10.9.9.9")
+    with pytest.raises(setup_page.GrantRefused):
+        setup_page.run_under_setup_code_grant(ref, lambda tx: None, client="10.9.9.9")
     # a code-authorised write really runs under the setup_code context: api.session_revoke admits it as admin
     assert setup_page.run_under_setup_code_grant(
-        ref, lambda tx: sessions.revoke_session("ses_none000000000000", tx=tx)) is False
+        ref, lambda tx: sessions.revoke_session("ses_none000000000000", tx=tx), client=CLIENT) is False
     time.sleep(1.5)
     with pytest.raises(setup_page.GrantRefused):
-        setup_page.run_under_setup_code_grant(ref, probe, write=False)
+        setup_page.run_under_setup_code_grant(ref, probe, write=False, client=CLIENT)
     with pytest.raises(setup_page.GrantRefused):
-        setup_page.run_under_setup_code_grant(ref, lambda tx: None)
+        setup_page.run_under_setup_code_grant(ref, lambda tx: None, client=CLIENT)
 
 
 def test_pg_unknown_grant_and_non_admin_grant(pg_store):
     with pytest.raises(setup_page.GrantRefused):
-        setup_page.run_under_setup_code_grant("gr_never_issued_" + "b" * 30, lambda tx: None)
+        setup_page.run_under_setup_code_grant("gr_never_issued_" + "b" * 30, lambda tx: None, client=CLIENT)
     ref = "gr_pg_noadmin_" + "c" * 32
     _issue(pg_store, ref, admin_level=False)
     # the grant opens, but a non-administrator setup-code context may not revoke sessions: refused in the database
     with pytest.raises(PermissionDenied):
-        setup_page.run_under_setup_code_grant(ref, lambda tx: sessions.revoke_session("ses_none000000000000", tx=tx))
+        setup_page.run_under_setup_code_grant(ref, lambda tx: sessions.revoke_session("ses_none000000000000", tx=tx),
+                                              client=CLIENT)

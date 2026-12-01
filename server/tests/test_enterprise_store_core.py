@@ -674,7 +674,7 @@ def test_read_and_write_handles_contexts_and_refusals() -> None:
         if "ctx.begin_service_account" in sql_text:
             return [("sa_0123456789abcdef", "operator")] if params == (tok, "10.0.0.1") else []
         if "ctx.begin_setup_code" in sql_text:
-            return [(params == (tok,),)]
+            return [(params == (tok, "10.0.0.1"),)]
         if "ctx.begin_device" in sql_text:
             return [("device_reader",)] if params == ("reader_role",) else [(None,)]
         if "ctx.begin_task" in sql_text:
@@ -707,8 +707,10 @@ def test_read_and_write_handles_contexts_and_refusals() -> None:
     with r_handle.service_account(tok, "10.0.0.1") as (_tx, sa_row):
         assert sa_row is not None and sa_row.service_account_id == "sa_0123456789abcdef"
 
-    with r_handle.setup_code(tok) as (_tx, ok):
+    with r_handle.setup_code(tok, "10.0.0.1") as (_tx, ok):
         assert ok is True
+    with r_handle.setup_code(tok, "10.0.0.2") as (_tx, ok):
+        assert ok is False
 
     with r_handle.device("reader_role") as (_tx, role_id):
         assert role_id == "device_reader"
