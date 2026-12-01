@@ -898,7 +898,12 @@ class SetupPage:
         self._capture_grant(request, r)
         return r
 
-    async def _is_unlocked(self, request: Request) -> bool:
+    async def _is_unlocked(
+        self,
+        request: Request,
+        *,
+        propagate_explicit_refusal: bool = False,
+    ) -> bool:
         """True when no setup code is set, a trusted-computer cookie verifies, or X-Setup-Code verifies."""
         cfg = await anyio.to_thread.run_sync(config.load)
         ent_on = "enterprise" in modules.enabled(cfg)
@@ -918,13 +923,17 @@ class SetupPage:
             except Refused as e:
                 if e.status == 503 or e.extra.get("code") == "ent_db_unavailable":
                     raise
+                if propagate_explicit_refusal and e.status in (403, 429) and e.extra.get("field") == "code":
+                    raise
                 return False
             _UNLOCK_CODE.set(explicit.strip())
             self._capture_grant(request, r)
             return True
         if not setup_code.is_set():
             return True
-        check_body: dict = {"code": request.headers.get("x-setup-code", "")}
+        explicit_hdr = request.headers.get("x-setup-code", "")
+        has_explicit = isinstance(explicit_hdr, str) and bool(explicit_hdr.strip())
+        check_body: dict = {"code": explicit_hdr}
         token = self._trusted_token(request, check_body)
         code = check_body.get("code")
         if not isinstance(code, str) or not code.strip():
@@ -933,6 +942,14 @@ class SetupPage:
             r = await self._helper({"op": "check", "code": code.strip(), "client": self._client_key(request)})
         except Refused as e:
             if e.status == 503 or e.extra.get("code") == "ent_db_unavailable":
+                raise
+            if (
+                propagate_explicit_refusal
+                and has_explicit
+                and not token
+                and e.status in (403, 429)
+                and e.extra.get("field") == "code"
+            ):
                 raise
             if e.extra.get("trust_gone"):
                 request.state.clear_trust = True
@@ -982,6 +999,7 @@ class SetupPage:
             "source": sess.get("source") or "local",
             "role": role_id,
             "role_admin_class": bool(sess.get("role_admin_class")),
+            "kind": sess.get("kind"),
             "auth_method": sess.get("auth_method") or "local",
             "amr": list(sess.get("amr") or ()),
             "aal": int(sess.get("aal") or 1),
@@ -1183,11 +1201,16 @@ class SetupPage:
                                     from .enterprise.auth import signin
                                     return JSONResponse(signin.step_up_body(step_up), 403,
                                                         headers={"Cache-Control": "no-store"})
-                    if (user.get("role") or "").strip().lower() == "administrator" and (is_enterprise_get or (not write and request.method in ("GET", "HEAD") and path == "/setup/api/report/download")):
+                    if (
+                        (user.get("role") or "").strip().lower() == "administrator"
+                        and user.get("auth_method") == "local"
+                        and (user.get("kind") or (user.get("_session") or {}).get("kind")) == "browser"
+                        and not user.get("sealed")
+                        and not user.get("mfa_enrolled")
+                        and (is_enterprise_get or (not write and request.method in ("GET", "HEAD") and path == "/setup/api/report/download"))
+                    ):
                         explicit = (request.headers.get("x-setup-code") or "").strip()
                         if explicit:
-                            r = await self._helper({"op": "check", "code": explicit, "client": self._client_key(request)})
-                            self._capture_grant(request, r)
                             _UNLOCK_CODE.set(explicit)
                 elif multiuser and not is_auth_route and not is_state_get:
                     if not code_fallback:
@@ -1210,8 +1233,11 @@ class SetupPage:
                             _setup_code_principal, bool(getattr(request.state, "setup_code_admin_level", True))
                         )
                 else:
-                    if ent_on and is_enterprise_get and not await self._is_unlocked(request):
-                        return JSONResponse({"error": NEED_CODE, "field": "code"}, 401)
+                    if ent_on and is_enterprise_get and not await self._is_unlocked(request, propagate_explicit_refusal=True):
+                        resp = JSONResponse({"error": NEED_CODE, "field": "code"}, 401)
+                        if getattr(request.state, "clear_trust", False):
+                            self._clear_trust(resp)
+                        return resp
                     if request.method == "POST" and write:
                         token = self._trusted_token(request, body)
                         if write == "helper":
@@ -1244,7 +1270,7 @@ class SetupPage:
             except Refused as e:
                 if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
                     return JSONResponse(
-                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": e.message or _db_unavailable_banner()},
+                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
                         503,
                         headers={"Cache-Control": "no-store"},
                     )
@@ -1540,7 +1566,7 @@ class SetupPage:
         return out
 
     async def state(self, request: Request, body: dict):
-        unlocked = True if request.method == "POST" else await self._is_unlocked(request)
+        unlocked = True if request.method == "POST" else await self._is_unlocked(request, propagate_explicit_refusal=True)
         user = getattr(request.state, "enterprise_user", None)
         return await anyio.to_thread.run_sync(lambda: self._state(unlocked=unlocked, user=user))
 

@@ -11,11 +11,13 @@ browser sends none, its cookie (SetupPage.guard).
 """
 from __future__ import annotations
 
-from .. import trusted
+import anyio
+
+from .. import config, modules, trusted
 
 
 def routes(page) -> list[tuple]:
-    from ..setup_page import Refused
+    from ..setup_page import Refused, _public_policy, _toggles_from_public
 
     hw = lambda fn: page.guard(fn, write="helper")  # noqa: E731
 
@@ -26,6 +28,12 @@ def routes(page) -> list[tuple]:
         return did
 
     async def state(request, body):
+        cfg = await anyio.to_thread.run_sync(config.load)
+        if "enterprise" in modules.enabled(cfg):
+            pub = await anyio.to_thread.run_sync(_public_policy)
+            toggles = _toggles_from_public(pub) if pub is not None else {}
+            if bool(toggles.get("multiuser_login")):
+                return {"enabled": False, "trusted": False, "id": None, "name": None, "expires": None}
         token = request.cookies.get(trusted.COOKIE)
         try:
             return await page._helper({"op": "trust_status", "token": token if isinstance(token, str) else None})

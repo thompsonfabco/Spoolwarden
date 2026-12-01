@@ -1033,9 +1033,14 @@ def begin(
             )
 
         if admin_ip_denied:
-            # Mirror continue_step: run attempt reservation + dummy verification work, record delay, and emit event
-            # so neither timing nor response distinguishes an IP-denied admin from any other bad credential.
-            password_hash.dummy_verify()
+            # Mirror unknown/non-admin credential work (including password helper IPC for password or dummy Argon2id,
+            # or LDAP bind without side effects), discarding any success and never minting a session or clearing
+            # attempts, then record delay and emit event.
+            dummy_fn = getattr(provider, "verify_ip_denied_dummy", None)
+            if callable(dummy_fn):
+                dummy_fn(pend, proof_or_init, pol, client)
+            else:
+                password_hash.dummy_verify()
             with st.write.task("signin") as tx:
                 _record_admin_delay(tx, delay_key, admin_delay_s)
                 pending_mod.take(tx, pend.ref)
@@ -1570,7 +1575,11 @@ def continue_step(
 
         if ip_denied:
             # exactly a wrong secret's answer: the same verification work, the failure recorded, the pending kept
-            password_hash.dummy_verify()
+            dummy_fn = getattr(provider, "verify_ip_denied_dummy", None)
+            if callable(dummy_fn):
+                dummy_fn(pend, proof, pol, client)
+            else:
+                password_hash.dummy_verify()
             with st.write.task("signin") as tx:
                 _record_admin_delay(tx, delay_key, admin_delay_s)
                 fails = pending_mod.record_fail(tx, pend.ref)

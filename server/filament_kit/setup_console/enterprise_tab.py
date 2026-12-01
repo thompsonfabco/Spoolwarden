@@ -659,6 +659,7 @@ def routes(page) -> list[tuple]:
                         elif isinstance(val, str):
                             sec[key] = ""
         counts = {"users": 0, "roles": 0, "sessions": 0}
+        counts_locked = False
         cert_summary = None
         if not demo.is_on():
             try:
@@ -670,13 +671,18 @@ def routes(page) -> list[tuple]:
                 }
                 if toggles.get("cert_management"):
                     cert_summary = st.get("cert_info") or {"configured": False}
-            except Refused:
+            except Refused as e:
+                explicit = (request.headers.get("x-setup-code") or "").strip()
+                if explicit and e.status in (403, 429) and e.extra.get("field") == "code":
+                    raise
+                if e.extra.get("field") == "code":
+                    counts_locked = True
                 if toggles.get("cert_management"):
                     cert_summary = {"configured": False}
         elif toggles.get("cert_management"):
             cert_summary = {"configured": False, "demo": True}
         database = await anyio.to_thread.run_sync(_db_panel_summary)
-        return {
+        out = {
             "enabled": "enterprise" in on,
             "toggles": toggles,
             "policy": pol,
@@ -685,6 +691,9 @@ def routes(page) -> list[tuple]:
             "rbac": _rbac_schema(),
             "database": database,
         }
+        if counts_locked:
+            out["counts_locked"] = True
+        return out
 
     async def set_toggles(request, body):
         demo.stop()
@@ -990,9 +999,18 @@ def routes(page) -> list[tuple]:
         # the code's grant transaction (service role under the setup-code context), or for a signed-in caller the
         # service role under its own session (RLS): never the helper's role
         tok = request.cookies.get(SESSION_COOKIE) or ""
-        sess_list = await page.code_tx(
-            request, lambda tx: sessions.list_sessions(tx=tx, session_token=tok), write=False
-        )
+        try:
+            sess_list = await page.code_tx(
+                request, lambda tx: sessions.list_sessions(tx=tx, session_token=tok), write=False
+            )
+        except Exception as exc:
+            from ..enterprise.store import break_glass
+            from ..setup_page import _db_unavailable_banner, _is_store_unavailable
+            if break_glass.is_active() and (
+                _is_store_unavailable(exc) or (isinstance(exc, Refused) and exc.status == 401)
+            ):
+                raise Refused(503, _db_unavailable_banner(), code="ent_db_unavailable") from exc
+            raise
         return {"sessions": sess_list}
 
     async def sessions_revoke(request, body):
@@ -1402,7 +1420,13 @@ def routes(page) -> list[tuple]:
             toggles = pol.get("toggles") if isinstance(pol.get("toggles"), dict) else {}
             acme_cfg = dict(pol.get("acme") or {})
             acme_out = {**acme_cfg, "enabled": bool(toggles.get("acme_enabled", False))}
-            return {"cert": None, "ca_installed": False, "acme": acme_out, "db_unavailable": True, "break_glass": True}
+            cert_info = None
+            try:
+                r = await page._helper({"op": "cert_info"})
+                cert_info = r.get("cert")
+            except Refused:
+                pass
+            return {"cert": cert_info, "ca_installed": False, "acme": acme_out, "db_unavailable": True, "break_glass": True}
 
     async def certs_renew(request, body):
         demo.stop()

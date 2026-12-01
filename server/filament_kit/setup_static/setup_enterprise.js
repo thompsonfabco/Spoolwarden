@@ -629,7 +629,8 @@ function entOverviewPanel(data, out) {
   out.replaceChildren(
     h("section", { class: "card" },
       h("h2", {}, SW.t("ent_overview_title")),
-      h("p", { class: "muted" }, SW.t("ent_overview_desc"))),
+      h("p", { class: "muted" }, SW.t("ent_overview_desc")),
+      data.counts_locked ? lockNote("lock_hidden_note") : null),
     entDatabaseCard(data.database),
     h("section", { class: "card" },
       h("h2", {}, SW.t("ent_toggles_title")),
@@ -1423,13 +1424,30 @@ function enterpriseTab() {
     ],
   });
   const body = h("div", { class: "ent__panel" });
+  let lockedOut = false;
+
+  const runRead = (read, show) => later(
+    readRegion(body, "enterprise", read, (d) => {
+      if (d && d.counts_locked) lockedOut = true;
+      return show(d);
+    }).catch((e) => {
+      if (e && e.locked) {
+        lockedOut = true;
+        SW.setLock("locked");
+        body.replaceChildren(lockNote("lock_hidden_note"));
+        return;
+      }
+      throw e;
+    }),
+  );
 
   const loadSubTab = () => {
+    lockedOut = false;
     if (entSubTab === "overview") {
-      return later(readRegion(body, "enterprise", () => api("enterprise/overview"), (d) => entOverviewPanel(d, body)));
+      return runRead(() => api("enterprise/overview"), (d) => entOverviewPanel(d, body));
     }
     if (entSubTab === "users") {
-      return later(readRegion(body, "enterprise", async () => {
+      return runRead(async () => {
         const [u, r, sa] = await Promise.all([
           api("enterprise/users"),
           api("enterprise/roles"),
@@ -1442,32 +1460,44 @@ function enterpriseTab() {
           sections: r.sections || {},
           service_accounts: sa.accounts || sa.service_accounts || [],
         };
-      }, (d) => entUsersPanel(d, body)));
+      }, (d) => entUsersPanel(d, body));
     }
     if (entSubTab === "sso") {
-      return later(readRegion(body, "enterprise", () => api("enterprise/sso"), (d) => entSsoPanel(d, body)));
+      return runRead(() => api("enterprise/sso"), (d) => entSsoPanel(d, body));
     }
     if (entSubTab === "certs") {
-      return later(readRegion(body, "enterprise", async () => {
+      return runRead(async () => {
         const [c, net] = await Promise.all([
           api("enterprise/certs"),
           api("enterprise/network").catch(() => ({})),
         ]);
         return { ...c, network: c.network || net.network || net };
-      }, (d) => entCertsPanel(d, body)));
+      }, (d) => entCertsPanel(d, body));
     }
     const qs = new URLSearchParams();
     if (entActFilters.category) qs.set("category", entActFilters.category);
     if (entActFilters.user) qs.set("user", entActFilters.user);
     const path = "enterprise/activity" + (qs.toString() ? "?" + qs.toString() : "");
-    return later(readRegion(body, "enterprise", async () => {
+    return runRead(async () => {
       const [act, siem] = await Promise.all([
         api(path),
         api("enterprise/siem").catch(() => ({})),
       ]);
       return { ...act, siem: act.siem || siem.siem || siem };
-    }, (d) => entActivityPanel(d, body, loadSubTab)));
+    }, (d) => entActivityPanel(d, body, loadSubTab));
   };
+
+  const onLock = () => {
+    if (!body.isConnected) {
+      document.removeEventListener("sw:lock", onLock);
+      return;
+    }
+    if (lockedOut && SW.lock && SW.lock.state !== "locked") {
+      lockedOut = false;
+      loadSubTab();
+    }
+  };
+  document.addEventListener("sw:lock", onLock);
 
   nav.addEventListener("change", (e) => {
     if (e.target && e.target.name === "ent-subtab") {

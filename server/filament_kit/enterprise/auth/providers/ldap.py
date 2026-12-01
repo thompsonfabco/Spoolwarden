@@ -247,6 +247,28 @@ class LdapProvider:
             held_reservations=tuple(dn_held),
         )
 
+    def verify_ip_denied_dummy(
+        self,
+        pending: PendingSignIn,
+        proof: dict[str, Any],
+        policy: dict[str, Any],
+        client: ClientContext,
+    ) -> None:
+        _ = pending, client
+        from ... import ldap_auth
+
+        try:
+            bind_pw, ca_pem = ldap_auth.get_ldap_secrets()
+            ldap_auth.authenticate_ldap(
+                str((proof or {}).get("username") or "").strip(),
+                str((proof or {}).get("password") or ""),
+                (policy or {}).get("ldap") or {},
+                bind_pw=bind_pw,
+                ca_pem=ca_pem,
+            )
+        except Exception:
+            pass
+
     def enrol_begin(
         self,
         account: AccountRef,

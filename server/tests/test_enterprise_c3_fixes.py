@@ -1,8 +1,11 @@
 """Regression tests for C3 enterprise hardening fixes (RH-001..RH-010, RH-017)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import os
 from pathlib import Path
+import sys
+import time
 
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -10,7 +13,7 @@ from starlette.testclient import TestClient
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, config, events, pairing, setup_code, setup_helper, setup_page, trusted
+from filament_kit import backup, config, events, pairing, report, setup_code, setup_helper, setup_page, trusted
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.store import break_glass, errors as store_errors, network_lkg
@@ -492,3 +495,411 @@ def test_rh010_pg_event_store_read_stops_at_read_rows_max(enterprise_env, monkey
     assert res_since["events"] == []
     assert res_since["next"] <= events.READ_ROWS_MAX
     assert scanned_rows[-1] == events.READ_ROWS_MAX
+
+
+# ---------------------------------------------------------------- RI-001
+
+
+def test_ri001_federated_and_client_admin_overview_and_sealed_code_not_burned(enterprise_env, pg_role_conn):
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    enterprise_seal.enrol_totp(boss["id"])
+    _multiuser(
+        mfa_require_admins=False,
+        mfa_require_all_local=False,
+        setup_code_fallback=False,
+        admins_local_only=False,
+    )
+    _, client = _make_page_and_client()
+    report.collect(cfg={"modules": {}}, journal_fn=lambda u, n: [])
+
+    for auth_method in ("oidc", "ldap"):
+        fed = users.create_user(f"fed_{auth_method}", "administrator", source=auth_method, external_id=f"ext_{auth_method}")
+        _signed_in(client, fed, kind="browser", auth_method=auth_method, seal=False)
+        for ep in ("overview", "sso", "siem", "network", "activity", "sessions"):
+            r = client.get(f"/setup/api/enterprise/{ep}", headers={"X-Setup-Code": CODE})
+            assert r.status_code == 200, (auth_method, ep, r.text)
+
+    _signed_in(client, boss, kind="client", auth_method="local", mfa_satisfied=True, seal=False)
+    for ep in ("overview", "sso", "siem", "network", "activity", "sessions"):
+        r = client.get(f"/setup/api/enterprise/{ep}", headers={"X-Setup-Code": CODE})
+        assert r.status_code == 200, ("client", ep, r.text)
+
+    with pg_role_conn("helper_w") as conn:
+        grants_before = conn.execute("SELECT count(*) FROM auth.code_grant").fetchone()[0]
+    with pg_role_conn("sw_owner") as conn:
+        used_before = conn.execute(
+            "SELECT count(*) FROM audit.event WHERE kind = 'auth.setup_code_used'"
+        ).fetchone()[0]
+
+    _signed_in(client, boss, kind="browser", auth_method="local", mfa_satisfied=True, seal=True)
+    for code_hdr in (CODE, "00000000"):
+        for ep in ("users", "sso"):
+            r = client.get(f"/setup/api/enterprise/{ep}", headers={"X-Setup-Code": code_hdr})
+            assert r.status_code == 200, (code_hdr, ep, r.text)
+        r_rep = client.get("/setup/api/report/download", headers={"X-Setup-Code": code_hdr})
+        assert r_rep.status_code == 200, (code_hdr, "report/download", r_rep.text)
+
+    with pg_role_conn("helper_w") as conn:
+        grants_after = conn.execute("SELECT count(*) FROM auth.code_grant").fetchone()[0]
+    with pg_role_conn("sw_owner") as conn:
+        used_after = conn.execute(
+            "SELECT count(*) FROM audit.event WHERE kind = 'auth.setup_code_used'"
+        ).fetchone()[0]
+    assert grants_after == grants_before
+    assert used_after == used_before
+
+    boss_nomfa = users.create_user("boss_nomfa", "administrator", password=ADMIN_PW)
+    _signed_in(client, boss_nomfa, kind="browser", auth_method="local", seal=False)
+    r_rc6 = client.get("/setup/api/enterprise/users", headers={"X-Setup-Code": CODE})
+    assert r_rc6.status_code == 200, r_rc6.text
+    with pg_role_conn("sw_owner") as conn:
+        used_rc6 = conn.execute(
+            "SELECT count(*) FROM audit.event WHERE kind = 'auth.setup_code_used'"
+        ).fetchone()[0]
+    assert used_rc6 - used_before == 1
+
+
+# ---------------------------------------------------------------- RI-002
+
+
+@pytest.mark.parametrize("mode", ["non_multiuser", "break_glass"])
+def test_ri002_state_and_users_wrong_code_propagate_403_and_429(enterprise_env, mode):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    if mode == "break_glass":
+        _multiuser()
+        break_glass.set_login_off(reason="locked out", actor="pytest")
+    else:
+        pol = policy.load_policy()
+        pol["toggles"]["multiuser_login"] = False
+        policy.save_policy(pol)
+
+    _, client = _make_page_and_client()
+    r_state_none = client.get("/setup/api/state")
+    assert r_state_none.status_code == 200, r_state_none.text
+    assert r_state_none.json().get("printers_redacted") is True, r_state_none.json()
+
+    r_state_ok = client.get("/setup/api/state", headers={"X-Setup-Code": CODE})
+    assert r_state_ok.status_code == 200, r_state_ok.text
+    assert r_state_ok.json().get("printers_redacted") is False, r_state_ok.json()
+
+    r_state_bad = client.get("/setup/api/state", headers={"X-Setup-Code": "00000000"})
+    assert r_state_bad.status_code == 403, r_state_bad.text
+    assert r_state_bad.json().get("field") == "code", r_state_bad.json()
+    assert "tries_left" in r_state_bad.json(), r_state_bad.json()
+
+    seen_tries = [r_state_bad.json()["tries_left"]]
+    locked_out = False
+    for _ in range(10):
+        r_users = client.get("/setup/api/enterprise/users", headers={"X-Setup-Code": "00000000"})
+        if r_users.status_code == 429:
+            assert "retry_at" in r_users.json(), r_users.json()
+            locked_out = True
+            break
+        assert r_users.status_code == 403, r_users.text
+        assert "tries_left" in r_users.json(), r_users.json()
+        assert r_users.json()["tries_left"] < seen_tries[-1], (seen_tries, r_users.json())
+        seen_tries.append(r_users.json()["tries_left"])
+    assert locked_out and len(seen_tries) >= 2, seen_tries
+
+
+def test_ri002_trust_endpoint_returns_false_when_multiuser_login_enabled(enterprise_env):
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    added = trusted.add("trusted-box", "127.0.0.1")
+    assert added is not None
+    _, tok = added
+
+    _, client = _make_page_and_client()
+    _signed_in(client, boss, kind="browser", auth_method="local", seal=True)
+    r = client.get("/setup/api/trust", cookies={trusted.COOKIE: tok})
+    assert r.status_code == 200, r.text
+    assert r.json()["trusted"] is False, r.json()
+
+
+def test_ri002_unsealed_rc6_overview_without_and_with_wrong_code(enterprise_env):
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser(
+        mfa_require_admins=False,
+        mfa_require_all_local=False,
+        setup_code_fallback=False,
+    )
+    _, client = _make_page_and_client()
+    _signed_in(client, boss, kind="browser", auth_method="local", seal=False)
+
+    r_no_code = client.get("/setup/api/enterprise/overview")
+    assert r_no_code.status_code == 200, r_no_code.text
+    assert r_no_code.json().get("counts_locked") is True, r_no_code.json()
+
+    r_bad = client.get("/setup/api/enterprise/overview", headers={"X-Setup-Code": "00000000"})
+    assert r_bad.status_code == 403, r_bad.text
+    assert "tries_left" in r_bad.json(), r_bad.json()
+
+
+# ---------------------------------------------------------------- RI-003
+
+
+def test_ri003_2fa_enrolled_unsealed_local_admin_with_code_gets_401_even_when_mfa_off(enterprise_env):
+    boss = users.create_user("boss", "administrator", password=ADMIN_PW)
+    enterprise_seal.enrol_totp(boss["id"])
+    _multiuser(
+        mfa_require_admins=False,
+        mfa_require_all_local=False,
+        setup_code_fallback=False,
+    )
+    tok, _ = enterprise_seal.mint_test_session(
+        users.get_user(boss["id"]), kind="browser", auth_method="local", mfa_satisfied=True, seal=False
+    )
+    r = _call("enterprise_get", tok, code=CODE)
+    assert r.get("ok") is False and r["status"] == 401, r
+
+
+# ---------------------------------------------------------------- RI-004
+
+
+def test_ri004_since_at_subsecond_precision_and_newest_wait_returns_promptly(enterprise_env, monkeypatch):
+    from filament_kit.enterprise.store import get as get_store
+    from filament_kit.enterprise.store.repos import events as events_repo
+
+    monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda _st: get_store("helper").write.helper()))
+    with get_store("helper").write.helper() as tx:
+        h0 = events_repo.append_via_api(
+            tx,
+            at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc),
+            kind="hub.started",
+            severity="info",
+            subject=("hub", "h0", "Hub"),
+            actor=("hub", "test", "Test"),
+            data={"version": "1.0.0"},
+        )
+        h1 = events_repo.append_via_api(
+            tx,
+            at=datetime(2026, 12, 1, 10, 0, 0, 200000, tzinfo=timezone.utc),
+            kind="hub.started",
+            severity="info",
+            subject=("hub", "h1", "Hub"),
+            actor=("hub", "test", "Test"),
+            data={"version": "1.0.1"},
+        )
+        h2 = events_repo.append_via_api(
+            tx,
+            at=datetime(2026, 12, 1, 10, 0, 1, tzinfo=timezone.utc),
+            kind="hub.started",
+            severity="info",
+            subject=("hub", "h2", "Hub"),
+            actor=("hub", "test", "Test"),
+            data={"version": "1.0.2"},
+        )
+
+    st = events.PgEventStore()
+    r1 = st.read(since_at="2026-12-01T10:00:00Z", limit=10)
+    ids1 = {e["id"] for e in r1["events"]}
+    assert h1 in ids1 and h2 in ids1, ids1
+
+    r2 = st.read(since_at="2026-12-01T10:00:00.500000Z", limit=10)
+    ids2 = {e["id"] for e in r2["events"]}
+    assert h0 not in ids2 and h1 not in ids2 and h2 in ids2, ids2
+
+    total = events.READ_ROWS_MAX + 50
+    st.write_many([
+        {
+            "kind": "hub.started",
+            "subject": {"type": "hub", "id": f"n{i}"},
+            "actor": {"type": "hub", "id": "test"},
+            "data": {"version": f"2.0.{i}"},
+        }
+        for i in range(total)
+    ])
+    top = st.last_id()
+    t0 = time.monotonic()
+    r_wait = st.read(kinds=("nonmatch",), newest=5, wait=1.5)
+    elapsed = time.monotonic() - t0
+    assert r_wait["events"] == []
+    assert r_wait["next"] == top
+    assert elapsed < 0.8, elapsed
+
+
+# ---------------------------------------------------------------- RI-005
+
+
+def test_ri005_signin_begin_off_allowlist_invokes_helper_factor_verify(enterprise_env, pg_role_conn, monkeypatch):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    pol = policy.load_policy()
+    pol["network"]["admin_allowlist"] = ["10.0.0.0/8"]
+    policy.save_policy(pol)
+
+    calls: list[tuple[str, dict]] = []
+    real_call = helper_client.call
+
+    def _spy_call(op: str, *args, **kwargs):
+        req = dict(args[0]) if args and isinstance(args[0], dict) else {}
+        calls.append((op, req))
+        return real_call(op, *args, **kwargs)
+
+    monkeypatch.setattr(helper_client, "call", _spy_call)
+
+    ctx = signin.ClientContext(kind="browser", surface="hub", client_type="browser", client_ip="192.0.2.99")
+    out_unk = signin.begin("password", {"username": "nobody_ri5", "password": ADMIN_PW}, ctx)
+    unk_calls = list(calls)
+    calls.clear()
+
+    with pg_role_conn("sw_owner") as conn:
+        helper_attempts_before = conn.execute("SELECT count(*) FROM identity.helper_attempt").fetchone()[0]
+        signin_proofs_before = conn.execute("SELECT count(*) FROM auth.signin_proof").fetchone()[0]
+
+    out_adm = signin.begin("password", {"username": "boss", "password": ADMIN_PW}, ctx)
+    adm_ok_calls = list(calls)
+    calls.clear()
+    out_adm_bad = signin.begin("password", {"username": "boss", "password": "wrong-password"}, ctx)
+    adm_bad_calls = list(calls)
+
+    assert out_unk.http_status == 401 and out_unk.error_code == "invalid_credentials"
+    assert out_adm.http_status == 401 and out_adm.error_code == "invalid_credentials"
+    assert out_adm_bad.http_status == 401 and out_adm_bad.error_code == "invalid_credentials"
+    assert any(op == "enterprise_factor_verify" for op, _ in unk_calls)
+    for label, call_list in (("admin_ok", adm_ok_calls), ("admin_bad", adm_bad_calls)):
+        verify_reqs = [req for op, req in call_list if op == "enterprise_factor_verify"]
+        assert verify_reqs, (label, call_list)
+        for req in verify_reqs:
+            assert "user_id" not in req, (label, req)
+            assert req.get("username") == "__admin_ip_denied_dummy__", (label, req)
+
+    with pg_role_conn("sw_owner") as conn:
+        helper_attempts_after = conn.execute("SELECT count(*) FROM identity.helper_attempt").fetchone()[0]
+        signin_proofs_after = conn.execute("SELECT count(*) FROM auth.signin_proof").fetchone()[0]
+    assert helper_attempts_after == helper_attempts_before
+    assert signin_proofs_after == signin_proofs_before
+
+    from filament_kit.enterprise import ldap_auth
+
+    pol = policy.load_policy()
+    pol["toggles"].update({"ldap_sso": True, "admins_local_only": False})
+    pol["ldap"] = {"url": "ldaps://ldap.example.test:636"}
+    policy.save_policy(pol)
+    users.create_user("fed_ldap", "administrator", source="ldap", external_id="ext_ldap")
+
+    monkeypatch.setattr(ldap_auth, "get_ldap_secrets", lambda: ("", ""))
+    monkeypatch.setattr(ldap_auth, "resolve_subject", lambda *a, **kw: None)
+
+    ldap_calls: list[str] = []
+
+    def _spy_ldap_auth(*args, **kwargs):
+        ldap_calls.append(args[0])
+        if args[0] != "fed_ldap":
+            raise ldap_auth.LdapError("Invalid username or password")
+        return {
+            "issuer": "ldaps://ldap.example.test:636",
+            "subject": "ext_ldap",
+            "username": "fed_ldap",
+            "display_name": "Fed LDAP",
+            "email": "",
+            "groups": [],
+        }
+
+    monkeypatch.setattr(ldap_auth, "authenticate_ldap", _spy_ldap_auth)
+    with pg_role_conn("sw_owner") as conn:
+        display_before = conn.execute(
+            "SELECT display_name FROM identity.app_user WHERE username = %s",
+            ("fed_ldap",),
+        ).fetchone()[0]
+        attempts_before = conn.execute("SELECT count(*) FROM auth.attempt WHERE key LIKE 'dn:%'").fetchone()[0]
+
+    out_ldap_unk = signin.begin("ldap", {"username": "nobody_ldap_ri5", "password": "wrong-password"}, ctx)
+    assert out_ldap_unk.http_status == 401 and out_ldap_unk.error_code == "invalid_credentials"
+
+    out_ldap = signin.begin("ldap", {"username": "fed_ldap", "password": "wrong-password"}, ctx)
+    assert out_ldap.http_status == 401 and out_ldap.error_code == "invalid_credentials"
+    assert len(ldap_calls) == 2, ldap_calls
+
+    with pg_role_conn("sw_owner") as conn:
+        display_after = conn.execute(
+            "SELECT display_name FROM identity.app_user WHERE username = %s",
+            ("fed_ldap",),
+        ).fetchone()[0]
+        attempts_after = conn.execute("SELECT count(*) FROM auth.attempt WHERE key LIKE 'dn:%'").fetchone()[0]
+    assert display_after == display_before
+    assert attempts_after == attempts_before
+
+
+# ---------------------------------------------------------------- RI-006
+
+
+def test_ri006_pg_event_store_read_prefix_kind_stops_at_read_rows_max(enterprise_env, monkeypatch):
+    from filament_kit.enterprise.store import get as get_store
+
+    monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda _st: get_store("helper").write.helper()))
+    st = events.PgEventStore()
+    total = events.READ_ROWS_MAX + 50
+    st.write_many([
+        {
+            "kind": "hub.started",
+            "subject": {"type": "hub", "id": f"p{i}"},
+            "actor": {"type": "hub", "id": "test"},
+            "data": {"version": f"3.0.{i}"},
+        }
+        for i in range(total)
+    ])
+
+    scanned_rows: list[int] = []
+    real_events_after = st._events_after
+
+    def _spy_events_after(*args, **kwargs):
+        scanned_rows.append(kwargs.get("rows"))
+        return real_events_after(*args, **kwargs)
+
+    monkeypatch.setattr(st, "_events_after", _spy_events_after)
+
+    res = st.read(kinds=("backup.",), limit=5)
+    assert res["events"] == []
+    assert res["next"] <= events.READ_ROWS_MAX
+    assert scanned_rows == [events.READ_ROWS_MAX]
+
+    t0 = time.monotonic()
+    res_wait = st.read(kinds=("backup.",), limit=5, wait=1.5)
+    assert time.monotonic() - t0 < 1.0
+    assert res_wait["next"] <= events.READ_ROWS_MAX
+
+    evs = st.all_events()
+    assert len(evs) <= events.READ_ROWS_MAX
+    ids = [e["id"] for e in evs]
+    assert ids == sorted(ids)
+    assert evs[-1]["data"]["version"] == f"3.0.{total - 1}"
+
+
+# ---------------------------------------------------------------- RI-007
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="Windows TCP connect timeout on stopped pg_cluster")
+def test_ri007_real_pg_stop_break_glass_routes_and_sanitized_503(enterprise_env, pg_cluster):
+    from filament_kit.enterprise import store as store_pkg
+
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser()
+    break_glass.set_login_off(reason="pg outage", actor="pytest")
+    _, client = _make_page_and_client()
+
+    pg_cluster.stop(mode="immediate")
+    store_pkg.reset_for_tests()
+    try:
+        for ep in ("overview", "sso", "certs", "siem", "network"):
+            r = client.get(f"/setup/api/enterprise/{ep}", headers={"X-Setup-Code": CODE})
+            assert r.status_code == 200, (ep, r.text)
+            if ep == "certs":
+                assert r.json().get("cert") is not None, r.json()
+
+        r_sess = client.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
+        assert r_sess.status_code == 503, r_sess.text
+        assert ".s.PGSQL" not in r_sess.text
+
+        for ep in ("users", "roles", "service-accounts", "activity"):
+            r = client.get(f"/setup/api/enterprise/{ep}", headers={"X-Setup-Code": CODE})
+            assert r.status_code == 503, (ep, r.text)
+            assert r.json().get("message") == setup_page._db_unavailable_banner(), (ep, r.json())
+            assert ".s.PGSQL" not in r.text
+
+        for static_path in ("/setup/shared/tokens.css", "/setup/shared/strings.js"):
+            r = client.get(static_path)
+            assert r.status_code == 200, (static_path, r.status_code)
+    finally:
+        pg_cluster.start()
+        store_pkg.reset_for_tests()

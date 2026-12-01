@@ -164,6 +164,19 @@ def _iso(t) -> str | None:
     return _utc(t).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _since_dt(t) -> datetime | None:
+    """A time as a UTC datetime (preserving subseconds): from a datetime or an ISO text, None for none."""
+    from . import iso_time
+    if t is None or t == "":
+        return None
+    if isinstance(t, str):
+        parsed = iso_time.parse_utc(t)
+        if parsed is None:
+            raise EventError(f"{t!r} is not a time. Use the form 2026-11-17T04:12:09Z.") from None
+        return parsed
+    return _utc(t)
+
+
 def _month_end(path: Path) -> datetime:
     """The first moment after the month a month file is named for."""
     y, m = (int(g) for g in _MONTH.match(path.name).groups())
@@ -1418,7 +1431,7 @@ class PgEventStore:
         with self._open_feed(st, audit, consistency="fresh") as tx:
             return events_repo.oldest_id(tx)
 
-    def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None, *,
+    def _events_after(self, since: int, kinds: tuple[str, ...], since_at: datetime | str | None = None, *,
                       audit=None, first: int | None = None, last: int | None = None, match=None,
                       rows: int | None = None, stop: list[int] | None = None) -> list[dict]:
         """The events after `since` that `kinds`, `since_at` and `match` (a predicate on the event) let through, oldest
@@ -1427,12 +1440,13 @@ class PgEventStore:
         reading from 0 costs one page); a read the database cannot filter by itself asks for LIMIT_MAX rows a batch.
         Neither: every one of them. `rows=N` reads at most N rows in all; when it stops there before the end, the id it
         stopped at is put in `stop`, so the caller pages on from it."""
-        from . import audit_read
+        from . import audit_read, iso_time
         from .enterprise.store.repos import events as events_repo
 
-        sql_kinds = kinds if all(k.endswith(".") or k in event_kinds.KINDS for k in kinds) else ()
+        since_dt = _since_dt(since_at)
+        sql_kinds = kinds if all(k in event_kinds.KINDS for k in kinds) else ()
         want = first if first is not None else last
-        filtered = match is not None or bool(since_at) or (bool(kinds) and not sql_kinds)
+        filtered = match is not None or since_dt is not None or (bool(kinds) and (not sql_kinds or any(k.endswith(".") for k in kinds)))
         batch_n = min(max(int(want), 1), LIMIT_MAX) if want is not None and not filtered else LIMIT_MAX
         if rows is not None:
             batch_n = min(batch_n, max(int(rows), 1))
@@ -1464,8 +1478,10 @@ class PgEventStore:
                 visible = audit_read.filter_records(batch, audit)
                 for rec in visible:
                     ev = _record_to_event_dict(rec)
-                    if since_at and ev["at"] < since_at:
-                        continue
+                    if since_dt is not None:
+                        ev_dt = iso_time.parse_utc(ev["at"])
+                        if ev_dt is None or ev_dt < since_dt:
+                            continue
                     if kinds and not ev["kind"].startswith(kinds):
                         continue
                     if match is not None and not match(ev):
@@ -1482,8 +1498,9 @@ class PgEventStore:
             out = out[:first]
         return out
 
-    def all_events(self, since_at: datetime | str | None = None, *, audit=None) -> list[dict]:
-        return self._events_after(0, (), _iso(since_at), audit=audit)
+    def all_events(self, since_at: datetime | str | None = None, *, audit=None,
+                   rows: int | None = READ_ROWS_MAX) -> list[dict]:
+        return self._events_after(0, (), _since_dt(since_at), last=rows, audit=audit, rows=rows)
 
     def _enrich(self, evs: list[dict], audit) -> list[dict]:
         """`undo.enrich` for `evs` from what it needs and nothing more: the changes of undoable kinds from the first of
@@ -1544,7 +1561,7 @@ class PgEventStore:
         since = max(int(since or 0), 0)
         limit = min(max(int(limit or LIMIT_DEFAULT), 1), LIMIT_MAX)
         newest = None if newest in (None, "") else min(max(int(newest), 1), LIMIT_MAX)
-        at_text = _iso(since_at)
+        since_dt = _since_dt(since_at)
         if isinstance(kinds, str):
             kinds = kinds.split(",")
         prefixes = tuple(p.strip() for p in (kinds or ()) if p and p.strip())
@@ -1557,26 +1574,35 @@ class PgEventStore:
                 match = ((lambda e: EventStore._matches(e, activity, subject, actor))
                          if (activity or subject or actor) else None)
                 # a filtered read reads at most READ_ROWS_MAX rows; when it stops short, `next` is where it stopped
-                sql_kinds = prefixes if all(k.endswith(".") or k in event_kinds.KINDS for k in prefixes) else ()
-                filtered = match is not None or bool(at_text) or (bool(prefixes) and not sql_kinds)
+                sql_kinds = prefixes if all(k in event_kinds.KINDS for k in prefixes) else ()
+                filtered = (
+                    match is not None
+                    or since_dt is not None
+                    or any(k.endswith(".") for k in prefixes)
+                    or (bool(prefixes) and not sql_kinds)
+                )
                 rows = READ_ROWS_MAX if filtered else None
                 stop: list[int] = []
                 # the limit goes to the database: one more than asked shows whether more follow
                 if newest is not None:
-                    found = self._events_after(since, prefixes, at_text, audit=audit, last=newest, match=match,
-                                               rows=rows)
+                    found = self._events_after(since, prefixes, since_dt, audit=audit, last=newest, match=match,
+                                               rows=rows, stop=stop)
                 else:
-                    found = self._events_after(since, prefixes, at_text, audit=audit, first=limit + 1, match=match,
+                    found = self._events_after(since, prefixes, since_dt, audit=audit, first=limit + 1, match=match,
                                                rows=rows, stop=stop)
                 cut = newest is None and len(found) > limit
                 evs = copy.deepcopy(found if newest is not None else found[:limit])
                 if evs:
                     if activity or include_undo:
                         evs = self._enrich(evs, audit)
-                    nxt = evs[-1]["id"] if cut else (stop[0] if stop else max(evs[-1]["id"], top))
+                    nxt = evs[-1]["id"] if cut else (stop[0] if (stop and newest is None) else max(evs[-1]["id"], top))
                     return {"events": evs, "next": nxt, "oldest": self.oldest(audit=audit)}
                 if stop:
-                    return {"events": [], "next": stop[0], "oldest": self.oldest(audit=audit)}
+                    return {
+                        "events": [],
+                        "next": top if newest is not None else stop[0],
+                        "oldest": self.oldest(audit=audit),
+                    }
             left = deadline - time.monotonic()
             if left <= 0:
                 return {"events": [], "next": self.last_id(), "oldest": self.oldest(audit=audit)}

@@ -57,7 +57,7 @@ function hubError(status, data) {
   const e = new Error(data.error === "bad origin" ? SW.t("hub_bad_origin")
     : data.code === "own_account_self_service" ? SW.t("ent_own_account_self_service")
     : data.error || `HTTP ${status}`);
-  Object.assign(e, { data, status, locked: !!data.trust_gone || ((status === 403 || status === 429) && data.field === "code") });
+  Object.assign(e, { data, status, locked: !!data.trust_gone || ((status === 401 || status === 403 || status === 429) && data.field === "code") });
   return e;
 }
 

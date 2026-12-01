@@ -138,6 +138,19 @@ class PasswordProvider:
             )
         return self._verify_in_helper(account, password)
 
+    def verify_ip_denied_dummy(
+        self,
+        pending: PendingSignIn,
+        proof: dict[str, Any],
+        policy: dict[str, Any],
+        client: ClientContext,
+    ) -> None:
+        _ = proof
+        try:
+            self.verify(pending, None, {"username": "__admin_ip_denied_dummy__", "password": "dummy"}, policy, client)
+        except Exception:
+            pass
+
     def _verify_in_helper(self, account: AccountRef | None, password: str) -> FactorResult:
         """The root helper's password check, on the account the helper resolved (`None`: one it cannot verify, which
         costs the same scrypt work). It looks no account up by name; the helper's failure gate stands in front."""

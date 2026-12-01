@@ -2363,14 +2363,23 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
 
 def _builtin_admin_code_suffices(row, toggles: dict) -> bool:
     """Whether a local built-in administrator's Hub browser session, without a seal, together with the setup code the
-    helper checks in the same request, passes for the ops only the built-in administrator may do (the owner's rule):
-    only for a local built-in administrator's Hub browser session (`auth_method == "local"` and `kind == "browser"`)
-    while policy asks no second factor of administrators (`mfa_require_admins` and `mfa_require_all_local` both off).
-    The code proves presence at the Hub, the session the identity; it seals nothing and never moves `auth_time`. Once
-    policy asks a second factor of administrators, a seal is needed (or root turns the setup-code fallback on)."""
+    helper checks in the same request, passes for the ops only the built-in administrator may do (the owner's rule /
+    RC-6): only for a local built-in administrator's Hub browser session (`auth_method == "local"` and
+    `kind == "browser"`) with no enrolled second factor while policy asks no second factor of administrators
+    (`mfa_require_admins` and `mfa_require_all_local` both off). RC-6 never applies to an account that has an
+    enrolled second factor. The code proves presence at the Hub, the session the identity; it seals nothing and never
+    moves `auth_time`. Once the account has an enrolled second factor or policy asks a second factor of
+    administrators, a seal is needed (or root turns the setup-code fallback on)."""
     from .enterprise import policy
     if (row is None or row.restrictions or not _is_builtin_administrator(row.role_id)
             or row.auth_method != "local" or row.kind != "browser"):
+        return False
+    has_2fa = getattr(row, "has_second_factor", None)
+    if has_2fa is None:
+        uid = getattr(row, "user_id", None)
+        if uid and _pg_has_second_factor(uid):
+            return False
+    elif bool(has_2fa):
         return False
     defaults = policy.DEFAULTS["toggles"]
     return not any(bool(toggles.get(k, defaults[k])) for k in ("mfa_require_admins", "mfa_require_all_local"))
@@ -6116,7 +6125,8 @@ def _translate_store_error(exc: Exception) -> Refused | None:
     if isinstance(exc, mod.SchemaIncompatibleError):
         return Refused(503, str(exc) or "Enterprise database schema is incompatible", code="schema_incompatible")
     if isinstance(exc, (mod.StoreUnavailable, mod.RoleCheckError)):
-        return Refused(503, str(exc) or "Enterprise database is unavailable", code="ent_db_unavailable")
+        log.warning("setup helper: enterprise store unavailable: %s", exc)
+        return Refused(503, "database unavailable", code="ent_db_unavailable")
     if isinstance(exc, mod.PermissionDenied):
         return Refused(403, str(exc) or "not permitted", code="forbidden")
     if isinstance(exc, mod.ConstraintViolation):

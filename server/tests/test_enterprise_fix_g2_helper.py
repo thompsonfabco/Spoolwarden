@@ -150,14 +150,19 @@ def test_f002_helper_refuses_session_forged_in_kit_writable_state(tmp_path, pg_r
 
 
 def test_f002_a_session_the_kit_server_made_alone_reaches_no_root_operation():
-    """Even a session for a real administrator without a root seal (AAL-1) is not enough: only a sealed one is."""
+    """Without the setup code, a 0-2FA AAL-1 local admin session is refused 403 (code); with mfa_require_admins on, 401."""
     admin = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok, _ = enterprise_seal.mint_test_session(admin, kind="browser", auth_method="local", aal=1)
     r = setup_helper.handle({"op": "enterprise_policy_set", "enterprise_session": tok,
                              "toggles": {"activity_audit": True}, "client": "loopback"})
     assert r.get("ok") is False, r
-    assert r["status"] == 401           # F-084: nor with the code, once the fallback is off
+    assert r["status"] == 403 and r.get("field") == "code"
+    _multiuser(mfa_require_admins=True)
+    r2 = setup_helper.handle({"op": "enterprise_policy_set", "enterprise_session": tok,
+                              "toggles": {"activity_audit": True}, "client": "loopback"})
+    assert r2.get("ok") is False, r2
+    assert r2["status"] == 401
 
 
 def test_f002_an_account_the_service_user_writes_gets_no_seal(pg_role_conn):
@@ -196,6 +201,8 @@ def test_f002_a_sealed_administrator_session_reaches_root_operations():
     tok2, _ = enterprise_seal.mint_test_session(users.get_by_username("boss"), kind="browser", auth_method="local", aal=2)
     r2 = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok2, "client": "loopback"})
     assert r2.get("ok") is False and r2["status"] == 401
+    r2_code = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok2, "code": CODE, "client": "loopback"})
+    assert r2_code.get("ok") is False and r2_code["status"] == 401
     # root's MFA key stays 0600 and no legacy session_seals.xml exists
     if hasattr(__import__("os"), "geteuid"):
         assert (config.paths().etc / "root-mfa" / "mfa.key").stat().st_mode & 0o077 == 0
