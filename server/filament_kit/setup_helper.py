@@ -2151,13 +2151,29 @@ def _floor_refusal(pol: dict, key: str) -> str:
     return f"this needs a sign-in at assurance level {(pol.get('sessions') or {}).get(key, 1)} ({key})"
 
 
+def _needs_admin_function_floor(op: str, req: dict) -> bool:
+    """Whether a session's op is held to the administrator floor whether or not it names an account: every op inside
+    the recent-proof window, and every write that needs RW on an admin-class function (`enterprise.*`, `system.*`,
+    `devices.paired`). The read actions of the window's ops are no writes."""
+    from .enterprise import rbac
+    if _needs_fresh_proof(op, req):
+        return True
+    if req.get("action") in _FRESH_PROOF_READ_ACTIONS.get(op, frozenset()):
+        return False
+    if op == "job":
+        perm = _JOB_PERMISSIONS.get(req.get("name"), _ENTERPRISE_OP_PERMS["job"])
+    else:
+        perm = _ENTERPRISE_OP_PERMS.get(op)
+    return perm is not None and rbac.is_admin_permissions({perm[0]: perm[1]})
+
+
 def _manage_floor_violation(op: str, req: dict, row) -> str | None:
-    """The assurance floors of an op that acts on another account (`policy_eval.floor_ok`): the op needs RW on an
-    admin-class function (`admin_function`), and each target is a write on another account (`manage`, with the
-    target's class). None when the floors are met."""
+    """The assurance floors of a session's op (`policy_eval.floor_ok`): an op inside the window or one that needs RW
+    on an admin-class function meets `admin_function`, target or not; each account it acts on is besides a write on
+    another account (`manage`, with the target's class). None when the floors are met."""
     from .enterprise.auth import policy_eval
     roles = _target_roles(op, req)
-    if not roles:
+    if not roles and not _needs_admin_function_floor(op, req):
         return None
     pol = _pg_load_policy()
     who = _row_principal(row)
@@ -2316,12 +2332,17 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
 
 def _admin_session(tok) -> bool:
     """A live enterprise session of an active administrator that this helper sealed: what the code must come with
-    when the fallback is off. Validated once via `ctx.begin_user`; renews `session_seal.last_used_at` (F-084)."""
+    when the fallback is off. Validated once via `ctx.begin_user`; renews `session_seal.last_used_at` (F-084). Its
+    ops are the built-in administrator's, so a session below the administrator floor is refused 403."""
+    from .enterprise.auth import policy_eval
     row = _validate_helper_session(tok, renew_seal=False)
     if row is None or not row.sealed or row.restrictions:
         return False
     if not _is_builtin_administrator(row.role_id):
         return False
+    pol = _pg_load_policy()
+    if not policy_eval.floor_ok(_row_principal(row), "admin_function", pol):
+        raise Refused(403, _floor_refusal(pol, "admin_min_aal"))
     _touch_seal(row.session_id)
     _CALLER.update(
         user_id=row.user_id,
