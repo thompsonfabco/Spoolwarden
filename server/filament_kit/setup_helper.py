@@ -2357,26 +2357,43 @@ def _enterprise_requires_admin(op: str, req: dict) -> bool:
     )
 
 
-def _admin_session(tok) -> bool:
-    """A live enterprise session of an active administrator that this helper sealed: what the code must come with
-    when the fallback is off. Validated once via `ctx.begin_user`; renews `session_seal.last_used_at` (F-084). Its
-    ops are the built-in administrator's, so a session below the administrator floor is refused 403."""
+def _builtin_admin_code_suffices(row, toggles: dict) -> bool:
+    """Whether the built-in administrator's own session, without a seal, together with the setup code the helper
+    checks in the same request, passes for the ops only the built-in administrator may do (owner ruling 3, RC-6): only
+    while policy asks no second factor of administrators (`mfa_require_admins` and `mfa_require_all_local` both off).
+    The code proves presence at the Hub, the session the identity; it seals nothing and never moves `auth_time`. Once
+    policy asks a second factor of administrators, a seal is needed (or root turns the setup-code fallback on)."""
+    from .enterprise import policy
+    if row is None or row.restrictions or not _is_builtin_administrator(row.role_id):
+        return False
+    defaults = policy.DEFAULTS["toggles"]
+    return not any(bool(toggles.get(k, defaults[k])) for k in ("mfa_require_admins", "mfa_require_all_local"))
+
+
+def _admin_session(tok, toggles: dict | None = None) -> bool:
+    """A live enterprise session of an active built-in administrator that this helper sealed, or one without a seal
+    where `_builtin_admin_code_suffices`: what the code must come with when the fallback is off (the caller checks the
+    code). Validated once via `ctx.begin_user`; a seal's `last_used_at` is renewed (F-084). Its ops are the built-in
+    administrator's, so a session below the administrator floor is refused 403."""
     from .enterprise.auth import policy_eval
     row = _validate_helper_session(tok, renew_seal=False)
-    if row is None or not row.sealed or row.restrictions:
+    if row is None or row.restrictions:
         return False
     if not _is_builtin_administrator(row.role_id):
+        return False
+    if not row.sealed and not _builtin_admin_code_suffices(row, _pg_get_toggles() if toggles is None else toggles):
         return False
     pol = _pg_load_policy()
     if not policy_eval.floor_ok(_row_principal(row), "admin_function", pol):
         raise Refused(403, _floor_refusal(pol, "admin_min_aal"))
-    _touch_seal(row.session_id)
+    if row.sealed:
+        _touch_seal(row.session_id)
     _CALLER.update(
         user_id=row.user_id,
         username=row.username,
         role=row.role_id,
-        session_id=row.session_id,
-        sealed=True,
+        session_id=row.session_id if row.sealed else "",        # never from an unsealed session (F-090)
+        sealed=row.sealed,
         admin_class=row.role_admin_class,
         row=row,
     )
@@ -2749,7 +2766,7 @@ def _access(req: dict) -> None:
         # every seal, or any list of other sessions' seals (which can name every one), as session_seals_drop all:
         # under multi-user login with the fallback off the code comes with the built-in administrator's sealed session
         if multiuser and not _pg_setup_code_fallback_effective(toggles):
-            if not _admin_session(ent_tok):
+            if not _admin_session(ent_tok, toggles):
                 raise Refused(403, "dropping other sessions' seals needs the built-in administrator's session with "
                                    "the setup code")
             confirmed = True
@@ -2894,8 +2911,12 @@ def _access(req: dict) -> None:
                     )
                     if row.sealed and not code_always and _fresh_or_code(row, op, req):
                         return
-                    if not row.sealed and not fallback_allowed:
-                        # F-084: with the fallback off the code does not make an unsealed record a login
+                    if not row.sealed and not fallback_allowed and not (
+                            (not rbac_on or _enterprise_requires_admin(op, req))
+                            and _builtin_admin_code_suffices(row, toggles)):
+                        # F-084: with the fallback off the code does not make an unsealed record a login, except
+                        # the built-in administrator's on its own ops while policy asks no second factor of
+                        # administrators (RC-6): the code below is then checked as for any unsealed session
                         raise Refused(401, "this sign-in was not confirmed by the Hub: sign in again on this page")
                     # a sealed session with an op that always needs it, or (fallback on) an unsealed one: the code
                     if op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
@@ -2921,7 +2942,7 @@ def _access(req: dict) -> None:
         # break-glass ops and the ones outside the map: with the fallback off the code alone is no login; it must
         # come with an administrator's session (or the root command line does it)
         if not _pg_setup_code_fallback_effective(toggles):
-            if not _admin_session(ent_tok):
+            if not _admin_session(ent_tok, toggles):
                 raise Refused(401, "enterprise session required")
             confirmed = True
     if ent_on and op == "enterprise_ldap_sync_op" and isinstance(req.get("grant_ref"), str) and req["grant_ref"].strip():
