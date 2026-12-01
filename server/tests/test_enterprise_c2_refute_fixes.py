@@ -8,7 +8,7 @@ import enterprise_seal
 import pytest
 
 from filament_kit import backup, config, pairing, setup_code, setup_helper, setup_page, trusted
-from filament_kit.enterprise import policy, rbac, scheduler, sessions, users
+from filament_kit.enterprise import ldap_auth, policy, rbac, scheduler, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import break_glass
 
@@ -94,6 +94,8 @@ def test_rg001_break_glass_refuses_toggles_save_on_helper_and_setup_page(enterpr
     assert r_ov.status_code == 200, r_ov.text
     ov_toggles = r_ov.json()["toggles"]
     assert ov_toggles["multiuser_login"] is True and ov_toggles["rbac"] is True
+    ov_pol_toggles = r_ov.json()["policy"]["toggles"]
+    assert ov_pol_toggles["multiuser_login"] is True and ov_pol_toggles["rbac"] is True
 
     r_helper = _call(
         "enterprise_policy_set",
@@ -109,9 +111,18 @@ def test_rg001_break_glass_refuses_toggles_save_on_helper_and_setup_page(enterpr
     )
     assert r_page.status_code == 400, r_page.text
 
+    r_unrelated = client.post(
+        "/setup/api/enterprise/toggles",
+        headers=ORIGIN,
+        json={"toggles": {"siem_forwarding": True}, "code": CODE},
+    )
+    assert r_unrelated.status_code == 200, r_unrelated.text
+    assert r_unrelated.json()["toggles"]["siem_forwarding"] is True
+
     assert break_glass.clear(actor="pytest") is True
     stored = policy.load_policy(apply_break_glass=False)["toggles"]
     assert stored["multiuser_login"] is True and stored["rbac"] is True
+    assert stored["siem_forwarding"] is True
 
 
 # ---------------------------------------------------------------- RC-6 narrowing
@@ -177,37 +188,64 @@ def test_rc6_local_client_builtin_admin_with_code_is_refused_403(enterprise_env)
 
 def test_low1_delegated_enterprise_sso_rw_role_can_call_ldap_sync(enterprise_env, monkeypatch):
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    _multiuser()
+    _multiuser(ldap_sso=True)
+    pol = policy.load_policy()
+    pol["ldap"]["url"] = "ldaps://ldap.example.com"
+    policy.save_policy(pol)
+
     rbac.create_role("ssorw", "SSO RW", sections={}, functions={"enterprise.sso": rbac.RW})
     rbac.create_role("ssoro", "SSO RO", sections={}, functions={"enterprise.sso": rbac.RO})
     sam = users.create_user("sam", "ssorw", password=OPS_PW)
     ron = users.create_user("ron", "ssoro", password=OPS_PW)
-
-    monkeypatch.setattr(scheduler, "ldap_sync_check", lambda pol, credential=None: {"stopped": False})
-    monkeypatch.setattr(
-        scheduler,
-        "ldap_sync_apply",
-        lambda pol, checked, confirm=False, expected_gone=None, tx=None, credential=None: {
-            "stopped": False,
-            "added": 0,
-            "updated": 0,
-            "removed": 0,
-        },
+    users.create_user(
+        "diruser",
+        "ssoro",
+        source="ldap",
+        external_id="ldap:ldap.example.com|uid=diruser,ou=people,dc=example,dc=com",
     )
 
-    page, client = _make_page_and_client()
+    enterprise_seal.enrol_totp(sam["id"])
+    enterprise_seal.enrol_totp(ron["id"])
 
-    async def _fake_code_tx(request, fn):
-        return {"ok": True, "gone": 0, "checked": 0}
+    monkeypatch.setattr(ldap_auth, "sync_user_status", lambda *a, **kw: {"active": True, "groups": []})
 
-    monkeypatch.setattr(page, "code_tx", _fake_code_tx)
+    _, client = _make_page_and_client()
 
-    r_denied = _signed_in(client, ron).post("/setup/api/enterprise/ldap/sync", headers=ORIGIN, json={})
+    r_denied = _signed_in(client, ron, mfa_satisfied=True, seal=True).post(
+        "/setup/api/enterprise/ldap/sync", headers=ORIGIN, json={}
+    )
     assert r_denied.status_code == 403, r_denied.text
 
-    r_ok = _signed_in(client, sam).post("/setup/api/enterprise/ldap/sync", headers=ORIGIN, json={})
-    assert r_ok.status_code != 403, r_ok.text
+    r_ok = _signed_in(client, sam, mfa_satisfied=True, seal=True).post(
+        "/setup/api/enterprise/ldap/sync", headers=ORIGIN, json={}
+    )
     assert r_ok.status_code == 200 and r_ok.json().get("ok") is True, r_ok.text
+    assert r_ok.json().get("checked") == 1, r_ok.json()
+
+
+def test_ldap_sync_apply_propagates_helper_refused_without_revoking_sessions(enterprise_env, monkeypatch):
+    users.create_user("boss", "administrator", password=ADMIN_PW)
+    _multiuser(ldap_sso=True)
+    u = users.create_user(
+        "ldap_u",
+        "operator",
+        source="ldap",
+        external_id="ldap:ldap.example.com|uid=ldap_u,ou=people,dc=example,dc=com",
+    )
+    tok, _ = enterprise_seal.mint_test_session(u, kind="browser", auth_method="ldap")
+    assert sessions.validate_session(tok) is not None
+
+    pol = policy.load_policy()
+
+    def _raise_refused(*_a, **_kw):
+        raise helper_client.HelperRefused(403, "step_up_required")
+
+    monkeypatch.setattr(scheduler, "_apply_changes", _raise_refused)
+
+    with pytest.raises(helper_client.HelperRefused) as exc_info:
+        scheduler.ldap_sync_apply(pol, [(u, None)])
+    assert exc_info.value.status == 403
+    assert sessions.validate_session(tok) is not None
 
 
 # ---------------------------------------------------------------- LOW #2 (_pin_summary host_files)
@@ -229,3 +267,16 @@ def test_low2_pin_summary_lists_host_files_separately_from_etc_files(enterprise_
         assert "config.json" in summary["etc_files"], summary
         assert "enterprise/database.xml" in summary["host_files"], summary
         assert "enterprise/database.xml" not in summary["etc_files"], summary
+
+    config.save({"placement": {"box_count": 2}, "modules": {"server": True, "enterprise": True}})
+    z_ent = backup.create(tmp_path / "out_ent", password="test-backup-pw-1")
+    backup.uploaded().parent.mkdir(parents=True, exist_ok=True)
+    backup.uploaded().write_bytes(z_ent.read_bytes())
+    with pytest.raises(backup.NeedsPassword):
+        backup.pin_upload()
+    m_ent, sha_ent = backup.unlock_pending("test-backup-pw-1")
+    summary_ent = setup_helper._pin_summary(m_ent, sha_ent)
+    assert "server" in summary_ent["modules"], summary_ent
+    for name in ("cert.pem", "key.pem", "setup_code"):
+        assert name in summary_ent["host_files"], (name, summary_ent)
+        assert name not in summary_ent["etc_files"], (name, summary_ent)

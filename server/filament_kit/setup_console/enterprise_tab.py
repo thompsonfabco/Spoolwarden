@@ -691,7 +691,7 @@ def routes(page) -> list[tuple]:
                 "admins_local_only",
             })
             if eff_toggles:
-                cur_toggles = (await anyio.to_thread.run_sync(policy.load_policy)).get("toggles") or {}
+                cur_toggles = (await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False))).get("toggles") or {}
                 if (
                     eff_toggles.get("rbac") is False
                     or eff_toggles.get("setup_code_fallback") is True
@@ -712,7 +712,7 @@ def routes(page) -> list[tuple]:
         if pol_arg is not None:
             req["policy"] = pol_arg
         req.update(sections_arg)
-        before = await anyio.to_thread.run_sync(policy.load_policy)
+        before = await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False))
         await _before_audit_change(before, req)
         r = await page._helper(req)
         saved_pol = r.get("policy") or {}
@@ -1554,7 +1554,7 @@ def routes(page) -> list[tuple]:
         if enabled is not None:
             req["toggles"] = {"siem_forwarding": enabled}
         from ..enterprise import siem
-        before = await anyio.to_thread.run_sync(policy.load_policy)
+        before = await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False))
         saved_pol = before
         if siem_patch or enabled is not None:
             await _before_audit_change(before, req)
@@ -1822,7 +1822,7 @@ def routes(page) -> list[tuple]:
         if enabled is not None:
             req["toggles"] = {"acme_enabled": enabled}
         from ..enterprise import siem
-        before = await anyio.to_thread.run_sync(policy.load_policy)
+        before = await anyio.to_thread.run_sync(lambda: policy.load_policy(apply_break_glass=False))
         saved_pol = before
         if acme_patch or enabled is not None:
             saved_pol = (await page._helper(req)).get("policy") or before

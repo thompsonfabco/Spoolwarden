@@ -718,6 +718,8 @@ def ldap_sync_apply(
             planned.append((user, {"user_id": str(user["id"]), "groups": list(status.get("groups") or [])}))
     try:
         results = _apply_changes(pol, [c for _u, c in planned], credential) if planned else {}
+    except helper_client.HelperRefused:
+        raise
     except Exception as exc:  # noqa: BLE001 - nothing known changed: every leaver's sessions still go below
         log.warning("LDAP sync could not apply its changes (%s)", exc)
         results = {}
