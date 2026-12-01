@@ -451,11 +451,25 @@ SET search_path = pg_catalog, pg_temp AS $$
 $$;
 
 -- The built-in administrator role at admin_min_aal, or a setup-code context with admin level (the same predicate
--- as ctx.is_admin, named for the writes that stay the built-in administrator's).
+-- as ctx.is_admin, named for the writes that stay the built-in administrator's). A service account's key context is
+-- never the built-in administrator, whatever role its row holds (ctx._is_admin_p).
 CREATE FUNCTION ctx.is_builtin_admin() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp AS $$
   SELECT ctx._is_admin_p(ctx._get())
+$$;
+
+-- Task maintenance opened by the root helper's own process (helper_w or helper_r, ops.process_role): the maintenance
+-- powers that stay root's (revoking every session, deleting markers by prefix, disabling an ownerless key). The
+-- service's maintenance task is not this.
+CREATE FUNCTION ctx.is_root_task() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+  WITH c AS (SELECT ctx._get() AS p)
+  SELECT coalesce(c.p[2] = 'task' AND c.p[7] = 'maintenance', false)
+         AND EXISTS (SELECT 1 FROM ops.process_role pr
+                      WHERE pr.process IN ('helper_w', 'helper_r') AND pr.role = session_user)
+    FROM c
 $$;
 
 CREATE FUNCTION ctx.may_manage(p_user_id text, p_fn text) RETURNS boolean
@@ -820,7 +834,8 @@ GRANT EXECUTE ON FUNCTION
   ctx.is_admin(),
   ctx.at_least(text, text),
   ctx.visible_users(text),
-  ctx.is_builtin_admin()
+  ctx.is_builtin_admin(),
+  ctx.is_root_task()
   TO sw_views, sw_api, sw_service_r, sw_service_w, sw_web_r, sw_helper_r, sw_helper_w;
 
 -- only the writers that decide per target account call it; views and policies use ctx.visible_users

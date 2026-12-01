@@ -242,8 +242,8 @@ def test_service_account_disable_follows_the_subset_rule_and_cli_keys_stay_the_b
 
 def test_a_prefix_marker_delete_is_maintenance_or_the_builtin_administrator_and_sign_in_has_its_own(pg_role_conn):
     """Before: the sign-in task could delete any markers by prefix (api.marker_delete_prefix). Now a prefix delete is
-    maintenance's or the built-in administrator's, and a sign-in lifts only one account's administrator delay on one
-    address (api.signin_admin_delay_clear)."""
+    the helper's maintenance (ctx.is_root_task) or the built-in administrator's, never the service's maintenance, and
+    a sign-in lifts only one account's administrator delay on one address (api.signin_admin_delay_clear)."""
     owner, w = _world(pg_role_conn)
     uid = w["boss2"]
     keys = [f"adm_delay:{uid}:10.0.0.1|", f"adm_delay:{uid}:10.0.0.10|", f"adm_delay:{w['peer']}:10.0.0.1|"]
@@ -274,7 +274,8 @@ def test_a_prefix_marker_delete_is_maintenance_or_the_builtin_administrator_and_
         with owner.cursor() as cur:
             cur.execute("SELECT key FROM auth.network_marker WHERE key = ANY (%s)", (keys,))
             assert {r[0] for r in cur.fetchall()} == set(keys[1:])     # the other address and account stay
-    assert in_task("maintenance", "SELECT api.marker_delete_prefix(%s)", ("adm_delay:",)) == ("", 2)
+    assert in_task("maintenance", "SELECT api.marker_delete_prefix(%s)", ("adm_delay:",))[0] == "42501"
+    assert _as(svc, w["a2"], "SELECT api.marker_delete_prefix(%s)", (f"adm_delay:{uid}:",)) == ("", 1)
 
 
 def test_attempt_clear_one_account_form_follows_may_manage(pg_role_conn):
