@@ -46,6 +46,7 @@ def _row_to_user(row: tuple[Any, ...]) -> UserRecord:
         last_login_at=row[13],
         disabled_at=row[14],
         disabled_by=str(row[15] or ""),
+        scim_managed=bool(row[16]),
     )
 
 
@@ -89,6 +90,7 @@ def _build_user_select(tx: Tx) -> tuple[Any, set[str]] | None:
         _ucol("last_login_at", "NULL::timestamptz"),
         _ucol("disabled_at", "NULL::timestamptz"),
         _ucol("disabled_by", "''"),
+        _ucol("scim_managed", "false"),
     ])
 
     base_query = sql.Composed([
@@ -226,7 +228,7 @@ def list_non_local_admins(tx: Tx) -> list[UserRecord]:
     tx.cur.execute(
         "SELECT u.id, u.username, u.display_name, u.email, u.source, u.issuer, u.subject, "
         "u.role_id, r.admin_class, u.active, u.must_change_password, u.created_at, "
-        "u.updated_at, u.last_login_at, u.disabled_at, u.disabled_by "
+        "u.updated_at, u.last_login_at, u.disabled_at, u.disabled_by, u.scim_managed "
         "FROM identity.app_user u "
         "JOIN policy.role r ON r.id = u.role_id "
         "WHERE u.active AND u.source <> 'local' AND r.admin_class "
@@ -287,7 +289,7 @@ def create_local(
     tx.cur.execute(
         "SELECT u.id, u.username, u.display_name, u.email, u.source, u.issuer, u.subject, "
         "u.role_id, r.admin_class, u.active, u.must_change_password, u.created_at, "
-        "u.updated_at, u.last_login_at, u.disabled_at, u.disabled_by "
+        "u.updated_at, u.last_login_at, u.disabled_at, u.disabled_by, u.scim_managed "
         "FROM identity.app_user u "
         "JOIN policy.role r ON r.id = u.role_id "
         "WHERE u.id = %s",
@@ -331,7 +333,7 @@ def create_external(
     tx.cur.execute(
         "SELECT u.id, u.username, u.display_name, u.email, u.source, u.issuer, u.subject, "
         "u.role_id, r.admin_class, u.active, u.must_change_password, u.created_at, "
-        "u.updated_at, u.last_login_at, u.disabled_at, u.disabled_by "
+        "u.updated_at, u.last_login_at, u.disabled_at, u.disabled_by, u.scim_managed "
         "FROM identity.app_user u "
         "JOIN policy.role r ON r.id = u.role_id "
         "WHERE u.id = %s",
@@ -400,7 +402,7 @@ def update_user(
     tx.cur.execute(
         "SELECT u.id, u.username, u.display_name, u.email, u.source, u.issuer, u.subject, "
         "u.role_id, r.admin_class, u.active, u.must_change_password, u.created_at, "
-        "u.updated_at, u.last_login_at, u.disabled_at, u.disabled_by "
+        "u.updated_at, u.last_login_at, u.disabled_at, u.disabled_by, u.scim_managed "
         "FROM identity.app_user u "
         "JOIN policy.role r ON r.id = u.role_id "
         "WHERE u.id = %s",

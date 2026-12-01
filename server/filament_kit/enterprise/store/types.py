@@ -82,6 +82,7 @@ class UserRecord:
     last_login_at: datetime | None
     disabled_at: datetime | None
     disabled_by: str
+    scim_managed: bool = False      # SCIM is the account's only role source (the directory sync leaves its role)
 
 
 @dataclass(frozen=True)

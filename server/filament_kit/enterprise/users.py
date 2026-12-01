@@ -366,6 +366,7 @@ def _record_to_dict(rec: Any, *, mfa_enrolled: bool = False, password_changed_at
         "updated_at": rec.updated_at.isoformat(timespec="seconds") if rec.updated_at else "",
         "last_login_at": rec.last_login_at.isoformat(timespec="seconds") if rec.last_login_at else "",
         "disabled_by": rec.disabled_by or "",
+        "scim_managed": bool(getattr(rec, "scim_managed", False)),
     }
 
 
