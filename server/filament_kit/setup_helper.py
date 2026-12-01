@@ -1516,7 +1516,8 @@ def _enterprise_enabled() -> bool:
     try:
         return "enterprise" in modules.enabled(config.load())
     except Exception:  # noqa: BLE001
-        return False
+        log.warning("setup helper: the settings could not be read; treating the Enterprise module as on")
+        return True
 
 
 def _is_enterprise_request() -> bool:
@@ -1529,8 +1530,7 @@ def _break_glass_active() -> bool:
         from .enterprise.store import break_glass
         return bool(break_glass.is_active())
     except Exception:  # noqa: BLE001
-        log.warning("setup helper: the settings could not be read; treating the Enterprise module as on")
-        return True
+        return False
 
 
 def _store():
