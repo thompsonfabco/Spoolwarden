@@ -448,7 +448,7 @@ def test_rf014_an_entry_without_a_stable_id_is_refused_and_dn_is_the_off_switch(
     _ldap_on()
     _directory(monkeypatch, {"entries": [_Entry(DN, {"memberOf": []})]})
     refused = _ldap_sign_in("alice")
-    assert refused.state == "REFUSED" and refused.error_code == "directory_error", refused
+    assert refused.state == "REFUSED" and refused.error_code == "invalid_credentials", refused
     pol = policy.load_policy()
     assert pol["ldap"]["id_attribute"] == "auto"
     pol["ldap"]["id_attribute"] = "dn"

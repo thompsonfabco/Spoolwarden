@@ -103,6 +103,20 @@ class LdapProvider:
             return account.source == "ldap" and account.active
         return True
 
+    def gate_entry(self, username: str, policy: dict[str, Any]) -> tuple[str, str] | None:
+        """For the login gate, before any proof: the entry the typed name finds by the service bind and the name
+        search (`ldap_auth.resolve_subject`), as `(issuer, subject)`, so every alias of one entry waits in one gate.
+        None while LDAP sign-in is off or no single entry answers."""
+        toggles = (policy or {}).get("toggles") or {}
+        ldap_cfg = (policy or {}).get("ldap") or {}
+        if not toggles.get("ldap_sso") or not str(ldap_cfg.get("url") or "").strip():
+            return None
+        from ... import ldap_auth
+
+        bind_pw, ca_pem = ldap_auth.get_ldap_secrets()
+        subject = ldap_auth.resolve_subject(username, ldap_cfg, bind_pw=bind_pw, ca_pem=ca_pem)
+        return (ldap_auth.server_identity(ldap_cfg), subject) if subject else None
+
     def begin(
         self,
         pending: PendingSignIn,
@@ -162,8 +176,10 @@ class LdapProvider:
             )
         except ldap_auth.LdapError as exc:
             msg = str(exc).lower()
-            code = "invalid_credentials" if ("invalid username or password" in msg or "required" in msg) else "directory_error"
-            raise FactorError(str(exc), code=code, reason=code, http_status=401) from exc
+            reason = "invalid_credentials" if ("invalid username or password" in msg or "required" in msg) else "directory_error"
+            # the client gets the wrong-password answer whatever the directory said (an entry without a stable id
+            # tells no name apart); `directory_error` goes into the failure event only
+            raise FactorError(str(exc), code="invalid_credentials", reason=reason, http_status=401) from exc
         for dn_key, reservation in dn_held:      # the directory took the password: no failure on that entry
             _refund_dn(dn_key, reservation)
 

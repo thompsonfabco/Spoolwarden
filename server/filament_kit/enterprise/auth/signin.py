@@ -739,6 +739,10 @@ def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = 
     name = str(username or "").strip()
     network = client.network or _client_network(client.client_ip)
     pol = _load_policy()
+    # a directory resolves the typed name to its entry before the gate: every alias of one entry waits in the gate
+    # of the account keyed on that entry's stable id, with its account-wide slow-down
+    entry = _gate_entry(name, pol) if name else None
+    entry_gate = ""
     with _store().write.task("signin") as tx:
         if pending_ref:
             pend = pending_mod.get(tx, pending_ref)
@@ -748,6 +752,7 @@ def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = 
                 found = _lookup_account(tx, user_id=pend.user_id)
                 if found is None:
                     return GatePlace()
+                entry = None
             elif name:
                 # a sign-in begun with no account takes its first factor's typed name, as a login does: the try
                 # waits in that account's gate, with its lane and an administrator's slow-down
@@ -758,6 +763,15 @@ def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = 
             found = _lookup_account(tx, username=name)
         else:
             return GatePlace()
+        if entry is not None and (found is None or found[0].source == entry[0]):
+            from ..store.repos import signin as signin_repo
+
+            by_entry = signin_repo.lookup_account_by_subject(tx, *entry)
+            if by_entry is not None:
+                found = _lookup_account(tx, user_id=by_entry["id"])
+            else:
+                found = None
+                entry_gate = f"{entry[0]}-entry:{entry[2]}"     # no account yet: its aliases still share one gate
         user_id, admin = "", False
         if found is not None:
             acct = found[0]
@@ -770,7 +784,24 @@ def gate_place(client: ClientContext, *, username: str = "", pending_ref: str = 
         if admin and lane != "proven":
             lock_max, lock_window_s = _lock_params(pol)
             slow_down_s = float(users._tarpit_s(lockout_repo.attempt_count(tx, user_id, lock_window_s), lock_max))
-    return GatePlace(name=name.lower(), network=network, lane=lane, refuse=bool(refuse), slow_down_s=slow_down_s)
+    return GatePlace(name=(entry_gate or name).lower(), network=network, lane=lane, refuse=bool(refuse),
+                     slow_down_s=slow_down_s)
+
+
+def _gate_entry(name: str, pol: dict[str, Any]) -> tuple[str, str, str] | None:
+    """The directory entry a provider resolves the typed name to before the gate (its `gate_entry`), as
+    `(source, issuer, subject)`, or None. Run outside any database transaction."""
+    for provider in registry.all_providers():
+        resolve = getattr(provider, "gate_entry", None)
+        if resolve is None:
+            continue
+        try:
+            got = resolve(name, pol)
+        except Exception:  # noqa: BLE001 - no answer: the gate keys on the typed name
+            got = None
+        if got:
+            return (provider.id, str(got[0]), str(got[1]))
+    return None
 
 
 def _reauth_aal_of(pend: PendingSignIn) -> int:
@@ -1408,6 +1439,7 @@ def continue_step(
 
             proof_username = str(proof.get("username") or "").strip() if isinstance(proof, dict) else ""
             known_reason = ""
+            ip_denied = False
             if pend.user_id:
                 found = _lookup_account(tx, user_id=pend.user_id)
                 if found is None:
@@ -1432,7 +1464,12 @@ def continue_step(
                 known_reason = _pre_proof_reason(account, proof_username, provider)
                 if account is not None and not account.active:
                     account = None
-            if account is not None:
+            if account is not None and not pend.user_id:
+                # a sign-in begun with no name: an administrator's name from outside the admin allow-list gets the
+                # wrong-secret treatment below (its try counted, the pending sign-in kept), so the next try's answer
+                # tells no administrator apart; a valid proof from outside is refused after it
+                ip_denied = bool(account.admin_class and not _ip_in_allowlist(client.client_ip, pol))
+            elif account is not None:
                 # `admins_local_only` is decided after the proof (policy_eval), so it never names an administrator
                 if account.admin_class and not _ip_in_allowlist(client.client_ip, pol):
                     pending_mod.take(tx, pend.ref)
@@ -1508,6 +1545,29 @@ def continue_step(
                         http_status=429,
                         retry_after_s=admin_delay_s,
                     )
+
+        if ip_denied:
+            # exactly a wrong secret's answer: the same verification work, the failure recorded, the pending kept
+            password_hash.dummy_verify()
+            with st.write.task("signin") as tx:
+                _record_admin_delay(tx, delay_key, admin_delay_s)
+                fails = pending_mod.record_fail(tx, pend.ref)
+                if fails is not None and fails >= pending_mod.MAX_PENDING_FAILS:
+                    pending_mod.take(tx, pend.ref)
+                _emit_tx_event(
+                    tx,
+                    provider.events.fail_kind,
+                    {"type": "hub", "id": account.username if account else "unknown"},
+                    {"type": "hub", "id": "", "name": ""},
+                    {
+                        "username": account.username if account else "",
+                        "provider": provider.id,
+                        "ip": client.client_ip,
+                        "surface": _event_surface(client),
+                        "reason": "admin_ip_denied",
+                    },
+                )
+            return SignInOutcome(state="REFUSED", error_code="invalid_credentials", http_status=401)
 
         # the answer to a reauthentication must have signed in after the request (oidc_auth.reauth_time_ok)
         reauth = _reauth_of(pend, pol) if provider.kind == Kind.FEDERATED else None
@@ -1673,10 +1733,12 @@ def continue_step(
                         "reason": "admin_ip_denied",
                     },
                 )
+                # a sign-in begun with no name decides the allow-list after the proof: a valid one is told why
+                after_proof = provider.kind == Kind.FEDERATED or not pend.user_id
                 return SignInOutcome(
                     state="REFUSED",
-                    error_code="admin_ip_denied" if provider.kind == Kind.FEDERATED else "invalid_credentials",
-                    http_status=403 if provider.kind == Kind.FEDERATED else 401,
+                    error_code="admin_ip_denied" if after_proof else "invalid_credentials",
+                    http_status=403 if after_proof else 401,
                 )
 
             first_method = pend.first_method or (

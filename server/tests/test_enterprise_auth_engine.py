@@ -1108,13 +1108,15 @@ def test_continue_step_resolves_a_proof_named_account_before_reserving_and_verif
     assert bad.state == "REFUSED"
     assert h.attempts.get("acct:usr_0000000000000021"), h.attempts
 
-    # an administrator outside the allow-list: refused before the factor is verified, and the pending is gone
+    # an administrator outside the allow-list: refused before the factor is verified, as a wrong secret is: the
+    # pending sign-in is kept, so the next try answers as any name's would
     ch2 = signin.begin("dummy_first", {"init_only": True}, _client(ip="192.0.2.50"))
     out = signin.continue_step(ch2.pending_ref, "dummy_first", {"username": "boss", "secret": "good"}, _client(ip="192.0.2.50"))
     assert (out.state, out.error_code, out.http_status) == ("REFUSED", "invalid_credentials", 401)
     assert "boss" not in verified
     again = signin.continue_step(ch2.pending_ref, "dummy_first", {"username": "boss", "secret": "good"}, _client(ip="192.0.2.50"))
-    assert again.error_code == "invalid_pending_ref"
+    assert again.error_code == "invalid_credentials"
+    assert "boss" not in verified
 
 
 def _lookup_account_return_keys(tree: ast.AST) -> set[str]:
