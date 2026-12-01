@@ -350,7 +350,7 @@ def test_w04_connector_approval_needs_the_admin_floor(enterprise_env):
     tok1, _ = enterprise_seal.mint_test_session(pairer, aal=1)
     tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
     s1, s2 = web_app._approval_session_status(tok1), web_app._approval_session_status(tok2)
-    assert (s1[0], s1[3]["aal"], s2[0], s2[3]["aal"]) == (True, 1, True, 2)
+    assert (s1[0], s2[0]) == (True, True)
     check = setup_helper._enterprise_approver_check
-    assert check({"user_id": pairer["id"], **s1[3]}) == {"approver": False}
-    assert check({"user_id": pairer["id"], **s2[3]}) == {"approver": True}
+    assert check({"user_id": pairer["id"], "token": tok1}) == {"approver": False}
+    assert check({"user_id": pairer["id"], "token": tok2}) == {"approver": True}

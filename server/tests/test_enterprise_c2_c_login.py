@@ -568,7 +568,7 @@ def _hub_approver(app):
 
     def ok(user_id: str, approved_at: float = 0.0) -> bool:
         r = _api_client(app).post("/api/auth/approver", headers=_h(web),
-                                  json={"user_id": user_id, "approved_at": approved_at})
+                                  json={"user_id": user_id, "approved_at": approved_at, "recheck": True})
         return r.status_code == 200 and r.json().get("approver") is True
     return ok
 
@@ -859,8 +859,11 @@ def test_f069_only_the_web_unit_may_ask_about_an_approver(api_app):
     c = _api_client(api_app)
     assert c.post("/api/auth/approver", headers=_h(phone), json={"user_id": boss["id"]}).status_code == 403
     assert c.post("/api/auth/approver", json={"user_id": boss["id"]}).status_code == 401
-    assert c.post("/api/auth/approver", headers=_h(_web_token()), json={"user_id": boss["id"]}).json() == \
+    web = _web_token()
+    # a grant's re-check is answered; a request with no approval session is no approval
+    assert c.post("/api/auth/approver", headers=_h(web), json={"user_id": boss["id"], "recheck": True}).json() == \
         {"approver": True}
+    assert c.post("/api/auth/approver", headers=_h(web), json={"user_id": boss["id"]}).json() == {"approver": False}
 
 
 def test_f069_login_page_records_the_approvers_account_id_and_the_app_wires_the_check(tmp_path):

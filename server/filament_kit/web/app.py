@@ -137,16 +137,16 @@ def hub_admin_check(kit_factory, username: str, password: str, code: str, client
     return None if isinstance(got, dict) else got
 
 
-def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0, *, session: dict | None = None) -> bool:
+def hub_approver_ok(kit_factory, user_id: str, approved_at: float = 0.0, *, token: str | None = None) -> bool:
     """Whether the account `user_id` that approved a connector grant at `approved_at` is still an active enterprise
     administrator whose sessions the Hub has not revoked since, asked of the Hub with this unit's own token
-    (POST /api/auth/approver, so `sw_web_r` never calls `api.*`). With `session` (the approval session's `aal` and
-    `auth_method`, read under `sw_web_r`) the Hub also holds it to the floor of an admin-class function write
-    (`admin_min_aal`). False on any failure (fail closed, F-069)."""
+    (POST /api/auth/approver, so `sw_web_r` never calls `api.*`). At the approval itself `token` is the approval
+    sign-in's session token: the Hub reads that session's assurance itself and holds it to the floor of an
+    admin-class function write (`admin_min_aal`). Without it this is a grant's later re-check, which applies no
+    floor. False on any failure (fail closed, F-069)."""
     kit = kit_factory()
     body: dict = {"user_id": user_id, "approved_at": approved_at}
-    if session is not None:
-        body.update({"aal": int(session.get("aal") or 0), "auth_method": str(session.get("auth_method") or "")})
+    body.update({"token": token} if token is not None else {"recheck": True})
     req = urllib.request.Request(kit.base + "/api/auth/approver",
                                  data=json.dumps(body).encode(),
                                  method="POST", headers={"Content-Type": "application/json",
@@ -172,19 +172,19 @@ def _approval_error_key(exc: urllib.error.HTTPError) -> str:
     return "signin_admin_wrong"
 
 
-def _approval_session_status(token: str) -> tuple[bool, bool, str, dict] | None:
-    """Read `(may_approve, restricted, user_id, session)` for an approval session via `sw_web_r` (`ctx.begin_user`).
-    `may_approve` is plain RBAC: the account's role holds `devices.paired` RW. `session` is the approval session's
-    `aal` and `auth_method`: the floor of an admin-class function write (`admin_min_aal`) and the subset rule against
-    the web unit's device role are the Hub's (`hub_approver_ok`, the root helper's `enterprise_approver_check`),
-    asked next."""
+def _approval_session_status(token: str) -> tuple[bool, bool, str] | None:
+    """Read `(may_approve, restricted, user_id)` for an approval session via `sw_web_r` (`ctx.begin_user`).
+    `may_approve` is plain RBAC: the account's role holds `devices.paired` RW. The floor of an admin-class function
+    write (`admin_min_aal`) on the approval session and the subset rule against the web unit's device role are the
+    Hub's (`hub_approver_ok`, the root helper's `enterprise_approver_check`, which reads the session itself), asked
+    next."""
     from ..enterprise import rbac, store
     token_hash = hashlib.sha256(token.encode("utf-8")).digest()
     with store.get("web").read.user(token_hash) as (tx, row):
         if row is None:
             return None
         may = rbac.allows(row.role_id, "devices.paired", rbac.RW, tx=tx)
-        return bool(may), bool(row.restrictions), row.user_id, {"aal": row.aal, "auth_method": row.auth_method}
+        return bool(may), bool(row.restrictions), row.user_id
 
 
 def hub_admin_approval(kit_factory, username: str, password: str, code: str, client: str = "") -> str | dict:
@@ -231,7 +231,7 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
             raise
         if status is None:
             return "signin_admin_wrong"
-        is_admin, restricted, row_uid, session = status
+        is_admin, restricted, row_uid = status
         if restricted:
             return "signin_admin_wrong"
         if not is_admin:
@@ -240,8 +240,8 @@ def hub_admin_approval(kit_factory, username: str, password: str, code: str, cli
         if not isinstance(uid, str) or not uid:
             return "signin_admin_wrong"
         # the whole approver rule (devices.paired RW, the subset of the web unit's role and the approval session at
-        # admin_min_aal) is the Hub's to answer
-        if not hub_approver_ok(kit_factory, uid, time.time(), session=session):
+        # admin_min_aal) is the Hub's to answer, on the approval session itself
+        if not hub_approver_ok(kit_factory, uid, time.time(), token=token):
             return "signin_admin_not_admin"
         return {"id": uid}
     except urllib.error.HTTPError as e:

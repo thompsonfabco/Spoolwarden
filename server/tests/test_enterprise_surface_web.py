@@ -338,7 +338,8 @@ def test_web_app_hub_approver_ok_calls_hub_route_and_fails_closed(monkeypatch):
     kit = SimpleNamespace(base="https://127.0.0.1:8710", _token=lambda: "webtok", _ctx=lambda: None)
     assert web_app.hub_approver_ok(lambda: kit, "usr_boss", 1234.5) is True
     assert calls == [
-        ("POST", "https://127.0.0.1:8710/api/auth/approver", {"user_id": "usr_boss", "approved_at": 1234.5}, "Bearer webtok")
+        ("POST", "https://127.0.0.1:8710/api/auth/approver", {"user_id": "usr_boss", "approved_at": 1234.5, "recheck": True},
+         "Bearer webtok")
     ]
 
     # HTTP 503 -> fail closed (False)

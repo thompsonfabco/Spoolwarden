@@ -428,7 +428,7 @@ _SCHEMAS: dict[str, dict] = {
                            "action": _n_choice("auth", "list", "get", "groups", "create", "delete", "patch"),
                            "payload": _n_obj, "user_id": _n_text(128), "start_index": _n_int, "count": _n_int,
                            "filter": _n_raw(1024)},
-    "enterprise_approver_check": {**_USER_REF, "aal": _n_int, "auth_method": _n_text(64)},
+    "enterprise_approver_check": {**_USER_REF, "token": _n_raw(512), "recheck": _n_flag},
     "enterprise_sso_status": {},
     "enterprise_ldap_sync_op": {"action": _n_choice("accounts", "apply"), "offset": _n_int, "limit": _n_int,
                                 "changes": _n_list(_n_obj, 500), "grant_ref": _n_raw(256)},
@@ -3863,6 +3863,9 @@ def _enterprise_service_account_op(req: dict) -> dict:
             role = req.get("role") or "viewer"
             if not isinstance(role, str) or not role.strip():
                 raise Refused(400, "role must be a string", field="role")
+            # a key is exempt from the assurance floors, so it never holds the administrator role
+            if _is_builtin_administrator(role):
+                raise Refused(403, "a service account cannot hold the administrator role", field="role")
             from .enterprise.service_accounts import MAX_LIFETIME_DAYS
             raw_exp = req.get("expires_in_days") if req.get("expires_in_days") is not None else req.get("expires_days")
             if raw_exp is None:
@@ -5597,17 +5600,25 @@ def _enterprise_scim_op(req: dict) -> dict:
 def _enterprise_approver_check(req: dict) -> dict:
     """For the kit server's web-unit approver check (F-069): whether one account is an active administrator. The
     account row is not the service's to read without that account's session (design 4.2); this answers one
-    boolean and nothing else. With `aal` (the approval itself: the approval session's, with its `auth_method`) the
-    session must also meet the floor of an admin-class function write (`policy_eval.floor_ok`, `admin_min_aal`)."""
+    boolean and nothing else. At the approval itself the request carries the approval sign-in's session `token`:
+    the helper reads that session through `ctx.begin_user` (never an assurance level sent by the web unit), and it
+    must be the account's own, unrestricted, and meet the floor of an admin-class function write
+    (`policy_eval.floor_ok`, `admin_min_aal`). A request without a token is refused, unless it is a grant's later
+    re-check (`recheck`), which applies the approver rule without a floor."""
     from .enterprise.auth import policy_eval
     uid = _text(req, "user_id", 128, word=True)
+    token = req.get("token")
+    recheck = req.get("recheck") is True
+    if not recheck and not (isinstance(token, str) and token.strip()):
+        return {"approver": False}
     with _store().read.helper() as tx:
         rec = _repos().users.get_by_id(tx, uid)
         pol = _pg_load_policy(tx)
     ok = bool(rec is not None and rec.active and _connector_approver_role(rec.role_id, pol))
-    if ok and req.get("aal") is not None:
-        who = {"kind": "user", "aal": req["aal"], "auth_method": str(req.get("auth_method") or "")}
-        ok = policy_eval.floor_ok(who, "admin_function", pol)
+    if ok and not recheck:
+        row = _validate_helper_session(token)
+        ok = bool(row is not None and row.user_id == uid and not row.restrictions
+                  and policy_eval.floor_ok(_row_principal(row), "admin_function", pol))
     return {"approver": ok}
 
 

@@ -285,10 +285,12 @@ def test_the_hub_holds_the_approval_session_to_admin_min_aal(env):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     pairer = _pairer()
     _admin_min_aal(2)
+    tok1, _ = enterprise_seal.mint_test_session(pairer, aal=1)
+    tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
     check = setup_helper._enterprise_approver_check
-    assert check({"user_id": pairer["id"]}) == {"approver": True}               # a grant's later re-check
-    assert check({"user_id": pairer["id"], "aal": 1, "auth_method": "local"}) == {"approver": False}
-    assert check({"user_id": pairer["id"], "aal": 2, "auth_method": "local"}) == {"approver": True}
+    assert check({"user_id": pairer["id"], "recheck": True}) == {"approver": True}   # a grant's later re-check
+    assert check({"user_id": pairer["id"], "token": tok1}) == {"approver": False}
+    assert check({"user_id": pairer["id"], "token": tok2}) == {"approver": True}
 
 
 def test_the_kit_route_passes_the_approval_session_to_the_helper(env, spoolman_url):
@@ -307,10 +309,13 @@ def test_the_kit_route_passes_the_approval_session_to_the_helper(env, spoolman_u
         assert r.status_code == 200, r.text
         return r.json().get("approver")
 
-    assert ask(aal=1, auth_method="local") is False
-    assert ask(aal=2, auth_method="local") is True
-    assert ask() is True
-    assert ask(aal="2", auth_method="local") is False                         # not a whole number: no approval
+    tok1, _ = enterprise_seal.mint_test_session(pairer, aal=1)
+    tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
+    assert ask(token=tok1) is False
+    assert ask(token=tok2) is True
+    assert ask(recheck=True) is True
+    assert ask() is False                                                     # no approval session: no approval
+    assert ask(aal=2, auth_method="local") is False                           # an assurance level is never taken
 
 
 def test_the_web_unit_sends_the_approval_session_to_the_hub(monkeypatch):
@@ -351,7 +356,8 @@ def test_the_web_unit_sends_the_approval_session_to_the_hub(monkeypatch):
     monkeypatch.setattr(slots, "_http_json", fake_http)
     kit = SimpleNamespace(base="https://127.0.0.1:8710", _token=lambda: "webtok", _ctx=lambda: None)
     assert web_app.hub_admin_approval(lambda: kit, "pw1", "pw", "", "192.168.1.20") == "signin_admin_not_admin"
-    assert (sent.get("user_id"), sent.get("aal"), sent.get("auth_method")) == ("usr_pair01", 1, "local")
+    assert (sent.get("user_id"), sent.get("token")) == ("usr_pair01", raw)
+    assert "aal" not in sent and "auth_method" not in sent and "recheck" not in sent
 
 
 # ---------------------------------------------------------------- a same-host restore
@@ -403,12 +409,18 @@ def test_a_same_host_restore_that_would_leave_no_admin_is_refused_with_nothing_c
 
 
 def test_step_4_checks_the_rows_it_wrote_and_rolls_back(pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):
-    """The check before step 2 is a forecast; step 4 checks the rows the never-wider rules left and refuses."""
+    """The check before step 2 is a forecast; step 4 makes it again (here it disagrees) and refuses."""
     dump = _newboss_live_oldboss_in_dump(pg_role_conn, tmp_path)
     ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     marker = tmp_path / "restore-pending.xml"
-    monkeypatch.setattr(restore, "_accounts_after_never_wider", lambda *_a, **_k: [
-        {"id": "usr_x", "source": "local", "active": True, "role": "administrator"}])
+    real, calls = restore._accounts_after_never_wider, []
+
+    def forecast(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            return [{"id": "usr_x", "source": "local", "active": True, "role": "administrator"}]
+        return real(*a, **k)
+    monkeypatch.setattr(restore, "_accounts_after_never_wider", forecast)
     with pytest.raises(StoreError, match="step 4 was rolled back"):
         restore.run(dump, target_conninfo=ci, live_conninfo=ci, marker_path=marker, work_dir=tmp_path / "work")
     assert marker.exists() and restore._has_restore_pending_row(ci)

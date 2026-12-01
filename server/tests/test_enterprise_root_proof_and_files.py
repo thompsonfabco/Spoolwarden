@@ -304,9 +304,9 @@ def test_admin_class_grants_nothing_only_the_builtin_administrator_does(enterpri
     assert _call("trust_list", secops, code=CODE)["status"] == 401
     boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
     assert _call("trust_list", boss_tok, code=CODE).get("ok") is True
-    assert setup_helper._enterprise_approver_check({"user_id": users.get_by_username("sec")["id"]}) == \
-        {"approver": False}
-    assert setup_helper._enterprise_approver_check({"user_id": boss["id"]}) == {"approver": True}
+    assert setup_helper._enterprise_approver_check({"user_id": users.get_by_username("sec")["id"],
+                                                    "recheck": True}) == {"approver": False}
+    assert setup_helper._enterprise_approver_check({"user_id": boss["id"], "recheck": True}) == {"approver": True}
 
 
 def _all_system_and_enterprise_rw() -> dict:
@@ -540,7 +540,8 @@ def test_connector_approval_is_devices_paired_rw_and_the_subset_of_the_web_role(
     ids = {}
     for name, role in (("p1", "pairer"), ("p2", "paironly"), ("p3", "ssoadmin"), ("p4", "viewer")):
         ids[name] = users.create_user(name, role, password=OPS_PW)["id"]
-    check = setup_helper._enterprise_approver_check
+    def check(req: dict) -> dict:
+        return setup_helper._enterprise_approver_check({**req, "recheck": True})
     assert check({"user_id": ids["p1"]}) == {"approver": True}                  # devices.paired RW + subset
     if any(lvl for fn, lvl in web_perms.items() if fn != "devices.paired"):
         assert check({"user_id": ids["p2"]}) == {"approver": False}             # lacks the web role's permissions
