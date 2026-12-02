@@ -23,7 +23,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, pairing, setup_helper, setup_page
+from filament_kit import api, config, pairing, helper as setup_helper, setup_page
 from filament_kit.enterprise import policy, sessions, users
 from filament_kit.enterprise.auth import helper_client, policy_eval, registry, signin
 from filament_kit.enterprise.auth.pending import PendingSignIn
@@ -54,7 +54,7 @@ CORE_FILES = (
     "enterprise/auth/restrictions.py",
     "enterprise/auth/signin.py",
     "enterprise/auth/types.py",
-    "setup_helper.py",
+    *(f"helper/{p.name}" for p in sorted((PKG / "helper").glob("*.py"))),
 )
 
 DUMMY_FIRST_SECRET = "dummy-first-assertion-ok"

@@ -561,7 +561,7 @@ def test_map_refused_while_a_load_writes(client, mgr, monkeypatch):
 
 
 def test_cert_changed_message_says_what_to_do():
-    from filament_kit import api
+    from filament_kit.api import middleware as api
     assert "reset the printer" in api.CERT_CHANGED and "IP" in api.CERT_CHANGED
 
 

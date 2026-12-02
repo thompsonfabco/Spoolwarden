@@ -15,8 +15,10 @@ from pathlib import Path
 import pytest
 
 from filament_kit import apply, cli, config, modules, output, pairing, status, updates
+from filament_kit.cli import cmd_config, cmd_features, cmd_reader, cmd_station, context, intake_recent, reader_usb
 from filament_kit.setup_console import overview
 from filament_kit.web import reader as web_reader
+from filament_kit.apply import executor as apply_executor
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +28,7 @@ def kit(tmp_path, monkeypatch, spoolman_url):
         monkeypatch.setenv(name, str(tmp_path / folder))
         (tmp_path / folder).mkdir(exist_ok=True)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     cfg = config.load()
     cfg["spoolman_url"] = spoolman_url
     config.save(cfg)
@@ -200,7 +202,7 @@ def test_an_error_is_the_document_the_text_and_the_exit_code(capsys):
 
 
 def test_an_error_with_a_fix_gives_both(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     monkeypatch.delenv("FK_NO_SYSTEMD")
     rc, out, err = run(capsys, ["backup", "list", "--json"])
     got = doc(out)
@@ -271,7 +273,7 @@ def test_json_does_not_ask_when_standard_input_is_a_terminal(capsys, monkeypatch
 
 
 def test_a_modules_question_is_not_asked_under_json_at_a_terminal(capsys, monkeypatch):
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
     monkeypatch.setattr(sys, "stdin", _Terminal())
     monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("asked"))
     before = config.load()
@@ -282,17 +284,17 @@ def test_a_modules_question_is_not_asked_under_json_at_a_terminal(capsys, monkey
 
 
 def test_a_modules_json_fix_names_a_switch_the_command_has(capsys, monkeypatch):
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
     monkeypatch.setattr(sys, "stdin", _Terminal())
     rc, out, err = run(capsys, ["modules", "disable", "server", "--json"])
     assert rc == 2 and "add --yes to accept the cascade" in doc(out)["fix"]
-    monkeypatch.setattr(cli, "_save_and_apply", lambda cfg, notes: 0)
+    monkeypatch.setattr(cli.context, "_save_and_apply", lambda cfg, notes: 0)
     rc, out, err = run(capsys, ["modules", "disable", "server", "--json", "--yes"])
     assert "unrecognized" not in out + err and rc == 0
 
 
 def test_modules_enable_json_stops_on_a_missing_setting_with_exit_2(capsys, monkeypatch):
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
     monkeypatch.setattr(sys, "stdin", _Terminal())
     monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("asked"))
     before = config.load()
@@ -306,7 +308,7 @@ def test_modules_enable_json_stops_on_a_missing_setting_with_exit_2(capsys, monk
 def _muted_terminal(monkeypatch, answers):
     """--quiet on a command of results only, with a terminal that answers `answers`."""
     lines = iter(answers)
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
     monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: True, readline=lambda *a: next(lines, "")))
     output.configure(quiet=True)
 
@@ -317,7 +319,7 @@ def test_quiet_shows_the_app_download_text_before_its_question(capsys, monkeypat
     _muted_terminal(monkeypatch, ["\n"])
     try:
         with output.muted():
-            apply._show_app(config.load(), True)
+            apply_executor._show_app(config.load(), True)
     finally:
         output.configure(quiet=False)
     out = capsys.readouterr().out
@@ -329,7 +331,7 @@ def test_quiet_modules_apply_shows_the_app_download_text_before_its_question(cap
     (config.paths().opt / "app" / "filament-kit.apk").write_bytes(b"x")
     monkeypatch.setattr(apply, "plan", lambda cfg, **kw: [])         # the install steps are not what is tested
     monkeypatch.setattr(apply, "execute", lambda actions, **kw: None)
-    monkeypatch.setattr(apply, "_wait_for_server", lambda port: None)
+    monkeypatch.setattr(apply_executor, "_wait_for_server", lambda port: None)
     _muted_terminal(monkeypatch, ["\n"])
     try:
         rc, out, err = run(capsys, ["modules", "apply", "--quiet"])
@@ -345,7 +347,7 @@ def test_quiet_shows_the_storage_menu_with_its_question(capsys, monkeypatch):
     try:
         with output.muted():
             print("dropped")
-            cli._storage_menu(config.load())
+            cmd_config._storage_menu(config.load())
     finally:
         output.configure(quiet=False)
     out = capsys.readouterr().out
@@ -441,14 +443,14 @@ def test_quiet_drops_the_saved_revision_lines(capsys):
     r = {"revisions": [{"n": 2, "changes": [{"field": "net", "old": 1000, "new": 750}], "spool_ids": [4],
                         "filaments": {"from": 1, "to": 2, "created": True, "orphaned": [1]}}]}
     output.configure(quiet=True)
-    assert cli._say_revision(r) == 0
+    assert intake_recent._say_revision(r) == 0
     assert capsys.readouterr() == ("", "")
     output.configure(quiet=False)
-    assert "Saved as revision 2: Net weight 1000 g -> 750 g." in (cli._say_revision(r), capsys.readouterr().out)[1]
+    assert "Saved as revision 2: Net weight 1000 g -> 750 g." in (intake_recent._say_revision(r), capsys.readouterr().out)[1]
 
 
 def test_quiet_setup_code_new_prints_the_code_and_no_other_line(capsys, monkeypatch):
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
     full = run(capsys, ["setup-code", "--new", "--yes"])[1]
     assert "setup code:" in full and "The old setup code no longer works." in full
     assert run(capsys, ["setup-code", "--new", "--yes", "--quiet"])[1].count("\n") == 1
@@ -456,7 +458,7 @@ def test_quiet_setup_code_new_prints_the_code_and_no_other_line(capsys, monkeypa
 
 def test_a_new_setup_code_is_printed_without_a_terminal_too(capsys, monkeypatch):
     from filament_kit import setup_code
-    monkeypatch.setattr(cli.apply, "_tty", lambda: False)
+    monkeypatch.setattr(context.apply, "_tty", lambda: False)
     out = run(capsys, ["setup-code", "--new", "--yes"])[1]
     assert f"setup code: {setup_code.shown(setup_code.ensure())}" in out
     assert "setup code:" not in run(capsys, ["setup-code"])[1]              # a stored one needs a terminal
@@ -464,14 +466,14 @@ def test_a_new_setup_code_is_printed_without_a_terminal_too(capsys, monkeypatch)
 
 def test_quiet_drops_the_station_pair_result(capsys, monkeypatch):
     from filament_kit.station import server_api
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(cmd_station.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(server_api, "parse_link", lambda text: server_api.Link("kit.example", 8710, "t", "fp", []))
     monkeypatch.setattr(server_api, "pair_with_link",
                         lambda link, confirm: types.SimpleNamespace(status="paired", message="Paired."))
-    assert cli.cmd_station_pair(ask=lambda p: "link") == 0
+    assert cmd_station.cmd_station_pair(ask=lambda p: "link") == 0
     assert "Paired with the Hub at kit.example." in capsys.readouterr().out
     output.configure(quiet=True)
-    assert cli.cmd_station_pair(ask=lambda p: "link") == 0
+    assert cmd_station.cmd_station_pair(ask=lambda p: "link") == 0
     assert capsys.readouterr() == ("", "")
 
 
@@ -481,7 +483,7 @@ def test_a_failed_or_stopped_flash_prints_no_result_line_with_quiet(capsys, monk
     monkeypatch.setattr(rs, "owner", lambda: None)
     monkeypatch.setattr(rs, "is_source", lambda p: True)
     monkeypatch.setattr(rs, "find_readers", lambda: [rs.Reader("/dev/ttyACM0", None, "JTAG")])
-    monkeypatch.setattr(cli, "_answers_as_panel", lambda port: False)
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: False)
     monkeypatch.setattr(rs, "flash", lambda *a, **k: 0)
     secrets = tmp_path / "s.h"
     secrets.write_text("x", encoding="utf-8")
@@ -492,11 +494,11 @@ def test_a_failed_or_stopped_flash_prints_no_result_line_with_quiet(capsys, monk
         raise KeyboardInterrupt
     for quiet in (False, True):
         output.configure(quiet=quiet)
-        assert cli.cmd_reader_setup(args, ask=lambda p: "y") == 0
+        assert cmd_reader.cmd_reader_setup(args, ask=lambda p: "y") == 0
         flashed = capsys.readouterr().out
         assert ("Flashed." in flashed) is not quiet
         args.yes = False
-        assert cli.cmd_reader_setup(args, ask=stopped) == 1
+        assert cmd_reader.cmd_reader_setup(args, ask=stopped) == 1
         assert ("Nothing was flashed." in capsys.readouterr().out) is not quiet
         args.yes = True
 
@@ -505,7 +507,7 @@ def test_an_unhandled_error_under_json_still_gives_the_error_document(capfd, mon
     def boom():
         print("half an answer")
         raise RuntimeError("boom")
-    monkeypatch.setattr(cli, "cmd_modules_list", boom)
+    monkeypatch.setattr(cmd_features, "cmd_modules_list", boom)
     with pytest.raises(RuntimeError):
         cli.main(["modules", "list", "--json"])
     got = capfd.readouterr()
@@ -552,6 +554,7 @@ def test_a_progress_line_is_not_drawn_with_quiet(capsys, monkeypatch):
 _CHILD = """
 import subprocess, sys
 sys.path.insert(0, sys.argv[1])
+from filament_kit.cli import cmd_config, cmd_reader, cmd_station, context, intake_recent
 from filament_kit import cli, output
 
 def dispatch(args, **k):
@@ -563,13 +566,14 @@ def dispatch(args, **k):
             print("what was asked for")
     return 0
 
-cli._dispatch = dispatch
+from filament_kit.cli import registry
+registry.dispatch_spec = lambda args, **_kw: dispatch(args)
 raise SystemExit(cli.main(sys.argv[2:]))
 """
 
 
 def _child_run(*argv):
-    root = str(Path(cli.__file__).resolve().parents[1])
+    root = str(Path(cli.__file__).resolve().parents[2])
     return subprocess.run([sys.executable, "-c", _CHILD, root, *argv], capture_output=True, text=True, timeout=120)
 
 

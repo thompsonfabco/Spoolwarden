@@ -11,13 +11,15 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, inventory, pairing, station_flow, storage, web_access
+from filament_kit import config, inventory, pairing, station_flow, storage, web_access
 from filament_kit.api import create_app
+from filament_kit.api import middleware as api
 from filament_kit.bridge import family
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import mcp_tools
-from filament_kit.web.intake_app import IntakeApp
+from filament_kit.web.intake import IntakeApp
 from filament_kit.web.slots import INTAKE_DEVICE, SlotError
+from filament_kit.inventory import spoolman_client as inv_client
 from test_inventory import SINCE, SLOT, _opened, _out, printers, store  # noqa: F401
 
 SENTENCE = "This spool is not checked out."
@@ -332,7 +334,7 @@ def stc(sm, printers, store):  # noqa: F811
 
 def _own_tag(sm, s):
     """Give the spool the station's tag (the tag _opened linked is its own, by id)."""
-    return inventory.tags.stored(sm.get(f"spool/{s['id']}"))
+    return inv_client.tags.stored(sm.get(f"spool/{s['id']}"))
 
 
 def test_the_tag_of_a_checked_out_spool_says_so_and_names_its_home(stc, sm):

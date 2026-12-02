@@ -1,0 +1,887 @@
+"""Local file-backed event store backend (default when no StorageProvider overrides it)."""
+from __future__ import annotations
+
+import contextlib
+import copy
+import errno
+import os
+import stat
+import threading
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .. import config, demo, event_kinds, nofollow, safe_fs
+from ..core.constants import FileMode, Timeouts
+from . import schema
+from .schema import (
+    CHAIN_FILE,
+    FILE_MODE,
+    KEEP_DAYS,
+    KEEP_MAX,
+    KEEP_MIN,
+    LIMIT_DEFAULT,
+    LIMIT_MAX,
+    POLL,
+    REPLACE_PAUSE,
+    REPLACE_TRIES,
+    RETRY_REPLACE,
+    VERSION,
+    WAIT_MAX,
+    ZERO_HASH,
+    EventError,
+    _END,
+    _HEX64,
+    _MONTH,
+    _NEW,
+    _NOTE,
+    _OPEN,
+    _READ,
+    _anchored,
+    _bookkeeping,
+    _cache,
+    _dump,
+    _element,
+    _event,
+    _iso,
+    _is_root,
+    _is_state_root,
+    _month_end,
+    _open,
+    _parse,
+    _party,
+    _read_file,
+    _refuse_link,
+    _replace,
+    _same,
+    _since_dt,
+    _state_owner,
+    _store_error,
+    _sync_dir,
+    _text,
+    _tmp_name,
+    _utc,
+    chain_hash,
+    chain_payload,
+    fcntl,
+    log,
+)
+
+if fcntl is None:
+    import msvcrt
+
+class _Dir:
+    """The store's folder, opened ONCE: on POSIX a read descriptor reached from the trusted root without following a
+    link (safe_fs), its owner checked, and every open, rename, unlink, fchmod and fchown below it goes relative to that
+    descriptor, so a folder swapped for a link after the check leads nowhere (F-062). `parent` is the stat of the
+    folder above it (the state folder), taken through its descriptor: whose owner the store's files get. On Windows
+    the path, with links refused by name, as before."""
+
+    def __init__(self, root: Path, create: bool = False):
+        self.path = Path(root)
+        self.fd: int | None = None
+        self.parent: os.stat_result | None = None
+        self.owner: os.stat_result | None = None
+        if not _anchored():
+            _refuse_link(self.path)
+            if create:
+                safe_fs.makedirs(self.path)
+                _refuse_link(self.path)
+            self.parent = safe_fs.lstat(self.path.parent)
+            self.owner = safe_fs.lstat(self.path) if _is_state_root(self.path) else self.parent
+            return
+        name = self.path.name
+        made = False
+        try:
+            pfd = safe_fs.open_dir_of(self.path.parent, create=create)
+        except safe_fs.Refused as e:
+            raise _store_error(self.path.parent.name, e) from None
+        try:
+            self.parent = os.fstat(pfd)
+            if create:
+                made = safe_fs.mkdir_at(pfd, name, int(FileMode.PRIVATE_DIR))     # its mode is set after, through its descriptor
+            seen = nofollow.lstat_at(name, pfd)
+            if seen is None:
+                raise FileNotFoundError(errno.ENOENT, "No such folder", str(self.path))
+            if not stat.S_ISDIR(seen.st_mode):
+                raise _store_error(name, OSError(errno.ELOOP if stat.S_ISLNK(seen.st_mode) else errno.ENOTDIR, ""))
+            sfd = safe_fs.open_dir_at(pfd, name, seen, self.path)
+            try:
+                self.fd = safe_fs.reopen_dir(sfd, self.path)
+            finally:
+                os.close(sfd)
+        except safe_fs.Refused as e:
+            raise _store_error(name, e) from None
+        finally:
+            os.close(pfd)
+        own = os.fstat(self.fd)
+        if own.st_uid not in safe_fs.split(self.path)[2]:
+            self.close()
+            raise _store_error(name, OSError(errno.EPERM, ""))
+        # the files' owner: the state folder's. That is the folder itself when it IS the state folder (alerts.xml and
+        # the alert-test marker are written directly in it), else the folder above (events/ in the state folder)
+        self.owner = own if _is_state_root(self.path) else self.parent
+        if not made and not _is_state_root(self.path) and own.st_uid != self.parent.st_uid:
+            # a folder of another owner renamed in at this name (root's own, say) is never handed to the state owner
+            self.close()
+            raise _store_error(name, OSError(errno.EPERM, ""))
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def __enter__(self) -> "_Dir":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def own_stat(self) -> os.stat_result:
+        return os.fstat(self.fd) if self.fd is not None else safe_fs.lstat(self.path)
+
+    def set_mode(self, mode: int) -> None:
+        if self.fd is not None:
+            os.fchmod(self.fd, mode)
+        else:
+            safe_fs.chmod(self.path, mode)
+
+    def set_owner(self, uid: int, gid: int) -> None:
+        if self.fd is not None:
+            os.fchown(self.fd, uid, gid)
+        else:
+            safe_fs.chown(self.path, uid, gid)
+
+    def open_name(self, name: str, flags: int, mode: int = FILE_MODE) -> int:
+        """A descriptor of the regular file `name` here (never a link, a FIFO, a device or a hard-linked file)."""
+        if self.fd is None:
+            return _open(self.path / name, flags, mode)
+        try:
+            return safe_fs.open_file(self.fd, name, flags, mode, where=self.path / name)
+        except safe_fs.Refused as e:
+            raise _store_error(name, e) from None
+
+    def read_name(self, name: str) -> bytes:
+        with os.fdopen(self.open_name(name, _READ), "rb") as fh:
+            return fh.read()
+
+    def lstat_name(self, name: str) -> os.stat_result | None:
+        if self.fd is None:
+            return safe_fs.lstat(self.path / name)
+        return nofollow.lstat_at(name, self.fd)
+
+    def has(self, name: str) -> bool:
+        return self.lstat_name(name) is not None
+
+    def refuse_link(self, name: str) -> None:
+        st = self.lstat_name(name)
+        if st is not None and stat.S_ISLNK(st.st_mode):
+            raise _store_error(name, OSError(errno.ELOOP, ""))
+
+    def names(self) -> list[str]:
+        try:
+            return safe_fs.listdir_fd(self.fd) if self.fd is not None else safe_fs.listdir(self.path)
+        except OSError:
+            return []
+
+    def rename_name(self, src: str, dst: str) -> None:
+        """Rename `src` to `dst` here, never over a link or a hard-linked file; on Windows a short bounded retry while
+        a reader has `dst` open."""
+        if self.fd is None:
+            _replace(self.path / src, self.path / dst)
+            return
+        retry = RETRY_REPLACE if RETRY_REPLACE != schema._DEFAULT_RETRY_REPLACE else schema._retry_replace()
+        tries = REPLACE_TRIES if retry else 1
+        for i in range(tries):
+            try:
+                safe_fs.replace(self.fd, src, dst, where=self.path / dst)
+                return
+            except safe_fs.Refused as e:
+                raise _store_error(dst, e) from None
+            except PermissionError as e:
+                if i == tries - 1:
+                    if not retry:
+                        raise
+                    raise EventError(f"{dst} could not be replaced: another program keeps it open ({e}).") from None
+                time.sleep(REPLACE_PAUSE)
+
+    def unlink_name(self, name: str) -> None:
+        if self.fd is not None:
+            safe_fs.unlink_at(self.fd, name)
+        else:
+            safe_fs.unlink(self.path / name, missing_ok=True)
+
+    def sync(self) -> None:
+        """fsync the folder, so a new name or a rename survives a power loss (POSIX only)."""
+        if self.fd is not None:
+            os.fsync(self.fd)
+        else:
+            _sync_dir(self.path)
+
+
+# ---------------------------------------------------------------- locking
+
+class _FileLock:
+    """An exclusive lock on events/.lock: flock where there is one, msvcrt byte lock on Windows. `d`: the store's
+    folder the lock file is opened through (by name when None: the web unit's own files)."""
+
+    def __init__(self, path: Path, needed: bool, give=None, d: _Dir | None = None):
+        self.path, self.needed, self.give, self.fd, self.d = path, needed, give, None, d
+
+    def _open(self, flags: int) -> int:
+        return self.d.open_name(self.path.name, flags) if self.d is not None else _open(self.path, flags)
+
+    def __enter__(self):
+        try:
+            try:
+                self.fd = self._open(_OPEN)
+            except FileNotFoundError:
+                try:
+                    self.fd = self._open(_NEW)
+                except FileExistsError:          # another process made it a moment ago
+                    self.fd = self._open(_OPEN)
+        except PermissionError:
+            if self.needed:                      # a reader that cannot open the lock file reads without it
+                raise
+            return self
+        if os.fstat(self.fd).st_nlink > 1:       # a hard link planted at .lock: never chmod, chown or lock it
+            os.close(self.fd)
+            self.fd = None
+            raise EventError(f"{self.path.name} has another name (a hard link), so the Hub does not use it. "
+                             f"Remove the extra link.")
+        if self.give:
+            self.give(self.fd)
+        if fcntl:
+            safe_fs.flock(self.fd, fcntl.LOCK_EX, self.path)     # root gives up after a bound, loudly (F-077, E9)
+        else:
+            while True:
+                try:
+                    os.lseek(self.fd, 0, os.SEEK_SET)
+                    msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.01)
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            if not fcntl:
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+            os.close(self.fd)                    # closing drops the flock
+            self.fd = None
+
+
+_shared: dict[str, tuple[threading.Lock, threading.Condition]] = {}
+_shared_guard = threading.Lock()
+
+
+def _shared_for(root: Path) -> tuple[threading.Lock, threading.Condition]:
+    with _shared_guard:
+        return _shared.setdefault(str(root), (threading.Lock(), threading.Condition()))
+
+
+# ---------------------------------------------------------------- the store
+
+DIR_MODE_MAX = int(FileMode.GROUP_DIR)                   # the events folder: the state folder's mode bits, never more (F-062)
+
+
+class EventStore:
+    """The store under `root` (default: `<state>/events`, found at each call so a changed state folder is followed).
+    Each call opens the folder once (_Dir) and does everything through that descriptor."""
+
+    def __init__(self, root: Path | str | None = None):
+        self._root = Path(root) if root is not None else None
+
+    @property
+    def root(self) -> Path:
+        return self._root if self._root is not None else demo.where(config.paths().state / "events", "events")
+
+    # ---- the folder
+    @contextlib.contextmanager
+    def _reader(self):
+        """The folder to read through (a _Dir), None when there is no store yet; a link at events/ or a folder of
+        another user raises EventError."""
+        try:
+            d = _Dir(self.root)
+        except FileNotFoundError:
+            yield None
+            return
+        with d:
+            yield d
+
+    def _guard(self) -> None:
+        with self._reader():
+            pass
+
+    def _ensure_root(self) -> _Dir:
+        """events/ exists, is no link, has the state folder's mode bits (at most DIR_MODE_MAX) and, as root, its
+        owner: set through the folder's descriptor, which is returned (the caller closes it)."""
+        d = _Dir(self.root, create=True)
+        try:
+            st = d.own_stat()
+            want = stat.S_IMODE(d.parent.st_mode) & DIR_MODE_MAX
+            if stat.S_IMODE(st.st_mode) != want:
+                d.set_mode(want)
+            if _is_root():
+                uid, gid = _state_owner(d)
+                if (st.st_uid, st.st_gid) != (uid, gid):
+                    d.set_owner(uid, gid)
+        except BaseException:
+            d.close()
+            raise
+        return d
+
+    # ---- files
+    @staticmethod
+    def _months(d: _Dir | None) -> list[str]:
+        return [] if d is None else sorted(n for n in d.names() if _MONTH.match(n))
+
+    def _give(self, fd: int, d: _Dir) -> None:
+        """Mode 0644 and, as root, the state folder's owner (only when it differs), on a file this process opened."""
+        st = os.fstat(fd)
+        if st.st_nlink > 1:
+            raise EventError("A file of the event store has another name (a hard link), so the Hub does not use it. "
+                             "Remove the extra link.")
+        if hasattr(os, "fchmod") and stat.S_IMODE(st.st_mode) != FILE_MODE:
+            os.fchmod(fd, FILE_MODE)
+        if _is_root():
+            uid, gid = _state_owner(d)
+            if (st.st_uid, st.st_gid) != (uid, gid):
+                os.fchown(fd, uid, gid)
+
+    def _counter(self, d: _Dir | None) -> int:
+        """The id the next event gets: one above the highest of every source: the counter file, the highest
+        id in the month files, the high-water mark (prune and restore record it) and the ids in conditions.xml."""
+        n = 0
+        if d is not None:
+            try:
+                n = int(d.read_name("next-id").decode("ascii").strip()) - 1
+            except (OSError, ValueError, EventError):
+                n = 0
+        top = max(n, self._high_water(d), *(e["id"] for e in self._load_conditions(d).values()), 0)
+        if self._root is None and demo.is_on():           # the demo's ids start above the real log's: no cursor skips
+            real = EventStore(config.paths().state / "events")
+            try:
+                with real._reader() as rd:
+                    top = max(top, real._counter(rd) - 1)
+            except (OSError, EventError):
+                pass
+        for name in self._months(d):                      # by id, not by name: the clock may have stepped back
+            top = max([top] + [e["id"] for e in _read_file(d, name)])
+        return top + 1
+
+    @staticmethod
+    def _high_water(d: _Dir | None) -> int:
+        """The highest id ever given, recorded by prune before it deletes a month (so ids are never reused)."""
+        if d is None:
+            return 0
+        try:
+            return int(d.read_name("high-water").decode("ascii").strip())
+        except (OSError, ValueError, EventError):
+            return 0
+
+    def _put_counter(self, d: _Dir, n: int) -> None:
+        self._atomic(self.root / "next-id", f"{n}\n".encode("ascii"), d)
+
+    def _atomic(self, f: Path, data: bytes, d: _Dir | None = None) -> None:
+        """Write `f` through a new file only this process made (O_EXCL | O_NOFOLLOW), then rename it over `f`, both in
+        the folder `d` (by its descriptor; when None, `f`'s own folder opened from its trusted root: alerts.xml). A
+        link at `f` is refused; a name planted for the temporary file is skipped."""
+        f = Path(f)
+        if d is None:
+            with _Dir(f.parent) as own:
+                self._atomic(f, data, own)
+            return
+        d.refuse_link(f.name)
+        for _ in range(20):
+            tmp = _tmp_name(f).name
+            try:
+                fd = d.open_name(tmp, _NEW)
+                break
+            except (FileExistsError, EventError):        # EventError: a link planted at that name
+                continue
+        else:
+            raise OSError(errno.EEXIST, "no free name for the temporary file")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+                self._give(fh.fileno(), d)
+            d.rename_name(tmp, f.name)
+            d.sync()
+        except BaseException:
+            try:
+                d.unlink_name(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _append(self, d: _Dir, name: str, month: str, chunk: bytes) -> None:
+        header = f'<events version="{VERSION}" month="{month}">\n'.encode("ascii")
+        try:
+            fd, existed = d.open_name(name, _OPEN), True
+        except FileNotFoundError:
+            fd, existed = d.open_name(name, _NEW), False
+        with os.fdopen(fd, "r+b") as fh:
+            self._give(fh.fileno(), d)
+            size = fh.seek(0, os.SEEK_END)
+            if existed:
+                fh.seek(max(size - len(_END), 0))
+                tail = fh.read()
+                if not (tail == _END or (size == len(header) and self._head(fh, size) == header)):
+                    self._cut_torn_tail(fh, header)       # a crash left half an element (or half a header)
+            else:
+                fh.write(header)
+            fh.seek(0, os.SEEK_END)
+            fh.write(chunk + b"\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        if not existed:
+            d.sync()
+
+    @staticmethod
+    def _head(fh, n: int) -> bytes:
+        fh.seek(0)
+        return fh.read(n)
+
+    @staticmethod
+    def _cut_torn_tail(fh, header: bytes) -> None:
+        fh.seek(0)
+        data = fh.read()
+        cut = data.rfind(_END)
+        keep = cut + len(_END) if cut >= 0 else (len(header) if data.startswith(header) else 0)
+        fh.truncate(keep)
+        if keep == 0:
+            fh.seek(0)
+            fh.write(header)
+        fh.seek(0, os.SEEK_END)
+
+    # ---- conditions
+    @staticmethod
+    def _load_conditions(d: _Dir | None) -> dict[str, dict]:
+        if d is None:
+            return {}
+        try:
+            root = ET.fromstring(d.read_name("conditions.xml"))
+        except (OSError, EventError, ET.ParseError):
+            return {}
+        out = {}
+        for el in root.iter("event"):
+            ev = _event(el)
+            if ev and ev["condition"]:
+                out[ev["condition"]["key"]] = ev
+        return out
+
+    def _save_conditions(self, conds: dict[str, dict], d: _Dir | None = None) -> None:
+        root = ET.Element("conditions", {"version": VERSION})
+        for ev in sorted(conds.values(), key=lambda e: e["id"]):
+            root.append(_element(ev))
+        ET.indent(root, space="  ")
+        self._atomic(self.root / "conditions.xml", _dump(root) + b"\n", d)
+
+    # ---- write
+    def write(self, kind: str, subject, actor, data: dict | None = None, *, severity: str | None = None,
+              key: str | None = None, now: datetime | None = None, undo_of: int | None = None) -> dict:
+        """Write one event and return it (the dict `read` returns). `subject` and `actor` are {type, id, name} (id
+        and name optional; a bare string is the type). `severity` is the kind's own unless the kind allows two
+        (storage.low: warn or bad). `key` is the condition key's suffix when it is not the subject id (a check row's
+        key). A kind that raises a condition raises it (a later raise of the same key replaces the stored one: the
+        newest raise wins); a kind that clears one clears it, whether or not it was raised (`condition.cleared`
+        clears the key in its value `key`)."""
+        ev = self._prepare(kind, subject, actor, data, severity, key, now, undo_of)
+        return self._commit(ev)
+
+    def write_many(self, items: list[dict]) -> list[int]:
+        """Write a hand-over of events (each item: kind, subject, actor, data, now, as `write`) all or none, and
+        again without doubling: every item is checked before anything is written (an EventError names the item), and
+        an item the store already holds (the same time, kind, subject, actor and values: what a resent hand-over
+        carries) is not written again. Returns each item's id, in order."""
+        evs = []
+        for i, it in enumerate(items):
+            try:
+                evs.append(self._prepare(it["kind"], it.get("subject"), it.get("actor"), it.get("data"),
+                                         it.get("severity"), it.get("key"), it.get("now"), it.get("undo_of")))
+            except EventError as e:
+                raise EventError(f"event {i + 1} of {len(items)}: {e}") from None
+        held: dict[tuple, int] = {}
+        if evs:
+            for old in self._events_after(0, (), min(e["at"] for e in evs), audit=_bookkeeping()):
+                held.setdefault(_same(old), old["id"])
+        ids = []
+        for ev in evs:
+            known = held.get(_same(ev))
+            ids.append(known if known is not None else self._commit(ev)["id"])
+        return ids
+
+    def _prepare(self, kind, subject, actor, data, severity, key, now, undo_of=None) -> dict:
+        """The event `write` would store, checked, with id 0."""
+        k = event_kinds.get(kind)
+        if k is None:
+            raise EventError(f"Unknown event kind {kind!r}.")
+        if not k.emitted:
+            raise EventError(f"The event kind {kind} is reserved for a later phase and cannot be written yet.")
+        sev = severity or k.severity
+        if sev not in k.severities:
+            raise EventError(f"{kind} has severity {' or '.join(k.severities)}, not {sev!r}.")
+        subject = _party(subject, event_kinds.SUBJECT_TYPES, "subject")
+        actor = _party(actor, event_kinds.ACTOR_TYPES, "actor")
+        values = {}
+        for name, value in (data or {}).items():
+            if name not in k.values:
+                raise EventError(f"{kind} has no value called {name!r}. It has: {', '.join(k.values) or 'none'}.")
+            if value is not None:
+                values[name] = _text(value)
+        for name, allowed in k.choices:
+            if name in values and values[name] not in allowed:
+                raise EventError(f"{kind} value {name} must be one of {', '.join(allowed)}.")
+        if k.key_from_data:                                  # condition.cleared: the value `key` names what it clears
+            ckey = values.get("key") or None
+            if not ckey:
+                raise EventError(f"{kind} needs the value key: the condition it clears.")
+        else:
+            ckey = event_kinds.condition_key(k, subject["id"], None if key is None else _text(key))
+        if ckey is not None and ckey.endswith(":"):
+            raise EventError(f"{kind} needs a subject id (or a key) for its condition.")
+        at = _utc(now)
+        ev = {"id": 0, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": kind, "severity": sev, "subject": subject,
+              "actor": actor, "data": values,
+              "condition": {"key": ckey, "state": "raised" if k.condition == event_kinds.RAISES else "cleared"}
+              if ckey else None}
+        if undo_of is not None:
+            ev["undo_of"] = int(undo_of)
+        return ev
+
+    def _commit(self, ev: dict) -> dict:
+        tlock, cond = _shared_for(self.root)
+        with tlock:
+            with self._ensure_root() as d:
+                month = f"{ev['at'][:7]}.xml"
+                for f in (month, "next-id", "conditions.xml", CHAIN_FILE):
+                    d.refuse_link(f)                         # before anything is written
+                with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+                    n = self._counter(d)
+                    ev["id"] = n
+                    chained = event_kinds.is_security(ev["kind"])
+                    if chained:                              # chained at write: an edit later breaks the chain
+                        ev["prev_hash"] = self._chain_head(d)
+                        ev["entry_hash"] = chain_hash(ev["prev_hash"], chain_payload(ev))
+                    self._put_counter(d, n + 1)
+                    self._append(d, month, ev["at"][:7], _dump(_element(ev)))
+                    if chained:
+                        self._put_chain_head(d, ev)
+                    self._conditions_for(d, ev)
+        with cond:
+            cond.notify_all()
+        return ev
+
+    # ---- the hash chain of the security events
+    def _newest_chained(self, d: _Dir | None) -> dict | None:
+        return max((e for name in self._months(d) for e in _read_file(d, name) if e.get("entry_hash")),
+                   key=lambda e: e["id"], default=None)
+
+    def _chain_head(self, d: _Dir | None) -> str:
+        """The hash the next security event chains to: the newest chained event's in the month files, unless
+        chain-head.xml names a later one (events cut off the end of the log: the chain then shows the break)."""
+        newest = self._newest_chained(d)
+        head = self._read_note(d, CHAIN_FILE)
+        if head is not None and _HEX64.match(head.get("hash", "")):
+            try:
+                head_id = int(head.get("id", "0"))
+            except ValueError:
+                head_id = 0
+            if newest is None or head_id > newest["id"]:
+                return head.get("hash")
+        return newest["entry_hash"] if newest is not None else ZERO_HASH
+
+    def _put_chain_head(self, d: _Dir, ev: dict) -> None:
+        try:
+            el = ET.Element("chain", {"version": VERSION, "id": str(ev["id"]), "hash": ev["entry_hash"]})
+            self._atomic(self.root / CHAIN_FILE, _dump(el) + b"\n", d)
+        except (OSError, EventError) as e:      # the event is written; the month files still hold the head
+            log.warning("event %s is written but %s was not updated (%s)", ev["id"], CHAIN_FILE, e)
+
+    def _put_chain_head_raw(self, head_id: int, head_hash: str) -> None:
+        """Write `chain-head.xml` atomically with `head_id` and `head_hash` (used on disable carry)."""
+        if not _HEX64.match(str(head_hash or "")):
+            raise EventError("chain head hash must be 64 lowercase hex characters")
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._ensure_root() as d:
+                d.refuse_link(CHAIN_FILE)
+                with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+                    el = ET.Element("chain", {"version": VERSION, "id": str(int(head_id)), "hash": str(head_hash)})
+                    self._atomic(self.root / CHAIN_FILE, _dump(el) + b"\n", d)
+
+    def chain_head(self) -> dict:
+        """{"id", "hash"} of the newest chained event (id 0 and the zero hash when there is none): what an anchor
+        sends to the SIEM."""
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._reader() as d:
+                newest = self._newest_chained(d)
+        if newest is not None:
+            return {"id": newest["id"], "hash": newest["entry_hash"]}
+        return {"id": 0, "hash": ZERO_HASH}
+
+    # ---- notes kept beside the store
+    @staticmethod
+    def _read_note(d: _Dir | None, name: str) -> ET.Element | None:
+        if d is None:
+            return None
+        try:
+            return ET.fromstring(d.read_name(name))
+        except (OSError, EventError, ET.ParseError):
+            return None
+
+    def read_note(self, name: str) -> ET.Element | None:
+        """The root element of `<name>` (an XML file beside the month files), None when missing or unreadable."""
+        if not _NOTE.match(name):
+            raise EventError(f"{name!r} is not a note name.")
+        try:
+            with self._reader() as d:
+                return self._read_note(d, name)
+        except (OSError, EventError):
+            return None
+
+    def write_note(self, name: str, el: ET.Element) -> None:
+        """Replace `<name>` atomically (never through a link; the store's owner and mode)."""
+        if not _NOTE.match(name) or name in ("conditions.xml", CHAIN_FILE):
+            raise EventError(f"{name!r} is not a note name.")
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._ensure_root() as d:
+                self._atomic(self.root / name, _dump(el) + b"\n", d)
+
+    @staticmethod
+    def _apply(conds: dict[str, dict], ev: dict) -> bool:
+        """Raise or clear the condition of one event in `conds`; True when `conds` changed."""
+        c = ev["condition"]
+        if not c:
+            return False
+        if c["state"] == "raised":
+            cur = conds.get(c["key"])
+            if cur is not None and cur["id"] > ev["id"]:
+                return False                             # an older event replayed never replaces a newer raise
+            conds[c["key"]] = ev                         # the newest raise wins, whatever its severity
+            return True
+        return conds.pop(c["key"], None) is not None
+
+    def _conditions_for(self, d: _Dir, ev: dict) -> None:
+        """Bring conditions.xml up to the event just appended. The event is committed by now, so a failure here is
+        not the caller's error: it is logged and a marker (conditions-stale, holding the first id not applied) makes
+        the next write or `conditions()` replay the events from the log (`_heal`)."""
+        try:
+            self._heal(d)
+            if ev["condition"]:
+                conds = self._load_conditions(d)
+                if self._apply(conds, ev):
+                    self._save_conditions(conds, d)
+        except (OSError, EventError) as e:
+            log.warning("event %s is written but conditions.xml was not updated (%s); it is repaired at the next "
+                        "write or read", ev["id"], e)
+            try:
+                if not d.has("conditions-stale"):
+                    self._atomic(self.root / "conditions-stale", f"{ev['id']}\n".encode("ascii"), d)
+            except (OSError, EventError):
+                pass
+
+    def _heal(self, d: _Dir) -> None:
+        """If a marker says conditions.xml missed events, replay those from the month files (in id order), save, and
+        remove the marker. Called under the file lock."""
+        try:
+            first = int(d.read_name("conditions-stale").decode("ascii").strip())
+        except (OSError, EventError):
+            return
+        except ValueError:
+            first = 0
+        conds = self._load_conditions(d)
+        for ev in self._events_after(first - 1, (), d=d, audit=_bookkeeping()):
+            self._apply(conds, ev)
+        self._save_conditions(conds, d)
+        d.unlink_name("conditions-stale")
+
+    # ---- read
+    def last_id(self) -> int:
+        """The id of the newest event (0 when there is none)."""
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._reader() as d:
+                if d is None:
+                    return 0
+                try:
+                    with _FileLock(self.root / ".lock", needed=False, d=d):
+                        return self._counter(d) - 1
+                except OSError:
+                    return 0
+
+    def _events_after(self, since: int, kinds: tuple[str, ...], since_at: str | None = None, *,
+                      d: _Dir | None = None, audit=None) -> list[dict]:
+        """The events after `since`. Security kinds only with `audit`: an allowing audit_read.decide Decision or a named
+        audit_read.token; without one they are left out, whoever calls and from wherever (F-076)."""
+        if d is None:
+            try:
+                with self._reader() as own:
+                    return self._events_after(since, kinds, since_at, d=own, audit=audit) if own is not None else []
+            except (OSError, EventError):
+                return []
+        from .. import audit_read
+        shows = audit_read.shows_security(audit)
+        out: list[dict] = []
+        for name in self._months(d):                     # every month: by id, not by name (the clock can step back)
+            if since_at and _month_end(Path(name)) <= datetime.strptime(since_at, "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=timezone.utc):
+                continue                                 # the month ended before the time asked for
+            out += [e for e in _read_file(d, name)
+                    if e["id"] > since and (not since_at or e["at"] >= since_at)
+                    and (not kinds or e["kind"].startswith(kinds))
+                    and (shows or not event_kinds.is_security(e["kind"]))]
+        out.sort(key=lambda e: (e["id"], e["at"]))
+        return [e for i, e in enumerate(out) if i == 0 or e["id"] != out[i - 1]["id"]]   # one id, one event: first
+
+    def oldest(self) -> int:
+        """The lowest id still kept in the month files (0 when there is none): the API's `oldest`; `gap` is true
+        when a client's `since` is lower than this minus one (events between were deleted by age)."""
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._reader() as d:
+                ids = [e["id"] for name in self._months(d) for e in _read_file(d, name)]
+        return min(ids, default=0)
+
+    def all_events(self, since_at: datetime | str | None = None, *, audit=None) -> list[dict]:
+        """All kept events, oldest first (optionally at or after `since_at`); security kinds only with `audit`."""
+        return self._events_after(0, (), _iso(since_at), audit=audit)
+
+    def get(self, event_id: int, *, audit=None) -> dict | None:
+        """One event by id (enriched with `undo` and `undone`), or None when not found (a security event without
+        `audit` is not found)."""
+        try:
+            eid = int(event_id)
+        except (TypeError, ValueError):
+            return None
+        all_evs = self._events_after(0, (), audit=audit)
+        ev = next((e for e in all_evs if e["id"] == eid), None)
+        if ev is None:
+            return None
+        from .. import undo
+        return undo.enrich([copy.deepcopy(ev)], all_evs=all_evs)[0]
+
+    @staticmethod
+    def _matches(ev: dict, activity: bool, subject: str | None, actor: str | None) -> bool:
+        if activity and ev["kind"] not in event_kinds.ACTIVITY_KINDS:
+            return False
+        if subject:
+            stype, sep, sid = subject.partition(":")
+            if ev["subject"]["type"] != stype:
+                return False
+            if sep and sid != "" and ev["subject"]["id"] != sid:
+                return False
+        if actor:
+            atype, sep, aid = actor.partition(":")
+            if ev["actor"]["type"] != atype:
+                return False
+            if sep and aid != "" and ev["actor"]["id"] != aid:
+                return False
+        return True
+
+    def read(self, since: int = 0, limit: int = LIMIT_DEFAULT, kinds=None, wait: float = 0, *,
+             since_at: datetime | str | None = None, activity: bool = False,
+             subject: str | None = None, actor: str | None = None,
+             include_undo: bool = False, newest: int | None = None, audit=None) -> dict:
+        """Security events only with `audit` (audit_read: a Decision or a named token; F-076). Events newer than `since` (an id) and, when `since_at` (a time, UTC: a datetime or an ISO text) is given,
+        at or after it; oldest first, at most `limit` (1 to 1000), whose kind starts with one of `kinds` (a list or a
+        comma-separated string of prefixes; none = all). `activity` limits to Activity kinds; `subject` (`<type>:<id>`)
+        and `actor` (`<type>` or `<type>:<id>`) filter by subject/actor. `wait` (0 to 55 s) blocks until such an event
+        exists; the answer is empty after the time. Returns {"events": [...], "next": id, "oldest": lowest id kept}:
+        continue with since=next. `newest=N` (1 to 1000) returns the newest N matching events instead (still in ascending
+        id order; `limit` is then not used): a "last ten" asks for those. `next` is the store's highest id, also when nothing is new (never an echo of `since`:
+        a `since` above it, from another Hub, shows as next < since); only a page cut by `limit` ends at its last event."""
+        since = max(int(since or 0), 0)
+        limit = min(max(int(limit or LIMIT_DEFAULT), 1), LIMIT_MAX)
+        newest = None if newest in (None, "") else min(max(int(newest), 1), LIMIT_MAX)
+        at_text = _iso(since_at)
+        if isinstance(kinds, str):
+            kinds = kinds.split(",")
+        prefixes = tuple(p.strip() for p in (kinds or ()) if p and p.strip())
+        deadline = time.monotonic() + min(max(float(wait or 0), 0.0), WAIT_MAX)
+        _, cond = _shared_for(self.root)
+        seen = None                                      # the newest id looked at, so a wait reads only on news
+        while True:
+            top = self.last_id()
+            if seen is None or top > seen:
+                seen = top
+                found = self._events_after(since, prefixes, at_text, audit=audit)
+                if activity or subject or actor:
+                    found = [e for e in found if self._matches(e, activity, subject, actor)]
+                cut = newest is None and len(found) > limit
+                evs = copy.deepcopy(found[-newest:] if newest is not None else found[:limit])
+                if evs:
+                    if activity or include_undo:
+                        from .. import undo
+                        all_evs = self._events_after(0, (), audit=audit)
+                        evs = undo.enrich(evs, all_evs=all_evs)
+                    # cut by `limit`: continue after the last one given; else everything up to the store's highest id
+                    # is covered (what is in between does not match), so `next` is that
+                    return {"events": evs, "next": evs[-1]["id"] if cut else max(evs[-1]["id"], top),
+                            "oldest": self.oldest()}
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return {"events": [], "next": self.last_id(), "oldest": self.oldest()}
+            with cond:
+                cond.wait(min(POLL, left))               # a writer in this process wakes it at once; another
+                                                         # process is noticed by the next look at next-id
+
+    def carry(self, high: int) -> None:
+        """Carry `high` as the high-water mark, so ids continue above it. The restore of a backup calls it
+        after the state folder is replaced, with the last id the store held before (`last_id()`): the counter is
+        the highest of every source, so ids continue above the restored store's own highest and above `high`."""
+        high = int(high)
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._ensure_root() as d:
+                with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+                    if high > self._high_water(d):
+                        self._atomic(self.root / "high-water", f"{high}".encode("ascii") + b"\n", d)
+
+    def conditions(self) -> list[dict]:
+        """The conditions raised now: the event that raised each, oldest first."""
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._reader() as d:
+                if d is not None and d.has("conditions-stale"):
+                    try:
+                        with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+                            self._heal(d)
+                    except (OSError, EventError) as e:
+                        log.warning("conditions.xml could not be repaired yet (%s)", e)
+                return sorted(self._load_conditions(d).values(), key=lambda e: e["id"])
+
+    def is_raised(self, key: str) -> bool:
+        return key in {e["condition"]["key"] for e in self.conditions()}
+
+    # ---- retention
+    def prune(self, keep_days: int = KEEP_DAYS, now: datetime | None = None) -> list[str]:
+        """Delete whole month files that ended more than `keep_days` ago (30 to 3650; out of range is clamped),
+        nothing else. Returns the file names deleted. The daily job calls it with the setting events.keep_days."""
+        keep_days = min(max(int(keep_days), KEEP_MIN), KEEP_MAX)
+        cutoff = _utc(now) - timedelta(days=keep_days)
+        gone = []
+        tlock, _ = _shared_for(self.root)
+        with tlock:
+            with self._reader() as d:
+                old = []
+                for name in self._months(d):
+                    if 1 <= int(name[5:7]) <= 12 and _month_end(Path(name)) <= cutoff:
+                        old.append(name)                     # the month ended before the cutoff
+                if old:
+                    with _FileLock(self.root / ".lock", needed=True, give=lambda fd: self._give(fd, d), d=d):
+                        self._atomic(self.root / "high-water", f"{self._counter(d) - 1}\n".encode("ascii"), d)
+                        for name in old:                     # the highest id is recorded first: ids are never reused
+                            d.unlink_name(name)
+                            _cache.pop(str(d.path / name), None)
+                            gone.append(name)
+                        d.sync()
+        return gone
+

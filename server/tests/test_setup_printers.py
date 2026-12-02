@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from filament_kit import cli, hostaddr, klipper_cli, modules, release, setup_page
+from filament_kit import secret_input
+from filament_kit.cli import printer_menu
 from filament_kit.bridge import mapping, registry
 from filament_kit.bridge.connection import PrinterOffline
 from filament_kit.bridge.klipper import discovery
@@ -158,7 +160,8 @@ def test_both_ends_of_a_name_can_look_up_a_local_name():
 # ---------- a name stays a name ----------
 def test_a_bambu_printer_added_by_name_keeps_it(both, manager, monkeypatch):
     seen = []
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip: seen.append(ip) or SERIAL)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip: seen.append(ip) or SERIAL)
     r = post(client(both), "printers", {"address": "h2d.local", "access_code": "12345678"})
     assert r.status_code == 200 and seen == ["h2d.local"]
     assert registry.load()[SERIAL].ip == "h2d.local"
@@ -168,7 +171,8 @@ def test_the_guided_bambu_add_requires_a_tls_reply_even_with_a_serial(both, mana
     def no_reply(address):
         raise TimeoutError
 
-    monkeypatch.setattr(setup_page, "setup_serial", no_reply)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", no_reply)
     c = client(both)
     body = {"address": "192.0.2.40", "access_code": "12345678", "serial": SERIAL}
     r = post(c, "printers", {**body, "require_certificate": True})
@@ -179,7 +183,8 @@ def test_the_guided_bambu_add_requires_a_tls_reply_even_with_a_serial(both, mana
 
 
 def test_a_name_that_doesnt_resolve_is_refused_and_nothing_is_kept(both, monkeypatch):
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip: pytest.fail("reached out"))
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip: pytest.fail("reached out"))
     r = post(client(both), "printers", {"address": "nosuch.local", "access_code": "12345678", "serial": SERIAL})
     assert r.status_code == 400 and "nosuch.local" in r.json()["error"] and not registry.load()
 
@@ -224,13 +229,13 @@ def test_a_new_address_with_the_access_code_saves_both_like_the_api(both, manage
 
 def test_the_terminal_menu_takes_a_name_too(env, names, monkeypatch, capsys):
     answers = iter(["b", "h2d.local", "H2D", SERIAL, "H2D"])        # Bambu, address, name, serial, model
-    monkeypatch.setattr(cli, "_ask", lambda q: next(answers))
-    monkeypatch.setattr(cli.secret_input, "ask", lambda q: "12345678")
-    cli._printer_add(None)
+    monkeypatch.setattr(cli.common, "_ask", lambda q: next(answers))
+    monkeypatch.setattr(secret_input, "ask", lambda q: "12345678")
+    printer_menu._printer_add(None)
     assert registry.load()[SERIAL].ip == "h2d.local"
     answers = iter(["b", "nosuch.local", "", "0948ZZ0A0000002", ""])
-    monkeypatch.setattr(cli, "_ask", lambda q: next(answers))
-    cli._printer_add(None)
+    monkeypatch.setattr(cli.common, "_ask", lambda q: next(answers))
+    printer_menu._printer_add(None)
     assert "not added" in capsys.readouterr().err.lower() and "0948ZZ0A0000002" not in registry.load()
 
 

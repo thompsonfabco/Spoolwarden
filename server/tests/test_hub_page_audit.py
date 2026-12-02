@@ -18,7 +18,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from filament_kit import api, cli, config, intake_history, library, modules, pairing, reader_tokens, setup_code, setup_helper
+from filament_kit import api, cli, config, intake_history, library, modules, pairing, reader_tokens, setup_code, helper as setup_helper
+from filament_kit.helper import _jobs as helper_jobs
 from filament_kit.bridge import registry
 from filament_kit.spoolman import Spoolman
 
@@ -47,8 +48,8 @@ def hub_app(tmp_path, monkeypatch, spoolman_url):
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
-    monkeypatch.setattr(cli.shutil, "chown", lambda *a, **k: None)
-    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: None)
+    monkeypatch.setattr(shutil, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: None)
     monkeypatch.setattr(library, "load", lambda: TG.make_lib())
     cfg = config.load()
     cfg["modules"] = {n: n in modules.MODES["server"] for n in modules.MODULES}
@@ -275,28 +276,28 @@ LOGS_LOCKED_MIDWAY = """(async () => {""" + LOGS_PRELUDE + """
 
 def test_the_logs_section_passes_the_audit_unlocked_with_a_log_shown(hub_change, monkeypatch):
     """AUT-5 on Logs, Unlocked (the Locked pass is in the test above): the controls, the log's code block and Copy."""
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
     real = subprocess.run      # the same module runs the audit's Node: only journalctl is faked
 
     def journal(cmd, **kw):
         if cmd[0] != "journalctl":
             return real(cmd, **kw)
         return subprocess.CompletedProcess(cmd, 0, stdout=b"2026-11-12T03:00:02 backup started\n", stderr=b"")
-    monkeypatch.setattr(setup_helper.subprocess, "run", journal)
+    monkeypatch.setattr(subprocess, "run", journal)
     run = _run("--url", hub_change, "--views", "#logs", "--ready", LOGS_UNLOCKED)
     assert run.returncode == 0, run.stdout + run.stderr      # no allow-list: nothing of Logs is allowed any more
     assert json.loads(run.stdout)["views"] == 4
 
 
 def test_a_log_that_arrives_after_the_page_locked_is_not_shown(hub_change, monkeypatch):
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
     real = subprocess.run
 
     def journal(cmd, **kw):
         if cmd[0] != "journalctl":
             return real(cmd, **kw)
         return subprocess.CompletedProcess(cmd, 0, stdout=b"2026-11-12T03:00:02 backup started" + bytes([10]), stderr=b"")
-    monkeypatch.setattr(setup_helper.subprocess, "run", journal)
+    monkeypatch.setattr(subprocess, "run", journal)
     run = _run("--url", hub_change, "--views", "#logs", "--ready", LOGS_LOCKED_MIDWAY)
     assert run.returncode == 0, run.stdout + run.stderr
 

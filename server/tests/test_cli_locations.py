@@ -12,10 +12,12 @@ import sys
 import pytest
 from starlette.testclient import TestClient
 
+from filament_kit.cli import cmd_config
 from filament_kit import apply, cli, config, inventory, locations_cli, output, pairing, storage, storage_api
 from filament_kit.api import create_app
 from filament_kit.spoolman import SpoolmanError
 from filament_kit.storage import ANY, CONTAINERS, MATERIALS, Location, Storage
+from filament_kit.apply import executor as apply_executor
 
 
 class FakeSm:
@@ -50,8 +52,8 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setenv(f"FK_{k}", str(tmp_path / d))
         (tmp_path / d).mkdir()
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli, "_hub_audit", lambda what: None)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_hub_audit", lambda what: None)
     storage.save(listing())
     return tmp_path
 
@@ -228,7 +230,7 @@ def test_add_refusals_are_error_lines_with_the_right_exit_code_and_nothing_is_sa
 
 def test_a_change_needs_root_and_names_the_command(capsys, sm, monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     rc, out, err = run(capsys, sm, "locations", "add", "Rack 2")
     assert rc == 3 and "Error: this needs administrator rights." in err and "sudo spoolwarden locations add" in err
     assert names() == ["Sealed stock", "Rack 1", "Storage box", "Overflow"]
@@ -562,7 +564,7 @@ def test_the_installers_storage_question_opens_the_new_list_and_writes_the_list_
     (config.paths().state / "storage.xml").unlink()
     cfg = config.load()
     monkeypatch.setattr(sys, "stdin", io.StringIO("2\n3\n30\nq\n"))
-    cli._storage_menu(cfg)
+    cmd_config._storage_menu(cfg)
     out = capsys.readouterr().out
     assert "Settings > Storage locations" in out and "s save" not in out
     assert storage.current().locations[1].limit == 30
@@ -572,12 +574,13 @@ def test_the_installers_storage_question_opens_the_new_list_and_writes_the_list_
 def test_the_installer_still_asks_use_the_default_storage_locations_and_n_opens_the_list(
         tmp_path, monkeypatch, capsys, answer, opened):
     from test_apply_exec import Recorder, _res
-    monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
+    monkeypatch.setattr(cli.cmd_certs, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: True)
     answers = iter(["Workshop\n", answer + "\n"])
-    monkeypatch.setattr(apply.sys, "stdin", type("S", (), {"readline": lambda self: next(answers)})())
+    monkeypatch.setattr(apply_executor.sys, "stdin", type("S", (), {"readline": lambda self: next(answers)})())
     menus = []
     monkeypatch.setattr(cli, "_storage_menu", lambda cfg: menus.append(cfg))
+    monkeypatch.setattr(cli.cmd_config, "_storage_menu", lambda cfg: menus.append(cfg))
     apply.execute([apply.Action("server_setup", "")], run=Recorder(), resources=_res(tmp_path), root=tmp_path / "r")
     assert "Use the default storage locations? [Y/n]: " in capsys.readouterr().out
     assert len(menus) == (1 if opened else 0)

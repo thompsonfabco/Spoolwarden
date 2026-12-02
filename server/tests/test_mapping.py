@@ -6,6 +6,7 @@ import time
 import pytest
 
 from filament_kit import cli, config, secret_input
+from filament_kit.cli import printer_map
 from filament_kit.bridge import ams, calib3mf, connection, mapping, registry, slottest
 from filament_kit.bridge.calib3mf import CalibResult
 from filament_kit.bridge.connection import Manager, PrinterOffline, UnknownPrinter
@@ -465,8 +466,8 @@ def test_cli_unpin_unknown_printer(monkeypatch, capsys):
 
 
 def test_cert_changed_hint_points_to_adding_the_printer_again_not_unpin():
-    assert "unpin" not in cli.NOT_CONNECTED["cert_changed"]
-    assert "Access Code" in cli.NOT_CONNECTED["cert_changed"]
+    assert "unpin" not in printer_map.NOT_CONNECTED["cert_changed"]
+    assert "Access Code" in printer_map.NOT_CONNECTED["cert_changed"]
 
 
 # ---------------------------------------------------------------- numbering scheme (P3)

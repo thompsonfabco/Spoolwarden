@@ -23,8 +23,11 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import (cli, config, event_kinds, event_sink, events, pairing, setup_code, setup_helper,
+from filament_kit import (cli, config, event_kinds, event_sink, events, pairing, setup_code, helper as setup_helper,
                           setup_page)
+from filament_kit import apply
+from filament_kit.cli import enterprise_ops
+from filament_kit.helper import _access_floors, server as helper_server, tx as helper_tx
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, sessions, siem, users
 from filament_kit.enterprise.auth import helper_client
@@ -32,6 +35,7 @@ from filament_kit.enterprise.store import get as get_store
 from filament_kit.setup_console import enterprise_tab
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import event_outbox as eo
+from filament_kit.events import sqlite_backend as events_sqlite
 
 PKG = Path(event_sink.__file__).parent
 CODE = "13572468"
@@ -114,9 +118,9 @@ def test_f065_the_command_line_egress_change_is_announced_too(monkeypatch):
     _forwarding_on()
     said = []
     monkeypatch.setattr(siem, "notice", lambda *a, **kw: said.append(a))
-    monkeypatch.setattr(cli.apply, "refresh_enterprise_egress", lambda: False)
+    monkeypatch.setattr(apply, "refresh_enterprise_egress", lambda: False)
     args = types.SimpleNamespace(proxy="192.0.2.1:3128", no_proxy=False)
-    assert cli._enterprise_egress(args, policy) == 0
+    assert enterprise_ops._enterprise_egress(args, policy) == 0
     assert said and "network.egress_proxy" in (said[0][2] or "")
     assert policy.load_policy()["network"]["egress_proxy"] == "192.0.2.1:3128"
 
@@ -331,12 +335,12 @@ def test_f072_the_helpers_settings_events_come_back_too_and_name_the_sessions_us
     tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
 
     def op(req):
-        setup_helper._emit_settings_changed(group="web", names="passphrase")
+        helper_tx._emit_settings_changed(group="web", names="passphrase")
         return {}
 
     monkeypatch.setitem(setup_helper.OPS, "_c2d_probe", op)
     monkeypatch.setitem(setup_helper._SCHEMAS, "_c2d_probe", {})
-    monkeypatch.setitem(setup_helper._ENTERPRISE_OP_PERMS, "_c2d_probe", setup_helper._ENTERPRISE_OP_PERMS["general_group"])
+    monkeypatch.setitem(_access_floors._ENTERPRISE_OP_PERMS, "_c2d_probe", _access_floors._ENTERPRISE_OP_PERMS["general_group"])
     event_sink.set_sink(None)           # the helper's own process: no sink given (a test's sink would be used as is)
     try:
         r = setup_helper.handle({"op": "_c2d_probe", "enterprise_session": tok, "client": "loopback"})
@@ -441,7 +445,7 @@ def test_p11_every_process_sink_hands_security_events_on(tmp_path):
     a new sink class fails here until it is listed. With the module on the helper writes its own events through
     api.event_append (storage design revision 5, 8.6), so its sink is checked against the database."""
     calls = []
-    helper_sink = setup_helper._make_pg_helper_sink(event_sink, {})
+    helper_sink = helper_server._make_pg_helper_sink(event_sink, {})
     handled = {
         _sink_name(event_sink.StoreSink): lambda: event_sink.StoreSink().write(
             "auth.denied", {"type": "hub", "id": "/p"}, event_sink.HUB, {"method": "GET"}),
@@ -693,7 +697,8 @@ def test_f065_r2_every_announce_site_uses_the_one_classification():
                 if {"syslog_host", "syslog_port", "syslog_tls", "webhook_url"} <= {v.split(".")[-1] for v in vals}:
                     private.append(f"{path.name}:{node.lineno}")
     assert sites and all(sites.values()), sites
-    assert {"siem.py:notice_restore", "enterprise_tab.py:_before_audit_change", "cli.py:_enterprise_egress"} <= set(sites)
+    assert {"siem.py:notice_restore", "enterprise_tab.py:_before_audit_change",
+            "enterprise_ops.py:_enterprise_egress"} <= set(sites)
     assert len(private) == 1 and private[0].startswith("siem.py:"), f"a private list of delivery fields: {private}"
 
 
@@ -749,9 +754,9 @@ def test_f095_r2_events_written_before_their_kind_was_chained_are_outside_the_ch
     from filament_kit.setup_console import history_tab
     file_store = events.EventStore()                # the file store the module's enable imports
     old = event_kinds.is_security
-    monkeypatch.setattr(events.event_kinds, "is_security", lambda k: str(k).startswith(event_kinds.SECURITY_PREFIXES))
+    monkeypatch.setattr(events_sqlite.event_kinds, "is_security", lambda k: str(k).startswith(event_kinds.SECURITY_PREFIXES))
     file_store.write("device.paired", {"type": "device", "id": "d1"}, event_sink.HUB, {"kind": "phone"})  # pre-upgrade
-    monkeypatch.setattr(events.event_kinds, "is_security", old)
+    monkeypatch.setattr(events_sqlite.event_kinds, "is_security", old)
     event_sink.record_chain_start(file_store)       # the upgrade: where each late kind's chain starts
     with pg_role_conn("sw_owner") as conn:
         assert event_import.import_from_files(conn) == 1
@@ -911,7 +916,8 @@ def test_f076_r4_every_named_reader_is_listed_and_still_reads():
                             default=None)
                 arg = c.args[0].value if c.args and isinstance(c.args[0], ast.Constant) else None
                 uses.add((path.name, inner.name if inner else "<module>", name, arg))
-    assert uses == {("events.py", "_bookkeeping", "token", "store-bookkeeping"),
+    assert uses == {("schema.py", "_bookkeeping", "token", "store-bookkeeping"),
+                    ("sink.py", "_bookkeeping", "token", "store-bookkeeping"),
                     ("siem.py", "_pump", "token", "siem-forwarder"),
                     ("alerts_tab.py", "run", "token", "alerts-feed"),
                     ("report.py", "_events_section", "token", "hub-report"),

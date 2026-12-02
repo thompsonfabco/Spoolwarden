@@ -266,7 +266,7 @@ def test_cn_of_another_printer_is_refused_on_first_connect(manager, clients):
 
 
 def test_api_re_add_clears_the_pin_and_re_pins(monkeypatch):
-    monkeypatch.setattr("filament_kit.api.FIRST_STATE_WAIT", 3.0)
+    monkeypatch.setattr("filament_kit.api.routes_printers.FIRST_STATE_WAIT", 3.0)
     config.save({})
     pairing.make_cert("fkhost", [], config.paths().etc)
     a, b = Leaf(SERIAL), Leaf(SERIAL)

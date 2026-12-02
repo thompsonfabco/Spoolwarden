@@ -11,7 +11,10 @@ from test_setup_page import Helper, client, env, make, post  # noqa: F401
 
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, output, pairing, local_intake_install as lii, local_reader, setup_helper, share_corrections as sc
+from filament_kit import cli, config, output, pairing, local_intake_install as lii, local_reader, helper as setup_helper, share_corrections as sc
+import os
+from filament_kit.cli import cmd_intake
+from filament_kit.helper import _jobs as helper_jobs, ops_storage, ops_system, server as helper_server
 
 KEY = "label_reader.share_corrections"
 
@@ -26,7 +29,8 @@ def fk_env(tmp_path, monkeypatch):
 @pytest.fixture
 def jobs(monkeypatch):
     seen = []
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", checked=False: seen.append(name))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", checked=False: seen.append(name))
+    monkeypatch.setattr(helper_server, "_start_job", lambda name, why="", checked=False: seen.append(name))
     return seen
 
 
@@ -179,7 +183,7 @@ def test_the_job_runs_the_modules_config_command_then_restarts(fake_reader, tmp_
     lrf.feedback_health(data)
     cfg = set_up(url, tmp_path=tmp_path, saved=want)
     run = Run(data)
-    assert cli.cmd_local_intake_share(run=run, wait=lambda c: healthy(c)) == 0
+    assert cmd_intake.cmd_local_intake_share(run=run, wait=lambda c: healthy(c)) == 0
     assert run.calls == [["runuser", "-u", "spoolwarden-vision", "--", "/opt/spoolwarden-vision/.venv/bin/spoolwarden-vision",
                           "config", "--feedback-opt-in", flag],
                          ["systemctl", "restart", "spoolwarden-vision.service"]]
@@ -207,7 +211,7 @@ def test_nothing_runs_when_the_reader_is_already_set_that_way(fake_reader, tmp_p
     url, data = reader(fake_reader)
     set_up(url, tmp_path=tmp_path, saved=True)               # the fake's opt-in is on
     run = Run(data)
-    assert cli.cmd_local_intake_share(run=run) == 0
+    assert cmd_intake.cmd_local_intake_share(run=run) == 0
     assert run.calls == [] and "already has sharing of corrections on" in capsys.readouterr().out
 
 
@@ -224,7 +228,7 @@ def test_a_failed_config_command_restarts_nothing(fake_reader, tmp_path, capsys)
     lrf.feedback_health(data)
     set_up(url, tmp_path=tmp_path, saved=True)
     run = Run(data, rc=3)
-    assert cli.cmd_local_intake_share(run=run) == 1
+    assert cmd_intake.cmd_local_intake_share(run=run) == 1
     assert len(run.calls) == 1 and "config command failed (exit 3)" in capsys.readouterr().err
 
 
@@ -233,7 +237,7 @@ def test_a_failed_restart_is_reported(fake_reader, tmp_path, capsys):
     data["opt_in"] = False
     lrf.feedback_health(data)
     set_up(url, tmp_path=tmp_path, saved=True)
-    assert cli.cmd_local_intake_share(run=Run(data, restart_rc=1)) == 1
+    assert cmd_intake.cmd_local_intake_share(run=Run(data, restart_rc=1)) == 1
     assert "did not restart" in capsys.readouterr().err
 
 
@@ -247,14 +251,14 @@ def test_a_reader_that_still_says_the_old_value_is_reported(fake_reader, tmp_pat
         def __call__(self, cmd, log):
             self.calls.append(cmd)
             return 0
-    assert cli.cmd_local_intake_share(run=Stuck(data), wait=healthy) == 1
+    assert cmd_intake.cmd_local_intake_share(run=Stuck(data), wait=healthy) == 1
     assert "still has sharing of corrections off" in capsys.readouterr().err
 
 
 def test_the_job_refuses_without_the_installed_reader(tmp_path, capsys):
     set_up(installed=False, tmp_path=tmp_path, saved=True)
     run = Run({})
-    assert cli.cmd_local_intake_share(run=run) == 1 and run.calls == []
+    assert cmd_intake.cmd_local_intake_share(run=run) == 1 and run.calls == []
     assert "installed on this Hub" in capsys.readouterr().err
 
 
@@ -262,20 +266,20 @@ def test_the_job_refuses_a_reader_too_old_for_it(fake_reader, tmp_path, capsys):
     url, data = fake_reader                                  # API 1.0, no capabilities
     set_up(url, tmp_path=tmp_path, saved=True)
     run = Run(data)
-    assert cli.cmd_local_intake_share(run=run) == 1 and run.calls == []
+    assert cmd_intake.cmd_local_intake_share(run=run) == 1 and run.calls == []
     assert "too old" in capsys.readouterr().err
 
 
 def test_the_command_needs_root(monkeypatch, capsys):
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
     run = Run({})
-    assert cli.cmd_local_intake_share(run=run) == output.NEEDS_SUDO and run.calls == []
+    assert cmd_intake.cmd_local_intake_share(run=run) == output.NEEDS_SUDO and run.calls == []
 
 
 def test_cli_parses_the_command(monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "cmd_local_intake_share", lambda *a, **k: seen.append(a) or 0)
+    monkeypatch.setattr(cli.cmd_intake, "cmd_local_intake_share", lambda *a, **k: seen.append(a) or 0)
     assert cli.main(["local-intake", "share-corrections"]) == 0
     assert cli.main(["local-intake", "share-corrections", "off", "--delete-waiting"]) == 0
     assert cli.main(["local-intake", "share-corrections", "--status"]) == 0
@@ -405,7 +409,7 @@ def test_a_save_refused_for_a_running_job_deletes_nothing(app, jobs, fake_reader
 
     def busy():
         raise setup_helper.Refused(409, "the last change is still being applied")
-    monkeypatch.setattr(setup_helper, "_not_applying", busy)
+    monkeypatch.setattr(helper_jobs, "_not_applying", busy)
     r = post(client(app), "settings/general", {"key": KEY, "value": False, "delete_waiting": True})
     assert r.status_code == 409 and len(data["queue"]) == 2
     assert config.load()["label_reader"]["share_corrections"] is True
@@ -444,7 +448,7 @@ def test_a_save_refused_after_the_delete_says_the_corrections_are_gone(app, jobs
         seen.append(1)
         if len(seen) > 1:
             raise setup_helper.Refused(409, "a job started meanwhile")
-    monkeypatch.setattr(setup_helper, "_not_applying", second_time)
+    monkeypatch.setattr(helper_jobs, "_not_applying", second_time)
     r = post(client(app), "settings/general", {"values": {KEY: False}, "delete_waiting": True})
     assert r.status_code == 409
     assert "2 waiting corrections were deleted, but the setting was NOT changed" in r.json()["error"]
@@ -455,9 +459,9 @@ def test_a_dry_run_saves_nothing_and_starts_nothing(env, jobs, tmp_path, fake_re
     url, _ = reader(fake_reader)
     set_up(url, tmp_path=tmp_path, saved=True)
     before = config.load()
-    assert setup_helper._general_group({"values": {KEY: False, "server_name": "X"}, "dry_run": True}) == {
+    assert ops_storage._general_group({"values": {KEY: False, "server_name": "X"}, "dry_run": True}) == {
         "keys": [KEY, "server_name"], "dry_run": True}
-    assert setup_helper._general({"key": KEY, "value": False, "dry_run": True}) == {"key": KEY, "dry_run": True}
+    assert ops_storage._general({"key": KEY, "value": False, "dry_run": True}) == {"key": KEY, "dry_run": True}
     assert config.load() == before and not jobs
 
 
@@ -490,7 +494,7 @@ def cli_json(capsys, *args, **kw):
     """The command under the global --json: the one document on standard output, and the exit code."""
     output.configure(json=True)
     try:
-        rc = output.run_json(lambda: cli.cmd_local_intake_share(*args, **kw))
+        rc = output.run_json(lambda: cmd_intake.cmd_local_intake_share(*args, **kw))
     finally:
         output.reset()
     return rc, json.loads(capsys.readouterr().out)
@@ -516,7 +520,7 @@ def test_cli_on_is_refused_like_the_page(tmp_path, capsys):
     assert rc == 1 and out["ok"] is False and "Switch it on in Features" in out["error"]
     assert config.load() == before and run.calls == []
     set_up(installed=False, tmp_path=tmp_path, on=True)
-    assert cli.cmd_local_intake_share("on", run=run) == 1
+    assert cmd_intake.cmd_local_intake_share("on", run=run) == 1
     assert "installed on this Hub" in capsys.readouterr().err
 
 
@@ -551,16 +555,16 @@ def test_cli_status_needs_no_root_and_says_both_states(fake_reader, tmp_path, ca
     url, data = reader(fake_reader)
     set_up(url, tmp_path=tmp_path, saved=False)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
     rc, out = cli_json(capsys, status=True)
     assert rc == 0 and out["saved"] is False and out["actual"] is True and out["differs"] is True
 
 
 def test_cli_on_off_need_root(monkeypatch, capsys):
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
     before = config.load()
-    assert cli.cmd_local_intake_share("on", run=Run({})) == output.NEEDS_SUDO and config.load() == before
+    assert cmd_intake.cmd_local_intake_share("on", run=Run({})) == output.NEEDS_SUDO and config.load() == before
 
 
 # ---------------------------------------------------------------- the apps' read

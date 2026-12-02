@@ -335,6 +335,6 @@ def test_the_kits_own_phone_web_app_may_always_change_printers():
 
 def test_the_web_unit_may_add_edit_and_forget_for_the_phone_web_app():
     """Parity gap 3: the phone web app's Manage printers calls these with its own (web) token."""
-    from filament_kit.api import WEB_ROUTES
+    from filament_kit.api.middleware import WEB_ROUTES
     for route in (("POST", "/api/printers"), ("PATCH", "/api/printers/{id}"), ("DELETE", "/api/printers/{id}")):
         assert route in WEB_ROUTES

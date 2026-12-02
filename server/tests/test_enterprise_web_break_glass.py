@@ -62,7 +62,7 @@ def test_the_web_units_login_check_ignores_break_glass_and_fails_closed(monkeypa
 
 
 def test_the_intake_apps_policy_read_in_the_web_unit_ignores_break_glass(monkeypatch):
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
     cfg = _enterprise_on()
     monkeypatch.setattr(break_glass, "is_active", lambda: True)
     read = _Read(error=StoreUnavailable("db down"))

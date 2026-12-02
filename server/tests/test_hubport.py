@@ -5,6 +5,7 @@ import socket
 import pytest
 
 from filament_kit import apply, config, hubport, modules
+from filament_kit.apply import executor as apply_executor
 
 
 @pytest.fixture(autouse=True)
@@ -196,7 +197,7 @@ def _hub(port=8710, modules_on=("server", "spoolman")):
 
 def test_change_port_writes_everything_and_restarts(env, monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(apply.shutil, "which", lambda name: None)       # no ufw note
+    monkeypatch.setattr(apply_executor.shutil, "which", lambda name: None)       # no ufw note
     _hub()
     ran = []
     res = env / "opt" / "resources" / "avahi"

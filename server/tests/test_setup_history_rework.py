@@ -3,7 +3,7 @@ import csv
 import io
 from types import SimpleNamespace
 
-from filament_kit import events, report, setup_helper, trusted
+from filament_kit import events, report, helper as setup_helper, trusted
 from filament_kit.bridge import registry
 from filament_kit.setup_console.printers_tab import printers_csv
 from filament_kit.setup_page import SetupPage

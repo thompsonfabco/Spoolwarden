@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, demo, getting_started, hubport, local_intake_install, local_reader, logging_cfg, modules, redact, remote, setup_helper, share_corrections
+from .. import config, demo, getting_started, helper, hubport, local_intake_install, local_reader, logging_cfg, modules, redact, remote, share_corrections
 from ..spoolman import Spoolman, SpoolmanError
 from . import voice_tab
 from .texts import say
@@ -49,7 +49,7 @@ def _view() -> dict:
     cfg = config.load()
     on = modules.enabled(cfg)
     known = redact.known_values()
-    values = {k: setup_helper.general_value(cfg, k) for k in setup_helper.GENERAL}
+    values = {k: helper.general_value(cfg, k) for k in helper.GENERAL}
     values["appearance.theme"] = config.look(cfg)       # an unknown stored value reads as Console, as the shells do
     values[share_corrections.KEY] = share_corrections.saved(cfg)       # off until it is set
     return {"values": values, "station_on": "station" in on or bool(voice_tab.station_url(cfg)), "remote_on": "remote" in on, "web_on": "web" in on,

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from filament_kit import api, cli, config, modules, setup_code, setup_helper
+from filament_kit import api, cli, config, modules, setup_code, helper as setup_helper
+import shutil
+from filament_kit.helper import _jobs as helper_jobs
 from filament_kit.spoolman import Spoolman
 from fakes import serving
 from test_hub_page_audit import hub_app  # noqa: F401
@@ -20,8 +22,8 @@ def off_hub(tmp_path, monkeypatch, spoolman_url):
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("FK_SETUP_RUN", str(tmp_path / "run"))
-    monkeypatch.setattr(cli.shutil, "chown", lambda *a, **k: None)
-    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: None)
+    monkeypatch.setattr(shutil, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: None)
     cfg = config.load()
     cfg["modules"] = {n: False for n in modules.MODULES}
     cfg["web"] = {**cfg["web"], "lan": ["127.0.0.0/8"]}

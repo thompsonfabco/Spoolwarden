@@ -8,11 +8,12 @@ import pytest
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, pairing
+from filament_kit import config, pairing
 from filament_kit.api import create_app
+from filament_kit.api import middleware as api
 from filament_kit.spoolman import Spoolman
 
-WEB = Path(api.__file__).parent / "web"
+WEB = Path(api.__file__).resolve().parents[1] / "web"
 PUBLIC = {("GET", "/api/info"), ("POST", "/api/pair"), ("POST", "/api/auth/login"), ("POST", "/api/auth/exchange"),
           ("POST", "/api/station/pair-request"),
           ("GET", "/api/station/pair-request/{request_id}"),
@@ -84,7 +85,7 @@ def test_every_listed_route_lets_the_web_token_through(app):
 def _calls_in_web() -> set[str]:
     """Every /api/ path written in filament_kit/web (and reader_tokens), with what a format string fills in as 1."""
     out = set()
-    for f in [*WEB.glob("*.py"), WEB.parent / "reader_tokens.py"]:
+    for f in [*WEB.rglob("*.py"), WEB.parent / "reader_tokens.py"]:
         for literal in re.findall(r"""f?["'](/api/[^"'?]*)""", f.read_text(encoding="utf-8")):
             out.add(re.sub(r"\{[^}]*\}", "1", literal))
     return out

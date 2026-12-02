@@ -5,7 +5,7 @@ from pathlib import Path
 
 from filament_kit import cli
 
-SRC = (Path(cli.__file__).parent / "setup_static" / "setup_logs.js").read_text(encoding="utf-8")
+SRC = (Path(cli.__file__).parent.parent / "setup_static" / "setup_logs.js").read_text(encoding="utf-8")
 
 
 def test_spool_changes_holds_every_spool_kind_of_activity():

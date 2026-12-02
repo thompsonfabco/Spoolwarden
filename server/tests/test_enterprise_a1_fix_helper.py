@@ -21,7 +21,8 @@ from test_enterprise_a1_helper_items import (  # noqa: F401  (env is a fixture)
     env,
 )
 
-from filament_kit import api, pairing, setup_helper
+from filament_kit import api, pairing
+from filament_kit.helper import _access_floors, _auth_scim
 from filament_kit.enterprise import rbac, service_accounts, users
 from filament_kit.enterprise.auth import policy_eval
 from filament_kit.spoolman import Spoolman
@@ -65,7 +66,7 @@ def test_a1_17_a_recheck_needs_the_helpers_stamp_of_an_approval_this_account_mad
     pairer = _pairer()
     other = users.create_user("pw2", "pairer", password="Op-long-pass-4421-x")
     _policy(sessions_={"admin_min_aal": 2})
-    check = setup_helper._enterprise_approver_check
+    check = _auth_scim._enterprise_approver_check
     at = time.time()
     # no prior approval: refused, with or without a made-up stamp
     assert check({"user_id": pairer["id"], "recheck": True}) == {"approver": False}
@@ -151,10 +152,10 @@ def test_a1_11_the_helpers_manage_refusal_names_admin_min_aal(monkeypatch):
     """Before: a write on a non-administrator-class account refused by the `manage` floor was explained with
     `manager_min_aal`, a floor that no longer governs such writes."""
     pol = {"sessions": {"manager_min_aal": 2, "admin_min_aal": 3}}
-    monkeypatch.setattr(setup_helper, "_target_roles", lambda op, req: ["viewer"])
-    monkeypatch.setattr(setup_helper, "_pg_load_policy", lambda tx=None: pol)
-    monkeypatch.setattr(setup_helper, "_row_principal", lambda row: {"kind": "user", "aal": 2})
-    monkeypatch.setattr(setup_helper, "_pg_role_is_admin", lambda role_id: False)
+    monkeypatch.setattr(_access_floors, "_target_roles", lambda op, req: ["viewer"])
+    monkeypatch.setattr(_access_floors, "_pg_load_policy", lambda tx=None: pol)
+    monkeypatch.setattr(_access_floors, "_row_principal", lambda row: {"kind": "user", "aal": 2})
+    monkeypatch.setattr(_access_floors, "_pg_role_is_admin", lambda role_id: False)
     monkeypatch.setattr(policy_eval, "floor_ok", lambda who, floor, p, **kw: floor != "manage")
-    got = setup_helper._manage_floor_violation("enterprise_user_op", {}, object())
+    got = _access_floors._manage_floor_violation("enterprise_user_op", {}, object())
     assert got == "this needs a sign-in at assurance level 3 (admin_min_aal)", got

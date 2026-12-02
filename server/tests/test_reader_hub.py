@@ -48,7 +48,7 @@ def hub(tmp_path, monkeypatch):
             raise slots.SlotError(err.get("message") or "", code=err.get("error"), http=r.status_code)
         return r.json()
     monkeypatch.setattr(slots.KitApi, "_call", kit_over_the_app)
-    monkeypatch.setattr("filament_kit.api.pending.load_or_wait",
+    monkeypatch.setattr("filament_kit.api.routes_bridge.pending.load_or_wait",
                         lambda manager, sm, serial, label, spool_id, dry, **kw: {"preset": dict(PRESET), "dry_run": dry,
                                                                                   "confirmed": None, "spool": {"id": spool_id}})
     (tmp_path / "state" / "reader-fw").mkdir()

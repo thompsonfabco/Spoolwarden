@@ -108,8 +108,9 @@ def test_the_per_printer_replies_are_unchanged(env, helper, fleet):
     assert keys[kl.serial] == {"serial", "serial_hash", "name", "model", "ip", "configured", "state", "pinned", "family",
                                "host", "port", "api_key", "lane_data", "redacted"}
     p = registry.load()[SERIAL]
-    assert set(api._printer_view(p, mgr)) == {"id", "name", "model", "serial", "ip", "configured", "state", "camera",
-                                              "model_name", "summary", "family", "pinned", "auto", "auto_possible"}
+    from filament_kit.api import routes_printers as api_printers
+    assert set(api_printers._printer_view(p, mgr)) == {"id", "name", "model", "serial", "ip", "configured", "state", "camera",
+                                                       "model_name", "summary", "family", "pinned", "auto", "auto_possible"}
 
 
 def test_locked_state_and_printer_states_redact_identity_and_addresses(env, helper, fleet):

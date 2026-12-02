@@ -401,7 +401,9 @@ def test_history_needs_a_token(sm):
 
 def test_cli_lists_records_with_their_photo_paths(sm, capsys, monkeypatch):
     from filament_kit import cli
-    monkeypatch.setattr(cli, "Spoolman", lambda url: sm)
+    from filament_kit.cli import intake_recent
+    monkeypatch.setattr(cli.cmd_intake, "Spoolman", lambda url: sm)
+    monkeypatch.setattr(intake_recent, "Spoolman", lambda url: sm)
     _, hid = add(sm, read_id=read(sm)["read_id"])
     assert cli.main(["intake", "history"]) == 0
     out = capsys.readouterr().out
@@ -418,7 +420,9 @@ def test_cli_lists_records_with_their_photo_paths(sm, capsys, monkeypatch):
 
 def test_cli_edits_some_of_the_spools(sm, capsys, monkeypatch):
     from filament_kit import cli
-    monkeypatch.setattr(cli, "Spoolman", lambda url: sm)
+    from filament_kit.cli import intake_recent
+    monkeypatch.setattr(cli.cmd_intake, "Spoolman", lambda url: sm)
+    monkeypatch.setattr(intake_recent, "Spoolman", lambda url: sm)
     r, hid = add(sm, count=2)
     assert cli.main(["intake", "edit", hid, "color_hex=FF0000", "--spools", str(r.spool_ids[1])]) == 0
     assert sm.get(f"spool/{r.spool_ids[0]}")["filament"]["color_hex"] == "8A8C8E"

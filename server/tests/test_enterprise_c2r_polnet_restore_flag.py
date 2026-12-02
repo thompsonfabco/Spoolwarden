@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from filament_kit import backup, cli, output
+from filament_kit import firstrun
 
 
 @pytest.fixture
@@ -14,9 +15,10 @@ def restore_calls(tmp_path, monkeypatch):
     def fake_restore(path, **kw):
         seen.append(kw)
         return 0
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(backup, "restore", fake_restore)
-    monkeypatch.setattr(cli.firstrun, "hide_after_restore", lambda: None)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "restore", fake_restore)
+    monkeypatch.setattr(firstrun, "hide_after_restore", lambda: None)
     z = tmp_path / "b.zip"
     z.write_bytes(b"PK")
     return z, seen
@@ -36,7 +38,7 @@ def test_rg006_without_the_flag_the_restore_is_called_as_before(restore_calls):
 
 
 def test_rg006_the_flag_parses_with_uploaded():
-    ap, _ = cli._build_parser()
+    ap, _, _ = cli._build_parser()
     ns = ap.parse_args(["restore", "--uploaded", "--with-host-files", "-y"])
     assert ns.with_host_files is True and ns.uploaded is True
     with pytest.raises(SystemExit) as e:

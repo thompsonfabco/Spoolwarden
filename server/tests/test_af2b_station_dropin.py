@@ -6,9 +6,11 @@ import subprocess
 import pytest
 
 from filament_kit import apply, cli, config, modules, pairing
+from filament_kit.cli import cmd_config
 from filament_kit.modules import ModuleError
+from filament_kit.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
-HOME = " ".join(apply.HOME_RANGES)
+HOME = " ".join(apply_station_sync.HOME_RANGES)
 
 
 def _cfg(page_from=None, allow=None):
@@ -25,7 +27,7 @@ def _line(text: str) -> str:
 
 
 def _nobody(monkeypatch):
-    monkeypatch.setattr(apply, "paired_server_ips", lambda: [])
+    monkeypatch.setattr(apply_station_sync, "paired_server_ips", lambda: [])
 
 
 def test_the_default_is_home():
@@ -62,7 +64,7 @@ def test_subnets_that_cannot_be_read_fall_back_to_home(monkeypatch, unread):
     _nobody(monkeypatch)
     text = apply.station_dropin(_cfg("subnets"), ["127.0.0.1"], subnets=lambda: unread)
     assert _line(text) == f"IPAddressAllow=localhost {HOME} 127.0.0.1"
-    assert apply.PAGE_UNREAD in text
+    assert apply_station_sync.PAGE_UNREAD in text
 
 
 def test_allowed_admits_only_the_allow_list(monkeypatch):
@@ -79,7 +81,7 @@ def test_allowed_with_an_empty_allow_list_admits_this_machine_only(monkeypatch):
 
 
 def test_the_paired_servers_addresses_stay_in_every_value(monkeypatch):
-    monkeypatch.setattr(apply, "paired_server_ips", lambda: ["198.51.100.7"])
+    monkeypatch.setattr(apply_station_sync, "paired_server_ips", lambda: ["198.51.100.7"])
     for value in apply.PAGE_FROM:
         assert _line(apply.station_dropin(_cfg(value), ["127.0.0.1"], subnets=lambda: ["192.0.2.0/24"])
                      ).endswith(" 127.0.0.1 198.51.100.7")
@@ -114,7 +116,7 @@ def test_own_subnets_reads_ip_addr_json():
         seen.append(cmd)
         return _ip_json(lo, eth, eth)
 
-    assert apply.own_subnets(run=run) == ["192.168.1.0/24", "2001:db8::/64"]
+    assert apply_station_sync.own_subnets(run=run) == ["192.168.1.0/24", "2001:db8::/64"]
     assert seen == [["ip", "-j", "addr"]]
 
 
@@ -122,12 +124,12 @@ def test_own_subnets_reads_ip_addr_json():
 def test_own_subnets_is_none_when_ip_fails(fail):
     def run(cmd, **kw):
         raise fail
-    assert apply.own_subnets(run=run) is None
+    assert apply_station_sync.own_subnets(run=run) is None
 
 
 def test_own_subnets_is_none_for_output_that_is_not_json_or_has_no_address():
-    assert apply.own_subnets(run=lambda cmd, **kw: subprocess.CompletedProcess([], 0, "not json", "")) is None
-    assert apply.own_subnets(run=lambda cmd, **kw: _ip_json({"ifname": "lo", "flags": ["LOOPBACK"],
+    assert apply_station_sync.own_subnets(run=lambda cmd, **kw: subprocess.CompletedProcess([], 0, "not json", "")) is None
+    assert apply_station_sync.own_subnets(run=lambda cmd, **kw: _ip_json({"ifname": "lo", "flags": ["LOOPBACK"],
                                                              "addr_info": []})) is None
 
 
@@ -147,30 +149,30 @@ def test_station_pair_refresh_rewrites_when_page_from_changes(tmp_path, monkeypa
     ran.clear()
     assert _refresh(_cfg("allowed"), root, ran) == "restarted"            # config set station.page_from allowed
     assert HOME not in _line(dropin.read_text(encoding="utf-8"))
-    assert ran == [["systemctl", "daemon-reload"], ["systemctl", "restart", apply.STATION_UNIT]]
+    assert ran == [["systemctl", "daemon-reload"], ["systemctl", "restart", apply_systemd_units.STATION_UNIT]]
 
 
 def test_config_set_rewrites_the_station_dropin(tmp_path, monkeypatch):
     _nobody(monkeypatch)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli, "_hub_audit", lambda *args: None)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_hub_audit", lambda *args: None)
     saved = _cfg("home", ["127.0.0.1"])
     monkeypatch.setattr(config, "load", lambda: saved)
     monkeypatch.setattr(config, "save", lambda cfg: saved.update(cfg))
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
     root, ran = tmp_path / "root", []
     refresh = apply.refresh_station
     monkeypatch.setattr(apply, "refresh_station",
                         lambda cfg: refresh(cfg, run=ran.append, root=root, resolve=lambda h: [h]))
 
-    assert cli.cmd_config_set("station.page_from", "allowed") == 0
+    assert cmd_config.cmd_config_set("station.page_from", "allowed") == 0
     assert saved["station"]["page_from"] == "allowed"
-    assert cli.cmd_config_set("station.allow", "127.0.0.1, 100.64.0.9") == 0
+    assert cmd_config.cmd_config_set("station.allow", "127.0.0.1, 100.64.0.9") == 0
     assert saved["station"]["allow"] == ["127.0.0.1", "100.64.0.9"]
     dropin = (root / apply.DROPIN.lstrip("/")).read_text(encoding="utf-8")
     assert _line(dropin) == "IPAddressAllow=localhost 127.0.0.1 100.64.0.9"
-    assert ran == [["systemctl", "daemon-reload"], ["systemctl", "restart", apply.STATION_UNIT]] * 2
+    assert ran == [["systemctl", "daemon-reload"], ["systemctl", "restart", apply_systemd_units.STATION_UNIT]] * 2
 
 
 def test_refresh_rewrites_when_station_allow_changes(tmp_path, monkeypatch):
@@ -190,7 +192,7 @@ def test_refresh_with_the_same_values_does_nothing(tmp_path, monkeypatch):
     _refresh(_cfg("home"), root, ran)
     ran.clear()
     assert _refresh(_cfg("home"), root, ran) == "unchanged"
-    assert ran == [["systemctl", "is-active", "--quiet", apply.STATION_UNIT]]
+    assert ran == [["systemctl", "is-active", "--quiet", apply_systemd_units.STATION_UNIT]]
 
 
 def test_subnets_goes_stale_until_the_drop_in_is_written_again(tmp_path, monkeypatch):
@@ -207,7 +209,7 @@ def test_refresh_says_when_the_subnets_could_not_be_read(tmp_path, monkeypatch, 
     _nobody(monkeypatch)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     _refresh(_cfg("subnets"), tmp_path / "root", [], subnets=lambda: None)
-    assert apply.TEXT_PAGE_UNREAD in capsys.readouterr().out
+    assert apply_station_sync.TEXT_PAGE_UNREAD in capsys.readouterr().out
 
 
 # ---- the closing line, once
@@ -219,7 +221,7 @@ def _old_dropin(root, text="[Service]\nIPAddressAllow=localhost 127.0.0.1\n"):
 
 
 def test_the_closing_line_is_exact():
-    assert apply.TEXT_PAGE_NOW_HOME == (
+    assert apply_station_sync.TEXT_PAGE_NOW_HOME == (
         "Weigh Station: its page now opens from computers on your home network; its data still answers only the Hub "
         "and a browser the Hub has let in. To keep it to the allow-list: "
         "sudo spoolwarden config set station.page_from allowed")
@@ -233,13 +235,13 @@ def test_the_apply_that_changes_an_old_dropin_prints_the_line_once(tmp_path, mon
     acts = [a for a in apply.plan(_cfg("home"), resolve=lambda h: [h]) if a.kind == "install_file"
             and a.arg[0] == apply.DROPIN]
     apply.execute(acts, run=lambda cmd: None, root=root)
-    assert capsys.readouterr().out.count(apply.TEXT_PAGE_NOW_HOME) == 1
+    assert capsys.readouterr().out.count(apply_station_sync.TEXT_PAGE_NOW_HOME) == 1
     apply.execute(acts, run=lambda cmd: None, root=root)                      # the next apply: nothing changes
-    assert apply.TEXT_PAGE_NOW_HOME not in capsys.readouterr().out
+    assert apply_station_sync.TEXT_PAGE_NOW_HOME not in capsys.readouterr().out
     acts = [a for a in apply.plan(_cfg("allowed"), resolve=lambda h: [h]) if a.kind == "install_file"
             and a.arg[0] == apply.DROPIN]
     apply.execute(acts, run=lambda cmd: None, root=root)                      # a later change: not said again
-    assert apply.TEXT_PAGE_NOW_HOME not in capsys.readouterr().out
+    assert apply_station_sync.TEXT_PAGE_NOW_HOME not in capsys.readouterr().out
 
 
 def test_a_new_install_and_the_allowed_value_do_not_print_the_line(tmp_path, monkeypatch, capsys):
@@ -251,7 +253,7 @@ def test_a_new_install_and_the_allowed_value_do_not_print_the_line(tmp_path, mon
         acts = [a for a in apply.plan(_cfg(value), resolve=lambda h: [h]) if a.kind == "install_file"
                 and a.arg[0] == apply.DROPIN]
         apply.execute(acts, run=lambda cmd: None, root=root)
-    assert apply.TEXT_PAGE_NOW_HOME not in capsys.readouterr().out
+    assert apply_station_sync.TEXT_PAGE_NOW_HOME not in capsys.readouterr().out
 
 
 def test_station_pair_on_an_old_dropin_prints_the_line_once(tmp_path, monkeypatch, capsys):
@@ -260,9 +262,9 @@ def test_station_pair_on_an_old_dropin_prints_the_line_once(tmp_path, monkeypatc
     root = tmp_path / "root"
     _old_dropin(root)
     _refresh(_cfg("home"), root, [])
-    assert capsys.readouterr().out.count(apply.TEXT_PAGE_NOW_HOME) == 1
+    assert capsys.readouterr().out.count(apply_station_sync.TEXT_PAGE_NOW_HOME) == 1
     _refresh(_cfg("home", allow=["127.0.0.1", "100.64.0.9"]), root, [])
-    assert apply.TEXT_PAGE_NOW_HOME not in capsys.readouterr().out
+    assert apply_station_sync.TEXT_PAGE_NOW_HOME not in capsys.readouterr().out
 
 
 # ---- the address the installer ends with
@@ -271,7 +273,7 @@ def _finish_line(monkeypatch, capsys, port, plain=None):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setattr(pairing, "station_plain_reason", lambda: plain)
     monkeypatch.setattr(apply, "_firewall_note", lambda cfg, on: None)
-    monkeypatch.setattr(apply.socket, "gethostname", lambda: "pi")
+    monkeypatch.setattr(apply_station_sync.socket, "gethostname", lambda: "pi")
     cfg = modules.set_mode(config._merge(config.DEFAULTS, {}), "station")
     cfg["station"].update(allow=["spoolman.example.lan"], port=port)
     apply.finish(cfg, run=lambda cmd: None, pairing=False)

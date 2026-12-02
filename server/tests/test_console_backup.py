@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, H, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import backup, cli, config, setup_helper
+from filament_kit import backup, cli, config, helper as setup_helper
+from filament_kit.helper import _jobs as helper_jobs, ops_system, protocol as helper_protocol, server as helper_server
 
-STATIC = Path(cli.__file__).parent / "setup_static"
+STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
 
 class Mgr:
@@ -134,16 +135,19 @@ def test_an_upload_over_the_limit_is_cut_off_while_streaming_and_removed(app, mo
 
 
 def test_a_newer_kits_upload_is_refused(app, monkeypatch):
+    from filament_kit.backup import verifier as backup_verifier
     z = backup.create()
-    monkeypatch.setattr(backup, "__version__", "0.0.1")
+    for mod in (backup.archive, backup_verifier):
+        monkeypatch.setattr(mod, "__version__", "0.0.1")
     r = _upload(app, z.read_bytes())
     assert r.status_code == 409 and "install" in r.json()["error"]
 
 
 def test_the_restore_job_takes_the_typed_word(app, monkeypatch):
     started = []
-    from filament_kit import setup_helper
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", checked=False: started.append(name))
+    from filament_kit import helper as setup_helper
+    for mod in (helper_jobs, helper_server):
+        monkeypatch.setattr(mod, "_start_job", lambda name, why="", checked=False: started.append(name))
     sha = _upload(app, backup.create().read_bytes()).json()["sha256"]
     assert post(client(app), "job", {"name": "restore", "confirm": "yes", "sha256": sha}).status_code == 400
     assert post(client(app), "job", {"name": "restore", "sha256": sha}).status_code == 400
@@ -179,20 +183,20 @@ def test_the_helper_hands_the_backup_over_its_socket_as_an_open_file(app, monkey
     import tempfile
     import threading
 
-    from filament_kit import setup_helper, setup_page
+    from filament_kit import helper as setup_helper, setup_page
     z = backup.create()
     where = Path(tempfile.mkdtemp(prefix="fk-sock-", dir="/tmp"))
     path = str(where / "s.sock")
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(path)
     srv.listen(1)
-    monkeypatch.setattr(setup_helper, "_allowed_uids", lambda: {os.getuid()})
+    monkeypatch.setattr(helper_protocol, "_allowed_uids", lambda: {os.getuid()})
 
     def helper_side():
         conn, _ = srv.accept()
         with conn:
             out = os.fdopen(os.dup(conn.fileno()), "wb")
-            monkeypatch.setattr(setup_helper, "_stdin_fd", lambda: conn.fileno())
+            monkeypatch.setattr(helper_server, "_stdin_fd", lambda: conn.fileno())
             monkeypatch.setattr(sys, "stdout", type("O", (), {"buffer": out})())
             setup_helper.main([])
             out.close()

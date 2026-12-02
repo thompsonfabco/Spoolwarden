@@ -5,10 +5,11 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import alerts_api, api, config, modules, pairing, setup_code, setup_helper
+from filament_kit import alerts_api, api, config, modules, pairing, setup_code, helper as setup_helper
+from filament_kit.helper import ops_storage
 from filament_kit.bridge import registry
 from filament_kit.spoolman import Spoolman
-from filament_kit.web import intake_app, mcp_tools
+from filament_kit.web import intake, mcp_tools
 from test_setup_page import BASE, CODE, H, HOME, SERIAL, FakeManager, Helper, client, env, helper, make, manager, post  # noqa: F401
 from test_setup_trusted import _trust
 
@@ -21,25 +22,25 @@ def test_general_registers_web_lan_and_spoolman_allow_with_apply():
 
 
 def test_cidrs_validation_and_limits():
-    assert setup_helper._cidrs(["192.168.1.0/24", "fd12:3456::/64", "192.168.1.5/24"], allow_empty=False) == [
+    assert ops_storage._cidrs(["192.168.1.0/24", "fd12:3456::/64", "192.168.1.5/24"], allow_empty=False) == [
         "192.168.1.0/24",
         "fd12:3456::/64",
     ]
-    assert setup_helper._cidrs(None, allow_empty=True) is None
-    assert setup_helper._cidrs([], allow_empty=True) is None
+    assert ops_storage._cidrs(None, allow_empty=True) is None
+    assert ops_storage._cidrs([], allow_empty=True) is None
 
     for bad in ("0.0.0.0/0", "::/0"):
         with pytest.raises(ValueError, match="prefix length 0"):
-            setup_helper._cidrs([bad], allow_empty=False)
+            ops_storage._cidrs([bad], allow_empty=False)
 
     with pytest.raises(ValueError, match="at least one"):
-        setup_helper._cidrs([], allow_empty=False)
+        ops_storage._cidrs([], allow_empty=False)
     with pytest.raises(ValueError, match="at least one"):
-        setup_helper._cidrs(None, allow_empty=False)
+        ops_storage._cidrs(None, allow_empty=False)
 
     too_many = [f"10.0.{i}.0/24" for i in range(33)]
     with pytest.raises(ValueError, match="at most 32"):
-        setup_helper._cidrs(too_many, allow_empty=False)
+        ops_storage._cidrs(too_many, allow_empty=False)
 
 
 def test_general_web_lan_prevents_self_lockout_for_non_loopback(env):
@@ -167,7 +168,7 @@ def test_intake_app_alerts_patch_home_only_and_forwards():
 
     kit = FakeKit()
     tools = mcp_tools.Tools(Spoolman("http://127.0.0.1:9"), kit_api=kit, kit_writes=True)
-    home_app = Starlette(routes=intake_app.IntakeApp(
+    home_app = Starlette(routes=intake.IntakeApp(
         tools, public_url=None, lan_cidrs=["192.0.2.0/24"], push=False,
         host_ok=lambda r: True, kit_api=kit,
     ).routes())
@@ -176,7 +177,7 @@ def test_intake_app_alerts_patch_home_only_and_forwards():
         assert r_home.status_code == 200
         assert kit.patched == [("/api/alerts", {"low_spool_g": 150})]
 
-    pub_app = Starlette(routes=intake_app.IntakeApp(
+    pub_app = Starlette(routes=intake.IntakeApp(
         tools, public_url="https://hub.example.com/filament", lan_cidrs=["192.0.2.0/24"], push=False,
         host_ok=lambda r: True, kit_api=kit,
     ).routes())

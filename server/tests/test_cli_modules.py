@@ -5,7 +5,9 @@ import sys
 
 import pytest
 
+from filament_kit.cli import common as cli_common, context, modules_menu
 from filament_kit import apply, cli, config, modules
+from filament_kit.apply import station_sync as apply_station_sync
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +52,7 @@ def test_features_lists_the_setup_and_every_feature_with_its_key_state_and_needs
     assert rows["Label Reader: Cloud (Claude)"][1:3] == ["label-reader", "● on"]          # an older install keeps it
     assert rows["Label Reader: On this Hub"][1:3] == ["label-reader-local", "○ off"]
     assert rows["Weigh Station"][1:3] == ["weigh-station", "○ off"]
-    assert [c[1] for c in cells] == list(cli._FEATURE_KEYS)                                     # the order of the design, command line
+    assert [c[1] for c in cells] == list(modules_menu._FEATURE_KEYS)                                     # the order of the design, command line
     assert out.rstrip().endswith("Uses AI: Label Reader: Cloud (Claude), Label Reader: On this Hub.")
 
 
@@ -134,8 +136,8 @@ def test_disable_names_the_whole_set_before_asking(applied, capsys, monkeypatch)
 def test_disable_after_a_yes_does_what_it_said(applied, capsys, monkeypatch):
     _deep()
     asked = []
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
-    monkeypatch.setattr(cli, "_tty_confirm", lambda q: asked.append(q) or True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
+    monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: asked.append(q) or True)
     assert cli.main(["modules", "disable", "server"]) == 0
     mods = config.load()["modules"]
     for n in ("server", "ai_intake", "orders", "printers", "presets", "web", "remote"):
@@ -151,8 +153,8 @@ def test_enable_at_a_terminal_offers_what_it_needs_all_the_way_down(applied, mon
     cfg["spoolman_url"] = "http://spoolman.example:7912"
     config.save(cfg)
     asked = []
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
-    monkeypatch.setattr(cli, "_tty_confirm", lambda q: asked.append(q) or True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
+    monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: asked.append(q) or True)
     assert cli.main(["modules", "enable", "printers"]) == 0
     assert asked == ["Also turn on Hub service? Bambu Lab printers needs it. [y/N] "]
     assert config.load()["modules"]["server"] is True
@@ -161,9 +163,11 @@ def test_enable_at_a_terminal_offers_what_it_needs_all_the_way_down(applied, mon
 def _terminal(monkeypatch, *answers):
     """A terminal that says yes to the offer and gives these answers to the settings; returns what was asked."""
     asked, left = [], list(answers)
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
-    monkeypatch.setattr(cli, "_tty_confirm", lambda q: True)
-    monkeypatch.setattr(cli, "_ask", lambda q: asked.append(q) or (left.pop(0) if left else None))
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
+    monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: True)
+    ask_fn = lambda q: asked.append(q) or (left.pop(0) if left else None)
+    monkeypatch.setattr(cli_common, "_ask", ask_fn)
+    monkeypatch.setattr(context, "_ask", ask_fn)
     return asked
 
 
@@ -211,9 +215,9 @@ def test_a_blank_answer_changes_nothing_and_says_nothing_was_turned_on(applied, 
 def test_a_change_the_plan_refuses_never_says_it_happened(applied, capsys, monkeypatch):
     _deep()
     before = config.load()
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
-    monkeypatch.setattr(cli, "_tty_confirm", lambda q: True)
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: "name does not resolve")
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
+    monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: True)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: "name does not resolve")
     assert cli.main(["modules", "disable", "server"]) == 1
     out = capsys.readouterr()
     assert "Turned off" not in out.out and "Nothing was changed" in out.err
@@ -232,8 +236,8 @@ def test_the_fix_line_can_be_followed_switching_the_others_off_first(applied, ca
 
 def test_enable_at_a_terminal_refused_changes_nothing(applied, capsys, monkeypatch):
     config.save(modules.set_mode(config.load(), "station"))
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
-    monkeypatch.setattr(cli, "_tty_confirm", lambda q: False)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
+    monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: False)
     assert cli.main(["modules", "enable", "printers"]) == 5          # a no: Nothing changed
     assert capsys.readouterr().out.strip().endswith("Nothing changed.") and applied == []
     assert "server" not in modules.enabled(config.load())
@@ -241,13 +245,13 @@ def test_enable_at_a_terminal_refused_changes_nothing(applied, capsys, monkeypat
 
 def test_every_way_of_switching_says_it_in_the_same_words(applied, capsys, monkeypatch):
     _deep()
-    monkeypatch.setattr(cli.apply, "_tty", lambda: True)
-    monkeypatch.setattr(cli, "_tty_confirm", lambda q: True)
+    monkeypatch.setattr(context.apply, "_tty", lambda: True)
+    monkeypatch.setattr(cli.context, "_tty_confirm", lambda q: True)
     before = modules.enabled(config.load())
     new, _notes = modules.toggle(before, "server")
     assert cli.main(["modules", "disable", "server"]) == 0
     out = " ".join(capsys.readouterr().out.split())
-    assert cli._feature_plan(before, new, {"server"})[0] in out and "Features applied: " in out
+    assert modules_menu._feature_plan(before, new, {"server"})[0] in out and "Features applied: " in out
 
 
 def test_enable_with_dependency_off_fails(applied, capsys, monkeypatch):
@@ -346,7 +350,7 @@ def test_config_menu_turning_on_remote_pulls_web_and_says_so(applied, monkeypatc
 
 def test_non_root_changes_nothing(applied, monkeypatch, capsys):
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(context.os, "geteuid", lambda: 1000, raising=False)
     for argv in (["modules", "set", "all-in-one"], ["modules", "enable", "station"],
                  ["modules", "disable", "library"]):
         assert cli.main(argv) == 3
@@ -417,7 +421,7 @@ def _real_plan_fake_apply(monkeypatch):
     import socket
     def nope(*a, **kw):
         raise socket.gaierror(-2, "Name or service not known")
-    monkeypatch.setattr(apply.socket, "getaddrinfo", nope)
+    monkeypatch.setattr(apply_station_sync.socket, "getaddrinfo", nope)
     ran = []
     monkeypatch.setattr(apply, "execute", lambda actions, **kw: ran.append(actions))
     monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)

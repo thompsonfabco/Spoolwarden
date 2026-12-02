@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 from filament_kit import apply, cli, config, modules, release, updates
+from filament_kit.cli import cmd_core
 from filament_kit.apply import Action
+from filament_kit.apply import systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -120,7 +122,7 @@ def test_enable_with_a_missing_dependency_refused_at_the_prompt_asks_no_address(
 def test_web_status_without_passphrase_is_not_a_failure(monkeypatch, capsys):
     _save(modules.MODES["server"] | {"web"}, web={"public_url": "https://kit.example.com/filament",
                                                   "lan": ["192.168.1.0/24"]})
-    monkeypatch.setattr(cli, "_web_health", lambda port: (True, "ok"))
+    monkeypatch.setattr(cli.context, "_web_health", lambda port: (True, "ok"))
     assert cli.main(["web", "status"]) == 0
     out = capsys.readouterr().out
     assert "needs a look" not in out
@@ -140,7 +142,7 @@ def test_probes_print_nothing(tmp_path, monkeypatch):
         if cmd[:2] == ["id", "-u"]:
             raise subprocess.CalledProcessError(1, cmd)
         return subprocess.CompletedProcess(cmd, 0)
-    monkeypatch.setattr(apply.subprocess, "run", fake_run)
+    monkeypatch.setattr(apply_systemd_units.subprocess, "run", fake_run)
     monkeypatch.delenv("FK_NO_SYSTEMD")
     apply.execute([Action("user", "spoolman")], resources=tmp_path, root=tmp_path)
     probe = next(s for s in seen if s[0][:2] == ["id", "-u"])
@@ -193,7 +195,7 @@ def test_uninstall_runs_the_kept_releases_uninstall_sh(tmp_path, fake_release):
     _kept(tmp_path, "1.2.0")
     _kept(tmp_path, "1.1.0")
     ran = []
-    assert cli.cmd_uninstall(purge=True, yes=True, run=lambda cmd: ran.append(
+    assert cmd_core.cmd_uninstall(purge=True, yes=True, run=lambda cmd: ran.append(
         (cmd, Path(cmd[1]).read_text())) or 0) == 0
     (cmd, text), = ran
     assert cmd[0] == "bash" and Path(cmd[1]).name == "uninstall.sh" and cmd[2:] == ["--purge"]
@@ -206,7 +208,7 @@ def test_uninstall_falls_back_to_the_newest_kept_release_and_says_so(tmp_path, f
     _kept(tmp_path, "1.0.0")
     _kept(tmp_path, "1.1.0")
     ran = []
-    assert cli.cmd_uninstall(purge=False, yes=True, run=lambda cmd: ran.append(Path(cmd[1]).read_text()) or 3) == 3
+    assert cmd_core.cmd_uninstall(purge=False, yes=True, run=lambda cmd: ran.append(Path(cmd[1]).read_text()) or 3) == 3
     assert ran == ["# 1.1.0\n"]
     seen = capsys.readouterr()
     note = " ".join(seen.err.split())
@@ -216,13 +218,13 @@ def test_uninstall_falls_back_to_the_newest_kept_release_and_says_so(tmp_path, f
 
 def test_uninstall_with_the_running_versions_copy_says_nothing_extra(tmp_path, fake_release, capsys):
     _kept(tmp_path, "1.2.0")
-    assert cli.cmd_uninstall(purge=False, yes=True, run=lambda cmd: 0) == 0
+    assert cmd_core.cmd_uninstall(purge=False, yes=True, run=lambda cmd: 0) == 0
     seen = capsys.readouterr()
     assert seen.out == "Spoolwarden is removed from this machine.\n" and seen.err == ""
 
 
 def test_uninstall_without_a_kept_release_says_how_to_get_one(tmp_path, fake_release, capsys):
-    assert cli.cmd_uninstall(purge=False, yes=True, run=lambda cmd: 0) == 1
+    assert cmd_core.cmd_uninstall(purge=False, yes=True, run=lambda cmd: 0) == 1
     err = capsys.readouterr().err
     assert "no copy of a release is kept" in err and "spoolwarden-1.2.0.tar.gz" in err and "./uninstall.sh" in err
 
@@ -243,7 +245,7 @@ def test_uninstall_skips_a_kept_copy_that_does_not_verify_and_uses_the_next(tmp_
     _kept(tmp_path, "1.0.0")
     _verify_fails_for(monkeypatch, "1.2.0")                   # the running version's copy was tampered with
     ran = []
-    assert cli.cmd_uninstall(purge=False, yes=True, run=lambda cmd: ran.append(Path(cmd[1]).read_text()) or 0) == 0
+    assert cmd_core.cmd_uninstall(purge=False, yes=True, run=lambda cmd: ran.append(Path(cmd[1]).read_text()) or 0) == 0
     assert ran == ["# 1.1.0\n"]                              # never the tampered one, not the older one either
     assert "removal script of 1.1.0" in " ".join(capsys.readouterr().err.split())
 
@@ -252,15 +254,15 @@ def test_uninstall_runs_nothing_when_no_kept_copy_verifies(tmp_path, fake_releas
     _kept(tmp_path, "1.2.0")
     _kept(tmp_path, "1.1.0")
     _verify_fails_for(monkeypatch, "1.2.0", "1.1.0")
-    assert cli.cmd_uninstall(purge=True, yes=True, run=lambda cmd: pytest.fail("ran an unverified uninstall.sh")) == 1
+    assert cmd_core.cmd_uninstall(purge=True, yes=True, run=lambda cmd: pytest.fail("ran an unverified uninstall.sh")) == 1
     assert "no copy of a release is kept" in capsys.readouterr().err
 
 
 def test_uninstall_refuses_when_not_root(tmp_path, fake_release, monkeypatch, capsys):
     _kept(tmp_path, "1.2.0")
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
-    assert cli.cmd_uninstall(purge=False, yes=True, run=lambda cmd: pytest.fail("ran uninstall.sh as a normal user")) == 3
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    assert cmd_core.cmd_uninstall(purge=False, yes=True, run=lambda cmd: pytest.fail("ran uninstall.sh as a normal user")) == 3
     assert "administrator rights" in capsys.readouterr().err
 
 
@@ -300,9 +302,9 @@ def test_passphrase_docstrings_name_only_the_claude_connector():
     """The phone web app has no sign-in: the passphrase only approves Claude's connector on /login."""
     pytest.importorskip("mcp")  # the web extra
     from filament_kit.web import auth
-    if cli.cmd_web_passphrase.__doc__ is None:
+    if cmd_core.cmd_web_passphrase.__doc__ is None:
         pytest.skip("docstrings are stripped (python -OO)")
-    doc = " ".join(cli.cmd_web_passphrase.__doc__.split())
+    doc = " ".join(cmd_core.cmd_web_passphrase.__doc__.split())
     assert "and the phone app" not in doc and "has no sign-in" in doc and "connector" in doc
     first = auth.__doc__.splitlines()[0]
     assert "cookie sessions" not in first

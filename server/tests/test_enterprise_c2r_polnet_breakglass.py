@@ -15,7 +15,8 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import cli, config, pairing, setup_helper
+from filament_kit import cli, config, pairing, helper as setup_helper
+from filament_kit import apply
 from filament_kit.enterprise import db_cli, policy, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import break_glass, network_lkg
@@ -36,7 +37,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     enterprise_seal.fast_scrypt(monkeypatch)
     helper_client.set_transport(setup_helper.handle)
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     try:
         yield tmp_path
@@ -103,7 +104,7 @@ def test_rg001_root_policy_commands_during_break_glass_keep_login_and_rbac(argv,
 
 def test_rg001_egress_change_during_break_glass_keeps_login_and_rbac(monkeypatch, capsys):
     _login_and_rbac_on()
-    monkeypatch.setattr(cli.apply, "refresh_enterprise_egress", lambda: False)
+    monkeypatch.setattr(apply, "refresh_enterprise_egress", lambda: False)
     break_glass.set_login_off(reason="administrators locked out", actor="pytest")
     assert cli.main(["enterprise", "egress", "--proxy", "192.0.2.1:3128"]) == 0, capsys.readouterr().err
     break_glass.clear(actor="pytest")

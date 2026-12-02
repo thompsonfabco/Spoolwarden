@@ -11,7 +11,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from fakes import module_release_fake as mrf
 
-from filament_kit import cli, config, local_intake_install as lii, release, setup_helper
+from filament_kit import cli, config, local_intake_install as lii, release, helper as setup_helper
+from filament_kit.cli import cmd_intake, common as cli_common
 from filament_kit.profiles import statexml
 
 
@@ -100,7 +101,7 @@ def test_the_cli_and_the_page_show_the_same_three_figures(key, server, capsys):
         "assets": ["cpu-models-0.2.1.tar.gz"], "download_mb": 900, "disk_mb": 19500, "minutes": 25,
         "fetched_at_install": "Pinned base model (~16.6 GB)"}}})})
     config.save({**config.load(), "local_intake": {**config.load()["local_intake"], "tier": "gpu"}})
-    assert cli.cmd_local_intake_plan(fetcher=fetcher(s)) == 0
+    assert cmd_intake.cmd_local_intake_plan(fetcher=fetcher(s)) == 0
     shown = capsys.readouterr().out
     sp = lii.saved_plan()                                   # what the page reads
     three = [t for t in sp["text"] if t.startswith(("Download now", "Also downloaded", "Disk used"))]
@@ -237,7 +238,7 @@ def test_remove_runs_the_installed_releases_uninstaller(key, server, tmp_path):
 @pytest.fixture
 def applied(monkeypatch):
     calls = []
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: calls.append(config.load()) or 0)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: calls.append(config.load()) or 0)
     return calls
 
 
@@ -245,7 +246,7 @@ def test_cli_install_shows_the_plan_asks_then_switches_the_module_on(key, server
                                                                      capsys):
     url, _ = fake_reader
     s = server({"0.2.1": mrf.make_release(key)})
-    monkeypatch.setattr(cli, "_ask", lambda prompt: "n")
+    monkeypatch.setattr(cli_common, "_ask", lambda prompt: "n")
     assert cli.cmd_local_intake_install("cpu", None, False, fetcher=fetcher(s), run=Run()) == 0
     out = capsys.readouterr().out
     assert "Download now: 180 MB (required)." in out and "Disk used in total: 420 MB." in out         and "Nothing was installed." in out
@@ -275,22 +276,22 @@ def test_cli_remove_leaves_orders_on_the_claude_reader(key, server, applied, cap
     cfg["modules"].update(local_intake=True, ai_intake=True, orders=True)
     cfg["orders"] = {"file": "/x.json"}
     config.save(cfg)
-    assert cli.cmd_local_intake_remove(True, run=Run()) == 0
+    assert cmd_intake.cmd_local_intake_remove(True, run=Run()) == 0
     cfg = config.load()
     assert cfg["modules"]["local_intake"] is False and cfg["modules"]["orders"] is True
     assert "also turns off" not in capsys.readouterr().out and lii.installed() is None
 
 
 def test_cli_remove_with_nothing_installed_and_the_module_off(capsys):
-    assert cli.cmd_local_intake_remove(True) == 0
+    assert cmd_intake.cmd_local_intake_remove(True) == 0
     assert "nothing to do" in capsys.readouterr().out
 
 
 def test_cli_parses_the_commands(monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "cmd_local_intake_install", lambda *a, **k: seen.append(("install", a, k)) or 0)
-    monkeypatch.setattr(cli, "cmd_local_intake_remove", lambda *a: seen.append(("remove", a, {})) or 0)
-    monkeypatch.setattr(cli, "cmd_local_intake_plan", lambda: seen.append(("plan", (), {})) or 0)
+    monkeypatch.setattr(cli.cmd_intake, "cmd_local_intake_install", lambda *a, **k: seen.append(("install", a, k)) or 0)
+    monkeypatch.setattr(cli.cmd_intake, "cmd_local_intake_remove", lambda *a: seen.append(("remove", a, {})) or 0)
+    monkeypatch.setattr(cli.cmd_intake, "cmd_local_intake_plan", lambda: seen.append(("plan", (), {})) or 0)
     assert cli.main(["local-intake", "install", "--tier", "gpu", "--version", "0.2.2", "--yes"]) == 0
     assert cli.main(["local-intake", "install", "--yes", "--planned"]) == 0
     assert cli.main(["local-intake", "remove"]) == 0
@@ -320,7 +321,7 @@ def test_the_page_reads_the_saved_plan_and_never_fetches(key, server, monkeypatc
     c = client(make([], Helper()))
     assert c.get("/setup/api/settings/local-intake/plan").json() == {"saved": None}
     monkeypatch.setattr(lii, "default_fetcher", lambda cfg: fetcher(s))
-    assert cli.cmd_local_intake_plan() == 0                       # what the job runs (as root)
+    assert cmd_intake.cmd_local_intake_plan() == 0                       # what the job runs (as root)
     monkeypatch.setattr(lii, "default_fetcher", lambda cfg: (_ for _ in ()).throw(AssertionError("fetched")))
     saved = c.get("/setup/api/settings/local-intake/plan").json()["saved"]
     assert saved["fresh"] and saved["plan"]["version"] == "0.2.1"

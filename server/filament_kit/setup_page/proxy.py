@@ -1,0 +1,265 @@
+"""Network boundary, trusted proxy resolution, host validation, and root helper client."""
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+import os
+import socket
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+from .. import config, helper, modules, pairing
+from ..enterprise import policy
+
+log = logging.getLogger(__name__)
+
+HOME_ONLY = "the setup page only answers the home network"
+BAD_HOST = "Open the setup page by the server's own name or address"
+TRUSTED_PROXY_TTL_S = 5.0
+_proxy_cache: dict = {"until": 0.0, "gen": -1, "glass": False, "nets": None, "last": None}
+
+LOCAL_SUFFIXES = frozenset(("local", "lan", "home", "home.arpa", "internal", "intranet", "corp", "localhost"))
+RESOLV_CONF = "/etc/resolv.conf"
+_RESOLVED: dict[str, tuple[float, bool]] = {}
+RESOLVE_TTL = 60.0
+
+
+class Refused(Exception):
+    def __init__(self, status: int, message: str, **extra):
+        super().__init__(message)
+        self.status, self.message, self.extra = status, message, extra
+
+
+class HelperClient:
+    """One request to the root helper over its socket: one JSON line out, one back."""
+
+    def __init__(self, path: str | None = None, timeout: float = 120):
+        self.path = path or os.environ.get("FK_SETUP_SOCKET", "/run/filament-kit-setup/setup.sock")
+        self.timeout = timeout
+
+    def open_file(self, req: dict):
+        fds: list[int] = []
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(self.timeout)
+                s.connect(self.path)
+                s.sendall(json.dumps(req).encode("utf-8") + b"\n")
+                s.shutdown(socket.SHUT_WR)
+                data, fds, _flags, _addr = socket.recv_fds(s, 65536, 1)
+                while chunk := s.recv(65536):
+                    data += chunk
+                    if len(data) > 1024 * 1024:
+                        raise ValueError("reply too long")
+            reply = json.loads(data or b"null")
+            if not isinstance(reply, dict):
+                raise ValueError("not an object")
+            fh = os.fdopen(fds[0], "rb") if fds else None
+            fds = fds[1:]
+            helper.store_reply_events(reply)
+            return reply, fh
+        except (OSError, ValueError, AttributeError) as e:
+            log.error("setup: the root helper did not answer (%s)", type(e).__name__)
+            return {"ok": False, "status": 503, "error": "the setup helper did not answer"}, None
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+    def __call__(self, req: dict) -> dict:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(self.timeout)
+                s.connect(self.path)
+                s.sendall(json.dumps(req).encode("utf-8") + b"\n")
+                s.shutdown(socket.SHUT_WR)
+                data = b""
+                while len(data) < 1024 * 1024:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            reply = json.loads(data or b"null")
+            if not isinstance(reply, dict):
+                raise ValueError("not an object")
+            helper.store_reply_events(reply)
+            return reply
+        except (OSError, ValueError, AttributeError) as e:
+            log.error("setup: the root helper did not answer (%s)", type(e).__name__)
+            if isinstance(e, PermissionError):
+                return {
+                    "ok": False,
+                    "status": 503,
+                    "error": "this process may not use the setup helper (only the kit server may)",
+                }
+            return {
+                "ok": False,
+                "status": 503,
+                "error": "the setup helper is not running; at the server: sudo systemctl enable --now filament-kit-setup.socket",
+            }
+
+
+def _break_glass_active_now() -> bool:
+    if "enterprise" not in modules.enabled(config.load()):
+        return False
+    from ..enterprise.store import break_glass
+    return bool(break_glass.is_active())
+
+
+def _read_network_state() -> tuple[tuple | None, tuple[BaseException | None, bool]]:
+    if "enterprise" not in modules.enabled(config.load()):
+        return (), (None, False)
+    from ..enterprise.store import break_glass, network_lkg
+    from ..enterprise.store.errors import StoreUnavailable
+    problem: tuple[BaseException | None, bool] = (None, False)
+    try:
+        raw = network_lkg.from_policy(policy.load_policy(apply_break_glass=False))["trusted_proxies"]
+    except Exception as exc:  # noqa: BLE001
+        problem = (exc, break_glass.is_active())
+        raw = None
+        if isinstance(exc, StoreUnavailable):
+            try:
+                raw = network_lkg.fallback()["trusted_proxies"]
+            except Exception as lkg_exc:  # noqa: BLE001
+                log.warning("the last known trusted proxies could not be read: %s", lkg_exc)
+        else:
+            log.warning("trusted proxies could not be read: %s", exc)
+    if raw is None:
+        return None, problem
+    nets = []
+    for cidr in raw:
+        try:
+            nets.append(ipaddress.ip_network(str(cidr).strip(), strict=False))
+        except ValueError:
+            continue
+    return tuple(nets), problem
+
+
+def trusted_proxy_nets(*, refresh: bool = True) -> tuple | None:
+    now = time.monotonic()
+    gen = policy.network_generation()
+    glass = _break_glass_active_now()
+    if (now < _proxy_cache["until"] and gen == _proxy_cache["gen"] and glass == _proxy_cache.get("glass")) or not refresh:
+        return _proxy_cache["nets"]
+    nets, problem = _read_network_state()
+    if nets is None:
+        nets = _proxy_cache["last"]
+    else:
+        _proxy_cache["last"] = nets
+    _proxy_cache["nets"] = nets
+    _proxy_cache["probe"] = problem
+    _proxy_cache["gen"] = gen
+    _proxy_cache["glass"] = glass
+    _proxy_cache["until"] = now + TRUSTED_PROXY_TTL_S
+    return nets
+
+
+def policy_read_state() -> tuple[BaseException | None, bool]:
+    trusted_proxy_nets()
+    return _proxy_cache.get("probe") or (None, False)
+
+
+def _load_admin_allowlist() -> list | None:
+    from ..enterprise.store import break_glass, network_lkg
+    from ..enterprise.store.errors import StoreUnavailable
+    try:
+        pol = policy.load_policy()
+    except StoreUnavailable:
+        if break_glass.is_active():
+            known = network_lkg.fallback()["admin_allowlist"]
+            if known is None:
+                log.warning("setup: the Enterprise database is unavailable and there is no last known network policy; admin paths are refused")
+                return None
+            return list(known)
+        raise
+    return list((pol.get("network") or {}).get("admin_allowlist") or [])
+
+
+def _cert_names() -> set[str]:
+    from cryptography import x509
+    try:
+        cert = x509.load_pem_x509_certificate((config.paths().etc / "cert.pem").read_bytes())
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except (OSError, ValueError, x509.ExtensionNotFound):
+        return set()
+    return ({n.lower() for n in san.get_values_for_type(x509.DNSName)}
+            | {str(i) for i in san.get_values_for_type(x509.IPAddress)})
+
+
+def allowed_hosts() -> set[str]:
+    full = socket.gethostname().lower()
+    short = pairing.short_hostname().lower()
+    return (_cert_names() | set(pairing.local_ips())
+            | {full, short, f"{short}.local", "localhost", "127.0.0.1", "::1"})
+
+
+def _home_domains(resolv: str | None = None) -> set[str]:
+    out = set()
+    fqdn = socket.getfqdn().lower().rstrip(".")
+    if "." in fqdn:
+        out.add(fqdn.split(".", 1)[1])
+    try:
+        lines = Path(resolv or RESOLV_CONF).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        f = line.split()
+        if f and f[0] in ("domain", "search"):
+            out.update(d.lower().rstrip(".") for d in f[1:] if "." in d or d.isalpha())
+    return {d for d in out if d}
+
+
+def local_name(name: str) -> bool:
+    if not name or ":" in name or name.replace(".", "").isdigit():
+        return False
+    if "." not in name:
+        return True
+    return any(name.endswith("." + s) for s in LOCAL_SUFFIXES | _home_domains())
+
+
+def resolves_here(name: str, now: float | None = None) -> bool:
+    now = time.monotonic() if now is None else now
+    hit = _RESOLVED.get(name)
+    if hit and now - hit[0] < RESOLVE_TTL:
+        return hit[1]
+    try:
+        found = {ai[4][0].split("%", 1)[0] for ai in socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)}
+    except (OSError, UnicodeError):
+        found = set()
+    ok = bool(found & (set(pairing.local_ips()) | {"127.0.0.1", "::1"}))
+    if len(_RESOLVED) > 256:
+        _RESOLVED.clear()
+    _RESOLVED[name] = (now, ok)
+    return ok
+
+
+def extra_hosts() -> set[str]:
+    try:
+        names = (config.load().get("setup") or {}).get("hosts") or []
+    except (OSError, ValueError):
+        return set()
+    return {n.lower() for n in names if isinstance(n, str)}
+
+
+def bad_host_text() -> str:
+    return (
+        f"{BAD_HOST}. A name of your own DNS that points at this server works too if it is a local one (one word, "
+        ".local, .lan, .home.arpa, or your network's own domain); add any other name on the Settings tab, under "
+        "General: Names for this page."
+    )
+
+
+def _host_of(host_header: str) -> str:
+    try:
+        return (urlparse("//" + host_header).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def host_ok(request, hosts=None) -> bool:
+    name = _host_of(request.headers.get("host", ""))
+    if not name:
+        return False
+    if name in (hosts or allowed_hosts)() or name in extra_hosts():
+        return True
+    return local_name(name) and resolves_here(name)

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import config, pairing, setup_helper
+from filament_kit import config, pairing, helper as setup_helper
 from filament_kit.enterprise import policy, scheduler, users
 from filament_kit.enterprise.auth import helper_client, policy_eval, signin
 from filament_kit.enterprise.auth.types import Assurance

@@ -13,6 +13,7 @@ from fakes.claude_fake import FakeClaude
 from starlette.testclient import TestClient
 
 from filament_kit import config, intake, local_reader, modules, pairing
+from filament_kit import secret_input
 from filament_kit.api import create_app
 from filament_kit.spoolman import Spoolman
 from test_setup_page import env  # noqa: F401  (a fixture: the setup page's test settings)
@@ -562,13 +563,13 @@ def test_the_page_sets_and_removes_the_reader_token_with_the_code(env, caplog):
 
 def test_the_cli_sets_the_reader_token_hidden(monkeypatch, capsys):
     from filament_kit import cli
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "tok-cli-2")
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: "tok-cli-2")
     assert cli.main(["local-intake", "token"]) == 0
     out = capsys.readouterr()
     assert "tok-cli-2" not in out.out + out.err
     assert (config.paths().etc / local_reader.TOKEN_FILE).read_text().strip() == "tok-cli-2"
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "two words")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: "two words")
     assert cli.main(["local-intake", "token"]) == 1
     assert cli.main(["local-intake", "token", "--remove"]) == 0
     assert not (config.paths().etc / local_reader.TOKEN_FILE).exists()
@@ -583,7 +584,7 @@ def test_a_reader_that_needs_a_token_says_where_to_set_it(fake_reader):
 def test_the_cli_token_needs_root(monkeypatch, capsys):
     from filament_kit import cli
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli.main(["local-intake", "token"]) == 3 and "administrator rights" in capsys.readouterr().err
 
 

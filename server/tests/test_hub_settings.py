@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 
-from filament_kit import config, setup_helper, storage
+from filament_kit import config, helper as setup_helper, storage
 
 from test_hub_page_audit import _run, hub_app, hub_change  # noqa: F401
 from test_hub_presets_ui import _drive, T, hub  # noqa: F401

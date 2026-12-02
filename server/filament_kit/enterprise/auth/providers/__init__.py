@@ -58,7 +58,7 @@ def get_revoke_context() -> dict[str, Any]:
 
 
 def _called_from_setup_helper() -> bool:
-    """Return True when the active call stack originates inside `filament_kit.setup_helper`."""
+    """Return True when the active call stack originates inside `filament_kit.helper`."""
     try:
         frame = sys._getframe(2)
     except ValueError:
@@ -66,7 +66,7 @@ def _called_from_setup_helper() -> bool:
     depth = 0
     while frame is not None and depth < 40:
         mod = frame.f_globals.get("__name__", "")
-        if mod == "filament_kit.setup_helper" or mod.endswith(".setup_helper"):
+        if mod == "filament_kit.helper" or mod.startswith("filament_kit.helper."):
             return True
         frame = frame.f_back
         depth += 1

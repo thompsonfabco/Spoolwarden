@@ -18,7 +18,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, config, event_sink, pairing, setup_code, setup_helper, setup_page, trusted
+from filament_kit import api, config, event_sink, pairing, setup_code, helper as setup_helper, setup_page, trusted
+from filament_kit.helper import _auth_scim, access as helper_access
 from filament_kit.enterprise import ldap_auth, mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, users
 from filament_kit.enterprise.auth import helper_client, pending as auth_pending, signin
 from filament_kit.enterprise.auth.types import ClientContext
@@ -28,7 +29,7 @@ from filament_kit.enterprise.store.repos import signin as signin_repos
 from filament_kit.spoolman import Spoolman
 
 ORIGIN = {"Origin": "https://workshop-hub:8710"}
-PKG = Path(api.__file__).resolve().parent
+PKG = Path(api.__file__).resolve().parent.parent
 OP_PW, ADMIN_PW = "Lm2-violet-anchor-77", "Tq7-zebra-lantern-91"
 
 
@@ -250,7 +251,7 @@ CHANGES = ("first_enrolment", "mfa_reset", "role_change", "password_change", "ac
 # Every place in the package that draws a random secret (secrets.token_*), found by the AST walk below, is either a
 # credential kind of KINDS or named here as no credential. A new one fails test_p7_every_minted_secret_is_classified.
 NOT_CREDENTIALS = {
-    "backup.py:_put_spoolman_db": "a temporary file name",
+    "backup/restore_flow.py:_put_spoolman_db": "a temporary file name",
     "backup_io.py:write_atomic": "a temporary file name",
     "bridge/calib3mf.py:run_name": "a print job name",
     "bridge/connection.py:start": "a printer job id",
@@ -289,7 +290,7 @@ NOT_CREDENTIALS = {
     "enterprise/mfa.py:generate_recovery_codes": "recovery_code",
     "event_sink.py:new_batch": "a batch id",
     "event_sink.py:begin": "a batch id",
-    "events.py:_tmp_name": "a temporary file name",
+    "events/schema.py:_tmp_name": "a temporary file name",
     "intake.py:read_labels": "a temporary file name",
     "intake.py:take": "a refund ticket of the daily label-read cap (no right)",
     "intake_history.py:record_save": "a history id",
@@ -394,7 +395,7 @@ _PG_AUTH_MINT_PREFIXES = (
     "enterprise/oidc_auth.py:",
     "enterprise/saml_auth.py:",
     "enterprise/service_accounts.py:",
-    "setup_helper.py:",
+    "helper/",
 )
 
 
@@ -559,7 +560,7 @@ def _mcp_grant(tmp: Path, flag: dict, approved_by: str = "", approver_ok=None):
                                        "code_challenge": "x", "redirect_uri": cb,
                                        "redirect_uri_provided_explicitly": True, "resource": None,
                                        **({"approved_by": approved_by, "approved_at": at,
-                                           "approval": setup_helper._approval_stamp(approved_by, at)}
+                                           "approval": _auth_scim._approval_stamp(approved_by, at)}
                                           if approved_by else {})}
     client = asyncio.run(prov.get_client("cid"))
     return prov, client, code
@@ -670,7 +671,7 @@ def _sc_trusted(change: str) -> str:
     else:
         trusted.set_enabled(False)
     try:
-        setup_helper._access({"op": "check", "code": trusted.PREFIX + got[1], "client": "10.0.0.9"})
+        helper_access._access({"op": "check", "code": trusted.PREFIX + got[1], "client": "10.0.0.9"})
     except setup_helper.Refused:
         return "refused"
     return "kept"
@@ -866,7 +867,7 @@ def test_f069_only_the_web_unit_may_ask_about_an_approver(api_app):
     web = _web_token()
     # a grant's re-check of an approval the helper stamped is answered; a bare re-check, or a request with no
     # approval session, is no approval
-    stamp = setup_helper._approval_stamp(boss["id"], 5.0)
+    stamp = _auth_scim._approval_stamp(boss["id"], 5.0)
     assert c.post("/api/auth/approver", headers=_h(web),
                   json={"user_id": boss["id"], "approved_at": 5.0, "recheck": True, "approval": stamp}).json() == \
         {"approver": True}
@@ -1104,7 +1105,10 @@ def test_f105_no_session_bound_check_reads_the_lockout_then_records_after():
     """Class check (AST): the kit API and the console never pair a lockout read with a failure record; every
     secret check that verifies a session-bound code or password lives in the sign-in engine and reserves its try
     first (`_reserve_attempt`)."""
-    for rel in ("api.py", "setup_console/enterprise_tab.py", "setup_page.py", "web/intake_app.py"):
+    for rel in (*[f"api/{p.name}" for p in sorted((PKG / "api").glob("*.py"))],
+                "setup_console/enterprise_tab.py",
+                *[f"setup_page/{p.name}" for p in sorted((PKG / "setup_page").glob("*.py"))],
+                *[f"web/intake/{p.name}" for p in sorted((PKG / "web" / "intake").glob("*.py"))]):
         tree = ast.parse((PKG / rel).read_text(encoding="utf-8"))
         for name in ("check_lockout", "record_auth_failure", "clear_auth_failures"):
             assert not _calls(tree, name), f"{rel} calls {name}"
@@ -1491,8 +1495,11 @@ def test_f105_every_secret_check_reserves_its_try_in_the_same_function_before_it
     route that verifies a code or a password without reserving fails here (shown on a made-up route below).
     setup_helper.py is group b's (X-c-07). The secret checks now sit behind the sign-in engine, so the surfaces hold
     none themselves (the engine's own functions are checked in the test above)."""
-    files = ["api.py", "setup_page.py", *[f"setup_console/{p.name}" for p in (PKG / "setup_console").glob("*.py")],
-             *[f"web/{p.name}" for p in (PKG / "web").glob("*.py")]]
+    files = [*[f"api/{p.name}" for p in sorted((PKG / "api").glob("*.py"))],
+             *[f"setup_page/{p.name}" for p in sorted((PKG / "setup_page").glob("*.py"))],
+             *[f"setup_console/{p.name}" for p in (PKG / "setup_console").glob("*.py")],
+             *[f"web/{p.name}" for p in (PKG / "web").glob("*.py")],
+             *[f"web/intake/{p.name}" for p in sorted((PKG / "web" / "intake").glob("*.py"))]]
     total, bad = 0, []
     for rel in files:
         seen, missing = _unreserved_checks((PKG / rel).read_text(encoding="utf-8"), rel)

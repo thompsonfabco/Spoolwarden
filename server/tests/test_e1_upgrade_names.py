@@ -133,7 +133,8 @@ def test_the_line_is_printed_once_at_the_end_and_decided_before_the_new_command_
 
 def test_the_installer_and_backup_messages_use_the_ruled_names():
     """What a person reads at the terminal or on the page: the Hub, the Hub page, features (E1, second part)."""
-    for rel in ("install/install.sh", "server/filament_kit/backup.py"):
+    for rel in ("install/install.sh",
+                *sorted(f"server/filament_kit/backup/{p.name}" for p in (ROOT / "server" / "filament_kit" / "backup").glob("*.py"))):
         text = (ROOT / rel).read_text(encoding="utf-8")
         for line in text.splitlines():
             if line.lstrip().startswith("#") or not re.search(r'\b(?:echo|die|out|BackupError|raise)\b', line):

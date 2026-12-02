@@ -11,7 +11,8 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import backup, setup_code, setup_helper, trusted
+from filament_kit import backup, setup_code, helper as setup_helper, trusted
+from filament_kit.helper import ops_backup
 from filament_kit.setup_console import start_tab
 from filament_kit.setup_page import SetupPage
 from filament_kit.station import guard as station_guard, page as station_page, settings as station_settings
@@ -27,8 +28,9 @@ def test_backup_open_forwards_optional_password(env, monkeypatch):
         fd = os.open(__file__, os.O_RDONLY)
         return fd, "test.zip.enc"
 
-    monkeypatch.setattr(backup, "open_for_download", fake_open)
-    out = setup_helper._backup_open({"name": "daily.tar.gz.enc", "password": "old-secret-password"})
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "open_for_download", fake_open)
+    out = ops_backup._backup_open({"name": "daily.tar.gz.enc", "password": "old-secret-password"})
     os.close(out["fd"])
     assert seen == {"name": "daily.tar.gz.enc", "password": "old-secret-password"}
     assert out["download"] == "test.zip.enc"
@@ -42,7 +44,7 @@ def test_run_job_marks_backup_restore_update_with_page_actor(env, monkeypatch):
         seen["actor"] = kw["env"].get("FILAMENT_KIT_ACTOR")
         return subprocess.CompletedProcess(cmd, 0)
 
-    monkeypatch.setattr(setup_helper.subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     for job in ("backup", "restore", "update", "rollback"):
         assert setup_helper.run_job(job) == 0
         assert seen["actor"] == "page"
@@ -52,7 +54,8 @@ def test_start_tab_passes_helper_backup_done_without_listing_folder(env, helper,
     def boom(*a, **k):
         raise AssertionError("backup.listing must not be called from start_tab")
 
-    monkeypatch.setattr(backup, "listing", boom)
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "listing", boom)
     fake_helper = lambda req: ({"ok": True, "last": "2026-11-21 12:00"}
                                if req.get("op") == "backup_last" else {"ok": True})
     page = SetupPage(helper=fake_helper, hosts=lambda: {HOSTNAME})

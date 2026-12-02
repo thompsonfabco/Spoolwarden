@@ -13,7 +13,10 @@ import sys
 
 import pytest
 
+from filament_kit.cli import context
 from filament_kit import cli, config, output, setup_page
+from filament_kit import menu_ui, secret_input
+from filament_kit.cli import common as cli_common, printer_map, printer_menu, printer_ops
 from filament_kit.bridge import registry, tlspin
 from filament_kit.bridge.klipper import discovery
 
@@ -30,8 +33,8 @@ def kit(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setenv("COLUMNS", "80")
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli, "_server_api", lambda: None)       # no Hub running, unless a test gives one
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_server_api", lambda: None)       # no Hub running, unless a test gives one
     config.save({**config.load(), "modules": {"printers": True, "klipper": True}})       # Klipper is opt-in
 
 
@@ -39,7 +42,7 @@ def kit(tmp_path, monkeypatch):
 def klipper_answers(monkeypatch):
     """The test before a Klipper printer is saved finds the printer: the tests of the other commands add one
     at an address nothing answers on. The guided order's own tests are in test_af5_printer_add.py."""
-    monkeypatch.setattr(cli, "_klipper_test", lambda host, port, key: True)
+    monkeypatch.setattr(printer_ops, "_klipper_test", lambda host, port, key: True)
     monkeypatch.setattr(discovery, "scan", lambda net, **kw: [])
 
 
@@ -98,7 +101,7 @@ SLOTS = [{"unit": 0, "label": "A", "slots": [
 @pytest.fixture
 def hub(monkeypatch):
     h = Hub({X1: "connected", A1: "offline", "garage-voron": "connected"}, {X1: {"ams": SLOTS}})
-    monkeypatch.setattr(cli, "_server_api", lambda: h)
+    monkeypatch.setattr(cli.context, "_server_api", lambda: h)
     return h
 
 
@@ -122,7 +125,7 @@ def terminal(monkeypatch):
         def fake_ask(prompt):
             asked.append(prompt)
             return left.pop(0) if left else None
-        monkeypatch.setattr(cli, "_ask", fake_ask)
+        monkeypatch.setattr(cli_common, "_ask", fake_ask)
         return asked
     return setup
 
@@ -235,7 +238,7 @@ def test_forgetting_a_found_printer_points_to_dismiss(capsys):
 def test_the_names_a_found_printer_may_have_are_show_test_use_and_dismiss(capsys, monkeypatch):
     seed()
     assert run(capsys, "printer", "show", "mainsail")[0] == 0
-    monkeypatch.setattr(setup_page.Moonraker, "info", lambda self: {"state": "ready"})
+    monkeypatch.setattr(setup_page.app.Moonraker, "info", lambda self: {"state": "ready"})
     assert run(capsys, "printer", "test", "mainsail")[0] == 0
     assert run(capsys, "printer", "use", "mainsail")[0] == 0
     registry.detected_klipper("192.0.2.58", 7125, name="found2", lookups=False)
@@ -295,7 +298,7 @@ def test_list_with_a_running_hub_gives_states_counts_and_what_needs_a_look(capsy
 
 def test_list_names_the_states_of_06_6_1(capsys, monkeypatch):
     seed()
-    monkeypatch.setattr(cli, "_server_api", lambda: Hub({X1: "wrong_code", A1: "cert_changed", "garage-voron": "connecting"}))
+    monkeypatch.setattr(cli.context, "_server_api", lambda: Hub({X1: "wrong_code", A1: "cert_changed", "garage-voron": "connecting"}))
     out = run(capsys, "printer", "list")[1]
     assert re.search(r"Workshop X1 .*wrong Access Code$", out, re.M)
     assert re.search(r"Study A1 mini .*certificate changed$", out, re.M)
@@ -395,7 +398,7 @@ def test_show_a_klipper_printer_has_its_key_and_lane_data(capsys, hub):
 def test_show_json_is_the_one_printer_object(capsys, hub):
     seed()
     assert doc(run(capsys, "printer", "show", "garage", "--json")[1]) == next(
-        r for r in cli._Hub(hub).rows() if r["serial"] == "garage-voron")
+        r for r in context._Hub(hub).rows() if r["serial"] == "garage-voron")
 
 
 # ---------- test ----------
@@ -428,7 +431,7 @@ def test_test_that_gets_no_answer_fails_with_exit_1(capsys, monkeypatch):
 
 def test_test_a_klipper_printer(capsys, monkeypatch):
     seed()
-    monkeypatch.setattr(setup_page.Moonraker, "info", lambda self: {"state": "ready"})
+    monkeypatch.setattr(setup_page.app.Moonraker, "info", lambda self: {"state": "ready"})
     rc, out, err = run(capsys, "printer", "test", "garage")
     assert rc == 0 and unglyph(out) == "OK Moonraker at voron.example:7125 answers; Klipper is ready."
 
@@ -437,7 +440,8 @@ def test_test_a_klipper_printer(capsys, monkeypatch):
 
 def test_add_a_bambu_printer_reads_the_access_code_from_standard_input(capsys, monkeypatch):
     stdin(monkeypatch, "24681357\n")
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip, timeout=5: X1)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip, timeout=5: X1)
     rc, out, err = run(capsys, "printer", "add", "--address", "192.168.50.40", "--access-code", "-", "--name", "Workshop X1")
     assert (rc, err) == (0, "")
     assert out == f"Added Workshop X1 (serial {X1}).\n"
@@ -447,7 +451,8 @@ def test_add_a_bambu_printer_reads_the_access_code_from_standard_input(capsys, m
 
 def test_add_a_bambu_printer_json(capsys, monkeypatch):
     stdin(monkeypatch, "24681357\n")
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip, timeout=5: X1)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip, timeout=5: X1)
     rc, out, err = run(capsys, "printer", "add", "--address", "192.168.50.40", "--access-code", "-", "--json")
     assert rc == 0 and doc(out) == {"ok": True, "serial": X1, "name": X1}
     assert "24681357" not in out
@@ -455,8 +460,9 @@ def test_add_a_bambu_printer_json(capsys, monkeypatch):
 
 def test_add_asks_for_what_the_flags_leave_out_in_the_order_of_06_8_7(capsys, monkeypatch, terminal):
     asked = terminal(True, "192.168.50.40", "Workshop X1", "")
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: asked.append(prompt) or "24681357")
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip, timeout=5: X1)
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: asked.append(prompt) or "24681357")
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip, timeout=5: X1)
     rc, out, err = run(capsys, "printer", "add")
     assert rc == 0, err
     assert asked == ["IP address or name (e.g. 192.0.2.40 or printer.local): ",
@@ -521,7 +527,7 @@ def test_add_a_klipper_printer_keeps_the_api_key_from_standard_input(capsys, mon
 
 def test_add_a_klipper_printer_asks_in_the_order_of_06_8_7(capsys, monkeypatch, terminal):
     asked = terminal(True, "127.0.0.1", "9", "Box")
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: asked.append(prompt) or "")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: asked.append(prompt) or "")
     rc, out, err = run(capsys, "printer", "add", "--klipper")
     assert rc == 0, err
     assert asked == ["Address: ", "Port [7125]: ", "Name (optional): ", "Moonraker API key (optional): ",
@@ -756,7 +762,7 @@ def test_access_code(capsys, monkeypatch):
 def test_access_code_is_asked_with_its_prompt_and_never_printed(capsys, monkeypatch):
     seed()
     asked = []
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: asked.append(prompt) or "24681357")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: asked.append(prompt) or "24681357")
     rc, out, err = run(capsys, "printer", "access-code", "workshop")
     assert rc == 0 and asked == ["New Access Code for Workshop X1 (on the printer: Settings > Network/LAN): "]
     assert "24681357" not in out + err
@@ -812,7 +818,7 @@ def test_api_key_clear_and_a_key_do_not_go_together(capsys):
 
 def test_the_old_klipper_api_key_is_the_same_command(capsys, monkeypatch):
     seed()
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "s3cretkey")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: "s3cretkey")
     rc, out, err = run(capsys, "klipper", "api-key", "garage")
     assert (rc, out) == (0, "Saved the API key of Garage Voron.\n") and registry.load()["garage-voron"].api_key == "s3cretkey"
 
@@ -900,7 +906,7 @@ def test_forget_certificate_with_an_empty_access_code_changes_nothing(capsys, mo
 def test_forget_certificate_asks_for_the_code_with_the_prompt_of_06_8_7(capsys, monkeypatch):
     seed()
     asked = []
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: asked.append(prompt) or "24681357")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: asked.append(prompt) or "24681357")
     assert run(capsys, "printer", "unpin", "workshop", "--yes")[0] == 0
     assert asked == ["Access Code of Workshop X1 (on the printer: Settings > Network/LAN): "]
 
@@ -917,8 +923,8 @@ def test_forget_certificate_under_json_needs_the_code_on_standard_input(capsys, 
 def test_map_and_report_take_the_name_and_run_as_before(capsys, monkeypatch):
     seed()
     seen = []
-    monkeypatch.setattr(cli, "cmd_printer_map", lambda serial, mf, manual=False, yes=False: seen.append(("map", serial, manual, yes)) or 0)
-    monkeypatch.setattr(cli, "cmd_printer_report", lambda serial, mf: seen.append(("report", serial)) or 0)
+    monkeypatch.setattr(printer_map, "cmd_printer_map", lambda serial, mf, manual=False, yes=False: seen.append(("map", serial, manual, yes)) or 0)
+    monkeypatch.setattr(printer_map, "cmd_printer_report", lambda serial, mf: seen.append(("report", serial)) or 0)
     assert run(capsys, "printer", "map", "workshop", "--yes")[0] == 0
     assert run(capsys, "printer", "map", "garage", "--by-loading")[0] == 0
     assert run(capsys, "printer", "map", "garage", "--manual")[0] == 0              # the old spelling
@@ -940,9 +946,9 @@ def test_live_says_where_the_camera_is(capsys, monkeypatch):
 
 def test_menu_opens_the_printers_screen_and_refuses_json(capsys, monkeypatch):
     opened = []
-    monkeypatch.setattr(cli, "_printers_screen", lambda ui: opened.append(1))
-    monkeypatch.setattr(cli.menu_ui, "_stdin_tty", lambda: True)
-    monkeypatch.setattr(cli.menu_ui, "open_ui", lambda *a, **k: __import__("contextlib").nullcontext(object()))
+    monkeypatch.setattr(printer_menu, "_printers_screen", lambda ui: opened.append(1))
+    monkeypatch.setattr(menu_ui, "_stdin_tty", lambda: True)
+    monkeypatch.setattr(menu_ui, "open_ui", lambda *a, **k: __import__("contextlib").nullcontext(object()))
     assert run(capsys, "printer", "menu")[0] == 0 and opened == [1]
     rc, out, err = run(capsys, "printer", "menu", "--json")
     assert rc == 2 and opened == [1]

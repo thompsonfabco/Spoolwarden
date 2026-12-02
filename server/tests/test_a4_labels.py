@@ -119,7 +119,7 @@ def test_cli_spool_label_writes_svg_and_prints_note_and_json(sm, tmp_path, monke
                 raise SlotError(r.status_code, r.json().get("message", ""), body=r.json())
             return r.json()
 
-    monkeypatch.setattr(cli, "_server_api", lambda: _Adapter())
+    monkeypatch.setattr(cli.context, "_server_api", lambda: _Adapter())
 
     out1 = tmp_path / "one.svg"
     assert cli.main(["spool", "label", str(sid), "--out", str(out1)]) == 0
@@ -134,7 +134,7 @@ def test_cli_spool_label_writes_svg_and_prints_note_and_json(sm, tmp_path, monke
 
     assert cli.main(["spool", "label", str(sid)]) == output.USAGE
     assert cli.main(["spool", "label", str(sid), "--size", "A4", "--out", str(out1)]) == output.USAGE
-    monkeypatch.setattr(cli, "_server_api", lambda: None)
+    monkeypatch.setattr(cli.context, "_server_api", lambda: None)
     assert cli.main(["spool", "label", str(sid), "--out", str(out1)]) == output.HUB_DOWN
 
     assert cli.main(["help", "--markdown"]) == 0

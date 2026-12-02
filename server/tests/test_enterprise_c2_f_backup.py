@@ -26,9 +26,12 @@ import enterprise_seal
 import pytest
 
 from filament_kit import apply, backup, backup_crypt, cli, config, safe_fs
+from filament_kit import secret_input
+from filament_kit.cli import enterprise_ops
 from filament_kit.enterprise import acme_client, secrets_store, users
 from filament_kit.enterprise.store import get as get_store
 from filament_kit.enterprise.store.repos import ops as ops_repos
+from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "enterprise/master.key"
@@ -56,7 +59,8 @@ def kit(tmp_path, monkeypatch, pg_store):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}
@@ -99,8 +103,8 @@ def _ex(kit, monkeypatch):
 
 def _dropins(kit) -> dict[str, str | None]:
     out = {}
-    for unit in apply.ENTERPRISE_KEY_UNITS:
-        f = kit / "root" / apply.ENTERPRISE_KEY_DROPIN.format(unit=unit).lstrip("/")
+    for unit in apply_systemd_units.ENTERPRISE_KEY_UNITS:
+        f = kit / "root" / apply_systemd_units.ENTERPRISE_KEY_DROPIN.format(unit=unit).lstrip("/")
         out[unit] = f.read_text(encoding="utf-8") if f.exists() else None
     return out
 
@@ -115,7 +119,7 @@ def test_f052_on_a_host_with_systemd_creds_every_unit_loads_the_key_as_an_encryp
     kek = base64.b64decode(key_path.read_bytes())
     stored = secrets_store.encrypt_secret("ldap_bind_pw", "bind-secret")
     assert secrets_store.KEY_MODE_DEFAULT == "auto" and secrets_store.key_mode_setting() == "auto"
-    assert apply._enterprise_key_mode(_ex(kit, monkeypatch))
+    assert apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     units = _dropins(kit)
     # every unit that reads or writes enterprise secrets (backup unit dumps PG as sw_backup and needs no master key)
     assert set(units) == {"filament-kit.service", "filament-kit-setup@.service", "filament-kit-setup-job@.service"}
@@ -145,11 +149,11 @@ def test_f052_the_plan_puts_the_key_where_the_switch_says_when_the_module_is_on(
 
 def test_f052_the_switch_set_to_file_turns_the_credential_back_into_the_key_file(kit, creds, monkeypatch):
     stored = secrets_store.encrypt_secret("oidc_client_secret", "oidc-secret")
-    apply._enterprise_key_mode(_ex(kit, monkeypatch))
+    apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     assert os.path.exists(secrets_store.credential_path())
     secrets_store.set_key_mode_setting("file")
     assert secrets_store.key_mode_setting() == "file"
-    assert apply._enterprise_key_mode(_ex(kit, monkeypatch))
+    assert apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     assert set(_dropins(kit).values()) == {None}
     assert not os.path.lexists(secrets_store.credential_path())
     key_path = secrets_store._master_key_path()
@@ -160,7 +164,7 @@ def test_f052_the_switch_set_to_file_turns_the_credential_back_into_the_key_file
 def test_f052_auto_on_a_host_without_systemd_creds_keeps_the_key_file(kit, monkeypatch):
     monkeypatch.setattr(secrets_store, "credentials_supported", lambda: False, raising=False)
     secrets_store.encrypt_secret("probe", "x")
-    apply._enterprise_key_mode(_ex(kit, monkeypatch))
+    apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     assert set(_dropins(kit).values()) == {None}
     assert secrets_store._master_key_path().is_file()
     assert secrets_store.effective_key_mode("credential", supported=False) == "file"
@@ -185,7 +189,7 @@ def test_f052_no_process_makes_a_key_file_while_a_credential_is_configured(kit, 
 
 def test_f052_rotation_never_writes_a_key_file_in_credential_mode(kit, creds, monkeypatch):
     secrets_store.encrypt_secret("probe", "x")
-    apply._enterprise_key_mode(_ex(kit, monkeypatch))
+    apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     with pytest.raises(secrets_store.SecretsError):
         secrets_store.rotate_master_key({})
     assert not secrets_store._new_master_key_path().exists() and not secrets_store._master_key_path().exists()
@@ -209,7 +213,7 @@ def test_f052_every_unit_that_runs_the_kit_is_classified_for_the_credential():
         "spoolman.service": "Spoolman",
     }
     shipped = {p.name for p in (ROOT / "install" / "systemd").glob("*.service")}
-    assert shipped == set(apply.ENTERPRISE_KEY_UNITS) | set(no_secrets), shipped ^ (set(apply.ENTERPRISE_KEY_UNITS)
+    assert shipped == set(apply_systemd_units.ENTERPRISE_KEY_UNITS) | set(no_secrets), shipped ^ (set(apply_systemd_units.ENTERPRISE_KEY_UNITS)
                                                                                    | set(no_secrets))
 
 
@@ -263,10 +267,10 @@ def test_f097_the_nightly_holds_no_master_key_with_or_without_a_password(kit, tm
 def test_f053_key_export_and_import_move_the_key_to_another_host(kit, monkeypatch, tmp_path):
     stored = secrets_store.encrypt_secret("ldap_bind_pw", "bind-secret")
     kek = base64.b64decode(secrets_store._master_key_path().read_bytes())
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     audits = []
-    monkeypatch.setattr(cli, "_enterprise_audit", lambda kind, data: audits.append((kind, dict(data))))
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "correct horse battery")
+    monkeypatch.setattr(enterprise_ops, "_enterprise_audit", lambda kind, data: audits.append((kind, dict(data))))
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: "correct horse battery")
     out = tmp_path / "hub.key"
     assert cli._main(["enterprise", "key-export", "--out", str(out)]) == 0
     assert WINDOWS or stat.S_IMODE(os.stat(out).st_mode) == 0o600
@@ -280,9 +284,9 @@ def test_f053_key_export_and_import_move_the_key_to_another_host(kit, monkeypatc
     secrets_store.encrypt_secret("probe", "x")
     assert base64.b64decode(secrets_store._master_key_path().read_bytes()) != kek
     monkeypatch.setattr(apply, "refresh_enterprise_key_mode", lambda **kw: False)
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "wrong passphrase!!")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: "wrong passphrase!!")
     assert cli._main(["enterprise", "key-import", str(out), "--yes"]) == 1
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "correct horse battery")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: "correct horse battery")
     assert cli._main(["enterprise", "key-import", str(out), "--yes"]) == 0
     assert secrets_store.decrypt_secret("ldap_bind_pw", stored) == "bind-secret"
     assert WINDOWS or stat.S_IMODE(os.stat(secrets_store._master_key_path()).st_mode) == 0o640
@@ -295,7 +299,7 @@ def test_f053_key_import_in_credential_mode_writes_the_credential_not_a_file(kit
     secrets_store.encrypt_secret("probe", "x")
     blob = secrets_store.export_wrapped("correct horse battery")
     kek = secrets_store.unwrap_export(blob, "correct horse battery")
-    apply._enterprise_key_mode(_ex(kit, monkeypatch))
+    apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     new = os.urandom(32)
     assert secrets_store.install_kek(new) == "credential"
     assert not secrets_store._master_key_path().exists()
@@ -417,7 +421,8 @@ def test_f100_a_zip_swapped_after_the_check_is_not_what_is_restored(kit, monkeyp
         m = real(path, **kw)
         good.write_bytes(bad.read_bytes())          # the folder's owner swaps the file once it was checked
         return m
-    monkeypatch.setattr(backup, "verify", verify_then_swap)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "verify", verify_then_swap)
     assert backup.restore(good, yes=True, run=lambda cmd: 0) == 0
     assert "d1" in (kit / "state" / "devices.json").read_text(), "root restored bytes that were never checked"
 
@@ -459,7 +464,7 @@ def test_f101_a_spoolman_database_swapped_after_the_look_is_refused(kit, tmp_pat
         target.rename(target.with_name("moved.db"))
         target.symlink_to(other)
         return st
-    monkeypatch.setattr(backup, "_spoolman_pin", pin_then_swap)
+    monkeypatch.setattr(backup.archive, "_spoolman_pin", pin_then_swap)
     with pytest.raises(backup.BackupError):
         backup.create()
 
@@ -488,7 +493,8 @@ def test_f104_a_hard_linked_upload_is_refused(kit, tmp_path):
 @pytest.mark.parametrize("damage", ["spoolman_size", "encrypted_member"])
 def test_f112_a_damaged_manifest_is_a_clear_refusal_the_upload_goes_and_an_event_is_kept(kit, monkeypatch, damage):
     events = []
-    monkeypatch.setattr(backup, "_emit_event", lambda kind, actor, data: events.append((kind, data)))
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "_emit_event", lambda kind, actor, data: events.append((kind, data)))
     z = backup.create()
     crafted = (_craft(z, {}, spoolman_size="many") if damage == "spoolman_size"
                else _craft(z, {}, encrypt_member="files/var/lib/filament-kit/devices.json"))
@@ -513,7 +519,7 @@ def test_restore_sets_modes_and_owners_through_perms_apply(kit, monkeypatch):
         assert isinstance(fd, int) and os.fstat(fd)
         seen.append(f"{path_key.item.root}/{path_key.item.path}")
         return real(path_key, fd)
-    monkeypatch.setattr(backup, "_perms_apply", record)
+    monkeypatch.setattr(backup.policy, "_perms_apply", record)
     assert backup.restore(backup.create(), yes=True, run=lambda cmd: 0) == 0
     assert "var/lib/filament-kit/devices.json" in seen
 
@@ -539,7 +545,10 @@ PURE_IMPORTS = {
 PATHLIB_NAMES = {"Path": "names and types; its file methods are refused below by name"}
 # relative imports (module-level and in functions): the project's modules backup.py may name
 PROJECT_IMPORTS = {"API_VERSION", "__version__", "backup_crypt", "config", "demo", "event_sink", "events", "modules",
-                   "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions"}
+                   "nofollow", "output", "release", "safe_fs", "backup_io", "apply", "siem", "conninfo", "sessions",
+                   "get_providers"}
+_VERIFY_MOD_NAME = "verifier" if (Path(backup.__file__).parent / "verifier.py").is_file() else "verify"
+BACKUP_MODULES = {"archive", "policy", "restore_flow", "retention", _VERIFY_MOD_NAME}
 WRAPPERS = {"bio", "safe_fs", "nofollow"}
 # project modules with file-taking functions: only these attributes
 RESTRICTED = {"backup_crypt": {"encrypt_stream", "decrypt_stream", "WrongPasswordOrDamaged", "WRONG_MESSAGE"},
@@ -614,15 +623,21 @@ def _real(alias: str):
     a name backup.py does not import (an attack's own alias). Nothing is imported by name, so no ImportError is
     caught here (the no-skip hook fails a test that catches one, E19)."""
     import json
+    import socket
 
+    from filament_kit.backup import __main__ as b_main, archive, policy, restore_flow, retention, verifier as verify_mod
     from filament_kit.enterprise import sessions, siem
     from filament_kit.enterprise.store import conninfo
-    inner = {"apply": apply, "conninfo": conninfo, "json": json, "sessions": sessions, "siem": siem}
+    inner = {"apply": apply, "conninfo": conninfo, "json": json, "sessions": sessions, "siem": siem,
+             "socket": socket}
     if not WINDOWS:
         import grp
         import pwd
         inner |= {"grp": grp, "pwd": pwd}
-    mod = {**vars(backup), **inner}.get(alias)
+    merged = {}
+    for m in (backup, archive, policy, restore_flow, retention, verify_mod, b_main):
+        merged.update(vars(m))
+    mod = {**merged, **inner}.get(alias)
     return mod if isinstance(mod, types.ModuleType) else None
 
 
@@ -643,7 +658,11 @@ def _violations(source: str) -> list[str]:
         if isinstance(node, ast.Import):
             aliases |= {a.asname or a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom) and node.level:
-            aliases |= {a.asname or a.name for a in node.names}
+            if node.level == 1 and node.module == "policy":
+                aliases |= {a.asname or a.name for a in node.names
+                            if a.name not in ("NAME", "DAILY", "HOST_FILES_GLOB", "JOB_UPLOAD")}
+            else:
+                aliases |= {a.asname or a.name for a in node.names}
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
             m = node.value.id
@@ -666,6 +685,10 @@ def _violations(source: str) -> list[str]:
                 for a in node.names:
                     if not ("*" in allowed and a.name != "*") and a.name not in allowed:
                         bad.append(f"{line}: from {mod} import {a.name}")
+            elif node.level == 1 and mod in BACKUP_MODULES:
+                for a in node.names:
+                    if a.asname:
+                        bad.append(f"{line}: from .{mod} import {a.name} as {a.asname}")
             else:
                 for a in node.names:
                     name = a.asname or a.name
@@ -690,12 +713,16 @@ def _violations(source: str) -> list[str]:
     return bad
 
 
-BACKUP_SRC = ROOT / "server" / "filament_kit" / "backup.py"
+BACKUP_DIR = ROOT / "server" / "filament_kit" / "backup"
+BACKUP_SRC = BACKUP_DIR / "archive.py"
 
 
 def test_p1_backup_py_reaches_files_only_through_its_wrappers():
-    bad = _violations(BACKUP_SRC.read_text(encoding="utf-8"))
-    assert not bad, "backup.py reaches the file system around backup_io / safe_fs:\n" + "\n".join(bad)
+    bad = []
+    for p in sorted(BACKUP_DIR.glob("*.py")):
+        rel = p.relative_to(BACKUP_DIR).as_posix()
+        bad.extend(f"{rel}:{msg}" for msg in _violations(p.read_text(encoding="utf-8")))
+    assert not bad, "backup reaches the file system around backup_io / safe_fs:\n" + "\n".join(bad)
 
 
 # The refuter's calls (both review rounds) and more: each one, put in backup.py, must fail the test above.
@@ -729,8 +756,8 @@ ATTACKS = [
 
 @pytest.mark.parametrize("snippet", ATTACKS)
 def test_p1_each_known_way_around_the_wrappers_fails_the_test(snippet):
-    src = BACKUP_SRC.read_text(encoding="utf-8") + f"\n\ndef _attack(p, q, n, a, b, u, pw):\n    {snippet}\n"
-    assert _violations(src), snippet
+    tail = f"\n\ndef _attack(p, q, n, a, b, u, pw):\n    {snippet}\n"
+    assert any(_violations(p.read_text(encoding="utf-8") + tail) for p in sorted(BACKUP_DIR.glob("*.py"))), snippet
 
 
 def test_p1_the_attack_list_is_the_size_the_lead_asked_for():
@@ -798,8 +825,8 @@ def _hook(event, args):
     if not _AUDIT["on"] or event not in _FILE_EVENTS:
         return
     owner = _owner_file()
-    if owner == "backup.py":
-        _AUDIT["bad"].append(f"backup.py itself: {event} {args!r:.120}")
+    if owner.startswith("backup" + os.sep) or owner == "backup.py":
+        _AUDIT["bad"].append(f"{owner} itself: {event} {args!r:.120}")
     elif owner == "backup_io.py":
         _AUDIT["seen"] += 1
         from filament_kit import backup_io
@@ -830,7 +857,8 @@ def audited(kit):
 @posix_files
 def test_p1_at_run_time_backup_nightly_verify_restore_and_upload_touch_files_only_through_the_wrappers(
         kit, audited, tmp_path, monkeypatch):
-    monkeypatch.setattr(backup, "_emit_event", lambda *a, **k: None)
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "_emit_event", lambda *a, **k: None)
     (kit / "state" / "sub").mkdir()
     (kit / "state" / "sub" / "f.json").write_text("{}\n")
     z = backup.create()                                         # backup
@@ -964,14 +992,14 @@ def test_r01_a1_no_backup_holds_a_key_or_key_mode_file_and_a_restore_keeps_this_
         assert not [n for n in tf.getnames() if "master.key" in n or "key_mode" in n or "master.lock" in n]
     # this host moves to credential mode; then a zip that holds key_mode=file (an older or a crafted one) is restored
     secrets_store.set_key_mode_setting("auto")
-    apply._enterprise_key_mode(_ex(kit, monkeypatch))
+    apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
     assert os.path.exists(secrets_store.credential_path())
     crafted = _craft(backup.create(), {"enterprise/key_mode": b"file\n"})
     assert "etc/filament-kit/enterprise/key_mode" in backup.verify(crafted).left_out
 
     def run(cmd):
         if cmd[1:3] == ["modules", "apply"]:            # the apply the restore runs: the key where the switch says
-            apply._enterprise_key_mode(_ex(kit, monkeypatch))
+            apply_executor._enterprise_key_mode(_ex(kit, monkeypatch))
         return 0
     assert backup.restore(crafted, yes=True, run=run) == 0
     assert secrets_store.key_mode_setting() == "auto"
@@ -1008,10 +1036,10 @@ def test_r01_a3_the_jobs_own_password_note_still_opens_the_pinned_upload(kit):
 @pytest.mark.parametrize("sub", ["key-mode", "key-import"])
 def test_r01_a4_a_key_change_is_audited_even_when_the_restart_fails(kit, monkeypatch, tmp_path, sub):
     secrets_store.encrypt_secret("probe", "x")
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     audits = []
-    monkeypatch.setattr(cli, "_enterprise_audit", lambda kind, data: audits.append((kind, dict(data))))
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt: "correct horse battery")
+    monkeypatch.setattr(enterprise_ops, "_enterprise_audit", lambda kind, data: audits.append((kind, dict(data))))
+    monkeypatch.setattr(secret_input, "ask", lambda prompt: "correct horse battery")
 
     def fail(**kw):
         raise apply.ApplyError("systemctl try-restart failed")

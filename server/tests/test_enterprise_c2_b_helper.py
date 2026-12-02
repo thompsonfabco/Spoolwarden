@@ -26,7 +26,15 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import backup, config, events, pairing, setup_code, setup_helper, setup_page
+from filament_kit import backup, config, events, helper as setup_helper, pairing, setup_code, setup_page
+from filament_kit.helper import (
+    _auth_crypto,
+    access as helper_access,
+    ops_system,
+    protocol as helper_protocol,
+    server as helper_server,
+    tx as helper_tx,
+)
 from filament_kit.enterprise import (mfa, policy, rbac, root_mfa, secrets_store, service_accounts, sessions, siem, users)
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store
@@ -182,8 +190,8 @@ def _fields_read(fn, seen=None) -> set[str]:
                     if i + 1 < len(args) and isinstance(args[i + 1], ast.Constant) and \
                             isinstance(args[i + 1].value, str):
                         out.add(args[i + 1].value)
-                    if isinstance(f, ast.Name) and callable(getattr(setup_helper, f.id, None)):
-                        out |= _fields_read(getattr(setup_helper, f.id), seen)
+                    if isinstance(f, ast.Name) and callable(fn.__globals__.get(f.id)):
+                        out |= _fields_read(fn.__globals__[f.id], seen)
         elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "req" and \
                 isinstance(n.slice, ast.Constant):
             out.add(n.slice.value)
@@ -195,7 +203,7 @@ def _fields_read(fn, seen=None) -> set[str]:
 
 def test_every_field_a_handler_reads_is_in_its_schema():
     """A walk over the op table: a handler that reads a field its schema does not take would always see it absent."""
-    envelope = set(setup_helper._ENVELOPE) | {"device"}
+    envelope = set(helper_protocol._ENVELOPE) | {"device"}
     for op, fn in setup_helper.OPS.items():
         if getattr(fn, "__name__", "") == "<lambda>":
             continue
@@ -270,8 +278,8 @@ def test_f088_delete_false_string_deletes_nothing():
 
 def test_f121_deep_json_is_refused_before_parsing():
     raw = b'{"op":"general_group","values":' + b"[" * 50000 + b"]" * 50000 + b"}"
-    assert setup_helper._json_depth_ok(raw) is False
-    assert setup_helper._json_depth_ok(b'{"op":"check","code":"[[[[[[[[[[[[[[[[[[[[["}') is True
+    assert helper_protocol._json_depth_ok(raw) is False
+    assert helper_protocol._json_depth_ok(b'{"op":"check","code":"[[[[[[[[[[[[[[[[[[[[["}') is True
     deep: object = 1
     for _ in range(5000):
         deep = [deep]
@@ -287,7 +295,7 @@ def test_f121_main_answers_a_deep_request_with_400(monkeypatch, capsysbinary):
     assert len(raw) < setup_helper.MAX_REQUEST
     monkeypatch.setattr(sys, "stdout", sys.stdout)          # main points stdout at stderr; restored after the test
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
-    monkeypatch.setattr(setup_helper, "_stdin_fd", lambda: None)
+    monkeypatch.setattr(helper_server, "_stdin_fd", lambda: None)
     assert setup_helper.main([]) == 0
     assert b'"status": 400' in capsysbinary.readouterr().out
 
@@ -320,16 +328,16 @@ def test_f121_a_restart_or_job_that_does_not_go_through_is_a_stored_event(monkey
 
     monkeypatch.setattr(subprocess, "run", slow)
     setup_helper._REPLY_EVENTS.clear()
-    setup_helper._restart_kit()                 # 8a420c13c: TimeoutExpired, after the change was saved
+    ops_system._restart_kit()                 # 8a420c13c: TimeoutExpired, after the change was saved
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._start_job("check", checked=True)
+        helper_server._start_job("check", checked=True)
     assert e.value.status == 500
     # Enterprise ON writes directly to PG audit.event; Enterprise OFF uses _REPLY_EVENTS
     kinds = [ev["kind"] for ev in setup_helper._REPLY_EVENTS if ev["kind"] == "check.failed"]
     if not kinds:
         kinds = [ev["kind"] for ev in events.read(limit=100)["events"] if ev["kind"] == "check.failed"]
     assert len(kinds) >= 2, kinds
-    assert "check.failed" in setup_helper.REPLY_EVENT_KINDS
+    assert "check.failed" in helper_tx.REPLY_EVENT_KINDS
 
 
 # ---------------------------------------------------------------- F-066 + I15 (E11): root's own second factor
@@ -410,7 +418,7 @@ def test_f066_password_alone_seals_nothing_for_an_enrolled_administrator():
     _enrolled_admin()
     _assert_password_alone_mints_nothing("boss", ADMIN_PW)
     with pytest.raises(setup_helper.Refused):
-        setup_helper._access({"op": "enterprise_role_op", "action": "list", "client": "loopback"})
+        helper_access._access({"op": "enterprise_role_op", "action": "list", "client": "loopback"})
     r = _call("enterprise_policy_set", toggles={"mfa_require_admins": False})
     assert r.get("ok") is False
     assert policy.get_toggles()["mfa_require_admins"] is True
@@ -418,7 +426,7 @@ def test_f066_password_alone_seals_nothing_for_an_enrolled_administrator():
 
 def test_e11_no_seal_on_a_password_alone_even_without_a_factor():
     """SEAL_MIN_AAL = 2 (D-04): even without an enrolled second factor, an AAL-1 password session gets no seal."""
-    assert setup_helper.SEAL_MIN_AAL == 2
+    assert helper_access.SEAL_MIN_AAL == 2
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok, minted = _password_only_session("boss", ADMIN_PW)
@@ -448,7 +456,7 @@ def test_f066_password_and_the_live_code_checked_by_the_helper_seal_the_session(
     tok = minted["token"]
     sess = sessions.validate_session(tok, touch=False)
     assert sess is not None and sess.get("sealed") is True
-    assert setup_helper._access({"op": "enterprise_role_op", "action": "list", "enterprise_session": tok,
+    assert helper_access._access({"op": "enterprise_role_op", "action": "list", "enterprise_session": tok,
                                  "client": "loopback"}) is None
 
 
@@ -577,14 +585,14 @@ def test_f066_helper_slows_down_password_guessing_through_the_socket():
             tx.cur.execute("UPDATE identity.helper_attempt SET at = at - make_interval(secs => %s) "
                            "WHERE user_id = %s", (seconds, admin["id"]))
 
-    age(setup_helper._HELPER_DELAY_CAP_S)                 # whatever delay ran, it is over: the next try is counted
+    age(_auth_crypto._HELPER_DELAY_CAP_S)                 # whatever delay ran, it is over: the next try is counted
     r = _call("enterprise_factor_verify", pending_ref="p_more", provider="password",
               username="boss", proof={"password": "wrong-more"})
     assert r["status"] == 401, r
     r = _call("enterprise_factor_verify", pending_ref="p_final", provider="password",
               username="boss", proof={"password": ADMIN_PW})
     assert r.get("ok") is False and r["status"] == 429 and int(r.get("wait_s") or 0) > 0, r
-    age(setup_helper._HELPER_DELAY_CAP_S)
+    age(_auth_crypto._HELPER_DELAY_CAP_S)
     r = _call("enterprise_factor_verify", pending_ref="p_after", provider="password",
               username="boss", proof={"password": ADMIN_PW})
     assert r.get("ok") is True, r
@@ -872,7 +880,7 @@ def test_f074_setting_a_backup_password_needs_the_code_even_for_a_sealed_admin()
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     r = _call("backup_password_set", tok, password="Bk7-saffron-lattice-29")
-    assert r.get("ok") is False and r["status"] == 403 and r["error"] == setup_helper.CONFIRM_CODE, r
+    assert r.get("ok") is False and r["status"] == 403 and r["error"] == helper_access.CONFIRM_CODE, r
     assert not backup.password_set()
     assert _call("backup_password_set", tok, password="Bk7-saffron-lattice-29", code=CODE).get("ok") is True
 
@@ -938,10 +946,10 @@ _REVIEWED_CODE_ALWAYS_JOBS = {"backup", "restore"}
 def test_p6_every_op_is_in_exactly_one_access_class():
     classes = {
         "no_code": set(setup_helper.NO_CODE_OPS),
-        "break_glass": set(setup_helper._BREAK_GLASS_OPS),
-        "map": set(setup_helper._ENTERPRISE_OP_PERMS),
-        "code_outside_map": set(setup_helper._CODE_OUTSIDE_MAP_OPS),
-        "self": set(setup_helper._SELF_OPS),
+        "break_glass": set(helper_access._BREAK_GLASS_OPS),
+        "map": set(helper_access._ENTERPRISE_OP_PERMS),
+        "code_outside_map": set(helper_access._CODE_OUTSIDE_MAP_OPS),
+        "self": set(helper_access._SELF_OPS),
     }
     for op in setup_helper.OPS:
         hits = [name for name, members in classes.items() if op in members]
@@ -957,16 +965,16 @@ def test_p6_an_unclassified_op_is_refused_by_access(monkeypatch):
 
 
 def test_p6_every_mapped_op_is_reviewed_for_the_code_always_list():
-    mapped = set(setup_helper._ENTERPRISE_OP_PERMS)
+    mapped = set(helper_access._ENTERPRISE_OP_PERMS)
     unreviewed = mapped - (_REVIEWED_CODE_ALWAYS | _REVIEWED_SESSION_ENOUGH)
     assert unreviewed == set(), f"unreviewed mapped ops: {sorted(unreviewed)}"
-    assert set(setup_helper._CODE_ALWAYS_OPS) == _REVIEWED_CODE_ALWAYS
-    assert set(setup_helper._CODE_ALWAYS_JOBS) == _REVIEWED_CODE_ALWAYS_JOBS
+    assert set(helper_access._CODE_ALWAYS_OPS) == _REVIEWED_CODE_ALWAYS
+    assert set(helper_access._CODE_ALWAYS_JOBS) == _REVIEWED_CODE_ALWAYS_JOBS
 
 
 def test_p6_every_job_has_a_permission_class():
     jobs = set(setup_helper.JOBS)
-    perms, features = set(setup_helper._JOB_PERMISSIONS), set(setup_helper._FEATURE_JOBS)
+    perms, features = set(helper_access._JOB_PERMISSIONS), set(helper_access._FEATURE_JOBS)
     assert not perms & features
     assert jobs == perms | features, sorted(jobs ^ (perms | features))
 

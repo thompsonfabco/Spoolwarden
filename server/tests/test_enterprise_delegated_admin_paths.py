@@ -9,7 +9,7 @@ import secrets
 import enterprise_seal
 import pytest
 
-from filament_kit import config, pairing, setup_helper
+from filament_kit import config, pairing, helper as setup_helper
 from filament_kit.enterprise import rbac, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store

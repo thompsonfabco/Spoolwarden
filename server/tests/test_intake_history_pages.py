@@ -82,7 +82,7 @@ def test_the_kits_phone_web_app_has_the_history(setup):
 
 
 def test_the_web_modules_page_has_no_history():
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
 
     class Tools:
         sm = None
@@ -117,7 +117,7 @@ def test_setup_and_webapp_revise_refund_cap_on_outage(setup, monkeypatch):
     r = post(client(app), f"intake/history/{hid}/revise", {"note": "brand is X"})
     assert r.status_code == 502 and statexml.read_list(reads) == []
 
-    from filament_kit.web.intake_app import IntakeApp, KitCap
+    from filament_kit.web.intake import IntakeApp, KitCap
     refunded = []
     monkeypatch.setattr(IntakeApp, "_ai", lambda self: True)
     monkeypatch.setattr(KitCap, "take", lambda self: setattr(self, "ticket", "t1"))

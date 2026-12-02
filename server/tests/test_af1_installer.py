@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from filament_kit import apply, config, firstrun, hubport, modules, setup_code
+from filament_kit.apply import executor as apply_executor
 
 ROOT = Path(__file__).resolve().parents[2]
 TEXT = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
@@ -258,24 +259,24 @@ def test_addresses_have_no_port_on_443():
     assert setup_code.page_url({"port": 443}).endswith(".local/setup")
     assert ":8710/setup" in setup_code.page_url({"port": 8710}) and ":8710/setup" in setup_code.page_url({})
     assert setup_code.base_url({"port": 443}).endswith(".local/")
-    assert apply.app_url({"port": 443}).endswith(".local/app.apk") or "/app.apk" in apply.app_url({"port": 443})
-    assert ":443" not in apply.app_url({"port": 443})
-    assert apply.app_url({"port": 8710}).endswith(":8710/app.apk")
+    assert apply_executor.app_url({"port": 443}).endswith(".local/app.apk") or "/app.apk" in apply_executor.app_url({"port": 443})
+    assert ":443" not in apply_executor.app_url({"port": 443})
+    assert apply_executor.app_url({"port": 8710}).endswith(":8710/app.apk")
 
 
 def test_the_firewall_line_names_the_real_port(monkeypatch, capsys):
-    monkeypatch.setattr(apply.shutil, "which", lambda n: "/usr/sbin/ufw")
-    monkeypatch.setattr(apply.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "Status: active\n"))
+    monkeypatch.setattr(apply_executor.shutil, "which", lambda n: "/usr/sbin/ufw")
+    monkeypatch.setattr(apply_executor.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "Status: active\n"))
     apply._firewall_note(_cfg(443), {"server"})
     assert "sudo ufw allow 443/tcp" in capsys.readouterr().out
 
 
 def finish_output(monkeypatch, capsys, guided_on, port=443, code="12345678"):
-    monkeypatch.setattr(apply, "_wait_for_server", lambda p: None)
-    monkeypatch.setattr(apply, "_can_ask", lambda: True)
+    monkeypatch.setattr(apply_executor, "_wait_for_server", lambda p: None)
+    monkeypatch.setattr(apply_executor, "_can_ask", lambda: True)
     monkeypatch.setattr(setup_code, "read", lambda: code)
     monkeypatch.setattr(apply, "_firewall_note", lambda cfg, on: print("FIREWALL"))
-    monkeypatch.setattr(apply, "_show_app", lambda cfg, tty: pytest.fail("the app step ran"))
+    monkeypatch.setattr(apply_executor, "_show_app", lambda cfg, tty: pytest.fail("the app step ran"))
     monkeypatch.delenv("FK_NO_SYSTEMD")
     if guided_on:
         monkeypatch.setenv("FK_GUIDED", "1")
@@ -291,9 +292,9 @@ def test_guided_setup_ends_with_the_address_and_the_code_then_the_firewall(monke
 
 
 def test_the_other_path_keeps_its_closing_lines_with_the_address_without_a_port(monkeypatch, capsys):
-    monkeypatch.setattr(apply, "_show_app", lambda cfg, tty: True)
-    monkeypatch.setattr(apply, "_wait_for_server", lambda p: None)
-    monkeypatch.setattr(apply, "_can_ask", lambda: True)
+    monkeypatch.setattr(apply_executor, "_show_app", lambda cfg, tty: True)
+    monkeypatch.setattr(apply_executor, "_wait_for_server", lambda p: None)
+    monkeypatch.setattr(apply_executor, "_can_ask", lambda: True)
     monkeypatch.setattr(setup_code, "read", lambda: "12345678")
     monkeypatch.setattr(apply, "_firewall_note", lambda cfg, on: None)
     apply.finish(_cfg(443), run=lambda cmd: None)
@@ -305,33 +306,33 @@ def test_the_other_path_keeps_its_closing_lines_with_the_address_without_a_port(
 
 def test_guided_setup_asks_no_first_run_question(env, monkeypatch):
     monkeypatch.setenv("FK_GUIDED", "1")
-    monkeypatch.setattr(apply, "_can_ask", lambda: True)
-    monkeypatch.setattr(apply, "_ask", lambda prompt: pytest.fail(f"asked: {prompt}"))
-    monkeypatch.setattr(apply.secret_input, "ask", lambda prompt: pytest.fail("asked for the key"))
+    monkeypatch.setattr(apply_executor, "_can_ask", lambda: True)
+    monkeypatch.setattr(apply_executor, "_ask", lambda prompt: pytest.fail(f"asked: {prompt}"))
+    monkeypatch.setattr(apply_executor.secret_input, "ask", lambda prompt: pytest.fail("asked for the key"))
     from filament_kit import cli
-    monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
+    monkeypatch.setattr(cli.cmd_certs, "cmd_cert", lambda: 0)
     monkeypatch.setattr(setup_code, "ensure", lambda: None)
     (env / "opt" / "resources" / "avahi").mkdir(parents=True)
     (env / "opt" / "resources" / "avahi" / "filament-kit.service").write_text("<port>8710</port>")
     monkeypatch.setattr(apply, "write_hub_dropin", lambda ex, port: None)
     monkeypatch.setattr(apply, "write_avahi", lambda ex, port: None)
     ex = apply._Exec(lambda cmd: None, env / "opt" / "resources", env)
-    apply._server_setup(ex, "key")
+    apply_executor._server_setup(ex, "key")
     assert config.load()["server_name"]
 
 
 def test_the_terminal_questions_mark_the_first_run_steps(env, monkeypatch):
     firstrun.install_first(["features"])
     answers = iter(["My Hub", "y"])
-    monkeypatch.setattr(apply, "_can_ask", lambda: True)
-    monkeypatch.setattr(apply, "_ask", lambda prompt: next(answers))
+    monkeypatch.setattr(apply_executor, "_can_ask", lambda: True)
+    monkeypatch.setattr(apply_executor, "_ask", lambda prompt: next(answers))
     from filament_kit import cli
-    monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
+    monkeypatch.setattr(cli.cmd_certs, "cmd_cert", lambda: 0)
     monkeypatch.setattr(setup_code, "ensure", lambda: None)
     monkeypatch.setattr(apply, "write_hub_dropin", lambda ex, port: None)
     monkeypatch.setattr(apply, "write_avahi", lambda ex, port: None)
     ex = apply._Exec(lambda cmd: None, env / "opt" / "resources", env)
-    apply._server_setup(ex, "")
+    apply_executor._server_setup(ex, "")
     assert firstrun.load().answered == {"features", "name", "storage"} and config.load()["server_name"] == "My Hub"
 
 

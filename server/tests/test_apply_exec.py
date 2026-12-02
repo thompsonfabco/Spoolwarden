@@ -8,6 +8,7 @@ import pytest
 
 from filament_kit import apply, cli, config, modules, secret_input
 from filament_kit.apply import Action
+from filament_kit.apply import executor as apply_executor, station_sync as apply_station_sync, systemd_units as apply_systemd_units
 from step_lines import sentences
 
 INSTALL = Path(__file__).resolve().parents[2] / "install"
@@ -18,7 +19,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_ETC", str(tmp_path / "etc-fk"))
     monkeypatch.setenv("FK_OPT", str(tmp_path / "opt"))
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(apply.time, "sleep", lambda s: None)
+    monkeypatch.setattr(apply_executor.time, "sleep", lambda s: None)
     return tmp_path
 
 
@@ -64,7 +65,7 @@ def test_execute_runs_in_order_and_stops_on_failure(tmp_path, capsys):
 def test_install_file_writes_with_mode(tmp_path, monkeypatch):
     modes = {}
     real_chmod = os.chmod
-    monkeypatch.setattr(apply.os, "chmod", lambda p, m: (modes.__setitem__(str(p), m), real_chmod(p, m)))
+    monkeypatch.setattr(apply_systemd_units.os, "chmod", lambda p, m: (modes.__setitem__(str(p), m), real_chmod(p, m)))
     run = Recorder()
     root = tmp_path / "root"
     apply.execute([Action("install_file", (apply.DROPIN, "[Service]\nX=1\n", "0644", "root:root"))],
@@ -81,7 +82,7 @@ def test_no_systemd_prints_instead_of_running(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     run = Recorder()
     acts = [Action("apt", "unzip"), Action("enable", "x.service"), Action("udev_reload"),
-            Action("wait_http", apply.SPOOLMAN_INFO)]
+            Action("wait_http", apply_systemd_units.SPOOLMAN_INFO)]
     apply.execute(acts, run=run, resources=_res(tmp_path), root=tmp_path / "root")
     assert run.calls == []
     out = capsys.readouterr().out
@@ -188,9 +189,9 @@ def test_spoolman_fetch_runs_script(tmp_path):
 
 def test_wait_http_gives_up_with_fix(tmp_path, monkeypatch, capsys):
     tries = []
-    monkeypatch.setattr(apply, "_http_ok", lambda url: tries.append(url) or False)
+    monkeypatch.setattr(apply_executor, "_http_ok", lambda url: tries.append(url) or False)
     with pytest.raises(apply.ApplyError):
-        apply.execute([Action("wait_http", apply.SPOOLMAN_INFO)], run=Recorder(),
+        apply.execute([Action("wait_http", apply_systemd_units.SPOOLMAN_INFO)], run=Recorder(),
                       resources=_res(tmp_path), root=tmp_path)
     assert len(tries) == 90
     out = capsys.readouterr().out
@@ -227,7 +228,7 @@ def test_server_setup_no_tty_writes_avahi_and_cert(tmp_path, monkeypatch):
     assert "systemctl reload avahi-daemon" in texts
     # no TTY: nothing asked; the default name is saved so a later TTY apply asks no first-run questions
     raw = json.loads((config.paths().etc / "config.json").read_text(encoding="utf-8"))
-    assert raw["server_name"] == apply.socket.gethostname()
+    assert raw["server_name"] == apply_executor.socket.gethostname()
     assert raw["port"] == 9000
     assert not (config.paths().etc / "anthropic_key").exists()
 
@@ -236,7 +237,7 @@ def test_server_setup_first_run_questions_on_tty(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: True)
     answers = iter(["Workshop\n", "y\n"])
-    monkeypatch.setattr(apply.sys, "stdin", type("S", (), {"readline": lambda self: next(answers)})())
+    monkeypatch.setattr(apply_executor.sys, "stdin", type("S", (), {"readline": lambda self: next(answers)})())
     keys = []
     monkeypatch.setattr(secret_input, "ask", lambda prompt: keys.append(prompt) or "")
     apply.execute([Action("server_setup", "")], run=Recorder(), resources=_res(tmp_path), root=tmp_path / "r")
@@ -274,20 +275,20 @@ def test_nothing_is_asked_under_json_at_a_terminal(tmp_path, monkeypatch, capsys
     from filament_kit import output, setup_code
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: True)
-    monkeypatch.setattr(apply.sys, "stdin", _Terminal())
+    monkeypatch.setattr(apply_executor.sys, "stdin", _Terminal())
     monkeypatch.setattr(secret_input, "ask", lambda prompt: pytest.fail("asked"))
     output.configure(json=True)
     try:
         apply.execute([Action("server_setup", "key")], run=Recorder(), resources=_res(tmp_path), root=tmp_path / "r")
         raw = json.loads((config.paths().etc / "config.json").read_text(encoding="utf-8"))
-        assert raw["server_name"] == apply.socket.gethostname()        # the default, as with no terminal
+        assert raw["server_name"] == apply_executor.socket.gethostname()        # the default, as with no terminal
         app = config.paths().opt / "app"
         app.mkdir(parents=True)
         (app / "filament-kit.apk").write_bytes(b"x")
-        monkeypatch.setattr(apply, "_wait_for_server", lambda port: None)
+        monkeypatch.setattr(apply_executor, "_wait_for_server", lambda port: None)
         monkeypatch.setattr(setup_code, "read", lambda: "123456789012")
         apply.finish(config.load(), run=Recorder())
-        apply._setup_line(config.load())
+        apply_executor._setup_line(config.load())
     finally:
         output.reset()
     out = capsys.readouterr().out
@@ -296,12 +297,12 @@ def test_nothing_is_asked_under_json_at_a_terminal(tmp_path, monkeypatch, capsys
 
 def test_a_question_of_the_apply_is_shown_with_quiet(monkeypatch, capsys):
     from filament_kit import output
-    monkeypatch.setattr(apply.sys, "stdin", type("S", (), {"readline": lambda self: "s\n"})())
+    monkeypatch.setattr(apply_executor.sys, "stdin", type("S", (), {"readline": lambda self: "s\n"})())
     output.configure(quiet=True)
     try:
         with output.muted():
             print("dropped")
-            assert apply._ask("Press Enter to go on ") == "s"
+            assert apply_executor._ask("Press Enter to go on ") == "s"
     finally:
         output.reset()
     assert capsys.readouterr().out == "Press Enter to go on "
@@ -309,10 +310,10 @@ def test_a_question_of_the_apply_is_shown_with_quiet(monkeypatch, capsys):
 
 def test_station_off_notice_once(tmp_path, capsys):
     root = tmp_path / "root"
-    rule = root / apply.UDEV_RULE.lstrip("/")
+    rule = root / apply_systemd_units.UDEV_RULE.lstrip("/")
     rule.parent.mkdir(parents=True)
     rule.write_text("x", encoding="utf-8")
-    acts = [Action("disable", apply.STATION_UNIT), Action("daemon_reload")]
+    acts = [Action("disable", apply_systemd_units.STATION_UNIT), Action("daemon_reload")]
     apply.execute(acts, run=Recorder(), resources=_res(tmp_path), root=root)
     out = capsys.readouterr().out
     assert out.count("left as they are") == 1
@@ -321,26 +322,26 @@ def test_station_off_notice_once(tmp_path, capsys):
 
 def test_remove_file_unlinks_only_an_existing_file(tmp_path):
     root = tmp_path / "root"
-    old = root / apply.OLD_UDEV_RULE.lstrip("/")
+    old = root / apply_systemd_units.OLD_UDEV_RULE.lstrip("/")
     old.parent.mkdir(parents=True)
     old.write_text("x", encoding="utf-8")
     res = _res(tmp_path)
-    apply.execute([Action("remove_file", apply.OLD_UDEV_RULE)], run=Recorder(), resources=res, root=root)
+    apply.execute([Action("remove_file", apply_systemd_units.OLD_UDEV_RULE)], run=Recorder(), resources=res, root=root)
     assert not old.exists()
-    apply.execute([Action("remove_file", apply.OLD_UDEV_RULE)], run=Recorder(), resources=res, root=root)  # none
+    apply.execute([Action("remove_file", apply_systemd_units.OLD_UDEV_RULE)], run=Recorder(), resources=res, root=root)  # none
 
 
 def test_station_off_notice_for_the_old_rule_name(tmp_path, capsys):
     root = tmp_path / "root"
-    rule = root / apply.OLD_UDEV_RULE.lstrip("/")
+    rule = root / apply_systemd_units.OLD_UDEV_RULE.lstrip("/")
     rule.parent.mkdir(parents=True)
     rule.write_text("x", encoding="utf-8")
-    apply.execute([Action("disable", apply.STATION_UNIT)], run=Recorder(), resources=_res(tmp_path), root=root)
+    apply.execute([Action("disable", apply_systemd_units.STATION_UNIT)], run=Recorder(), resources=_res(tmp_path), root=root)
     assert capsys.readouterr().out.count("left as they are") == 1
 
 
 def test_no_station_notice_without_rule(tmp_path, capsys):
-    apply.execute([Action("disable", apply.STATION_UNIT)], run=Recorder(),
+    apply.execute([Action("disable", apply_systemd_units.STATION_UNIT)], run=Recorder(),
                   resources=_res(tmp_path), root=tmp_path / "root")
     assert "left as they are" not in capsys.readouterr().out
 
@@ -349,7 +350,7 @@ def test_full_plan_runs_with_fakes(tmp_path, monkeypatch):
     """Every action kind the planner emits has an executor branch; the real install/ files are the resources."""
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: False)
-    monkeypatch.setattr(apply, "_http_ok", lambda url: True)
+    monkeypatch.setattr(apply_executor, "_http_ok", lambda url: True)
     cfg = modules.set_mode(config.load(), "all-in-one")
     acts = apply.plan(cfg, resolve=lambda h: [h])
     run = Recorder()
@@ -417,7 +418,7 @@ def test_prints_reach_the_output_before_each_command(tmp_path, monkeypatch):
             self.pending = ""
 
     out = Buffered()
-    monkeypatch.setattr(apply.sys, "stdout", out)
+    monkeypatch.setattr(apply_executor.sys, "stdout", out)
     seen = []
     apply.execute([Action("first_build")], run=lambda cmd: seen.append(out.flushed),
                   resources=_res(tmp_path), root=tmp_path)
@@ -429,9 +430,9 @@ def test_prints_reach_the_output_before_each_command(tmp_path, monkeypatch):
 def test_execute_tells_one_step_where_the_sentence_changes(tmp_path, monkeypatch):
     told = []
     acts = [Action("apt", "a"), Action("apt_lean", "b"), Action("daemon_reload"), Action("enable", "spoolman.service"),
-            Action("wait_http", apply.SPOOLMAN_INFO), Action("enable", "filament-kit.service"),
+            Action("wait_http", apply_systemd_units.SPOOLMAN_INFO), Action("enable", "filament-kit.service"),
             Action("enable", "filament-kit-backup.timer"), Action("enable", "filament-kit-station.service")]
-    monkeypatch.setattr(apply, "_http_ok", lambda url: True)
+    monkeypatch.setattr(apply_executor, "_http_ok", lambda url: True)
     apply.execute(acts, run=Recorder(), resources=_res(tmp_path), root=tmp_path / "root", step=told.append)
     assert told == ["Installing the packages the features need", "Writing the service files and settings",
                     "Starting Spoolman", "Restarting the Hub service", "Starting the other services"]
@@ -442,7 +443,7 @@ def test_modules_apply_writes_its_steps_and_a_last_one_for_the_check(tmp_path, m
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: False)
-    monkeypatch.setattr(apply, "_http_ok", lambda url: True)
+    monkeypatch.setattr(apply_executor, "_http_ok", lambda url: True)
     monkeypatch.setattr(apply, "finish", lambda cfg, **kw: None)
     real, seen = apply.execute, []
 
@@ -457,7 +458,7 @@ def test_modules_apply_writes_its_steps_and_a_last_one_for_the_check(tmp_path, m
 
 
 def test_a_failed_apply_stops_at_the_step_it_was_in(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: False)
     real = apply.execute
@@ -473,7 +474,7 @@ def test_server_setup_first_run_header_is_shown_with_quiet(tmp_path, monkeypatch
     monkeypatch.setattr(cli, "cmd_cert", lambda: 0)
     monkeypatch.setattr(apply, "_tty", lambda: True)
     answers = iter(["Workshop\n", "y\n"])
-    monkeypatch.setattr(apply.sys, "stdin", type("S", (), {"readline": lambda self: next(answers)})())
+    monkeypatch.setattr(apply_executor.sys, "stdin", type("S", (), {"readline": lambda self: next(answers)})())
     output.configure(quiet=True)
     try:
         with output.muted():
@@ -487,10 +488,10 @@ def test_server_setup_first_run_header_is_shown_with_quiet(tmp_path, monkeypatch
 def test_remote_route_and_off_write_kit_routes_atomically(tmp_path):
     from filament_kit import remote
     ex = apply._Exec(Recorder(), _res(tmp_path), tmp_path)
-    book = apply._under(ex.root, remote.KIT_ROUTES)
-    apply._remote_route(ex, "spoolwarden", 8710)
+    book = apply_systemd_units._under(ex.root, remote.KIT_ROUTES)
+    apply_station_sync._remote_route(ex, "spoolwarden", 8710)
     assert book.read_text(encoding="utf-8") == "spoolwarden\n"
     assert not book.with_name(book.name + ".tmp").exists()
-    apply._remote_off(ex, "spoolwarden")
+    apply_station_sync._remote_off(ex, "spoolwarden")
     assert book.read_text(encoding="utf-8") == ""
     assert not book.with_name(book.name + ".tmp").exists()

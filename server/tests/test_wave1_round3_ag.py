@@ -10,10 +10,12 @@ from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from filament_kit import cli, config, modules, pairing, reader_corrections, setup_page
+from filament_kit import getting_started, status as status_rows
+from filament_kit.cli import cmd_core, context
 from filament_kit.api import create_app
 from filament_kit.bridge import family
 from filament_kit.spoolman import Spoolman
-from filament_kit.web.intake_app import IntakeApp
+from filament_kit.web.intake import IntakeApp
 
 
 ON = frozenset({"server", "printers", "klipper", "local_intake"})
@@ -35,7 +37,8 @@ def test_bambu_add_by_address_requires_certificate_in_kit_api(spoolman_url, monk
     c = TestClient(app, raise_server_exceptions=False)
     c.headers["Authorization"] = f"Bearer {tok}"
 
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("timed out")))
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("timed out")))
     r = c.post("/api/printers", json={"family": "bambu", "address": "192.168.1.70", "access_code": "12345678",
                                       "serial": "01P00A222222222"})
     assert r.status_code == 400 and "did not answer" in r.json()["message"] and r.json()["field"] == "address"
@@ -90,9 +93,9 @@ def test_setup_page_preview_server_module_includes_code(monkeypatch):
 
 
 def test_cli_actor_scheduled_is_hub_and_cert_made_warns_tag_readers(tmp_path, monkeypatch, capsys):
-    assert cli._cli_actor(SimpleNamespace(scheduled=True)) == "hub"
+    assert context._cli_actor(SimpleNamespace(scheduled=True)) == "hub"
     monkeypatch.setenv("FILAMENT_KIT_ACTOR", "hub")
-    assert cli._cli_actor(SimpleNamespace(scheduled=False)) == "hub"
+    assert context._cli_actor(SimpleNamespace(scheduled=False)) == "hub"
 
     etc = Path(os.environ["FK_ETC"])
     (etc / "cert.pem").unlink()
@@ -105,10 +108,10 @@ def test_cli_actor_scheduled_is_hub_and_cert_made_warns_tag_readers(tmp_path, mo
 
 def test_cli_status_without_root_queries_helper_for_backup_done(monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
-    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
-    monkeypatch.setattr(cli.modules, "enabled", lambda cfg: {"server"})
-    from filament_kit import setup_helper
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(modules, "enabled", lambda cfg: {"server"})
+    from filament_kit import helper as setup_helper
     ops = []
 
     def helper(self, req):                                  # D11: only an op the real helper has ("unknown request" otherwise)
@@ -116,10 +119,10 @@ def test_cli_status_without_root_queries_helper_for_backup_done(monkeypatch):
         assert req["op"] in setup_helper.OPS, req["op"]
         return {"last": "2026-11-22"} if req["op"] == "backup_last" else {}
     monkeypatch.setattr(setup_page.HelperClient, "__call__", helper)
-    monkeypatch.setattr(cli.status_rows, "rows", lambda **kw: [])
-    monkeypatch.setattr(cli.status_rows, "print_rows", lambda rows, **kw: True)
-    monkeypatch.setattr(cli.getting_started, "view", lambda **kw: seen.append(kw) or {"show": False})
-    assert cli.cmd_status(lambda: None) == 0
+    monkeypatch.setattr(status_rows, "rows", lambda **kw: [])
+    monkeypatch.setattr(status_rows, "print_rows", lambda rows, **kw: True)
+    monkeypatch.setattr(getting_started, "view", lambda **kw: seen.append(kw) or {"show": False})
+    assert cmd_core.cmd_status(lambda: None) == 0
     assert seen == [{"backup_done": True}] and ops == ["backup_last"]
 
 
@@ -129,7 +132,7 @@ def test_cli_backup_password_json_refusal_and_yes_flag(monkeypatch, capsys):
 
     # the real history_cli function and the real helper function (D11): --yes is handed over, nothing is asked, the password goes
     from filament_kit import backup
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     backup.write_password("correct horse battery")
 
     def never_asked(*a, **k):
@@ -154,9 +157,9 @@ def test_the_automatic_preset_build_is_recorded_as_the_hub():
     args = argparse.Namespace(cmd="profiles")
     old = os.environ.pop("FILAMENT_KIT_ACTOR", None)
     try:
-        assert cli._cli_actor(args) == "cli"
+        assert context._cli_actor(args) == "cli"
         os.environ["FILAMENT_KIT_ACTOR"] = "hub"
-        assert cli._cli_actor(args) == "hub"
+        assert context._cli_actor(args) == "hub"
     finally:
         os.environ.pop("FILAMENT_KIT_ACTOR", None)
         if old is not None:

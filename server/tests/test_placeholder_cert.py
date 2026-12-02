@@ -18,6 +18,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from filament_kit import apply, cli, config, lan, modules, remote
 from filament_kit.apply import Action
+from filament_kit.apply import systemd_units as apply_systemd_units
 
 HOST = "fk.example.org"
 INSTALL = Path(__file__).resolve().parents[2] / "install"
@@ -201,13 +202,13 @@ def test_a_stop_after_the_certificate_replace_keeps_the_new_pair(tmp_path, monke
     (tls / "fullchain.pem").write_bytes(old)
     (tls / "privkey.pem").write_bytes(_key().private_bytes(
         Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
-    real = apply.os.chmod
+    real = apply_systemd_units.os.chmod
 
     def chmod(path, mode, *a, **k):
         real(path, mode, *a, **k)
         if Path(path) == tls / "fullchain.pem" and mode == 0o644:    # the chmod of the replaced file, not the .tmp
             raise KeyboardInterrupt
-    monkeypatch.setattr(apply.os, "chmod", chmod)
+    monkeypatch.setattr(apply_systemd_units.os, "chmod", chmod)
     with pytest.raises(KeyboardInterrupt):
         _install(tmp_path)
     monkeypatch.undo()
@@ -255,7 +256,7 @@ def web_on(monkeypatch):
     c["modules"] = {n: n in {"server", "web", "remote"} for n in modules.MODULES}
     c["web"] = {**c["web"], "public_url": f"https://{HOST}/filament"}
     config.save(c)
-    monkeypatch.setattr(cli, "_web_health", lambda port: (True, "ok"))
+    monkeypatch.setattr(cli.context, "_web_health", lambda port: (True, "ok"))
 
 
 def test_web_status_warns_and_a_warning_is_not_a_failure(web_on, monkeypatch, capsys):

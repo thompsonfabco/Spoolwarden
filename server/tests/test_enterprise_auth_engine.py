@@ -40,6 +40,7 @@ from filament_kit.enterprise.auth.types import (
     UiDescriptor,
 )
 from filament_kit.enterprise.store import errors as real_store_errors
+from filament_kit.helper import tx as helper_tx
 
 # Forbidden built-in provider ID literals under Invariant 3 (never allowed in core auth files).
 _FORBIDDEN_PROVIDER_IDS = frozenset({"password", "totp", "recovery", "ldap", "saml", "oidc"})
@@ -648,14 +649,14 @@ def test_helper_client_transport_events_and_refusal_mapping(monkeypatch: pytest.
     captured_reqs: list[dict[str, Any]] = []
     forwarded_events: list[dict[str, Any]] = []
 
-    from filament_kit import setup_helper
+    from filament_kit import helper as setup_helper
 
     def _fake_store_reply_events(reply: dict[str, Any]) -> int:
         evs = reply.pop("events", [])
         forwarded_events.extend(evs)
         return len(evs)
 
-    monkeypatch.setattr(setup_helper, "store_reply_events", _fake_store_reply_events)
+    monkeypatch.setattr(helper_tx, "store_reply_events", _fake_store_reply_events)
 
     def _transport(req: dict[str, Any]) -> dict[str, Any]:
         captured_reqs.append(req)

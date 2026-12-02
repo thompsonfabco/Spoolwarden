@@ -10,14 +10,14 @@ PKG = ROOT / "server" / "filament_kit"
 # Dated exception list (2026-11-23): only bounded multipart form() calls with explicit max_files/max_fields
 # or the login form (web/auth.py). No request.json() or request.body() is allowed outside http_body.py.
 BOUNDED_FORM_FILES = {
-    "server/filament_kit/api.py",            # request.form(max_files=intake.MAX_PHOTOS, max_fields=10)
-    "server/filament_kit/web/intake_app.py", # request.form(max_files=intake.MAX_PHOTOS, max_fields=10)
+    "server/filament_kit/api/routes_intake.py",  # request.form(max_files=intake.MAX_PHOTOS, max_fields=10)
+    "server/filament_kit/web/intake/upload.py", # request.form(max_files=intake.MAX_PHOTOS, max_fields=10)
 }
 AUTH_FORM_FILE = "server/filament_kit/web/auth.py"  # login form; Starlette default multipart cap
 
 # Known bounded request.stream() consumers outside http_body.py.
 STREAM_EXCEPTIONS = {
-    ("server/filament_kit/api.py", "_import_csv"),
+    ("server/filament_kit/api/routes_spools.py", "_import_csv"),
     ("server/filament_kit/profiles_api.py", "_read_capped"),
     ("server/filament_kit/profiles_api.py", "_StreamReader.__init__"),
     ("server/filament_kit/setup_console/backup_tab.py", "upload_zip"),
