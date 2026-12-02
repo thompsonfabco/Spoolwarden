@@ -51,7 +51,7 @@ class LangStub(StubHub):
         if scope["type"] != "http" or not scope["path"].startswith("/setup/api/"):
             return await super().__call__(scope, receive, send)
         name, method = scope["path"][len("/setup/api/"):], scope["method"]
-        if name == "state" and method == "GET":
+        if name == "state" and method in ("GET", "POST"):
             if "state" in self.state["fail"]:
                 return await self.reply(send, self.state["fail"]["state"], {"error": "the stub says no"})
             return await self.state_answer(scope, receive, send)
