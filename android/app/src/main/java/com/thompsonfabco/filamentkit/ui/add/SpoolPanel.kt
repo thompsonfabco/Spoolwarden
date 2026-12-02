@@ -145,85 +145,28 @@ internal fun SpoolPanel(
     val colors = SpoolwardenTheme.colors
     val editable = state.stage == Stage.Review
     val marks = marksOf(item, state.manual)
-    val missing = state.missing.getOrNull(index).orEmpty()
-    val estimated = marks.values.count { it == Mark.Estimated || it == Mark.Medium }
     val name = "${item.str("vendor").orEmpty()} ${item.str("name").orEmpty()}".trim()
     val headline = name.ifBlank { stringResource(R.string.add_new_filament) }
-    val count = item.int("count")
-    val existing = item.int("existing_filament_id") ?: item.int(AddViewModel.FROM_FILAMENT)
-    val existingSpools = item.int(AddViewModel.FROM_SPOOLS)
-    var menu by remember { mutableStateOf(false) }
-    val state1 = stringResource(if (expanded) R.string.add_review_expanded else R.string.add_review_collapsed)
 
     AddPanel {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f).defaultMinSize(minHeight = SpoolwardenTheme.sizes.row)
-                    .semantics(mergeDescendants = true) { stateDescription = state1 }
-                    .clickable(role = Role.Button, onClick = onToggle)
-                    .padding(start = space.s3, top = space.s2, bottom = space.s2),
-                horizontalArrangement = Arrangement.spacedBy(space.s3), verticalAlignment = Alignment.Top,
-            ) {
-                ColorSwatch(
-                    item.str("color_hex"),
-                    Modifier.semantics { contentDescription = "" },
-                    head = true,
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(space.s1)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(space.s2), verticalAlignment = Alignment.CenterVertically) {
-                        Text(headline, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
-                        if (count != null && count > 1) {
-                            Text(stringResource(R.string.add_review_count, count), style = SpoolwardenTheme.type.dataSmall, color = colors.muted)
-                        }
-                    }
-                    Text(
-                        when {
-                            existing != null && existingSpools != null ->
-                                pluralStringResource(R.plurals.add_review_existing, existingSpools, existing, existingSpools)
-                            existing != null -> stringResource(R.string.add_existing_filament, existing)
-                            else -> stringResource(R.string.add_new_filament)
-                        },
-                        style = MaterialTheme.typography.bodySmall, color = colors.muted,
-                    )
-                    when {
-                        missing.isNotEmpty() ->
-                            AddStatusLine(AddStatus.Bad, stringResource(R.string.add_review_needs, fieldNames(missing)))
-                        marks.values.any { it == Mark.Low } ->
-                            AddStatusLine(AddStatus.Bad, stringResource(R.string.confidence_low))
-                        estimated > 0 ->
-                            AddStatusLine(AddStatus.Warn, stringResource(R.string.add_review_estimated, estimated))
-                        else -> AddStatusLine(AddStatus.Ok, stringResource(R.string.add_review_ready))
-                    }
-                    item.str("sealed_reason")?.let {
-                        Text(
-                            stringResource(R.string.add_review_reader_reason, it),
-                            style = MaterialTheme.typography.bodySmall, color = colors.muted,
-                        )
-                    }
-                }
-                SwIcon(
-                    R.drawable.sw_ic_chevron, null, Modifier.rotate(if (expanded) -90f else 90f), tint = colors.muted,
-                )
-            }
-            Box {
-                SwIconButton(
-                    R.drawable.sw_ic_more, stringResource(R.string.common_more_actions_for, headline), { menu = true },
-                )
-                SwMenu(expanded = menu, onDismiss = { menu = false }) {
-                    SwMenuItem(
-                        stringResource(R.string.add_review_remove), { menu = false; onRemove() },
-                        icon = R.drawable.sw_ic_trash, enabled = editable,
-                    )
-                    SwMenuItem(
-                        stringResource(R.string.add_review_to_catalog),
-                        {
-                            menu = false
-                            onAddCatalogLine(item.str("vendor").orEmpty(), item.str("line").orEmpty(), item.str("material").orEmpty())
-                        },
-                        icon = R.drawable.sw_ic_presets, enabled = editable,
-                    )
-                }
-            }
+            SpoolPanelHeader(
+                modifier = Modifier.weight(1f),
+                item = item,
+                headline = headline,
+                expanded = expanded,
+                marks = marks,
+                missing = state.missing.getOrNull(index).orEmpty(),
+                onToggle = onToggle,
+            )
+            SpoolPanelMenu(
+                headline = headline,
+                editable = editable,
+                onRemove = onRemove,
+                onAddCatalog = {
+                    onAddCatalogLine(item.str("vendor").orEmpty(), item.str("line").orEmpty(), item.str("material").orEmpty())
+                },
+            )
         }
         if (expanded) {
             HorizontalDivider(color = colors.border)
@@ -239,29 +182,107 @@ internal fun SpoolPanel(
 }
 
 @Composable
-private fun PanelFields(ctx: PanelContext, state: AddUiState, vm: AddViewModel) {
+private fun SpoolPanelHeader(
+    modifier: Modifier,
+    item: JsonObject,
+    headline: String,
+    expanded: Boolean,
+    marks: Map<String, Mark>,
+    missing: List<String>,
+    onToggle: () -> Unit,
+) {
     val space = SpoolwardenTheme.space
-    val item = ctx.item
-    val i = ctx.index
+    val colors = SpoolwardenTheme.colors
+    val estimated = marks.values.count { it == Mark.Estimated || it == Mark.Medium }
     val count = item.int("count")
-    val sealed = item.bool("sealed") == true
-    val gramsUnit = stringResource(R.string.unit_g)
-    val errGrams = stringResource(R.string.common_error_grams)
-    val errWhole = stringResource(R.string.add_review_error_whole)
-    val errDensity = stringResource(R.string.add_review_error_density)
-    val errDegrees = stringResource(R.string.add_review_error_degrees)
-    val vendors = state.vendors
+    val existing = item.int("existing_filament_id") ?: item.int(AddViewModel.FROM_FILAMENT)
+    val existingSpools = item.int(AddViewModel.FROM_SPOOLS)
+    val state1 = stringResource(if (expanded) R.string.add_review_expanded else R.string.add_review_collapsed)
+
+    Row(
+        modifier.defaultMinSize(minHeight = SpoolwardenTheme.sizes.row)
+            .semantics(mergeDescendants = true) { stateDescription = state1 }
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(start = space.s3, top = space.s2, bottom = space.s2),
+        horizontalArrangement = Arrangement.spacedBy(space.s3), verticalAlignment = Alignment.Top,
+    ) {
+        ColorSwatch(item.str("color_hex"), Modifier.semantics { contentDescription = "" }, head = true)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(space.s1)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(space.s2), verticalAlignment = Alignment.CenterVertically) {
+                Text(headline, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
+                if (count != null && count > 1) {
+                    Text(stringResource(R.string.add_review_count, count), style = SpoolwardenTheme.type.dataSmall, color = colors.muted)
+                }
+            }
+            Text(
+                when {
+                    existing != null && existingSpools != null ->
+                        pluralStringResource(R.plurals.add_review_existing, existingSpools, existing, existingSpools)
+                    existing != null -> stringResource(R.string.add_existing_filament, existing)
+                    else -> stringResource(R.string.add_new_filament)
+                },
+                style = MaterialTheme.typography.bodySmall, color = colors.muted,
+            )
+            SpoolPanelStatus(missing, marks, estimated)
+            item.str("sealed_reason")?.let {
+                Text(stringResource(R.string.add_review_reader_reason, it), style = MaterialTheme.typography.bodySmall, color = colors.muted)
+            }
+        }
+        SwIcon(R.drawable.sw_ic_chevron, null, Modifier.rotate(if (expanded) -90f else 90f), tint = colors.muted)
+    }
+}
+
+@Composable
+private fun SpoolPanelStatus(missing: List<String>, marks: Map<String, Mark>, estimated: Int) {
+    when {
+        missing.isNotEmpty() -> AddStatusLine(AddStatus.Bad, stringResource(R.string.add_review_needs, fieldNames(missing)))
+        marks.values.any { it == Mark.Low } -> AddStatusLine(AddStatus.Bad, stringResource(R.string.confidence_low))
+        estimated > 0 -> AddStatusLine(AddStatus.Warn, stringResource(R.string.add_review_estimated, estimated))
+        else -> AddStatusLine(AddStatus.Ok, stringResource(R.string.add_review_ready))
+    }
+}
+
+@Composable
+private fun SpoolPanelMenu(headline: String, editable: Boolean, onRemove: () -> Unit, onAddCatalog: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        SwIconButton(R.drawable.sw_ic_more, stringResource(R.string.common_more_actions_for, headline), { menu = true })
+        SwMenu(expanded = menu, onDismiss = { menu = false }) {
+            SwMenuItem(
+                stringResource(R.string.add_review_remove), { menu = false; onRemove() },
+                icon = R.drawable.sw_ic_trash, enabled = editable,
+            )
+            SwMenuItem(
+                stringResource(R.string.add_review_to_catalog),
+                { menu = false; onAddCatalog() },
+                icon = R.drawable.sw_ic_presets, enabled = editable,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PanelFields(ctx: PanelContext, state: AddUiState, vm: AddViewModel) {
+    val i = ctx.index
     val rows = remember(state.storage) { state.storage.rows() }
     val autoPlaces = state.autoPlaces[i].orEmpty()
-    val picked = item.bool(AddViewModel.PICKED) == true
-    val parent = item.str("bambu_parent").orEmpty()
-    val parentProblem = intakeTextProblem(parent)
 
+    PanelIdentityGroup(ctx, state.vendors, vm)
+    PanelAmountAndStateGroups(ctx, vm)
+    PanelPrintGroup(ctx, state, vm)
+    Group(R.string.add_group_storage) {
+        LocationField(ctx, rows, autoPlaces) { vm.setLocation(i, it) }
+    }
+    // complaints that name no field of this panel are bad lines at its bottom
+    ctx.serverErrors.filterKeys { it !in SHOWN_KEYS }.values.forEach { NoticeCard(NoticeKind.Bad, it) }
+}
+
+@Composable
+private fun PanelIdentityGroup(ctx: PanelContext, vendors: List<VendorChoice>, vm: AddViewModel) {
+    val i = ctx.index
     Group(R.string.common_group_identity) {
         FieldPair(
-            {
-                BrandField(ctx, vendors) { vm.setText(i, "vendor", it) }
-            },
+            { BrandField(ctx, vendors) { vm.setText(i, "vendor", it) } },
             { TextRow(ctx, "name", R.string.common_field_name) { vm.setText(i, "name", it) } },
         )
         FieldPair(
@@ -281,11 +302,21 @@ private fun PanelFields(ctx: PanelContext, state: AddUiState, vm: AddViewModel) 
         )
         ColourRow(ctx) { vm.setText(i, "color_hex", it) }
     }
+}
+
+@Composable
+private fun PanelAmountAndStateGroups(ctx: PanelContext, vm: AddViewModel) {
+    val space = SpoolwardenTheme.space
+    val i = ctx.index
+    val count = ctx.item.int("count")
+    val sealed = ctx.item.bool("sealed") == true
+    val gramsUnit = stringResource(R.string.unit_g)
+    val errGrams = stringResource(R.string.common_error_grams)
+    val errWhole = stringResource(R.string.add_review_error_whole)
+
     Group(R.string.add_group_amount) {
         FieldPair(
-            {
-                NumberRow(ctx, "count", R.string.common_field_spools, whole = true, problem = errWhole) { vm.setCount(i, it?.toInt()) }
-            },
+            { NumberRow(ctx, "count", R.string.common_field_spools, whole = true, problem = errWhole) { vm.setCount(i, it?.toInt()) } },
             {
                 NumberRow(
                     ctx, "net", R.string.common_field_net_weight, suffix = gramsUnit, problem = errGrams,
@@ -304,10 +335,7 @@ private fun PanelFields(ctx: PanelContext, state: AddUiState, vm: AddViewModel) 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Checkbox(checked = sealed, onCheckedChange = null, enabled = ctx.enabled)
-            Text(
-                stringResource(R.string.common_still_sealed), Modifier.padding(start = space.s2),
-                style = MaterialTheme.typography.bodyLarge,
-            )
+            Text(stringResource(R.string.common_still_sealed), Modifier.padding(start = space.s2), style = MaterialTheme.typography.bodyLarge)
         }
         if (count == 1 && !sealed) {
             NumberRow(
@@ -316,10 +344,21 @@ private fun PanelFields(ctx: PanelContext, state: AddUiState, vm: AddViewModel) 
             ) { vm.setNumber(i, "gross", it) }
         }
     }
+}
+
+@Composable
+private fun PanelPrintGroup(ctx: PanelContext, state: AddUiState, vm: AddViewModel) {
+    val i = ctx.index
+    val errDensity = stringResource(R.string.add_review_error_density)
+    val errDegrees = stringResource(R.string.add_review_error_degrees)
+    val picked = ctx.item.bool(AddViewModel.PICKED) == true
+    val parent = ctx.item.str("bambu_parent").orEmpty()
+    val parentProblem = intakeTextProblem(parent)
+
     Group(R.string.add_group_print) {
         // a read asks for the density only when the Hub says so; by hand it is always there
         if (state.manual || "density" in ctx.serverErrors) {
-            val guess = defaultDensity(item.str("material"))
+            val guess = defaultDensity(ctx.item.str("material"))
             NumberRow(
                 ctx, "density", R.string.common_field_density, suffix = stringResource(R.string.unit_g_cm3),
                 problem = errDensity, hint = stringResource(R.string.common_hint_leave_empty_auto),
@@ -343,7 +382,7 @@ private fun PanelFields(ctx: PanelContext, state: AddUiState, vm: AddViewModel) 
             )
         }
         ParentField(
-            parent, item.str("material")?.let { state.parents[it] }, ctx.enabled,
+            parent, ctx.item.str("material")?.let { state.parents[it] }, ctx.enabled,
             onPick = { vm.setParent(i, it) },
             onType = { vm.typeParent(i, it) },
             onCommit = { vm.commitParent(i) },
@@ -352,11 +391,6 @@ private fun PanelFields(ctx: PanelContext, state: AddUiState, vm: AddViewModel) 
                 ?: ctx.serverErrors["bambu_parent"],
         )
     }
-    Group(R.string.add_group_storage) {
-        LocationField(ctx, rows, autoPlaces) { vm.setLocation(i, it) }
-    }
-    // complaints that name no field of this panel are bad lines at its bottom
-    ctx.serverErrors.filterKeys { it !in SHOWN_KEYS }.values.forEach { NoticeCard(NoticeKind.Bad, it) }
 }
 
 /** Keys with their own field in the panel (other complaints are listed under it). */
