@@ -147,3 +147,18 @@ py -3 tools/check_maintainability.py
 # 2. Token / shared-asset integrity check
 py -3 tokens/build_tokens.py --check
 ```
+
+---
+
+## 6. Post-Wave-6 Housekeeping & Live Testbox E2E Certification
+
+- **Housekeeping & Installer Hardening (`refactor/maintainability`, unmerged/unpushed):**
+  - Removed all 5 merged maintainability wave worktrees (`maint-w1-server`, `maint-w2-enterprise`, `maint-w3-js`, `maint-w4-android`, `maint-w5-satellites`) and deleted their local branches + pruned git worktree metadata.
+  - Fixed `SC1007` shellcheck warning in `get.sh` (`LANGUAGE='' "$exe"`, commit `32e758235`).
+  - Fixed `install/install.sh` pre-install `--modules` wheel check (`db96706d4`): discovers plugin `ModuleMeta` feature names across `filament_kit/plugins/<name>.py`, `<name>/__init__.py`, and `<name>/plugin.py` (excluding `plugins/__init__.py`), runs in isolated Python mode (`python3 -I -`), enforces 1 MiB bounded zip reads (`_read_bounded`) with clean error handling for corrupt/invalid wheels/members, and rejects empty `--modules ""` / `--modules=` via `CUSTOM_SET=1`.
+  - Expanded `server/tests/test_release_files.py::test_install_unknown_module_name_is_caught_before_packages` to cover all 15 built-in features, `-I` isolation, 1 MiB limit, bad CRC-32, missing `modules.py`, corrupt zip, `SyntaxError`, `plugins/__init__.py` exclusion, and `--modules ""`.
+  - Verified on `testbox-linux`: `shellcheck -S warning install/*.sh get.sh` -> 0 errors/warnings; `pytest -q server/tests/test_release.py server/tests/test_release_files.py server/tests/test_af1_installer.py` -> **168 passed, 3 skipped, 0 failed** (`27.13s`).
+- **Live 9-Scenario E2E Suite (`testbox-linux`, Ubuntu 26.04.1 LTS):**
+  - Scenarios `a,d,c,b,e,f,g,i` (`tools/e2e/run.sh --only a,d,c,b,e,f,g,h,i --previous v0.7.0`, `a: 13`, `d: 5`, `c: 11`, `b: 11`, `e: 6`, `f: 27`, `g: 19`, `i: 17`): **109 passed, 0 failed** (real `v0.7.0 -> 0.7.1 -> v0.7.0` upgrade/rollback with all 53 linked ES module/CSS files returning HTTP 200). *(Note: `h` in that combined run used `--storage-previous v0.7.0` and was re-run against `v0.6.3`, the latest release with the legacy 6-key storage schema.)*
+  - Scenario `h` (`tools/e2e/run.sh --only h --storage-previous v0.6.3`): **74 passed, 0 failed**, `host state: same as before the run`.
+  - Combined live E2E total across all 9 scenarios (`a–i`): **183 passed, 0 failed**.
