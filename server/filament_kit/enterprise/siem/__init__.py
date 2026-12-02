@@ -7,6 +7,12 @@ from . import config as _config
 from . import formatters as _formatters
 from . import pump as _pump_mod
 from . import transport as _transport
+from .transport import (
+    _ORIG_URLOPEN,
+    _build_https_opener,
+    _ssl_context,
+    _validate_webhook_url,
+)
 from .config import (
     _ALERT_AFTER,
     _BACKLOG_MAX,
