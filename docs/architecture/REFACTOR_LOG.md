@@ -29,7 +29,7 @@ These decisions are **locked** across all waves. Do not reverse them without an 
 | **Wave 3** | `C:\CODING\fk-wt\maint-w3-js`<br>`maint-w3-js` | Hub & Setup Web JS (Native ES Modules + dynamic plugin loader): `app.js`, `printers.js`, `setup_printers.js`, `setup_settings.js`, `setup_enterprise.js`, `web-shared/` | `DONE` | `0933469a4` (`8d4eff3f8`) | `ACCEPT` (`f0d4b7c7`) | `testbox-linux`: tokens OK, `tests/` 174p/0f, Wave 3 `server/tests` 2,308p/21s/0f; `testbox-windows` PG 18: 2,275p/52s + 2-file `-n 4` 54p/0f |
 | **Track B / Wave 4** | `C:\CODING\fk-wt\maint-w4-android`<br>`maint-w4-android` | Android App: `MainActivity.kt`, `net/Models.kt`, `net/Api.kt`, `ui/add/AddViewModel.kt`, `ui/printers/` | `DONE` | `abd4bef1b` | `ACCEPT` (`da4346e1`) | `testbox-linux`: `tests/` 166p/0f; Gradle `testDebugUnitTest assembleDebug` 3,133p/0f `BUILD SUCCESSFUL` |
 | **Track C / Wave 5** | `C:\CODING\fk-wt\maint-w5-satellites`<br>`maint-w5-satellites` | Satellites: ESP32 `reader/src/main.cpp`, `pc-sync/fksync/{sync,config_gui}.py`, `tools/e2e/e2e.py`, `install/`, `get.sh`, `station/`, `printer-pack/` | `DONE` | `78d44f11d` | `ACCEPT` (`3dd76eb6` + `statexml` fixed) | `testbox-linux`: pc-sync 539p/2s, station+printer-pack+orca+reader/tools 181p/5s, 15 installer/E2E/release suites 267p/4s, shellcheck 0 err, pio build OK; `testbox-windows`: pc-sync 529p/12s, printer-pack 133p/7s, orca+reader/tools 38p/1s |
-| **Wave 6** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Cross-cutting efficiency pass, zero-core-edits plugin test, readability audit, final `check_maintainability.py` & full cross-platform E2E matrix | `IN_PROGRESS` | — | Pending | Pending |
+| **Wave 6** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Cross-cutting efficiency pass, zero-core-edits plugin test, readability audit, final `check_maintainability.py` & full cross-platform E2E matrix | `DONE` | `296e031fd` (`ef60993fe`) | `ACCEPT` (`f331fa8f`) | `testbox-linux`: tokens OK, shellcheck OK, tests/ 174p/0f, pc-sync 539p/2s, printer-pack 136p/4s, Android Gradle BUILD SUCCESSFUL, `sudo` ROOT_TESTS 415p/0f, server non-browser 12,076p/19s + post-fix 1,842p + 7p, Chromium browser 1,016p/20s/0f; `testbox-windows` PG 18: server non-browser 11,559p/536s + post-fix 205p/12s/0f, Edge browser 1,012p/24s/0f |
 
 ---
 
@@ -38,46 +38,46 @@ These decisions are **locked** across all waves. Do not reverse them without an 
 Check off each target monolith as its wave lands and passes testbox verification.
 
 ### Server Core & Hub (`server/filament_kit/`)
-- [ ] `server/filament_kit/cli.py` (~442 KB) — split into `CommandSpec` subcommand modules
-- [ ] `server/filament_kit/setup_helper.py` (~309 KB) — split into `OpSpec` handler modules
-- [ ] `server/filament_kit/setup_console/enterprise_tab.py` (~203 KB) — split into cohesive console sections
-- [ ] `server/filament_kit/api.py` (~179 KB) — split into `RouteSpec` route modules
-- [ ] `server/filament_kit/setup_page.py` (~105 KB) — split into declarative `SettingGroupSpec` / template modules
-- [ ] `server/filament_kit/apply.py` (~98 KB) — decompose apply pipeline stages
-- [ ] `server/filament_kit/backup.py` (~93 KB) — decompose backup/restore stages & guard hooks
-- [ ] `server/filament_kit/web/intake_app.py` (~81 KB) — extract intake routes/handlers
-- [ ] `server/filament_kit/events.py` (~79 KB) — extract event bus / stream handlers
-- [ ] `server/filament_kit/bridge/calib3mf.py` (~69 KB) — separate 3MF parsing, calibration math, and bridge I/O
+- [x] `server/filament_kit/cli.py` (~442 KB) — split into `CommandSpec` subcommand modules (`cli/`)
+- [x] `server/filament_kit/setup_helper.py` (~309 KB) — split into `OpSpec` handler modules (`helper/`)
+- [x] `server/filament_kit/setup_console/enterprise_tab.py` (~203 KB) — split into cohesive console sections (`plugins/enterprise/`)
+- [x] `server/filament_kit/api.py` (~179 KB) — split into `RouteSpec` route modules (`api/`)
+- [x] `server/filament_kit/setup_page.py` (~105 KB) — split into declarative `SettingGroupSpec` / template modules (`setup_page/`)
+- [x] `server/filament_kit/apply.py` (~98 KB) — decomposed apply pipeline stages (`apply/`)
+- [x] `server/filament_kit/backup.py` (~93 KB) — decomposed backup/restore stages & guard hooks (`backup/`)
+- [x] `server/filament_kit/web/intake_app.py` (~81 KB) — extracted intake routes/handlers (`web/intake/`)
+- [x] `server/filament_kit/events.py` (~79 KB) — extracted event bus / stream handlers (`events/`)
+- [x] `server/filament_kit/bridge/calib3mf.py` (~69 KB) — separated 3MF parsing, calibration math, and bridge I/O
 
 ### Enterprise (`server/filament_kit/enterprise/`)
-- [ ] `server/filament_kit/enterprise/store/restore.py` (~168 KB) — split restore verification, staging, and apply
-- [ ] `server/filament_kit/enterprise/auth/signin.py` (~132 KB) — split local/SSO/MFA auth flows & bind `AuthProvider`
-- [ ] `server/filament_kit/enterprise/store/render.py` (~105 KB) — split store rendering & bind `StorageProvider`
-- [ ] `server/filament_kit/enterprise/siem.py` (~78 KB) — split SIEM formatters/transports & bind `AuditSink`
-- [ ] `server/filament_kit/enterprise/users.py` (~71 KB) — split user/group CRUD & directory sync
-- [ ] `server/filament_kit/enterprise/policy.py` (~71 KB) — split RBAC evaluation & bind `AuthorizationProvider` / `NetworkPolicyProvider`
+- [x] `server/filament_kit/enterprise/store/restore.py` (~168 KB) — split restore verification, staging, and apply (`enterprise/store/restore/`)
+- [x] `server/filament_kit/enterprise/auth/signin.py` (~132 KB) — split local/SSO/MFA auth flows & bind `AuthProvider` (`enterprise/auth/signin/`)
+- [x] `server/filament_kit/enterprise/store/render.py` (~105 KB) — split store rendering & bind `StorageProvider` (`enterprise/store/render/`)
+- [x] `server/filament_kit/enterprise/siem.py` (~78 KB) — split SIEM formatters/transports & bind `AuditSink` (`enterprise/siem/`)
+- [x] `server/filament_kit/enterprise/users.py` (~71 KB) — split user/group CRUD & directory sync (`enterprise/users/`)
+- [x] `server/filament_kit/enterprise/policy.py` (~71 KB) — split RBAC evaluation & bind `AuthorizationProvider` / `NetworkPolicyProvider` (`enterprise/policy/`)
 
 ### Hub & Setup Web JS (`server/filament_kit/web/static/`, `setup_static/`, `web-shared/`)
-- [ ] `server/filament_kit/web/static/app.js` (~254 KB) — decompose into native ES modules (`<script type="module">`)
-- [ ] `server/filament_kit/web/static/printers.js` (~93 KB) — decompose printer cards/telemetry/actions into ES modules
-- [ ] `server/filament_kit/setup_static/setup_printers.js` (~84 KB) — decompose using `setup_form_kit.js` descriptors
-- [ ] `server/filament_kit/setup_static/setup_settings.js` (~82 KB) — decompose using `web-shared/constants.js` + `setup_form_kit.js`
-- [ ] `server/filament_kit/setup_static/setup_enterprise.js` (~72 KB) — decompose enterprise setup tabs into ES modules
+- [x] `server/filament_kit/web/static/app.js` (~254 KB) — decomposed into native ES modules (`<script type="module">`)
+- [x] `server/filament_kit/web/static/printers.js` (~93 KB) — decomposed printer cards/telemetry/actions into ES modules
+- [x] `server/filament_kit/setup_static/setup_printers.js` (~84 KB) — decomposed using `setup_form_kit.js` descriptors
+- [x] `server/filament_kit/setup_static/setup_settings.js` (~82 KB) — decomposed using `web-shared/constants.js` + `setup_form_kit.js`
+- [x] `server/filament_kit/setup_static/setup_enterprise.js` (~72 KB) — decomposed enterprise setup tabs into ES modules
 
 ### Android (`android/`)
-- [ ] `android/app/src/main/java/com/thompsonfabco/filamentkit/MainActivity.kt` (~103 KB) — extract navigation, viewmodels, and screen composables
-- [ ] `android/app/src/test/java/com/thompsonfabco/filamentkit/ui/ScreenSemanticsTest.kt` (~79 KB) — align semantics tests cleanly per screen module
+- [x] `android/app/src/main/java/com/thompsonfabco/filamentkit/MainActivity.kt` (~103 KB) — extracted navigation, viewmodels, and screen composables
+- [x] `android/app/src/test/java/com/thompsonfabco/filamentkit/ui/ScreenSemanticsTest.kt` (~79 KB) — aligned semantics tests cleanly per screen module
 
 ### Reader C++ (`reader/`)
-- [ ] `reader/src/main.cpp` (~68 KB) — split Wi-Fi/MQTT, PN532 NFC state machine, LED/buzzer feedback, and OTA/config into cohesive `.cpp`/`.h` modules
+- [x] `reader/src/main.cpp` (~68 KB) — split Wi-Fi/MQTT, PN532 NFC state machine, LED/buzzer feedback, and OTA/config into cohesive `.cpp`/`.h` modules
 
 ### PC Sync (`pc-sync/`)
-- [ ] `pc-sync/fksync/sync.py` (~76 KB) — split slicer profile discovery, diff/sync engine, and CLI/daemon loop
+- [x] `pc-sync/fksync/sync.py` (~76 KB) — split slicer profile discovery, diff/sync engine, and CLI/daemon loop (`fksync/`)
 
 ### Tools & Install (`tools/`, `install/`)
-- [ ] `tools/e2e/e2e.py` (~95 KB) — split scenario runners and fixtures
-- [ ] `install/install.sh` (~28 KB) & `install/uninstall.sh` (~13 KB) — modularize step functions and shared helpers
-- [ ] `tools/capture_bambu.py` (~19 KB), `tools/testenv.sh` (~17 KB), `tools/testenv.ps1` (~9 KB) — clean up helper structure
+- [x] `tools/e2e/e2e.py` (~95 KB) — split scenario runners and fixtures (`tools/e2e/`)
+- [x] `install/install.sh` (~28 KB) & `install/uninstall.sh` (~13 KB) — modularized step functions and shared helpers
+- [x] `tools/capture_bambu.py` (~19 KB), `tools/testenv.sh` (~17 KB), `tools/testenv.ps1` (~9 KB) — cleaned up helper structure
 
 ---
 
