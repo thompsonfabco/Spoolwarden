@@ -455,7 +455,7 @@ def _page(paras: list[str] | str, status: int = 200, *, path: str = "/login", he
     return HTMLResponse(
         pages.head(_prefix(path), pages.text(cat, "signin_title")) + "<body><main class=standalone>"
         + pages.brand(files, cat) + body + form + "</main>"
-        + (f"<script src='{_prefix(path)}/signin.js'></script>" if form else "") + "</body></html>",
+        + (f"<script type='module' src='{_prefix(path)}/signin.js'></script>" if form else "") + "</body></html>",
         status_code=status, headers=PAGE_HEADERS)
 
 

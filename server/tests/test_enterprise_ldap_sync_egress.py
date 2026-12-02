@@ -10,11 +10,12 @@ import pytest
 
 from filament_kit import apply, config, event_sink
 from filament_kit.enterprise import policy
+from filament_kit.apply import egress as apply_egress, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 UNITS = ROOT / "install" / "systemd"
 DIR = {"dc.corp.example": ["198.51.100.7"], "login.example.com": ["203.0.113.1"], "acme.example.org": ["203.0.113.2"]}
-REMOTE_HELPER = apply.ENTERPRISE_DB_REMOTE_DROPIN.format(unit="filament-kit-setup@.service")
+REMOTE_HELPER = apply_systemd_units.ENTERPRISE_DB_REMOTE_DROPIN.format(unit="filament-kit-setup@.service")
 
 
 def _unit(name: str) -> configparser.ConfigParser:
@@ -60,9 +61,9 @@ def test_the_ldap_sync_unit_denies_every_address_but_loopback_and_the_home_netwo
 
 def test_the_drop_in_allows_the_directory_and_nothing_else(writer):
     ex, _box, dropin = writer
-    assert apply._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h]) is True
-    assert apply.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.7"]   # not the OIDC or ACME hosts
-    assert apply._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h]) is False     # the same: no rewrite
+    assert apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h]) is True
+    assert apply_egress.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.7"]   # not the OIDC or ACME hosts
+    assert apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h]) is False     # the same: no rewrite
 
 
 def test_a_remote_database_address_is_allowed_beside_the_directory(writer):
@@ -71,40 +72,40 @@ def test_a_remote_database_address_is_allowed_beside_the_directory(writer):
     remote.parent.mkdir(parents=True)
     remote.write_text("[Service]\nPrivateNetwork=no\nIPAddressDeny=any\nIPAddressAllow=10.20.0.15/32\n",
                       encoding="utf-8")
-    apply._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
-    assert apply.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.7", "10.20.0.15/32"]
+    apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
+    assert apply_egress.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.7", "10.20.0.15/32"]
 
 
 def test_a_refused_directory_address_is_never_allowed(writer):
     ex, _box, dropin = writer
-    apply._write_ldap_sync_egress(ex, True, resolve=lambda h: ["169.254.169.254", "127.0.0.1"])
+    apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: ["169.254.169.254", "127.0.0.1"])
     assert not dropin.exists()
 
 
 def test_the_drop_in_goes_when_ldap_or_enterprise_is_off_or_the_policy_cannot_be_read(writer, monkeypatch):
     ex, box, dropin = writer
-    apply._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
+    apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
     assert dropin.exists()
-    assert apply._write_ldap_sync_egress(ex, False, resolve=lambda h: DIR[h]) is True and not dropin.exists()
-    apply._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
+    assert apply_egress._write_ldap_sync_egress(ex, False, resolve=lambda h: DIR[h]) is True and not dropin.exists()
+    apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
     box["pol"] = _pol(ldap_sso=False, oidc_sso=True)
-    apply._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
+    apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
     assert not dropin.exists()
     box["pol"] = _pol(ldap_sso=True)
-    apply._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
+    apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
 
     def unreadable(*a, **k):
         raise policy.PolicyError("unreadable")
     monkeypatch.setattr(policy, "load_policy", unreadable)
-    apply._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
+    apply_egress._write_ldap_sync_egress(ex, True, resolve=lambda h: DIR[h])
     assert not dropin.exists()                                  # fail closed: the unit's own rules stay
 
 
 def test_the_apply_step_writes_or_removes_it(writer, monkeypatch):
     ex, _box, _dropin = writer
     calls: list[bool] = []
-    monkeypatch.setattr(apply, "_write_enterprise_egress", lambda ex, on, **k: False)
-    monkeypatch.setattr(apply, "_write_ldap_sync_egress", lambda ex, on, **k: calls.append(on) or False)
+    monkeypatch.setattr(apply_egress, "_write_enterprise_egress", lambda ex, on, **k: False)
+    monkeypatch.setattr(apply_egress, "_write_ldap_sync_egress", lambda ex, on, **k: calls.append(on) or False)
     apply._enterprise_egress_dropin(ex, "on")
     apply._enterprise_egress_dropin(ex, "off")
     assert calls == [True, False]
@@ -116,5 +117,5 @@ def test_the_hourly_refresh_writes_it(writer):
     cmds: list[list[str]] = []
     apply.refresh_enterprise_egress(run=cmds.append, root=ex.root, resolve=lambda h: DIR[h], restart=False,
                                     discover=False)
-    assert apply.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.7"]
+    assert apply_egress.egress_allowed(dropin.read_text(encoding="utf-8")) == ["198.51.100.7"]
     assert ["systemctl", "daemon-reload"] in cmds

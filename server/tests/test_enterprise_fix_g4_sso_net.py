@@ -18,12 +18,12 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, setup_helper, setup_page
+from filament_kit import config, pairing, helper as setup_helper, setup_page
 from filament_kit.enterprise import oidc_auth, pending_cap, policy, saml_auth, sessions, users
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store import get as get_store
-from filament_kit.setup_console import enterprise_tab
+from filament_kit.setup_console import enterprise as enterprise_tab
 from filament_kit.setup_page import SetupPage
 
 BASE = "https://workshop-hub:8710"
@@ -91,18 +91,18 @@ def test_f018_two_forwarded_lines_give_the_proxy_appended_address():
 
 
 def test_f018_no_other_raw_forwarded_for_read_in_the_server():
-    root = Path(setup_page.__file__).resolve().parent
+    root = Path(setup_page.__file__).resolve().parent.parent
     hits = []
     for path in root.rglob("*.py"):
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if re.search(r"""headers\.(get|getlist)\(\s*["']x-forwarded-for""", line, re.I):
-                hits.append(f"{path.relative_to(root)}:{n}")
-    walk = _line_of("setup_page.py", 'getlist("x-forwarded-for")')
-    assert walk and hits == [f"setup_page.py:{walk}"], hits
+                hits.append(f"{path.relative_to(root).as_posix()}:{n}")
+    walk = _line_of("setup_page/app.py", 'getlist("x-forwarded-for")')
+    assert walk and hits == [f"setup_page/app.py:{walk}"], hits
 
 
 def _line_of(name: str, needle: str) -> int:
-    root = Path(setup_page.__file__).resolve().parent
+    root = Path(setup_page.__file__).resolve().parent.parent
     for n, line in enumerate((root / name).read_text(encoding="utf-8").splitlines(), 1):
         if needle in line:
             return n
@@ -323,7 +323,7 @@ def test_f031_mfa_verify_of_a_client_sign_in_answers_the_consent_page():
 
 
 def test_f031_no_route_issues_a_pkce_code_but_the_consent_post():
-    src = Path(enterprise_tab.__file__).read_text(encoding="utf-8")
+    src = (Path(enterprise_tab.__file__).parent / "routes_auth.py").read_text(encoding="utf-8")
     assert "async def consent_post" in src
     # PKCE code issuance in enterprise_tab happens only inside consent_post
     for marker in ("enterprise_pkce_create_local", "pkce_put_federated", "create_pkce_code"):

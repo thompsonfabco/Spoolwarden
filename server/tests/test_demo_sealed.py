@@ -42,7 +42,10 @@ import pytest
 from starlette.testclient import TestClient
 
 from filament_kit import __main__ as hub_main
-from filament_kit import cli, config, csv_io, demo, event_sink, events, intake, local_reader, modules, pairing, setup_code, setup_helper, setup_page, status, web_access
+import shutil
+from filament_kit.cli import registry as cli_registry
+from filament_kit import cli, config, csv_io, demo, event_sink, events, intake, local_reader, modules, pairing, setup_code, helper as setup_helper, setup_page, status, web_access
+from filament_kit.helper import _jobs as helper_jobs
 from filament_kit.api import create_app
 from filament_kit.bridge import camera, family, mapping, registry
 from filament_kit.bridge.connection import Manager
@@ -168,8 +171,8 @@ def fk_env(tmp_path, monkeypatch):
     if hasattr(web_auth, "SCRYPT"):
         monkeypatch.setattr(web_auth, "SCRYPT", {**web_auth.SCRYPT, "n": 2 ** 10})
     setup_code.write(CODE)
-    monkeypatch.setattr(cli.shutil, "chown", lambda *a, **k: None)         # no filament-kit group on a test machine
-    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: None)
+    monkeypatch.setattr(shutil, "chown", lambda *a, **k: None)         # no filament-kit group on a test machine
+    monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: None)
 
 
 class Helper:
@@ -472,7 +475,7 @@ def hub(request, tmp_path, monkeypatch, mountable):
     wires them ("wired": a `Switch` over the real Bambu `Manager` and the real `KlipperFamily`, started with the demo on,
     their clients failing the test when made). Returns (client, recorder, the two families)."""
     demo.start(spoolman=type("E", (), {"get": lambda self, p: []})(), registry_load=lambda: {})
-    monkeypatch.setattr(setup_page, "time", SteppedTime())
+    monkeypatch.setattr(setup_page.app, "time", SteppedTime())
     monkeypatch.setattr(registry, "load", printers.registry_printers)
     out = Outside(monkeypatch, tmp_path)
     claude = FakeClaude(out)
@@ -1158,7 +1161,7 @@ def cli_commands() -> list[tuple[list[str], bool]]:
     def capture(self, args=None, namespace=None):
         found.append(self)
         raise SystemExit(0)
-    with mock.patch.object(cli._Parser, "parse_args", capture):
+    with mock.patch.object(cli_registry.CliParser, "parse_args", capture):
         try:
             cli.main([])
         except SystemExit:

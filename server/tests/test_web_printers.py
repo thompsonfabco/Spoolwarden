@@ -164,8 +164,8 @@ def test_page_hides_the_tab_without_the_printers_module(env, kit):
 
 
 def test_csp_adds_only_media_src_self_with_the_printers_tab(app, env, kit):
-    from filament_kit.web import intake_app
-    base = intake_app.HEADERS["Content-Security-Policy"]
+    from filament_kit.web import intake
+    base = intake.HEADERS["Content-Security-Policy"]
     csp = signed(app).get("/intake").headers["content-security-policy"]
     assert "media-src 'self' blob:;" in csp and "unsafe" not in csp
     assert csp.replace(" media-src 'self' blob:;", "") == base
@@ -178,11 +178,11 @@ def test_csp_adds_only_media_src_self_with_the_printers_tab(app, env, kit):
 
 
 def test_camera_branches_on_the_kit_kind_in_the_script():
-    src = (STATIC / "printers.js").read_text(encoding="utf-8")
+    src = _printers_all()
     for needle in ('"mjpeg"', '"hls"', 'canPlayType("application/vnd.apple.mpegurl")', "playsInline", "autoplay",
                    'removeAttribute("src")', ".load()", "camera/index.m3u8",
-                   "window.Hls", "window.Hls.isSupported()", "xhr.withCredentials = true",
-                   "hls.loadSource(src)", "hls.attachMedia(v)", "g.hls.destroy()", "window.Hls.Events.ERROR"):
+                   "globalThis.Hls", "HlsCtor && HlsCtor.isSupported()", "xhr.withCredentials = true",
+                   "hls.loadSource(src)", "hls.attachMedia(v)", "g.hls.destroy()", "HlsCtor.Events.ERROR"):
         assert needle in src, needle
     assert "g.camBtn.hidden = !kind" in src      # no kind, no button
     assert '"shared/hls.min.js"' in (STATIC / "sw.js").read_text(encoding="utf-8")
@@ -936,7 +936,7 @@ def test_tagged_names_the_last_tapped_spool(slotapp, monkeypatch):
 
 
 def test_script_has_the_load_and_unload_flows():
-    src = (STATIC / "printers.js").read_text(encoding="utf-8")
+    src = _printers_all()
     for needle in ("/slots/", "/load", "/unload", "dry_run: false", "printer_unload_title", "find?q=", "pj(\"tagged\")"):
         assert needle in src, needle
 
@@ -944,9 +944,9 @@ def test_script_has_the_load_and_unload_flows():
 def test_script_reruns_a_dry_run_asked_for_while_another_ran():
     """Picking spool B while A's dry run is in flight queues B's (dryAgain), run when A's call ends, instead
     of leaving an empty plan and a disabled Load button (in the Load sheet; the busy flag is the printer page's)."""
-    src = (STATIC / "printers.js").read_text(encoding="utf-8")
+    src = _printers_all()
     assert "if (g.slotBusy) { if (dry) dryAgain = true; return; }" in src
-    assert "if (dryAgain && spool && dlg.isConnected) { dryAgain = false; doLoad(true); }" in src
+    assert "if (dryAgain && dlg.isConnected) { dryAgain = false; doLoad(true); }" in src
     assert src.count("g.slotBusy = false;") == 4 and "slotDone" not in src      # the page's start, the load's finally, the unload's and the clear's
 
 
@@ -983,9 +983,9 @@ def test_manual_map_refuses_another_step_and_a_post_without_origin(app, kit):
 
 
 def test_the_printers_tab_offers_map_by_loading_filament():
-    text = (STATIC / "printers.js").read_text(encoding="utf-8")
+    text = (STATIC / "printers-mapping.js").read_text(encoding="utf-8")
     # while a mapping runs the button is aria-disabled with its reason beside it, not natively disabled
-    assert 'SW.btn(t("printers_map_loading"), { action: "map-by-loading", run: () => openManual(byLoad) })' in text
+    assert 'SW.btn(t("printers_map_loading"), { action: "map-by-loading", run: () => openManual(ctx, byLoad) })' in text
     assert 'disabled(byLoad, running ? t("printers_map_running_reason") : null);' in text
     for step in ("start", "confirm", "skip", "stop", "offer"):
         assert f'"{step}"' in text
@@ -1085,11 +1085,15 @@ def test_clear_checks_its_slot_label_and_flag_before_the_kit(slotapp, slotkit):
     assert signed(slotapp).post(P + f"/{SERIAL}/slots/A1/clear", json={}).status_code == 403          # a change needs the page's own origin
 
 
+def _printers_src() -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(STATIC.glob("printers*.js")))
+
+
 def test_the_guided_add_and_clear_slot_are_in_the_script():
     """the guided sheet's steps and its calls, and Clear slot beside Unload with a dry run before the sheet."""
-    text = (STATIC / "printers.js").read_text(encoding="utf-8")
+    text = _printers_src()
     for words in ("function guidedAdd(", 'pj("scan", {})', 'pj("test", {', 'pj("add", sent)', "/clear`, { dry_run: true }", "/clear`, { dry_run: false }",
-                  'action: "clear-slot"', 'tg("printer_guided_map_title")'):
+                  'action: "clear-slot"', 't("printer_guided_map_title")'):
         assert words in text, words
     assert "addBambuSheet" not in text and "addKlipperSheet" not in text
 
@@ -1189,7 +1193,7 @@ def test_forget_from_away_needs_the_session(env):
 
 
 def test_the_printers_tab_has_manage_printers():
-    text = (STATIC / "printers.js").read_text(encoding="utf-8")
+    text = _printers_src()
     for words in ('"common_add"', '"common_rename"', '"common_change"', '"common_replace"', '"common_forget"',
                   '"printers_forget"', '"common_add_klipper_printer"', '`${id}/edit`', '`${id}/forget`', 'pj("add", sent)'):
         assert words in text, words
@@ -1238,11 +1242,15 @@ def test_every_printer_route_takes_the_id_shape_the_kit_makes():
     assert not hasattr(pa, "SERIAL")
 
 
+def _printers_all() -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(STATIC.glob("printers*.js")))
+
+
 def test_manage_printers_uses_inline_fields_not_prompts():
     """FB-044: no window.prompt (it cannot mask a secret); the Access Code and API key fields are secret fields of the shared
     field component (in sheets); the Klipper add is one form, and its port must be 1-65535 instead of silently becoming
     7125 (FB-045a)."""
-    text = (STATIC / "printers.js").read_text(encoding="utf-8")
+    text = _printers_all()
     code = " ".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("//"))
     assert "window.prompt" not in code and "prompt(" not in code
     assert text.count('type: "secret"') == 2 and 'type: "password"' not in text
@@ -1257,47 +1265,47 @@ def test_the_list_carries_the_printer_family(app):
 
 def test_klipper_printers_get_no_remap_or_report_buttons():
     """FB-025: the kit refuses the map and report routes for a Klipper printer, so the page shows only Map by loading filament."""
-    text = (STATIC / "printers.js").read_text(encoding="utf-8")
-    load = text.index("async function loadMap(")
+    text = (STATIC / "printers-mapping.js").read_text(encoding="utf-8") + "\n" + (STATIC / "printers-live.js").read_text(encoding="utf-8")
+    load = text.index("export async function loadMap(")
     klip = text.index("if (g.isKlipper()) {", load)
     ret = text.index("return;", klip)
     # the Klipper branch comes first in loadMap, offers only Map by loading filament, and leaves before the map route is read
     assert load < klip < ret < text.index('mapPath(g, "map")', load)
     assert 'mapPath(g, "map")' not in text[klip:ret] and "printers_map_slots" not in text[klip:ret] and "printers_collect_report" not in text[klip:ret]
     assert "printers_map_loading" in text[klip:ret]
-    assert 'g.isKlipper = () => (known(id) || meta(id)).family === "klipper"' in text
+    assert 'g.isKlipper = () => (ctx.known(id) || ctx.meta(id)).family === "klipper"' in text
 
 
 def test_review_r304_small_fixes_are_in_the_page():
     """What the browser flows in test_web_app_audit.py do not reach."""
-    text = (STATIC / "printers.js").read_text(encoding="utf-8")
-    assert "again: () => unloadSlot(sl, sp, button)" in text                   # 1: Try again runs the whole unload, sheet included
+    text = _printers_all()
+    assert "again: () => unloadSlot(ctx, sl, sp, button)" in text              # 1: Try again runs the whole unload, sheet included
     assert text.count("g.camBtn.hidden = !g.camKind()") == 2                   # 2: no camera, no button, from the first paint
     assert 'known(current) || meta(current).id ? nameOf(current) : t("printer_unknown_title")' in text   # 4: never the raw address
-    assert '`S${s.id}' not in text and '} g`' not in text.split("function row(s)")[1].split("async function search")[0]   # 5: through t()
+    assert '`S${s.id}' not in text and '} g`' not in text.split("const row = (s) =>")[1].split("async function search")[0]   # 5: through t()
     assert "if (mine !== asked) return;" in text                               # 6: an older search answer is dropped
     assert text.count("await backSettled();") == 2                             # MED 1 and 2: the sheet's Back lands before the address changes
-    assert "backSettled" in (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "backSettled" in (STATIC / "app-core.js").read_text(encoding="utf-8")
 
 
 def test_the_report_link_is_replaced_and_its_url_freed_and_usage_refreshes_at_job_end():
     """FB-026"""
-    text = (STATIC / "printers.js").read_text(encoding="utf-8")
-    assert "URL.revokeObjectURL(page.reportUrl)" in text and "reportBox.replaceChildren(" in text
+    text = _printers_all()
+    assert "URL.revokeObjectURL(g.reportUrl)" in text and "g.reportBox.replaceChildren(" in text
     assert "mapBox.append" not in text
-    assert "if (was && !isLive(d.status)) loadUsage();" in text
+    assert "if (was && !isLive(d.status)) ctx.loadUsage();" in text
 
 
 def test_a_failed_manual_map_poll_backs_off_and_keeps_polling():
     """FB-045b"""
-    text = (STATIC / "printers.js").read_text(encoding="utf-8")
+    text = (STATIC / "printers-mapping.js").read_text(encoding="utf-8")
     assert "if (++m.fails >= 8)" in text and "Math.min(2000 * 2 ** m.fails, 20000)" in text
 
 
 def test_confirmations_and_questions_are_sheets_not_native_dialogs():
     """the five confirmations and the seven questions of the design, web app are SW.ask sheets, opened through app.js's
     openHere (Back closes them); a secret is a secret field and the stored text comes from the catalogue."""
-    src = (STATIC / "printers.js").read_text(encoding="utf-8")
+    src = _printers_all()
     code = " ".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("//"))
     assert not re.search(r"(?:window\.)?(?:confirm|prompt|alert)\(", code)
     assert "SW.ask({ open: openHere" in src
@@ -1305,7 +1313,7 @@ def test_confirmations_and_questions_are_sheets_not_native_dialogs():
                 "printers_rename_title", "printers_change_address_title", "printers_access_code_title", "printers_forget_cert_title", "printers_key_title",
                 "common_add_printer", "common_add_klipper_printer"):
         assert f't("{key}"' in src, key
-    assert 'tg("printer_guided_title")' in src and 'tg("printer_clear_title"' in src
+    assert 't("printer_guided_title")' in src and 't("printer_clear_title"' in src
     assert 'kind: "destructive", title: t("printer_stop_dialog_title")' in src
     assert 'kind: "destructive", title: t("printers_forget_cert_title"' in src and 'kind: "destructive", title: t("printers_forget_title"' in src
     # secrets never go in a plain input: Access Code and Moonraker API key are SW.field secrets
@@ -1423,12 +1431,12 @@ def test_the_printers_state_carries_its_auto_object_and_the_list_auto_possible(e
 def test_the_printer_page_has_load_a_spool_the_notice_and_automatic_first():
     """AS3: the client sends Auto to its own route, shows Stop waiting without a question and the choice
     for two slots; the spool sheet's slot step is one list with Automatic first and selected."""
-    js = (STATIC / "printers.js").read_text(encoding="utf-8")
-    for words in ("g.loadAny", "/slots/auto/load`", "/auto/choose`", "/auto/cancel`", 'state === "choose"', 'tg("auto_stop")', 'tg("auto_choose"',
-                  'name: "pload-target"', 'value: "auto", label: tg("auto_option")', "SW.segmented("):
+    js = _printers_all()
+    for words in ("g.loadAny", "/slots/auto/load`", "/auto/choose`", "/auto/cancel`", 'state === "choose"', 't("auto_stop")', 't("auto_choose"',
+                  'name: "pload-target"', 'value: "auto", label: t("auto_option")', "SW.segmented("):
         assert words in js, words
     assert "sheetAsk" not in js[js.index("async function autoStop"):js.index("async function autoChoose")]          # Stop waiting does not ask
-    app = (STATIC / "app.js").read_text(encoding="utf-8")
+    app = (STATIC / "app-spools-sheet.js").read_text(encoding="utf-8")
     for words in ("p.auto_possible", "const autoRow = pickRow(", 'aria-current", "true"', "plan(p, { label: \"auto\" })", "plan(p, sl)"):
         assert words in app, words
     # no step in front of the slot list, so no segmented control with a Continue that a named slot would need
@@ -1447,12 +1455,15 @@ def test_slot_choices_show_the_spool_and_auto_refusal_reviews_the_first_slot(tmp
     node = shutil.which("node")
     if not node:
         pytest.skip("needs Node")
-    app = (STATIC / "app.js").read_text(encoding="utf-8")
-    printers = (STATIC / "printers.js").read_text(encoding="utf-8")
+    app_core = (STATIC / "app-core.js").read_text(encoding="utf-8")
+    app_sheet = (STATIC / "app-spools-sheet.js").read_text(encoding="utf-8")
+    printers_helpers = (STATIC / "printers-helpers.js").read_text(encoding="utf-8")
+    printers_slots = (STATIC / "printers-slots.js").read_text(encoding="utf-8")
     snippets = [
-        app[app.index("const autoNotPossible = "):app.index("async function undoEvent")],
-        app[app.index("    function pickSlot(p)"):app.index("    function plan(p, sl)")],
-        printers[printers.index("  const slotPath = "):printers.index("  // Spoolman only (the printer's slot setting stays)")],
+        app_core[app_core.index("export const autoNotPossible = "):app_core.index("const scopeOf = ")].replace("export ", "", 1),
+        app_sheet[app_sheet.index("  function pickSlot(p)"):app_sheet.index("  function plan(p, sl)")],
+        printers_helpers[printers_helpers.index("export const slotPath = "):printers_helpers.index("export function cardHref(")].replace("export ", ""),
+        printers_slots[printers_slots.index("function showAutoPlan("):printers_slots.index("export async function unloadSlot(")].replace("export ", "", 1),
     ]
     harness = r"""
 const t = (key) => key, tt = t, tg = t, enc = encodeURIComponent;
@@ -1468,11 +1479,13 @@ const pickRow = (kids, run) => ({ tag: "li", run, classList: { add() {} }, query
 const state = { printer: picker, status: { ams: [{ slots: [
   { label: "A1", spool: { id: 7, name: "PLA Red" } }, { label: "A2" },
 ] }] } };
-const page = { id: "P", lastSnap: state };
+const page = { id: "P", lastSnap: state, msg: {}, slotLines: new Map() };
 const nameOf = () => "Workshop", loadBox = {}, stepFoot = () => null, pickPrinter = () => null;
+const ctx = { getPage: () => page, known: () => picker, nameOf, pollStates: () => {} };
 const fill = (_, __, fn) => fn();
 const api = async () => state;
 const act = async (_, __, fn) => fn();
+const undoToast = () => {};
 const lineNodes = (lines) => lines;
 const segments = [], calls = [];
 let sheet;
@@ -1498,7 +1511,7 @@ const pj = async (path, body) => {
   const stepList = await pickSlot(picker);
   const rows = stepList[1].children;                     // Automatic first, then A1 and A2: one list
   rows[2].run(); rows[0].run(); stepList[2].children[0].run();
-  openLoad(null, {});
+  openLoad(ctx, null, {});
   await sheet.body.children[0].run();
   await new Promise(setImmediate);
   if (!duringDryRun) {

@@ -8,8 +8,9 @@ from pathlib import Path
 import floor_vectors
 import pytest
 
-from filament_kit import setup_helper
+from filament_kit import helper
 from filament_kit.enterprise.auth import policy_eval
+from filament_kit.helper import _access_floors, tx as helper_tx
 
 
 def _principal(row: dict) -> dict:
@@ -62,24 +63,28 @@ def test_w04_a_session_principal_is_read_by_its_auth_method():
 
 
 def test_w04_the_helper_has_no_floor_comparison_of_its_own():
-    """Static: in setup_helper.py no comparison reads a policy floor (`*_min_aal`, a `floor` or the caller's aal); the
-    floors are `policy_eval.floor_ok`'s."""
-    tree = ast.parse(Path(setup_helper.__file__).read_text(encoding="utf-8"))
+    """Static: in filament_kit/helper/*.py no comparison reads a policy floor (`*_min_aal`, a `floor` or the
+    caller's aal); the floors are `policy_eval.floor_ok`'s."""
     offenders = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Compare):
-            continue
-        names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-        consts = {n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-        if {"caller_aal", "floor"} & names or any("min_aal" in c for c in consts):
-            offenders.append(node.lineno)
+    attrs: set[str] = set()
+    for path in sorted(Path(helper.__file__).parent.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                attrs.add(node.attr)
+            if not isinstance(node, ast.Compare):
+                continue
+            names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+            consts = {n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+            if {"caller_aal", "floor"} & names or any("min_aal" in c for c in consts):
+                offenders.append((path.name, node.lineno))
     assert offenders == [], offenders
-    assert "floor_ok" in {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    assert "floor_ok" in attrs
 
 
 @pytest.mark.parametrize("name", ["update", "rollback"])
 def test_w05_the_update_jobs_are_in_the_recent_proof_window(name):
-    assert setup_helper._needs_fresh_proof("job", {"name": name}) is True
+    assert _access_floors._needs_fresh_proof("job", {"name": name}) is True
 
 
 @pytest.mark.parametrize("op, req", [
@@ -87,9 +92,9 @@ def test_w05_the_update_jobs_are_in_the_recent_proof_window(name):
     ("job", {"name": "report"}), ("job", {"name": "backup"}), ("job", {"name": "library_update"}),
 ])
 def test_w05_settings_other_jobs_and_report_download_stay_outside_the_window(op, req):
-    assert setup_helper._needs_fresh_proof(op, dict(req)) is False
+    assert _access_floors._needs_fresh_proof(op, dict(req)) is False
 
 
 def test_w14_the_builtin_administrator_docstring_names_the_design_section():
-    doc = setup_helper._is_builtin_administrator.__doc__ or ""
+    doc = helper_tx._is_builtin_administrator.__doc__ or ""
     assert "boundary operations listed in the design, section 8.6" in " ".join(doc.split())

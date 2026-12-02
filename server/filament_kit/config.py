@@ -219,22 +219,68 @@ def _newer_json(stored: dict, f: Path) -> dict:
     return other if isinstance(other, dict) and other != stored else stored
 
 
+_LOAD_CACHE_LOCK = threading.Lock()
+_LOAD_CACHE: dict[
+    tuple[str, tuple[int, int, int] | None, str, tuple[int, int, int] | None],
+    dict,
+] = {}
+_LOAD_CACHE_MAX = 16
+
+
+def _stat_sig(p: Path) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(p)
+    except FileNotFoundError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _invalidate_load_cache() -> None:
+    with _LOAD_CACHE_LOCK:
+        _LOAD_CACHE.clear()
+
+
 def load_raw() -> dict:
     """What the settings files hold, with no defaults merged in ({} when there is none): config.xml when it reads, else
     config.json; an error (ValueError) only when no form reads."""
+    from .profiles import statexml
+
+    xf = _xml_file()
+    f = _file()
+    xf_prefix = f"{xf} ("
+    has_problem = any(x.startswith(xf_prefix) for x in statexml.problems())
+    key = None
+    if not has_problem:
+        try:
+            key = (os.fspath(xf), _stat_sig(xf), os.fspath(f), _stat_sig(f))
+        except OSError:
+            key = None
+        if key is not None:
+            with _LOAD_CACHE_LOCK:
+                cached = _LOAD_CACHE.get(key)
+            if cached is not None:
+                return copy.deepcopy(cached)
+
     damaged = None
     try:
-        stored = _read_xml(_xml_file())
+        stored = _read_xml(xf)
     except ValueError as e:
         stored, damaged = None, e       # damaged: config.json is read, and an error only when it fails too
-    f = _file()
     if stored is not None:
-        return _newer_json(stored, f)
-    if not f.exists():
+        result = _newer_json(stored, f)
+    elif not f.exists():
         if damaged:
             raise damaged
-        return {}
-    return json.loads(f.read_text(encoding="utf-8"))
+        result = {}
+    else:
+        result = json.loads(f.read_text(encoding="utf-8"))
+
+    if key is not None and damaged is None:
+        with _LOAD_CACHE_LOCK:
+            if key not in _LOAD_CACHE and len(_LOAD_CACHE) >= _LOAD_CACHE_MAX:
+                _LOAD_CACHE.pop(next(iter(_LOAD_CACHE)))
+            _LOAD_CACHE[key] = copy.deepcopy(result)
+    return result
 
 
 def load() -> dict:
@@ -268,7 +314,14 @@ def _write(f: Path, write) -> None:
         if not given:
             os.chmod(tmp, 0o640)
         grant_web_read(tmp)
-        os.replace(tmp, f)
+        for attempt in range(6):
+            try:
+                os.replace(tmp, f)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 5:
+                    raise
+                time.sleep(0.02 * (2 ** attempt))
     except BaseException:
         if tmp.exists():
             tmp.unlink()
@@ -394,5 +447,8 @@ def save(cfg: dict) -> None:
         js = json.dumps(cfg, indent=2).encode("utf-8")
         # config.json first, then config.xml with its hash: a stop in between leaves a hash that does not match, and the
         # next read takes the newer JSON
-        _write(_file(), lambda fh: fh.write(js))
-        _write(xf, lambda fh: fh.write(statexml.dumps("config", {**cfg, "json_sha256": hashlib.sha256(js).hexdigest()})))
+        try:
+            _write(_file(), lambda fh: fh.write(js))
+            _write(xf, lambda fh: fh.write(statexml.dumps("config", {**cfg, "json_sha256": hashlib.sha256(js).hexdigest()})))
+        finally:
+            _invalidate_load_cache()

@@ -10,6 +10,7 @@ from filament_kit.bridge import ams, connection, loading, registry, slottest
 from filament_kit.bridge.connection import Manager, PrinterOffline, UnknownPrinter
 from filament_kit.bridge.registry import Printer
 from filament_kit.spoolman import Spoolman
+from filament_kit.inventory import mutations as inv_mutations
 from fakes.fake_paho import FakeClient, FakePrinter
 
 SERIAL = "S1"
@@ -857,8 +858,8 @@ def test_return_sends_a_spool_taken_out_by_hand_home_and_empties_the_hub_record(
 def nowhere(monkeypatch):
     """The placement rules have no place for a spool (every container taken)."""
     def full(*a, **kw):
-        raise inventory.placement.NoFreeContainer("every Storage box is taken")
-    monkeypatch.setattr(inventory.placement, "place", full)
+        raise inv_mutations.placement.NoFreeContainer("every Storage box is taken")
+    monkeypatch.setattr(inv_mutations.placement, "place", full)
 
 
 def _unplaced(sm, s):

@@ -22,7 +22,8 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from filament_kit import backup, config, setup_helper
+from filament_kit import backup, config, helper as setup_helper
+from filament_kit.helper import _auth_enrol, server as helper_server, tx as helper_tx
 from filament_kit.enterprise import policy, scim
 from filament_kit.enterprise.auth import helper_client, password_hash, providers as auth_providers
 from filament_kit.enterprise.auth.providers import (
@@ -41,7 +42,7 @@ from filament_kit.enterprise.store.errors import (
 )
 from filament_kit.enterprise.store.types import PublicPolicyRow, UserRecord
 
-STORE_DIR = Path(render.__file__).resolve().parent
+STORE_DIR = Path(render.__file__).resolve().parent.parent
 MANIFEST_PATH = STORE_DIR / "manifest.xml"
 MIGRATIONS_DIR = STORE_DIR / "migrations"
 
@@ -196,12 +197,12 @@ def test_role_check_and_schema_incompatible_subclass_store_unavailable():
 
     rc = RoleCheckError("bad role check", check="rls_gate")
     assert isinstance(rc, StoreUnavailable) and rc.reason == "rls_gate"
-    ref_rc = setup_helper._translate_store_error(rc)
+    ref_rc = helper_server._translate_store_error(rc)
     assert ref_rc is not None and ref_rc.status == 503 and ref_rc.extra.get("code") == "ent_db_unavailable"
 
     si = SchemaIncompatibleError("too old", actual=1, required=4, compatible_from=4)
     assert isinstance(si, StoreUnavailable) and si.reason == "schema_incompatible"
-    ref_si = setup_helper._translate_store_error(si)
+    ref_si = helper_server._translate_store_error(si)
     assert ref_si is not None and ref_si.status == 503 and ref_si.extra.get("code") == "schema_incompatible"
 
 
@@ -222,9 +223,9 @@ def test_load_policy_and_helper_pg_load_policy_fail_closed_when_document_empty(m
     pol = policy.load_policy(tx=fake_tx, allow_empty=True, apply_break_glass=False)
     assert pol["sessions"]["admin_min_aal"] == 1
 
-    monkeypatch.setattr(setup_helper, "_repos", lambda: SimpleNamespace(policy=SimpleNamespace(current=lambda tx: None)))
+    monkeypatch.setattr(helper_tx, "_repos", lambda: SimpleNamespace(policy=SimpleNamespace(current=lambda tx: None)))
     with pytest.raises(StoreUnavailable, match="policy document missing"):
-        setup_helper._pg_load_policy(tx=fake_tx)
+        helper_tx._pg_load_policy(tx=fake_tx)
 
 
 # ---------------------------------------------------------------------------
@@ -442,18 +443,19 @@ def test_enterprise_factor_revoke_excludes_recovery_codes_from_remaining_second(
             second_factor_required=lambda tx, uid: True,
         )
     )
-    monkeypatch.setattr(setup_helper, "_store", lambda: _FakeStore())
-    monkeypatch.setattr(setup_helper, "_repos", lambda: fake_repos)
-    monkeypatch.setattr(setup_helper, "_pg_get_user", lambda uid, tx=None: target_user)
-    monkeypatch.setitem(setup_helper._CALLER, "row", caller_row)
-    monkeypatch.setitem(setup_helper._CALLER, "self_revoke", True)
+    for mod in (helper_tx, _auth_enrol):
+        monkeypatch.setattr(mod, "_store", lambda: _FakeStore())
+        monkeypatch.setattr(mod, "_repos", lambda: fake_repos)
+        monkeypatch.setattr(mod, "_pg_get_user", lambda uid, tx=None: target_user)
+    monkeypatch.setitem(helper_tx._CALLER, "row", caller_row)
+    monkeypatch.setitem(helper_tx._CALLER, "self_revoke", True)
     try:
         with pytest.raises(setup_helper.Refused) as exc_info:
-            setup_helper._enterprise_factor_revoke({"credential_id": "crd_totp"})
+            _auth_enrol._enterprise_factor_revoke({"credential_id": "crd_totp"})
         assert exc_info.value.status == 409
         assert exc_info.value.extra.get("code") == "last_factor_required"
     finally:
-        setup_helper._CALLER.clear()
+        helper_tx._CALLER.clear()
 
 
 # ---------------------------------------------------------------------------

@@ -10,7 +10,9 @@ import time
 
 import pytest
 
+from filament_kit.cli import cmd_backup, context
 from filament_kit import cli, config, modules
+from filament_kit.bridge import registry
 
 DEAD = "http://192.0.2.77:9"
 ESC, CR = "\x1b", "\r"
@@ -199,18 +201,18 @@ def test_a_failing_command_writes_only_standard_error_and_starts_error(cfg, caps
 def test_exit_codes_of_06_6_7(cfg, capsys, monkeypatch):
     assert run(capsys, "unpair", "nobody")[0] == 2                        # no such device
     assert run(capsys, "--color", "sometimes", "status")[0] == 2          # a bad value
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     rc, out, err = run(capsys, "backup", "create")
     assert (rc, out) == (3, "")                                           # needs sudo
     assert err == ("Error: this needs administrator rights.\n"
                    "Fix: run it with sudo:\n"
                    "     sudo spoolwarden backup create\n")
-    monkeypatch.setattr(cli, "_server_api", lambda: None)
+    monkeypatch.setattr(cli.context, "_server_api", lambda: None)
     c = config.load()                                                     # printers are listed only with their module on
     c["modules"]["printers"] = True
     config.save(c)
-    p = cli.registry.Printer("S1", "Shop", "X1C", "192.0.2.40", "12345678", True)
-    monkeypatch.setattr(cli.registry, "load", lambda: {"S1": p})
+    p = registry.Printer("S1", "Shop", "X1C", "192.0.2.40", "12345678", True)
+    monkeypatch.setattr(registry, "load", lambda: {"S1": p})
     rc, out, err = run(capsys, "printer", "map", "S1", "--by-loading")
     assert (rc, out) == (4, "")                                           # the Hub is not running
     assert "Fix: sudo systemctl start filament-kit" in err
@@ -219,14 +221,14 @@ def test_exit_codes_of_06_6_7(cfg, capsys, monkeypatch):
 def test_ctrl_c_ends_with_stopped_and_130(cfg, capsys, monkeypatch):
     def stop(*a, **k):
         raise KeyboardInterrupt
-    monkeypatch.setattr(cli, "cmd_cert", stop)
+    monkeypatch.setattr(cli.cmd_certs, "cmd_cert", stop)
     assert run(capsys, "cert") == (130, "Stopped.\n", "")
 
 
 def test_a_permission_error_is_one_error_with_the_command_to_run_with_sudo(cfg, capsys, monkeypatch):
     def denied(*a, **k):
         raise PermissionError(13, "denied", "/etc/filament-kit/config.json")
-    monkeypatch.setattr(cli, "cmd_cert", denied)
+    monkeypatch.setattr(cli.cmd_certs, "cmd_cert", denied)
     rc, out, err = run(capsys, "cert")
     assert (rc, out) == (3, "")
     assert err.splitlines()[0] == "Error: /etc/filament-kit/config.json: permission denied."
@@ -573,7 +575,7 @@ def test_restore_asks_before_its_wait_starts_and_its_lines_start_clean(quick, te
     terminal = terminal()
     import sys
     from filament_kit import backup
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     zip_path = tmp_path / "b.zip"
     zip_path.write_bytes(b"x")
     seen: list[str] = []
@@ -591,10 +593,11 @@ def test_restore_asks_before_its_wait_starts_and_its_lines_start_clean(quick, te
         time.sleep(0.4)
         print("==> step 3 of 3 Putting the backup in place", flush=True)
         return 0
-    monkeypatch.setattr(backup, "restore", fake_restore)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "restore", fake_restore)
     monkeypatch.setattr("builtins.input", answer)
     monkeypatch.setattr(cli.output, "terminal", lambda: True)
-    assert cli.cmd_restore(str(zip_path)) == 0
+    assert cmd_backup.cmd_restore(str(zip_path)) == 0
     assert seen[0].endswith("Type restore to go on: ") and "Restoring" not in seen[0]
     assert "Restoring" in terminal.getvalue()              # the wait did start, after the answer
     assert "\r" not in terminal.getvalue()                 # restore runs programs: a whole line, never in place
@@ -704,10 +707,12 @@ def test_the_waits_that_run_programs_say_so(cfg, capsys, monkeypatch, tmp_path):
         seen[text] = kw.get("programs", False)
         return real(text, **kw)
     monkeypatch.setattr(output, "wait", spy)
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(backup, "create", lambda *a, **k: tmp_path / "b.zip")
-    monkeypatch.setattr(backup, "restore", lambda *a, **k: 0)
-    monkeypatch.setattr(backup, "restore_steps", lambda: 1)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    for mod in (backup, backup.archive, backup.restore_flow):
+        monkeypatch.setattr(mod, "create", lambda *a, **k: tmp_path / "b.zip")
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "restore", lambda *a, **k: 0)
+        monkeypatch.setattr(mod, "restore_steps", lambda: 1)
     zip_path = tmp_path / "b.zip"
     zip_path.write_bytes(b"x")
     run(capsys, "backup", "create")
@@ -725,13 +730,13 @@ def test_the_apply_and_catalog_waits_run_programs_and_say_so(cfg, capsys, monkey
         seen[text] = kw.get("programs", False)
         return real(text, **kw)
     monkeypatch.setattr(output, "wait", spy)
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
     monkeypatch.setattr(apply, "plan", lambda c: [])
     monkeypatch.setattr(apply, "step_names", lambda actions: [])
     monkeypatch.setattr(apply, "execute", lambda actions, step=None: None)
     monkeypatch.setattr(apply, "finish", lambda c, pairing=True: None)
     monkeypatch.setattr(library, "update", lambda *a, **k: library.UpdateResult(False, 7, 0, None))
-    cli._run_apply(pairing=False)
+    context._run_apply(pairing=False)
     run(capsys, "library", "update")
     assert seen == {"Applying the changes…": True, "Updating the Filament Catalog…": True}
 
@@ -747,8 +752,8 @@ def test_a_status_fix_that_is_a_command_is_not_split(monkeypatch):
 
 
 def test_the_groupmissing_fix_is_split_into_a_fix_line(capsys, monkeypatch, secret_terminal):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli, "write_passphrase", lambda p: (_ for _ in ()).throw(cli.GroupMissing("no group")))
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(context, "write_passphrase", lambda p: (_ for _ in ()).throw(cli.GroupMissing("no group")))
     answers = iter(["a long enough passphrase", "a long enough passphrase"])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
     rc, out, err = run(capsys, "web", "passphrase")
@@ -764,14 +769,14 @@ def test_update_and_remote_issue_without_root_exit_3_with_the_command(cfg, capsy
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.setattr(updates.os, "geteuid", lambda: 1000, raising=False)
     cfg_ = config.load()
-    monkeypatch.setattr(cli, "_invoked", ["update"])
+    monkeypatch.setattr(cli.context, "_invoked", ["update"])
     assert updates.update(cfg_) == 3
     err = capsys.readouterr().err
     assert err.startswith("Error: this needs administrator rights.") and "     sudo spoolwarden update\n" in err
-    monkeypatch.setattr(cli, "_invoked", ["update", "--rollback"])
+    monkeypatch.setattr(cli.context, "_invoked", ["update", "--rollback"])
     assert updates.rollback(cfg_) == 3
     assert "     sudo spoolwarden update --rollback\n" in capsys.readouterr().err
-    monkeypatch.setattr(cli, "_invoked", ["remote", "issue"])
+    monkeypatch.setattr(cli.context, "_invoked", ["remote", "issue"])
     monkeypatch.setattr(remote, "_is_root", lambda: False)
     cfg_["modules"]["remote"] = True
     assert remote.issue(cfg_) == 3
@@ -798,7 +803,7 @@ def test_remote_errors_are_on_standard_error(cfg, capsys, monkeypatch):
 
 
 def test_restore_errors_are_on_standard_error(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     bad = tmp_path / "not-a-backup.zip"
     bad.write_bytes(b"this is not a zip")
     rc, out, err = run(capsys, "restore", str(bad), "--yes")
@@ -808,12 +813,13 @@ def test_restore_errors_are_on_standard_error(tmp_path, capsys, monkeypatch):
 
 def test_backup_list_never_cuts_a_file_name_at_80_columns(capsys, monkeypatch):
     from filament_kit import backup, output
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(output, "_is_tty", lambda stream: True)
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.setenv("TERM", "xterm")
     name = "filament-kit-backup-2026-11-14-2311-pre-restore-of-the-old-hub.zip"
-    monkeypatch.setattr(backup, "listing", lambda: [backup.Entry(name, name, 1_234_567, 1.8e9, "pre-restore")])
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "listing", lambda: [backup.Entry(name, name, 1_234_567, 1.8e9, "pre-restore")])
     rc, out, err = run(capsys, "backup", "list")
     assert rc == 0 and name in out and "…" not in out, out
     assert all(len(x) <= 79 or " " not in x.strip() for x in out.splitlines()), out

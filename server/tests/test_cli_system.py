@@ -12,7 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from filament_kit import apply, backup, cli, config, intake, library, modules, output, remote, secret_input, setup_helper
+from filament_kit.cli import cmd_backup, cmd_core, cmd_spools, config_save, context, help_text
+from filament_kit import apply, backup, cli, config, intake, library, modules, output, remote, secret_input, helper as setup_helper
+from filament_kit import firstrun
+from filament_kit.cli import intake_recent
+from filament_kit.helper import ops_system
 from filament_kit import status as status_rows
 from filament_kit.spoolman import SpoolmanError
 
@@ -27,8 +31,9 @@ def env(tmp_path, monkeypatch):
     (tmp_path / "state").mkdir()
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     monkeypatch.setenv("COLUMNS", "80")
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(cli, "_hub_audit", lambda what: None)       # never the machine's journal
+    for mod in (cli, cli.context):
+        monkeypatch.setattr(mod, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_hub_audit", lambda what: None)       # never the machine's journal
     return tmp_path
 
 
@@ -89,8 +94,8 @@ def test_config_set_saves_one_setting_checked_as_the_menu_checks_it(capsys):
 
 
 def test_config_theme_shows_the_theme_for_new_devices_and_needs_no_rights(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
-    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
     rc, out, err = run(capsys, ["config", "theme"])
     assert (rc, out, err) == (0, "Theme for new devices: Console (dense and technical; the default).\n", "")
     cfg = config.load()
@@ -122,8 +127,8 @@ def test_config_theme_an_unknown_name_exits_2_with_the_fix_at_80_columns_and_cha
 
 
 def test_config_theme_setting_without_rights_asks_for_sudo_and_changes_nothing(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
-    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
     before = config.load()
     rc, out, err = run(capsys, ["config", "theme", "palette"])
     assert rc == output.NEEDS_SUDO and "config theme palette" in err and config.load() == before
@@ -155,8 +160,8 @@ def test_config_set_refuses_a_secret_and_names_where_to_set_it(capsys):
 
 def test_config_set_a_setting_that_restarts_the_hub_shows_the_restart(capsys, monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
-    monkeypatch.setattr(cli, "_restart_service", lambda: seen.append("restart"))
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_restart_service", lambda: seen.append("restart"))
     rc, out, _ = run(capsys, ["config", "set", "reads_per_day", "50"])
     assert rc == 0 and seen == ["restart"] and "Saved: Reads per day is 50." in out and "The Hub is back." in out
 
@@ -171,8 +176,8 @@ def test_config_set_a_choice_by_its_word_and_a_bool_by_on_or_off(capsys):
 
 
 def test_config_set_needs_root(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert run(capsys, ["config", "set", "model", "x"])[0] == 3
 
 
@@ -247,7 +252,7 @@ def test_a_cloud_read_says_how_many_of_the_days_reads_it_used(capsys, monkeypatc
     photo = tmp_path / "a.jpg"
     photo.write_bytes(b"x")
     monkeypatch.setattr(intake, "check_photos", lambda photos: [b"x"])
-    monkeypatch.setattr(cli, "_history_charge", lambda: (lambda: None))
+    monkeypatch.setattr(intake_recent, "_history_charge", lambda: (lambda: None))
 
     def call(sm, images, hint, tag, client, *, readers, charge):
         charge()
@@ -320,7 +325,8 @@ def _entry(name, kind, at=1700000000.0, size=4812 * 1024):
 
 
 def test_backup_list_names_the_kinds_in_the_hub_pages_words_and_the_folder(capsys, monkeypatch):
-    monkeypatch.setattr(backup, "listing", lambda folder=None: [_entry("a.zip", "daily"), _entry("b.zip", "made"),
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "listing", lambda folder=None: [_entry("a.zip", "daily"), _entry("b.zip", "made"),
                                                                 _entry("c.zip", "pre-restore")])
     rc, out, _ = run(capsys, ["backup", "list"])
     assert rc == 0 and out.startswith("Nightly backups are kept 14 days.\n\n")
@@ -330,7 +336,8 @@ def test_backup_list_names_the_kinds_in_the_hub_pages_words_and_the_folder(capsy
 
 
 def test_backup_list_with_none_says_how_to_make_one(capsys, monkeypatch):
-    monkeypatch.setattr(backup, "listing", lambda folder=None: [])
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "listing", lambda folder=None: [])
     rc, out, _ = run(capsys, ["backup", "list"])
     assert rc == 0 and words(out) == f"No backups in {backup.backups_dir()} yet. Back up now: sudo spoolwarden backup create"
 
@@ -343,14 +350,15 @@ def test_backup_keep_saves_the_days_as_the_hub_page_does(capsys):
 
 
 def test_backup_create_says_where_and_that_the_zip_is_not_encrypted(capsys, monkeypatch, tmp_path):
-    monkeypatch.setattr(backup, "create", lambda dest=None, **k: tmp_path / "bk" / "backup.zip")
+    for mod in (backup, backup.archive, backup.restore_flow):
+        monkeypatch.setattr(mod, "create", lambda dest=None, **k: tmp_path / "bk" / "backup.zip")
     rc, out, err = run(capsys, ["backup", "create"])
     assert rc == 0 and words(out).startswith("Backup written: ") and out.rstrip().endswith("backup.zip")
     assert "Note: the zip is not encrypted and holds the setup secrets: store it somewhere safe." in words(err)
 
 
 def test_restore_done_is_a_done_row(capsys):
-    cli._restore_out("Restored. The Hub is back.")
+    cmd_backup._restore_out("Restored. The Hub is back.")
     assert re.search(r"done +Restored\. The Hub is back\.", capsys.readouterr().out)
 
 
@@ -431,7 +439,7 @@ class _Spoolman:
 
 
 def test_spoolman_fields_says_which_fields_it_added(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "Spoolman", _Spoolman)
+    monkeypatch.setattr(cmd_spools, "Spoolman", _Spoolman)
     rc, out, _ = run(capsys, ["spoolman", "fields"])
     assert (rc, out) == (0, "Spoolman: added the kit's extra fields: nfc_id, tag_uid.\n")
     assert run(capsys, ["ensure-fields"])[:2] == (0, out)                # the old spelling
@@ -445,8 +453,8 @@ def test_spoolman_address_shows_the_one_in_use(capsys):
 
 def test_spoolman_address_checks_the_address_first_and_changes_nothing_when_nothing_answers(capsys, monkeypatch):
     modules_on("server")
-    monkeypatch.setattr(cli, "Spoolman", _Spoolman)
-    monkeypatch.setattr(cli, "_run_apply", lambda **k: 0)
+    monkeypatch.setattr(config_save, "Spoolman", _Spoolman)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: 0)
     before = config.load()
     _Spoolman.answers = False
     try:
@@ -463,7 +471,7 @@ def test_spoolman_address_checks_the_address_first_and_changes_nothing_when_noth
 def test_web_passphrase_ends_with_one_short_line(capsys, monkeypatch):
     pytest.importorskip("mcp")
     monkeypatch.setattr(secret_input, "ask", lambda prompt="": "a long enough passphrase")
-    monkeypatch.setattr(cli.shutil, "chown", lambda *a, **k: None)
+    monkeypatch.setattr(context.shutil, "chown", lambda *a, **k: None)
     rc, out, _ = run(capsys, ["web", "passphrase"])
     assert (rc, out) == (0, "Passphrase saved.\n")
 
@@ -472,11 +480,11 @@ def test_web_passphrase_ends_with_one_short_line(capsys, monkeypatch):
 
 def test_the_removal_runs_with_its_lines_indented_and_reports_its_last_line(capsys):
     script = [sys.executable, "-c", "print('stopping'); print('removing files'); raise SystemExit(0)"]
-    rc, last = cli._run_removal(script, None)
+    rc, last = cmd_core._run_removal(script, None)
     seen = capsys.readouterr()
     assert (rc, last) == (0, "removing files")
     assert seen.out.splitlines() == ["    stopping", "    removing files"]
-    rc, last = cli._run_removal([sys.executable, "-c", "print('stopped here'); raise SystemExit(4)"], None)
+    rc, last = cmd_core._run_removal([sys.executable, "-c", "print('stopped here'); raise SystemExit(4)"], None)
     assert (rc, last) == (4, "stopped here")
 
 
@@ -485,12 +493,12 @@ def test_uninstall_ends_with_one_sentence_or_a_failed_row_naming_the_last_line(c
     kept = tmp_path / "kept"
     kept.mkdir()
     (kept / "uninstall.sh").write_text("# x\n")
-    monkeypatch.setattr(cli, "_kept_release", lambda: ("1.2.0", tmp_path / "1.2.0.tar.gz"))
+    monkeypatch.setattr(cli.cmd_core, "_kept_release", lambda: ("1.2.0", tmp_path / "1.2.0.tar.gz"))
     monkeypatch.setattr(updates, "current_version", lambda: "1.2.0")
     monkeypatch.setattr(release, "extract", lambda tarball, ver, work: kept)
-    monkeypatch.setattr(cli, "_run_removal", lambda cmd, stdin_file: (0, "done"))
+    monkeypatch.setattr(cli.cmd_core, "_run_removal", lambda cmd, stdin_file: (0, "done"))
     assert run(capsys, ["uninstall", "--yes"])[:2] == (0, "Spoolwarden is removed from this machine.\n")
-    monkeypatch.setattr(cli, "_run_removal", lambda cmd, stdin_file: (1, "cannot stop the service."))
+    monkeypatch.setattr(cli.cmd_core, "_run_removal", lambda cmd, stdin_file: (1, "cannot stop the service."))
     rc, out, _ = run(capsys, ["uninstall", "--yes"])
     assert rc == 1 and "The removal stopped: cannot stop the service." in out and "failed" in out
 
@@ -498,13 +506,13 @@ def test_uninstall_ends_with_one_sentence_or_a_failed_row_naming_the_last_line(c
 # ---------- logs ----------
 
 def _units(monkeypatch, text="", truncated=False):
-    monkeypatch.setattr(setup_helper, "journal_units", lambda cfg: ["filament-kit-web.service", "filament-kit.service"])
+    monkeypatch.setattr(ops_system, "journal_units", lambda cfg: ["filament-kit-web.service", "filament-kit.service"])
     asked = []
 
     def journal(req):
         asked.append(req)
         return {"unit": req["unit"], "text": text, "truncated": truncated}
-    monkeypatch.setattr(setup_helper, "_journal", journal)
+    monkeypatch.setattr(ops_system, "_journal", journal)
     return asked
 
 
@@ -541,8 +549,8 @@ def test_logs_need_root_and_the_json_has_the_hubs_shape(capsys, monkeypatch):
     _units(monkeypatch, "a\n")
     got = json.loads(run(capsys, ["logs", "--json"])[1])
     assert got == {"unit": "filament-kit.service", "text": "a\n", "truncated": False}
-    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert run(capsys, ["logs"])[0] == 3
 
 
@@ -613,7 +621,7 @@ def test_help_place_names_come_from_the_string_catalogue(capsys):
     en = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
     names = {v for v in en.values() if isinstance(v, str)}
     keyed = 0
-    for command, _what, place in cli._COMMAND_TABLE:
+    for command, _what, place in help_text._COMMAND_TABLE:
         if "{" in place:
             keyed += 1
             assert all(k in en for k in re.findall(r"\{(\w+)\}", place)), command
@@ -622,14 +630,14 @@ def test_help_place_names_come_from_the_string_catalogue(capsys):
     assert keyed > 60
     rc, md, _ = run(capsys, ["help", "--markdown"])
     assert rc == 0
-    for command, _what, place in cli._COMMAND_TABLE:
+    for command, _what, place in help_text._COMMAND_TABLE:
         assert _cells(next(r for r in md.splitlines() if r.startswith(f"| {command} |")))[2] == _catalogue_place(place)
     assert "| Bring back deleted presets |" in md and "| Show what would change |" in md
     assert "| Restore deleted presets |" not in md and "| Show what would be accepted |" not in md
 
 
 def test_every_command_the_help_lists_is_a_command_of_the_parser(capsys):
-    for _group, items in cli._HELP_GROUPS:
+    for _group, items in help_text._HELP_GROUPS:
         for name, _text in items:
             rc = run(capsys, [name, "-h"])[0]
             assert rc == 0, name
@@ -643,12 +651,13 @@ AUT9 = [["help"], ["help", "aliases"], ["config", "show"], ["certificate"], ["ad
 
 @pytest.mark.parametrize("argv", AUT9, ids=lambda a: " ".join(a))
 def test_aut9_the_new_commands_hold_80_columns_no_escape_ascii_and_json(argv, capsys, monkeypatch):
-    monkeypatch.setattr(backup, "listing", lambda folder=None: [])
-    monkeypatch.setattr(setup_helper, "journal_units", lambda cfg: [])
-    monkeypatch.setattr(cli, "_web_health", lambda port: (False, "no"))
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "listing", lambda folder=None: [])
+    monkeypatch.setattr(ops_system, "journal_units", lambda cfg: [])
+    monkeypatch.setattr(cli.context, "_web_health", lambda port: (False, "no"))
     if argv[0] == "logs":
-        monkeypatch.setattr(setup_helper, "journal_units", lambda cfg: ["filament-kit.service"])
-        monkeypatch.setattr(setup_helper, "_journal", lambda req: {"unit": req["unit"], "text": "", "truncated": False})
+        monkeypatch.setattr(ops_system, "journal_units", lambda cfg: ["filament-kit.service"])
+        monkeypatch.setattr(ops_system, "_journal", lambda req: {"unit": req["unit"], "text": "", "truncated": False})
     rc, out, err = run(capsys, argv)
     assert rc in (0, 1), err
     long = [x for x in (out + err).splitlines() if len(x) > 79]
@@ -662,7 +671,7 @@ def test_aut9_the_new_commands_hold_80_columns_no_escape_ascii_and_json(argv, ca
 
 # ---------- the rework of ---------
 
-REAL_AUDIT = cli._hub_audit
+REAL_AUDIT = context._hub_audit
 
 
 class _Journal:
@@ -693,8 +702,8 @@ def audit(monkeypatch):
     import logging
     import logging.handlers
     _Journal.made = []
-    monkeypatch.setattr(cli, "_hub_audit", REAL_AUDIT)
-    monkeypatch.setattr(cli, "_journal_address", lambda: "/dev/log")
+    monkeypatch.setattr(cli.context, "_hub_audit", REAL_AUDIT)
+    monkeypatch.setattr(cli.context, "_journal_address", lambda: "/dev/log")
     monkeypatch.setattr(logging.handlers, "SysLogHandler", _Journal)
     logging.getLogger("filament_kit").handlers[:] = []
     return lambda: [ln for h in _Journal.made for ln in h.lines]
@@ -713,8 +722,8 @@ def test_config_set_writes_the_hubs_audit_line_and_an_unchanged_value_none(capsy
 
 def test_spoolman_address_writes_the_hubs_audit_line(capsys, monkeypatch, audit):
     modules_on("server")
-    monkeypatch.setattr(cli, "Spoolman", _Spoolman)
-    monkeypatch.setattr(cli, "_run_apply", lambda **k: 0)
+    monkeypatch.setattr(config_save, "Spoolman", _Spoolman)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: 0)
     run(capsys, ["spoolman", "address", "http://spoolman.example:7912"])
     assert len(_heard(audit(), "Spoolman address changed")) == 1
 
@@ -789,7 +798,7 @@ def test_help_under_json_is_ok_and_the_help_text(capsys):
 
 def test_config_set_the_weigh_station_address_with_the_feature_off_is_refused(capsys, monkeypatch):
     modules_on("spoolman", "server")
-    monkeypatch.setattr(cli, "_run_apply", lambda **k: pytest.fail("no apply"))
+    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: pytest.fail("no apply"))
     before = config.load()
     rc, out, err = run(capsys, ["config", "set", "station.url", "http://station.example:7913"])
     assert rc == 1 and 'the "Weigh Station" Feature is off.' in err and "features on weigh-station" in words(err)
@@ -798,8 +807,8 @@ def test_config_set_the_weigh_station_address_with_the_feature_off_is_refused(ca
 
 def test_spoolman_address_a_save_error_is_an_error_line_not_a_traceback(capsys, monkeypatch):
     modules_on("server")
-    monkeypatch.setattr(cli, "Spoolman", _Spoolman)
-    monkeypatch.setattr(cli, "_run_apply", lambda **k: 0)
+    monkeypatch.setattr(config_save, "Spoolman", _Spoolman)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda **k: 0)
 
     def refuse(cfg):
         raise PermissionError("read-only")
@@ -809,7 +818,7 @@ def test_spoolman_address_a_save_error_is_an_error_line_not_a_traceback(capsys, 
 
 
 def test_logs_with_no_service_of_the_hub_running_says_it_in_one_sentence(capsys, monkeypatch):
-    monkeypatch.setattr(setup_helper, "journal_units", lambda cfg: ["filament-kit-web.service"])
+    monkeypatch.setattr(ops_system, "journal_units", lambda cfg: ["filament-kit-web.service"])
     rc, out, err = run(capsys, ["logs"])
     assert rc == 2 and err.startswith("Error: the Hub's service does not run here.\n")
     assert "run here the" not in err
@@ -842,7 +851,7 @@ def test_status_history_calls_health_endpoint(capsys, monkeypatch):
             assert path == "/api/health?days=30"
             return {"from": "2026-01-01T00:00:00Z", "to": "2026-01-31T00:00:00Z", "checks": [], "changes": []}
 
-    monkeypatch.setattr(cli, "_server_api", lambda: _Api())
+    monkeypatch.setattr(cli.context, "_server_api", lambda: _Api())
     rc, out, err = run(capsys, ["status", "--history", "--days", "30", "--json"])
     assert rc == 0
     assert json.loads(out)["changes"] == []
@@ -861,7 +870,7 @@ def test_history_cli_commands_are_wired(capsys, monkeypatch):
                 return {"months": [], "insights": [], "notes": []}
             return {}
 
-    monkeypatch.setattr(cli, "_server_api", lambda: _Api())
+    monkeypatch.setattr(cli.context, "_server_api", lambda: _Api())
     monkeypatch.setattr(secret_input, "ask", lambda prompt: "correct horse battery")
     assert run(capsys, ["activity", "--days", "7"])[0] == 0
     assert run(capsys, ["usage", "--by", "month"])[0] == 0
@@ -892,9 +901,11 @@ def test_restore_password_file_is_passed_to_backup_restore(capsys, monkeypatch, 
         return 0
 
     from filament_kit import backup
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    monkeypatch.setattr(backup, "restore", fake_restore)
-    monkeypatch.setattr(cli.firstrun, "hide_after_restore", lambda: None)
+    for mod in (cli, cli.context):
+        monkeypatch.setattr(mod, "_is_root", lambda: True)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "restore", fake_restore)
+    monkeypatch.setattr(firstrun, "hide_after_restore", lambda: None)
     rc, out, err = run(capsys, ["restore", str(z), "--password-file", str(pw), "-y"])
     assert rc == 0
     assert seen["password_file"] == pw and seen["actor"] == "cli"

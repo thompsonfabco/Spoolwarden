@@ -12,8 +12,10 @@ import enterprise_seal
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import alerts_api, api, config, event_sink, events, pairing, setup_code, setup_helper
-from filament_kit.api import create_app
+from filament_kit import alerts_api, api, config, event_sink, events, pairing, setup_code, helper as setup_helper
+from filament_kit.events import sink as events_sink
+from filament_kit.helper import ops_enterprise_policy
+from filament_kit.api import create_app, middleware as api_middleware
 from filament_kit.enterprise import policy, secrets_store, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import audit_spool, health, render, restore
@@ -57,7 +59,7 @@ def ent(pg_store, tmp_path, monkeypatch):
     with pg_store["helper"].write.helper() as tx:
         pol = policy._normalize_policy(policy.DEFAULTS)
         pol["toggles"]["admins_local_only"] = False
-        setup_helper._pg_save_policy(tx, pol, actor_type="installer", actor_id="test", actor_name="test",
+        ops_enterprise_policy._pg_save_policy(tx, pol, actor_type="installer", actor_id="test", actor_name="test",
                                      reason="test")
     monkeypatch.setattr(audit_spool, "after_service_write", lambda: None)
     try:
@@ -120,9 +122,9 @@ def test_a_command_line_spool_change_is_stored_and_written_by_the_service(ent, s
 def test_with_enterprise_off_the_command_line_pairing_still_writes_as_cli(monkeypatch, tmp_path):
     monkeypatch.setenv("FK_ETC", str(tmp_path))
     config.save({"placement": {"box_count": 2}, "modules": {}})
-    monkeypatch.setattr(api, "_device_name", lambda device: CLI_DEVICE)
+    monkeypatch.setattr(api_middleware, "_device_name", lambda device: CLI_DEVICE)
     actor = {"type": "device", "id": "d1"}
-    assert api._actor_name(actor, "d1") == ""
+    assert api_middleware._actor_name(actor, "d1") == ""
     assert actor == {"type": "cli"}
 
 
@@ -131,7 +133,8 @@ def test_with_enterprise_off_the_command_line_pairing_still_writes_as_cli(monkey
 def test_a_refused_restore_reaches_the_chained_trail_with_its_dump_hash_and_outcome(ent, pg_role_conn):
     """B-147: the refused restore's audit.restored went to the root spool, and the helper's drain could not append an
     owner-only kind (42501), so it was set aside at every drain. The drain now writes it through the owner connection."""
-    restore._record_refused_restore("the dump would widen access", DUMP_SHA)
+    from filament_kit.enterprise.store.restore import steps as restore_steps
+    restore_steps._record_refused_restore("the dump would widen access", DUMP_SHA)
     assert len(_spool_files("root")) == 1
     health.run_maintenance(include_drill=False)
     health.run_maintenance(include_drill=False)                # a second pass adds nothing
@@ -219,7 +222,7 @@ def test_an_event_whose_store_cannot_be_chosen_goes_to_the_audit_spool(ent, monk
         raise OSError("settings.xml: input/output error")
 
     event_sink.set_sink(event_sink.StoreSink())
-    monkeypatch.setattr(events, "_USE_PG_LAST", [])           # the process never read them
+    monkeypatch.setattr(events_sink, "_USE_PG_LAST", [])           # the process never read them
     monkeypatch.setattr(config, "load", unreadable)
     event_sink.emit("auth.login_failed", {"type": "hub", "id": "auth"}, {"username": "c2r-4", "reason": "bad"})
     monkeypatch.setattr(config, "load", real_load)

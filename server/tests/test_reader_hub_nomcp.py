@@ -17,7 +17,8 @@ class Block:
             raise ModuleNotFoundError("No module named " + repr(name))
 sys.meta_path.insert(0, Block())
 sys.path.insert(0, sys.argv[1])
-from filament_kit import api, config
+from filament_kit import config
+from filament_kit.api import routes_intake as api
 from filament_kit.spoolman import Spoolman
 cfg = config.load()
 routes = api._intake_web_app(cfg, Spoolman(cfg["spoolman_url"]), None)

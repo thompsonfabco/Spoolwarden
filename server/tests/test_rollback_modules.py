@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from filament_kit import apply, cli, config, modules, updates
+from filament_kit.cli import modules_menu
 from test_updates import Runner, _cfg, _state, env, key, srv  # noqa: F401  (fixtures)
 
 OLD_SRC = Path(__file__).parent / "data" / "v0.3.0" / "modules.py.txt"   # v0.3.0:server/filament_kit/modules.py
@@ -56,10 +57,10 @@ def test_every_mode_written_here_passes_0_3_0(old, mode):
 
 def test_switching_a_module_writes_no_name_0_3_0_lacks(old):
     cfg = modules.set_mode({}, "server", say=None)
-    cfg = cli._with_modules(cfg, modules.enabled(cfg) | {"updates"})
+    cfg = modules_menu._with_modules(cfg, modules.enabled(cfg) | {"updates"})
     assert cfg["modules"]["updates"] is True and "klipper" not in cfg["modules"]
     old.validate(cfg)
-    cfg = cli._with_modules(cfg, modules.enabled(cfg) - {"updates"})
+    cfg = modules_menu._with_modules(cfg, modules.enabled(cfg) - {"updates"})
     assert cfg["modules"]["updates"] is False          # modules 0.3.0 knows are still written true/false ...
     old.validate(cfg)
 
@@ -67,8 +68,8 @@ def test_switching_a_module_writes_no_name_0_3_0_lacks(old):
 def test_an_opt_in_module_switched_off_still_has_its_units_disabled():
     """... so `apply` still disables an opt-in module's units (it does that only for a configured one)."""
     cfg = modules.set_mode({}, "server", say=None)
-    on = cli._with_modules(cfg, modules.enabled(cfg) | {"updates"})
-    off = cli._with_modules(on, modules.enabled(on) - {"updates"})
+    on = modules_menu._with_modules(cfg, modules.enabled(cfg) | {"updates"})
+    off = modules_menu._with_modules(on, modules.enabled(on) - {"updates"})
     units = {u for unit in modules.MODULES["updates"].units for u in apply._unit_files(unit)}
     assert units
     disabled = {a.arg for a in apply.plan(off, resolve=lambda h: ["192.0.2.1"]) if a.kind == "disable"}
@@ -85,8 +86,8 @@ def _read(env):
 
 def test_klipper_switched_off_here_is_dropped_before_a_rollback_to_0_3_0(env, old, capsys):
     cfg = modules.set_mode({}, "server", say=None)
-    cfg = cli._with_modules(cfg, modules.enabled(cfg) | {"klipper"})
-    cfg = cli._with_modules(cfg, modules.enabled(cfg) - {"klipper"})
+    cfg = modules_menu._with_modules(cfg, modules.enabled(cfg) | {"klipper"})
+    cfg = modules_menu._with_modules(cfg, modules.enabled(cfg) - {"klipper"})
     assert cfg["modules"]["klipper"] is False
     with pytest.raises(old.ModuleError, match="unknown module 'klipper'"):
         old.validate(cfg)                               # the review's failure, without the guard
@@ -100,7 +101,7 @@ def test_klipper_switched_off_here_is_dropped_before_a_rollback_to_0_3_0(env, ol
 
 def test_klipper_on_refuses_a_rollback_to_0_3_0(env, capsys):
     cfg = modules.set_mode({}, "server", say=None)
-    cfg = cli._with_modules(cfg, modules.enabled(cfg) | {"klipper"})
+    cfg = modules_menu._with_modules(cfg, modules.enabled(cfg) | {"klipper"})
     _write(env, cfg)
     assert not updates._modules_fit("0.3.0")
     assert "`sudo spoolwarden modules disable klipper` first" in capsys.readouterr().err

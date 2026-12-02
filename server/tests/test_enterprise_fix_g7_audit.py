@@ -20,13 +20,19 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import (backup, cli, config, event_kinds, event_sink, events, pairing, setup_helper, setup_page,
+from filament_kit import (backup, cli, config, event_kinds, event_sink, events, pairing, helper as setup_helper, setup_page,
                           status, watch)
+from filament_kit import secret_input
+from filament_kit.cli import enterprise_ops
+from filament_kit.helper import _jobs as helper_jobs, tx as helper_tx
 from filament_kit.enterprise import policy, scheduler, sessions, siem, users
+from filament_kit.enterprise.siem import (config as siem_config, formatters as siem_formatters,
+                                          pump as siem_pump, transport as siem_transport)
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store, health
 from filament_kit.enterprise.store.repos import siem as siem_repo
 from filament_kit.setup_console import history_tab
+from filament_kit.events import schema as events_schema
 
 PKG = Path(event_sink.__file__).parent
 HOOK = "https://siem.example.test/ingest"
@@ -55,10 +61,10 @@ def enterprise_env(tmp_path, monkeypatch, pg_cluster, pg_db, pg_store):
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     enterprise_seal.fast_scrypt(monkeypatch)
-    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
-    monkeypatch.setattr(siem, "_retry_at", 0.0, raising=False)
-    monkeypatch.setattr(siem, "_last_anchor", 0.0, raising=False)
-    monkeypatch.setattr(siem, "_since_hint", None, raising=False)
+    monkeypatch.setattr(siem_pump, "_ensure_worker", lambda: None)
+    monkeypatch.setattr(siem_pump, "_retry_at", 0.0, raising=False)
+    monkeypatch.setattr(siem_pump, "_last_anchor", 0.0, raising=False)
+    monkeypatch.setattr(siem_pump, "_since_hint", None, raising=False)
     helper_client.set_transport(setup_helper.handle)
     event_sink.set_sink(event_sink.StoreSink())
     yield
@@ -76,7 +82,7 @@ def collector(monkeypatch):
         if down[0]:
             raise OSError("collector unreachable")
         sent.append((dict(event), cfg.get("webhook_url")))
-    monkeypatch.setattr(siem, "_send_webhook", fake_send)
+    monkeypatch.setattr(siem_transport, "_send_webhook", fake_send)
     return sent, down
 
 
@@ -95,7 +101,7 @@ def _deliver_all() -> None:
         q = getattr(siem, "_QUEUE", None)
         while q is not None and not q.empty():
             ev, cfg = q.get()
-            siem._deliver_event(ev, cfg)
+            siem_transport._deliver_event(ev, cfg)
             q.task_done()
 
 
@@ -236,7 +242,8 @@ def test_f007_helper_and_backup_events_reach_the_siem(collector):
     _deliver_all()
     sent.clear()
     event_sink.set_sink(None)                 # the root helper and the backup job run with no sink given
-    setup_helper._emit_enterprise_event("enterprise.policy_changed", setting="network", state="saved")
+    helper_tx._helper_event("enterprise.policy_changed", {"type": "hub"}, {"setting": "network", "state": "saved"},
+                            {"type": "page"})
     backup._emit_event("backup.finished", "hub", {"file": "b.zip", "bytes": "1", "encrypted": "yes"})
     event_sink.set_sink(event_sink.StoreSink())
     _deliver_all()
@@ -273,7 +280,7 @@ SECURITY = ("auth.", "enterprise.", "cert.", "siem.", "audit.")   # event_kinds.
 # the positions of kind, subject, actor and data in each emitting call (None: not passed)
 _CALLS = {"emit": (1, None, 2), "_emit": (1, None, 2), "emit_stored": (1, None, 2), "_emit_stored": (1, None, 2),
           "write": (1, 2, 3), "_emit_event": (None, 1, 2), "_enterprise_audit": (None, None, 1),
-          "_emit_enterprise_event": (None, None, "kw")}
+          "_helper_event": (1, 3, 2)}
 
 
 def _literal(node):
@@ -355,7 +362,7 @@ POSITIONAL = {"policy set": ["admins_local_only", "off"]}
 
 def _enterprise_subcommands():
     """Every `enterprise` command by name; a command group (db, break-glass, audit, policy) by each of its own."""
-    _ap, sub = cli._build_parser()
+    _ap, sub, _ = cli._build_parser()
     ent = sub.choices["enterprise"]
     action = next(a for a in ent._actions if isinstance(a, argparse._SubParsersAction))
     out = {}
@@ -371,11 +378,11 @@ def _enterprise_subcommands():
 def test_f046_every_state_changing_enterprise_command_leaves_an_audit_event(monkeypatch, tmp_path):
     from filament_kit.enterprise import store as ent_store
 
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     # as root the command line writes its events through the helper role (the only writer of the command-line actor)
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: ent_store.get("helper").write.helper()))
-    monkeypatch.setattr(cli, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
-    monkeypatch.setattr(cli.secret_input, "ask", lambda prompt="": "another-long-passphrase-42")
+    monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda prompt="": "another-long-passphrase-42")
+    monkeypatch.setattr(secret_input, "ask", lambda prompt="": "another-long-passphrase-42")
     monkeypatch.setenv("SUDO_USER", "opsadmin")
     users.create_user("alice_g7", "viewer", password=PASSWORD)
     # key-export writes the file key-import (parsed after it) reads
@@ -539,7 +546,7 @@ def test_f015_a_rewritten_chain_fails_against_the_anchor_the_siem_holds(collecto
     sent, _ = collector
     _forwarding(True)
     _three_events()
-    siem._maybe_anchor()
+    siem_pump._maybe_anchor()
     siem.flush(timeout=0)
     anchors = [e["data"] for e, _u in sent if e["kind"] == "siem.anchor"]
     assert anchors, "no anchor was sent to the SIEM"
@@ -616,22 +623,22 @@ def test_f059e_tls_syslog_uses_octet_counting_and_cef_src_is_an_address(monkeypa
         def wrap_socket(self, sock, server_hostname=None):
             return _Sock()
 
-    monkeypatch.setattr(siem.socket, "create_connection", lambda *a, **k: _Sock())
+    monkeypatch.setattr(siem_transport.socket, "create_connection", lambda *a, **k: _Sock())
     # direct mode resolves the name inside the egress wrapper (F-082, E15): the made-up host answers a public address
-    monkeypatch.setattr(siem.socket, "getaddrinfo", lambda host, *a, **k: [(siem.socket.AF_INET, siem.socket.SOCK_STREAM,
+    monkeypatch.setattr(siem_transport.socket, "getaddrinfo", lambda host, *a, **k: [(siem_transport.socket.AF_INET, siem_transport.socket.SOCK_STREAM,
                                                                          6, "", ("203.0.113.9", 0))])
-    monkeypatch.setattr(siem, "_ssl_context", lambda: _Ctx())
+    monkeypatch.setattr(siem_transport, "_ssl_context", lambda: _Ctx())
     ev = {"kind": "auth.login", "at": "2026-01-01T12:00:00Z", "actor": {"type": "user", "name": "alice"},
           "subject": {"type": "hub", "id": "usr_1"}, "data": {"method": "local", "ip": "10.0.0.9"}}
-    siem._send_syslog(ev, {"syslog_host": "siem.example.test", "syslog_port": 6514, "syslog_tls": True})
+    siem_transport._send_syslog(ev, {"syslog_host": "siem.example.test", "syslog_port": 6514, "syslog_tls": True})
     frame = wire[-1]
     length, _, msg = frame.partition(b" ")
     assert length.isdigit() and int(length) == len(msg) and msg.startswith(b"<134>1 ") and not msg.endswith(b"\n")
-    siem._send_syslog(ev, {"syslog_host": "siem.example.test", "syslog_port": 514, "syslog_tls": False})
+    siem_transport._send_syslog(ev, {"syslog_host": "siem.example.test", "syslog_port": 514, "syslog_tls": False})
     assert wire[-1].startswith(b"<134>1 ") and wire[-1].endswith(b"\n")
-    cef = siem._format_payload(ev, "cef")
+    cef = siem_formatters._format_payload(ev, "cef")
     assert " src=10.0.0.9 " in cef and "cs2=user cs2Label=actorType" in cef and "src=user" not in cef
-    no_ip = siem._format_payload({**ev, "data": {"method": "local"}}, "cef")
+    no_ip = siem_formatters._format_payload({**ev, "data": {"method": "local"}}, "cef")
     assert "src=" not in no_ip
 
 
@@ -667,7 +674,7 @@ def test_f007_r2_the_notice_follows_the_policy_the_helper_saves(collector, body)
 def test_f007_r2_switching_the_module_off_on_the_page_is_sent_first(collector, monkeypatch):
     """F-007-3, the setup page: the module goes off, forwarding with it; the SIEM hears of it before."""
     sent, _ = collector
-    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: None)     # no apply in a test
+    monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: None)     # no apply in a test
     c = _admin_client()
     _forwarding(True)
     r = c.post("/setup/api/modules", headers=ORIGIN, json={"name": "enterprise", "on": False})
@@ -701,7 +708,8 @@ def test_f007_r2_a_restore_that_stops_forwarding_tells_the_siem_set_before(colle
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     (tmp_path / "spoolman").mkdir()
     sqlite3.connect(tmp_path / "spoolman" / "spoolman.db").close()
     cfg = config.load()
@@ -733,7 +741,8 @@ def test_f007_a_database_restore_that_stops_forwarding_is_noticed_from_the_resto
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     (tmp_path / "spoolman").mkdir()
     sqlite3.connect(tmp_path / "spoolman" / "spoolman.db").close()
     cfg = config.load()
@@ -771,7 +780,7 @@ def test_f007_audit_state_never_opens_the_store_with_the_module_off(monkeypatch)
     not opened), forwards nothing, and a restore that turned the module off is noticed from the module alone."""
     _forwarding(True)
     before = siem.audit_state()
-    assert before["module"] is True and siem._forwards(before)
+    assert before["module"] is True and siem_config._forwards(before)
     cfg = config.load()
     cfg["modules"] = {k: v for k, v in (cfg.get("modules") or {}).items() if k != "enterprise"}
     monkeypatch.setattr(config, "load", lambda: cfg)       # as the restored files leave it
@@ -781,9 +790,9 @@ def test_f007_audit_state_never_opens_the_store_with_the_module_off(monkeypatch)
 
     monkeypatch.setattr(policy, "load_policy", no_store)
     after = siem.audit_state()
-    assert after == {"module": False, "policy": {}} and not siem._forwards(after)
+    assert after == {"module": False, "policy": {}} and not siem_config._forwards(after)
     routes = []
-    monkeypatch.setattr(siem, "_deliver_event", lambda ev, to: routes.append((ev["data"], to.get("webhook_url"))))
+    monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, to: routes.append((ev["data"], to.get("webhook_url"))))
     monkeypatch.setattr(event_sink, "emit_stored", lambda kind, subject, data, **kw: {"id": 1, "kind": kind,
                                                                                       "data": data})
     ev = siem.notice_restore(before)
@@ -825,7 +834,7 @@ def _rechain():
         el = ET.fromstring(m.group(0))
         if not el.get("hash"):
             continue
-        new_hash = events.chain_hash(prev, events.chain_payload(events._event(el)))
+        new_hash = events.chain_hash(prev, events.chain_payload(events_schema._event(el)))
         text = text.replace(f'prev-hash="{el.get("prev-hash")}" hash="{el.get("hash")}"',
                             f'prev-hash="{prev}" hash="{new_hash}"')
         prev = new_hash
@@ -838,7 +847,7 @@ def test_f015_r2_a_forged_chain_without_the_anchored_event_fails(collector, drop
     sent, _ = collector
     _forwarding(True)
     _three_events()
-    siem._maybe_anchor()
+    siem_pump._maybe_anchor()
     siem.flush(timeout=0)
     a = next(e["data"] for e, _u in sent if e["kind"] == "siem.anchor")
     anchor = {"head_id": int(a["head_id"]), "head_hash": a["head_hash"]}
@@ -910,12 +919,12 @@ def test_f007_r3_a_new_webhook_secret_is_announced_before_it_signs(collector, mo
     """F-007-3: the secret changed after the save, and the only event was signed with the new one."""
     sent, _ = collector
     seen_secret = []
-    real = siem._send_webhook
+    real = siem_transport._send_webhook
 
     def recording(event, cfg):
         seen_secret.append((event["data"].get("setting"), users.get_secret("siem_webhook_secret")))
         real(event, cfg)
-    monkeypatch.setattr(siem, "_send_webhook", recording)
+    monkeypatch.setattr(siem_transport, "_send_webhook", recording)
     c = _admin_client()
     users.set_secret("siem_webhook_secret", "old-secret")
     _forwarding(True)

@@ -30,6 +30,7 @@ ADDITIONS = [SHARED / "components-jobs.css", SHARED / "components-media.css", SH
 MEDIA_JS = SHARED / "components-media.js"
 LOCK_JS = SHARED / "components-lock.js"
 ALERTS_JS = SHARED / "alerts.js"
+SHARED_JS = sorted(p for p in SHARED.glob("components*.js") if p.name != "components-jobs.js") + [ALERTS_JS, SHARED / "constants.js"]
 AUDIT = ROOT / "tests" / "page_audit.js"
 RUNNER = ROOT / "tests" / "aut5_run.mjs"
 SAMPLE = ROOT / "tests" / "components-sample.html"
@@ -99,14 +100,14 @@ def test_bare_marks_are_found():
 
 def test_every_class_of_the_script_is_drawn():
     css = "\n".join(p.read_text(encoding="utf-8") for p in [CSS] + ADDITIONS)
-    used = set().union(*(script_classes(p.read_text(encoding="utf-8")) for p in (JS, MEDIA_JS, LOCK_JS, ALERTS_JS)))
+    used = set().union(*(script_classes(p.read_text(encoding="utf-8")) for p in SHARED_JS))
     assert {"btn", "result", "dialog__title", "field__control", "coll__sort"} <= used
     missing = sorted(c for c in used if not css_has(c, css))
     assert not missing, "classes the script uses that the shared stylesheets do not draw: " + ", ".join(missing)
 
 
 def test_every_key_of_the_script_is_in_the_catalogue():
-    keys = set().union(*(script_keys(p.read_text(encoding="utf-8")) for p in (JS, MEDIA_JS, LOCK_JS, ALERTS_JS)))
+    keys = set().union(*(script_keys(p.read_text(encoding="utf-8")) for p in SHARED_JS))
     assert {"common_close", "unlock_title", "status_needs_look", "form_saved_fields"} <= keys
     missing = sorted(k for k in keys if k not in CATALOGUE)
     assert not missing, "keys the script names that strings/en.json does not hold: " + ", ".join(missing)
@@ -136,9 +137,11 @@ def test_page_audit_and_sample_exist():
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="no JavaScript parser (node) on this machine")
-@pytest.mark.parametrize("path", [AUDIT, RUNNER, JS, MEDIA_JS, LOCK_JS, ALERTS_JS, ROOT / "tests" / "components-sample.js"], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [AUDIT, RUNNER, *SHARED_JS, SHARED / "components-jobs.js", ROOT / "tests" / "components-sample.js"], ids=lambda p: p.name)
 def test_scripts_parse(path):
     r = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+    if r.returncode != 0 and ("Cannot use import statement outside a module" in r.stderr or "Unexpected token 'export'" in r.stderr):
+        r = subprocess.run(["node", "--input-type=module", "--check"], input=path.read_text(encoding="utf-8"), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
 

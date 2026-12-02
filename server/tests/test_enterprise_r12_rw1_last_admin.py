@@ -19,7 +19,8 @@ import pytest
 from starlette.testclient import TestClient
 from test_enterprise_pg_backup_restore import _conninfo, _dump_as_backup, _release, _seed_local_user, _seed_policy
 
-from filament_kit import api, config, event_sink, pairing, setup_code, setup_helper
+from filament_kit import api, config, event_sink, pairing, setup_code, helper as setup_helper
+from filament_kit.helper import _auth_scim, ops_enterprise_policy
 from filament_kit.enterprise import policy, rbac, scheduler, scim, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store
@@ -254,13 +255,13 @@ def test_the_helper_admins_local_only_check_counts_the_built_in_administrator_on
     with get_store("helper").read.helper() as tx:
         recs = users_repo.list_users(tx)
     with pytest.raises(policy.PolicyError) as helper_err:
-        setup_helper._validate_admins_local_only_policy(new_pol, recs)
+        ops_enterprise_policy._validate_admins_local_only_policy(new_pol, recs)
     with pytest.raises(policy.PolicyError) as policy_err:
         policy.validate_policy_change(new_pol, users.list_users())
     assert str(helper_err.value) == str(policy_err.value)
     users.create_user("boss", "administrator", password=ADMIN_PW)
     with get_store("helper").read.helper() as tx:
-        setup_helper._validate_admins_local_only_policy(new_pol, users_repo.list_users(tx))
+        ops_enterprise_policy._validate_admins_local_only_policy(new_pol, users_repo.list_users(tx))
 
 
 # ---------------------------------------------------------------- connector approval at admin_min_aal
@@ -287,9 +288,9 @@ def test_the_hub_holds_the_approval_session_to_admin_min_aal(env):
     _admin_min_aal(2)
     tok1, _ = enterprise_seal.mint_test_session(pairer, aal=1)
     tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
-    check = setup_helper._enterprise_approver_check
+    check = _auth_scim._enterprise_approver_check
     assert check({"user_id": pairer["id"], "recheck": True, "approved_at": 1.0,          # a grant's later re-check
-                  "approval": setup_helper._approval_stamp(pairer["id"], 1.0)}) == {"approver": True}
+                  "approval": _auth_scim._approval_stamp(pairer["id"], 1.0)}) == {"approver": True}
     assert check({"user_id": pairer["id"], "token": tok1}) == {"approver": False}
     assert check({"user_id": pairer["id"], "token": tok2}) == {"approver": True}
 
@@ -315,7 +316,7 @@ def test_the_kit_route_passes_the_approval_session_to_the_helper(env, spoolman_u
     assert ask(token=tok1) is False
     assert ask(token=tok2) is True
     at = time.time()
-    assert ask(recheck=True, approved_at=at, approval=setup_helper._approval_stamp(pairer["id"], at)) is True
+    assert ask(recheck=True, approved_at=at, approval=_auth_scim._approval_stamp(pairer["id"], at)) is True
     assert ask() is False                                                     # no approval session: no approval
     assert ask(aal=2, auth_method="local") is False                           # an assurance level is never taken
 
@@ -412,17 +413,18 @@ def test_a_same_host_restore_that_would_leave_no_admin_is_refused_with_nothing_c
 
 def test_step_4_checks_the_rows_it_wrote_and_rolls_back(pg_cluster, pg_db, pg_role_conn, tmp_path, monkeypatch):
     """The check before step 2 is a forecast; step 4 makes it again (here it disagrees) and refuses."""
+    from filament_kit.enterprise.store.restore import never_wider as restore_never_wider
     dump = _newboss_live_oldboss_in_dump(pg_role_conn, tmp_path)
     ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     marker = tmp_path / "restore-pending.xml"
-    real, calls = restore._accounts_after_never_wider, []
+    real, calls = restore_never_wider._accounts_after_never_wider, []
 
     def forecast(*a, **k):
         calls.append(1)
         if len(calls) == 1:
             return [{"id": "usr_x", "source": "local", "active": True, "role": "administrator"}]
         return real(*a, **k)
-    monkeypatch.setattr(restore, "_accounts_after_never_wider", forecast)
+    monkeypatch.setattr(restore_never_wider, "_accounts_after_never_wider", forecast)
     with pytest.raises(StoreError, match="step 4 was rolled back"):
         restore.run(dump, target_conninfo=ci, live_conninfo=ci, marker_path=marker, work_dir=tmp_path / "work")
     assert marker.exists() and restore._has_restore_pending_row(ci)
@@ -584,7 +586,8 @@ def kit(tmp_path, monkeypatch, pg_store):
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
     for var in ("CREDENTIALS_DIRECTORY", "SPOOLWARDEN_SECRETS_KEY", "SPOOLWARDEN_KEY_MODE"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     cfg = config.load()
     cfg["modules"] = {"spoolman": True, "server": True, "enterprise": True}

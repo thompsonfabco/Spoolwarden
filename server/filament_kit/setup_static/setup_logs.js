@@ -1,8 +1,19 @@
-// The console's Logs section (the design, Hub page). Loaded after setup.js; everything from the server goes in through textContent, as there.
-// Logs hold addresses and serial numbers, so reading them takes the setup code; nothing is kept on the page once it locks.
-// It opens on Activity (what was done on this Hub: it holds no addresses or serials, so reading it needs no code); Service logs
-// are the logs as they were, behind the code. Undo and Collect a Hub report change something or hand a file out: they take the code.
-"use strict";
+// The console's Logs section: Activity, Service logs, Undo, and Hub report collection.
+import { h, api, S, needCode, coded, theCode, codeRead, whenOpen, say, working, card, boxFor, hubText } from "./setup_core.js";
+import { later, fill, readRegion } from "./setup_regions.js";
+import { asking, destroy } from "./setup_form_kit.js";
+import { fmtDate, followApply } from "./setup_tabs.js";
+import { hubCanExport, hubHasHistory } from "./setup_history.js";
+import { download } from "./setup_backup.js";
+
+const SW = globalThis.SW;
+let pageHeadHook = () => {};
+let hubWebMenuItemHook = null;
+
+export function registerLogsHooks({ pageHead, hubWebMenuItem }) {
+  if (pageHead) pageHeadHook = pageHead;
+  if (hubWebMenuItem) hubWebMenuItemHook = hubWebMenuItem;
+}
 
 // The texts of this part that the catalogue does not hold yet (only opens strings/): the catalogue's text wins once it has the key.
 const ACT_TEXT = {
@@ -131,7 +142,7 @@ const ACT_ALIAS = { printer: "printers", spool: "spools", storage: "overview/sto
 function actPlace(action) {
   if (!action || !action.place) return null;
   const place = ACT_ALIAS[action.place] || action.place;
-  if (!Object.hasOwn(TABS, place.split("/")[0]) && place !== "spools") return null;
+  if (!Object.hasOwn(globalThis.SW_TABS || {}, place.split("/")[0]) && place !== "spools") return null;
   return "#" + place + (action.id && !place.includes("/") ? "/" + encodeURIComponent(action.id) : "");
 }
 const actWhen = (at) => {
@@ -279,7 +290,7 @@ function reportBar() {
     h("div", { class: "actions" }, collect, get), box);
 }
 
-function logsTab() {
+export function logsTab() {
   if (!hubHasHistory("activity")) {
     const service = h("div");
     later(readRegion(service, "logs", () => api("logs/units"), (r) => {
@@ -304,14 +315,14 @@ function logsTab() {
   const actMore = SW.iconBtn("more", SW.t("common_page_actions"), { cls: "logs__actmore" });
   actMore.dataset.pageMenu = "1";
   SW.menu(actMore, () => [
-    ...(S.passphrase.web ? [hubWebMenuItem()] : []),
+    ...(S.passphrase.web && hubWebMenuItemHook ? [hubWebMenuItemHook()] : []),
     { heading: actT("activity_download_csv") },
     actCsvItem(7, "activity_csv_7", "download-csv-7"),
     actCsvItem(30, "activity_csv_30", "download-csv-30"),
     actCsvItem(365, "activity_csv_365", "download-csv-365"),
   ], { label: SW.t("common_page_actions") });
   const actHead = h("div", { class: "page-head__actions" }, actMore);
-  const syncHead = () => pageHead(null, logsShows === "activity" && hubCanExport("activity") ? actHead : null);
+  const syncHead = () => pageHeadHook(null, logsShows === "activity" && hubCanExport("activity") ? actHead : null);
   syncHead();
   let serviceRead = false;
   // the units are read once Service logs is first chosen (or at once when the address names one)

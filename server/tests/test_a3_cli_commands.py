@@ -10,6 +10,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from filament_kit import cli, config, klipper_cli, modules, output, pairing, spools_cli, status as status_mod
+from filament_kit.cli import config_items, config_menu, help_text, intake_corrections
 from filament_kit.api import create_app
 from filament_kit.bridge import ams, registry
 from filament_kit.bridge.registry import Printer
@@ -68,7 +69,7 @@ def test_printer_slot_usage_and_watch_commands_are_mounted(monkeypatch, capsys):
                 return {"entries": []}
             return {"printer": {"id": serial, "name": "Bench X1", "state": "connected"}, "status": {"ams": []}}
 
-    monkeypatch.setattr(cli, "_server_api", lambda: _FakeApi())
+    monkeypatch.setattr(cli.context, "_server_api", lambda: _FakeApi())
     monkeypatch.setattr(klipper_cli, "cmd_printer_slot",
                         lambda api, printer, action, slot, spool=None, yes=False, stop=False:
                         seen.append(("SLOT", printer["serial"], action, slot, spool, yes, stop)) or 0)
@@ -126,7 +127,7 @@ def test_catalog_local_remove_and_add_ask_are_mounted(spoolman_url, monkeypatch,
     app = create_app(sm=sm)
     tok = pairing.redeem_code(pairing.issue("cli").code)
     adapter = _HubKitAdapter(TestClient(app), tok)
-    monkeypatch.setattr(cli, "_server_api", lambda: adapter)
+    monkeypatch.setattr(cli.context, "_server_api", lambda: adapter)
 
     # Empty local catalog
     assert cli.main(["catalog", "local"]) == 0
@@ -165,7 +166,7 @@ def test_corrections_list_and_package_need_no_sudo_and_status_config_show_share_
     cfg.setdefault("label_reader", {})["share_corrections"] = True
     config.save(cfg)
 
-    monkeypatch.setattr(cli, "_require_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: False)
     monkeypatch.setattr(lii, "installed", lambda: "/opt/local-reader")
     monkeypatch.setattr(local_reader, "health", lambda c=None: {
         "ok": True, "url": "http://127.0.0.1:7915", "version": "0.2.0", "api_version": "1",
@@ -178,12 +179,12 @@ def test_corrections_list_and_package_need_no_sudo_and_status_config_show_share_
     })
     monkeypatch.setattr(reader_corrections, "package", lambda c: (b"PK\x05\x06" + b"\x00" * 18, "corr.zip"))
 
-    assert cli.cmd_local_intake_corrections_list() == 0
+    assert intake_corrections.cmd_local_intake_corrections_list() == 0
     out, _ = capsys.readouterr()
     assert "Corrections waiting: 2" in out
 
     dest = tmp_path / "out.zip"
-    assert cli.cmd_local_intake_corrections_package(str(dest)) == 0
+    assert intake_corrections.cmd_local_intake_corrections_package(str(dest)) == 0
     assert dest.is_file()
     capsys.readouterr()
 
@@ -204,12 +205,12 @@ def test_corrections_list_and_package_need_no_sudo_and_status_config_show_share_
             self.said.append(q)
             return False
 
-    menu = cli._ConfigMenu(cfg, _FakeUi())
+    menu = config_menu._ConfigMenu(cfg, _FakeUi())
     summary, _ = menu.summary("reader")
     assert "Share corrections: on, 2 waiting" in summary
     sc, targets = menu.group_screen("reader")
     assert "share_corrections" in targets
-    menu.edit(cli._ITEMS["share_corrections"])
+    menu.edit(config_items._ITEMS["share_corrections"])
     assert any("Project maintainer" in s.lower() or "corrections waiting" in s.lower() for s in menu.ui.said)
     assert any("Delete the 2 corrections still waiting?" in s for s in menu.ui.said)
 
@@ -238,8 +239,8 @@ def test_share_corrections_uses_singular_for_one_waiting(monkeypatch, tmp_path, 
             import contextlib
             return contextlib.nullcontext()
 
-    menu = cli._ConfigMenu(cfg, _FakeUi())
-    menu.edit(cli._ITEMS["share_corrections"])
+    menu = config_menu._ConfigMenu(cfg, _FakeUi())
+    menu.edit(config_items._ITEMS["share_corrections"])
     assert any("Delete the 1 correction still waiting?" in s for s in menu.ui.said)
     menu.save()
     out, _ = capsys.readouterr()
@@ -287,10 +288,10 @@ def test_every_parser_command_appears_in_help_command_table(capsys):
     assert cli.main(["help", "--markdown"]) == 0
     md, _ = capsys.readouterr()
     assert "| `backup password [--remove \\| --show]` |" in md and "| `certificate --renew` |" in md
-    ap, _ = cli._build_parser()
+    ap, _, _ = cli._build_parser()
     old_top = {"cert", "ensure-fields", "intake", "klipper", "library", "modules", "profiles", "reader", "station",
                "sync", "unpair"}
-    aliases = {a for a, _ in cli._ALIASES} | old_top
+    aliases = {a for a, _ in help_text._ALIASES} | old_top
 
     def leaves(p, prefix=()):
         subs = [a for a in p._actions if isinstance(a, argparse._SubParsersAction)]
@@ -316,7 +317,7 @@ def test_every_parser_command_appears_in_help_command_table(capsys):
             return False
         return all(w == n or w in n.split("|") for w, n in zip(words, norm))
 
-    table_spans = [re.sub(r"\s+", " ", sp) for row in cli._COMMAND_TABLE for sp in re.findall(r"`([^`]+)`", row[0])]
+    table_spans = [re.sub(r"\s+", " ", sp) for row in help_text._COMMAND_TABLE for sp in re.findall(r"`([^`]+)`", row[0])]
     missing = []
     for lf in leaves(ap):
         s = " ".join(lf)
@@ -331,6 +332,6 @@ def test_every_parser_command_appears_in_help_command_table(capsys):
 
 def test_local_intake_update_routes_to_cmd_local_intake_install(monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "cmd_local_intake_install", lambda tier, version, yes, planned=False: seen.append((tier, version, yes, planned)) or 0)
+    monkeypatch.setattr(cli.cmd_intake, "cmd_local_intake_install", lambda tier, version, yes, planned=False: seen.append((tier, version, yes, planned)) or 0)
     assert cli.main(["local-intake", "update", "--tier", "cpu", "--version", "1.2.3", "-y"]) == 0
     assert seen == [("cpu", "1.2.3", True, False)]

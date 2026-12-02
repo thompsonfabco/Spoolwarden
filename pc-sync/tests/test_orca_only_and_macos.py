@@ -9,7 +9,7 @@ import pytest
 
 import orca_fixture
 from fksync import __main__ as cli
-from fksync import client, installer, store, studio, sync, treehash
+from fksync import client, installer, store, studio, sync, sync_io, treehash
 from test_orca_sync import N, OINFO, OPRESET, OrcaClient, _zip
 from test_sync import STAMP, T0
 
@@ -218,7 +218,7 @@ def test_cli_orca_only_run_and_status(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(studio, "_registry_entries", lambda: [])
     monkeypatch.setattr(sync, "report_failure", lambda *a, **k: None)
     assert cli.cmd_run(dirs, appdata, quiet=False) == 1
-    assert (sync.load_state(dirs).get("last_error") or {}).get("class") == "no_studio"
+    assert (sync_io.load_state(dirs).get("last_error") or {}).get("class") == "no_studio"
 
     # Now create Orca Slicer only (still no Bambu Studio)
     orca_fixture.make(

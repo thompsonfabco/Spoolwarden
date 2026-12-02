@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 from test_setup_page import (CODE, SERIAL, STATIC, Helper, client, env, make, post)  # noqa: F401
 
-from filament_kit import config, modules, redact, release, setup_helper, status, updates
+from filament_kit import config, modules, redact, release, helper as setup_helper, status, updates
+from filament_kit.helper import _jobs as helper_jobs, ops_system
 from filament_kit.bridge import registry
 from filament_kit.bridge.registry import Printer
 from filament_kit.setup_console import jobs
@@ -66,7 +67,7 @@ def owned(env, monkeypatch):  # noqa: F811
         def state(self):
             raise cli.StationUnreachable("no")
     monkeypatch.setattr(cli, "StationClient", Station)
-    monkeypatch.setattr(cli, "_web_health", lambda port: (True, "ok"))
+    monkeypatch.setattr(cli.context, "_web_health", lambda port: (True, "ok"))
 
 
 def write_log(text: str) -> None:
@@ -89,20 +90,20 @@ def test_each_job_runs_the_clis_own_command_with_no_terminal(env, monkeypatch, n
     def run(cmd, **kw):
         seen.update(cmd=cmd, stdin=kw["stdin"])
         return subprocess.CompletedProcess(cmd, 0)
-    monkeypatch.setattr(setup_helper.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     assert setup_helper.run_job(name) == 0
     assert seen == {"cmd": [setup_helper.WRAPPER, *args], "stdin": subprocess.DEVNULL}
     assert jobs.view(0)["name"] == name
 
 
 def test_job_run_takes_its_name_from_the_instance(env, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(setup_helper, "run_job", lambda n: {"update": 7}[n])
+    monkeypatch.setattr(helper_jobs, "run_job", lambda n: {"update": 7}[n])
     assert setup_helper.main(["job-run", "update"]) == 7
 
 
 @pytest.mark.parametrize("name", ["rm -rf /", "uninstall", "", "../x"])
 def test_job_run_refuses_a_name_off_the_list(env, monkeypatch, name):  # noqa: F811
-    monkeypatch.setattr(setup_helper, "run_job", lambda n: pytest.fail("ran"))
+    monkeypatch.setattr(helper_jobs, "run_job", lambda n: pytest.fail("ran"))
     assert setup_helper.main(["job-run", name]) == 2
 
 
@@ -163,13 +164,13 @@ def systemd(monkeypatch, *, units="", jobs_="", apply_state="inactive", start_rc
         calls.append(cmd)
         out = {"list-units": units, "list-jobs": jobs_, "show": apply_state + "\n"}.get(cmd[1], "")
         return subprocess.CompletedProcess(cmd, start_rc if cmd[1] == "start" else 0, stdout=out, stderr="nope")
-    monkeypatch.setattr(setup_helper.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     return calls
 
 
 def test_starting_a_job_starts_its_instance_and_writes_no_file_it_must_trust(env, monkeypatch):  # noqa: F811
     calls = systemd(monkeypatch)
-    setup_helper._start_job("update")
+    helper_jobs._start_job("update")
     assert ["systemctl", "start", "--no-block", "filament-kit-setup-job@update.service"] in calls
     assert not list(setup_helper.run_dir().glob("*")) if setup_helper.run_dir().exists() else True
 
@@ -177,7 +178,7 @@ def test_starting_a_job_starts_its_instance_and_writes_no_file_it_must_trust(env
 def test_a_job_that_will_not_start_says_what_to_run(env, monkeypatch):  # noqa: F811
     systemd(monkeypatch, start_rc=1)
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._start_job("rollback")
+        helper_jobs._start_job("rollback")
     assert e.value.status == 500 and "update --rollback" in e.value.message
 
 
@@ -197,7 +198,7 @@ def test_the_busy_check_uses_a_pattern_over_all_units(env, monkeypatch):  # noqa
 def test_a_queued_job_counts_before_its_unit_is_active(env, monkeypatch):  # noqa: F811
     systemd(monkeypatch, jobs_="4711 filament-kit-setup-job@rollback.service start waiting\n")
     assert setup_helper._applying() is True
-    assert setup_helper._busy_text() == setup_helper.BUSY["rollback"]
+    assert helper_jobs._busy_text() == setup_helper.BUSY["rollback"]
 
 
 def test_the_old_unit_running_counts_too(env, monkeypatch):  # noqa: F811
@@ -211,8 +212,8 @@ def test_the_timers_update_counts_and_is_named(env, monkeypatch):  # noqa: F811
     def run(cmd, **kw):
         active = cmd[1] == "show" and cmd[-1] == setup_helper.UPDATE_UNIT
         return subprocess.CompletedProcess(cmd, 0, stdout="activating\n" if active else "", stderr="")
-    monkeypatch.setattr(setup_helper.subprocess, "run", run)
-    assert setup_helper._applying() is True and setup_helper._busy_text() == setup_helper.BUSY["update"]
+    monkeypatch.setattr(subprocess, "run", run)
+    assert setup_helper._applying() is True and helper_jobs._busy_text() == setup_helper.BUSY["update"]
 
 
 def test_a_change_holds_the_lock_from_its_check_to_its_start(env, monkeypatch):  # noqa: F811
@@ -225,10 +226,10 @@ def test_a_change_holds_the_lock_from_its_check_to_its_start(env, monkeypatch): 
 
         def __exit__(self, *a):
             order.append("unlock")
-    monkeypatch.setattr(setup_helper, "_job_lock", Held)
-    real = setup_helper.config.save
-    monkeypatch.setattr(setup_helper.config, "save", lambda c: order.append("save") or real(c))
-    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: order.append("start"))
+    monkeypatch.setattr(helper_jobs, "_job_lock", Held)
+    real = config.save
+    monkeypatch.setattr(config, "save", lambda c: order.append("save") or real(c))
+    monkeypatch.setattr(helper_jobs, "_start_apply", lambda checked=False: order.append("start"))
     r = setup_helper.handle({"op": "mode", "code": CODE, "mode": "all-in-one"})
     assert r["ok"] is True and order == ["lock", "save", "start", "unlock"]
 
@@ -242,14 +243,14 @@ def test_the_lock_file_is_made_when_systemd_is_there(env, monkeypatch):  # noqa:
 def test_a_running_job_refuses_the_next_with_its_name(env, monkeypatch):  # noqa: F811
     calls = systemd(monkeypatch, units="filament-kit-setup-job@update.service loaded activating start x\n")
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._start_job("check")
+        helper_jobs._start_job("check")
     assert e.value.status == 409 and e.value.message == setup_helper.BUSY["update"]
     assert not any(c[1] == "start" for c in calls)
 
 
 def test_the_refusal_names_the_job_that_runs(app, env, monkeypatch):  # noqa: F811
     write_log(setup_helper.header("update") + "\nworking\n")
-    monkeypatch.setattr(setup_helper, "_applying", lambda: True)
+    monkeypatch.setattr(helper_jobs, "_applying", lambda: True)
     r = post(client(app), "job", {"name": "check"})
     assert r.status_code == 409 and r.json()["error"] == setup_helper.BUSY["update"]
     r = post(client(app), "modules", {"name": "ai_intake", "on": True})
@@ -272,7 +273,7 @@ def test_a_job_off_the_list_is_refused_before_the_helper(app, helper, name):
 
 def test_a_job_that_starts_writes_one_audit_line_without_the_code(app, monkeypatch, caplog):
     started = []
-    monkeypatch.setattr(setup_helper, "_start_job", lambda n, why="", checked=False: started.append(n))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda n, why="", checked=False: started.append(n))
     caplog.set_level("INFO", logger="filament_kit")
     assert post(client(app), "job", {"name": "check"}).json() == {"ok": True, "name": "check"}
     assert started == ["check"]
@@ -281,7 +282,7 @@ def test_a_job_that_starts_writes_one_audit_line_without_the_code(app, monkeypat
 
 def test_update_refused_while_a_printer_is_busy_in_the_printers_words_without_its_serial(app, monkeypatch):
     monkeypatch.setattr(updates, "printers_idle", _busy)
-    monkeypatch.setattr(setup_helper, "_start_job", lambda n, why="", checked=False: pytest.fail("started"))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda n, why="", checked=False: pytest.fail("started"))
     r = post(client(app), "job", {"name": "update"})
     assert r.status_code == 409 and r.json()["error"] == updates.BUSY_TEXT and SERIAL not in r.text
 
@@ -313,7 +314,7 @@ def test_the_look_at_the_locks_works_where_the_helper_may_not_write(env, monkeyp
 
 
 def test_rollback_refused_with_nothing_kept_and_with_a_module_the_target_lacks(app, monkeypatch):
-    monkeypatch.setattr(setup_helper, "_start_job", lambda n, why="", checked=False: pytest.fail("started"))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda n, why="", checked=False: pytest.fail("started"))
     r = post(client(app), "job", {"name": "rollback"})
     assert r.status_code == 409 and "nothing to roll back to" in r.json()["error"]
     updates._write_state(previous="0.3.0")
@@ -473,24 +474,24 @@ def test_a_job_whose_unit_has_gone_stops_reading_as_running(app, monkeypatch):
     monkeypatch.setattr(jobs, "GONE_AFTER", -1)
     monkeypatch.setattr(jobs, "_gone_memo", None)
     monkeypatch.setattr(jobs, "GONE_MEMO", 0)
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: False)
-    monkeypatch.setattr(setup_helper, "_applying", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_applying", lambda: False)
     r = jobs.view(0)
     assert r["running"] is False and r["lost"] is True
-    monkeypatch.setattr(setup_helper, "_applying", lambda: True)
+    monkeypatch.setattr(helper_jobs, "_applying", lambda: True)
     assert jobs.view(0)["running"] is True
 
 
 def _systemctl_fails(monkeypatch, rc=1):
     """As during a daemon-reload: a non-zero exit and nothing on stdout."""
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
     calls = []
 
     def run(cmd, **kw):
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="Failed to connect to bus")
-    monkeypatch.setattr(setup_helper.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     return calls
 
 
@@ -507,11 +508,11 @@ def test_a_failed_systemctl_does_not_read_as_a_lost_job(app, monkeypatch):
 @pytest.mark.parametrize("failing", ["list-units", "list-jobs", "show"])
 def test_any_one_of_the_questions_failing_is_cannot_tell(env, monkeypatch, failing):  # noqa: F811
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
 
     def run(cmd, **kw):
         return subprocess.CompletedProcess(cmd, 1 if cmd[1] == failing else 0, stdout="", stderr="")
-    monkeypatch.setattr(setup_helper.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(setup_helper.CannotTell):
         setup_helper._applying()
 
@@ -519,27 +520,27 @@ def test_any_one_of_the_questions_failing_is_cannot_tell(env, monkeypatch, faili
 def test_a_job_is_not_started_when_it_cannot_be_told_what_runs(env, monkeypatch):  # noqa: F811
     calls = _systemctl_fails(monkeypatch)
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._start_job("check")
+        helper_jobs._start_job("check")
     assert e.value.status == 503 and "Try again" in e.value.message
     assert not any(c[1] == "start" for c in calls)
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._not_applying()
+        helper_jobs._not_applying()
     assert e.value.status == 503
 
 
 def test_the_busy_text_falls_back_to_the_log_when_systemctl_stops_answering(env, monkeypatch):  # noqa: F811
     write_log(setup_helper.header("rollback") + "\nworking\n")
     _systemctl_fails(monkeypatch)
-    assert setup_helper._busy_text() == setup_helper.BUSY["rollback"]
+    assert helper_jobs._busy_text() == setup_helper.BUSY["rollback"]
 
 
 def test_the_answer_on_a_quiet_log_stands_for_a_moment(app, monkeypatch):
     write_log(setup_helper.header("update") + "\nworking\n")
     monkeypatch.setattr(jobs, "GONE_AFTER", -1)
     monkeypatch.setattr(jobs, "_gone_memo", None)
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
     asked = []
-    monkeypatch.setattr(setup_helper, "_applying", lambda: asked.append(1) or True)
+    monkeypatch.setattr(helper_jobs, "_applying", lambda: asked.append(1) or True)
     jobs.view(0)
     jobs.view(0)
     assert len(asked) == 1
@@ -557,15 +558,15 @@ def test_redaction_hides_more_shapes(text, gone):
 
 def test_a_page_change_that_starts_a_job_asks_systemd_what_runs_once(monkeypatch):
     import subprocess
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
     asked, started = [], []
-    monkeypatch.setattr(setup_helper, "_applying", lambda: asked.append(1) or False)
-    monkeypatch.setattr(setup_helper.subprocess, "run",
+    monkeypatch.setattr(helper_jobs, "_applying", lambda: asked.append(1) or False)
+    monkeypatch.setattr(subprocess, "run",
                         lambda cmd, **kw: started.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""))
-    setup_helper._apply({})
+    ops_system._apply({})
     assert len(asked) == 1 and started == [["systemctl", "start", "--no-block", setup_helper.job_unit("apply")]]
     del asked[:]
-    setup_helper._start_job("check")        # a caller that did not check itself is checked
+    helper_jobs._start_job("check")        # a caller that did not check itself is checked
     assert len(asked) == 1
 
 
@@ -639,7 +640,7 @@ def test_overview_never_tries_the_anthropic_key(app, owned, monkeypatch):
     cfg = config.load()
     cfg["modules"]["ai_intake"] = True
     config.save(cfg)
-    monkeypatch.setattr(cli, "check_key", lambda f=None: pytest.fail("spent a call"))
+    monkeypatch.setattr(cli.context, "check_key", lambda f=None: pytest.fail("spent a call"))
     rows = client(app).get("/setup/api/overview").json()["rows"]
     assert any(x["text"] == "Anthropic key missing" and x["state"] == "fail" for x in rows)
     (config.paths().etc / cli.KEY_FILE).write_text("sk-ant-EXAMPLE", encoding="utf-8")
@@ -773,7 +774,7 @@ def test_an_unknown_mode_is_refused(app, mode):
 
 
 def test_one_job_at_a_time_holds_for_a_mode(app, env, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(setup_helper, "_applying", lambda: True)
+    monkeypatch.setattr(helper_jobs, "_applying", lambda: True)
     assert post(client(app), "modules/mode", {"mode": "all-in-one"}).status_code == 409
     assert modules.mode_of(modules.enabled(config.load())) == "server" and not env
 
@@ -940,7 +941,7 @@ def test_the_job_unit_is_nothing_an_update_stops():
 def test_the_job_unit_as_shipped():
     run = (SYSTEMD / "filament-kit-setup-job@.service").read_text(encoding="utf-8")
     assert re.findall(r"^ExecStart=.*$", run, re.M) == [
-        "ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.setup_helper job-run %i"]
+        "ExecStart=/opt/filament-kit/venv/bin/python -I -m filament_kit.helper job-run %i"]
     assert "Type=oneshot" in run and "PartOf" not in run
     timeout = int(re.search(r"TimeoutStartSec=(\d+)min", run).group(1)) * 60
     assert jobs.STALE_AFTER > timeout
@@ -973,7 +974,7 @@ def test_the_page_loads_both_scripts_under_its_csp(app):
 
 
 def test_the_tab_script_never_uses_innerhtml_or_talks_elsewhere():
-    lines = [ln for name in ("setup_tabs.js", "setup_overview.js", "setup_features.js", "setup_updates.js", "setup_settings.js", "setup_devices.js")
+    lines = [ln for name in ("setup_tabs.js", "setup_overview.js", "setup_features.js", "setup_updates.js", "setup_settings.js", "setup_settings_general.js", "setup_devices.js", "setup_devices_pair.js")
              for ln in (STATIC / name).read_text(encoding="utf-8").splitlines()]
     src = " ".join(ln for ln in lines if not ln.lstrip().startswith("//"))
     assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|fetch\(", src)
@@ -984,7 +985,7 @@ def test_the_tab_script_never_uses_innerhtml_or_talks_elsewhere():
 
 
 def test_the_devices_card_says_when_a_pairing_is_claimed():
-    src = (STATIC / "setup_devices.js").read_text(encoding="utf-8")
+    src = (STATIC / "setup_devices_pair.js").read_text(encoding="utf-8")
     assert "newcomer(await readState())" in src and 'SW.t("qr_paired", { name: st.name })' in src
     assert 'startJob(boxFor("pair"), "station_pair")' in src
 
@@ -1022,7 +1023,7 @@ def test_every_tab_the_shell_lists_has_its_view():
         "nav_enterprise",
     ]
     for fn in re.findall(r"(\w+(?:Card|Tab))\(\)", block):
-        assert f"function {fn}(" in every or f"window.{fn} =" in every, fn
+        assert f"function {fn}(" in every or f"globalThis.{fn} =" in every, fn
 
 
 def test_the_klipper_hint_no_longer_promises_an_app_screen():

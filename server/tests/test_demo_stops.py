@@ -12,7 +12,7 @@ import pytest
 
 from filament_kit import __main__ as main_mod
 from filament_kit import setup_code
-from filament_kit import alerts, backup, demo, event_sink, events, reader_tokens, release, setup_helper, storage
+from filament_kit import alerts, backup, demo, event_sink, events, reader_tokens, release, helper as setup_helper, storage
 from filament_kit.bridge import printer_report, registry
 from filament_kit.bridge.connection import Manager
 from filament_kit.bridge.klipper.manager import KlipperFamily

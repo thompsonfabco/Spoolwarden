@@ -18,8 +18,11 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from filament_kit import cli, config, pairing, setup_helper, setup_page
+from filament_kit import cli, config, pairing, helper as setup_helper, setup_page
+from filament_kit import apply
+from filament_kit.cli import context
 from filament_kit.enterprise import policy
+from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
 from filament_kit.enterprise.store import break_glass, network_lkg
 from filament_kit.enterprise.store.errors import StoreUnavailable
 from filament_kit.setup_page import SetupPage
@@ -96,29 +99,29 @@ def test_rg007_the_hub_page_refuses_an_admin_path_with_the_allow_list_unknown(en
 def test_rg007_modules_apply_writes_the_last_known_network_policy(ent_on, monkeypatch, capsys):
     """An upgraded Hub has no network-lkg.xml until a policy save; the installer's `modules apply` now writes it.
     Before: nothing wrote it on apply or upgrade."""
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
-    monkeypatch.setattr(cli.apply, "plan", lambda cfg: [])
-    monkeypatch.setattr(cli.apply, "execute", lambda actions, step=None: None)
-    monkeypatch.setattr(cli.apply, "finish", lambda cfg, pairing=True: None)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, step=None: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, pairing=True: None)
     pol = policy._normalize_policy({"network": {"admin_allowlist": ["10.9.0.0/16"], "trusted_proxies": ["10.0.0.0/8"]},
                                     "toggles": {"mtls_enabled": True}})
     seen: list[dict] = []
     monkeypatch.setattr(policy, "load_policy", lambda **kw: seen.append(kw) or pol)
     assert network_lkg.read() is None
-    assert cli._run_apply(pairing=False) == 0, capsys.readouterr().err
+    assert context._run_apply(pairing=False) == 0, capsys.readouterr().err
     assert seen and seen[0].get("apply_break_glass") is False
     assert network_lkg.read() == {"mtls_enabled": True, "admin_allowlist": ["10.9.0.0/16"],
                                   "trusted_proxies": ["10.0.0.0/8"]}
 
 
 def test_rg007_modules_apply_with_the_store_down_leaves_the_file(ent_on, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
-    monkeypatch.setattr(cli.apply, "plan", lambda cfg: [])
-    monkeypatch.setattr(cli.apply, "execute", lambda actions, step=None: None)
-    monkeypatch.setattr(cli.apply, "finish", lambda cfg, pairing=True: None)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, step=None: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, pairing=True: None)
     network_lkg.write({"toggles": {}, "network": {"admin_allowlist": ["10.9.0.0/16"]}})
     _store_down(monkeypatch)
-    assert cli._run_apply(pairing=False) == 0
+    assert context._run_apply(pairing=False) == 0
     assert network_lkg.read()["admin_allowlist"] == ["10.9.0.0/16"]
     assert "not written" in capsys.readouterr().err
 
@@ -128,13 +131,13 @@ def test_rg007_modules_apply_on_a_base_install_writes_nothing(tmp_path, monkeypa
         (tmp_path / name).mkdir()
         monkeypatch.setenv(f"FK_{name.upper()}", str(tmp_path / name))
     config.save({"placement": {"box_count": 2}, "modules": {"server": True}})
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
-    monkeypatch.setattr(cli.apply, "plan", lambda cfg: [])
-    monkeypatch.setattr(cli.apply, "execute", lambda actions, step=None: None)
-    monkeypatch.setattr(cli.apply, "finish", lambda cfg, pairing=True: None)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(apply, "plan", lambda cfg: [])
+    monkeypatch.setattr(apply, "execute", lambda actions, step=None: None)
+    monkeypatch.setattr(apply, "finish", lambda cfg, pairing=True: None)
     reads: list[int] = []
     monkeypatch.setattr(policy, "load_policy", lambda **kw: reads.append(1) or {})
-    assert cli._run_apply(pairing=False) == 0
+    assert context._run_apply(pairing=False) == 0
     assert reads == [] and not (tmp_path / "etc" / "enterprise").exists()
 
 
@@ -143,9 +146,8 @@ def test_rg007_modules_apply_on_a_base_install_writes_nothing(tmp_path, monkeypa
 
 def _serve_with_store_down(monkeypatch):
     from filament_kit import __main__ as kit_main
-    from filament_kit.enterprise.auth import signin
-    monkeypatch.setattr(signin, "_spool_store_state", lambda down, reason: None)
-    monkeypatch.setitem(signin._STORE_STATE, "down", False)
+    monkeypatch.setattr(signin_fd, "_spool_store_state", lambda down, reason: None)
+    monkeypatch.setitem(signin_fd._STORE_STATE, "down", False)
     _store_down(monkeypatch)
     return kit_main.serve_options(config.load(), config.paths().etc)
 

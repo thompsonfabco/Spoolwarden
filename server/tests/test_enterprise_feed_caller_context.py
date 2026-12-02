@@ -11,9 +11,10 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, config, event_sink, events, pairing, setup_code, setup_helper, setup_page
+from filament_kit import audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper, setup_page
 from filament_kit.api import create_app
 from filament_kit.enterprise import policy, rbac, sessions, siem, users
+from filament_kit.enterprise.siem import pump as siem_pump
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store.repos import events as events_repo
 from filament_kit.spoolman import Spoolman
@@ -40,7 +41,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     enterprise_seal.fast_scrypt(monkeypatch)
-    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
+    monkeypatch.setattr(siem_pump, "_ensure_worker", lambda: None)
     setup_code.write(CODE)
     setup_helper._REPLY_EVENTS.clear()
     helper_client.set_transport(setup_helper.handle)
@@ -226,7 +227,7 @@ class _HubOverTestClient:
 
 def test_the_phone_web_app_relays_a_signed_in_users_session_so_the_feed_reads_in_their_context(spoolman_url,
                                                                                             contexts):
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
 
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()

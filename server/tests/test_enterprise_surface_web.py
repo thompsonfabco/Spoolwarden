@@ -41,7 +41,7 @@ from filament_kit.enterprise.store import break_glass
 from filament_kit.enterprise.store.errors import RestorePendingError, StoreUnavailable
 from filament_kit.enterprise.store.types import PublicPolicyRow, UserRow
 from filament_kit.web import pages as web_pages
-from filament_kit.web.intake_app import IntakeApp
+from filament_kit.web.intake import IntakeApp
 
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "server" / "filament_kit"
@@ -777,7 +777,7 @@ def test_pages_db_unavailable_renders_exact_catalogue_text():
 
 
 def test_web_static_app_js_handles_503_ent_db_unavailable():
-    src = (PKG / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    src = "".join((PKG / "web" / "static" / n).read_text(encoding="utf-8") for n in ("app-core.js", "app-offline.js"))
     assert "ent_db_unavailable" in src
     assert "ent_db_unavailable_banner" in src
     assert "ent-db-banner" in src
@@ -787,7 +787,7 @@ def test_web_surface_files_never_import_repos_or_call_write_handle():
     for rel in (
         "web/app.py",
         "web/auth.py",
-        "web/intake_app.py",
+        *[f"web/intake/{p.name}" for p in sorted((PKG / "web" / "intake").glob("*.py"))],
         "web/pages.py",
         "web_access.py",
     ):
@@ -802,9 +802,10 @@ def test_web_surface_files_never_import_repos_or_call_write_handle():
                     assert "repos" not in alias.name, f"{rel} imports repo module {alias.name}"
                     assert "psycopg" not in alias.name, f"{rel} imports psycopg"
         assert "store.get(\"web\").write" not in src, rel
-        assert ".write." not in src or rel == "web/intake_app.py", rel
-        if rel == "web/intake_app.py":
-            assert "store.get" in src and ".write." not in src, rel
+        assert ".write." not in src, rel
+        if rel == "web/intake/state.py":
+            assert "store.get" in src, rel
+        if rel.startswith("web/intake/"):
             assert "/auth/mfa/enroll" not in src, "dead /auth/* allow-list must be removed"
 
 

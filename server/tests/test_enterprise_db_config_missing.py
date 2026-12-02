@@ -136,10 +136,10 @@ def test_enterprise_off_still_refuses_but_writes_no_event(no_db_xml):
 
 def test_no_fallback_socket_or_port_is_left_in_the_openers():
     """The removed fallbacks named the other project's cluster socket and ports; none may come back."""
-    src = Path(restore.__file__).read_text(encoding="utf-8")
+    src = (Path(restore.__file__).parent / "models.py").read_text(encoding="utf-8")
     body = src[src.index("def _build_conninfo_for_role"):src.index("def _params_from_conn")]
     assert "cluster_info" not in body
-    src = Path(health.__file__).read_text(encoding="utf-8")
+    src = (Path(health.__file__).parent / "pg_checks.py").read_text(encoding="utf-8")
     body = src[src.index("def _owner_connect_kwargs"):src.index("def _open_owner_conn")]
     assert "/run/spoolwarden-db" not in body and "5433" not in body
     src = Path(admin_ops.__file__).read_text(encoding="utf-8")

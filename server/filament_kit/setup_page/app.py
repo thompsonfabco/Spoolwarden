@@ -1,0 +1,1372 @@
+"""SetupPage application, route table, and core setup handlers."""
+from __future__ import annotations
+
+import contextvars
+import ipaddress
+import logging
+import re
+import time
+
+import anyio
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.routing import Route
+
+from .. import __version__, config, demo, getting_started, helper, hostaddr, hubport, lan, languages, modules, pairing, reader_tokens, setup_code, shared_files, trusted
+from ..bridge import registry
+from ..bridge.klipper.moonraker import Moonraker, MoonrakerError, NotFound, Offline, Unauthorized
+from ..enterprise import policy, rbac, sessions
+from ..station_client import station_reach
+from .auth_gate import (
+    NEED_CODE,
+    _CLIENT,
+    _ENTERPRISE_SESSION,
+    _SETUP_CODE_GRANT,
+    _STEP_UP_KEYS,
+    _UNLOCK_CODE,
+    _db_unavailable_banner,
+    _fallback_effective_from_public,
+    _is_store_unavailable,
+    _principal_from_session_dict,
+    _public_policy,
+    _setup_code_principal,
+    _store_error_json,
+    _toggles_from_public,
+    check_admin_allowlist,
+    current_setup_code_grant,
+    is_admin_allowlist_path,
+    run_under_setup_code_grant,
+    GrantRefused,
+)
+from .manifest import manifest_route, plugin_asset_urls, plugin_hub_routes, plugin_static_routes
+from .proxy import (
+    HOME_ONLY,
+    HelperClient,
+    Refused,
+    _load_admin_allowlist,
+    allowed_hosts,
+    bad_host_text,
+    host_ok,
+    policy_read_state,
+    trusted_proxy_nets,
+)
+from .shell_html import (
+    BUILT_IN_DEVICES,
+    CHECK_GAP,
+    HEADERS,
+    KINDS,
+    MAX_BODY,
+    PRINTER_PORT,
+    _fmt_time,
+    _present,
+    _serial_hash,
+    load_static_assets,
+    qr_svg,
+    render_page_html,
+    serve_strings_asset,
+)
+
+log = logging.getLogger("filament_kit.setup_page")
+ENTRY = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_MUTATING_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
+
+
+_ORIG_STORE_REPLY_EVENTS = helper.tx.store_reply_events
+
+
+def _store_reply_events(reply):
+    fn = getattr(helper, "store_reply_events", None)
+    if fn is not None and fn is not _ORIG_STORE_REPLY_EVENTS:
+        return fn(reply)
+    return helper.tx.store_reply_events(reply)
+
+
+class SetupPage:
+    def __init__(
+        self,
+        printers=None,
+        *,
+        families=None,
+        helper=None,
+        client_factory=None,
+        hosts=None,
+        mapper=None,
+        spoolman=None,
+        camera_hub=None,
+    ):
+        self.printers = printers
+        self.mapper = mapper
+        self.spoolman, self.camera_hub = spoolman, camera_hub
+        self.history = {"exports": [], "event_undo": False, "activity": False, "report": False}
+        self.families = frozenset(families if families is not None else ({"bambu"} if printers is not None else ()))
+        if printers is None:
+            self.families = frozenset()
+        self.helper = helper or HelperClient()
+        self.client_factory = client_factory
+        self.hosts = hosts or allowed_hosts
+        self.last_check = 0.0
+        self.shared = shared_files.load()
+        self.static = load_static_assets()
+
+    # ---------- routes ----------
+    def routes(self) -> list[Route]:
+        from .. import setup_console
+        g = self.guard
+        w = lambda fn: self.guard(fn, write=True)  # noqa: E731
+        hw = lambda fn: self.guard(fn, write="helper")  # noqa: E731
+        table = [
+            ("/state", g(self.state), "GET"), ("/state", w(self.state), "POST"),
+            ("/modules/preview", g(self.preview), "GET"), ("/apply", g(self.apply_get), "GET"),
+            ("/key", hw(self.key_set), "POST"), ("/key/remove", hw(self.key_remove), "POST"),
+            ("/key/check", g(self.key_check), "POST"), ("/code/check", g(self.code_check), "POST"),
+            ("/printers", w(self.printer_add), "POST"), ("/printers/{serial}/code", w(self.printer_code), "POST"),
+            ("/printers/{serial}/test", g(self.printer_test), "POST"),
+            ("/printers/{serial}/forget", w(self.printer_forget), "POST"),
+            ("/passphrase", hw(self.passphrase), "POST"),
+            ("/local_intake_token", hw(self.local_intake_token), "POST"),
+            ("/local_intake_token/remove", hw(self.local_intake_token_remove), "POST"),
+            ("/readers", w(self.reader_add), "POST"), ("/readers/{id}/revoke", w(self.reader_revoke), "POST"),
+            ("/pair", w(self.pair), "POST"), ("/devices/{id}/revoke", w(self.device_revoke), "POST"),
+            ("/modules", hw(self.module), "POST"), ("/settings", hw(self.setting), "POST"),
+            ("/apply", hw(self.apply_start), "POST"),
+        ] + setup_console.routes(self)
+        try:
+            from ..setup_console import enterprise as enterprise_tab
+        except ImportError:
+            enterprise_tab = None
+        auth_routes = (
+            enterprise_tab.auth_routes(self)
+            if enterprise_tab is not None and hasattr(enterprise_tab, "auth_routes")
+            else []
+        )
+        from ..setup_console.history_tab import EXPORT_SETS
+        exports = {
+            p.removeprefix("/export/").removesuffix(".csv")
+            for p, _, method in table
+            if method == "GET" and p.startswith("/export/") and p.endswith(".csv")
+        }
+        if "{set}" in exports:
+            exports.remove("{set}")
+            exports.update(EXPORT_SETS)
+        self.history = {
+            "exports": sorted(exports),
+            "event_undo": any(p.startswith("/events/{") and p.endswith("/undo") and m == "POST" for p, _, m in table),
+            "activity": any(p == "/activity" and m == "GET" for p, _, m in table),
+            "report": {"/report", "/report/download"} <= {p for p, _, m in table if m == "POST"},
+        }
+        existing_keys = {("/setup/api" + p, str(m).upper()) for p, _, m in table}
+        existing_keys.add(("/setup/api/plugins/manifest", "GET"))
+        extra_plugin_routes = plugin_hub_routes(self, existing_keys=existing_keys)
+        extra_static_routes = plugin_static_routes(self)
+        return (
+            [
+                Route("/", self.page, methods=["GET"]),
+                Route("/setup", self.page, methods=["GET"]),
+                *[Route(f"/setup/{n}", self.asset, methods=["GET"]) for n in self.static],
+                Route("/setup/shared/{name}", self.shared_asset, methods=["GET"]),
+                Route("/setup/api/strings/{name}", self.strings_asset, methods=["GET"]),
+                manifest_route(self),
+                *extra_static_routes,
+            ]
+            + [Route("/setup/api" + p, fn, methods=[m]) for p, fn, m in table]
+            + extra_plugin_routes
+            + auth_routes
+        )
+
+    # ---------- access ----------
+    @staticmethod
+    def _ip(request: Request) -> str:
+        return request.client.host if request.client else ""
+
+    @classmethod
+    def _effective_client_ip(cls, request: Request, *, peer_trusted: bool = False) -> str:
+        ip = cls._ip(request)
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip
+        if getattr(addr, "ipv4_mapped", None):
+            addr = addr.ipv4_mapped
+        has_list = hasattr(getattr(request, "headers", None), "getlist")
+        xff = ",".join(request.headers.getlist("x-forwarded-for")) if has_list else ""
+        known = trusted_proxy_nets()
+        if known is None and not peer_trusted and xff:
+            return ""
+        trusted_nets = list(known or ())
+        if peer_trusted or (trusted_nets and any(addr in net for net in trusted_nets)):
+            for part in reversed(xff.split(",")):
+                cand_str = part.strip()
+                if not cand_str:
+                    return ""
+                try:
+                    cand = ipaddress.ip_address(cand_str)
+                except ValueError:
+                    return ""
+                if getattr(cand, "ipv4_mapped", None):
+                    cand = cand.ipv4_mapped
+                if not any(cand in net for net in trusted_nets):
+                    return str(cand)
+            return ""
+        headers = getattr(request, "headers", None) or {}
+        if addr.is_loopback and "x-forwarded-for" in headers and "x-spoolwarden-web-unit" not in headers:
+            from ..enterprise import forwarded
+            forwarded.note(str(addr))
+        return str(addr)
+
+    @classmethod
+    def _client_key(cls, request: Request) -> str:
+        ip = cls._effective_client_ip(request)
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip
+        if getattr(addr, "ipv4_mapped", None):
+            addr = addr.ipv4_mapped
+        return "loopback" if addr.is_loopback else ip
+
+    @classmethod
+    def _admin_ip_allowed(cls, request: Request, allowlist: list | None) -> bool:
+        if allowlist is None:
+            return False
+        if not allowlist:
+            return True
+        ip = cls._effective_client_ip(request)
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        if getattr(addr, "ipv4_mapped", None):
+            addr = addr.ipv4_mapped
+        for cidr in allowlist:
+            try:
+                if addr in ipaddress.ip_network(str(cidr).strip(), strict=False):
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    def _lan(self, request: Request) -> bool:
+        cfg = config.load()
+        nets = lan.parse_lan((cfg.get("web") or {}).get("lan") or ())
+        if "enterprise" not in modules.enabled(cfg):
+            return lan.is_lan(self._ip(request), nets)
+        problem, glass = policy_read_state()
+        if problem is not None:
+            if _is_store_unavailable(problem):
+                from ..enterprise.store.errors import StoreUnavailable
+                if isinstance(problem, StoreUnavailable) and glass:
+                    return lan.is_lan(self._effective_client_ip(request), nets)
+                raise problem
+            log.warning("setup: the Enterprise policy cannot be read; refusing as not on the home network")
+            return False
+        return lan.is_lan(self._effective_client_ip(request), nets)
+
+    def _host_ok(self, request: Request) -> bool:
+        return host_ok(request, self.hosts)
+
+    def _origin_ok(self, request: Request) -> bool:
+        origin, host = request.headers.get("origin"), request.headers.get("host", "")
+        return bool(origin) and origin == f"https://{host}"
+
+    def audit(self, request: Request, what: str) -> None:
+        log.info("setup: %s from %s", what, self._effective_client_ip(request))
+
+    async def _body(self, request: Request, *, limit: int | None = None) -> dict:
+        from .. import http_body
+        cl = request.headers.get("content-length")
+        if cl is not None:
+            try:
+                int(cl)
+            except ValueError:
+                raise Refused(400, "bad Content-Length") from None
+        cap = MAX_BODY if limit is None else int(limit)
+        try:
+            return await http_body.read_json_object(request, cap, allow_empty=True)
+        except http_body.BodyTooLarge:
+            raise Refused(413, http_body.too_large_text()) from None
+        except http_body.BadBody as e:
+            raise Refused(400, str(e)) from None
+
+    @staticmethod
+    def _capture_grant(request: Request, reply: dict) -> None:
+        if not isinstance(reply, dict):
+            return
+        request.state.setup_code_db_unavailable = bool(reply.get("db_unavailable"))
+        grant_ref = reply.get("grant_ref")
+        if isinstance(grant_ref, str) and grant_ref:
+            request.state.setup_code_grant_ref = grant_ref
+            request.state.setup_code_admin_level = bool(reply.get("admin_level", True))
+            _SETUP_CODE_GRANT.set(grant_ref)
+
+    @staticmethod
+    def _clear_grant(request: Request, grant_tok: contextvars.Token[str]) -> None:
+        request.state.setup_code_grant_ref = None
+        request.state.setup_code_admin_level = False
+        request.state.setup_code_grant_checked = None
+        request.state.setup_code_db_unavailable = False
+        _SETUP_CODE_GRANT.reset(grant_tok)
+
+    async def code_grant(self, request: Request) -> str | None:
+        state = getattr(request, "state", None)
+        if state is None or not hasattr(state, "enterprise_on"):
+            return await self._refuse_grant(request, "the request did not pass the guard")
+        if not state.enterprise_on or getattr(state, "enterprise_user", None) is not None:
+            return None
+        grant = current_setup_code_grant()
+        if grant and grant == getattr(state, "setup_code_grant_checked", None):
+            return grant
+        if not grant or grant != getattr(state, "setup_code_grant_ref", None):
+            if getattr(state, "setup_code_db_unavailable", False):
+                raise Refused(503, _db_unavailable_banner(), code="ent_db_unavailable")
+            return await self._refuse_grant(request, "no grant for this request")
+        if not getattr(state, "setup_code_admin_level", False):
+            return await self._refuse_grant(request, "the grant is not administrator-level")
+        try:
+            await anyio.to_thread.run_sync(lambda: run_under_setup_code_grant(grant, lambda tx: None, write=False))
+        except GrantRefused:
+            return await self._refuse_grant(request, "grant refused by the database")
+        state.setup_code_grant_checked = grant
+        return grant
+
+    async def code_tx(self, request: Request, fn, *, write: bool = True):
+        from ..enterprise.store.errors import PermissionDenied
+        grant = await self.code_grant(request)
+        if grant is None:
+            return await anyio.to_thread.run_sync(fn, None)
+        try:
+            return await anyio.to_thread.run_sync(lambda: run_under_setup_code_grant(grant, fn, write=write))
+        except GrantRefused:
+            return await self._refuse_grant(request, "grant refused by the database")
+        except PermissionDenied:
+            return await self._refuse_grant(request, "the database refused the change under the grant", status=403)
+
+    async def _refuse_grant(self, request: Request, reason: str, *, status: int = 401):
+        from .auth_gate import _grant_denied_text
+        ip = self._effective_client_ip(request) if getattr(request, "client", None) is not None else ""
+        log.warning("setup: setup code grant refused (%s) from %s", reason, ip)
+        scope = getattr(request, "scope", None) or {}
+        await anyio.to_thread.run_sync(
+            self._emit_grant_refused, scope.get("path", ""), getattr(request, "method", ""), ip,
+        )
+        if status == 403:
+            raise Refused(403, _grant_denied_text(), field="code")
+        raise Refused(status, NEED_CODE, field="code")
+
+    @staticmethod
+    def _emit_grant_refused(path: str, method: str, ip: str) -> None:
+        try:
+            from .. import event_sink
+            event_sink.emit(
+                "auth.denied",
+                {"type": "hub", "id": path},
+                {"method": method, "path": path, "required": "setup_code_grant", "ip": ip},
+                actor={"type": "page"},
+            )
+        except Exception:
+            pass
+
+    async def _code_ok(self, request: Request, body: dict) -> dict:
+        code = body.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise Refused(403, NEED_CODE, field="code")
+        r = await self._helper({"op": "check", "code": code, "client": self._client_key(request)})
+        self._capture_grant(request, r)
+        return r
+
+    async def _is_unlocked(
+        self,
+        request: Request,
+        *,
+        propagate_explicit_refusal: bool = False,
+        allow_explicit_in_enterprise: bool = True,
+    ) -> bool:
+        cfg = await anyio.to_thread.run_sync(config.load)
+        ent_on = "enterprise" in modules.enabled(cfg)
+        pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
+        toggles = _toggles_from_public(pub) if pub is not None else {}
+        multiuser = ent_on and bool(toggles.get("multiuser_login"))
+        if multiuser:
+            if not allow_explicit_in_enterprise:
+                return getattr(request.state, "enterprise_user", None) is not None
+            if getattr(request.state, "enterprise_user", None) is not None:
+                return True
+            if pub is None or not await anyio.to_thread.run_sync(_fallback_effective_from_public, pub, toggles):
+                return False
+            explicit = request.headers.get("x-setup-code", "")
+            if not isinstance(explicit, str) or not explicit.strip():
+                return False
+            try:
+                r = await self._helper({"op": "check", "code": explicit.strip(), "client": self._client_key(request)})
+            except Refused as e:
+                if e.status == 503 or e.extra.get("code") == "ent_db_unavailable":
+                    raise
+                if propagate_explicit_refusal and e.status in (403, 429) and e.extra.get("field") == "code":
+                    raise
+                return False
+            _UNLOCK_CODE.set(explicit.strip())
+            self._capture_grant(request, r)
+            return True
+        if not setup_code.is_set():
+            return True
+        explicit_hdr = "" if (ent_on and not allow_explicit_in_enterprise) else request.headers.get("x-setup-code", "")
+        has_explicit = isinstance(explicit_hdr, str) and bool(explicit_hdr.strip())
+        check_body: dict = {"code": explicit_hdr}
+        token = self._trusted_token(request, check_body)
+        code = check_body.get("code")
+        if not isinstance(code, str) or not code.strip():
+            return False
+        try:
+            r = await self._helper({"op": "check", "code": code.strip(), "client": self._client_key(request)})
+        except Refused as e:
+            if e.status == 503 or e.extra.get("code") == "ent_db_unavailable":
+                raise
+            if (
+                propagate_explicit_refusal
+                and has_explicit
+                and not token
+                and e.status in (403, 429)
+                and e.extra.get("field") == "code"
+            ):
+                raise
+            if e.extra.get("trust_gone"):
+                request.state.clear_trust = True
+            return False
+        _UNLOCK_CODE.set(code.strip())
+        self._capture_grant(request, r)
+        if token:
+            request.state.set_trust = token
+        return True
+
+    @staticmethod
+    def _trusted_token(request: Request, body: dict) -> str | None:
+        code = body.get("code")
+        token = request.cookies.get(trusted.COOKIE)
+        if (isinstance(code, str) and code.strip()) or not token or not trusted.TOKEN.fullmatch(token):
+            return None
+        body["code"] = trusted.PREFIX + token
+        return token
+
+    @staticmethod
+    def _set_trust(resp: Response, token: str) -> None:
+        resp.set_cookie(
+            trusted.COOKIE, token, max_age=trusted.LIFETIME, path="/setup", secure=True, httponly=True, samesite="strict",
+        )
+
+    @staticmethod
+    def _clear_trust(resp: Response) -> None:
+        resp.delete_cookie(trusted.COOKIE, path="/setup", secure=True, httponly=True, samesite="strict")
+
+    @staticmethod
+    def _verify_session(sid: str) -> dict | None:
+        if not sid:
+            return None
+        sess = sessions.validate_session(sid)
+        if sess is None:
+            return None
+        restrictions = list(sess.get("restrictions") or ())
+        role_id = str(sess.get("role") or "")
+        perms = rbac.effective_permissions(role_id) if role_id else {}
+        return {
+            "id": sess["user_id"],
+            "user_id": sess["user_id"],
+            "session_id": sess["id"],
+            "username": sess["username"],
+            "display_name": sess.get("display_name") or sess["username"],
+            "source": sess.get("source") or "local",
+            "role": role_id,
+            "role_admin_class": bool(sess.get("role_admin_class")),
+            "kind": sess.get("kind"),
+            "auth_method": sess.get("auth_method") or "local",
+            "amr": list(sess.get("amr") or ()),
+            "aal": int(sess.get("aal") or 1),
+            "phishing_resistant": bool(sess.get("phishing_resistant")),
+            "auth_time": sess.get("auth_time"),
+            "restrictions": restrictions,
+            "sealed": bool(sess.get("sealed")),
+            "active": True,
+            "mfa_enabled": bool(sess.get("mfa_enrolled")),
+            "mfa_enrolled": bool(sess.get("mfa_enrolled")),
+            "mfa_satisfied": bool(sess.get("mfa_satisfied")),
+            "must_change_password": ("change_password" in restrictions) or bool(sess.get("must_change_password")),
+            "mfa_enroll_required": ("enrol_factor" in restrictions) or bool(sess.get("mfa_enroll_required")),
+            "permissions": perms,
+            "_session": sess,
+        }
+
+    @staticmethod
+    def _step_up_check(method: str, path: str, principal) -> dict | None:
+        if principal is None or getattr(principal, "type", None) not in ("user", "service", "service_account"):
+            return None
+        perm = rbac.route_permission(method, path)
+        if perm is None:
+            return None
+        fn_key, need = perm
+        from ..enterprise.auth import signin
+        pol = policy.load_policy()
+        return signin.step_up_requirement(fn_key, need, principal, pol)
+
+    @staticmethod
+    def _rbac_allowed(user: dict | None, method: str, path: str) -> bool:
+        if user is None:
+            return False
+        perm = rbac.route_permission(method, path)
+        if perm is None:
+            return False
+        fn_key, need = perm
+        role = user.get("role")
+        if not role:
+            return False
+        return bool(rbac.allows(role, fn_key, need))
+
+    @staticmethod
+    def _emit_auth_denied(path: str, method: str, actor: dict) -> None:
+        try:
+            from .. import event_sink
+            event_sink.emit("auth.denied", {"type": "hub", "id": path}, {"method": method, "path": path}, actor=actor)
+        except Exception:
+            pass
+
+    async def _authorize_multiuser_user(
+        self,
+        request: Request,
+        user: dict,
+        principal,
+        *,
+        path: str,
+        rbac_on: bool,
+        write: bool | str,
+        is_auth_route: bool,
+        is_state_read: bool,
+        is_enterprise_get: bool,
+    ) -> JSONResponse | None:
+        _ENTERPRISE_SESSION.set(request.cookies.get(sessions.SESSION_COOKIE, "") or "")
+        restrictions = principal.restrictions if principal is not None else tuple(user.get("restrictions") or ())
+        if restrictions and not is_state_read:
+            from ..enterprise.auth import restrictions as ent_restrictions
+            if not ent_restrictions.allowed_during_restriction("hub", request.method, path, restrictions):
+                code = ent_restrictions.denial_code(restrictions)
+                if code == "must_change_password":
+                    return JSONResponse({"error": "password_change_required", "password_change_required": True}, 403)
+                if code == "mfa_enroll_required":
+                    return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, 403)
+                return JSONResponse({"error": code, code: True}, 403)
+        if not is_auth_route and not is_state_read:
+            if rbac_on:
+                if not (request.method == "POST" and path == "/setup/api/job"):
+                    if not await anyio.to_thread.run_sync(self._rbac_allowed, user, request.method, path):
+                        actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
+                        await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
+                        return JSONResponse({"error": "insufficient permission"}, 403)
+                    step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
+                    if step_up is not None:
+                        from ..enterprise.auth import signin
+                        return JSONResponse(signin.step_up_body(step_up), 403, headers={"Cache-Control": "no-store"})
+            elif path.startswith("/setup/api/"):
+                if (user.get("role") or "").strip().lower() != "administrator":
+                    actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
+                    await anyio.to_thread.run_sync(self._emit_auth_denied, path, request.method, actor)
+                    return JSONResponse({"error": "administrator role required"}, 403)
+                if not (request.method == "POST" and path == "/setup/api/job"):
+                    step_up = await anyio.to_thread.run_sync(self._step_up_check, request.method, path, principal)
+                    if step_up is not None:
+                        from ..enterprise.auth import signin
+                        return JSONResponse(signin.step_up_body(step_up), 403, headers={"Cache-Control": "no-store"})
+        if (
+            (user.get("role") or "").strip().lower() == "administrator"
+            and user.get("auth_method") == "local"
+            and (user.get("kind") or (user.get("_session") or {}).get("kind")) == "browser"
+            and not user.get("sealed")
+            and not user.get("mfa_enrolled")
+            and (is_enterprise_get or (not write and request.method in ("GET", "HEAD") and path == "/setup/api/report/download"))
+        ):
+            explicit = (request.headers.get("x-setup-code") or "").strip()
+            if explicit:
+                _UNLOCK_CODE.set(explicit)
+        return None
+
+    async def _authorize_request(
+        self,
+        request: Request,
+        *,
+        write: bool | str,
+        raw: bool,
+        body_limit: int | None = None,
+    ) -> tuple[dict, str | None, dict | None] | JSONResponse:
+        if not self._lan(request):
+            return JSONResponse({"error": HOME_ONLY}, 403)
+        if not self._host_ok(request):
+            return JSONResponse({"error": bad_host_text()}, 403)
+        cfg = await anyio.to_thread.run_sync(config.load)
+        ent_on = "enterprise" in modules.enabled(cfg)
+        request.state.enterprise_on = ent_on
+        path = request.scope["path"]
+        if ent_on and is_admin_allowlist_path(path, request.method):
+            denied = await check_admin_allowlist(self, request)
+            if denied is not None:
+                return denied
+        pub = await anyio.to_thread.run_sync(_public_policy) if ent_on else None
+        toggles = _toggles_from_public(pub) if pub is not None else {}
+        multiuser = ent_on and bool(toggles.get("multiuser_login"))
+        rbac_on = ent_on and bool(toggles.get("rbac"))
+        code_fallback = (
+            await anyio.to_thread.run_sync(_fallback_effective_from_public, pub, toggles)
+            if multiuser and pub is not None
+            else bool(toggles.get("setup_code_fallback", True))
+        )
+        user = None
+        principal = None
+        if multiuser:
+            sid = request.cookies.get(sessions.SESSION_COOKIE)
+            if sid:
+                user = await anyio.to_thread.run_sync(self._verify_session, sid)
+            request.state.enterprise_user = user
+            if user is not None:
+                principal = _principal_from_session_dict(user.get("_session") or user, user.get("permissions") or {})
+                request.state.principal = principal
+                if principal.admin_class or await anyio.to_thread.run_sync(rbac.is_admin_role, user.get("role", "")):
+                    denied = await check_admin_allowlist(self, request)
+                    if denied is not None:
+                        return denied
+        is_auth_route = path.startswith("/setup/api/auth/")
+        is_state_get = request.method == "GET" and path == "/setup/api/state"
+        is_state_read = path == "/setup/api/state" and request.method in ("GET", "POST")
+        is_enterprise_get = request.method in ("GET", "HEAD") and path.startswith("/setup/api/enterprise/")
+        if ent_on and user is None and not is_auth_route and (
+            request.method not in ("GET", "HEAD", "OPTIONS")
+            or (multiuser and not is_state_get)
+            or is_enterprise_get
+            or request.headers.get("x-setup-code", "").strip()
+            or request.cookies.get(trusted.COOKIE)
+        ):
+            denied = await check_admin_allowlist(self, request)
+            if denied is not None:
+                return denied
+        body: dict = {}
+        token: str | None = None
+        if request.method in _MUTATING_METHODS:
+            if not self._origin_ok(request):
+                return JSONResponse({"error": "bad origin"}, 403)
+            body = {"code": request.headers.get("x-setup-code", "")} if raw else await self._body(request, limit=body_limit)
+        if multiuser and user is not None:
+            denied = await self._authorize_multiuser_user(
+                request, user, principal,
+                path=path, rbac_on=rbac_on, write=write,
+                is_auth_route=is_auth_route, is_state_read=is_state_read, is_enterprise_get=is_enterprise_get,
+            )
+            if denied is not None:
+                return denied
+        elif multiuser and not is_auth_route and not is_state_get:
+            if not code_fallback:
+                return JSONResponse({"error": "login_required", "login_required": True}, 401)
+            if request.method in _MUTATING_METHODS and write:
+                if write == "helper":
+                    if not isinstance(body.get("code"), str) or not body["code"].strip():
+                        raise Refused(403, NEED_CODE, field="code")
+                else:
+                    await self._code_ok(request, body)
+            else:
+                explicit_code = request.headers.get("x-setup-code", "").strip()
+                if not explicit_code:
+                    return JSONResponse({"error": "login_required", "login_required": True}, 401)
+                r = await self._helper({"op": "check", "code": explicit_code, "client": self._client_key(request)})
+                _UNLOCK_CODE.set(explicit_code)
+                self._capture_grant(request, r)
+            if getattr(request.state, "setup_code_grant_ref", None):
+                request.state.principal = await anyio.to_thread.run_sync(
+                    _setup_code_principal, bool(getattr(request.state, "setup_code_admin_level", True))
+                )
+        else:
+            if ent_on and is_enterprise_get and not await self._is_unlocked(request, propagate_explicit_refusal=True):
+                resp = JSONResponse({"error": NEED_CODE, "field": "code"}, 401)
+                if getattr(request.state, "clear_trust", False):
+                    self._clear_trust(resp)
+                return resp
+            if request.method in _MUTATING_METHODS and write:
+                token = self._trusted_token(request, body)
+                if write == "helper":
+                    if not isinstance(body.get("code"), str) or not body["code"].strip():
+                        raise Refused(403, NEED_CODE, field="code")
+                else:
+                    await self._code_ok(request, body)
+            if ent_on and getattr(request.state, "setup_code_grant_ref", None) and request.state.principal is None:
+                request.state.principal = await anyio.to_thread.run_sync(
+                    _setup_code_principal, bool(getattr(request.state, "setup_code_admin_level", True))
+                )
+        return body, token, user
+
+    def guard(self, fn, write: bool | str = False, raw: bool = False, body_limit: int | None = None):
+        async def route(request: Request):
+            await anyio.to_thread.run_sync(trusted_proxy_nets)
+            client_tok = _CLIENT.set(self._client_key(request))
+            session_tok = _ENTERPRISE_SESSION.set("")
+            grant_tok = _SETUP_CODE_GRANT.set("")
+            unlock_tok = _UNLOCK_CODE.set("")
+            request.state.setup_code_grant_ref = None
+            request.state.setup_code_admin_level = False
+            request.state.setup_code_grant_checked = None
+            request.state.enterprise_on = False
+            request.state.enterprise_user = None
+            request.state.principal = None
+            try:
+                auth = await self._authorize_request(request, write=write, raw=raw, body_limit=body_limit)
+                if isinstance(auth, JSONResponse):
+                    return auth
+                body, token, user = auth
+                if user is not None:
+                    from .. import event_sink
+                    actor = {"type": "user", "id": user.get("username") or "", "name": user.get("display_name") or user.get("username") or ""}
+                    with event_sink.acting(actor):
+                        res = await fn(request, body)
+                else:
+                    res = await fn(request, body)
+                if isinstance(res, Response):
+                    res.headers["Cache-Control"] = "no-store"
+                    resp = res
+                else:
+                    resp = JSONResponse(res, headers={"Cache-Control": "no-store"})
+                if getattr(request.state, "clear_trust", False):
+                    self._clear_trust(resp)
+                elif getattr(request.state, "set_trust", None) or token:
+                    self._set_trust(resp, getattr(request.state, "set_trust", None) or token)
+                return resp
+            except Refused as e:
+                if e.status == 503 and e.extra.get("code") == "ent_db_unavailable":
+                    return JSONResponse(
+                        {"error": "ent_db_unavailable", "code": "ent_db_unavailable", "message": _db_unavailable_banner()},
+                        503,
+                        headers={"Cache-Control": "no-store"},
+                    )
+                resp = JSONResponse({"error": e.message, **e.extra}, e.status)
+                if e.extra.get("trust_gone"):
+                    self._clear_trust(resp)
+                return resp
+            except demo.DemoError as e:
+                return JSONResponse({"error": e.message, "code": e.code}, 409)
+            except Exception as exc:  # noqa: BLE001
+                mapped = _store_error_json(exc)
+                if mapped is not None:
+                    return mapped
+                log.exception("setup %s", request.url.path)
+                return JSONResponse({"error": "internal error (see the server log)"}, 500)
+            finally:
+                _UNLOCK_CODE.reset(unlock_tok)
+                self._clear_grant(request, grant_tok)
+                _ENTERPRISE_SESSION.reset(session_tok)
+                _CLIENT.reset(client_tok)
+        route._guarded = True
+        route._inner_fn = fn
+        route._guard_opts = (write, raw)
+        return route
+
+    async def _helper_file(self, req: dict):
+        req.setdefault("client", _CLIENT.get())
+        es = _ENTERPRISE_SESSION.get()
+        if es:
+            req.setdefault("enterprise_session", es)
+        if _UNLOCK_CODE.get() and not (isinstance(req.get("code"), str) and req["code"].strip()):
+            req["code"] = _UNLOCK_CODE.get()
+        r, fh = await anyio.to_thread.run_sync(self.helper.open_file, req)
+        await anyio.to_thread.run_sync(_store_reply_events, r)
+        if not r.get("ok") or fh is None:
+            if fh is not None:
+                fh.close()
+            extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "code") + _STEP_UP_KEYS if k in r}
+            raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
+        return r, fh
+
+    async def _helper(self, req: dict) -> dict:
+        req.setdefault("client", _CLIENT.get())
+        es = _ENTERPRISE_SESSION.get()
+        if es:
+            req.setdefault("enterprise_session", es)
+        if _UNLOCK_CODE.get() and not (isinstance(req.get("code"), str) and req["code"].strip()):
+            req["code"] = _UNLOCK_CODE.get()
+        r = await anyio.to_thread.run_sync(self.helper, req)
+        await anyio.to_thread.run_sync(_store_reply_events, r)
+        if not r.get("ok"):
+            extra = {k: r[k] for k in ("needs", "trust_gone", "tries_left", "retry_at", "field", "errors", "code") + _STEP_UP_KEYS if k in r}
+            raise Refused(int(r.get("status") or 500), str(r.get("error") or "the setup helper refused"), **extra)
+        return r
+
+    # ---------- the page ----------
+    async def page(self, request: Request):
+        import html as _html
+        try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)
+            lan_ok = self._lan(request)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return HTMLResponse(f"<!doctype html><p>{_html.escape(_db_unavailable_banner())}</p>", 503, headers=HEADERS)
+            raise
+        if not lan_ok:
+            return HTMLResponse(f"<!doctype html><p>{HOME_ONLY}.</p>", 403, headers=HEADERS)
+        if not self._host_ok(request):
+            return HTMLResponse(f"<!doctype html><p>{_html.escape(bad_host_text())}</p>", 403, headers=HEADERS)
+        cfg = config.load()
+        lang = await anyio.to_thread.run_sync(languages.language_for, request)
+        plugin_css, plugin_scripts = plugin_asset_urls()
+        return render_page_html(cfg, self.shared, lang, plugin_css=plugin_css, plugin_scripts=plugin_scripts)
+
+    async def asset(self, request: Request):
+        try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)
+            lan_ok = self._lan(request)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return Response(status_code=503)
+            raise
+        if not lan_ok:
+            return Response(status_code=403)
+        name = request.url.path.rsplit("/", 1)[-1]
+        return Response(
+            self.static[name],
+            media_type="text/javascript" if name.endswith(".js") else "text/css",
+            headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+        )
+
+    async def shared_asset(self, request: Request):
+        try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)
+            lan_ok = self._lan(request)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return Response(status_code=503)
+            raise
+        if not lan_ok:
+            return Response(status_code=403)
+        return shared_files.response(self.shared, request.path_params["name"])
+
+    async def strings_asset(self, request: Request):
+        try:
+            await anyio.to_thread.run_sync(trusted_proxy_nets)
+            lan_ok = self._lan(request)
+        except Exception as exc:  # noqa: BLE001
+            if _is_store_unavailable(exc):
+                return Response(status_code=503)
+            raise
+        if not lan_ok or not self._host_ok(request):
+            return Response(status_code=403)
+        return await serve_strings_asset(request)
+
+    # ---------- reads ----------
+    def _printer_rows(self, *, unlocked: bool = True) -> list[dict]:
+        out = []
+        for p in registry.load().values():
+            if p.family not in self.families:
+                continue
+            state = "not_configured"
+            if p.configured and self.printers is not None:
+                state = self.printers.state(p.serial)
+            row = {
+                "serial": p.serial, "name": registry.display_name(p), "model": p.model, "ip": p.ip,
+                "configured": p.configured, "state": state, "pinned": bool(p.cert_fp), "family": p.family,
+            }
+            if p.family == "bambu":
+                running = getattr(self.mapper, "running", None)
+                row["mapping"] = bool(p.configured and running is not None and running(p.serial))
+                from ..bridge import mapping as _mapping, printer_report as _report
+                row["report_why"] = _report.why((_mapping._load_status(p.serial) or {}).get("report_wanted"))
+            if p.family == "klipper":
+                row.update(host=p.host, port=p.port, api_key=bool(p.api_key), lane_data=p.lane_data)
+            row["serial_hash"] = _serial_hash(p.serial)
+            if unlocked:
+                row["redacted"] = False
+            else:
+                row["serial"] = f"locked-{len(out) + 1}"
+                row["ip"] = ""
+                if p.family == "klipper":
+                    row["host"] = ""
+                    row["port"] = None
+                row["redacted"] = True
+            out.append(row)
+        return out
+
+    def _last_backup(self) -> str | None:
+        try:
+            r = self.helper({"op": "backup_last"})
+        except Exception:  # noqa: BLE001
+            return None
+        last = r.get("last") if r.get("ok") else None
+        return last if isinstance(last, str) else None
+
+    def _state_body(self, *, unlocked: bool = True, user: dict | None = None) -> dict:
+        from .. import cli
+        cfg = config.load()
+        on = modules.enabled(cfg)
+        ent_on = "enterprise" in on
+        pub = _public_policy() if ent_on else None
+        toggles = _toggles_from_public(pub) if pub is not None else {}
+        multiuser = ent_on and bool(toggles.get("multiuser_login"))
+        rbac_on = ent_on and bool(toggles.get("rbac"))
+        pub_user = {k: v for k, v in user.items() if k != "_session"} if isinstance(user, dict) else None
+        restrictions = tuple(pub_user.get("restrictions") or ()) if pub_user is not None else ()
+        enterprise_restricted = multiuser and (
+            pub_user is None
+            or bool(restrictions)
+            or bool(pub_user.get("must_change_password"))
+            or bool(pub_user.get("mfa_enroll_required"))
+            or (not rbac_on and (pub_user.get("role") or "").strip().lower() != "administrator")
+        )
+        if enterprise_restricted:
+            unlocked = False
+        permissions = None
+        if rbac_on and pub_user is not None:
+            role_id = pub_user.get("role") or ""
+            permissions = rbac.effective_permissions(role_id) if role_id else pub_user.get("permissions")
+        printers_unlocked = unlocked
+        if enterprise_restricted:
+            readers, readers_error = [], None
+            devices = []
+            public_url = ""
+            station_url = ""
+            backup_last = None
+            printers_unlocked = False
+        else:
+            rbac_filter = multiuser and rbac_on and pub_user is not None
+            role_id = (pub_user.get("role") or "") if rbac_filter else ""
+            if not rbac_filter or rbac.allows(role_id, "devices.readers", rbac.RO):
+                try:
+                    readers, readers_error = reader_tokens.TokenStore().list(), None
+                except reader_tokens.TokenFileError as e:
+                    readers, readers_error = [], str(e)
+            else:
+                readers, readers_error = [], None
+            devices = self._device_rows(cfg) if (not rbac_filter or rbac.allows(role_id, "devices.paired", rbac.RO)) else []
+            if not rbac_filter or rbac.allows(role_id, "system.settings", rbac.RO):
+                public_url = (cfg.get("web") or {}).get("public_url") or ""
+                station_url = (cfg.get("station") or {}).get("url")
+            else:
+                public_url = ""
+                station_url = ""
+            backup_last = self._last_backup() if (not rbac_filter or rbac.allows(role_id, "system.backups", rbac.RO)) else None
+            if rbac_filter and not rbac.allows(role_id, "printers.manage", rbac.RO):
+                printers_unlocked = False
+        from ..setup_console import jobs
+        return {
+            "server_name": cfg["server_name"],
+            "address": setup_code.page_url(cfg),
+            "code_set": setup_code.is_set(),
+            "enterprise": {
+                "enabled": ent_on,
+                "login_required": multiuser and pub_user is None,
+                "rbac": rbac_on,
+                "saml_sso": bool(toggles.get("saml_sso")),
+                "oidc_sso": bool(toggles.get("oidc_sso")),
+                "ldap_sso": bool(toggles.get("ldap_sso")),
+                "admins_local_only": bool(pub.admins_local_only) if pub is not None else False,
+                "user": pub_user,
+                "permissions": permissions,
+            },
+            "enterprise_user": pub_user,
+            "appearance": {"theme": config.look(cfg)},
+            "version": __version__,
+            "mode": modules.mode_of(on),
+            "modes": [{"name": n, "modules": sorted(m), "here": "server" in m} for n, m in modules.MODES.items()],
+            "modules": [
+                {
+                    "name": n,
+                    "title": m.title,
+                    "description": m.description,
+                    "needs": modules.needs_of(n),
+                    "optional_ai": m.optional_ai,
+                    "on": n in on,
+                }
+                for n, m in modules.MODULES.items()
+            ],
+            "anthropic": {"set": False if enterprise_restricted else _present(cli.KEY_FILE), "ai_intake": "ai_intake" in on},
+            "passphrase": {"set": False if enterprise_restricted else _present(cli.WEB_PASSPHRASE), "web": "web" in on},
+            "reader_install_pending": getting_started.reader_install_pending(cfg),
+            "history": self.history,
+            "local_intake_token": {"set": _present("local_intake_token"), "on": "local_intake" in on},
+            "printers": {
+                "on": bool(self.families),
+                "bambu": "bambu" in self.families,
+                "klipper": "klipper" in self.families,
+                "list": self._printer_rows(unlocked=printers_unlocked),
+            },
+            "printers_redacted": not printers_unlocked,
+            "readers": {"list": readers, "error": readers_error},
+            "devices": devices,
+            "web": {"public_set": bool((cfg.get("web") or {}).get("public_url")), "public_url": public_url},
+            "station": {"url": station_url},
+            "apply": jobs.view(0, with_text=False),
+            "backup": {"last": backup_last},
+            "cloud_reads": {"used": 0, "limit": 0} if enterprise_restricted else {"used": cli._reads_today(), "limit": cfg["reads_per_day"]},
+        }
+
+    def _device_rows(self, cfg: dict) -> list[dict]:
+        devs = pairing.devices()
+        reach = station_reach(devs, (cfg.get("station") or {}).get("url"))
+        return [
+            {
+                "id": d["id"],
+                "name": d["name"],
+                "type": d.get("type"),
+                "paired": _fmt_time(d["paired"]),
+                "last_seen": _fmt_time(d["last_seen"]),
+                "reachable": reach.get(d["id"]),
+                "built_in": d["name"] in BUILT_IN_DEVICES,
+            }
+            for d in devs
+        ]
+
+    def _state(self, *, unlocked: bool = True, user: dict | None = None) -> dict:
+        from ..setup_console import summaries
+        out = self._state_body(unlocked=unlocked, user=user)
+        out["summaries"] = summaries.build(out, getattr(self, "overview_cache", None) and self.overview_cache.value)
+        return out
+
+    async def state(self, request: Request, body: dict):
+        unlocked = True if request.method == "POST" else await self._is_unlocked(
+            request, allow_explicit_in_enterprise=False, propagate_explicit_refusal=True
+        )
+        user = getattr(request.state, "enterprise_user", None)
+        return await anyio.to_thread.run_sync(lambda: self._state(unlocked=unlocked, user=user))
+
+    async def preview(self, request: Request, body: dict):
+        if "mode" in request.query_params:
+            from ..setup_console import modes
+            return await anyio.to_thread.run_sync(modes.preview, request.query_params["mode"])
+        name = request.query_params.get("name", "")
+        if name not in modules.MODULES:
+            raise Refused(400, "no such module")
+        cfg = await anyio.to_thread.run_sync(config.load)
+        on = modules.enabled(cfg)
+        if name == "server" and "server" in on:
+            return {
+                "name": name, "on": False, "notes": [], "after": sorted(on), "needs": [],
+                "refused": "this page is the server module's: switch it off at the server: sudo spoolwarden features off server",
+                "code": "server_module",
+            }
+        chosen, notes = modules.toggle(on, name)
+        conflict = hubport.remote_conflict(cfg) if name == "remote" and name in chosen else None
+        if conflict:
+            return {"name": name, "on": False, "notes": [], "after": sorted(on), "needs": [], "refused": conflict, "code": "remote_443"}
+        needs = [
+            {"key": k, "prompt": modules._SETTING_PROMPTS[k].rstrip(": ")}
+            for k in modules.missing_settings(chosen, cfg) if k != "station.allow"
+        ]
+        return {"name": name, "on": name in chosen, "notes": notes, "after": [n for n in modules.MODULES if n in chosen], "needs": needs, "refused": None}
+
+    async def apply_get(self, request: Request, body: dict):
+        from ..setup_console import jobs
+        return await jobs.read(self, request, body)
+
+    async def code_check(self, request: Request, body: dict):
+        code = body.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise Refused(403, NEED_CODE, field="code")
+        if code.startswith(trusted.PREFIX):
+            raise Refused(400, "type the setup code", field="code")
+        try:
+            await self._helper({"op": "check", "code": code, "client": self._client_key(request)})
+        except Refused as e:
+            e.extra.setdefault("field", "code")
+            raise
+        return {"ok": True}
+
+    async def key_set(self, request: Request, body: dict):
+        had = _present("anthropic_key")
+        await self._helper({"op": "key_set", "code": body.get("code", ""), "key": body.get("key")})
+        self.audit(request, "anthropic key replaced" if had else "anthropic key set")
+        return {"ok": True, "set": True}
+
+    async def key_remove(self, request: Request, body: dict):
+        r = await self._helper({"op": "key_remove", "code": body.get("code", "")})
+        if r.get("removed"):
+            self.audit(request, "anthropic key removed")
+        return {"ok": True, "set": False}
+
+    def _gap(self) -> None:
+        now = time.monotonic()
+        if now - self.last_check < CHECK_GAP:
+            raise Refused(429, f"wait {CHECK_GAP:.0f} s between checks")
+        self.last_check = now
+
+    async def key_check(self, request: Request, body: dict):
+        from .. import cli
+        if demo.is_on():
+            raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
+        self._gap()
+        ok, text = await anyio.to_thread.run_sync(cli.check_key, self.client_factory)
+        return {"ok": ok, "text": text}
+
+    def _manager(self, family: str = "bambu"):
+        if self.printers is None or family not in self.families:
+            raise Refused(409, f"the {'printers' if family == 'bambu' else family} module is off on this server")
+        return self.printers
+
+    def _entry(self, serial: str) -> registry.Printer:
+        p = registry.load().get(serial)
+        if p is None:
+            raise Refused(404, "no such printer")
+        self._manager(p.family)
+        return p
+
+    @staticmethod
+    def _serial(request: Request) -> str:
+        s = request.path_params["serial"]
+        if not registry.SERIAL.fullmatch(s):
+            raise Refused(404, "no such printer")
+        return s
+
+    @staticmethod
+    def _access_code(body: dict) -> str:
+        return check_access_code(body)
+
+    @staticmethod
+    def _opt_text(body: dict, key: str, limit: int = 64) -> str:
+        return opt_text(body, key, limit)
+
+    async def printer_add(self, request: Request, body: dict):
+        manager = self._manager()
+
+        def run() -> dict:
+            r = bambu_add_by_address(body, allow_replace=True)
+            manager.sync()
+            return r
+        r = await anyio.to_thread.run_sync(run)
+        self.audit(request, f"printer {r['serial']} {'replaced' if r['replaced'] else 'added'}")
+        return {"ok": True, "serial": r["serial"], **({"note": r["note"]} if r["note"] else {})}
+
+    async def printer_code(self, request: Request, body: dict):
+        serial, access = self._serial(request), self._access_code(body)
+
+        def run() -> None:
+            p = registry.load().get(serial)
+            if p is not None and p.family == "klipper":
+                raise Refused(400, "a Klipper printer has no Access Code (a Moonraker API key instead, when it wants one)")
+            manager = self._manager()
+            if p is None:
+                raise Refused(404, "no such printer")
+            registry.set_code(serial, access, replace=True)
+            manager.sync()
+        await anyio.to_thread.run_sync(run)
+        self.audit(request, f"printer {serial} access code replaced")
+        return {"ok": True}
+
+    async def printer_test(self, request: Request, body: dict):
+        from ..bridge import tlspin
+        serial = self._serial(request)
+        if demo.is_on():
+            raise Refused(409, demo.NOT_IN_DEMO, code=demo.NOT_IN_DEMO_CODE)
+        await anyio.to_thread.run_sync(self._entry, serial)
+        self._gap()
+
+        def run() -> dict:
+            p = self._entry(serial)
+            manager = self.printers
+            state = manager.state(serial) if p.configured else "not_configured"
+            if p.family == "klipper":
+                return self._moonraker_test(p, state)
+            try:
+                fp = tlspin.leaf_fp(p.ip, PRINTER_PORT)
+            except OSError as e:
+                return {"reachable": False, "state": state, "text": f"no answer from {p.ip}:{PRINTER_PORT} ({type(e).__name__}): check that it is on"}
+            cert = (
+                "matches the pinned one" if fp == p.cert_fp
+                else "not pinned yet (pinned at the first connection)" if not p.cert_fp
+                else "differs from the pinned one: if the printer was not reset, check its IP before re-adding"
+            )
+            return {"reachable": True, "state": state, "text": f"{p.ip} answers; its certificate {cert}"}
+        return await anyio.to_thread.run_sync(run)
+
+    @staticmethod
+    def _moonraker_test(p: registry.Printer, state: str) -> dict:
+        where = f"{p.host}:{p.port}"
+        try:
+            info = Moonraker(p.host, p.port, p.api_key, timeout=5.0).info()
+        except Unauthorized:
+            return {"reachable": True, "state": state, "text": f"Moonraker at {where} answers but wants an API key: set it on this printer's row"}
+        except Offline:
+            return {"reachable": False, "state": state, "text": f"no answer from Moonraker at {where}: check that the printer is on and the address"}
+        except MoonrakerError as e:
+            why = " (HTTP 404)" if isinstance(e, NotFound) else ""
+            return {"reachable": False, "state": state, "text": f"{where} answers, but not as Moonraker{why}"}
+        klippy = info.get("state") if isinstance(info, dict) else None
+        klippy = klippy if isinstance(klippy, str) and klippy.isprintable() else "unknown"
+        return {"reachable": True, "state": state, "text": f"Moonraker at {where} answers; Klipper is {klippy[:32]}"}
+
+    async def printer_forget(self, request: Request, body: dict):
+        serial = self._serial(request)
+
+        def run() -> bool:
+            self._entry(serial)
+            gone = registry.remove(serial)
+            if gone:
+                from ..bridge import auto_slot
+                auto_slot.default_store().drop_printer(serial)
+            self.printers.sync()
+            return gone
+        if not await anyio.to_thread.run_sync(run):
+            raise Refused(404, "no such printer")
+        self.audit(request, f"printer {serial} forgotten")
+        return {"ok": True}
+
+    async def passphrase(self, request: Request, body: dict):
+        had = _present("web_passphrase")
+        await self._helper({"op": "passphrase_set", "code": body.get("code", ""), "passphrase": body.get("passphrase")})
+        self.audit(request, "web passphrase replaced" if had else "web passphrase set")
+        return {"ok": True, "set": True}
+
+    async def local_intake_token(self, request: Request, body: dict):
+        had = _present("local_intake_token")
+        await self._helper({"op": "local_intake_token_set", "code": body.get("code", ""), "token": body.get("token")})
+        self.audit(request, "local reader token replaced" if had else "local reader token set")
+        return {"ok": True, "set": True}
+
+    async def local_intake_token_remove(self, request: Request, body: dict):
+        r = await self._helper({"op": "local_intake_token_remove", "code": body.get("code", "")})
+        if r.get("removed"):
+            self.audit(request, "local reader token removed")
+        return {"ok": True, "set": False}
+
+    async def reader_add(self, request: Request, body: dict):
+        name = self._opt_text(body, "name")
+
+        def run():
+            try:
+                return reader_tokens.TokenStore().issue(name or None)
+            except reader_tokens.TokenFileError as e:
+                raise Refused(409, f"{e}; nothing was changed") from None
+        tid, token = await anyio.to_thread.run_sync(run)
+        self.audit(request, f"reader token {tid} made")
+        return {
+            "ok": True, "id": tid, "name": reader_tokens._clean_name(name), "token": token,
+            "note": "Shown only this once: put it in the reader's src/secrets.h as READER_TOKEN, then build and flash (reader/README.md).",
+        }
+
+    async def reader_revoke(self, request: Request, body: dict):
+        tid = request.path_params["id"]
+        if not reader_tokens.TOKEN_ID.fullmatch(tid):
+            raise Refused(404, "no such reader token")
+
+        def run() -> bool:
+            try:
+                return reader_tokens.TokenStore().revoke(tid)
+            except reader_tokens.TokenFileError as e:
+                raise Refused(409, f"{e}; nothing was changed") from None
+        if not await anyio.to_thread.run_sync(run):
+            raise Refused(404, "no such reader token")
+        self.audit(request, f"reader token {tid} revoked")
+        return {"ok": True}
+
+    async def pair(self, request: Request, body: dict):
+        kind = body.get("kind", "phone")
+        if kind not in KINDS:
+            raise Refused(400, "kind must be phone, pc, station or home-assistant")
+        control = bool(body.get("control")) and kind == "home-assistant"
+        role = pairing.HA_CONTROL_ROLE if control else pairing.VIEWER_ROLE if kind == "home-assistant" else None
+
+        def run() -> dict:
+            try:
+                pr = pairing.issue(device_hint=KINDS[kind], role=role, scope="station" if kind == "station" else None)
+            except pairing.PairingError as e:
+                raise Refused(503, str(e)) from None
+            fp = pairing.fingerprint((config.paths().etc / "cert.pem").read_bytes())
+            return {
+                "code": pr.code, "link": pr.qr, "qr_svg": qr_svg(pr.qr) if kind == "phone" else None,
+                "fingerprint": " ".join(fp[i:i + 4] for i in range(0, len(fp), 4)),
+                "expires_in": max(0, int(pr.expires - time.time())),
+            }
+        r = await anyio.to_thread.run_sync(run)
+        self.audit(request, f"pairing started ({kind})")
+        return {"ok": True, "kind": kind, **r}
+
+    async def device_revoke(self, request: Request, body: dict):
+        did = request.path_params["id"]
+        if any(d["id"] == did and d["name"] in BUILT_IN_DEVICES for d in await anyio.to_thread.run_sync(pairing.devices)):
+            raise Refused(409, "this is one of the server's own pairings (its phone web app, or its command line) reaching its API; it pairs again when next needed, so there is nothing to unpair")
+        if not ENTRY.fullmatch(did) or not await anyio.to_thread.run_sync(pairing.revoke, did):
+            raise Refused(404, "no such paired device")
+        self.audit(request, f"paired device {did} revoked")
+        return {"ok": True}
+
+    async def module(self, request: Request, body: dict):
+        name, on = body.get("name"), body.get("on")
+        if on is False and name in modules.MODULES:
+            def notice():
+                from ..enterprise import siem
+                cfg = config.load()
+                if name in modules.enabled(cfg):
+                    after = {**cfg, "modules": {n: True for n in modules.toggle(modules.enabled(cfg), name)[0]}}
+                    siem.notice_module_change(cfg, after)
+            await anyio.to_thread.run_sync(notice)
+        r = await self._helper({"op": "module", "code": body.get("code", ""), "name": name, "on": on, "settings": body.get("settings")})
+        if r.get("changed"):
+            self.audit(request, f"module {name} switched {'on' if on else 'off'}")
+        return {"ok": True, "changed": bool(r.get("changed")), "notes": r.get("notes") or []}
+
+    async def setting(self, request: Request, body: dict):
+        key = body.get("key")
+        await self._helper({"op": "setting", "code": body.get("code", ""), "key": key, "value": body.get("value")})
+        self.audit(request, {"web.public_url": "web public address", "station.url": "station address"}.get(key, "setting") + " changed")
+        return {"ok": True}
+
+    async def apply_start(self, request: Request, body: dict):
+        await self._helper({"op": "apply", "code": body.get("code", "")})
+        self.audit(request, "modules apply started")
+        return {"ok": True}
+
+
+class AlreadySetUpError(Exception):
+    """Raised when `bambu_add_by_address(..., allow_replace=False)` hits an already configured printer."""
+
+
+def check_access_code(body: dict) -> str:
+    code = body.get("access_code")
+    code = code.strip() if isinstance(code, str) else ""
+    if not registry.ACCESS_CODE.fullmatch(code):
+        raise Refused(400, registry.BAD_ACCESS_CODE, field="access_code")
+    return code
+
+
+def opt_text(body: dict, key: str, limit: int = 64) -> str:
+    v = body.get(key)
+    if v is None:
+        return ""
+    if not isinstance(v, str) or len(v) > limit or not v.isprintable():
+        raise Refused(400, f"{key} must be text", field=key)
+    return v.strip()
+
+
+def bambu_add_by_address(body: dict, *, allow_replace: bool = True) -> dict:
+    ip = hostaddr.clean(body.get("address", body.get("ip")))
+    problem = hostaddr.form_error(ip)
+    if problem:
+        raise Refused(400, f"{problem} (on the printer: Settings > Network)", field="address")
+    access = check_access_code(body)
+    name, model = opt_text(body, "name"), opt_text(body, "model", 32)
+    typed = opt_text(body, "serial").upper()
+    _, problem, note = hostaddr.inspect(ip)
+    if problem:
+        raise Refused(400, problem, field="address")
+    try:
+        seen, why = setup_serial(ip), ""
+    except OSError as e:
+        seen, why = None, f"the printer at {ip} did not answer ({type(e).__name__})"
+        if body.get("require_certificate") is True:
+            raise Refused(400, why, field="address") from None
+    if seen and typed and seen != typed:
+        raise Refused(400, f"the printer at {ip} names itself {seen}, not {typed}: check the address", field="address")
+    serial = seen or typed
+    if not serial:
+        raise Refused(400, (why or f"the printer at {ip} did not name its serial") + "; type the serial number (on the printer: Settings > Device)", field="serial")
+    problem = registry.check_fields(serial, access)
+    if problem:
+        raise Refused(400, problem, field="serial")
+    old = registry.load().get(serial)
+    if not allow_replace and old is not None and old.configured:
+        raise AlreadySetUpError(serial)
+    registry.add_bambu(serial, name or (old.name if old else ""), model or (old.model if old else ""), ip, access)
+    return {"serial": serial, "replaced": old is not None and old.configured, "note": note}
+
+
+def setup_serial(ip: str, timeout: float = 5) -> str | None:
+    from ..bridge import tlspin
+    cn = tlspin._cn(tlspin._leaf_der(ip, PRINTER_PORT, timeout))
+    return cn if cn and registry.SERIAL.fullmatch(cn) else None
+
+
+def routes(printers=None, **kw) -> list[Route]:
+    return SetupPage(printers, **kw).routes()

@@ -302,10 +302,16 @@ const ctx = {{
   document: {{ addEventListener() {{}}, visibilityState: "visible" }},
   localStorage: {{ getItem() {{ return "c1"; }}, setItem() {{}} }},
   SW: {{ h: () => ({{}}), t: (k) => k }},
+  ALERTS_DEFAULT_LIMIT: 200, ALERTS_PAINT_INTERVAL_MS: 30000, ALERTS_POLL_INTERVAL_MS: 10000, ALERTS_ROLE_CLEAR_MS: 4000, ALERTS_SKEW_MS: 600000, DAY_MS: 86400000, WEEK_MS: 604800000,
+  api: () => Promise.resolve({{}}), ask: () => Promise.resolve(false), banner: () => ({{}}), btn: () => ({{}}), h: () => ({{}}), icon: () => ({{}}), openModal: () => ({{}}), t: (k) => k, toast: () => {{}},
   setTimeout, clearTimeout, setInterval, clearInterval, URL, URLSearchParams, Date, Map, Set, Object, Promise, Error,
 }};
 ctx.window = ctx;
-vm.runInNewContext(readFileSync({str((Path(__file__).resolve().parents[2] / "web-shared" / "alerts.js"))!r}, "utf8"), ctx);
+const alertsSrc = readFileSync({str((Path(__file__).resolve().parents[2] / "web-shared" / "alerts.js"))!r}, "utf8")
+  .replace(/^\\s*import\\s+[\\s\\S]*?from\\s+["'][^"']+["'];\\s*/gm, "")
+  .replace(/^\\s*export\\s+default\\s+[^;]+;\\s*/gm, "")
+  .replace(/^\\s*export\\s+(?=(?:const|let|var|function|async\\s+function|class)\\b)/gm, "");
+vm.runInNewContext(alertsSrc, ctx);
 let calls = 0, release;
 ctx.SW_ALERTS.start({{
   host,

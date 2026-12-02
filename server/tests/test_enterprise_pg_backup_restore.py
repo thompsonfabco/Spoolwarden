@@ -194,7 +194,7 @@ def test_dump_to_file_manifest_driven_and_version_check(pg_cluster, pg_db, pg_ro
     assert "restore_state.restore_pending" not in dm.row_counts
 
     # Remote / older client version must be refused.
-    monkeypatch.setattr(restore, "_pg_tool_major", lambda _p: dm.pg_major - 1)
+    monkeypatch.setattr(restore.pg_dump_restore, "_pg_tool_major", lambda _p: dm.pg_major - 1)
     with pytest.raises(StoreError, match="older than server major version"):
         restore.dump_to_file(tmp_path / "older.dump", conn=backup_conn)
 
@@ -219,7 +219,7 @@ def test_crash_after_every_step_leaves_store_closed_and_resume_completes(
         if step_num == crash_step:
             raise _InjectedCrash(f"crash after step {step_num}")
 
-    monkeypatch.setattr(restore, "_after_step_hook", boom)
+    monkeypatch.setattr(restore.models, "_after_step_hook", boom)
     with pytest.raises(_InjectedCrash):
         restore.run(dump_path, target_conninfo=target_ci, live_conninfo=target_ci, marker_path=marker, work_dir=wdir)
 
@@ -231,7 +231,7 @@ def test_crash_after_every_step_leaves_store_closed_and_resume_completes(
         assert not restore._has_restore_pending_row(target_ci)
 
     # A second fresh restore must refuse while marker exists.
-    monkeypatch.setattr(restore, "_after_step_hook", None)
+    monkeypatch.setattr(restore.models, "_after_step_hook", None)
     with pytest.raises(RestorePendingError):
         restore.run(dump_path, target_conninfo=target_ci, live_conninfo=target_ci, marker_path=marker, work_dir=wdir)
 
@@ -263,11 +263,11 @@ def test_abandon_after_step_2_and_step_3_restores_pre_restore_state(
         if step_num == 2:
             raise _InjectedCrash("crash after step 2")
 
-    monkeypatch.setattr(restore, "_after_step_hook", boom)
+    monkeypatch.setattr(restore.models, "_after_step_hook", boom)
     with pytest.raises(_InjectedCrash):
         restore.run(old_dump, target_conninfo=target_ci, live_conninfo=target_ci, marker_path=marker, work_dir=wdir)
 
-    monkeypatch.setattr(restore, "_after_step_hook", None)
+    monkeypatch.setattr(restore.models, "_after_step_hook", None)
     res = restore.run(None, abandon=True, target_conninfo=target_ci, live_conninfo=target_ci, marker_path=marker)
     assert res.ok is True
     assert res.mode == "abandoned"
@@ -300,7 +300,7 @@ def test_review3_4_abandon_in_disaster_mode_keeps_restore_pending_row_closed(
         if step_num == 2:
             raise _InjectedCrash("crash after step 2 in disaster mode")
 
-    monkeypatch.setattr(restore, "_after_step_hook", boom)
+    monkeypatch.setattr(restore.models, "_after_step_hook", boom)
     with pytest.raises(_InjectedCrash):
         restore.run(
             dump_path,
@@ -311,7 +311,7 @@ def test_review3_4_abandon_in_disaster_mode_keeps_restore_pending_row_closed(
             work_dir=wdir,
         )
 
-    monkeypatch.setattr(restore, "_after_step_hook", None)
+    monkeypatch.setattr(restore.models, "_after_step_hook", None)
     res = restore.run(None, abandon=True, target_conninfo=target_ci, live_conninfo=dead_live_ci, marker_path=marker)
     assert res.ok is True
     assert res.mode == "abandoned"
@@ -511,8 +511,9 @@ def kit_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "hub1")
-    monkeypatch.setattr(backup, "_emit_event", lambda *a, **k: None)
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "hub1")
+        monkeypatch.setattr(mod, "_emit_event", lambda *a, **k: None)
 
     (tmp_path / "spoolman").mkdir()
     db = sqlite3.connect(tmp_path / "spoolman" / "spoolman.db")
@@ -636,7 +637,8 @@ def test_f100_cli_restore_uses_pinned_copy_not_mutated_source(kit_env, tmp_path,
         good.write_bytes(bad.read_bytes())
         return m
 
-    monkeypatch.setattr(backup, "verify", swap_after_verify)
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "verify", swap_after_verify)
     assert backup.restore(good, yes=True, run=lambda _cmd: 0) == 0
     assert "d1" in (kit_env / "state" / "devices.json").read_text(encoding="utf-8")
 

@@ -15,7 +15,7 @@ from filament_kit.api import create_app
 from filament_kit.setup_console import voice_tab
 from filament_kit.spoolman import Spoolman
 from filament_kit.web import mcp_tools
-from filament_kit.web.intake_app import IntakeApp
+from filament_kit.web.intake import IntakeApp
 from filament_kit.web.slots import INTAKE_DEVICE, SlotError
 
 KEYS = {"station", "remote", "speech", "voice", "speaker", "speaker_range", "speed", "volume"}
@@ -209,7 +209,7 @@ class Service:
 
 
 def test_weigh_station_voice_test_goes_through_the_service(capsys, monkeypatch, station):
-    monkeypatch.setattr(cli, "_server_api", lambda: Service())
+    monkeypatch.setattr(cli.context, "_server_api", lambda: Service())
     assert cli.main(["weigh-station", "voice-test"]) == 0
     assert "Played on the Weigh Station." in capsys.readouterr().out
     assert [c[2] for c in station.calls] == ["/voice/test"]
@@ -221,36 +221,39 @@ def test_weigh_station_voice_test_goes_through_the_service(capsys, monkeypatch, 
 
 
 def test_weigh_station_voice_test_without_a_service(capsys, monkeypatch, station):
-    monkeypatch.setattr(cli, "_server_api", lambda: None)
+    monkeypatch.setattr(cli.context, "_server_api", lambda: None)
     assert cli.main(["weigh-station", "voice-test"]) == 1
     assert "not running" in capsys.readouterr().err
     assert station.calls == []
 
 
 def test_the_command_line_never_writes_voice_xml_itself(monkeypatch, station):
-    monkeypatch.setattr(cli, "_server_api", lambda: Service())
+    from filament_kit.cli import context
+    monkeypatch.setattr(context, "_server_api", lambda: Service())
     calls = []
     real = voice_state.save
     monkeypatch.setattr(voice_state, "save", lambda *a, **k: calls.append(1) or real(*a, **k))
     assert cli.main(["weigh-station", "voice-test"]) == 0
     assert calls == []                                                   # a test writes nothing
-    for name in ("cli.py", "voice_cli.py"):
-        src = (Path(cli.__file__).parent / name).read_text(encoding="utf-8")
+    root = Path(cli.__file__).resolve().parent.parent
+    for path in [*sorted((root / "cli").glob("*.py")), root / "voice_cli.py"]:
+        src = path.read_text(encoding="utf-8")
         assert "voice_state" not in src and "voice_tab" not in src and "save_voice" not in src
 
 
 def test_the_config_voice_items_read_and_save_through_the_service(monkeypatch, station):
-    monkeypatch.setattr(cli, "_server_api", lambda: Service())
-    menu = cli._ConfigMenu(config.load(), None)
+    from filament_kit.cli import config_items, config_menu, context
+    monkeypatch.setattr(context, "_server_api", lambda: Service())
+    menu = config_menu._ConfigMenu(config.load(), None)
     got = menu.voice_view()
     assert got["station"] is True and got["speaker_range"] == [0, 903]
-    assert menu.stored(cli._ITEMS["voice_speed"]) == 100
-    voice_cli.save(cli._server_api, {"speech": False, "speaker": 12, "speed": 130, "volume": 80})
+    assert menu.stored(config_items._ITEMS["voice_speed"]) == 100
+    voice_cli.save(context._server_api, {"speech": False, "speaker": 12, "speed": 130, "volume": 80})
     assert voice_state.values(config.load()) == {"speech": False, "speaker": 12, "speed": 130, "volume": 80}
     assert station.calls[-1][2] == "/voice"                              # the service handed the values on
     with pytest.raises(voice_cli.VoiceRefused, match="speed must be"):
         voice_cli.check("speed", 125, got)
     with pytest.raises(voice_cli.VoiceRefused, match="speed must be"):
-        voice_cli.save(cli._server_api, {"speed": 125})
-    monkeypatch.setattr(cli, "_server_api", lambda: None)
-    assert cli._ConfigMenu(config.load(), None).voice_view() is None     # no service: the voice items are left out
+        voice_cli.save(context._server_api, {"speed": 125})
+    monkeypatch.setattr(context, "_server_api", lambda: None)
+    assert config_menu._ConfigMenu(config.load(), None).voice_view() is None     # no service: the voice items are left out

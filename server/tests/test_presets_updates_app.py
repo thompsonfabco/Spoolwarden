@@ -87,7 +87,7 @@ def test_the_routes_need_a_token_and_the_presets_module(app, env):  # noqa: F811
 
 
 def test_the_web_unit_routes_are_in_its_token_scope():
-    from filament_kit import api
+    from filament_kit.api import middleware as api
     assert ("POST", "/api/profiles/web/updates_accept") in api.WEB_ROUTES
     assert ("POST", "/api/profiles/web/restore_deleted") in api.WEB_ROUTES
 

@@ -8,7 +8,8 @@ import re
 import subprocess
 from pathlib import Path
 
-from filament_kit import config, pairing, setup_helper
+from filament_kit import config, pairing, helper as setup_helper
+from filament_kit.helper import _jobs as helper_jobs
 
 from test_hub_page_audit import ROOT, _missing, _node, _run, _serve, hub, hub_app  # noqa: F401
 from test_setup_page import CODE
@@ -19,8 +20,8 @@ PAGE_JS = SRC / "setup_static" / "setup_flash.js"
 
 
 def _python_steps() -> list[str]:
-    """The step sentences of `reader setup` as the Python source writes them: step 1 in cli.py, steps 2 to 5 in reader_flash.setup."""
-    first = re.findall(r'job\.next\("(Finding the board)"\)', (SRC / "cli.py").read_text(encoding="utf-8"))
+    """The step sentences of `reader setup` as the Python source writes them: step 1 in cli/reader_usb.py, steps 2 to 5 in reader_flash.setup."""
+    first = re.findall(r'job\.next\("(Finding the board)"\)', (SRC / "cli" / "reader_usb.py").read_text(encoding="utf-8"))
     later = re.findall(r'\bstep\("([^"]+)"\)', (SRC / "reader_flash.py").read_text(encoding="utf-8"))
     return first + later
 
@@ -99,7 +100,7 @@ def test_flash_a_device_walk_in_a_browser_with_a_fake_board_and_a_fake_hub_job(m
                 break
         with log.open("a") as f:
             f.write(f"==> finished (exit {1 if fail else 0})\n")
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", checked=False: threading.Thread(target=job, daemon=True).start())
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", checked=False: threading.Thread(target=job, daemon=True).start())
     node = _node()
     if not node:
         _missing("AUT-5 needs Node 22 or later")

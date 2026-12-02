@@ -10,7 +10,8 @@ import hashlib
 import enterprise_seal
 import pytest
 
-from filament_kit import config, pairing, setup_code, setup_helper
+from filament_kit import config, helper as setup_helper, pairing, setup_code
+from filament_kit.helper import _access_floors, _access_subset, _auth_scim, tx as helper_tx
 from filament_kit.enterprise import policy, rbac, scheduler, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store
@@ -294,15 +295,15 @@ def test_rc2_a_delegated_administrator_hands_out_admin_class_subset_roles_never_
 
 
 def test_rc2_the_subset_check_names_the_administrator_role_only(monkeypatch):
-    monkeypatch.setattr(setup_helper, "_pg_role_is_subset", lambda *_a, **_k: True)
-    monkeypatch.setattr(setup_helper, "_pg_role_is_admin", lambda *_a, **_k: True)
+    monkeypatch.setattr(_access_subset, "_pg_role_is_subset", lambda *_a, **_k: True)
+    monkeypatch.setattr(_access_floors, "_pg_role_is_admin", lambda *_a, **_k: True)
     for op, req in (("enterprise_user_op", {"action": "create", "role": "administrator"}),
                     ("enterprise_service_account_op", {"action": "create", "role": "administrator"})):
-        got = setup_helper._enterprise_subset_violation(op, req, "deleg")
+        got = _access_subset._enterprise_subset_violation(op, req, "deleg")
         assert got and "administrator role" in got, (op, got)
     for op, req in (("enterprise_user_op", {"action": "create", "role": "logsrw"}),
                     ("enterprise_service_account_op", {"action": "create", "role": "logsrw"})):
-        assert setup_helper._enterprise_subset_violation(op, req, "deleg") is None, (op, req)
+        assert _access_subset._enterprise_subset_violation(op, req, "deleg") is None, (op, req)
 
 
 # ---------------------------------------------------------------- an active built-in administrator exists
@@ -313,9 +314,9 @@ def test_rc5_a_custom_admin_class_role_alone_keeps_the_setup_code_fallback(enter
     _logsrw()
     users.create_user("logs", "logsrw", password=OPS_PW)
     toggles = {"setup_code_fallback": True, "admins_local_only": False, "multiuser_login": True}
-    assert setup_helper._pg_setup_code_fallback_effective(toggles) is True
+    assert helper_tx._pg_setup_code_fallback_effective(toggles) is True
     users.create_user("boss", "administrator", password=ADMIN_PW)
-    assert setup_helper._pg_setup_code_fallback_effective(toggles) is policy.SETUP_CODE_FALLBACK_AFTER_ADMIN
+    assert helper_tx._pg_setup_code_fallback_effective(toggles) is policy.SETUP_CODE_FALLBACK_AFTER_ADMIN
 
 
 # ---------------------------------------------------------------- the floors of writes on other accounts and of connector approval
@@ -351,6 +352,6 @@ def test_w04_connector_approval_needs_the_admin_floor(enterprise_env):
     tok2, _ = enterprise_seal.mint_test_session(pairer, aal=2, amr=("pwd", "otp"))
     s1, s2 = web_app._approval_session_status(tok1), web_app._approval_session_status(tok2)
     assert (s1[0], s2[0]) == (True, True)
-    check = setup_helper._enterprise_approver_check
+    check = _auth_scim._enterprise_approver_check
     assert check({"user_id": pairer["id"], "token": tok1}) == {"approver": False}
     assert check({"user_id": pairer["id"], "token": tok2}) == {"approver": True}

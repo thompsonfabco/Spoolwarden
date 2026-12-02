@@ -314,7 +314,7 @@ def test_a_restored_config_xml_is_read_by_the_service():
     from filament_kit import backup
     it = backup.Item(root="etc/filament-kit", path="config.xml", kind="file", mode=0o666, owner="x", group="x")
     assert backup._policy(it) == ("root", "filament-kit", 0o640)
-    assert 'etc / "config.xml"' in _text("server/filament_kit/apply.py")
+    assert 'etc / "config.xml"' in _text("server/filament_kit/apply/executor.py")
 
 
 # ---------- the scripts ----------

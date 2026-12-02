@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from filament_kit import apply
+from filament_kit.apply import egress as apply_egress
 
 REPO = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = REPO / "tools" / "testenv_plugin"
@@ -210,7 +211,7 @@ def test_enterprise_requirements_pins_psycopg_pool_pyjwt_and_no_downgrades():
     for pkg in ("psycopg", "psycopg-pool", "pyjwt", "typing-extensions"):
         assert pkg in pins, f"{pkg} missing from enterprise-requirements.txt"
         assert pins[pkg][1], f"{pkg} has no sha256 hashes"
-    assert apply.enterprise_downgrades(reqs_path) == []
+    assert apply_egress.enterprise_downgrades(reqs_path) == []
 
 
 def test_pyproject_package_data_includes_store_assets():

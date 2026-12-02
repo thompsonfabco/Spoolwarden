@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from filament_kit.cli import cmd_reader, reader_usb
 from filament_kit import cli, config, pairing, reader_setup as rs, reader_tokens
 
 TOKEN = "A" * 20 + "b-c_d" + "9" * 18                          # the shape token_urlsafe(32) makes: 43 characters
@@ -221,10 +222,10 @@ def _secret(*answers):
 
 
 def test_setup_writes_the_file_with_a_new_token_and_prints_no_secret(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.delenv("SUDO_UID", raising=False)
     out = tmp_path / "secrets.h"
-    assert cli.cmd_reader_setup(_args(out=str(out)), ask_secret=_secret("wifi-pass", "wifi-pass")) == 0
+    assert cmd_reader.cmd_reader_setup(_args(out=str(out)), ask_secret=_secret("wifi-pass", "wifi-pass")) == 0
     text = out.read_text()
     tid, = [t["id"] for t in reader_tokens.TokenStore().list()]
     tok = text.split('READER_TOKEN = "')[1].split('"')[0]
@@ -235,38 +236,38 @@ def test_setup_writes_the_file_with_a_new_token_and_prints_no_secret(tmp_path, m
 
 
 def test_a_token_file_needs_no_root_and_makes_no_token(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     (tmp_path / "tok").write_text(TOKEN + "\n")
     (tmp_path / "key.pem").write_text(KEY)
     out = tmp_path / "secrets.h"
-    assert cli.cmd_reader_setup(_args(out=str(out), token_file=str(tmp_path / "tok"), ota_pubkey=str(tmp_path / "key.pem")),
+    assert cmd_reader.cmd_reader_setup(_args(out=str(out), token_file=str(tmp_path / "tok"), ota_pubkey=str(tmp_path / "key.pem")),
                                 ask_secret=_secret("password1", "password1")) == 0
     assert TOKEN in out.read_text() and KEY in out.read_text() and reader_tokens.TokenStore().list() == []
 
 
 def test_without_root_or_a_token_file_nothing_happens(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
-    assert cli.cmd_reader_setup(_args(out=str(tmp_path / "s.h")), ask_secret=_secret("password1", "password1")) == 3
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
+    assert cmd_reader.cmd_reader_setup(_args(out=str(tmp_path / "s.h")), ask_secret=_secret("password1", "password1")) == 3
     assert "administrator rights" in capsys.readouterr().err and not (tmp_path / "s.h").exists()
 
 
 def test_two_different_passwords_change_nothing(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    assert cli.cmd_reader_setup(_args(out=str(tmp_path / "s.h")), ask_secret=_secret("one", "two")) == 1
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    assert cmd_reader.cmd_reader_setup(_args(out=str(tmp_path / "s.h")), ask_secret=_secret("one", "two")) == 1
     assert not (tmp_path / "s.h").exists() and reader_tokens.TokenStore().list() == []
 
 
 def test_a_bad_wifi_name_is_refused_before_a_token_is_made(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
-    assert cli.cmd_reader_setup(_args(out=str(tmp_path / "s.h"), ssid="x" * 40), ask_secret=_secret("password1", "password1")) == 1
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    assert cmd_reader.cmd_reader_setup(_args(out=str(tmp_path / "s.h"), ssid="x" * 40), ask_secret=_secret("password1", "password1")) == 1
     assert reader_tokens.TokenStore().list() == []
 
 
 def test_an_unknown_printer_is_exit_2_with_the_text_and_nothing_is_made(hub, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(rs, "reader_base", lambda cfg: BASE)
     out = tmp_path / "secrets.h"
-    assert cli.cmd_reader_setup(_args(out=str(out), base=None, printer="nope"), ask_secret=_secret("password1", "password1")) == 2
+    assert cmd_reader.cmd_reader_setup(_args(out=str(out), base=None, printer="nope"), ask_secret=_secret("password1", "password1")) == 2
     assert rs.UNKNOWN_PRINTER in capsys.readouterr().err
     assert not out.exists() and reader_tokens.TokenStore().list() == []
 
@@ -274,15 +275,16 @@ def test_an_unknown_printer_is_exit_2_with_the_text_and_nothing_is_made(hub, tmp
 def test_nothing_else_said_is_the_usb_setup(monkeypatch):
     """No --source, --out or --secrets: the Printer Station on this server's USB (test_reader_flash.py)."""
     got = []
-    monkeypatch.setattr(cli, "_reader_setup_usb", lambda a, ask, ask_secret: got.append(a) or 0)
-    assert cli.cmd_reader_setup(_args()) == 0 and len(got) == 1
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
+    monkeypatch.setattr(cmd_reader, "_reader_setup_usb", lambda a, ask, ask_secret: got.append(a) or 0)
+    assert cmd_reader.cmd_reader_setup(_args()) == 0 and len(got) == 1
 
 
 def _flash_env(monkeypatch, tmp_path, rc, readers=1):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(rs, "find_pio", lambda who=None: "/usr/bin/pio")
     monkeypatch.setattr(rs, "owner", lambda: None)
-    monkeypatch.setattr(cli, "_answers_as_panel", lambda port: False)
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: False)
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")                 # no systemctl here; the stop/start has its own test
     monkeypatch.setattr(rs, "find_readers", lambda: [rs.Reader(f"/dev/ttyACM{i}", None, "JTAG") for i in range(readers)])
     calls = []
@@ -296,7 +298,7 @@ def _flash_env(monkeypatch, tmp_path, rc, readers=1):
 
 def test_a_failed_flash_removes_the_token_nobody_holds(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=1)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=lambda p: "y",
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=lambda p: "y",
                                 ask_secret=_secret("password1", "password1")) == 1
     assert calls and calls[0][0] == "/dev/ttyACM0"
     assert reader_tokens.TokenStore().list() == [] and "token was removed" in " ".join(capsys.readouterr().err.split())
@@ -304,24 +306,24 @@ def test_a_failed_flash_removes_the_token_nobody_holds(tmp_path, monkeypatch, ca
 
 def test_a_good_flash_keeps_the_token(tmp_path, monkeypatch, capsys):
     _flash_env(monkeypatch, tmp_path, rc=0)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=lambda p: "y",
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=lambda p: "y",
                                 ask_secret=_secret("password1", "password1")) == 0
     assert len(reader_tokens.TokenStore().list()) == 1 and "Flashed. The reader joins Home" in capsys.readouterr().out
 
 
 def test_two_boards_need_a_port_and_none_says_check_the_cable(tmp_path, monkeypatch, capsys):
     _flash_env(monkeypatch, tmp_path, rc=0, readers=2)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask_secret=_secret("password1", "password1")) == 2
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask_secret=_secret("password1", "password1")) == 2
     assert "Fix: name the reader's board with --port" in " ".join(capsys.readouterr().err.split())
     _flash_env(monkeypatch, tmp_path, rc=0, readers=0)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask_secret=_secret("password1", "password1")) == 1
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask_secret=_secret("password1", "password1")) == 1
     assert "data cable" in capsys.readouterr().err and reader_tokens.TokenStore().list() == []
 
 
 def test_without_platformio_it_says_how_to_add_it(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(rs, "find_pio", lambda who=None: None)
     monkeypatch.setattr(rs, "owner", lambda: rs.Owner("someone", 1000, 1000, Path("/home/someone")))
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)))) == 1
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)))) == 1
     err = capsys.readouterr().err
     joined = " ".join(err.split())
     assert "someone's account" in joined and "not with sudo" in joined
@@ -330,7 +332,7 @@ def test_without_platformio_it_says_how_to_add_it(tmp_path, monkeypatch, capsys)
 
 def test_main_routes_reader_setup(monkeypatch):
     got = {}
-    monkeypatch.setattr(cli, "cmd_reader_setup", lambda a: got.update(vars(a)) or 0)
+    monkeypatch.setattr(cli.cmd_reader, "cmd_reader_setup", lambda a: got.update(vars(a)) or 0)
     assert cli.main(["reader", "setup", "--out", "s.h", "--ssid", "Home", "--ota-pubkey", "k.pem"]) == 0
     assert got["out"] == "s.h" and got["ssid"] == "Home" and got["ota_pubkey"] == "k.pem" and got["source"] is None
 
@@ -407,13 +409,13 @@ def test_out_never_replaces_a_path_that_is_not_the_callers_file(tmp_path):
 
 @posix
 def test_setup_refuses_an_out_path_it_must_not_replace(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(rs, "owner", lambda: rs.Owner("someone", os.getuid() + 1, os.getgid(), tmp_path))
     for pad in range(40):       # the error is wrapped at 80 columns: a path of any length may split the words, so the folder's name grows
         victim = tmp_path / ("d" * pad) / "hosts"
         victim.parent.mkdir(exist_ok=True)
         victim.write_text("127.0.0.1 localhost\n")
-        assert cli.cmd_reader_setup(_args(out=str(victim)), ask_secret=_secret("password1", "password1")) == 1
+        assert cmd_reader.cmd_reader_setup(_args(out=str(victim)), ask_secret=_secret("password1", "password1")) == 1
         assert victim.read_text() == "127.0.0.1 localhost\n" and reader_tokens.TokenStore().list() == []
         err = capsys.readouterr().err
         assert "not a file of yours" in " ".join(err.split())      # on one line or two
@@ -429,24 +431,24 @@ def test_secrets_h_says_the_buzzer_trigger():
 
 @pytest.mark.parametrize("buzzer,line,said", [("high", "0", "high-triggered"), ("low", "1", "low-triggered")])
 def test_setup_writes_the_buzzer_choice_and_says_it(tmp_path, monkeypatch, capsys, buzzer, line, said):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.delenv("SUDO_UID", raising=False)
     out = tmp_path / "secrets.h"
-    assert cli.cmd_reader_setup(_args(out=str(out), buzzer=buzzer), ask_secret=_secret("password1", "password1")) == 0
+    assert cmd_reader.cmd_reader_setup(_args(out=str(out), buzzer=buzzer), ask_secret=_secret("password1", "password1")) == 0
     assert f"#define READER_BUZZER_ACTIVE_LOW {line}\n" in out.read_text()
     assert f"Buzzer: {said}" in capsys.readouterr().out
 
 
 def test_the_buzzer_option_defaults_to_high(monkeypatch):
     got = {}
-    monkeypatch.setattr(cli, "cmd_reader_setup", lambda a: got.update(vars(a)) or 0)
+    monkeypatch.setattr(cli.cmd_reader, "cmd_reader_setup", lambda a: got.update(vars(a)) or 0)
     assert cli.main(["reader", "setup", "--out", "s.h"]) == 0 and got["buzzer"] is None     # high in a build; asked over USB
     assert cli.main(["reader", "setup", "--out", "s.h", "--buzzer", "low"]) == 0 and got["buzzer"] == "low"
 
 
 def _refused(monkeypatch, tmp_path, capsys, rc=1, **kw):
     calls = _flash_env(monkeypatch, tmp_path, rc=0)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask_secret=_secret("password1", "password1"), **kw) == rc
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask_secret=_secret("password1", "password1"), **kw) == rc
     assert calls == [] and reader_tokens.TokenStore().list() == []
     return capsys.readouterr()
 
@@ -472,16 +474,16 @@ def test_a_lone_board_with_no_terminal_and_no_yes_is_not_flashed_exit_2(tmp_path
 def test_yes_writes_a_lone_board_without_asking(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=0)
     monkeypatch.setattr(cli.output, "terminal", lambda: False)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), yes=True), ask_secret=_secret("password1", "password1")) == 0
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), yes=True), ask_secret=_secret("password1", "password1")) == 0
     assert calls and "[y/N]" not in capsys.readouterr().out
 
 
 def test_a_lone_board_that_answers_as_the_panel_is_never_asked_about(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=0)
-    monkeypatch.setattr(cli, "_answers_as_panel", lambda port: True)
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: True)
     def boom(prompt):
         raise AssertionError("asked")
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=boom, ask_secret=_secret("password1", "password1")) == 1
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=boom, ask_secret=_secret("password1", "password1")) == 1
     assert calls == [] and "button panel" in capsys.readouterr().err
 
 
@@ -489,12 +491,12 @@ def test_an_explicit_port_still_asks_at_a_terminal(tmp_path, monkeypatch, capsys
     calls = _flash_env(monkeypatch, tmp_path, rc=0)
     monkeypatch.setattr(cli.output, "terminal", lambda: True)
     asked = []
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0"),
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0"),
                                 ask=lambda p: asked.append(p) or "n", ask_secret=_secret("password1", "password1")) == 5
     assert len(asked) == 1 and calls == []
     assert "Write the reader firmware to /dev/ttyACM0?" in " ".join(capsys.readouterr().out.split())
     assert reader_tokens.TokenStore().list() == []
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0"),
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0"),
                                 ask=lambda p: "y", ask_secret=_secret("password1", "password1")) == 0
     assert calls[0][0] == "/dev/ttyACM0"
 
@@ -502,20 +504,20 @@ def test_an_explicit_port_still_asks_at_a_terminal(tmp_path, monkeypatch, capsys
 def test_an_explicit_port_piped_without_yes_exits_2_with_yes_writes(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=0)
     monkeypatch.setattr(cli.output, "terminal", lambda: False)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0"),
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0"),
                                 ask_secret=_secret("password1", "password1")) == 2
     assert calls == [] and "--yes" in capsys.readouterr().err and reader_tokens.TokenStore().list() == []
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0", yes=True),
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0", yes=True),
                                 ask_secret=_secret("password1", "password1")) == 0 and calls[0][0] == "/dev/ttyACM0"
 
 
 def test_a_port_that_answers_as_the_panel_is_refused_first_exit_2(tmp_path, monkeypatch, capsys):
     """The scan checked a lone board's HELLO; a named --port gets the same check, before any question or token."""
     calls = _flash_env(monkeypatch, tmp_path, rc=0, readers=2)
-    monkeypatch.setattr(cli, "_answers_as_panel", lambda port: port == "/dev/ttyACM0")
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: port == "/dev/ttyACM0")
     def boom(prompt):
         raise AssertionError("asked")
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0", yes=True), ask=boom,
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0", yes=True), ask=boom,
                                 ask_secret=boom) == 2
     err = " ".join(capsys.readouterr().err.split())
     assert calls == [] and reader_tokens.TokenStore().list() == []
@@ -524,13 +526,13 @@ def test_a_port_that_answers_as_the_panel_is_refused_first_exit_2(tmp_path, monk
 
 def test_an_empty_port_is_an_error_exit_2(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=0)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="", yes=True), ask_secret=_secret("password1", "password1")) == 2
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="", yes=True), ask_secret=_secret("password1", "password1")) == 2
     assert calls == [] and "--port needs" in capsys.readouterr().err
 
 
 def test_a_port_written_with_dots_is_the_board_found(tmp_path, monkeypatch):
     calls = _flash_env(monkeypatch, tmp_path, rc=0, readers=2)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/../dev/ttyACM1", yes=True),
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/../dev/ttyACM1", yes=True),
                                 ask_secret=_secret("password1", "password1")) == 0 and calls[0][0] == "/dev/ttyACM1"
 
 
@@ -574,19 +576,19 @@ def fake_serial(monkeypatch):
 
 def test_the_real_probe_sees_a_panel_hello_and_closes_the_port(fake_serial):
     fake_serial.line = b"HELLO intake-panel 9 esp32c3"
-    assert cli._answers_as_panel("/dev/ttyACM0") is True
+    assert reader_usb._answers_as_panel("/dev/ttyACM0") is True
     assert fake_serial.made[0].closed
 
 
 def test_the_real_probe_says_no_to_silence_and_to_an_open_error(fake_serial):
-    assert cli._answers_as_panel("/dev/ttyACM0") is False
+    assert reader_usb._answers_as_panel("/dev/ttyACM0") is False
     fake_serial.fail = True
-    assert cli._answers_as_panel("/dev/ttyACM0") is False
+    assert reader_usb._answers_as_panel("/dev/ttyACM0") is False
 
 
 def test_the_real_probe_says_no_without_pyserial(monkeypatch):
     monkeypatch.setitem(sys.modules, "serial", None)         # import serial raises ImportError
-    assert cli._answers_as_panel("/dev/ttyACM0") is False
+    assert reader_usb._answers_as_panel("/dev/ttyACM0") is False
 
 
 def test_ctrl_c_at_the_prompt_flashes_nothing(tmp_path, monkeypatch, capsys):
@@ -600,33 +602,33 @@ def test_the_station_is_stopped_around_the_probe_and_the_flash_and_restarted_aft
     def run(cmd, check=False, timeout=None):
         log.append(cmd[1])
         return subprocess.CompletedProcess(cmd, 0)
-    real = cli._station_stopped
-    monkeypatch.setattr(cli, "_station_stopped", lambda: real(run))
+    real = reader_usb._station_stopped
+    monkeypatch.setattr(reader_usb, "_station_stopped", lambda: real(run))
     _flash_env(monkeypatch, tmp_path, rc=0)                  # makes _is_root true
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
-    monkeypatch.setattr(cli, "_answers_as_panel", lambda port: log.append("probe") or False)
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: log.append("probe") or False)
     monkeypatch.setattr(rs, "flash", lambda *a, **k: log.append("flash") or 0)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=lambda p: "y",
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=lambda p: "y",
                                 ask_secret=_secret("password1", "password1")) == 0
     assert log == ["is-active", "stop", "probe", "start", "is-active", "stop", "flash", "start"]
 
 
 def test_the_station_is_started_again_when_the_block_fails(monkeypatch):
     log = []
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     def run(cmd, check=False, timeout=None):
         log.append(cmd[1])
         return subprocess.CompletedProcess(cmd, 0)
     with pytest.raises(KeyboardInterrupt):
-        with cli._station_stopped(run):
+        with reader_usb._station_stopped(run):
             raise KeyboardInterrupt
     assert log == ["is-active", "stop", "start"]
 
 
 def _systemctl(monkeypatch, stop_rc=0, active_rc=0, stop_exc=None, active_exc=None):
     """A root run with systemd, and a fake systemctl: returns the log of its verbs."""
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     log = []
     def run(cmd, check=False, timeout=None):
@@ -645,37 +647,37 @@ def _systemctl(monkeypatch, stop_rc=0, active_rc=0, stop_exc=None, active_exc=No
 def test_a_station_that_cannot_be_stopped_refuses_the_block(monkeypatch, kw):
     run, log = _systemctl(monkeypatch, **kw)
     ran = []
-    with pytest.raises(cli._StationBusy, match="Nothing was flashed"):
-        with cli._station_stopped(run):
+    with pytest.raises(reader_usb._StationBusy, match="Nothing was flashed"):
+        with reader_usb._station_stopped(run):
             ran.append(1)
     assert ran == [] and "start" not in log[:2]
 
 
 def test_a_failed_stop_restarts_what_was_running(monkeypatch):
     run, log = _systemctl(monkeypatch, stop_rc=1)
-    with pytest.raises(cli._StationBusy):
-        with cli._station_stopped(run):
+    with pytest.raises(reader_usb._StationBusy):
+        with reader_usb._station_stopped(run):
             pass
     assert log == ["is-active", "stop", "start"]
 
 
 def test_a_service_that_is_not_loaded_is_fine_and_missing_systemctl_is_skipped(monkeypatch):
     run, log = _systemctl(monkeypatch, stop_rc=5, active_rc=3)
-    with cli._station_stopped(run):
+    with reader_usb._station_stopped(run):
         log.append("body")
     assert log == ["is-active", "stop", "body"]
     run, log = _systemctl(monkeypatch, active_exc=FileNotFoundError("systemctl"))
-    with cli._station_stopped(run):
+    with reader_usb._station_stopped(run):
         log.append("body")
     assert log == ["is-active", "body"]
 
 
 def test_without_root_it_says_the_service_is_not_stopped(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     def run(*a, **k):
         raise AssertionError("systemctl called")
-    with cli._station_stopped(run):
+    with reader_usb._station_stopped(run):
         pass
     assert "not root" in capsys.readouterr().err
 
@@ -687,7 +689,7 @@ def test_a_start_that_fails_is_reported_not_raised(monkeypatch, capsys):
         if cmd[1] == "start":
             raise subprocess.TimeoutExpired("systemctl", 60)
         return real(cmd, check, timeout)
-    with cli._station_stopped(flaky):
+    with reader_usb._station_stopped(flaky):
         pass
     assert "could not start" in capsys.readouterr().err
 
@@ -695,11 +697,11 @@ def test_a_start_that_fails_is_reported_not_raised(monkeypatch, capsys):
 def test_a_lone_board_is_not_probed_or_flashed_when_the_station_will_not_stop(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=0)
     run, log = _systemctl(monkeypatch, stop_rc=1)
-    monkeypatch.setattr(cli, "_station_stopped", lambda real=cli._station_stopped: real(run))
-    monkeypatch.setattr(cli, "_answers_as_panel", lambda port: log.append("probe"))
+    monkeypatch.setattr(reader_usb, "_station_stopped", lambda real=reader_usb._station_stopped: real(run))
+    monkeypatch.setattr(reader_usb, "_answers_as_panel", lambda port: log.append("probe"))
     def boom(prompt):
         raise AssertionError("asked")
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=boom, ask_secret=_secret("password1", "password1")) == 1
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path))), ask=boom, ask_secret=_secret("password1", "password1")) == 1
     assert "probe" not in log and calls == [] and reader_tokens.TokenStore().list() == []
     assert "could not stop" in capsys.readouterr().err
 
@@ -707,8 +709,8 @@ def test_a_lone_board_is_not_probed_or_flashed_when_the_station_will_not_stop(tm
 def test_with_a_port_a_station_that_will_not_stop_makes_no_token(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=0)
     run, log = _systemctl(monkeypatch, stop_exc=OSError("denied"))
-    monkeypatch.setattr(cli, "_station_stopped", lambda real=cli._station_stopped: real(run))
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0"),
+    monkeypatch.setattr(reader_usb, "_station_stopped", lambda real=reader_usb._station_stopped: real(run))
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM0"),
                                 ask_secret=_secret("password1", "password1")) == 1
     err = capsys.readouterr().err
     assert calls == [] and reader_tokens.TokenStore().list() == []
@@ -717,22 +719,22 @@ def test_with_a_port_a_station_that_will_not_stop_makes_no_token(tmp_path, monke
 
 def test_source_with_yes_and_several_boards_stops_and_names_port(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=0, readers=2)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), yes=True), ask_secret=_secret("password1", "password1")) == 2
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), yes=True), ask_secret=_secret("password1", "password1")) == 2
     assert "--port /dev/ttyACM0" in " ".join(capsys.readouterr().err.split()) and calls == []
 
 
 def test_source_port_that_is_no_found_board_flashes_nothing(tmp_path, monkeypatch, capsys):
     calls = _flash_env(monkeypatch, tmp_path, rc=0, readers=2)
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyUSB0", yes=True),
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyUSB0", yes=True),
                                 ask_secret=_secret("password1", "password1")) == 2
     err = " ".join(capsys.readouterr().err.split())
     assert "/dev/ttyUSB0" in err and "use one of: /dev/ttyACM0, /dev/ttyACM1." in err and calls == []
-    assert cli.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM1", yes=True),
+    assert cmd_reader.cmd_reader_setup(_args(source=str(_source(tmp_path)), port="/dev/ttyACM1", yes=True),
                                 ask_secret=_secret("password1", "password1")) == 0 and calls[0][0] == "/dev/ttyACM1"
 
 
 def test_the_buzzer_options_read_bare_buzzer_and_buzzer_with_driver_board_everywhere():
-    root = Path(cli.__file__).resolve().parents[2]
+    root = Path(cli.__file__).resolve().parents[3]
     texts = __import__("json").loads((root / "strings" / "en.json").read_text(encoding="utf-8"))
     assert texts["flash_buzzer_high"] == "Bare buzzer" and texts["flash_buzzer_older"] == "Buzzer with driver board"
     for rel in ("strings/strings.js", "server/filament_kit/shared_static/strings.js",
@@ -740,10 +742,12 @@ def test_the_buzzer_options_read_bare_buzzer_and_buzzer_with_driver_board_everyw
         text = (root / rel).read_text(encoding="utf-8")
         assert "Bare buzzer" in text and "Buzzer with driver board" in text, rel
         assert "Older 3-pin" not in text and "the build in the parts list" not in text, rel
-    for rel in ("server/filament_kit/cli.py", "server/filament_kit/reader_setup.py"):
+    for rel in (*(str(p.relative_to(root)) for p in sorted((root / "server/filament_kit/cli").rglob("*.py"))),
+                "server/filament_kit/reader_setup.py"):
         text = (root / rel).read_text(encoding="utf-8")
         assert "3-pin" not in text and "MOSFET" not in text, rel
-    assert "a [b]are buzzer" in (root / "server/filament_kit/cli.py").read_text(encoding="utf-8")
+    assert any("a [b]are buzzer" in p.read_text(encoding="utf-8")
+               for p in (root / "server/filament_kit/cli").rglob("*.py"))
 
 
 def test_default_ota_pubkey_precedence_and_home_settings(hub, tmp_path, monkeypatch):
@@ -773,7 +777,7 @@ def test_cli_reader_setup_falls_back_to_default_ota_pubkey(tmp_path, monkeypatch
     tok = tmp_path / "tok"
     tok.write_text(TOKEN + "\n", encoding="utf-8")
     monkeypatch.setattr(rs, "default_ota_pubkey", lambda: KEY)
-    assert cli.cmd_reader_setup(_args(out=str(out), token_file=str(tok)), ask_secret=_secret("password1", "password1")) == 0
+    assert cmd_reader.cmd_reader_setup(_args(out=str(out), token_file=str(tok)), ask_secret=_secret("password1", "password1")) == 0
     assert KEY in out.read_text(encoding="utf-8")
     assert "without --ota-pubkey" not in capsys.readouterr().out
 

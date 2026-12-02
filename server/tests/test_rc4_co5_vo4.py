@@ -5,6 +5,7 @@ app.js and given a small DOM, `api` and `SW`."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -77,6 +78,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 CO_HARNESS = STUBS + r"""
 %(tt)s
 %(says)s
+%(act)s
 %(undo)s
 %(co)s
 (async () => {
@@ -140,6 +142,7 @@ CO_HARNESS = STUBS + r"""
 VO_HARNESS = STUBS + r"""
 let HUB_PAGE = "https://hub.local/";
 let hubGone = false;                                          // the shell's "Cannot reach the Hub" state
+const isHubGone = () => hubGone;
 const hubBack = [], hubGroup = (g, at) => { g.hubGroup = typeof at === "function"; return g; };
 const note = (kind, text) => h("p", { "data-state": kind }, text);
 %(tt)s
@@ -229,14 +232,18 @@ const input = (sec, k) => sec.querySelector(`[data-voice=${k}]`);
 HOME_HARNESS = STUBS + r"""
 %(tt)s
 %(says)s
+%(act)s
 const id = 7, homeAns = h("p", {}), homeBtn = h("button", {}), busied = [];
 let view = { id: 7, checked_out: true, home: "Shelf A" }, changed = false;
 const applyView = (v) => { view = v; }, paintCo = () => {};
+const ctx = { setChanged: () => { changed = true; } };
+const placeEntries = () => [{ value: "Dry box 2" }, { value: "Nowhere" }];
+SW.menu = (b, items) => { b._items = items; };
 SW.busy = (b) => { busied.push(b); return true; };
 %(home)s
 (async () => {
   const out = {};
-  const as = async (answer, chosen) => { view = { id: 7, checked_out: true, home: "Shelf A" }; answers = { "spools/7": answer }; await setHome(chosen); return [homeAns.said, view.home ?? null]; };
+  const as = async (answer, chosen) => { view = { id: 7, checked_out: true, home: "Shelf A" }; answers = { "spools/7": answer }; await homeBtn._items().find((x) => x.label === chosen).run(); return [homeAns.said, view.home ?? null]; };
   out.took = await as({ view: { id: 7, checked_out: true, home: "Dry box 2" } }, "Dry box 2");   // the twin took it: the answer's home
   out.ignored = await as({ view: { id: 7, checked_out: true } }, "Dry box 2");                     // the answer carries no home
   out.noView = await as({}, "Dry box 2");
@@ -249,6 +256,7 @@ SW.busy = (b) => { busied.push(b); return true; };
 FIND_HARNESS = STUBS + r"""
 %(tt)s
 %(says)s
+%(act)s
 const draws = [], busyStates = [];
 const co = { st: { on: false }, paint() {}, draw() { draws.push("co"); }, load() {} };
 let low = false, lastQ = "", findStamp = 0, asked = false, firstLoad = null, rows = [], cut = false, page = 1, foundAt = 0, sealedOnly = true;
@@ -271,11 +279,11 @@ SW.loading = () => ({ done() {} });
 
 def _cut(text: str, start: str, end: str) -> str:
     i = text.index(start)
-    return text[i:text.index(end, i)]
+    return re.sub(r"^export ", "", text[i:text.index(end, i)], flags=re.M)
 
 
 def _app() -> str:
-    return (STATIC / "app.js").read_text(encoding="utf-8")
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(STATIC.glob("app*.js")))
 
 
 def _node(tmp_path, script):
@@ -301,18 +309,23 @@ def _parts(js: str) -> dict:
         "}\n"
     )
     return {"tt": tt_fn,
-            "says": _cut(js, "function says(e, o = {}) {", "// Data that loads for a block"),
-            "undo": _cut(js, "async function undoEvent(id) {", "function eventRow(e) {")}
+            "says": (_cut(js, "export function reauthAtIdp(e) {", "export function ssoErrorNotice()")
+                     + _cut(js, "export function offer(e, again) {", "export function put(")),
+            "act": _cut(js, "export async function act(box, label, fn, o = {}) {", "export async function fill("),
+            "undo": _cut(js, "const undoWhy = (x) => {", "function eventRow(e) {")}
 
 
 def _co(tmp_path):
     js = _app()
-    return _node(tmp_path, CO_HARNESS % {**_parts(js), "co": _cut(js, "// ----- Checked out", "// ----- Weigh Station voice")})
+    hub_js = (STATIC / "app-hub.js").read_text(encoding="utf-8")
+    co = re.sub(r"^export ", "", hub_js[hub_js.index("export const knowsCheckedOut ="):], flags=re.M)
+    return _node(tmp_path, CO_HARNESS % {**_parts(js), "co": co})
 
 
 def _vo(tmp_path):
     js = _app()
-    return _node(tmp_path, VO_HARNESS % {**_parts(js), "vo": _cut(js, "// ----- Weigh Station voice", "// ----- the language")})
+    sg_js = (STATIC / "app-settings-groups.js").read_text(encoding="utf-8")
+    return _node(tmp_path, VO_HARNESS % {**_parts(js), "vo": _cut(sg_js, "const voiceAway =", "const LANG_KEY =")})
 
 
 # ---- ---
@@ -351,22 +364,22 @@ def test_return_says_where_it_went_with_undo_and_the_hubs_refusal(tmp_path):
 
 def test_the_spool_sheet_has_the_home_line_change_home_and_return():
     js = _app()
-    sheet = _cut(js, "  function openSheet(id, opener, how = \"push\") {", "  const locsList = ")
-    assert "const out = co.st.known && !!view && !!view.checked_out;" in sheet          # only while checked out, and only with the gate
+    sheet = _cut(js, "export function openSpoolSheet(ctx, id, opener, how = \"push\") {", "// Spools tab:")
+    assert "const out = ctx.co.st.known && !!view && !!view.checked_out;" in sheet          # only while checked out, and only with the gate
     assert "homeText.textContent = homeLine(view); retBtn.textContent = returnLabel(view);" in sheet
-    assert 'body: { home: l, dry_run: false }' in sheet and 'tt("checked_out_home_now", { location: now })' in sheet
+    assert 'body: { home: e.value, dry_run: false }' in sheet and 'tt("checked_out_home_now", { location: r.view.home })' in sheet
     assert '{ label: tt("checked_out_home_title") }' in sheet                           # the menu "Home" of the storage locations
     assert "returnSpool(id, " in sheet and "body: h(\"div\", { class: \"spools__sheet\" }, sum, homeBox," in sheet
-    assert "paintCo();" in _cut(sheet, "function paintActions() {", "// Update weight")
-    tab = _cut(js, "function openTab() {", "// ---------- Presets")
+    assert "paintCo();" in _cut(sheet, "function paintActions() {", "function applyView(")
+    tab = _cut(js, "export function openTab(onPaintShell) {", "// Spoolwarden web intake app entrypoint:")
     assert "co.chip, lowBtn)" in tab and "if (co.st.on) { co.load(); return; }" in tab
-    assert "co.st.on = false; co.paint();" in _cut(tab, "function setLow(on)", "\n")      # one chip on at a time
+    assert "co.st.on = false; co.paint();" in _cut(tab, "const setLow = (on) => {", "\n")      # one chip on at a time
 
 
 def test_change_home_says_only_the_home_the_hubs_answer_gives(tmp_path):
     """The line "Home is now <location>." comes only from the answer's `view.home`; an answer without it says nothing false."""
     js = _app()
-    out = _node(tmp_path, HOME_HARNESS % {**_parts(js), "home": _cut(js, "    async function setHome(l) {", "    async function sendBack(button) {")})
+    out = _node(tmp_path, HOME_HARNESS % {**_parts(js), "home": _cut(js, "  SW.menu(homeBtn, () => placeEntries()", "\n\n  const tagText =")})
     assert out["took"] == ["Home is now Dry box 2.", "Dry box 2"]
     assert out["ignored"] == [None, None] and out["noView"] == [None, "Shelf A"]     # no line, and the home not made up
     assert out["refused"] == ["There is no such place.", "Shelf A"]                  # the Hub's refusal
@@ -376,7 +389,7 @@ def test_change_home_says_only_the_home_the_hubs_answer_gives(tmp_path):
 def test_a_search_on_its_way_does_not_replace_the_checked_out_list(tmp_path):
     """Pressing the chip makes a search answer still coming too late to draw."""
     js = _app()
-    out = _node(tmp_path, FIND_HARNESS % {**_parts(js), "find": _cut(js, "  function setCo(on) {", "  function rowButton(f, s) {")})
+    out = _node(tmp_path, FIND_HARNESS % {**_parts(js), "find": _cut(js, "  const setCo = (on) => {", "  function rowButton(f, s) {")})
     assert out["draws"] == ["co"] and out["busy"] is False
 
 
@@ -449,5 +462,5 @@ def test_the_voice_panel_is_drawn_and_marked_while_the_hub_is_away(tmp_path):
 
 
 def test_the_panel_is_in_the_settings_after_the_alerts():
-    body = _cut(_app(), "function settingsBody(wide) {", "function addToHome(opener) {")
-    assert body.index("alertsGroup(group),") < body.index("voiceGroup(group),") < body.index('SW.t("settings_this_hub")')
+    body = _cut(_app(), "function settingsBody(wide) {", "const moreBtn =")
+    assert body.index("alertsGroup(group, { addToHome, markInstall }),") < body.index("voiceGroup(group),") < body.index('SW.t("settings_this_hub")')

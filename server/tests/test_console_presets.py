@@ -11,7 +11,7 @@ from filament_kit import cli, config, modules
 from filament_kit.profiles import builds
 from filament_kit.profiles import lines as lines_mod
 
-STATIC = Path(cli.__file__).parent / "setup_static"
+STATIC = Path(cli.__file__).parent.parent / "setup_static"
 
 
 class Mgr:

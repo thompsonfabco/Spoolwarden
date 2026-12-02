@@ -24,7 +24,8 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, cli, config, event_sink, events, pairing, setup_code, setup_helper, setup_page, trusted
+from filament_kit import audit_read, cli, config, event_sink, events, helper as setup_helper, pairing, setup_code, setup_page, trusted
+from filament_kit.helper import access as helper_access, ops_certs
 from filament_kit.enterprise import acme_client, certs, policy, root_mfa, scheduler, secrets_store, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import get as get_store, render
@@ -219,9 +220,9 @@ def test_i5_backup_operations_need_the_code_even_with_an_administrator_session(r
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._access({**req, "enterprise_session": tok, "client": "loopback"})
+        helper_access._access({**req, "enterprise_session": tok, "client": "loopback"})
     assert e.value.status == 403 and e.value.extra.get("field") == "code"
-    assert setup_helper._access({**req, "enterprise_session": tok, "code": CODE, "client": "loopback"}) is None
+    assert helper_access._access({**req, "enterprise_session": tok, "code": CODE, "client": "loopback"}) is None
 
 
 # ---------------------------------------------------------------- F-006 and I4
@@ -235,7 +236,7 @@ def test_f006_setup_code_alone_is_refused_once_an_administrator_exists(op):
     _multiuser(mfa_enabled=True, mfa_require_admins=True)
     assert policy.get_toggles()["setup_code_fallback"] is True     # the policy default did not change
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._access({"op": op, "code": CODE, "client": "10.0.0.9"})
+        helper_access._access({"op": op, "code": CODE, "client": "10.0.0.9"})
     assert e.value.status == 401
 
 
@@ -253,24 +254,24 @@ def test_f006_page_get_with_only_the_setup_code_answers_401():
 def test_f006_break_glass_is_the_root_command_line_and_every_use_is_a_bad_event(monkeypatch, emitted):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     # as root the command line writes its events through the helper role (the only writer of the command-line actor)
     monkeypatch.setattr(events.PgEventStore, "_open_write", staticmethod(lambda st: get_store("helper").write.helper()))
     assert cli._main(["enterprise", "setup-code-fallback", "on", "--yes"]) == 0
     assert ("enterprise.setup_code_fallback", {"state": "on"}) in _stored_events()
-    assert setup_helper._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"}) is None
+    assert helper_access._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"}) is None
     used = [d for k, d in _stored_events() if k == "auth.setup_code_used"]
     assert used and used[-1]["op"] == "enterprise_policy_set" and used[-1]["ip"] == "10.0.0.9"
     from filament_kit import event_kinds
     assert event_kinds.get("auth.setup_code_used").severity == "bad"
     assert cli._main(["enterprise", "setup-code-fallback", "off"]) == 0
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"})
+        helper_access._access({"op": "enterprise_policy_set", "code": CODE, "client": "10.0.0.9"})
     assert e.value.status == 401
 
 
 def test_f006_the_command_line_switch_needs_root(monkeypatch):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli._main(["enterprise", "setup-code-fallback", "on", "--yes"]) != 0
     assert policy.setup_code_fallback_break_glass() is None
 
@@ -283,7 +284,7 @@ def test_f006_trusted_computer_token_is_refused_under_multiuser_login():
     assert got is not None
     _multiuser()
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._access({"op": "check", "code": trusted.PREFIX + got[1], "client": "10.0.0.9"})
+        helper_access._access({"op": "check", "code": trusted.PREFIX + got[1], "client": "10.0.0.9"})
     assert e.value.status == 401 and e.value.extra.get("trust_gone") is True
 
 
@@ -297,7 +298,7 @@ def test_f006_setup_code_never_gets_around_a_local_second_factor(monkeypatch):
     for req in ({"op": "enterprise_mfa_reset", "user_id": boss["id"]},
                 {"op": "enterprise_user_op", "action": "set_password", "user_id": boss["id"]}):
         with pytest.raises(setup_helper.Refused) as e:
-            setup_helper._access({**req, "code": CODE, "client": "10.0.0.9"})
+            helper_access._access({**req, "code": CODE, "client": "10.0.0.9"})
         assert e.value.status == 403
 
 
@@ -436,7 +437,7 @@ def test_f035_acme_install_takes_only_a_cert_for_roots_pending_key(emitted):
     assert r.get("ok") is True, r
     csr = x509.load_pem_x509_csr(r["csr"].encode("ascii"))
     if hasattr(__import__("os"), "geteuid"):
-        assert setup_helper._acme_key_path().stat().st_mode & 0o077 == 0
+        assert ops_certs._acme_key_path().stat().st_mode & 0o077 == 0
     # a name the policy does not list
     bad = setup_helper.handle({"op": "acme_install", "cert": _leaf(csr.public_key(), ["evil.example.test"], ca_key,
                                                                   ca_cert)})
@@ -531,7 +532,7 @@ def test_a1_a_demo_marker_planted_mid_request_moves_no_trust_read():
 
 def test_a5_the_break_glass_switch_ignores_a_demo_marker(monkeypatch):
     from filament_kit import demo
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     policy.set_setup_code_fallback_break_glass(True)
     marker = demo.folder() / demo.MARKER
     marker.parent.mkdir(parents=True, exist_ok=True)
@@ -545,7 +546,7 @@ def test_a2_seal_ends_with_revoke_all_sessions(monkeypatch):
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli._main(["enterprise", "revoke-all-sessions", "--yes"]) == 0
     assert not _is_sealed(tok)
     r = setup_helper.handle({"op": "enterprise_get", "enterprise_session": tok, "client": "loopback"})
@@ -647,10 +648,10 @@ def test_a4_no_op_takes_the_code_alone_with_the_fallback_off(req):
     _multiuser()
     assert policy.setup_code_fallback_effective() is False
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._access({**req, "code": CODE, "client": "10.0.0.9"})
+        helper_access._access({**req, "code": CODE, "client": "10.0.0.9"})
     assert e.value.status == 401
     tok = _sealed("boss", ADMIN_PW)       # an administrator's session and the code still do it
-    assert setup_helper._access({**req, "code": CODE, "enterprise_session": tok, "client": "10.0.0.9"}) is None
+    assert helper_access._access({**req, "code": CODE, "enterprise_session": tok, "client": "10.0.0.9"}) is None
 
 
 def test_a7_restore_job_needs_the_code_even_with_an_administrator_session():
@@ -658,7 +659,7 @@ def test_a7_restore_job_needs_the_code_even_with_an_administrator_session():
     _multiuser()
     tok = _sealed("boss", ADMIN_PW)
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "client": "loopback"})
+        helper_access._access({"op": "job", "name": "restore", "enterprise_session": tok, "client": "loopback"})
     assert e.value.extra.get("field") == "code"
 
 
@@ -673,11 +674,11 @@ def test_rf002_a_restore_job_needs_the_administrator_role_not_only_backups_rw():
     _multiuser()
     tok = _sealed("ops", "Kx9-quartz-meadow-2026")
     with pytest.raises(setup_helper.Refused) as e:
-        setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE,
+        helper_access._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE,
                               "client": "loopback"})
     assert e.value.status == 403
     # a backup the same role may still take
-    assert setup_helper._access({"op": "job", "name": "backup", "enterprise_session": tok, "code": CODE,
+    assert helper_access._access({"op": "job", "name": "backup", "enterprise_session": tok, "code": CODE,
                                  "client": "loopback"}) is None
 
 
@@ -725,7 +726,7 @@ def test_a6b_the_command_line_rotation_keeps_the_acme_account_key_for_the_next_r
     k1 = acme_client.ensure_account_key()
     users.set_secret("ldap_bind_pw", "bind-secret")
     before = _acme_key_enc()
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli._main(["enterprise", "rotate-master-key", "--yes"]) == 0
     assert _acme_key_enc() != before
     assert users.get_secret("ldap_bind_pw") == "bind-secret"
@@ -837,10 +838,10 @@ def test_n2_code_use_survives_a_read_only_state_folder_in_the_helper(monkeypatch
 
     page = setup_page.SetupPage(helper=read_only_helper, hosts=lambda: {HOST})
     c = TestClient(Starlette(routes=page.routes()), client=("127.0.0.1", 1234), base_url=BASE)
-    with caplog.at_level(logging.WARNING, logger="filament_kit.setup_helper"):
+    with caplog.at_level(logging.WARNING, logger="filament_kit.helper.security"):
         r = c.get("/setup/api/enterprise/sessions", headers={"X-Setup-Code": CODE})
     assert r.status_code == 200, r.text
-    journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("filament_kit.setup_helper")]
+    journal = [rec.getMessage() for rec in caplog.records if rec.name.startswith("filament_kit.helper.security")]
     assert any("event auth.setup_code_used" in m and "op=check" in m for m in journal), journal
     evs = events.read(since=0, limit=events.LIMIT_MAX, audit=audit_read.decide({"role": "administrator"}))["events"]
     stored = [e for e in evs if e["kind"] == "auth.setup_code_used"]

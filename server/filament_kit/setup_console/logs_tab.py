@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import anyio
 
-from .. import config, setup_helper
+from .. import config, helper
 
 
 def routes(page) -> list[tuple]:
     async def units(request, body):
-        return {"units": await anyio.to_thread.run_sync(lambda: setup_helper.journal_units(config.load()))}
+        return {"units": await anyio.to_thread.run_sync(lambda: helper.journal_units(config.load()))}
 
     async def read(request, body):
         r = await page._helper({"op": "journal", "code": body.get("code", ""), "unit": body.get("unit"),

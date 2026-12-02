@@ -29,7 +29,7 @@ def en() -> dict:
 
 
 def stub(text: str, key: str) -> str:
-    m = re.search(rf'^\s*{key}: "((?:[^"\\]|\\.)*)",?$', text, re.M)
+    m = re.search(rf'(?:^|,)\s*{key}: "((?:[^"\\]|\\.)*)"', text, re.M)
     assert m, key
     return m.group(1)
 
@@ -50,8 +50,8 @@ def test_the_restore_confirm_says_the_tag_reader_and_the_password_sentences():
 # ---- MEDIUM 6: Label Reader Trust asks first, shows the old and the new fingerprint, in the design's words (D4)
 
 def test_trust_asks_first_and_shows_both_fingerprints():
-    src = js("setup_settings.js")
-    test = between(src, "async function testReader(", "\n// the reader that runs on this machine")
+    src = js("setup_settings_general.js")
+    test = between(src, "async function testReader(", "\nfunction readerInstall(")
     run = between(test, 'action: "trust-reader-cert"', "      return;\n")
     ask, trust = run.index("await SW.ask("), run.index("runRemoteTest(true)")
     assert ask < trust and "if (!yes) return;" in run[ask:trust]
@@ -63,7 +63,7 @@ def test_trust_asks_first_and_shows_both_fingerprints():
 
 
 def test_trust_texts_are_the_designs():
-    src = js("setup_settings.js")
+    src = js("setup_settings_general.js")
     assert stub(src, "settings_reader_cert_changed") == "The Label Reader's certificate changed."
     assert stub(src, "settings_reader_trust") == "Trust the new certificate"
     assert stub(src, "settings_reader_trust_title") == "Trust the new certificate of the Label Reader?"
@@ -73,7 +73,7 @@ def test_trust_texts_are_the_designs():
 
 
 def test_trust_moves_the_focus_to_test_afterwards():
-    run = between(js("setup_settings.js"), 'action: "trust-reader-cert"', "      return;\n")
+    run = between(js("setup_settings_general.js"), 'action: "trust-reader-cert"', "      return;\n")
     assert run.index("await runRemoteTest(true)") < run.index("again.focus()")
     assert '[data-action="test-reader"]' in run
 
@@ -88,7 +88,7 @@ def test_a_lock_redraw_keeps_the_live_views():
     assert "if (keep && v.live) keep.set(serial, v.live);" in stop
     assert "else if (v.live && typeof v.live.stop === \"function\") v.live.stop();" in stop
     region = between(src, "function detailRegion(", "const back = ")
-    assert "(keptLives && keptLives.get(p.serial)) || window.printerLive(p)" in region
+    assert "(keptLives && keptLives.get(p.serial)) || globalThis.printerLive(p)" in region
     draw = between(src, "function drawList(body, keepLive = false)", "\nfunction drawListNow(")
     assert "keptLives = keepLive ? new Map() : null;" in draw and "l.stop()" in draw      # a printer that went away stops
     assert "stopRowLives(keptLives);" in between(src, "function drawListNow(", "rowViews = new Map();")
@@ -97,7 +97,7 @@ def test_a_lock_redraw_keeps_the_live_views():
 # ---- MEDIUM 11: a spool's events, the newest ten, newest first, in the Hub's words (the design, Hub page, D1)
 
 def test_a_spools_events_are_the_newest_ten_newest_first_in_the_hubs_words():
-    src = js("setup_spools.js")
+    src = js("setup_spools_detail.js")
     ev = between(src, "view.events = async (again) => {", "\n  };")
     assert "&newest=10`" in ev and "limit=10" not in ev
     assert ".slice(-10).reverse()" in ev
@@ -165,7 +165,7 @@ def test_getting_started_keeps_the_focus_and_announces_after_hide_show_and_keep(
 # ---- the catalog Remove texts are the Hub page's and the command line's
 
 def test_catalog_remove_texts_match_the_command_line():
-    src = js("setup_settings.js")
+    src = js("setup_settings_general.js")
     assert stub(src, "settings_catalog_remove_title") == "Remove {brand} {name} from your own entries?"
     assert stub(src, "settings_catalog_remove_body") == "Slicer presets are rebuilt."
 
@@ -173,8 +173,8 @@ def test_catalog_remove_texts_match_the_command_line():
 # ---- LOW one-liners
 
 def test_after_remove_the_focus_goes_to_the_remove_in_its_place():
-    src = js("setup_settings.js")
-    rm = between(src, 'action: "remove-local-entry"', "body.replaceChildren(tbl);")
+    src = js("setup_settings_system.js")
+    rm = between(src, 'action: "remove-local-entry"', "\n  };")
     assert rm.index("await loadList();") < rm.index("(left[Math.min(at, left.length - 1)] || closeBtn).focus();")
 
 
@@ -196,18 +196,18 @@ def test_logs_activity_has_one_page_menu():
     logs = js("setup_logs.js")
     more = between(logs, "const actMore = ", "const actHead = ")
     assert 'SW.t("common_page_actions")' in more and "actMore.dataset.pageMenu" in more
-    assert "hubWebMenuItem()" in more and "common_more_actions_for" not in more
+    assert "hubWebMenuItemHook()" in more and "common_more_actions_for" not in more
     head = between(js("setup.js"), "function pageHead(meta, actions) {", "\n}")
     assert '!(actions && actions.querySelector("[data-page-menu]"))' in head
 
 
 def test_the_port_dialog_focuses_its_field():
-    dlg = between(js("setup_settings.js"), "function openPortDialog(", "\nfunction groupNetwork(")
+    dlg = between(js("setup_settings_system.js"), "function openPortDialog(", "\nfunction remoteBlock(")
     assert 'kind: "entry"' in dlg and 'kind: "confirm"' not in dlg
 
 
 def test_density_and_speed_get_a_decimal_keypad():
-    src = js("setup_settings.js")
+    src = js("setup_settings_system.js")
     for name in ("density", "max_volumetric_speed"):
         line = next(x for x in src.splitlines() if f'name: "{name}", type: "number"' in x)
         assert "decimal: true" in line, name

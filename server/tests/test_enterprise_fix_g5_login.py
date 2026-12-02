@@ -12,7 +12,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import api, cli, config, pairing, setup_helper, setup_page
+from filament_kit import api, cli, config, pairing, helper as setup_helper, setup_page
 from filament_kit.enterprise import ldap_auth, login_gate, mfa, policy, root_mfa, secrets_store, sessions, users
 from filament_kit.enterprise.auth import helper_client, password_hash, pending as auth_pending, signin
 from filament_kit.enterprise.auth.types import ClientContext
@@ -539,13 +539,14 @@ def test_f039_admin_is_delayed_not_locked():
 
 
 def test_f039_backoff_grows_and_is_capped():
+    from filament_kit.enterprise.auth.signin import lockout as signin_lockout
     base = signin.ADMIN_BACKOFF_BASE_S
-    assert signin._admin_delay_seconds(4, 5) == 0
-    assert signin._admin_delay_seconds(5, 5) == 0                    # up to lock_max tries: no delay
-    assert signin._admin_delay_seconds(6, 5) == base
-    assert signin._admin_delay_seconds(7, 5) == 2 * base             # and it doubles with every further failure
-    assert signin._admin_delay_seconds(8, 5) == 4 * base
-    assert signin._admin_delay_seconds(60, 5) == signin.ADMIN_BACKOFF_CAP_S
+    assert signin_lockout._admin_delay_seconds(4, 5) == 0
+    assert signin_lockout._admin_delay_seconds(5, 5) == 0                    # up to lock_max tries: no delay
+    assert signin_lockout._admin_delay_seconds(6, 5) == base
+    assert signin_lockout._admin_delay_seconds(7, 5) == 2 * base             # and it doubles with every further failure
+    assert signin_lockout._admin_delay_seconds(8, 5) == 4 * base
+    assert signin_lockout._admin_delay_seconds(60, 5) == signin.ADMIN_BACKOFF_CAP_S
 
 
 # ---------------------------------------------------------------------------
@@ -610,7 +611,7 @@ def test_f047_console_issue_and_enrol(monkeypatch):
 
 def test_f047_root_cli_issues_a_code_for_the_create_admin_flow(monkeypatch, capsys):
     """The command-line path: create-admin, then mfa-enrol-code gives a code the enrolment accepts."""
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     boss = users.create_user("chief", "administrator", password="Tq7-zebra-lantern-93")
     capsys.readouterr()
     assert cli.main(["enterprise", "mfa-enrol-code", "chief"]) == 0
@@ -809,7 +810,8 @@ def _guesses_per_day(admin: bool) -> int:
         fails.append(float(t))
         tries += 1
         if admin:
-            wait_until = t + signin._admin_delay_seconds(len(fails), lock_max)
+            from filament_kit.enterprise.auth.signin import lockout as signin_lockout
+            wait_until = t + signin_lockout._admin_delay_seconds(len(fails), lock_max)
     return tries
 
 
@@ -911,8 +913,9 @@ def test_q2_slow_attacker_cannot_keep_the_admin_out_from_another_network(monkeyp
 
     admin = users.create_user("chief2", "administrator", password="Tq7-zebra-lantern-94")
     pol = _toggles()
+    from filament_kit.enterprise.users import roles_binding as users_roles_binding
     clock = _Clock()
-    monkeypatch.setattr(users, "time", clock)
+    monkeypatch.setattr(users_roles_binding, "time", clock)
     per_client = "client" in inspect.signature(users.reserve_attempt).parameters
 
     def reserve(client):

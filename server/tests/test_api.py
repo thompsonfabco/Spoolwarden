@@ -8,6 +8,7 @@ from filament_kit import config, inventory, pairing
 from filament_kit.profiles import statexml
 from filament_kit.api import create_app
 from filament_kit.spoolman import Spoolman
+from filament_kit.inventory import mutations as inv_mutations, spoolman_client as inv_client
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 100
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 50
@@ -565,8 +566,8 @@ def test_a_gross_below_the_spool_weight_names_its_item_and_field(sm):
 
 
 def test_an_unknown_bambu_parent_names_its_item_and_field(sm, monkeypatch):
-    monkeypatch.setattr(inventory.builds, "system_store", lambda: object())
-    monkeypatch.setattr(inventory.lines_mod, "usable", lambda store, name: False)
+    monkeypatch.setattr(inv_mutations.builds, "system_store", lambda: object())
+    monkeypatch.setattr(inv_mutations.lines_mod, "usable", lambda store, name: False)
     ok, new = _two_items(sm)
     body = _refused(client(sm), sm, [ok, {**new, "bambu_parent": "Bambu Nothing"}])
     assert body["error"] == "unknown_parent" and body["parent"] == "Bambu Nothing"      # today's fields stay

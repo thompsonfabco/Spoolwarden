@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from filament_kit import config, event_sink, pairing, setup_code, setup_helper, trusted
+from filament_kit import config, event_sink, helper as setup_helper, pairing, setup_code, trusted
+from filament_kit.helper import _auth_crypto, _auth_factors, access as helper_access, ops_enterprise_policy, tx as helper_tx
 from filament_kit.enterprise import mfa, policy, rbac, secrets_store
 
 CODE = "24681357"
@@ -52,8 +53,8 @@ def test_retired_legacy_ops_deleted():
         assert op not in setup_helper.OPS, f"retired op {op} still in OPS"
         assert op not in setup_helper._SCHEMAS, f"retired op {op} still in _SCHEMAS"
         assert op not in setup_helper.NO_CODE_OPS, f"retired op {op} still in NO_CODE_OPS"
-        assert op not in setup_helper._SELF_OPS, f"retired op {op} still in _SELF_OPS"
-        assert op not in setup_helper._ENTERPRISE_OP_PERMS, f"retired op {op} still in _ENTERPRISE_OP_PERMS"
+        assert op not in helper_access._SELF_OPS, f"retired op {op} still in _SELF_OPS"
+        assert op not in helper_access._ENTERPRISE_OP_PERMS, f"retired op {op} still in _ENTERPRISE_OP_PERMS"
         r = setup_helper.handle({"op": op})
         assert r["ok"] is False and r["status"] == 400
 
@@ -61,10 +62,10 @@ def test_retired_legacy_ops_deleted():
 def test_all_new_ops_registered_and_classified():
     classified = (
         set(setup_helper.NO_CODE_OPS)
-        | set(setup_helper._BREAK_GLASS_OPS)
-        | set(setup_helper._CODE_OUTSIDE_MAP_OPS)
-        | set(setup_helper._SELF_OPS)
-        | set(setup_helper._ENTERPRISE_OP_PERMS)
+        | set(helper_access._BREAK_GLASS_OPS)
+        | set(helper_access._CODE_OUTSIDE_MAP_OPS)
+        | set(helper_access._SELF_OPS)
+        | set(helper_access._ENTERPRISE_OP_PERMS)
     )
     for op in NEW_OPS:
         assert op in setup_helper.OPS, f"missing new op {op} in OPS"
@@ -76,23 +77,23 @@ def test_all_new_ops_registered_and_classified():
 
 
 def test_zero_sql_and_zero_psycopg_in_setup_helper():
-    src_path = Path(inspect.getsourcefile(setup_helper))
-    src = src_path.read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith("psycopg"), f"direct psycopg import in {src_path}"
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            assert not mod.startswith("psycopg"), f"direct psycopg import in {src_path}"
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            assert node.func.attr != "execute", f"direct SQL execute() call in {src_path}:{node.lineno}"
-    assert "psycopg" not in src
+    for src_path in sorted(Path(setup_helper.__file__).parent.glob("*.py")):
+        src = src_path.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith("psycopg"), f"direct psycopg import in {src_path}"
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                assert not mod.startswith("psycopg"), f"direct psycopg import in {src_path}"
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                assert node.func.attr != "execute", f"direct SQL execute() call in {src_path}:{node.lineno}"
+        assert "psycopg" not in src
 
 
 def test_seal_min_aal_replaces_legacy_constant():
-    assert setup_helper.SEAL_MIN_AAL == 2
+    assert helper_access.SEAL_MIN_AAL == 2
     assert not hasattr(setup_helper, "SEAL_ON_PASSWORD_WHEN_NO_FACTOR")
 
 
@@ -159,7 +160,7 @@ def pg_helper_env(pg_store, tmp_path, monkeypatch):
     with helper_store.write.helper() as tx:
         base_pol = policy._normalize_policy(policy.DEFAULTS)
         base_pol["toggles"]["admins_local_only"] = False
-        setup_helper._pg_save_policy(
+        ops_enterprise_policy._pg_save_policy(
             tx, base_pol, actor_type="installer", actor_id="test", actor_name="test", reason="init",
         )
     yield pg_store
@@ -177,7 +178,7 @@ def _call(op: str, *, tok: str = "", code: str = "", client: str = "127.0.0.1", 
 
 def _seed_local_user(pg_store, username: str, password: str, role_id: str = "administrator") -> str:
     from filament_kit.enterprise.store import repos
-    phc = setup_helper._hash_password_phc(password)
+    phc = _auth_crypto._hash_password_phc(password)
     with pg_store["helper"].write.helper() as tx:
         rec = repos.users.create_local(
             tx, username=username, display_name=username, email="", role_id=role_id, phc=phc,
@@ -191,7 +192,7 @@ def _seed_totp(pg_store, user_id: str) -> tuple[str, str, list[str]]:
     plain, hashes = mfa.generate_recovery_codes(10)
     with pg_store["helper"].write.helper() as tx:
         cid, _ = repos.credentials.begin_pending_totp(
-            tx, user_id, lambda c: setup_helper._seal_totp_seed(user_id, secret, c),
+            tx, user_id, lambda c: _auth_crypto._seal_totp_seed(user_id, secret, c),
         )
         meta, _ = repos.credentials.confirm_pending_totp(tx, user_id, cid, 0, hashes)
         return meta.id, secret, plain
@@ -199,9 +200,9 @@ def _seed_totp(pg_store, user_id: str) -> tuple[str, str, list[str]]:
 
 def _set_policy_toggles(pg_store, **toggles) -> None:
     with pg_store["helper"].write.helper() as tx:
-        pol = setup_helper._pg_load_policy(tx)
+        pol = helper_tx._pg_load_policy(tx)
         pol["toggles"].update(toggles)
-        setup_helper._pg_save_policy(
+        ops_enterprise_policy._pg_save_policy(
             tx, pol, actor_type="cli", actor_id="test", actor_name="test", reason="test",
         )
 
@@ -256,12 +257,12 @@ def test_enterprise_on_spools_root_events_when_db_unreachable(pg_helper_env, mon
     def broken_store():
         raise store_errors.StoreUnavailable("db down")
 
-    monkeypatch.setattr(setup_helper, "_store", broken_store)
-    ent_tok = setup_helper._ENT_ON_REQ.set(True)
+    monkeypatch.setattr(helper_tx, "_store", broken_store)
+    ent_tok = helper_tx._ENT_ON_REQ.set(True)
     try:
-        setup_helper._emit_code_used("check", {"client": "10.0.0.1"}, "code_only")
+        helper_tx._emit_code_used("check", {"client": "10.0.0.1"}, "code_only")
     finally:
-        setup_helper._ENT_ON_REQ.reset(ent_tok)
+        helper_tx._ENT_ON_REQ.reset(ent_tok)
 
     assert len(spooled) == 1
     assert spooled[0]["source"] == "root"
@@ -359,7 +360,7 @@ def test_factor_begin_and_verify_password_totp_recovery_and_gate(pg_helper_env):
     assert r_rec2["ok"] is False and r_rec2["status"] == 401
 
     # Exhausting helper failure gate triggers 429 rate_limited with wait_s > 0
-    for _ in range(setup_helper._HELPER_FREE_FAILS + 1):
+    for _ in range(_auth_crypto._HELPER_FREE_FAILS + 1):
         res = _call("enterprise_factor_verify", pending_ref=ref2, provider="password", username="alice",
                     proof={"password": "bad-attempt-password"})
         if res["status"] == 429:
@@ -521,11 +522,11 @@ def test_enterprise_ldap_claim(pg_helper_env):
     boss_id = _seed_local_user(pg_helper_env, "boss", ADMIN_PW, "administrator")
     _, boss_secret, _ = _seed_totp(pg_helper_env, boss_id)
     with pg_helper_env["helper"].write.helper() as tx:
-        pol = setup_helper._pg_load_policy(tx)
+        pol = helper_tx._pg_load_policy(tx)
         pol["toggles"]["multiuser_login"] = True
         pol["toggles"]["rbac"] = True
         pol["ldap"]["url"] = "ldaps://dc-new.corp.example:636"
-        setup_helper._pg_save_policy(tx, pol, actor_type="cli", actor_id="test", actor_name="test", reason="ldap")
+        ops_enterprise_policy._pg_save_policy(tx, pol, actor_type="cli", actor_id="test", actor_name="test", reason="ldap")
         u1 = repos.users.create_external(
             tx, source="ldap", issuer="ldap:dc-old.corp.example", subject="uid=jdoe,dc=corp",
             username="jdoe", display_name="Jane Doe", email="jdoe@corp.example", role_id="viewer",
@@ -556,10 +557,10 @@ def test_admins_local_only_refusals_in_user_and_role_ops(pg_helper_env):
             tx, source="saml", issuer="https://idp.example", subject="sso-alice",
             username="sso_alice", display_name="SSO Alice", email="alice@example.com", role_id="customops",
         )
-        pol = setup_helper._pg_load_policy(tx)
+        pol = helper_tx._pg_load_policy(tx)
         pol["toggles"].update({"multiuser_login": True, "rbac": True, "local_accounts": True, "admins_local_only": True})
         pol["saml"]["idp_entity_id"] = "https://idp.example"
-        setup_helper._pg_save_policy(tx, pol, actor_type="cli", actor_id="test", actor_name="test", reason="local-only")
+        ops_enterprise_policy._pg_save_policy(tx, pol, actor_type="cli", actor_id="test", actor_name="test", reason="local-only")
 
     boss_sess = _mint_sealed_browser("boss", ADMIN_PW, boss_secret)
 
@@ -599,14 +600,16 @@ def test_store_unavailable_maps_to_503_ent_db_unavailable(pg_helper_env, monkeyp
     def down():
         raise store_errors.StoreUnavailable("connection refused")
 
-    monkeypatch.setattr(setup_helper, "_store", down)
+    monkeypatch.setattr(helper_tx, "_store", down)
+    monkeypatch.setattr(_auth_factors, "_store", down)
     r = _call("enterprise_factor_begin", pending_ref="abc", provider="password")
     assert r["ok"] is False and r["status"] == 503 and r.get("code") == "ent_db_unavailable"
 
     def restore_pending():
         raise store_errors.RestorePendingError("restore pending")
 
-    monkeypatch.setattr(setup_helper, "_store", restore_pending)
+    monkeypatch.setattr(helper_tx, "_store", restore_pending)
+    monkeypatch.setattr(_auth_factors, "_store", restore_pending)
     r2 = _call("enterprise_factor_begin", pending_ref="abc", provider="password")
     assert r2["ok"] is False and r2["status"] == 503 and r2.get("code") == "restore_incomplete"
 

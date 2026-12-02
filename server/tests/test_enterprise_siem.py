@@ -10,6 +10,7 @@ import pytest
 
 from filament_kit import config, event_kinds, event_sink, events, pairing
 from filament_kit.enterprise import policy, siem, users
+from filament_kit.enterprise.siem import pump as siem_pump
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +22,7 @@ def enterprise_env(tmp_path, monkeypatch, pg_store):
         monkeypatch.setenv(f"FK_{name.upper()}", str(d))
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
+    monkeypatch.setattr(siem_pump, "_ensure_worker", lambda: None)
     event_sink.set_sink(event_sink.StoreSink())
     yield tmp_path
     event_sink.set_sink(None)
@@ -109,13 +110,14 @@ def test_rfc5424_syslog_formatting_json_and_cef():
         "data": {"method": "local"},
     }
 
-    json_line = siem._format_syslog(ev, "json")
+    from filament_kit.enterprise.siem import formatters as siem_formatters
+    json_line = siem_formatters._format_syslog(ev, "json")
     assert json_line.startswith("<134>1 2026-01-01T12:00:00+00:00 ")
     assert " spoolwarden - auth.login - " in json_line
     _, _, json_payload = json_line.partition(" - auth.login - ")
     assert json.loads(json_payload)["kind"] == "auth.login"
 
-    cef_line = siem._format_syslog(ev, "cef")
+    cef_line = siem_formatters._format_syslog(ev, "cef")
     assert cef_line.startswith("<134>1 2026-01-01T12:00:00+00:00 ")
     _, _, cef_payload = cef_line.partition(" - auth.login - ")
     assert cef_payload.startswith("CEF:0|ThompsonFab|Spoolwarden|1.0|auth.login|auth.login|5|")

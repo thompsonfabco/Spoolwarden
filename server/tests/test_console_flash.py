@@ -14,11 +14,13 @@ from pathlib import Path
 import pytest
 from test_setup_page import AWAY, BASE, CODE, H, HOME, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, reader_flash as rf, reader_setup as rs, reader_tokens, setup_helper
+from filament_kit import cli, config, reader_flash as rf, reader_setup as rs, reader_tokens, helper as setup_helper
+from filament_kit.cli import reader_usb
+from filament_kit.helper import _jobs as helper_jobs, ops_printers
 from filament_kit.profiles import statexml
 
-STATIC = Path(cli.__file__).parent / "setup_static"
-ROOT = Path(cli.__file__).resolve().parents[2]
+STATIC = Path(cli.__file__).parent.parent / "setup_static"
+ROOT = Path(cli.__file__).resolve().parents[3]
 BOARD = rs.Reader("/dev/ttyACM0", "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_AA:BB:CC:DD:EE:FF-if00",
                   "USB JTAG/serial debug unit")
 
@@ -160,7 +162,7 @@ ANSWERS = {"ssid": "Home", "pass": "wifi-secret-1", "buzzer": "low"}
 
 def test_the_server_way_leaves_the_answers_root_only_and_starts_the_job(app, monkeypatch):
     started = []
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: started.append(name))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: started.append(name))
     assert post(client(app), "flash/server", ANSWERS, code=None).status_code in (401, 403)
     assert not rf.pending_path().exists()
     r = post(client(app), "flash/server", ANSWERS)
@@ -174,7 +176,7 @@ def test_the_server_way_leaves_the_answers_root_only_and_starts_the_job(app, mon
 
 
 def test_the_server_way_carries_the_chosen_printer_and_refuses_a_bad_one(app, monkeypatch):
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     serial = _printer()
     assert post(client(app), "flash/server", {**ANSWERS, "printer": serial}).status_code == 200
     assert statexml.loads(rf.pending_path().read_bytes(), "reader-setup")["printer"] == serial
@@ -214,18 +216,18 @@ def test_a_klipper_only_hub_offers_its_printers_and_a_hub_with_neither_feature_n
 def test_all_three_ways_refuse_a_printer_the_hub_does_not_have_with_one_text(app, home, monkeypatch, usb, capsys):
     """The browser way (flash/provision), the Hub's USB (flash/server and the root helper's op) and the command line
     (`reader setup --pending` and `--printer`) all say reader_setup.UNKNOWN_PRINTER for an id the Hub has not."""
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     text = rs.UNKNOWN_PRINTER
     assert post(client(app), "flash/provision", {"printer": "01P00A000000009"}).json()["error"] == text
     assert reader_tokens.TokenStore().list() == []
     assert post(client(app), "flash/server", {**ANSWERS, "printer": "01P00A000000009"}).json()["error"] == text
     with pytest.raises(setup_helper.Refused) as e:                 # the helper, asked directly (it is a root door of its own)
-        setup_helper._reader_usb({**ANSWERS, "printer": "01P00A000000009"})
+        ops_printers._reader_usb({**ANSWERS, "printer": "01P00A000000009"})
     assert e.value.message == text and not rf.pending_path().exists()
     # the command line: the pending answers, and the option
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM1", "printer": "01P00A000000009"})
     capsys.readouterr()
-    assert cli._reader_setup_usb(_args(base=None), _no_ask, _no_ask, run=_run) == 2
+    assert reader_usb._reader_setup_usb(_args(base=None), _no_ask, _no_ask, run=_run) == 2
     assert text in capsys.readouterr().err
     with pytest.raises(rs.SetupError) as e:
         rs.home_settings("x" * 70)                                  # too long for the firmware: the same refusal, not FK-ERR
@@ -236,7 +238,7 @@ def test_all_three_ways_refuse_a_printer_the_hub_does_not_have_with_one_text(app
 def test_a_job_that_does_not_start_leaves_no_answers(app, monkeypatch):
     def refuse(name, why="", **kw):
         raise setup_helper.Refused(500, "the job did not start")
-    monkeypatch.setattr(setup_helper, "_start_job", refuse)
+    monkeypatch.setattr(helper_jobs, "_start_job", refuse)
     assert post(client(app), "flash/server", ANSWERS).status_code == 500
     assert not rf.pending_path().exists()
     assert sorted(x.name for x in rf.pending_path().parent.glob("reader-setup*")) == []       # no JSON, hash or temp either
@@ -252,14 +254,14 @@ def test_a_job_that_does_not_start_leaves_no_answers(app, monkeypatch):
     ({"pass": "p"}, 400, "Wi-Fi name"),
 ])
 def test_bad_answers_are_refused_and_nothing_is_left(app, monkeypatch, body, status, words):
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     r = post(client(app), "flash/server", body)
     assert r.status_code == status and words in r.json()["error"]
     assert not rf.pending_path().exists()
 
 
 def test_no_board_or_several_without_a_pick_are_refused(app, monkeypatch):
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     monkeypatch.setattr(rs, "find_readers", lambda: [])
     assert "no ESP32 board" in post(client(app), "flash/server", ANSWERS).json()["error"]
     monkeypatch.setattr(rs, "find_readers", lambda: [BOARD, rs.Reader("/dev/ttyACM1", None, "x")])
@@ -277,7 +279,7 @@ def test_the_job_runs_reader_setup_pending(monkeypatch):
     assert setup_helper.JOBS["reader_setup"] == ("reader", "setup", "--pending")
     assert "reader_setup" in setup_helper.BUSY
     seen = []
-    monkeypatch.setattr(cli, "cmd_reader_setup", lambda a: seen.append(a.pending) or 0)
+    monkeypatch.setattr(cli.cmd_reader, "cmd_reader_setup", lambda a: seen.append(a.pending) or 0)
     assert cli._main(["reader", "setup", "--pending"]) == 0 and seen == [True]
 
 
@@ -292,7 +294,7 @@ def _args(**kw):
 
 @pytest.fixture
 def usb(env, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(rs, "find_readers", lambda: [BOARD, rs.Reader("/dev/ttyACM1", None, "x")])
     got = {}
 
@@ -313,7 +315,7 @@ def _run(cmd, **kw):
 
 def test_pending_takes_the_answers_once_asks_nothing_and_prints_no_secret(usb, capsys):
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM1", "name": "bench"})
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 0
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 0
     assert not rf.pending_path().exists()
     s = usb["settings"]
     assert (usb["port"], s["ssid"], s["pass"], s["buzzer_low"]) == ("/dev/ttyACM1", "Home", "wifi-secret-1", True)
@@ -321,14 +323,14 @@ def test_pending_takes_the_answers_once_asks_nothing_and_prints_no_secret(usb, c
     out = capsys.readouterr()
     assert "wifi-secret-1" not in out.out + out.err and s["token"] not in out.out + out.err
     # once: a second run has nothing to take
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
     assert "no answers from the setup page" in capsys.readouterr().err
 
 
 def test_pending_without_a_base_gives_the_reader_the_hubs_home_address(usb, home):
     _printer()
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM1", "printer": "01P00A000000001"})
-    assert cli._reader_setup_usb(_args(base=None), _no_ask, _no_ask, run=_run) == 0
+    assert reader_usb._reader_setup_usb(_args(base=None), _no_ask, _no_ask, run=_run) == 0
     s = usb["settings"]
     assert s["base"] == f"https://fkhub.local:{config.load()['port']}/reader"
     assert (s["root_ca"], s["hub_ip"], s["printer"]) == (home, HUB_IP, "01P00A000000001")
@@ -336,13 +338,13 @@ def test_pending_without_a_base_gives_the_reader_the_hubs_home_address(usb, home
 
 def test_a_base_given_by_hand_keeps_the_older_settings(usb):
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM1"})
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 0
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 0
     assert not {"root_ca", "hub_ip", "printer"} & set(usb["settings"])
 
 
 def test_pending_without_a_port_and_several_boards_asks_nothing(usb, capsys):
     rf.write_pending(ANSWERS)
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
     assert "pick the Printer Station's port on the setup page" in " ".join(capsys.readouterr().err.split())
     assert reader_tokens.TokenStore().list() == [] and not rf.pending_path().exists()
 
@@ -351,14 +353,14 @@ def test_old_answers_are_dropped(usb, capsys):
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM0"})
     old = time.time() - rf.PENDING_MAX_AGE - 5
     os.utime(rf.pending_path(), (old, old))
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
     assert not rf.pending_path().exists() and "older than 15 minutes" in capsys.readouterr().err
 
 
 def test_a_failed_job_removes_its_token(usb, capsys):
     usb["result"] = rf.Result(False, "the reader could not join the Wi-Fi network 'Home'")
     rf.write_pending({**ANSWERS, "port": "/dev/ttyACM0"})
-    assert cli._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
+    assert reader_usb._reader_setup_usb(_args(), _no_ask, _no_ask, run=_run) == 1
     assert reader_tokens.TokenStore().list() == []
 
 
@@ -388,16 +390,17 @@ def test_the_vendored_esptool_js_is_the_published_bundle():
 
 def test_the_page_says_what_to_do_without_web_serial():
     js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
-    assert 'const webSerialOk = () => "serial" in navigator && window.isSecureContext;' in js
+    serial = (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
+    assert 'const webSerialOk = () => "serial" in navigator && globalThis.isSecureContext;' in serial
     assert '"flash_no_serial"' in js and '"flash_phone_note"' in js
-    assert 'import("/setup/esptool.bundle.js")' in js
-    assert "innerHTML" not in js
+    assert 'import("/setup/esptool.bundle.js")' in serial
+    assert "innerHTML" not in js and "innerHTML" not in serial
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_the_tab_script_parses_and_reads_the_readers_answer():
-    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
-    subprocess.run([shutil.which("node"), "--check", str(STATIC / "setup_flash.js")], check=True, timeout=30)
+    js = (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
+    subprocess.run([shutil.which("node"), "--check", str(STATIC / "setup_flash_serial.js")], check=True, timeout=30)
     fn = js.split("function parseHello(line) {")[1].split("\n}\n")[0]
     probe = ["FK-READER 1794501335 configured=1 wifi=ok server=unauth", "FK-READER x", "HELLO intake-panel 11"]
     code = f"function parseHello(line) {{{fn}\n}}\nconsole.log(JSON.stringify({json.dumps(probe)}.map(parseHello)));"
@@ -409,7 +412,9 @@ def test_the_tab_script_parses_and_reads_the_readers_answer():
 # after FK-OK (the port goes away, then comes back) and then reports its first start.
 FAKE_SERIAL = r"""
 const vm = require("vm");
-const src = require("fs").readFileSync(process.argv[2], "utf8");
+const src = require("fs").readFileSync(process.argv[2], "utf8")
+  .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];\s*/gm, "")
+  .replace(/^\s*export\s+(?=(?:const|let|var|function|async\s+function|class)\b)/gm, "");
 const scenario = JSON.parse(process.argv[3]);
 const board = { settings: null, gone: false, lines: [], opens: 0 };
 function makePort() {
@@ -452,7 +457,7 @@ vm.createContext(ctx);
 vm.runInContext(src, ctx);
 const settings = { ssid: "Home", pass: "pw", base: "https://kit.example.net/filament/reader", token: "t".repeat(43), buzzer_low: false };
 const steps = [];
-ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings, (s) => steps.push(s)).then((r) => {
+ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings, (s) => steps.push(s), () => {}).then((r) => {
   console.log(JSON.stringify({ ...r, steps, settings: board.settings, sent: board.lines.filter((l) => l !== "FK?") }));
 });
 """
@@ -469,7 +474,7 @@ ctx.provisionOverSerial({ usbVendorId: 0x303a, usbProductId: 0x1001 }, settings,
 def test_the_browser_provisioning_against_a_fake_board(tmp_path, scenario, ok, code):
     script = tmp_path / "fake.js"
     script.write_text(FAKE_SERIAL, encoding="utf-8")
-    out = subprocess.run([shutil.which("node"), str(script), str(STATIC / "setup_flash.js"), json.dumps(scenario)],
+    out = subprocess.run([shutil.which("node"), str(script), str(STATIC / "setup_flash_serial.js"), json.dumps(scenario)],
                          capture_output=True, text=True, timeout=120, check=True).stdout
     r = json.loads(out)
     assert r["ok"] is ok and r.get("code") == code and r.get("steps") == (["restarting", "sending", "report"] if ok or code != "refused" else ["restarting", "sending"]), r
@@ -491,7 +496,7 @@ def test_a_late_or_cut_short_report_from_a_reader_that_joined_the_wifi_never_say
     "could not reach the Hub"); the page's answer for a report that does not come is its own "late"."""
     script = tmp_path / "fake.js"
     script.write_text(FAKE_SERIAL, encoding="utf-8")
-    out = subprocess.run([shutil.which("node"), str(script), str(STATIC / "setup_flash.js"), json.dumps({"line": line})],
+    out = subprocess.run([shutil.which("node"), str(script), str(STATIC / "setup_flash_serial.js"), json.dumps({"line": line})],
                          capture_output=True, text=True, timeout=120, check=True).stdout
     r = json.loads(out)
     assert r["ok"] is False and r["code"] == "late", r
@@ -500,7 +505,7 @@ def test_a_late_or_cut_short_report_from_a_reader_that_joined_the_wifi_never_say
 
 
 def test_the_flash_form_offers_the_printer_and_writes_the_homes_settings():
-    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
+    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8") + "\n" + (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
     # "Choose on the reader" first, so it is the default; then the Hub's printers by name
     assert 'options: [{ value: "", label: SW.t("flash_printer_reader") }, ...(F.printers || []).map(' in js
     assert 'printer: printer._control.value' in js
@@ -516,7 +521,7 @@ def test_the_flash_form_offers_the_printer_and_writes_the_homes_settings():
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_the_hub_unreachable_text_names_the_home_address_it_tried(tmp_path):
-    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
+    js = (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
     fn = "function provisionText" + js.split("function provisionText")[1].split("\n}\n")[0] + "\n}\n"
     texts = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
     code = ("const T = " + json.dumps({k: texts[k] for k in ("flash_error_hub_unreachable", "flash_error_wifi")}) + ";\n"
@@ -532,7 +537,7 @@ def test_the_hub_unreachable_text_names_the_home_address_it_tried(tmp_path):
 def test_every_text_the_flash_section_says_is_in_the_catalogue():
     """The section says nothing of its own: each key it asks the catalogue for exists, with the words the design, Hub page gives."""
     import re
-    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8")
+    js = (STATIC / "setup_flash.js").read_text(encoding="utf-8") + "\n" + (STATIC / "setup_flash_serial.js").read_text(encoding="utf-8")
     texts = json.loads((ROOT / "strings" / "en.json").read_text(encoding="utf-8"))
     keys = set(re.findall(r'SW\.t\("([a-z_]+)"', js)) | {"flash_step_" + k for k in re.findall(r'"(connecting|writing|restarting|sending|report)"', js)}
     keys |= {k for k in re.findall(r'"((?:flash|common)_[a-z_]+)"', js)}
@@ -551,9 +556,9 @@ def _no_answers_of_any_form():
 def test_a_job_start_that_raises_anything_leaves_no_answers(app, monkeypatch, exc):
     def boom(name, why="", **kw):
         raise exc
-    monkeypatch.setattr(setup_helper, "_start_job", boom)
+    monkeypatch.setattr(helper_jobs, "_start_job", boom)
     with pytest.raises(type(exc)):
-        setup_helper._reader_usb(dict(ANSWERS))
+        ops_printers._reader_usb(dict(ANSWERS))
     _no_answers_of_any_form()
 
 
@@ -561,7 +566,7 @@ def test_a_write_that_fails_after_the_xml_leaves_no_answers(app, monkeypatch):
     def boom(*a, **k):
         raise OSError("disk full")
     monkeypatch.setattr(rf.json, "dump", boom)              # the old-form file is written after the XML
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", **kw: None)
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda name, why="", **kw: None)
     with pytest.raises(OSError):
-        setup_helper._reader_usb(dict(ANSWERS))
+        ops_printers._reader_usb(dict(ANSWERS))
     _no_answers_of_any_form()

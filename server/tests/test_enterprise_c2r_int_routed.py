@@ -33,7 +33,7 @@ from test_enterprise_r12_helper_ops import (  # noqa: F401  (enterprise_env is a
 )
 from test_enterprise_surfaces_api_hub import _build_app, _fake_store
 
-from filament_kit import event_kinds, events, history_cli, setup_helper, setup_page, undo
+from filament_kit import event_kinds, events, history_cli, helper as setup_helper, setup_page, undo
 from filament_kit.enterprise import db_cli, policy, siem, users
 from filament_kit.enterprise.auth import signin
 from filament_kit.enterprise.auth.types import ClientContext
@@ -239,11 +239,12 @@ def _stored(pg_role_conn, nid: int) -> tuple:
 
 def test_rg037_a_restore_record_is_stored_no_earlier_than_the_event_before_it(enterprise_env, pg_role_conn):
     """Before: the owner's restore record took the Python clock, behind a later-stored row of a lower id."""
+    from filament_kit.enterprise.store.restore import steps as restore_steps
     ahead = _head_ahead(pg_role_conn, 30)
     owner = pg_role_conn("sw_owner")
     with owner.transaction():
         with owner.cursor() as cur:
-            nid = restore._append_owner_security_event(
+            nid = restore_steps._append_owner_security_event(
                 cur, kind="audit.restored", severity="warn", subject=("hub", "restore", "restore"),
                 actor=("cli", "restore", "restore"), values={"outcome": "refused"})
     at, head = _stored(pg_role_conn, nid)

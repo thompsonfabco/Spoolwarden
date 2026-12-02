@@ -14,7 +14,7 @@ from filament_kit.qr import segno
 
 consts = segno.consts
 
-PKG = Path(cli.__file__).parent
+PKG = Path(cli.__file__).parent.parent
 VENDOR = PKG / "_vendor"
 LINK = "fkit://pair?h=kit.local&ip=192.0.2.5&p=8710&t=" + "Ab3-_" * 12
 START, END = "\x1b[30;47m", "\x1b[0m"
@@ -222,7 +222,7 @@ def test_the_hub_pairing_reply_for_a_phone_carries_a_qr_of_the_link(app):
 
 
 def test_the_page_shows_the_svg_as_an_image_of_the_right_type():
-    js = (PKG / "setup_static" / "setup_devices.js").read_text(encoding="utf-8")
+    js = (PKG / "setup_static" / "setup_devices_ui.js").read_text(encoding="utf-8")
     assert js.count('new Blob([svg], { type: "image/svg+xml" })') == 1
     assert setup_page.qr_svg(LINK) == qr.svg(LINK)
 

@@ -318,10 +318,11 @@ def _crafted_dump(pg_cluster, pg_db, pg_role_conn, tmp_path, name: str) -> Path:
     _seed_policy(owner)
     _seed_user(owner, f"usr_{name}00000001"[:20], "alice")
     _release(owner)
+    from filament_kit.enterprise.store.restore import pg_dump_restore as restore_pg_dump
     dump = tmp_path / f"{name}.dump"
     _dump(pg_role_conn, dump)
     _append_to_copy_stmt(dump, "identity", "app_user", _PLANT_GRANT)
-    listed = restore._verify_dump_toc(restore.find_pg_binary("pg_restore"), dump)   # still a valid archive
+    listed = restore_pg_dump._verify_dump_toc(restore.find_pg_binary("pg_restore"), dump)   # still a valid archive
     assert any(" TABLE DATA identity app_user " in ln for ln in listed)
     assert not _service_r_may_sign_in(pg_role_conn)
     return dump
@@ -544,24 +545,26 @@ _COPY = "COPY identity.app_user (id, username) FROM stdin;\nusr_x\tbob\n\\.\n\n"
      "INSERT INTO ops.task_grant (process, task) VALUES ('service_r', 'signin');\nusr_x\tbob\n\\.\n", False),
 ])
 def test_rf002_the_load_script_holds_only_the_listed_copies(tmp_path, script, ok):
+    from filament_kit.enterprise.store.restore import pg_dump_restore as restore_pg_dump
     exe = _fake_pg_restore(tmp_path, script)
     listed = {("identity", "app_user")}
     if ok:
-        restore._check_restore_script(exe, tmp_path / "x.dump", tmp_path / "l", listed)
+        restore_pg_dump._check_restore_script(exe, tmp_path / "x.dump", tmp_path / "l", listed)
     else:
         with pytest.raises(StoreError):
-            restore._check_restore_script(exe, tmp_path / "x.dump", tmp_path / "l", listed)
+            restore_pg_dump._check_restore_script(exe, tmp_path / "x.dump", tmp_path / "l", listed)
 
 
 def test_rf002_rows_in_a_schema_only_table_after_the_load_refuse_step_4(pg_db, pg_role_conn):
+    from filament_kit.enterprise.store.restore import steps as restore_steps
     owner = pg_role_conn("sw_owner")
     _seed_policy(owner)
     _seed_user(owner, "usr_rf002so0000001", "alice")
     with owner.cursor() as cur:
-        restore._refuse_schema_only_rows(cur)                                  # nothing there: no refusal
+        restore_steps._refuse_schema_only_rows(cur)                                  # nothing there: no refusal
     _mint_session(owner, "usr_rf002so0000001", b"t")
     with owner.cursor() as cur, pytest.raises(StoreError, match="auth.session"):
-        restore._refuse_schema_only_rows(cur)
+        restore_steps._refuse_schema_only_rows(cur)
     owner.rollback()
 
 
@@ -1033,9 +1036,10 @@ def test_rf066_a_marker_path_that_cannot_be_searched_counts_as_present(tmp_path)
     locked.mkdir()
     (locked / "restore-pending.xml").write_text("<restore-pending step='schema'/>", encoding="utf-8")
     locked.chmod(0)
+    from filament_kit.enterprise.store.restore import models as restore_models
     try:
         assert conninfo.read_restore_pending_file(locked / "restore-pending.xml") == ("", "unknown")
-        assert restore._marker_present(locked / "restore-pending.xml")
+        assert restore_models._marker_present(locked / "restore-pending.xml")
     finally:
         locked.chmod(0o700)
     assert conninfo.read_restore_pending_file(tmp_path / "absent.xml") is None

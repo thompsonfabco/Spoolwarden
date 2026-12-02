@@ -13,10 +13,20 @@
 set -euo pipefail
 
 
+# ---- Configuration ----
 ETC=/etc/filament-kit
 STATE=/var/lib/filament-kit
 OPT=/opt/filament-kit
 VENV="$OPT/venv"
+SYSTEMD_DIR="${FK_SYSTEMD_DIR:-/etc/systemd/system}"
+SERVICE_USER=filament-kit
+DEFAULT_HUB_PORT=443
+LOCAL_STATION_URL="http://127.0.0.1:5003"
+MIN_UBUNTU_MAJOR=24
+DPKG_LOCK_TIMEOUT=300
+ENTERPRISE_MIN_MEM_KB=1800000
+ENTERPRISE_MIN_DISK_KB=2097152
+OLD_BACKUP_KEY_DROPIN="$SYSTEMD_DIR/filament-kit-backup.service.d/30-enterprise-master-key.conf"
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -43,6 +53,7 @@ add_set() {
 
 MODE=""
 CUSTOM=""
+CUSTOM_SET=0
 SETS=""
 SERVER_ADDR=""
 RESTORE=""
@@ -56,8 +67,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --mode) [ $# -ge 2 ] || usage; MODE="$2"; shift 2 ;;
         --mode=*) MODE="${1#--mode=}"; shift ;;
-        --modules) [ $# -ge 2 ] || usage; CUSTOM="$2"; shift 2 ;;
-        --modules=*) CUSTOM="${1#--modules=}"; shift ;;
+        --modules) [ $# -ge 2 ] || usage; CUSTOM="$2"; CUSTOM_SET=1; shift 2 ;;
+        --modules=*) CUSTOM="${1#--modules=}"; CUSTOM_SET=1; shift ;;
         --set) [ $# -ge 2 ] || usage; add_set "$2"; shift 2 ;;
         --set=*) add_set "${1#--set=}"; shift ;;
         --server) [ $# -ge 2 ] || usage; SERVER_ADDR="$2"; shift 2 ;;
@@ -89,7 +100,7 @@ case "$MODE" in
     "" | server | station | all-in-one) ;;
     *) die "unknown mode '$MODE' (use server, station or all-in-one; to choose single features use --modules a,b,c)" ;;
 esac
-if [ -n "$CUSTOM" ]; then
+if [ "$CUSTOM_SET" -eq 1 ]; then
     [ -z "$MODE" ] || die "use --mode or --modules, not both"
     MODE=custom                # internal: reached only through --modules or the installer's menu
     CUSTOM=",$CUSTOM"          # names are checked and what they need is added just before the address check
@@ -162,7 +173,7 @@ done
 # shellcheck disable=SC1091
 . /etc/os-release
 major=${VERSION_ID%%.*}
-if [ "${ID:-}" != ubuntu ] || ! [ "$major" -ge 24 ] 2>/dev/null; then
+if [ "${ID:-}" != ubuntu ] || ! [ "$major" -ge "$MIN_UBUNTU_MAJOR" ] 2>/dev/null; then
     die "Ubuntu 24.04 or newer is required (found ${PRETTY_NAME:-unknown})"
 fi
 if [ "${FK_NO_SYSTEMD:-}" != 1 ] && [ ! -d /run/systemd/system ]; then
@@ -173,14 +184,58 @@ if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
 fi
 
 # --modules names are checked now, before any package or venv work, against the module registry inside the
-# wheel (a wheel is a zip file; the names are the _m("name", ...) entries of filament_kit/modules.py).
-if [ "$MODE" = custom ] && [ -n "$CUSTOM" ]; then
-    python3 - "$WHEEL" "$CUSTOM" <<'PYEOF' || exit 1
-import re, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as z:
-    text = z.read("filament_kit/modules.py").decode("utf-8")
-known = re.findall(r'_m[(]"([a-z_]+)"', text)
-bad = [n for n in sys.argv[2].split(",") if n and n not in known]
+# wheel (a wheel is a zip file; the names come from filament_kit/modules.py and filament_kit/plugins/).
+if [ "$MODE" = custom ]; then
+    python3 -I - "$WHEEL" "$CUSTOM" <<'PYEOF' || exit 1
+import ast, re, sys, zipfile, zlib
+
+def _read_bounded(z, name, limit=1024 * 1024):
+    with z.open(name) as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name} exceeds {limit} bytes")
+    return data.decode("utf-8")
+
+try:
+    zctx = zipfile.ZipFile(sys.argv[1])
+except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as e:
+    sys.exit(f"error: cannot read wheel: {e}")
+
+with zctx as z:
+    try:
+        text = _read_bounded(z, "filament_kit/modules.py")
+    except (KeyError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError, ValueError, UnicodeDecodeError, zlib.error, EOFError) as e:
+        sys.exit(f"error: invalid wheel ({e})")
+    known = list(dict.fromkeys(re.findall(r'_m\(\s*[\'"]([a-z0-9_]+)[\'"]', text)))
+    for info in sorted(z.namelist()):
+        if info == "filament_kit/plugins/__init__.py" or not re.fullmatch(r"filament_kit/plugins/([a-z0-9_]+)(?:/(?:plugin|__init__))?\.py", info):
+            continue
+        try:
+            tree = ast.parse(_read_bounded(z, info), filename=info)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                fn = node.func
+                if not ((isinstance(fn, ast.Name) and fn.id == "ModuleMeta")
+                        or (isinstance(fn, ast.Attribute) and fn.attr == "ModuleMeta")):
+                    continue
+                val = None
+                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    val = node.args[0].value
+                else:
+                    for kw in node.keywords:
+                        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            val = kw.value.value
+                            break
+                if val and re.fullmatch(r"[a-z0-9_]+", val) and val not in known:
+                    known.append(val)
+        except (KeyError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError, ValueError, UnicodeDecodeError, SyntaxError, RecursionError, zlib.error, EOFError):
+            continue
+
+req = [n.strip() for n in sys.argv[2].split(",") if n.strip()]
+if not req:
+    sys.exit("error: no features selected\nfix: use feature names from: %s" % ", ".join(known))
+bad = [n for n in req if n not in known]
 if bad:
     sys.exit("error: unknown feature %s\nfix: use feature names from: %s" % (", ".join(bad), ", ".join(known)))
 PYEOF
@@ -195,14 +250,14 @@ export DEBIAN_FRONTEND=noninteractive
 # wait for the dpkg lock: on a fresh Ubuntu, unattended-upgrades often holds it for a few minutes. stdin from
 # /dev/null: apt never reads the terminal (the questions of this script do)
 APT_FAILED="the package manager could not download; check the network and run the same command again"
-apt-get -o DPkg::Lock::Timeout=300 update -q </dev/null || die "$APT_FAILED"
-apt-get -o DPkg::Lock::Timeout=300 install -y python3-venv curl </dev/null || die "$APT_FAILED"
+apt-get -o DPkg::Lock::Timeout="$DPKG_LOCK_TIMEOUT" update -q </dev/null || die "$APT_FAILED"
+apt-get -o DPkg::Lock::Timeout="$DPKG_LOCK_TIMEOUT" install -y python3-venv curl </dev/null || die "$APT_FAILED"
 
 # ---------- 2. user and folders (the spoolman and filament-kit-station users: created by apply) ----------
 say "Creating the service user"
-if ! id -u filament-kit >/dev/null 2>&1; then
+if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --home-dir /nonexistent \
-        --shell /usr/sbin/nologin filament-kit
+        --shell /usr/sbin/nologin "$SERVICE_USER"
 fi
 
 install -d -m 750 -o filament-kit -g filament-kit "$STATE"
@@ -210,7 +265,7 @@ install -d -m 750 -o filament-kit -g filament-kit "$STATE"
 install -d -m 750 -o filament-kit -g filament-kit "$STATE/profiles" "$STATE/library" "$STATE/library-local"
 # setgid: files the CLI later writes here as root (config.xml, config.json, key) keep the
 # filament-kit group, so the service can still read them.
-install -d -m 2750 -o root -g filament-kit "$ETC"
+install -d -m 2750 -o root -g "$SERVICE_USER" "$ETC"
 # root's backups (a restore's pinned upload too): the setup page's helper may write here, so it must exist before it runs
 install -d -m 700 -o root -g root /var/backups/filament-kit
 
@@ -249,7 +304,7 @@ rm -f "$FK_MARKER"
 "$VENV/bin/python" -m pip install -q --force-reinstall --no-deps "$WHEEL"
 "$VENV/bin/python" -m compileall -q "$VENV/lib" >/dev/null || true
 if [ -n "$LEGACY_LIB" ]; then
-    runuser -u filament-kit -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB"         || echo "warning: could not keep the earlier library; run: sudo spoolwarden library update"
+    runuser -u "$SERVICE_USER" -- "$VENV/bin/filament-kit" library adopt "$LEGACY_LIB"         || echo "warning: could not keep the earlier library; run: sudo spoolwarden library update"
     rm -rf "$LEGACY_LIB"
 fi
 install -m 755 "$RES/backup.sh" "$OPT/backup.sh"
@@ -265,13 +320,12 @@ install -d -m 755 "$OPT/resources"
 cp -R "$RES/systemd" "$RES/avahi" "$RES/remote" "$OPT/resources/"
 install -m 755 "$RES/spoolman.sh" "$OPT/resources/spoolman.sh"
 # 0.4.0's setup job unit is gone (apply-run with it): an upgrade removes the file it left behind.
-OLD_APPLY_UNIT=${FK_SYSTEMD_DIR:-/etc/systemd/system}/filament-kit-setup-apply.service
+OLD_APPLY_UNIT="${FK_SYSTEMD_DIR:-/etc/systemd/system}/filament-kit-setup-apply.service"
 if [ -e "$OLD_APPLY_UNIT" ]; then
     rm -f "$OLD_APPLY_UNIT"
     if [ "${FK_NO_SYSTEMD:-}" != 1 ]; then systemctl daemon-reload || true; fi
 fi
 # Enterprise PostgreSQL: filament-kit-backup.service no longer loads the enterprise master key.
-OLD_BACKUP_KEY_DROPIN=${FK_SYSTEMD_DIR:-/etc/systemd/system}/filament-kit-backup.service.d/30-enterprise-master-key.conf
 if [ -e "$OLD_BACKUP_KEY_DROPIN" ]; then
     rm -f "$OLD_BACKUP_KEY_DROPIN"
     rmdir "$(dirname "$OLD_BACKUP_KEY_DROPIN")" 2>/dev/null || true
@@ -424,9 +478,9 @@ pick_port() {          # $1 name ("Hub", "Weigh Station"), $2 kind, $3 offered p
     local who="$1" kind="$2" offered="$3" typed out
     if [ -t 0 ] && [ "$GUIDED" -ne 1 ]; then
         if [ "$kind" = unsure ]; then
-            echo "Port 443 could not be checked on this machine." >&2
+            echo "Port ${DEFAULT_HUB_PORT:-443} could not be checked on this machine." >&2
         else
-            echo "Port 443 is already in use on this machine.$([ "$kind" = remote ] && echo ' Remote access uses it for the public address.')" >&2
+            echo "Port ${DEFAULT_HUB_PORT:-443} is already in use on this machine.$([ "$kind" = remote ] && echo ' Remote access uses it for the public address.')" >&2
         fi
         while :; do
             typed=""
@@ -437,11 +491,11 @@ pick_port() {          # $1 name ("Hub", "Weigh Station"), $2 kind, $3 offered p
         done
     fi
     if [ "$kind" = taken ]; then
-        echo "Port 443 is in use on this machine, so the $who uses port $offered." >&2
+        echo "Port ${DEFAULT_HUB_PORT:-443} is in use on this machine, so the $who uses port $offered." >&2
     elif [ "$kind" = remote ]; then
-        echo "Remote access uses port 443, so the $who uses port $offered." >&2
+        echo "Remote access uses port ${DEFAULT_HUB_PORT:-443}, so the $who uses port $offered." >&2
     else
-        echo "Port 443 could not be checked on this machine, so the $who uses port $offered." >&2
+        echo "Port ${DEFAULT_HUB_PORT:-443} could not be checked on this machine, so the $who uses port $offered." >&2
     fi
     echo "$offered"
 }
@@ -468,7 +522,7 @@ fi
 if [ -n "$MODE" ]; then
     # Only the modules and the station link change; on a first install there is no
     # server_name yet, so `modules apply` asks the first-run questions.
-    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
+    FK_MODE="$MODE" FK_MODULES="$CUSTOM" FK_AI="$AI_INTAKE" FK_SETS="$SETS" FK_SERVER="$SERVER_ADDR" FK_HUB_PORT="$HUB_PORT" FK_STATION_PORT="$STATION_PORT" FK_LOCAL_STATION_URL="$LOCAL_STATION_URL" FK_NO_SYSTEMD=1 "$VENV/bin/python" -I -c '
 import os, sys
 from filament_kit import config, modules
 cfg = config.load_raw()     # config.xml, else config.json; no defaults merged in
@@ -487,7 +541,7 @@ if mode == "custom":
         # station and server on one machine: as all-in-one, the server reads the local station
         st = cfg.setdefault("station", {})
         st["allow"] = ["127.0.0.1"]
-        st["url"] = "http://127.0.0.1:5003"
+        st["url"] = os.environ.get("FK_LOCAL_STATION_URL", "http://127.0.0.1:5003")
     for line in os.environ.get("FK_SETS", "").splitlines():
         if line.startswith("set ") and "=" in line:
             key, value = line[4:].split("=", 1)
@@ -516,7 +570,7 @@ print("Install mode: " + mode)
 '
     for cf in config.xml config.json; do
         [ -e "$ETC/$cf" ] || continue
-        chown root:filament-kit "$ETC/$cf"
+        chown root:"$SERVICE_USER" "$ETC/$cf"
         chmod 640 "$ETC/$cf"
     done
 fi
@@ -534,10 +588,10 @@ case "$MODE:$CUSTOM," in
     custom:*,enterprise,*)
         mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
         avail_kb=$(df -Pk /var/lib 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)
-        if [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 1800000 ]; then
+        if [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt "$ENTERPRISE_MIN_MEM_KB" ]; then
             echo "note: Enterprise recommends at least 2 GB of RAM (detected ~$((mem_kb / 1024)) MB)."
         fi
-        if [ "${avail_kb:-0}" -gt 0 ] && [ "$avail_kb" -lt 2097152 ]; then
+        if [ "${avail_kb:-0}" -gt 0 ] && [ "$avail_kb" -lt "$ENTERPRISE_MIN_DISK_KB" ]; then
             echo "note: Enterprise recommends at least 2 GB of free disk under /var/lib (detected ~$((avail_kb / 1024)) MB)."
         fi
         ;;

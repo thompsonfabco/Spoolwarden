@@ -7,7 +7,7 @@ import pytest
 from starlette.applications import Starlette
 
 import enterprise_seal
-from filament_kit import setup_helper, setup_page
+from filament_kit import helper as setup_helper, setup_page
 from filament_kit.enterprise import sessions, users
 from filament_kit.enterprise.store import break_glass
 from test_enterprise_c3_fixes import (  # noqa: F401

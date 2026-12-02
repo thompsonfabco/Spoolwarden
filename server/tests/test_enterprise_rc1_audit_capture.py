@@ -10,9 +10,12 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import audit_read, config, event_sink, events, pairing, setup_code, setup_helper
+from filament_kit import audit_read, config, event_sink, events, pairing, setup_code, helper as setup_helper
+from filament_kit.helper import ops_enterprise_policy
 from filament_kit.enterprise import policy, scheduler, scim, secrets_store, siem, users
 from filament_kit.enterprise.auth import helper_client, signin
+from filament_kit.enterprise.auth.signin import lockout as signin_lockout
+from filament_kit.enterprise.siem import config as siem_config, pump as siem_pump, transport as siem_transport
 from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store import audit_spool, health
 from filament_kit.enterprise.store.errors import ConstraintViolation, PermissionDenied, StoreError
@@ -62,7 +65,7 @@ def _save_policy(pg_store, *, toggles: dict | None = None, siem_cfg: dict | None
         pol["siem"].update(siem_cfg or {})
         if saml_issuer:
             pol["saml"]["idp_entity_id"] = saml_issuer
-        setup_helper._pg_save_policy(tx, pol, actor_type="installer", actor_id="test", actor_name="test",
+        ops_enterprise_policy._pg_save_policy(tx, pol, actor_type="installer", actor_id="test", actor_name="test",
                                      reason="test")
 
 
@@ -230,7 +233,7 @@ def test_a_refused_audit_rejected_is_spooled_rather_than_lost(ent, monkeypatch):
 
 def test_rate_limited_sign_in_failure_is_written_with_the_kinds_own_value_names(ent, monkeypatch):
     event_sink.set_sink(event_sink.StoreSink())
-    monkeypatch.setattr(signin, "_check_ip_rate_limit", lambda ip, bucket, pol: 30)
+    monkeypatch.setattr(signin_lockout, "_check_ip_rate_limit", lambda ip, bucket, pol: 30)
     out = signin.begin(
         "password", {"username": "mallory", "password": "not-it"},
         ClientContext(kind="browser", surface="hub", client_type="hub", client_ip="192.0.2.7"),
@@ -241,7 +244,8 @@ def test_rate_limited_sign_in_failure_is_written_with_the_kinds_own_value_names(
     assert len(failed) == 1
     assert failed[0].values.get("username") == "mallory"
     assert failed[0].values.get("ip") == "192.0.2.7"
-    assert failed[0].values.get("method") == signin._event_method("password")
+    from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
+    assert failed[0].values.get("method") == signin_fd._event_method("password")
     assert set(failed[0].values) <= {"username", "method", "ip", "reason"}
 
 
@@ -256,7 +260,7 @@ def test_a_refused_helper_operation_is_audited_by_the_helper(ent, pg_role_conn, 
     denied = [e for e in _events(ent, "auth.denied") if e.values.get("path") == "general"]
     assert len(denied) == 1
     assert denied[0].values.get("ip") == "192.0.2.44"
-    assert denied[0].values.get("method") == "setup_helper"
+    assert denied[0].values.get("method") == "filament_kit.helper"
     assert _written_by(pg_role_conn, denied[0].id) == "sw_helper_w"
     assert any("op=general refused status=403" in rec.getMessage() for rec in caplog.records)
 
@@ -353,11 +357,11 @@ def test_feed_and_siem_reads_ask_the_database_for_one_page(ent, monkeypatch):
 
 
 def _forwarding(monkeypatch) -> None:
-    monkeypatch.setattr(siem, "_is_root", lambda: False)
-    monkeypatch.setattr(siem, "_ensure_worker", lambda: None)
-    monkeypatch.setattr(siem, "_retry_at", 0.0)
-    monkeypatch.setattr(siem, "_mem_cursor", None)
-    monkeypatch.setattr(siem, "_cursor_error", "")
+    monkeypatch.setattr(siem_config, "_is_root", lambda: False)
+    monkeypatch.setattr(siem_pump, "_ensure_worker", lambda: None)
+    monkeypatch.setattr(siem_pump, "_retry_at", 0.0)
+    monkeypatch.setattr(siem_pump, "_mem_cursor", None)
+    monkeypatch.setattr(siem_pump, "_cursor_error", "")
     monkeypatch.setattr(policy, "load_policy", lambda *a, **k: {
         "toggles": {"siem_forwarding": True},
         "siem": {"syslog_host": "203.0.113.20", "syslog_port": 6514, "syslog_tls": True, "format": "json"},
@@ -377,7 +381,7 @@ def test_an_unreadable_siem_cursor_is_not_treated_as_no_cursor(ent, monkeypatch)
                  {"setting": "while-off", "state": "saved"})
 
     sent: list[dict] = []
-    monkeypatch.setattr(siem, "_deliver_event", lambda ev, cfg: sent.append(ev))
+    monkeypatch.setattr(siem_transport, "_deliver_event", lambda ev, cfg: sent.append(ev))
     real_get = siem_repo.get_target
 
     def broken(tx, target):
@@ -391,7 +395,7 @@ def test_an_unreadable_siem_cursor_is_not_treated_as_no_cursor(ent, monkeypatch)
     monkeypatch.setattr(siem_repo, "get_target", real_get)
     with ent["service"].read.task("siem", consistency="fresh") as tx:
         assert siem_repo.get_target(tx, "syslog").last_id == before
-    monkeypatch.setattr(siem, "_retry_at", 0.0)
+    monkeypatch.setattr(siem_pump, "_retry_at", 0.0)
     assert siem._pump() is True
     kinds = [(e["kind"], (e.get("data") or {}).get("setting")) for e in sent]
     assert ("enterprise.policy_changed", "while-off") in kinds

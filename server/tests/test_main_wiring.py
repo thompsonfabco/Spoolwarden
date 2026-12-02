@@ -445,9 +445,9 @@ def test_holding_ssdp_ports_without_reuseaddr_blocks_discovery_listener_cleanly(
     import sys
     from pathlib import Path
     from filament_kit.bridge import discovery
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "e2e"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     try:
-        import e2e
+        from tools import e2e
     finally:
         sys.path.pop(0)
 

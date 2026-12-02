@@ -451,7 +451,8 @@ def run_backup_password(*, remove: bool = False, show: bool = False, password: s
     """`backup password`: the helper's own functions, as `backup keep` calls them (the password file
     is root-only). Setting asks twice unless `password` is given; `--remove` asks first; `--show` prints the password
     (its JSON form is only `{"set": ...}`, a stored secret is never in JSON)."""
-    from . import backup, setup_helper
+    from . import backup, helper
+    from .helper import ops_backup
     try:
         if show:
             pw = backup.read_password() if backup.password_set() else None
@@ -463,7 +464,7 @@ def run_backup_password(*, remove: bool = False, show: bool = False, password: s
                            "--remove", yes)
             if rc is not None:
                 return rc
-            setup_helper._backup_password_remove({})
+            ops_backup._backup_password_remove({})
             output.emit({"ok": True, "set": False})
             output.out(CLI_BACKUP_PW_REMOVED)
             return 0
@@ -474,8 +475,8 @@ def run_backup_password(*, remove: bool = False, show: bool = False, password: s
         elif len(password) < backup.MIN_PASSWORD_LEN:
             output.error(CLI_BACKUP_PW_SHORT)
             return output.USAGE
-        setup_helper._backup_password_set({"password": password})
-    except setup_helper.Refused as e:
+        ops_backup._backup_password_set({"password": password})
+    except helper.Refused as e:
         output.error(str(e).rstrip(".") + ".")
         return output.USAGE
     output.emit({"ok": True, "set": True})

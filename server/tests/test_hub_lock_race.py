@@ -26,7 +26,10 @@ let release;
 const ctx = vm.createContext({ SW, S: null, render() {}, console,
   document: { addEventListener: (_, f) => listeners.push(f) },
   api: () => new Promise((resolve) => { release = () => resolve(JSON.parse(replyJson)); }) });
-vm.runInContext(fs.readFileSync(file, "utf8") + "\nthis.loadTrust = loadTrust;", ctx);
+const trustSrc = fs.readFileSync(file, "utf8")
+  .replace(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];\s*/gm, "")
+  .replace(/^\s*export\s+(?=(?:const|let|var|function|async\s+function|class)\b)/gm, "");
+vm.runInContext(trustSrc + "\nthis.loadTrust = loadTrust;", ctx);
 (async () => {
   const done = ctx.loadTrust();
   if (change === "unlock") { SW.setLock("unlocked"); SW.lock.code = "123456"; }

@@ -105,7 +105,7 @@ def test_a_wrong_change_is_an_error_with_exit_code_2_and_changes_nothing(capsys,
 
 def test_changing_needs_sudo_and_reading_does_not(capsys, monkeypatch):
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     rc, out, err = run(capsys, "alerts", "set", "finished", "on")
     assert rc == 3 and "needs administrator rights" in err and "sudo spoolwarden alerts set finished on" in err
     assert alerts.load() == alerts.defaults()
@@ -248,13 +248,13 @@ def test_the_command_line_as_root_writes_the_hubs_events_and_leaves_the_sink_as_
         seen.append(type(event_sink.sink()).__name__)
         event_sink.emit("spool.moved", {"type": "spool", "id": "9", "name": "x"}, {"spool": "9"})
         return 0
-    monkeypatch.setattr(cli, "_dispatch", dispatch)
+    monkeypatch.setattr(cli.registry, "dispatch_spec", dispatch)
     before = event_sink.sink()
     assert run(capsys, "alerts")[0] == 0
     assert seen == ["StoreSink"] and event_sink.sink() is before
     assert [e["kind"] for e in store.read()["events"]] == ["spool.moved"]
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     run(capsys, "alerts")
     assert seen[-1] == "NullSink" and len(store.read()["events"]) == 1                       # not as a person
 
@@ -266,7 +266,7 @@ def test_spools_low_lists_the_least_filament_first_with_stock_and_the_last_one(c
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     ids = spools(sm, 96, 140, 600)
-    monkeypatch.setattr(cli, "_default_spoolman", lambda: sm)
+    monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
     rc, out, _ = run(capsys, "spools", "low")
     lines = out.splitlines()
     assert rc == 0 and lines[0] == "2 spools running low (at or under 150 g)"
@@ -283,7 +283,7 @@ def test_spools_low_with_none_low_says_so_with_the_limit(capsys, spoolman_url, m
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     spools(sm, 600)
-    monkeypatch.setattr(cli, "_default_spoolman", lambda: sm)
+    monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
     alerts.save({"running_low_g": 50})
     assert run(capsys, "spools", "low")[:2] == (0, "No spools are running low (at or under 50 g).\n")
 
@@ -293,7 +293,7 @@ def test_the_last_one_is_marked_and_the_stock_counts_other_spools(capsys, spoolm
     sm = Spoolman(spoolman_url)
     sm.ensure_fields()
     spools(sm, 90)
-    monkeypatch.setattr(cli, "_default_spoolman", lambda: sm)
+    monkeypatch.setattr(cli.context, "_default_spoolman", lambda: sm)
     rc, out, _ = run(capsys, "spools", "low")
     assert "1 spool running low (at or under 150 g)" in out and "Last one" in out.splitlines()[2]
     monkeypatch.setenv("SPOOLWARDEN_GLYPHS", "unicode")

@@ -24,8 +24,12 @@ import pytest
 from test_console_core import owned  # noqa: F401
 from test_setup_page import env  # noqa: F401
 
-from filament_kit import apply, cli, config, event_sink, events, health, hub_view, setup_helper, status, watch
+from filament_kit import apply, cli, config, event_sink, events, health, hub_view, helper as setup_helper, status, watch
+from filament_kit.cli import cmd_core
+from filament_kit.helper import ops_enterprise_policy
 from filament_kit.enterprise import acme_client, oidc_auth, policy, saml_auth, siem, users
+from filament_kit.enterprise.siem import transport as siem_transport
+from filament_kit.apply import egress as apply_egress, station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 REQS = ROOT / "server" / "filament_kit" / "enterprise-requirements.txt"
@@ -511,7 +515,7 @@ def test_every_enterprise_requirement_is_pinned_with_hashes():
 
 def test_the_requirements_file_is_package_data_so_the_signed_release_carries_it():
     """The wheel is inside the tarball whose hash SHA256SUMS.sig signs (tools/make_release.sh, release.py)."""
-    assert apply.ENTERPRISE_REQUIREMENTS.samefile(REQS)
+    assert apply_egress.ENTERPRISE_REQUIREMENTS.samefile(REQS)
     data = tomllib.loads((ROOT / "server/pyproject.toml").read_text(encoding="utf-8"))
     assert "enterprise-requirements.txt" in data["tool"]["setuptools"]["package-data"]["filament_kit"]
     assert "uv build --wheel server" in (ROOT / "tools/make_release.sh").read_text(encoding="utf-8")
@@ -522,12 +526,12 @@ def test_modules_apply_installs_the_extra_with_require_hashes_and_wheels_only(tm
     ran: list[list[str]] = []
     ex = apply._Exec(ran.append, tmp_path, tmp_path)
     monkeypatch.setattr(ex, "dry", False)
-    apply._enterprise_deps(ex)
+    apply_egress._enterprise_deps(ex)
     assert len(ran) == 1, ran
     cmd = ran[0]
     assert cmd[1:4] == ["-m", "pip", "install"]
     assert "--require-hashes" in cmd and cmd[cmd.index("--only-binary") + 1] == ":all:"
-    assert cmd[cmd.index("-r") + 1] == str(apply.ENTERPRISE_REQUIREMENTS)
+    assert cmd[cmd.index("-r") + 1] == str(apply_egress.ENTERPRISE_REQUIREMENTS)
     assert "-c" not in cmd and not any(">=" in c for c in cmd)
 
 
@@ -540,7 +544,7 @@ def test_a_failed_hashed_install_is_a_warning_not_an_unpinned_retry(tmp_path, mo
         raise subprocess.CalledProcessError(1, cmd)
     ex = apply._Exec(fail, tmp_path, tmp_path)
     monkeypatch.setattr(ex, "dry", False)
-    apply._enterprise_deps(ex)
+    apply_egress._enterprise_deps(ex)
     assert len(ran) == 1 and "warning" in capsys.readouterr().out
 
 
@@ -553,39 +557,39 @@ def _plan_cfg(**spoolman):
 
 
 def test_spoolman_host_127_renders_host_127_into_the_unit():
-    text = apply.spoolman_dropin(_plan_cfg(host="127.0.0.1"))
+    text = apply_systemd_units.spoolman_dropin(_plan_cfg(host="127.0.0.1"))
     assert "--host 127.0.0.1" in text and "ExecStart=\n" in text and "Environment=SPOOLMAN_HOST=127.0.0.1" in text
     (allow,) = [a.arg for a in apply.plan(_plan_cfg(host="127.0.0.1")) if a.kind == "spoolman_allow"]
     assert "--host 127.0.0.1 --port 7912" in allow
 
 
 def test_the_default_bind_address_does_not_change():
-    assert apply.SPOOLMAN_HOST_DEFAULT == "0.0.0.0"
-    text = apply.spoolman_dropin(_plan_cfg())
+    assert apply_systemd_units.SPOOLMAN_HOST_DEFAULT == "0.0.0.0"
+    text = apply_systemd_units.spoolman_dropin(_plan_cfg())
     assert "ExecStart" not in text and "SPOOLMAN_HOST" not in text     # the unit's own line stays in force
     unit = (ROOT / "install/systemd/spoolman.service").read_text(encoding="utf-8")
-    assert f"ExecStart={apply.SPOOLMAN_EXEC.format(host='0.0.0.0')}\n" in unit     # the drop-in overrides this line
+    assert f"ExecStart={apply_systemd_units.SPOOLMAN_EXEC.format(host='0.0.0.0')}\n" in unit     # the drop-in overrides this line
 
 
 def test_another_spoolman_host_is_refused():
-    with pytest.raises(apply.ModuleError, match="spoolman.host"):
+    with pytest.raises(apply_systemd_units.ModuleError, match="spoolman.host"):
         apply.plan(_plan_cfg(host="192.168.1.5"))
 
 
 @pytest.fixture
 def units(tmp_path, monkeypatch):
-    """Where apply.spoolman_bind reads the unit as apply wrote it (raising=False: the test still runs, and fails on its
+    """Where apply_systemd_units.spoolman_bind reads the unit as apply wrote it (raising=False: the test still runs, and fails on its
     assertion, on a tree without it)."""
     root = tmp_path / "units"
-    monkeypatch.setattr(apply, "UNIT_ROOT", root, raising=False)
+    monkeypatch.setattr(apply_systemd_units, "UNIT_ROOT", root, raising=False)
     return root
 
 
 def _applied(root, cfg) -> None:
-    """What `modules apply` writes for Spoolman: apply.spoolman_dropin into the drop-in."""
-    dest = root / apply.SPOOLMAN_DROPIN.lstrip("/")
+    """What `modules apply` writes for Spoolman: apply_systemd_units.spoolman_dropin into the drop-in."""
+    dest = root / apply_systemd_units.SPOOLMAN_DROPIN.lstrip("/")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(apply.spoolman_dropin(cfg), encoding="utf-8")
+    dest.write_text(apply_systemd_units.spoolman_dropin(cfg), encoding="utf-8")
 
 
 def _enterprise_on(host=None):
@@ -610,7 +614,7 @@ def test_module_on_and_the_default_bind_warns_in_every_view(owned, units, monkey
     (row,) = [r for r in rows if r.key == "spoolman.open"]
     assert row.state == status.FAIL and row.text == text and "spoolman.host" in row.fix
     assert any(c["text"] == text and c["state"] == "look" for c in hub_view.checks(cfg))   # the apps' checks
-    cli.cmd_status(None)                             # spoolwarden status
+    cmd_core.cmd_status(None)                             # spoolwarden status
     assert text in " ".join(capsys.readouterr().out.split())       # wrapped to the terminal's width
     store = events.EventStore()                      # the health history, fed by the watcher's check rows
     watch.check_rows(event_sink.StoreSink(store), rows)
@@ -623,7 +627,7 @@ def test_a_value_apply_refuses_or_keeps_open_does_not_hide_the_warning(owned, un
     warning took every loopback address as closed)."""
     cfg = _enterprise_on(host=host)
     if host != "0.0.0.0":
-        with pytest.raises(apply.ModuleError, match="spoolman.host"):
+        with pytest.raises(apply_systemd_units.ModuleError, match="spoolman.host"):
             apply.plan(cfg)
     assert _open_rows(cfg)
 
@@ -639,7 +643,7 @@ def test_a_setting_not_applied_yet_does_not_hide_the_warning(owned, units):  # n
 def test_no_warning_once_apply_has_kept_spoolman_to_this_machine(owned, units):  # noqa: F811
     cfg = _enterprise_on(host="127.0.0.1")
     _applied(units, cfg)
-    assert apply.spoolman_bind() == "127.0.0.1"
+    assert apply_systemd_units.spoolman_bind() == "127.0.0.1"
     assert not _open_rows(cfg)
 
 
@@ -669,7 +673,7 @@ def test_ldap_on_with_host_10_1_2_3_allows_10_1_2_3_and_never_any(tmp_path, monk
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     apply.execute([apply.Action("enterprise_egress_dropin", "on")], run=lambda cmd: None, resources=tmp_path,
                   root=tmp_path)
-    text = (tmp_path / apply.ENTERPRISE_EGRESS_DROPIN.lstrip("/")).read_text(encoding="utf-8")
+    text = (tmp_path / apply_systemd_units.ENTERPRISE_EGRESS_DROPIN.lstrip("/")).read_text(encoding="utf-8")
     assert "IPAddressAllow=10.1.2.3\n" in text
     assert not re.search(r"\bany\b", text)
 
@@ -708,7 +712,7 @@ def test_with_an_egress_proxy_only_the_proxy_and_ldap_are_allowed():
     pol = _pol(toggles={"oidc_sso": True, "siem_forwarding": True, "ldap_sso": True},
                oidc={"issuer_url": "https://login.example.com"}, siem={"webhook_url": "https://hook.example.io/"},
                ldap={"url": "ldaps://10.1.2.3"}, network={"egress_proxy": "192.0.2.10:3128"})
-    text, notes = apply.enterprise_egress_text(pol, resolve=apply.default_resolve,
+    text, notes = apply.enterprise_egress_text(pol, resolve=apply_station_sync.default_resolve,
                                                discover=lambda i: pytest.fail("no discovery through a proxy"))
     assert re.search(r"^IPAddressAllow=(.*)$", text, re.M)[1].split() == ["10.1.2.3", "192.0.2.10"] and not notes
 
@@ -729,11 +733,11 @@ def test_a_saved_change_of_the_endpoints_starts_the_apply_that_rewrites_the_drop
     applied = env
     # a new policy keeps administrators local, and a save needs a local administrator for that
     users.create_user("boss", "administrator", password="Tq7-zebra-lantern-91")
-    setup_helper._enterprise_policy_set({"toggles": {"ldap_sso": True}, "ldap": {"url": "ldaps://10.1.2.3"}})
+    ops_enterprise_policy._enterprise_policy_set({"toggles": {"ldap_sso": True}, "ldap": {"url": "ldaps://10.1.2.3"}})
     assert applied == [True]
-    setup_helper._enterprise_policy_set({"sessions": {"browser_idle_s": 3600}})
+    ops_enterprise_policy._enterprise_policy_set({"sessions": {"browser_idle_s": 3600}})
     assert applied == [True]                    # nothing the drop-in is made from changed
-    setup_helper._enterprise_policy_set({"ldap": {"url": "ldaps://10.1.2.4"}})
+    ops_enterprise_policy._enterprise_policy_set({"ldap": {"url": "ldaps://10.1.2.4"}})
     assert applied == [True, True]
 
 
@@ -781,7 +785,7 @@ def test_create_connection_reads_the_saved_proxy(monkeypatch, pg_store):
     assert px.request.startswith(b"CONNECT [2001:db8::9]:443 HTTP/1.1\r\n")
 
 
-@pytest.mark.parametrize("module", [oidc_auth, acme_client, siem])
+@pytest.mark.parametrize("module", [oidc_auth, acme_client, siem_transport])
 def test_the_https_clients_connect_through_egress(module, monkeypatch, pg_store):
     egress = _egress()
     seen = []
@@ -806,7 +810,7 @@ def test_siem_syslog_connects_through_egress(monkeypatch, pg_store):
         raise OSError("recorded")
     monkeypatch.setattr(egress, "create_connection", record)
     with pytest.raises(OSError, match="recorded"):
-        siem._send_syslog({"kind": "x"}, {"syslog_host": "203.0.113.9", "syslog_port": 6514, "syslog_tls": True})
+        siem_transport._send_syslog({"kind": "x"}, {"syslog_host": "203.0.113.9", "syslog_port": 6514, "syslog_tls": True})
     assert seen == [("203.0.113.9", 6514)]
 
 
@@ -851,8 +855,8 @@ def test_with_a_proxy_the_clients_leave_names_to_it(monkeypatch, pg_store):
     _no_local_dns(monkeypatch)
     assert oidc_auth._resolve_and_pin_ip("https://login.example.com/t") == "login.example.com"
     assert acme_client._resolve_and_pin_ip("https://acme.example.org/directory") == "acme.example.org"
-    assert siem._validate_syslog_host("siem.example.net", 6514) == "siem.example.net"
-    assert siem._validate_webhook_url("https://hook.example.io/in") == "hook.example.io"
+    assert siem_transport._validate_syslog_host("siem.example.net", 6514) == "siem.example.net"
+    assert siem_transport._validate_webhook_url("https://hook.example.io/in") == "hook.example.io"
 
 
 def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch, pg_store):
@@ -861,9 +865,9 @@ def test_with_a_proxy_a_literal_address_is_still_checked(monkeypatch, pg_store):
     with pytest.raises(oidc_auth.OidcError):
         oidc_auth._resolve_and_pin_ip("https://127.0.0.1/t")
     with pytest.raises(siem.SiemError):
-        siem._validate_syslog_host("169.254.169.254", 6514)
+        siem_transport._validate_syslog_host("169.254.169.254", 6514)
     with pytest.raises(siem.SiemError):
-        siem._validate_webhook_url("https://localhost/in")
+        siem_transport._validate_webhook_url("https://localhost/in")
 
 
 def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch, pg_store):
@@ -871,7 +875,7 @@ def test_syslog_through_the_proxy_connects_by_host_name(monkeypatch, pg_store):
     _with_proxy(px.port)
     _proxy_is_local(monkeypatch, px.port)
     _no_local_dns(monkeypatch)
-    siem._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
+    siem_transport._send_syslog({"kind": "x", "at": "2026-01-01T00:00:00Z"},
                       {"syslog_host": "siem.example.net", "syslog_port": 6514, "syslog_tls": False})
     assert px.request.startswith(b"CONNECT siem.example.net:6514 HTTP/1.1\r\n")
 
@@ -888,7 +892,7 @@ def test_apply_time_discovery_uses_the_enterprise_ca_bundle(monkeypatch):
     seen = []
     monkeypatch.setattr(users, "get_secret", lambda name: "-----PEM-----" if name == "ca_bundle" else None)
     monkeypatch.setattr(oidc_auth, "discover", lambda issuer, ca_pem="", **k: seen.append(ca_pem) or {})
-    apply._oidc_discover(_pol())("https://login.example.com")
+    apply_egress._oidc_discover(_pol())("https://login.example.com")
     assert seen == ["-----PEM-----"]
 
 
@@ -916,8 +920,8 @@ def test_remote_text_from_discovery_never_reaches_the_unit_file():
 def test_a_unit_line_with_a_control_character_is_refused():
     for bad in ("[Service]\nIPAddressAllow=1.2.3.4\x00\n", "[Service]\r\nX=1\n", "IPAddressAllow=\x1b\n"):
         with pytest.raises(apply.ApplyError, match="control character"):
-            apply._check_unit_text(bad)
-    apply._check_unit_text(apply.spoolman_dropin(_plan_cfg(host="127.0.0.1")))
+            apply_systemd_units._check_unit_text(bad)
+    apply_systemd_units._check_unit_text(apply_systemd_units.spoolman_dropin(_plan_cfg(host="127.0.0.1")))
 
 
 def test_an_egress_proxy_with_a_control_character_is_refused():
@@ -956,12 +960,12 @@ def test_with_a_proxy_every_address_spelling_is_still_refused(host, monkeypatch,
     with pytest.raises(acme_client.AcmeError):
         acme_client._resolve_and_pin_ip(f"https://{host}/directory")
     with pytest.raises(siem.SiemError):
-        siem._validate_webhook_url(f"https://{host}/in")
+        siem_transport._validate_webhook_url(f"https://{host}/in")
     if host == "10.1":      # syslog allows private collectors, with or without a proxy: the same rule, plain form
-        assert siem._validate_syslog_host(host, 6514) == siem._validate_syslog_host("10.0.0.1", 6514) == "10.0.0.1"
+        assert siem_transport._validate_syslog_host(host, 6514) == siem_transport._validate_syslog_host("10.0.0.1", 6514) == "10.0.0.1"
     else:
         with pytest.raises(siem.SiemError):
-            siem._validate_syslog_host(host, 6514)
+            siem_transport._validate_syslog_host(host, 6514)
 
 
 def test_the_shared_check_reads_every_address_spelling():
@@ -996,9 +1000,9 @@ def _all_clients_refuse(host: str) -> None:
     with pytest.raises(acme_client.AcmeError):
         acme_client._resolve_and_pin_ip(f"https://{url_host}/directory")
     with pytest.raises(siem.SiemError):
-        siem._validate_webhook_url(f"https://{url_host}/in")
+        siem_transport._validate_webhook_url(f"https://{url_host}/in")
     with pytest.raises(siem.SiemError):
-        siem._validate_syslog_host(host, 6514)
+        siem_transport._validate_syslog_host(host, 6514)
 
 
 @pytest.mark.parametrize("proxied", [True, False])

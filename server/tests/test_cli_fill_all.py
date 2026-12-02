@@ -22,4 +22,4 @@ def test_no_format_fills_the_program_name():
 
 def test_the_scan_sees_the_cli_modules():
     names = {p.name for p in PKG.rglob("*.py")}
-    assert {"address_cli.py", "klipper_cli.py", "spools_cli.py", "cli.py", "status.py"} <= names
+    assert {"address_cli.py", "klipper_cli.py", "spools_cli.py", "cmd_core.py", "status.py"} <= names

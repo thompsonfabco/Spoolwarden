@@ -18,7 +18,7 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, backup_crypt, config, safe_fs, setup_helper
+from filament_kit import backup, backup_crypt, config, safe_fs, helper as setup_helper
 from filament_kit.enterprise import policy, secrets_store, sessions, users
 from filament_kit.enterprise.auth import helper_client, pending as auth_pending
 from filament_kit.enterprise.store import get as get_store
@@ -44,7 +44,8 @@ def kit(tmp_path, monkeypatch, pg_store):
     monkeypatch.setenv("FK_BACKUPS", str(tmp_path / "backups"))
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(tmp_path / "spoolman" / "spoolman.db"))
     monkeypatch.setenv("FK_NO_SYSTEMD", "1")
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     enterprise_seal.fast_scrypt(monkeypatch)
     helper_client.set_transport(setup_helper.handle)
     cfg = config.load()
@@ -345,7 +346,7 @@ def test_f003_the_second_pass_never_chowns_or_chmods_through_a_link_as_root(kit,
         devices.unlink()
         devices.symlink_to(victim.file)
         calls.append(_fake_root(monkeypatch))       # root from here on: the second pass gives owners
-    monkeypatch.setattr(backup, "_ids", lambda owner, group: (KIT_UID, KIT_UID))
+    monkeypatch.setattr(backup.policy, "_ids", lambda owner, group: (KIT_UID, KIT_UID))
     assert backup.restore(z, yes=True, run=_apply_plants(plant)) == 0
     recorded = calls[0]
     assert [c for c in recorded if c[0] in ("fchown", "chown") and c[3:] == (KIT_UID, KIT_UID)], "no owner was given"
@@ -463,7 +464,7 @@ def test_f059d_the_setup_job_unit_is_hardened_without_breaking_its_root_work():
     for k in ("RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "PrivateTmp", "User"):
         assert k not in d, k
     assert d["ProtectSystem"] == "full" and d["ReadWritePaths"] == "/etc /usr"       # F-107: /boot and /efi only
-    assert d["ExecStart"].endswith("-m filament_kit.setup_helper job-run %i")
+    assert d["ExecStart"].endswith("-m filament_kit.helper job-run %i")
 
 
 def test_f059d_the_backup_unit_is_hardened():
@@ -531,7 +532,7 @@ def test_f040_the_revoke_fallback_never_removes_a_file_through_a_linked_state_di
     def plant(last):
         real(last)
         _swap_for_link(_ent(kit), victim.dir)
-    monkeypatch.setattr(backup, "_carry_event_ids", plant)
+    monkeypatch.setattr(backup.restore_flow, "_carry_event_ids", plant)
     backup.restore(z, yes=True, run=_apply_plants(lambda: None))
     assert (victim.dir / "sessions.xml").read_text() == "root's file\n", \
         "root removed a file through the linked state/enterprise"
@@ -559,7 +560,8 @@ def test_x01_the_backup_walk_never_reads_through_a_folder_swapped_during_the_wal
         if rel == "a/a.json" and not (st / "b.moved").exists():
             _swap_for_link(st / "b", victim.dir)
         return real(name, rel)
-    monkeypatch.setattr(backup, "_excluded", hook)
+    for mod in (backup.archive, backup.policy, backup.verifier):
+        monkeypatch.setattr(mod, "_excluded", hook)
     z = backup.create()
     with zipfile.ZipFile(_plain(z)) as zf:
         names = zf.namelist()

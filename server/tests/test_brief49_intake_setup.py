@@ -14,10 +14,11 @@ from filament_kit import (
     local_reader,
     reader_flash,
     reader_setup,
-    setup_helper,
+    helper as setup_helper,
     web_access,
 )
-from filament_kit.web import intake_app
+from filament_kit.helper import _jobs as helper_jobs, ops_printers, server as helper_server
+from filament_kit.web import intake as web_intake
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +104,7 @@ async def test_fa130_intake_app_passes_stash_false_when_history_off(monkeypatch)
         def form(self, **kw):
             return _FakeFormCtx()
 
-    app = object.__new__(intake_app.IntakeApp)
+    app = object.__new__(web_intake.IntakeApp)
     app.history = False
     app._kit = SimpleNamespace()
     app.claude = None
@@ -130,7 +131,7 @@ def test_fa124_setup_helper_sweeps_stale_reader_setup_when_idle(monkeypatch):
     etc = config.paths().etc
     stale_json = etc / reader_flash.OLD_PENDING
     stale_json.write_text('{"ssid": "net", "pass": "secret"}')
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: True)
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: True)
 
     reply = setup_helper.handle({"op": "backup_last"})
     assert reply["ok"] is True
@@ -141,10 +142,10 @@ def test_fa124_setup_helper_keeps_pending_when_reader_setup_running(monkeypatch)
     etc = config.paths().etc
     stale_json = etc / reader_flash.OLD_PENDING
     stale_json.write_text('{"ssid": "net", "pass": "secret"}')
-    monkeypatch.setattr(setup_helper, "_no_systemd", lambda: False)
-    monkeypatch.setattr(setup_helper, "_running_jobs", lambda: ["reader_setup"])
+    monkeypatch.setattr(helper_jobs, "_no_systemd", lambda: False)
+    monkeypatch.setattr(helper_jobs, "_running_jobs", lambda: ["reader_setup"])
 
-    setup_helper._sweep_stale_reader_pending()
+    helper_jobs._sweep_stale_reader_pending()
     assert stale_json.exists()
 
 
@@ -157,7 +158,8 @@ def _setup_reader_usb_mocks(monkeypatch, tmp_path):
     monkeypatch.setattr(reader_setup, "secrets_h", lambda *a: "")
     monkeypatch.setattr(reader_flash, "bundled_image", lambda: (img, "1.0.0"))
     monkeypatch.setattr(reader_setup, "find_readers", lambda: [SimpleNamespace(port="/dev/ttyACM0")])
-    monkeypatch.setattr(setup_helper, "_not_applying", lambda: None)
+    monkeypatch.setattr(helper_jobs, "_not_applying", lambda: None)
+    monkeypatch.setattr(helper_server, "_not_applying", lambda: None)
     monkeypatch.setattr(config, "load", lambda: {"port": 8710})
 
 
@@ -169,10 +171,10 @@ def test_fa125_reader_usb_validates_reader_base_before_pending_or_job(monkeypatc
     wrote = []
     started = []
     monkeypatch.setattr(reader_flash, "write_pending", lambda data: wrote.append(data))
-    monkeypatch.setattr(setup_helper, "_start_job", lambda *a, **kw: started.append((a, kw)))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda *a, **kw: started.append((a, kw)))
 
     with pytest.raises(setup_helper.Refused) as exc:
-        setup_helper._reader_usb({"ssid": "MyWiFi", "pass": "secret123", "buzzer": "high"})
+        ops_printers._reader_usb({"ssid": "MyWiFi", "pass": "secret123", "buzzer": "high"})
     assert 400 <= exc.value.status < 500
     assert "no .local name on cert" in exc.value.message
     assert wrote == []
@@ -185,9 +187,9 @@ def test_fa125_reader_usb_passes_checked_true_to_start_job(monkeypatch, tmp_path
     wrote = []
     started = []
     monkeypatch.setattr(reader_flash, "write_pending", lambda data: wrote.append(data))
-    monkeypatch.setattr(setup_helper, "_start_job", lambda *a, **kw: started.append((a, kw)))
+    monkeypatch.setattr(helper_jobs, "_start_job", lambda *a, **kw: started.append((a, kw)))
 
-    res = setup_helper._reader_usb({"ssid": "MyWiFi", "pass": "secret123", "buzzer": "high"})
+    res = ops_printers._reader_usb({"ssid": "MyWiFi", "pass": "secret123", "buzzer": "high"})
     assert res == {"name": "reader_setup"}
     assert len(wrote) == 1
     assert started == [(("reader_setup",), {"checked": True})]

@@ -1,33 +1,30 @@
-// Share corrections on the Hub page: the switch in Settings > Label Reader (the group's own Save sets it), the card "Corrections
-// waiting" under that group (everything in it applies at once), and the small parts the Recently added and Features sections use.
-// Loaded after setup_settings.js, setup_intake.js and setup_features.js, which call it; everything from the Hub goes in through
-// textContent, as there. The Hub's routes are `settings/general` (the setting), `label-reader/corrections` and its removals, retries
-// and package, and the job `corrections_send` (the reader does the upload). A refusal says the Hub's text; its `code` is kept on the
-// control that said it (data-code) and in the details of an error state.
-"use strict";
+// Share corrections on the Hub page: Settings > Label Reader switch, Corrections waiting card, and Recently added notes.
+import { h, api, hubError, needCode, theCode, say, working, card, hubText } from "./setup_core.js";
+import { later } from "./setup_regions.js";
+import { destroy } from "./setup_form_kit.js";
+import { followApply } from "./setup_tabs.js";
+import { setSeen, callLoadGroup, callPaintList, megabytes } from "./setup_settings_ui.js";
+import { recTime, recPhoto, recViewer, recChange } from "./setup_intake_record.js";
 
-const CORR_KEY = "label_reader.share_corrections";
-const CORR_AFTER_MS = 2500;        // the Hub queues a correction in the background: the record is read again this long after a save
-let corrOn = false;                // Share corrections is on as saved: the notes in Recently added
+const SW = globalThis.SW;
+export const CORR_KEY = "label_reader.share_corrections";
+const CORR_AFTER_MS = 2500;
+let corrOn = false;
 
-// Share corrections as saved (the view of the setting, no code); a Hub that does not answer says off
-async function corrSaved() {
+export async function corrSaved() {
   try { const g = await api("settings/general"); corrOn = !!(g.values && g.values[CORR_KEY]); } catch { corrOn = false; }
   return corrOn;
 }
-// how many corrections wait, or null when the reader does not say
-async function corrCount() {
+export async function corrCount() {
   try { return Number((await api("label-reader/corrections")).count) || 0; } catch { return null; }
 }
-// a refusal in words, with its code kept on the control that says it
 function corrFail(box, e) {
   say(box, hubText(e.message), false);
   const code = e.data && e.data.code;
   if (code) box.setAttribute("data-code", code); else box.removeAttribute("data-code");
 }
-const corrNote = (key, vars) => SW.banner({ kind: "info", inline: true, text: SW.t(key, vars) });
-// a link to the card in Settings > Label Reader (the page scrolls to the card when it arrives)
-const corrLink = (text) => h("a", { href: "#settings/label-reader", class: "recent__corr-link", on: { click: () => { window.__swCorrArrived = true; } } }, text);
+export const corrNote = (key, vars) => SW.banner({ kind: "info", inline: true, text: SW.t(key, vars) });
+const corrLink = (text) => h("a", { href: "#settings/label-reader", class: "recent__corr-link", on: { click: () => { globalThis.__swCorrArrived = true; } } }, text);
 // a dialog whose run sends a request with the code and shows a refusal in the dialog; resolves with the reply or null
 function corrAsk(q, path, body) {
   return SW.ask({ ...q, run: async (_values, { result }) => {
@@ -43,7 +40,7 @@ function corrAsk(q, path, body) {
 }
 
 // Features, turning Label Reader: On this Hub off while corrections wait: a warn line, or null
-async function corrWarn() {
+export async function corrWarn() {
   const n = await corrCount();
   return n ? SW.banner({ kind: "warn", inline: true, text: SW.t("features_corr_warn", { count: n }) }) : null;
 }
@@ -52,7 +49,7 @@ async function corrWarn() {
 // Resolves with {node, send, before, done, again}: `node` goes in the group's body; `send` is the group's sender for the key;
 // `before(keys)` may stop a save (switching off while corrections wait asks first); `done(keys)` words what the save also did;
 // `again()` is what Save does when nothing changed but the reader is set differently from the Hub.
-function corrSwitch(g) {
+export function corrSwitch(g) {
   const saved = !!(g.values && g.values[CORR_KEY]), local = !!g.local_intake_on, here = !!g.local_intake_installed;
   const s = { deleteWaiting: false, deleted: 0, restarted: false, differs: false };
   const check = SW.check({ name: CORR_KEY, label: SW.t("settings_corr_label"), desc: SW.t("settings_corr_text"), checked: saved, disabled: !local || !here });
@@ -128,7 +125,7 @@ function corrSwitch(g) {
       }
       const end = await SW.setting("waitJob")();
       if (end && end.state === "failed") { say(res, SW.t("settings_corr_set_failed"), false); return; }
-      loadGroup("label-reader", { quiet: true, fresh: true, result: ["ok", [SW.t("form_saved_fields", { fields: SW.t("settings_corr_heading") }), SW.t("settings_corr_restarted")].join(" ")] });
+      callLoadGroup("label-reader", { quiet: true, fresh: true, result: ["ok", [SW.t("form_saved_fields", { fields: SW.t("settings_corr_heading") }), SW.t("settings_corr_restarted")].join(" ")] });
     });
     return true;
   };
@@ -155,7 +152,7 @@ async function corrJobLines() {
   try { return String((await api("job")).text || "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("==>")); } catch { return []; }
 }
 
-function correctionsCard(on) {
+export function correctionsCard(on) {
   // a card of its own, not a group: it has no Save and is not one of the ten
   const tid = "set-corr-title", count = h("span", { class: "corr__count muted mono", role: "status" });
   const res = h("p", { class: "result", role: "status" }), body = h("div", { class: "corr__body" });
@@ -320,29 +317,27 @@ function correctionsCard(on) {
       setSeen.cw = Number(d.count) || 0;
       paint(d);
     }
-    paintList();
-    if (first && window.__swCorrArrived && !el.hidden && el.isConnected) { window.__swCorrArrived = false; el.scrollIntoView({ behavior: "auto", block: "start" }); }
+    callPaintList();
+    if (first && globalThis.__swCorrArrived && !el.hidden && el.isConnected) { globalThis.__swCorrArrived = false; el.scrollIntoView({ behavior: "auto", block: "start" }); }
   }
   later(load(true));
   return el;
 }
 
-// ----- Recently added (6.2, 6.4) -----
-// the list's header: "Share corrections", On, and the link "<n> waiting" while it is on
-function corrMeta() {
+export function corrMeta() {
   if (!corrOn) return null;
   const box = h("span", {}, SW.t("recent_corr_meta"), " ", SW.status("on", { small: true }));
   corrCount().then((n) => { if (n) box.append(" ", corrLink(SW.t("recent_corr_meta_waiting", { count: n }))); });
   return box;
 }
-// after Save changes or Accept: what became of the correction, said in `slot` once the Hub has had time to queue it
-function corrAfter(id, slot) {
+
+export function corrAfter(id, slot) {
   SW.result(slot, null);
   if (!corrOn) return;
   setTimeout(async () => {
     if (!slot.isConnected) return;
     try {
-      const d = await api(histPath(id)), st = d && d.share;
+      const d = await api(`intake/history/${encodeURIComponent(id)}`), st = d && d.share;
       if (!st) return;
       if (st.state === "waiting") say(slot, [SW.t("recent_corr_waiting"), " ", corrLink(SW.t("recent_corr_link"))], "info");
       else if (st.state === "not_queued") say(slot, corrReason(st.reason) ? SW.t("recent_corr_not_taken", { reason: corrReason(st.reason) }) : SW.t("recent_corr_not_taken_plain"), "warn");

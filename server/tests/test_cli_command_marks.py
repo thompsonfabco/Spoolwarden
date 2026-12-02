@@ -13,12 +13,13 @@ from pathlib import Path
 import pytest
 
 from filament_kit import cli, output
+from filament_kit.cli import cmd_station, printer_map, reader_usb
 
-ROOT = Path(cli.__file__).parent
+ROOT = Path(cli.__file__).resolve().parent.parent
 # the modules whose texts the command line prints (an error, a note, a row, a result); not the setup page's, not the
 # installer's script texts, which no `wrap` lays out
-MODULES = ("cli.py", "klipper_cli.py", "locations_cli.py", "status.py", "updates.py", "remote.py", "local_intake_install.py",
-           "backup.py", "release.py", "station/server_api.py")
+MODULES = (*sorted(f"cli/{p.name}" for p in (ROOT / "cli").glob("*.py")), "klipper_cli.py", "locations_cli.py", "status.py", "updates.py", "remote.py", "local_intake_install.py",
+           *sorted(f"backup/{p.name}" for p in (ROOT / "backup").glob("*.py")), "release.py", "station/server_api.py")
 # a command is a word that is typed: the programs a text names, and the kit's own commands by their first word. This
 # list is written apart from `output`'s, so a program one of them misses is found here
 COMMAND = re.compile(
@@ -192,12 +193,12 @@ def test_the_texts_the_review_found_split_stay_whole_at_80_and_40_columns(monkey
     commands (recent show, local-intake status) and the status rows' fixes."""
     class Who:
         name = "alice"
-    cli_texts = [t for _, t in texts(ROOT / "cli.py")]
+    cli_texts = [t for p in sorted((ROOT / "cli").glob("*.py")) for _, t in texts(p)]
     status = [t for _, t in texts(ROOT / "status.py")]
     shown = {
-        "wrong_code": cli.NOT_CONNECTED["wrong_code"],
-        "cert_changed": cli.NOT_CONNECTED["cert_changed"],
-        "port": "could not flash" + cli._port_hint(Who()),
+        "wrong_code": printer_map.NOT_CONNECTED["wrong_code"],
+        "cert_changed": printer_map.NOT_CONNECTED["cert_changed"],
+        "port": "could not flash" + reader_usb._port_hint(Who()),
         "recent": next(t for t in cli_texts if "low confidence: spoolwarden recent show" in t),
         "local-intake": next(t for t in cli_texts if "spoolwarden local-intake status" in t),
         "web": next(t for t in status if "filament-kit-web" in t and "journalctl" in t),
@@ -329,8 +330,8 @@ def test_the_texts_other_places_print_hold_no_marker(monkeypatch, tmp_path):
     def ask(prompt):
         seen.append(prompt)
         raise EOFError
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 0, raising=False)
-    cli.cmd_station_pair(ask=ask)
+    monkeypatch.setattr(cmd_station.os, "geteuid", lambda: 0, raising=False)
+    cmd_station.cmd_station_pair(ask=ask)
     assert seen and all("sudo spoolwarden pair --weigh-station" in s for s in seen)
     for s in seen:
         _plain(s, "pair prompt")

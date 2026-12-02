@@ -54,15 +54,10 @@ android/app/src/test/java/com/thompsonfabco/filamentkit/ui/theme/LookChoiceTest.
 server/filament_kit/setup_static/setup_features.css | /* Features (S2.12) */ | 1 | 2026-11-22: parked file per Brief 30 Step 8
 server/filament_kit/setup_static/setup_features.js | // AF4: Label Reader lead-in and Remote access port-443 conflict helpers | 1 | 2026-11-22: parked file per Brief 30 Step 8
 server/filament_kit/setup_static/setup_intake.css | /* recently added (S2.7) */ | 1 | 2026-11-22: parked file per Brief 30 Step 8
-server/filament_kit/setup_static/setup_intake.js | // Texts the catalogue does not have yet (only HD2 opens it): the catalogue's own wins once the key is there. | 1 | 2026-11-22: parked file per Brief 30 Step 8
 server/filament_kit/setup_static/setup_overview.css | /* Overview (S2.2) */ | 1 | 2026-11-22: parked file per Brief 30 Step 8
 server/filament_kit/setup_static/setup_printers.css | /* Printers (S2.4) */ | 1 | 2026-11-22: parked file per Brief 30 Step 8
-server/filament_kit/setup_static/setup_printers.js | // The console's Printers section (the design, Hub page; S2.4). Loaded after setup.js; everything from the server goes in through textContent, as there. | 1 | 2026-11-22: parked file per Brief 30 Step 8
 server/filament_kit/setup_static/setup_settings.css | /* Settings (S2.19): the sub-navigation beside the groups; tablet chips; on a phone the list of groups, then one group */ | 1 | 2026-11-22: parked file per Brief 30 Step 8
 server/filament_kit/setup_static/setup_settings.css | /* devices (S2.9) */ | 1 | 2026-11-22: parked file per Brief 30 Step 8
-server/filament_kit/web/static/app.js | try { v = localStorage.getItem(PLACE_KEY) || localStorage.getItem("tab"); } catch {}   // "tab" is the key before S3.3 | 1 | 2026-11-22: parked file per Brief 30 Step 8
-server/filament_kit/web/static/printers.js | try { want = localStorage.getItem(KEY) || localStorage.getItem("printer"); } catch (e) { /* none remembered */ }   // "printer" is the key before S3.3 | 1 | 2026-11-22: parked file per Brief 30 Step 8
-server/filament_kit/web/static/printers.js | // on a Bambu Lab printer only the Hub's record changes; the Hub's answer carries the ruled sentence in `text`, in the plan and in the result | 1 | 2026-11-22: parked file per Brief 30 Step 8
 server/tests/data/library_snapshot/index.json | "product": "Nylon AF80 Aramid", | 1 | 2026-11-22: literal string or non-comment reference
 server/tests/data/library_snapshot/library/fillamentum/nylon-af80-aramid.json | "product": "Nylon AF80 Aramid", | 1 | 2026-11-22: literal string or non-comment reference
 server/tests/data/library_snapshot/library/fillamentum/nylon-af80-aramid.json | "https://fillamentum.com/wp-content/uploads/2020/10/Technical-Data-Sheet_Nylon-AF80-Aramid.pdf", | 1 | 2026-11-22: literal string or non-comment reference

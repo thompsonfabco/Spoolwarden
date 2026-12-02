@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 
 from filament_kit import api, http_body, pairing, reader_tokens, setup_page
 from filament_kit.setup_console import voice_tab
-from filament_kit.web import intake_app, reader as web_reader
+from filament_kit.web import intake, reader as web_reader
 
 
 @pytest.fixture
@@ -160,7 +160,7 @@ def test_setup_page_and_voice_and_reader_and_intake_app_caps(env, monkeypatch):
     assert st_v == 413 and js_v["error"] == "too_large"
 
     # Web Twin IntakeApp._body (DEFAULT_JSON_CAP = 64 KiB)
-    ia = intake_app.IntakeApp(fake_tools, public_url=None, lan_cidrs=(), kit_api=FakeSpoolman(), host_ok=None)
+    ia = intake.IntakeApp(fake_tools, public_url=None, lan_cidrs=(), kit_api=FakeSpoolman(), host_ok=None)
     monkeypatch.setattr(ia, "_origin_ok", lambda req: True)
     ia_app = Starlette(routes=ia.routes())
     st_ia, js_ia = _asgi_call(ia_app, "POST", "/intake/api/add", cap=http_body.DEFAULT_JSON_CAP, headers={"content-type": "application/json", "origin": "https://testserver"})

@@ -3,27 +3,24 @@ can equal this checkout's; the next scenario reinstalls the known state, its own
 pairing and spool of the old install are forgotten. Runs the runner's prepare() with the host stubbed (no install)."""
 from __future__ import annotations
 
-import importlib.util
-import sys
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-E2E_DIR = Path(__file__).resolve().parents[2] / "tools" / "e2e"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
 def e2e(monkeypatch):
-    monkeypatch.syspath_prepend(str(E2E_DIR))
-    spec = importlib.util.spec_from_file_location("e2e_under_test", E2E_DIR / "e2e.py")
-    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ROOT))
     try:
-        spec.loader.exec_module(mod)
+        fixtures = importlib.import_module("tools.e2e.fixtures")
+        runner = importlib.import_module("tools.e2e.runner")
     except Exception as e:  # noqa: BLE001 - a Linux-only import on this machine
-        pytest.skip(f"tools/e2e/e2e.py does not load here ({type(e).__name__}: {e})")
-    sys.modules.pop("e2e_under_test", None)
-    return mod
+        pytest.skip(f"tools.e2e does not load here ({type(e).__name__}: {e})")
+    return SimpleNamespace(fixtures=fixtures, runner=runner)
 
 
 class Run:
@@ -47,13 +44,13 @@ def _runner(e2e, monkeypatch, version="9.9.9"):
                           get_sh=lambda args, name: (state.__setitem__("installs", state["installs"] + 1),
                                                      state.__setitem__("version", "9.9.9"),
                                                      SimpleNamespace(returncode=0, stdout="", stderr=""))[-1])
-    monkeypatch.setattr(e2e, "installed_version", lambda: state["version"])
-    monkeypatch.setattr(e2e, "read_cfg", lambda: {"modules": {"server": True, "spoolman": True}})
-    monkeypatch.setattr(e2e, "nothing_installed", lambda: [])
-    monkeypatch.setattr(e2e, "uninstall", lambda *a, **k: None)
-    monkeypatch.setattr(e2e, "wait_for", lambda *a, **k: True)
+    monkeypatch.setattr(e2e.fixtures, "installed_version", lambda: state["version"])
+    monkeypatch.setattr(e2e.fixtures, "read_cfg", lambda: {"modules": {"server": True, "spoolman": True}})
+    monkeypatch.setattr(e2e.fixtures, "nothing_installed", lambda: [])
+    monkeypatch.setattr(e2e.fixtures, "uninstall", lambda *a, **k: None)
+    monkeypatch.setattr(e2e.fixtures, "wait_for", lambda *a, **k: True)
     run = Run()
-    x = e2e.E2E(run, rel)
+    x = e2e.runner.E2E(run, rel)
     monkeypatch.setattr(x, "_v1_on_server", lambda: None)
     monkeypatch.setattr(x, "_seed", lambda key: None)
     return x, run, state

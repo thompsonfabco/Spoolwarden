@@ -100,12 +100,12 @@ def _unix_call(req: dict[str, Any], timeout: float) -> dict[str, Any]:
 
 
 def _forward_reply_events(reply: dict[str, Any]) -> None:
-    """Forward Enterprise-OFF base-install reply events to setup_helper.store_reply_events."""
+    """Forward Enterprise-OFF base-install reply events to helper.store_reply_events."""
     if "events" not in reply:
         return
-    from ... import setup_helper
+    from ...helper import tx
 
-    setup_helper.store_reply_events(reply)
+    tx.store_reply_events(reply)
 
 
 def call(

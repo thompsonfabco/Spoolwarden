@@ -14,7 +14,7 @@ from filament_kit.api import create_app
 from filament_kit.bridge import family, registry
 from filament_kit.bridge.klipper import moonraker
 from filament_kit.spoolman import Spoolman
-from filament_kit.web.intake_app import IntakeApp
+from filament_kit.web.intake import IntakeApp
 
 
 ON = frozenset({"server", "printers", "klipper", "local_intake"})
@@ -72,7 +72,8 @@ def _client(spoolman_url, *, klipper_on: bool = True, bambu_on: bool = True):
 
 
 def test_printer_test_reachable_true_false_and_saves_nothing(spoolman_url, monkeypatch):
-    monkeypatch.setattr(setup_page, "CHECK_GAP", 0.0)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "CHECK_GAP", 0.0)
     seen = []
 
     class FakeMoonraker:
@@ -100,7 +101,8 @@ def test_printer_test_reachable_true_false_and_saves_nothing(spoolman_url, monke
 
 
 def test_printer_test_refuses_bad_inputs_unauthorized_bambu_and_klipper_off(spoolman_url, monkeypatch):
-    monkeypatch.setattr(setup_page, "CHECK_GAP", 0.0)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "CHECK_GAP", 0.0)
     c = _client(spoolman_url)
     rb = c.post("/api/printers/test", json={"family": "bambu", "host": "192.168.1.50"})
     assert rb.status_code == 400 and rb.json()["message"] == "A Bambu Lab printer is tested when it is added."
@@ -126,7 +128,8 @@ def test_printer_test_refuses_bad_inputs_unauthorized_bambu_and_klipper_off(spoo
 
 
 def test_printer_test_token_scope_web_printer_changes_and_viewer(spoolman_url, monkeypatch):
-    monkeypatch.setattr(setup_page, "CHECK_GAP", 0.0)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "CHECK_GAP", 0.0)
 
     class FakeMoonraker:
         def __init__(self, *a, **kw):
@@ -170,15 +173,18 @@ def test_klipper_add_saves_and_validates_api_key(spoolman_url):
 def test_bambu_add_by_address_reads_serial_refuses_three_cases_and_409_exists(spoolman_url, monkeypatch):
     c = _client(spoolman_url)
 
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("timed out")))
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("timed out")))
     r1 = c.post("/api/printers", json={"family": "bambu", "address": "192.168.1.70", "access_code": "12345678"})
     assert r1.status_code == 400 and "did not answer" in r1.json()["message"] and r1.json()["field"] == "address"
 
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip, timeout=5: None)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip, timeout=5: None)
     r2 = c.post("/api/printers", json={"family": "bambu", "address": "192.168.1.70", "access_code": "12345678"})
     assert r2.status_code == 400 and "did not name its serial" in r2.json()["message"] and r2.json()["field"] == "serial"
 
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip, timeout=5: "01P00A111111111")
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip, timeout=5: "01P00A111111111")
     r3 = c.post("/api/printers", json={"family": "bambu", "address": "192.168.1.70", "access_code": "12345678",
                                        "serial": "01P00A222222222"})
     assert r3.status_code == 400 and "names itself 01P00A111111111, not 01P00A222222222" in r3.json()["message"]
@@ -228,8 +234,8 @@ def test_certificate_renew_prompts_renews_restarts_and_prints_fingerprint(tmp_pa
     # With --renew, prompts the exact question; declining leaves cert unchanged
     prompts = []
     restarts = []
-    monkeypatch.setattr(cli, "_restart_service", lambda: restarts.append(1))
-    monkeypatch.setattr(cli, "_no_systemd", lambda: True)
+    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarts.append(1))
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: True)
     monkeypatch.setattr(cli.output, "terminal", lambda: True)
     monkeypatch.setattr("builtins.input", lambda p="": prompts.append(capsys.readouterr().out + " " + p) or "n")
     assert cli.main(["certificate", "--renew"]) == 5

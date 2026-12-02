@@ -8,9 +8,10 @@ from pathlib import Path
 import pytest
 from test_setup_page import CODE, Helper, client, env, make, post  # noqa: F401
 
-from filament_kit import cli, config, setup_helper
+from filament_kit import cli, config, helper as setup_helper
+from filament_kit.helper import _jobs as helper_jobs
 
-STATIC = Path(cli.__file__).parent / "setup_static"
+STATIC = Path(cli.__file__).parent.parent / "setup_static"
 STRINGS = json.loads((Path(__file__).resolve().parents[2] / "strings" / "en.json").read_text(encoding="utf-8"))
 
 
@@ -37,7 +38,7 @@ def journal(env, monkeypatch):  # noqa: F811
     def run(cmd, **kw):
         calls.append((cmd, kw))
         return subprocess.CompletedProcess(cmd, out["rc"], stdout=out["stdout"].encode(), stderr=b"oops")
-    monkeypatch.setattr(setup_helper.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     return calls, out
 
 
@@ -97,7 +98,7 @@ def test_long_output_keeps_its_end_on_a_whole_line(app, journal):
     _, out = journal
     out["stdout"] = "".join(f"line {i:06d}\n" for i in range(20000))     # 240 KB
     r = post(client(app), "logs", {"unit": "filament-kit.service"}).json()
-    assert r["truncated"] is True and len(r["text"]) <= setup_helper.JOURNAL_MAX
+    assert r["truncated"] is True and len(r["text"]) <= helper_jobs.JOURNAL_MAX
     assert r["text"].startswith("line ") and r["text"].endswith("line 019999\n")
 
 
@@ -109,7 +110,7 @@ def test_a_failed_read_says_so_with_no_journal_text(app, journal):
 
 
 def test_bad_bytes_do_not_break_the_reply(app, journal, monkeypatch):
-    monkeypatch.setattr(setup_helper.subprocess, "run",
+    monkeypatch.setattr(subprocess, "run",
                         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=b"ok \xff\xfe end\n", stderr=b""))
     assert "ok" in post(client(app), "logs", {"unit": "filament-kit.service"}).json()["text"]
 

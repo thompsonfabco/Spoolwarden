@@ -8,7 +8,9 @@ import sys
 
 import pytest
 
+from filament_kit.cli import cmd_config, common as cli_common, config_save, context, modules_menu
 from filament_kit import cli, config, menu_ui, modules, output, secret_input, storage
+from filament_kit.cli import printer_map, printer_menu
 from filament_kit.bridge import registry
 
 BOTH = {n: True for n in ("spoolman", "server", "ai_intake", "local_intake", "backup", "web", "library", "station")}
@@ -119,7 +121,8 @@ def test_ctrl_c_leaves_at_once_without_asking_with_130(capsys, monkeypatch):
             return next(answers)
         except StopIteration:
             raise KeyboardInterrupt from None
-    monkeypatch.setattr(cli, "_ask", ask)
+    for mod in (cli_common, context):
+        monkeypatch.setattr(mod, "_ask", ask)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert cli.main(["config", "--numbered"]) == 130
     assert capsys.readouterr().out.rstrip().endswith("Left without saving 1 change.")
@@ -208,8 +211,8 @@ def test_switched_off_features_say_so_and_stay_on_the_main_list(capsys, monkeypa
 
 def test_a_save_that_fails_keeps_every_staged_change_and_says_what_to_change(capsys, monkeypatch):
     all_features(orders=False)
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: "the web public address must start with https://")
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: pytest.fail("nothing was saved"))
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: "the web public address must start with https://")
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: pytest.fail("nothing was saved"))
     # 6 Network: 1 Public address; 9 Weigh Station voice: 1 Voice, 2; s; the error; the changes are still there
     assert run(monkeypatch, "7\n1\nhttps://hub.example/filament\nq\n10\n1\n2\nq\ns\nq\nn\nq\ny\n") == 5
     cap = capsys.readouterr()
@@ -230,7 +233,8 @@ def test_a_value_changed_elsewhere_while_the_menu_was_open_asks_per_value(capsys
             cfg["server_name"] = "Workshop"
             config.save(cfg)
         return a
-    monkeypatch.setattr(cli, "_ask", ask)
+    for mod in (cli_common, context):
+        monkeypatch.setattr(mod, "_ask", ask)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert cli.main(["config", "--numbered"]) == 0
     out = say(capsys.readouterr().out)
@@ -248,7 +252,8 @@ def test_keeping_yours_saves_over_the_other_change(monkeypatch, capsys):
             cfg["server_name"] = "Workshop"
             config.save(cfg)
         return a
-    monkeypatch.setattr(cli, "_ask", ask)
+    for mod in (cli_common, context):
+        monkeypatch.setattr(mod, "_ask", ask)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     assert cli.main(["config", "--numbered"]) == 0
     assert stored()["server_name"] == "Mine"
@@ -256,11 +261,11 @@ def test_keeping_yours_saves_over_the_other_change(monkeypatch, capsys):
 
 def test_a_change_that_needs_the_hub_to_restart_says_so_while_staged_and_restarts_on_save(capsys, monkeypatch):
     restarted = []
-    monkeypatch.setattr(cli, "_no_systemd", lambda: False)
-    monkeypatch.setattr(cli, "_require_root", lambda: True)
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 0, raising=False)
-    monkeypatch.setattr(cli, "_restart_service", lambda: restarted.append(1))
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: pytest.fail("a model change applies nothing"))
+    monkeypatch.setattr(cli.context, "_no_systemd", lambda: False)
+    monkeypatch.setattr(cli.context, "_require_root", lambda: True)
+    monkeypatch.setattr(cmd_config.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarted.append(1))
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: pytest.fail("a model change applies nothing"))
     assert run(monkeypatch, "5\n3\nclaude-x\nq\n5\nq\ns\nq\n") == 0           # 3 = Claude model, then look again
     out = capsys.readouterr().out
     assert "Claude model claude-x (not saved; restarts the Hub)" in say(out)
@@ -270,7 +275,7 @@ def test_a_change_that_needs_the_hub_to_restart_says_so_while_staged_and_restart
 
 def test_a_key_value_that_is_not_a_restart_does_not_restart(monkeypatch):
     restarted = []
-    monkeypatch.setattr(cli, "_restart_service", lambda: restarted.append(1))
+    monkeypatch.setattr(cli.context, "_restart_service", lambda: restarted.append(1))
     assert run(monkeypatch, "2\n1\nMine\nq\ns\nq\n") == 0
     assert restarted == []
 
@@ -278,23 +283,23 @@ def test_a_key_value_that_is_not_a_restart_does_not_restart(monkeypatch):
 def test_the_voice_applies_once_after_the_save(monkeypatch, capsys):
     all_features()
     applied = []
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: applied.append(pairing) or 0)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: applied.append(pairing) or 0)
     assert run(monkeypatch, "10\n1\n2\nq\ns\nq\n") == 0
     assert applied == [False] and stored()["station"]["tts"] == "espeak"
 
 
 def test_an_apply_that_fails_ends_with_its_code_after_the_save(monkeypatch):
     all_features()
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: 1)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: 1)
     assert run(monkeypatch, "10\n1\n2\nq\ns\nq\n") == 1
 
 
 def test_the_public_address_and_the_station_address_are_checked_and_cleared_with_a_dash(capsys, monkeypatch):
     all_features(orders=False)
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: 0)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: 0)
     assert run(monkeypatch, "7\n1\nhttp://plain\nhttps://hub.example/filament\n2\nhttp://station.example:5003\nq\nq\ny\n") == 5
     err = say(capsys.readouterr().err)
     assert "Error: the public address must start with https://, e.g. https://hub.example/filament." in err
@@ -310,7 +315,7 @@ def test_the_public_address_and_the_station_address_are_checked_and_cleared_with
 def test_allow_printer_changes_is_switched_by_its_number_and_only_shown_with_web_access(capsys, monkeypatch):
     assert "Allow printer changes" not in say(_after(monkeypatch, capsys, "6\nq\nq\n"))
     all_features()
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
     assert run(monkeypatch, "7\n4\nq\ns\nq\n") == 0
     assert stored()["web"]["printer_changes"] is True
 
@@ -340,8 +345,8 @@ def test_an_external_spoolman_address_is_only_shown_without_a_local_one_and_must
 
         def ping(self):
             raise cli.SpoolmanError("connection refused")
-    monkeypatch.setattr(cli, "Spoolman", Down)
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(config_save, "Spoolman", Down)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
     assert run(monkeypatch, "2\n2\nhttp://other.example:7912\nq\ns\nq\nn\nq\ny\n") == 5
     cap = capsys.readouterr()
     assert say(cap.err).startswith("Error: nothing was saved: no Spoolman answered at that address (connection refused). "
@@ -403,7 +408,7 @@ def test_a_secret_typed_at_a_terminal_echoes_one_star_per_character_and_backspac
 def test_the_passphrase_is_asked_twice_a_mismatch_asks_both_again_and_a_short_one_is_refused(secrets, monkeypatch, capsys):
     pytest.importorskip("mcp")
     asked, given = secrets
-    monkeypatch.setattr(cli, "write_passphrase", lambda text: asked.append(f"saved {len(text)}"))
+    monkeypatch.setattr(cli.context, "write_passphrase", lambda text: asked.append(f"saved {len(text)}"))
     given += ["short", "a long example passphrase", "another long passphrase", "a long example passphrase",
               "a long example passphrase"]
     all_features()
@@ -462,7 +467,7 @@ def test_json_is_refused_for_the_menus(capsys, monkeypatch):
 
 def test_config_without_root_says_to_use_sudo_before_anything_is_asked(monkeypatch, capsys):
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(cmd_config.os, "geteuid", lambda: 1000, raising=False)
     monkeypatch.setattr(sys, "stdin", io.StringIO("q\n"))
     assert cli.main(["config", "--numbered"]) == 3
     cap = capsys.readouterr()
@@ -479,8 +484,8 @@ def test_every_setting_the_old_menu_had_is_reachable_and_saved(capsys, monkeypat
     all_features(local_intake=True)
     asked, given = secrets
     given += ["sk-ant-TOPSECRET"]
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: 0)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: 0)
     script = "\n".join([
         "2", "1", "my-kit", "q",                                                   # display name
         "3", "q",                                                                  # the storage list opens and closes
@@ -505,7 +510,7 @@ def test_the_installers_storage_question_writes_the_new_list_with_q(monkeypatch)
     cfg = config.load()
     monkeypatch.setattr(sys, "stdin", io.StringIO("2\n3\n30\nq\nq\n"))        # row 2, its spool limit, back, back
     output.configure(numbered=True)
-    cli._storage_menu(cfg)
+    cmd_config._storage_menu(cfg)
     assert storage.current().locations[1].limit == 30
 
 
@@ -523,7 +528,7 @@ def _printers():
 
 def test_the_printers_screen_lists_them_with_a_kind_an_address_and_a_state_word(capsys, monkeypatch):
     _printers()
-    monkeypatch.setattr(cli, "_printer_states", lambda: {"01S00C111111111": "connected", SER: "offline"})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {"01S00C111111111": "connected", SER: "offline"})
     assert run(monkeypatch, "11\nq\nq\n") == 0
     out = capsys.readouterr().out
     assert "Printers - 3 set up - 1 found" in out
@@ -540,7 +545,7 @@ def _idx(name: str) -> int:
 
 
 def _screen(monkeypatch, capsys, name, states=None):
-    monkeypatch.setattr(cli, "_printer_states", lambda: states or {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: states or {})
     assert run(monkeypatch, f"11\n{_idx(name)}\nq\nq\nq\n") == 0
     return capsys.readouterr().out
 
@@ -563,11 +568,11 @@ def test_a_printer_screen_gives_its_facts_and_the_actions_in_the_order_of_the_ta
 def test_a_printer_actions_run_the_commands_that_exist_today(capsys, monkeypatch):
     _printers()
     seen = []
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
-    monkeypatch.setattr(cli, "cmd_printer_report", lambda serial, mf: seen.append(("report", serial)) or 0)
-    monkeypatch.setattr(cli, "cmd_printer_map", lambda serial, mf, manual=False, yes=False: seen.append(
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "cmd_printer_report", lambda serial, mf: seen.append(("report", serial)) or 0)
+    monkeypatch.setattr(printer_menu, "cmd_printer_map", lambda serial, mf, manual=False, yes=False: seen.append(
         ("by loading" if manual else "map", serial)) or 0)
-    monkeypatch.setattr(cli, "cmd_printer_unpin", lambda serial, yes=False: seen.append(("unpin", serial)) or 0)
+    monkeypatch.setattr(printer_menu, "cmd_printer_unpin", lambda serial, yes=False: seen.append(("unpin", serial)) or 0)
     assert run(monkeypatch, f"11\n{_idx('Workshop X1')}\nc\nm\nb\nu\nq\nq\nq\n") == 0
     assert seen == [("report", "01S00C111111111"), ("map", "01S00C111111111"), ("by loading", "01S00C111111111"),
                     ("unpin", "01S00C111111111")]
@@ -575,7 +580,7 @@ def test_a_printer_actions_run_the_commands_that_exist_today(capsys, monkeypatch
 
 def test_a_found_printer_is_dismissed_after_a_question_and_a_klipper_one_clears_its_key(capsys, monkeypatch):
     _printers()
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     found = _idx("mainsailos")
     assert run(monkeypatch, f"11\n{found}\nf\nn\nq\nq\nq\n") == 0
     out = say(capsys.readouterr().out)
@@ -593,7 +598,7 @@ def test_a_new_address_keeps_the_pin_and_a_new_access_code_clears_it_both_asked_
     _printers()
     asked, given = secrets
     given += ["33334444", "11112222"]
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     study = _idx("Study A1 mini")
     assert run(monkeypatch, f"11\n{study}\ne\n192.0.2.99\nq\nq\nq\n") == 0
     p = registry.load()[SER]
@@ -611,7 +616,7 @@ def test_an_empty_access_code_changes_nothing_and_says_so(secrets, capsys, monke
     _printers()
     asked, given = secrets
     given += ["", ""]
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, f"11\n{_idx('Study A1 mini')}\nk\ne\n192.0.2.99\nq\nq\nq\n") == 0
     out = capsys.readouterr().out
     assert "Unchanged." in out and "No Access Code entered; nothing changed." in out
@@ -619,7 +624,7 @@ def test_an_empty_access_code_changes_nothing_and_says_so(secrets, capsys, monke
 
 
 def test_look_again_reads_the_list_again(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, "11\nl\nq\nq\n") == 0
     assert capsys.readouterr().out.count("Printers - 0 set up - 0 found") == 2
 
@@ -627,7 +632,7 @@ def test_look_again_reads_the_list_again(capsys, monkeypatch):
 def test_adding_a_klipper_printer_asks_address_port_name_and_an_optional_key(secrets, capsys, monkeypatch):
     asked, given = secrets
     given += ["moonkey"]
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, "11\na\nk\nvoron.example\n\nGarage Voron\nq\nq\n") == 0
     p = next(iter(registry.load().values()))
     assert (p.family, p.host, p.port, p.api_key, p.name) == ("klipper", "voron.example", 7125, "moonkey", "Garage Voron")
@@ -647,28 +652,28 @@ def test_the_checklist_lists_every_feature_with_its_needs_before_anything_is_swi
 
 def test_the_footer_names_what_a_row_needs_and_what_switching_it_off_also_turns_off():
     on = frozenset(modules.MODES["server"] | {"ai_intake"})
-    assert cli._feature_note("ai_intake", on).startswith("Needs Hub service and an Anthropic API key.")
-    assert cli._feature_note("server", on).startswith("Needs Spoolman (this machine or a remote one).")
-    assert "Off also turns off: Label Reader: Cloud (Claude)" in cli._feature_note("server", on)
-    assert cli._feature_note("spoolman", on).endswith("Off also turns off: nothing else.")
+    assert modules_menu._feature_note("ai_intake", on).startswith("Needs Hub service and an Anthropic API key.")
+    assert modules_menu._feature_note("server", on).startswith("Needs Spoolman (this machine or a remote one).")
+    assert "Off also turns off: Label Reader: Cloud (Claude)" in modules_menu._feature_note("server", on)
+    assert modules_menu._feature_note("spoolman", on).endswith("Off also turns off: nothing else.")
 
 
 def test_the_plan_line_says_what_turns_on_and_off_and_what_a_switch_pulls_in():
     on = modules.MODES["server"]
-    plan, short = cli._feature_plan(on, on, set())
+    plan, short = modules_menu._feature_plan(on, on, set())
     assert (plan, short) == ("Changes: none", "")
     chosen, _ = modules.toggle(on, "remote")
-    assert cli._feature_plan(on, chosen, {"remote"})[0] == "Turns on: Web access (Remote access needs it), Remote access."
+    assert modules_menu._feature_plan(on, chosen, {"remote"})[0] == "Turns on: Web access (Remote access needs it), Remote access."
     chosen, _ = modules.toggle(on, "server")
-    plan, short = cli._feature_plan(on, chosen, {"server"})
+    plan, short = modules_menu._feature_plan(on, chosen, {"server"})
     assert plan.startswith("Turns off: Hub service") and short.endswith("off") and "Hub service off" in short
     mixed = (on | {"ai_intake"}) - {"station"}
-    assert cli._feature_plan(on, mixed, {"ai_intake"})[0] == "Turns on: Label Reader: Cloud (Claude)."
+    assert modules_menu._feature_plan(on, mixed, {"ai_intake"})[0] == "Turns on: Label Reader: Cloud (Claude)."
 
 
 def test_leaving_the_checklist_with_switched_rows_asks_and_a_yes_prints_nothing_applied(capsys, monkeypatch):
     applied = []
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: applied.append(1) or 0)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: applied.append(1) or 0)
     # 3 Cloud off, 14 On this Hub on; Enter on nothing; q asks; n stays; q asks; y leaves
     assert run(monkeypatch, "3 14\nq\nn\nq\ny\n", command=("modules", "menu")) == 5
     out = say(capsys.readouterr().out)
@@ -691,15 +696,15 @@ def test_a_checklist_with_no_changes_leaves_with_q_without_a_question(capsys, mo
 
 def test_enter_alone_never_applies_it_prints_the_line_again(capsys, monkeypatch):
     applied = []
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: applied.append(1) or 0)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: applied.append(1) or 0)
     assert run(monkeypatch, "4\n\n\nq\ny\n", command=("modules", "menu")) == 5
     out = capsys.readouterr().out
     assert applied == [] and out.count("Type numbers to switch (several: 2 5 7)") == 4     # listed, after 4, and twice more
 
 
 def test_applying_asks_for_a_setting_a_feature_needs_after_one_line_naming_the_feature(capsys, monkeypatch):
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: 0)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: 0)
     web = list(modules.MODULES).index("web") + 1
     assert run(monkeypatch, f"{web}\ns\nhttp://plain\nhttps://hub.example/filament\nq\n", command=("modules", "menu")) == 0
     cap = capsys.readouterr()
@@ -713,7 +718,7 @@ def test_applying_asks_for_a_setting_a_feature_needs_after_one_line_naming_the_f
 def test_an_empty_answer_returns_to_the_checklist_with_the_rows_kept(capsys, monkeypatch):
     orders = list(modules.MODULES).index("orders") + 1
     config.save({**config.load(), "modules": {n: n in modules.MODES["server"] | {"ai_intake"} for n in modules.MODULES}})
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: pytest.fail("not applied"))
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: pytest.fail("not applied"))
     assert run(monkeypatch, f"{orders}\ns\n\nq\ny\n", command=("modules", "menu")) == 5
     out = capsys.readouterr().out
     assert "Order history needs its file." in out and "Not applied: Order history needs that setting." in out
@@ -735,7 +740,7 @@ def test_the_setup_letters_choose_a_setup_and_say_what_it_changed(capsys, monkey
 
 def test_features_without_root_is_not_applied(monkeypatch, capsys):
     monkeypatch.delenv("FK_NO_SYSTEMD")
-    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(cmd_config.os, "geteuid", lambda: 1000, raising=False)
     monkeypatch.setattr(sys, "stdin", io.StringIO("1\ns\nq\ny\n"))
     assert cli.main(["modules", "menu", "--numbered"]) == 3
     assert "administrator rights" in capsys.readouterr().err
@@ -756,9 +761,9 @@ def test_a_saved_spoolman_address_is_applied_like_the_hubs(monkeypatch):
         def ping(self):
             return {}
     applied = []
-    monkeypatch.setattr(cli, "Spoolman", Up)
-    monkeypatch.setattr(cli, "_plan_error", lambda cfg: None)
-    monkeypatch.setattr(cli, "_run_apply", lambda pairing=True: applied.append(pairing) or 0)
+    monkeypatch.setattr(config_save, "Spoolman", Up)
+    monkeypatch.setattr(cli.context, "_plan_error", lambda cfg: None)
+    monkeypatch.setattr(cli.context, "_run_apply", lambda pairing=True: applied.append(pairing) or 0)
     assert run(monkeypatch, "2\n2\nhttp://other.example:7912\nq\ns\nq\n") == 0
     assert stored()["spoolman_url"] == "http://other.example:7912" and applied == [False]
 
@@ -788,7 +793,7 @@ def test_a_secret_that_cannot_be_written_puts_the_settings_back(monkeypatch, cap
 
     def boom(text):
         raise ValueError("no group")
-    monkeypatch.setattr(cli, "write_key", boom)
+    monkeypatch.setattr(cli.context, "write_key", boom)
     before = stored()["server_name"]
     assert run(monkeypatch, "2\n1\nMine\nq\n5\n2\nsk-ant-NEW\nq\ns\nq\ny\n") == 5
     assert stored()["server_name"] == before
@@ -807,7 +812,7 @@ def test_the_catalog_group_has_no_token_item_to_open(monkeypatch, capsys):
 
 def test_features_opened_inside_config_apply_on_settings_read_when_s_is_pressed(monkeypatch):
     seen, first = [], []
-    real = cli._features_checklist
+    real = modules_menu._features_checklist
 
     def checklist(*a, **k):
         if not first:                         # something else changes the settings after the menu opened
@@ -816,8 +821,8 @@ def test_features_opened_inside_config_apply_on_settings_read_when_s_is_pressed(
             cfg["server_name"] = "Changed elsewhere"
             config.save(cfg)
         return real(*a, **k)
-    monkeypatch.setattr(cli, "_features_checklist", checklist)
-    monkeypatch.setattr(cli, "_apply_features", lambda ui, cfg, *a: seen.append(cfg["server_name"]) or (False, 0))
+    monkeypatch.setattr(modules_menu, "_features_checklist", checklist)
+    monkeypatch.setattr(modules_menu, "_apply_features", lambda ui, cfg, *a: seen.append(cfg["server_name"]) or (False, 0))
     assert run(monkeypatch, "12\ns\nq\nq\n") == 0
     assert seen == ["Changed elsewhere"]
 
@@ -834,12 +839,14 @@ def cert(monkeypatch):
             raise box[0]
         return box[0]
     monkeypatch.setattr("filament_kit.setup_page.setup_serial", setup_serial)
+    monkeypatch.setattr("filament_kit.setup_page.app.setup_serial", setup_serial)
     return box, asked
 
 
 @pytest.fixture(autouse=True)
 def no_printer_answers(monkeypatch):
     monkeypatch.setattr("filament_kit.setup_page.setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("off")))
+    monkeypatch.setattr("filament_kit.setup_page.app.setup_serial", lambda ip, timeout=5: (_ for _ in ()).throw(OSError("off")))
 
 
 def test_an_empty_serial_is_read_from_the_printers_certificate(secrets, cert, monkeypatch, capsys):
@@ -847,7 +854,7 @@ def test_an_empty_serial_is_read_from_the_printers_certificate(secrets, cert, mo
     given += ["12345678"]
     box, seen = cert
     box[0] = "0948ZZ0A0000009"
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, "11\na\n\n192.0.2.57\nMine\n\n\nq\nq\n") == 0
     assert seen == ["192.0.2.57"] and registry.load()["0948ZZ0A0000009"].name == "Mine"
     assert "Added Mine." in capsys.readouterr().out
@@ -858,7 +865,7 @@ def test_an_empty_serial_is_never_taken_from_a_saved_printer_at_that_address(sec
     given += ["NEWCODE2"]
     registry.add_bambu("0948ZZ0A0000001", "Workshop", "H2D", "192.0.2.57", "OLDCODE1")
     registry.upsert(registry.Printer("0948ZZ0A0000001", "Workshop", "H2D", "192.0.2.57", "OLDCODE1", True, cert_fp="ab" * 32))
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, "11\na\n\n192.0.2.57\nNew printer\n\n\nq\nq\n") == 0
     cap = capsys.readouterr()
     assert "Error: the printer at 192.0.2.57 did not answer (OSError), so it cannot be read. Fix: give the serial" in say(cap.err)
@@ -872,7 +879,7 @@ def test_a_typed_serial_that_the_certificate_contradicts_is_refused(secrets, cer
     given += ["12345678"]
     box, _ = cert
     box[0] = "0948ZZ0A0000009"
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, "11\na\n\n192.0.2.57\nMine\n0948ZZ0A0000001\n\nq\nq\n") == 0
     err = say(capsys.readouterr().err)
     assert "names itself 0948ZZ0A0000009, not 0948ZZ0A0000001" in err and registry.load() == {}
@@ -881,7 +888,7 @@ def test_a_typed_serial_that_the_certificate_contradicts_is_refused(secrets, cer
 def test_a_typed_serial_is_used_when_the_printer_does_not_answer(secrets, monkeypatch, capsys):
     asked, given = secrets
     given += ["12345678"]
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, "11\na\n\n192.0.2.57\nMine\n0948ZZ0A0000001\n\nq\nq\n") == 0
     assert registry.load()["0948ZZ0A0000001"].name == "Mine"
 
@@ -890,13 +897,13 @@ def test_an_empty_serial_with_a_certificate_without_one_is_an_error_with_a_fix(s
     asked, given = secrets
     given += ["12345678"]
     cert[0][0] = None
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, "11\na\n\n192.0.2.57\nMine\n\n\nq\nq\n") == 0
     assert "did not name its serial" in say(capsys.readouterr().err) and registry.load() == {}
 
 
 def test_the_end_of_input_at_a_secret_prompt_of_the_add_ends_the_session_with_5(secrets, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     monkeypatch.setattr(secret_input, "ask", lambda prompt: (_ for _ in ()).throw(EOFError()))
     assert run(monkeypatch, "2\n1\nShelf Z\nq\n11\na\n\n192.0.2.57\n") == 5
     out = capsys.readouterr().out
@@ -914,7 +921,7 @@ def test_a_settings_file_that_cannot_be_written_is_an_error_and_the_changes_stay
 def test_a_klipper_port_that_is_not_a_number_is_a_plain_error(secrets, monkeypatch, capsys):
     asked, given = secrets
     given += [""]
-    monkeypatch.setattr(cli, "_printer_states", lambda: {})
+    monkeypatch.setattr(printer_menu, "_printer_states", lambda: {})
     assert run(monkeypatch, "11\na\nk\nvoron.example\nabc\n\nq\nq\n") == 0
     err = say(capsys.readouterr().err)
     assert "Error: the port is a number. Fix: give the port as digits, for example 7125." in err and "invalid literal" not in err

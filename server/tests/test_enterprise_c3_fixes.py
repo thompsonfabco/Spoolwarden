@@ -14,8 +14,10 @@ from starlette.testclient import TestClient
 import enterprise_seal
 import pytest
 
-from filament_kit import backup, config, events, pairing, report, setup_code, setup_helper, setup_page, trusted
+from filament_kit import backup, config, events, pairing, report, setup_code, helper as setup_helper, setup_page, trusted
+from filament_kit.helper import _jobs as helper_jobs
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
+from filament_kit.enterprise.users import roles_binding as users_rb
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.store import break_glass, errors as store_errors, network_lkg
 
@@ -111,7 +113,9 @@ def test_rh001_unsealed_local_builtin_admin_with_code_succeeds_while_federated_a
         admins_local_only=False,
     )
     started: list[str] = []
-    monkeypatch.setattr(setup_helper, "_start_job", lambda name, why="", checked=False: started.append(name))
+    from filament_kit.helper import server as helper_server
+    for mod in (helper_jobs, helper_server):
+        monkeypatch.setattr(mod, "_start_job", lambda name, why="", checked=False: started.append(name))
 
     tok_local, _ = enterprise_seal.mint_test_session(boss, kind="browser", auth_method="local", seal=False)
     r_chk = _call("check", tok_local, code=CODE)
@@ -351,7 +355,7 @@ def test_rh005_check_admin_sign_in_keeps_condition_raised_during_break_glass(ent
     users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(local_accounts=False, setup_code_fallback=False)
     break_glass.set_login_off(reason="locked out", actor="pytest")
-    monkeypatch.setattr(users, "_require_root", lambda *_a, **_kw: None)
+    monkeypatch.setattr(users_rb, "_require_root", lambda *_a, **_kw: None)
 
     assert users.check_admin_sign_in("maintenance") is True
     assert users.admin_sign_in_condition_raised() is True

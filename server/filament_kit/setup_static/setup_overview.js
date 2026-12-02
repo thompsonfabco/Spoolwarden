@@ -1,6 +1,19 @@
-// The Overview section: the header meta line, Still to do, the four tiles and the checks in groups.
-// Loaded after setup.js; everything from the server goes in through textContent, as there.
-"use strict";
+// The Overview section: header meta line, Still to do, four tiles, and checks in groups.
+import { h, api, S, needCode, theCode, whenOpen, lockNote, say, boxFor, hubText } from "./setup_core.js";
+import { later, fill, readRegion } from "./setup_regions.js";
+import { change } from "./setup_form_kit.js";
+import { fmtDate, hubJobs } from "./setup_tabs.js";
+import { hubFilamentLine } from "./setup_history.js";
+import { ovLowCard, ovStorageFix, AX_PLACES, axDialog, openPlace } from "./setup_overview_alerts.js";
+import { corrSaved, corrCount } from "./setup_corrections.js";
+import { gettingStartedCard } from "./setup_start.js";
+
+const SW = globalThis.SW;
+let pageHeadHook = () => {};
+
+export function registerOverviewHooks({ pageHead }) {
+  if (pageHead) pageHeadHook = pageHead;
+}
 
 const OVERVIEW = "overview";      // the section's name in TABS; its catalogue keys start with it
 const CHECK_STATUS = { ok: "ok", fail: "needs_look" };      // anything else is a note
@@ -350,7 +363,7 @@ function checksView(rows) {
     shown.length ? checksTable(grouped(shown), label) : null, fold] };
 }
 
-function overviewTab() {
+export function overviewTab() {
   const banner = h("div"), body = h("div"), badges = h("span", { class: "overview__badges" });
   const note = h("div", { role: "status" });     // the hidden-values note
   const histNote = h("div", { class: "overview__history", role: "status" });      // "Could not read the history", with Try again
@@ -359,7 +372,8 @@ function overviewTab() {
   const show = (r) => {
     checkedAt = Date.now();
     const view = checksView(r.rows);
-    if (page.dataset.section === OVERVIEW) pageHead(metaLine(r, checkedAt), head);      // not once another section is open
+    const pageEl = document.querySelector(".page");
+    if (pageEl && pageEl.dataset.section === OVERVIEW) pageHeadHook(metaLine(r, checkedAt), head);
     banner.replaceChildren(...[halfBanner(r)].filter(Boolean));
     const marks = [];
     if (view.bad) marks.push(SW.status("needs_look", { small: true, text: SW.t("overview_badge_look", { count: view.bad }) }));
@@ -404,7 +418,7 @@ function overviewTab() {
     return readHistory();
   } });
   const head = h("div", { class: "page-head__actions" }, again);      // Run the checks again, in the section header
-  pageHead(null, head);
+  pageHeadHook(null, head);
   whenOpen(body, (now) => { open = now; return read(now); });
   later(readHistory());
   if (S.reader_install_pending === false) window.__swReaderLeftEarly = false;

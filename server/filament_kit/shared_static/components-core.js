@@ -1,0 +1,151 @@
+// Spoolwarden shared components: core DOM helpers, i18n, config, API requests, and lock guard.
+import { ANNOUNCE_DELAY_MS, PROFILES } from "./constants.js";
+
+export const doc = document;
+export const root = doc.documentElement;
+export const conf = {
+  base: "api/",
+  fetch: (u, i) => window.fetch(u, i),
+  lock: true,
+  hub: "",
+  checkPath: "overview",
+  trustPath: "trust",
+};
+export const configure = (o) => Object.assign(conf, o);
+export const setting = (k) => conf[k];
+
+// ----- texts, elements, small helpers -----
+const plurals = {};
+const plural = {
+  select: (n) => {
+    const l = root.lang || "en";
+    try { return (plurals[l] = plurals[l] || new Intl.PluralRules(l)).select(n); }
+    catch (e) { return (plurals.en = plurals.en || new Intl.PluralRules("en")).select(n); }
+  },
+};
+
+export function t(key, vars) {
+  let v = (globalThis.SW_TEXT || {})[key];
+  if (v == null) return key;
+  if (typeof v === "object") v = v[plural.select(vars && vars.count != null ? Number(vars.count) : 0)] || v.other;
+  return vars ? v.replace(/\{([a-z][a-z0-9_]*)\}/g, (m, n) => (vars[n] != null ? String(vars[n]) : m)) : v;
+}
+
+const NS = "http://www.w3.org/2000/svg";
+const SVG = new Set(["svg", "use", "circle"]);
+
+export function h(tag, props, ...kids) {
+  const svg = SVG.has(tag);
+  const el = svg ? doc.createElementNS(NS, tag) : doc.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "on") for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k === "text") el.textContent = v;
+    else if (k === "data") { for (const [d, x] of Object.entries(v)) if (x != null) el.dataset[d] = x; }
+    else if (!svg && k in el && k !== "list" && k !== "form" && typeof el[k] !== "object") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+
+export const E = (tag, cls, ...kids) => h(tag, { class: cls }, ...kids);
+export const $ = (s, r = doc) => r.querySelector(s);
+export const $$ = (s, r = doc) => [...r.querySelectorAll(s)];
+export const on = (el, ev, fn, o) => el.addEventListener(ev, fn, o);
+export const up = (e, s) => e.target.closest && e.target.closest(s);
+export const attr = (el, k, v) => (v == null ? el.removeAttribute(k) : el.setAttribute(k, v));
+
+let seq = 0;
+export const uid = (p) => `sw-${p}-${++seq}`;
+export const AH = { "aria-hidden": "true" };
+export const HID = { ...AH, focusable: "false" };
+export const icon = (name, cls) => h("svg", { class: "icon" + (cls ? " " + cls : ""), ...HID }, h("use", { href: "#i-" + name }));
+export const shape = (id) => h("svg", { class: "status__shape", ...HID }, h("use", { href: "#" + id }));
+
+const mq = (q) => matchMedia(q).matches;
+export const phone = () => mq("(max-width: 600px)");
+export const reduced = () => mq("(prefers-reduced-motion: reduce)");
+export const pad = (n) => String(n).padStart(2, "0");
+export const hm = (d) => pad(d.getHours()) + ":" + pad(d.getMinutes());
+export const clamp01 = (v) => Math.min(1, Math.max(0, Number(v) || 0));
+export const sec = (u) => (u.split("#")[1] || "").split(/[/?]/)[0];
+
+export const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+  del(k) { try { localStorage.removeItem(k); return true; } catch (e) { return false; } },
+};
+
+export const focusTitle = () => { const t1 = $("main h1"); if (t1) t1.focus({ preventScroll: true }); };
+export const returnFocus = (el) => (el && el.isConnected && el.getClientRects().length ? el.focus({ preventScroll: true }) : focusTitle());
+export function renumber(row, hide) {
+  row.hidden = hide;
+  const c = row.closest(".coll");
+  if (c && c._number) c._number();
+}
+
+// ----- profile() (foundations 6.1) and announce() (1.4) -----
+export const profile = () => PROFILES[root.getAttribute("data-look")] || PROFILES.console;
+
+export function announce(text) {
+  let el = doc.getElementById("announcer");
+  if (!el) doc.body.append(el = h("div", { class: "sr", id: "announcer", "aria-live": "polite" }));
+  el.textContent = "";
+  setTimeout(() => { el.textContent = text; }, ANNOUNCE_DELAY_MS);
+}
+
+// ----- the lock (1.4) and guard(); its chip and the unlock dialog (3.1, 3.2) are components-lock.js (globalThis.SW_LOCK) -----
+export const lock = { state: "locked", code: null, trustId: null, until: "", trustOffered: true };
+
+export function setLock(state, o = {}) {
+  const was = lock.state;
+  Object.assign(lock, o, { state });
+  if (state !== "unlocked") lock.code = null;
+  for (const chip of $$(".chip--lock")) chip._paint();
+  if (was !== state && !o.quiet) announce(t(state === "locked" ? "lock_announce_locked" : "lock_announce_unlocked"));
+  doc.dispatchEvent(new CustomEvent("sw:lock", { detail: state }));
+}
+
+const unlock = (...a) => globalThis.SW_LOCK.unlock(...a);
+const restarting = () => !!$('.shell[data-state="restarting"]');
+
+export function guard(what, run, onCancel) {
+  if (restarting()) { announce(t("common_wait_hub_back")); if (onCancel) onCancel(); return Promise.resolve(); }
+  if (conf.lock && lock.state === "locked") return unlock(what, run, onCancel);
+  return Promise.resolve().then(run).catch((err) => {
+    if (!(err && err.locked && conf.lock)) throw err;
+    setLock("locked");
+    return unlock(what, run, onCancel);
+  });
+}
+
+// ----- the Hub request helper: api(path, {method, body, form, code, signal}) -----
+export class HubError extends Error {
+  constructor(o) { super(o.message || o.error || ""); Object.assign(this, o); }
+  text(fallback) { return this.unreachable ? t("common_hub_no_answer") : this.message || this.error || fallback; }
+}
+
+export const errText = (err, fallback) => (err && err.text ? err.text(fallback) : fallback);
+
+export async function api(path, o = {}) {
+  const method = o.method || (o.body !== undefined || o.form ? "POST" : "GET");
+  const init = { method, credentials: "same-origin", headers: {}, signal: o.signal };
+  const code = method !== "GET" && o.code !== false ? lock.code : null;
+  if (o.form) { if (code) o.form.set("code", code); init.body = o.form; }
+  else if (o.body !== undefined || code) {
+    init.body = JSON.stringify(code ? Object.assign({}, o.body, { code }) : o.body);
+    init.headers["Content-Type"] = "application/json";
+  }
+  let r, data = null;
+  try { r = await conf.fetch(conf.base + path, init); }
+  catch (e) { if (e && e.name === "AbortError") throw e; if (conf.down) conf.down(); throw new HubError({ unreachable: true }); }
+  if (conf.up) conf.up();
+  try { data = await r.json(); } catch (e) { data = null; }
+  if (data && data.trust_gone && lock.state === "trusted") setLock("locked");
+  if (!r.ok || !data || data.error) {
+    throw new HubError({ status: r.status, error: data && data.error, message: data && data.message,
+      field: data && data.field, data, locked: r.status === 401 });
+  }
+  return data;
+}

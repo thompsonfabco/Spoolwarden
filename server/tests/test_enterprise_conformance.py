@@ -15,7 +15,7 @@ from typing import Any
 import enterprise_seal
 import pytest
 
-from filament_kit import config, event_kinds, pairing, setup_helper
+from filament_kit import config, event_kinds, pairing, helper as setup_helper
 from filament_kit.enterprise import ldap_auth, mfa, oidc_auth, policy, saml_auth, sessions, users
 from filament_kit.enterprise.auth import helper_client, registry, signin
 from filament_kit.enterprise.auth.types import (
@@ -287,13 +287,14 @@ def test_provider_applicability_respects_policy_and_r10(env, provider_id):
         # A local account without that credential may have it (so it can enrol its first one), but the engine never
         # offers or verifies it at sign-in (CONTRACT.md, sign-in engine lines: applicable() = active local account,
         # continue_step and step_up_verify refuse a second factor whose credential the account does not hold)
+        from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
         without = _sample_account("local", frozenset({"password"}))
         assert p.applicable(without, pol, ctx) is True
-        assert signin._holds_credential(p, without) is False
+        assert signin_fd._holds_credential(p, without) is False
         # Local account holding that credential is applicable and verifiable
         holding = _sample_account("local", frozenset({"password", p.credential_type}))
         assert p.applicable(holding, pol, ctx) is True
-        assert signin._holds_credential(p, holding) is True
+        assert signin_fd._holds_credential(p, holding) is True
 
     # Disabling every auth toggle must make first-factor providers inapplicable
     disabled_pol = policy.load_policy()

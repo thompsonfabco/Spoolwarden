@@ -15,7 +15,9 @@ from pathlib import Path
 import enterprise_seal
 import pytest
 
-from filament_kit import cli, config, pairing, safe_fs, setup_code, setup_helper
+from filament_kit import cli, config, pairing, safe_fs, setup_code, helper as setup_helper
+from filament_kit.cli import cmd_enterprise, enterprise_ops
+from filament_kit.helper import _access_floors, _auth_crypto, _auth_scim, access as helper_access, server as helper_server, tx as helper_tx
 from filament_kit.enterprise import mfa, policy, rbac, root_mfa, secrets_store, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import cluster
@@ -267,10 +269,10 @@ def test_a_custom_system_role_cannot_switch_enterprise_off(enterprise_env):
     r = _call("module", tok, name="enterprise", on=False)
     assert r.get("ok") is False and r["status"] == 403, r
     assert config.load()["modules"]["enterprise"] is True
-    assert setup_helper._drops_enterprise("module", {"name": "enterprise", "on": False}) is True
-    assert setup_helper._drops_enterprise("module", {"name": "enterprise", "on": True}) is False
-    assert setup_helper._enterprise_requires_admin("module", {"name": "enterprise", "on": False}) is True
-    assert setup_helper._needs_fresh_proof("module", {"name": "enterprise", "on": False}) is True
+    assert _access_floors._drops_enterprise("module", {"name": "enterprise", "on": False}) is True
+    assert _access_floors._drops_enterprise("module", {"name": "enterprise", "on": True}) is False
+    assert helper_access._enterprise_requires_admin("module", {"name": "enterprise", "on": False}) is True
+    assert _access_floors._needs_fresh_proof("module", {"name": "enterprise", "on": False}) is True
 
 
 def test_a_role_that_is_not_admin_class_cannot_switch_enterprise_off(enterprise_env):
@@ -298,20 +300,20 @@ def test_admin_class_grants_nothing_only_the_builtin_administrator_does(enterpri
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     _multiuser(setup_code_fallback=False)
     secops = _role_user("secops", {"enterprise.sso": rbac.RW}, "sec")
-    assert rbac.is_admin_role("secops") and not setup_helper._is_builtin_administrator("secops")
+    assert rbac.is_admin_role("secops") and not helper_tx._is_builtin_administrator("secops")
     r = _call("enterprise_secret_set", secops, name="siem_webhook_secret", value="whsec-x")
     assert r.get("ok") is False and r["status"] == 403, r
     assert _call("trust_list", secops, code=CODE)["status"] == 401
     boss_tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
     assert _call("trust_list", boss_tok, code=CODE).get("ok") is True
-    assert setup_helper._enterprise_approver_check(_recheck(users.get_by_username("sec")["id"])) == {"approver": False}
-    assert setup_helper._enterprise_approver_check(_recheck(boss["id"])) == {"approver": True}
+    assert _auth_scim._enterprise_approver_check(_recheck(users.get_by_username("sec")["id"])) == {"approver": False}
+    assert _auth_scim._enterprise_approver_check(_recheck(boss["id"])) == {"approver": True}
 
 
 def _recheck(user_id: str) -> dict:
     """A grant's re-check of an approval `user_id` made: it carries the helper's stamp of that approval."""
     return {"user_id": user_id, "recheck": True, "approved_at": 1.0,
-            "approval": setup_helper._approval_stamp(user_id, 1.0)}
+            "approval": _auth_scim._approval_stamp(user_id, 1.0)}
 
 
 def _all_system_and_enterprise_rw() -> dict:
@@ -327,13 +329,14 @@ def _pin_restore(monkeypatch, *, enterprise_dump: bool) -> str:
     p = backup.pending()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"PK\x05\x06" + secrets.token_bytes(32))
-    monkeypatch.setattr(backup, "verify",
+    for mod in (backup, backup.restore_flow):
+        monkeypatch.setattr(mod, "verify",
                         lambda path: SimpleNamespace(enterprise_db=object() if enterprise_dump else None))
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
 def _restore(tok: str, sha: str) -> None:
-    setup_helper._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE, "sha256": sha,
+    helper_access._access({"op": "job", "name": "restore", "enterprise_session": tok, "code": CODE, "sha256": sha,
                           "client": "loopback"})
 
 
@@ -400,8 +403,7 @@ def test_no_authorization_branch_in_the_helper_asks_admin_class():
     admin-class predicate is ever asked of the caller's own role. Only `_is_builtin_administrator` and the RBAC check
     grant access."""
     import ast
-    src = (Path(setup_helper.__file__)).read_text(encoding="utf-8")
-    tree = ast.parse(src)
+    trees = [ast.parse(p.read_text(encoding="utf-8")) for p in sorted(Path(helper_server.__file__).parent.glob("*.py"))]
     admin_class_names = {"is_admin_role", "is_admin_permissions", "_pg_role_is_admin", "admin_class",
                          "role_admin_class", "_is_administrator"}
 
@@ -414,11 +416,12 @@ def test_no_authorization_branch_in_the_helper_asks_admin_class():
                 out.add(sub.attr)
         return out
 
-    assert "is_admin_role" not in names_in(tree)
-    assert "_is_administrator" not in names_in(tree)
+    all_names = set().union(*(names_in(t) for t in trees))
+    assert "is_admin_role" not in all_names
+    assert "_is_administrator" not in all_names
     gates = {"_access", "_admin_session", "_enterprise_requires_admin", "_code_grant_admin_level",
              "_enterprise_approver_check", "_caller_hides_admin_records", "_check", "_fresh_or_code"}
-    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    funcs = {n.name: n for t in trees for n in ast.walk(t) if isinstance(n, ast.FunctionDef)}
     assert gates <= set(funcs), gates - set(funcs)
     for name in gates:
         for node in ast.walk(funcs[name]):
@@ -432,14 +435,15 @@ def test_no_authorization_branch_in_the_helper_asks_admin_class():
                 assert not hit, f"{name}: a decision reads {sorted(hit)} (line {cond.lineno})"
     # the caller's own role is never asked an admin-class question anywhere in the helper
     caller_names = {"caller_role", "_CALLER"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            fn = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
-            if fn in admin_class_names:
-                for arg in node.args:
-                    assert not (names_in(arg) & caller_names), f"admin-class asked of the caller (line {node.lineno})"
-                    assert not (isinstance(arg, ast.Attribute) and arg.attr == "role_id"
-                                and isinstance(arg.value, ast.Name) and arg.value.id == "row"), node.lineno
+    for t in trees:
+        for node in ast.walk(t):
+            if isinstance(node, ast.Call):
+                fn = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+                if fn in admin_class_names:
+                    for arg in node.args:
+                        assert not (names_in(arg) & caller_names), f"admin-class asked of the caller (line {node.lineno})"
+                        assert not (isinstance(arg, ast.Attribute) and arg.attr == "role_id"
+                                    and isinstance(arg.value, ast.Name) and arg.value.id == "row"), node.lineno
 
 
 # ---------------------------------------------------------------- the two op lists: built-in administrator or delegated
@@ -482,7 +486,7 @@ _DELEGATED_LIST = [
 
 def _builtin_gate(op: str, req: dict) -> bool:
     """The predicate an op is held to: the built-in administrator (break-glass class, or `_enterprise_requires_admin`)."""
-    return op in setup_helper._BREAK_GLASS_OPS or setup_helper._enterprise_requires_admin(op, req)
+    return op in helper_access._BREAK_GLASS_OPS or helper_access._enterprise_requires_admin(op, req)
 
 
 def test_every_op_on_the_builtin_administrator_list_uses_that_predicate(enterprise_env):
@@ -490,19 +494,19 @@ def test_every_op_on_the_builtin_administrator_list_uses_that_predicate(enterpri
     for op, req in _BUILTIN_LIST:
         assert _builtin_gate(op, dict(req)), (op, req)
         # and the fresh proof, or the code (break-glass and code-always ops always take the code)
-        assert (setup_helper._needs_fresh_proof(op, dict(req)) or op in setup_helper._BREAK_GLASS_OPS
-                or op in setup_helper._CODE_ALWAYS_OPS or op == "job"), (op, req)
+        assert (_access_floors._needs_fresh_proof(op, dict(req)) or op in helper_access._BREAK_GLASS_OPS
+                or op in helper_access._CODE_ALWAYS_OPS or op == "job"), (op, req)
 
 
 def test_every_op_on_the_delegated_list_is_plain_rbac_with_the_window(enterprise_env):
     _multiuser()
     for op, req in _DELEGATED_LIST:
         assert not _builtin_gate(op, dict(req)), (op, req)
-        assert op in setup_helper._ENTERPRISE_OP_PERMS, op                       # an RBAC function decides
-        assert setup_helper._needs_fresh_proof(op, dict(req)), (op, req)        # and the window
-    assert setup_helper._ENTERPRISE_OP_PERMS["enterprise_ldap_sync_op"] == ("enterprise.sso", setup_helper._RW)
-    assert "enterprise_factor_revoke" in setup_helper._FRESH_PROOF_OPS                 # other users' factors: RBAC
-    noncritical = [k for k in policy.TOGGLE_KEYS if k not in setup_helper._SECURITY_CRITICAL_TOGGLES]
+        assert op in _access_floors._ENTERPRISE_OP_PERMS, op                       # an RBAC function decides
+        assert _access_floors._needs_fresh_proof(op, dict(req)), (op, req)        # and the window
+    assert _access_floors._ENTERPRISE_OP_PERMS["enterprise_ldap_sync_op"] == ("enterprise.sso", _auth_scim._RW)
+    assert "enterprise_factor_revoke" in _access_floors._FRESH_PROOF_OPS                 # other users' factors: RBAC
+    noncritical = [k for k in policy.TOGGLE_KEYS if k not in helper_access._SECURITY_CRITICAL_TOGGLES]
     for key in noncritical:
         cur = bool(policy.get_toggles().get(key))
         assert not _builtin_gate("enterprise_policy_set", {"toggles": {key: not cur}}), key
@@ -515,7 +519,7 @@ def test_a_role_with_every_permission_cannot_hand_out_the_administrator_role(ent
     _multiuser()
     every = {fn: rbac.RW for fns in rbac.SECTIONS.values() for fn in fns}
     tok = _role_user("everything", every, "ev")
-    assert setup_helper._pg_role_is_subset("administrator", "everything")
+    assert helper_tx._pg_role_is_subset("administrator", "everything")
     r = _call("enterprise_user_op", tok, action="create", username="mallory", role="administrator",
               password="Mallory-long-pass-1234")
     assert r.get("ok") is False and r["status"] == 403, r
@@ -546,7 +550,7 @@ def test_connector_approval_is_devices_paired_rw_and_the_subset_of_the_web_role(
     for name, role in (("p1", "pairer"), ("p2", "paironly"), ("p3", "ssoadmin"), ("p4", "viewer")):
         ids[name] = users.create_user(name, role, password=OPS_PW)["id"]
     def check(req: dict) -> dict:
-        return setup_helper._enterprise_approver_check(_recheck(req["user_id"]))
+        return _auth_scim._enterprise_approver_check(_recheck(req["user_id"]))
     assert check({"user_id": ids["p1"]}) == {"approver": True}                  # devices.paired RW + subset
     if any(lvl for fn, lvl in web_perms.items() if fn != "devices.paired"):
         assert check({"user_id": ids["p2"]}) == {"approver": False}             # lacks the web role's permissions
@@ -600,7 +604,7 @@ def test_the_root_command_line_still_recovers_a_hub_with_no_builtin_administrato
         users_repo.update_user(tx, boss["id"], role_id="operator")
     with get_store("helper").read.helper() as rtx:
         assert users_repo.count_active_admins(rtx, builtin_only=True) == 0
-    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: "Saviour-long-pass-2026")
+    monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda *a, **k: "Saviour-long-pass-2026")
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "create-admin", "rescue"])
     assert rc == 0, err
     assert users.get_by_username("rescue")["role"] == "administrator"
@@ -626,8 +630,9 @@ def _real_zip(enterprise_env, monkeypatch, *, keeps_enterprise: bool, encrypted:
         con.commit()
         con.close()
     monkeypatch.setenv("FK_SPOOLMAN_DB", str(db))
-    monkeypatch.setattr(backup, "_enterprise_dump", lambda w, scratch: None)
-    monkeypatch.setattr(backup, "host", lambda: "kitbox")
+    monkeypatch.setattr(backup.archive, "_enterprise_dump", lambda w, scratch: None)
+    for mod in (backup, backup.archive, backup.policy, backup.restore_flow):
+        monkeypatch.setattr(mod, "host", lambda: "kitbox")
     here = config.load()
     config.save({**here, "modules": {"server": True, **({"enterprise": True} if keeps_enterprise else {})}})
     out_dir = enterprise_env / ("zips-enc" if encrypted else "zips")
@@ -687,7 +692,8 @@ def _lock_out(uid: str) -> str:
     """Failed tries and a delay marker on the account, as the sign-in engine leaves them; the marker key."""
     from datetime import datetime, timedelta, timezone
     from filament_kit.enterprise.store.repos import lockout as lockout_repo
-    marker = users._delay_marker_prefix(uid) + "probe"
+    from filament_kit.enterprise.users import roles_binding as users_roles_binding
+    marker = users_roles_binding._delay_marker_prefix(uid) + "probe"
     with get_store("service").write.task("signin") as tx:
         for _ in range(3):
             lockout_repo.attempt_reserve(tx, users.lockout_key_for_account(uid), 600, 100)
@@ -760,7 +766,7 @@ def test_a_service_side_unlock_never_changes_the_helper_failure_gate(enterprise_
     peer = users.create_user("peer3", "operator", password=OPS_PW)
     _multiuser()
     for _ in range(3):
-        setup_helper._reserve_helper_attempt(peer["id"])
+        _auth_crypto._reserve_helper_attempt(peer["id"])
     marker = _lock_out(peer["id"])
     gate = _helper_gate_rows(pg_role_conn, peer["id"])
     assert gate == 3
@@ -784,7 +790,7 @@ def test_the_console_unlock_clears_the_helper_gate_and_the_service_counters_in_o
     _multiuser()
     tok, _ = enterprise_seal.seal_local_browser_session("boss", ADMIN_PW)
     for _ in range(3):
-        setup_helper._reserve_helper_attempt(peer["id"])
+        _auth_crypto._reserve_helper_attempt(peer["id"])
     marker = _lock_out(peer["id"])
     # a failure after the unlock, inside the op: nothing of it stays
     real = users.clear_account_lockout
@@ -838,7 +844,7 @@ def test_no_console_or_api_handler_writes_an_account_twice():
     """Static: a Setup Console or Kit API handler that asks the helper to change an account makes no second write for
     it (a session revoke, an unlock, a transaction of its own, an enterprise.user_changed event)."""
     import ast
-    pkg = Path(setup_helper.__file__).parent
+    pkg = Path(helper_server.__file__).resolve().parents[1]
     account_ops = {"enterprise_user_op", "enterprise_mfa_reset", "enterprise_enrol_code_issue", "enterprise_ldap_claim",
                    "session_seals_drop", "enterprise_service_account_op"}
     second_writes = {"revoke_user_sessions", "clear_user_fails", "account_unlock", "attempt_clear",
@@ -855,7 +861,10 @@ def test_no_console_or_api_handler_writes_an_account_twice():
                 todo.extend(ast.iter_child_nodes(n))
         return out
 
-    for rel in ("setup_console/enterprise_tab.py", "api.py"):
+    for rel in (
+        *(str(p.relative_to(pkg).as_posix()) for p in sorted((pkg / "setup_console" / "enterprise").rglob("*.py"))),
+        *(f"api/{p.name}" for p in sorted((pkg / "api").glob("*.py"))),
+    ):
         tree = ast.parse((pkg / rel).read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
@@ -1048,13 +1057,13 @@ def test_a_caller_demoted_between_the_check_and_the_write_is_refused(enterprise_
     refuses: the password is unchanged."""
     helpdesk, peer = _helpdesk_and_peer()
     hd = users.get_by_username("hd")
-    real = setup_helper._validate_new_password      # runs after _access, before the op's write transaction
+    real = _auth_crypto._validate_new_password      # runs after _access, before the op's write transaction
 
     def demote_then_validate(*a, **k):
         _set_role_on_second_connection(pg_role_conn, hd["id"], "viewer")
         return real(*a, **k)
 
-    monkeypatch.setattr(setup_helper, "_validate_new_password", demote_then_validate)
+    monkeypatch.setattr(_auth_crypto, "_validate_new_password", demote_then_validate)
     r = _call("enterprise_user_op", helpdesk, action="set_password", user_id=peer["id"], password="Peer-new-passw0rd-99")
     assert r.get("ok") is False and r["status"] == 403, r
     assert _password_ok("peer", OPS_PW)
@@ -1062,13 +1071,13 @@ def test_a_caller_demoted_between_the_check_and_the_write_is_refused(enterprise_
 
 def test_a_target_promoted_between_the_check_and_the_write_is_refused(enterprise_env, pg_role_conn, monkeypatch):
     helpdesk, peer = _helpdesk_and_peer()
-    real = setup_helper._validate_new_password
+    real = _auth_crypto._validate_new_password
 
     def promote_then_validate(*a, **k):
         _set_role_on_second_connection(pg_role_conn, peer["id"], "administrator")
         return real(*a, **k)
 
-    monkeypatch.setattr(setup_helper, "_validate_new_password", promote_then_validate)
+    monkeypatch.setattr(_auth_crypto, "_validate_new_password", promote_then_validate)
     r = _call("enterprise_user_op", helpdesk, action="set_password", user_id=peer["id"], password="Peer-new-passw0rd-99")
     assert r.get("ok") is False and r["status"] == 403, r
     assert _password_ok("peer", OPS_PW)
@@ -1145,7 +1154,7 @@ def test_own_sessions_may_still_be_revoked_and_root_still_recovers(enterprise_en
     sid = ent_sessions.validate_session(other, touch=False)["id"]
     assert _call("session_seals_drop", tok, session_ids=[sid]).get("ok") is True
     assert ent_sessions.validate_session(other, touch=False) is None
-    monkeypatch.setattr(cli, "_ask_new_password", lambda *a, **k: "Rootset-long-pass-2026")
+    monkeypatch.setattr(enterprise_ops, "_ask_new_password", lambda *a, **k: "Rootset-long-pass-2026")
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "reset-password", "boss"])
     assert rc == 0, err
     assert _password_ok("boss", "Rootset-long-pass-2026")
@@ -1153,11 +1162,11 @@ def test_own_sessions_may_still_be_revoked_and_root_still_recovers(enterprise_en
 
 def test_the_own_account_text_is_in_every_catalogue():
     import json as _json
-    root = Path(setup_helper.__file__).resolve().parents[2] / "strings"
+    root = Path(helper_server.__file__).resolve().parents[3] / "strings"
     for lang in ("en", "de", "ru"):
         cat = _json.loads((root / f"{lang}.json").read_text(encoding="utf-8"))
         assert cat.get("ent_own_account_self_service"), lang
-    assert setup_helper.OWN_ACCOUNT_CODE == "own_account_self_service"
+    assert _access_floors.OWN_ACCOUNT_CODE == "own_account_self_service"
 
 
 # ---------------------------------------------------------------- the setup-code grant
@@ -1177,12 +1186,12 @@ def test_a_setup_code_grant_does_not_travel_to_another_client(enterprise_env):
 def test_the_grant_level_follows_the_builtin_administrator(enterprise_env, monkeypatch):
     rbac.create_role("itops", "IT operations", sections={}, functions={"system.features": rbac.RW})
     toggles = {"multiuser_login": True, "setup_code_fallback": False}
-    monkeypatch.setattr(setup_helper, "_CALLER", {"sealed": True, "role": "itops"})
-    assert setup_helper._code_grant_admin_level(toggles) is False
-    monkeypatch.setattr(setup_helper, "_CALLER", {"sealed": True, "role": "administrator"})
-    assert setup_helper._code_grant_admin_level(toggles) is True
-    monkeypatch.setattr(setup_helper, "_CALLER", {})
-    assert setup_helper._code_grant_admin_level({"multiuser_login": False}) is True
+    monkeypatch.setattr(helper_tx, "_CALLER", {"sealed": True, "role": "itops"})
+    assert helper_access._code_grant_admin_level(toggles) is False
+    monkeypatch.setattr(helper_tx, "_CALLER", {"sealed": True, "role": "administrator"})
+    assert helper_access._code_grant_admin_level(toggles) is True
+    monkeypatch.setattr(helper_tx, "_CALLER", {})
+    assert helper_access._code_grant_admin_level({"multiuser_login": False}) is True
 
 
 # ---------------------------------------------------------------- service accounts, phishing-resistant toggles
@@ -1199,9 +1208,9 @@ def test_the_helper_caps_a_service_accounts_lifetime(enterprise_env):
 
 
 def test_the_phishing_resistant_toggles_are_security_critical(enterprise_env):
-    assert set(policy.PHISHING_RESISTANT_TOGGLES) <= setup_helper._SECURITY_CRITICAL_TOGGLES
+    assert set(policy.PHISHING_RESISTANT_TOGGLES) <= helper_access._SECURITY_CRITICAL_TOGGLES
     for key in policy.PHISHING_RESISTANT_TOGGLES:
-        assert setup_helper._enterprise_requires_admin("enterprise_policy_set", {"toggles": {key: True}}) is True
+        assert helper_access._enterprise_requires_admin("enterprise_policy_set", {"toggles": {key: True}}) is True
 
 
 # ---------------------------------------------------------------- seals and seeds
@@ -1232,7 +1241,7 @@ def test_a_totp_seed_opens_only_as_the_credential_it_was_sealed_to(enterprise_en
 
 
 def _run_cli(monkeypatch, capsys, argv: list[str]):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(helper_client, "root_process", lambda: True)
     rc = cli.main(argv)
     captured = capsys.readouterr()
@@ -1290,17 +1299,17 @@ def test_a_rotation_rolled_back_after_the_rows_were_reencrypted_keeps_the_secret
 def test_the_rotate_command_replaces_the_key_only_after_its_transaction_commits(enterprise_env, monkeypatch, capsys):
     users.set_secret("siem_webhook_secret", "whsec-2")
     before = _key_text()
-    real_queue = cli._queue_enterprise_event
+    real_queue = cmd_enterprise._queue_enterprise_event
 
     def boom(*_a, **_k):
         raise RuntimeError("the event append failed")
 
-    monkeypatch.setattr(cli, "_queue_enterprise_event", boom)
+    monkeypatch.setattr(cmd_enterprise, "_queue_enterprise_event", boom)
     with pytest.raises(RuntimeError):
         _run_cli(monkeypatch, capsys, ["enterprise", "rotate-master-key", "--yes"])
     assert _key_text() == before and not secrets_store._new_master_key_path().exists()
     assert secrets_store.get_config_secret("siem_webhook_secret") == "whsec-2"
-    monkeypatch.setattr(cli, "_queue_enterprise_event", real_queue)
+    monkeypatch.setattr(cmd_enterprise, "_queue_enterprise_event", real_queue)
     rc, _out, err = _run_cli(monkeypatch, capsys, ["enterprise", "rotate-master-key", "--yes"])
     assert rc == 0, err
     assert _key_text() != before and not secrets_store._new_master_key_path().exists()

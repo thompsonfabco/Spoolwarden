@@ -27,7 +27,7 @@ from filament_kit import (
     event_sink,
     events,
     pairing,
-    setup_helper,
+    helper as setup_helper,
     setup_page,
 )
 from filament_kit.enterprise import mfa, policy, root_mfa, service_accounts, sessions, users
@@ -59,7 +59,8 @@ def enterprise_store_env(request, tmp_path, monkeypatch):
         pass
     pairing.make_cert("fkhost", [], tmp_path / "etc")
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
+    from filament_kit.enterprise.users import passwords as users_passwords
+    monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26})
     from filament_kit.enterprise.auth import password_hash
     monkeypatch.setattr(password_hash, "SCRYPT_LN", 10, raising=False)
     monkeypatch.setattr(password_hash, "SCRYPT_N", 2 ** 10, raising=False)

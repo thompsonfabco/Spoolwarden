@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import enterprise_seal
 import pytest
 
-from filament_kit import config, pairing, setup_helper
+from filament_kit import config, pairing, helper as setup_helper
 from filament_kit.enterprise import policy, scheduler, users
 from filament_kit.enterprise.auth import helper_client, policy_eval, signin
 from filament_kit.enterprise.auth.types import Assurance
@@ -58,16 +58,17 @@ def _manifest_functions() -> dict[tuple[str, str], ET.Element]:
 def test_w04_the_manifest_and_render_list_the_floor_and_own_account_helpers():
     """Before: both still named ctx._ldap_exempt_p, which 0002 no longer creates, and neither named the two new
     internal helpers or ctx.own_account."""
+    from filament_kit.enterprise.store.render import roles as render_roles
     funcs = _manifest_functions()
     assert ("ctx", "_ldap_exempt_p") not in funcs
-    assert ("ctx", "_ldap_exempt_p") not in render._INTERNAL_CTX_FUNCS
+    assert ("ctx", "_ldap_exempt_p") not in render_roles._INTERNAL_CTX_FUNCS
     for name, args in (("_floor_ok_p", "text[], text, boolean"), ("_own_account_p", "text[]")):
         f = funcs[("ctx", name)]
         assert (f.get("args"), f.get("owner"), f.get("execute")) == (args, "sw_ctx", ""), name
-        assert ("ctx", name) in render._INTERNAL_CTX_FUNCS, name
+        assert ("ctx", name) in render_roles._INTERNAL_CTX_FUNCS, name
     own = funcs[("ctx", "own_account")]
     assert (own.get("args"), own.get("owner"), own.get("execute")) == ("", "sw_ctx", "sw_api")
-    assert ("ctx", "own_account") not in render._INTERNAL_CTX_FUNCS
+    assert ("ctx", "own_account") not in render_roles._INTERNAL_CTX_FUNCS
 
 
 def test_w04_every_ctx_function_in_the_database_is_in_the_manifest_with_its_grants(pg_role_conn):

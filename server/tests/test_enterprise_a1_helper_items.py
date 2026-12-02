@@ -14,7 +14,8 @@ from starlette.testclient import TestClient
 from test_enterprise_pg_backup_restore import _conninfo
 from test_enterprise_r12_rw1_last_admin import _newboss_live_oldboss_in_dump, _users
 
-from filament_kit import api, config, pairing, setup_code, setup_helper
+from filament_kit import api, config, helper as setup_helper, pairing, setup_code
+from filament_kit.helper import _auth_scim
 from filament_kit.enterprise import policy, rbac, service_accounts, sessions, users
 from filament_kit.enterprise.auth import helper_client
 from filament_kit.enterprise.store import restore
@@ -133,7 +134,8 @@ def test_a1_12_a_database_refusal_of_a_key_short_of_a_floor_is_step_up_unavailab
 
     def refused(*_a, **_k):
         raise PermissionDenied("permission denied for function", sqlstate="42501")
-    monkeypatch.setattr(api.alerts_api, "events_answer", refused)
+    from filament_kit import alerts_api
+    monkeypatch.setattr(alerts_api, "events_answer", refused)
 
     def ask():
         return client.get("/api/events", headers={"Authorization": f"Bearer {key}"})
@@ -158,10 +160,11 @@ def test_a1_16_a_step_4_disagreement_leaves_the_store_closed_at_loaded_and_aband
 ):
     """Before: step 4 checked the rows it wrote rather than the forecast's own function on the same inputs, and its
     refusal offered only --abandon."""
+    from filament_kit.enterprise.store.restore import never_wider as restore_never_wider
     dump = _newboss_live_oldboss_in_dump(pg_role_conn, tmp_path)
     ci = _conninfo(pg_cluster, pg_db, "sw_owner")
     marker = tmp_path / "restore-pending.xml"
-    real = restore._accounts_after_never_wider
+    real = restore_never_wider._accounts_after_never_wider
     seen: list[tuple] = []
 
     def forecast(dump_accounts, live, *, allow_wider):
@@ -169,7 +172,7 @@ def test_a1_16_a_step_4_disagreement_leaves_the_store_closed_at_loaded_and_aband
         if len(seen) == 1:                                      # before step 2: someone could still sign in
             return [{"id": "usr_x", "source": "local", "active": True, "role": "administrator"}]
         return real(dump_accounts, live, allow_wider=allow_wider)
-    monkeypatch.setattr(restore, "_accounts_after_never_wider", forecast)
+    monkeypatch.setattr(restore_never_wider, "_accounts_after_never_wider", forecast)
     with pytest.raises(StoreError) as err:
         restore.run(dump, target_conninfo=ci, live_conninfo=ci, marker_path=marker, work_dir=tmp_path / "work")
     assert "step 4 was rolled back" in str(err.value)
@@ -202,7 +205,7 @@ def test_a1_17_the_approver_check_reads_the_approval_session_itself(env):
     pairer = _pairer()
     other = users.create_user("pw2", "pairer", password=OPS_PW)
     _policy(sessions_={"admin_min_aal": 2})
-    check = setup_helper._enterprise_approver_check
+    check = _auth_scim._enterprise_approver_check
     assert check({"user_id": pairer["id"], "aal": 2, "auth_method": "local"}) == {"approver": False}
     assert check({"user_id": pairer["id"]}) == {"approver": False}
     r = _call("enterprise_approver_check", user_id=pairer["id"], aal=2, auth_method="local")
@@ -217,7 +220,7 @@ def test_a1_17_the_approver_check_reads_the_approval_session_itself(env):
     # a grant's later re-check: the approver rule without a session and without a floor, for an approval the helper
     # stamped
     assert check({"user_id": pairer["id"], "recheck": True, "approved_at": 1.0,
-                  "approval": setup_helper._approval_stamp(pairer["id"], 1.0)}) == {"approver": True}
+                  "approval": _auth_scim._approval_stamp(pairer["id"], 1.0)}) == {"approver": True}
     r = _call("enterprise_approver_check", user_id=pairer["id"], token=tok2)
     assert r.get("ok") is True and r.get("approver") is True, r
 
@@ -246,4 +249,4 @@ def test_a1_17_the_kit_route_never_passes_an_assurance_level(env, spoolman_url):
     assert ask(token=tok1) is False
     assert ask(token=tok2) is True
     at = time.time()
-    assert ask(recheck=True, approved_at=at, approval=setup_helper._approval_stamp(pairer["id"], at)) is True
+    assert ask(recheck=True, approved_at=at, approval=_auth_scim._approval_stamp(pairer["id"], at)) is True

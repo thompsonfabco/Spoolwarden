@@ -20,7 +20,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import audit_read, cli, config, event_sink, events, pairing, setup_helper, setup_page
+from filament_kit import audit_read, cli, config, event_sink, events, pairing, helper as setup_helper, setup_page
+from filament_kit.helper import _access_subset, _auth_users, ops_enterprise_policy, ops_enterprise_secrets
 from filament_kit.enterprise import (
     ldap_auth,
     oidc_auth,
@@ -89,10 +90,10 @@ def _stored_events() -> list[tuple[str, dict]]:
 def _helper_call(req: dict) -> dict:
     """Run the real setup-helper op behind the page (the access check is the page's business here)."""
     ops = {
-        "enterprise_user_op": setup_helper._enterprise_user_op,
-        "enterprise_policy_set": setup_helper._enterprise_policy_set,
-        "enterprise_service_account_op": setup_helper._enterprise_service_account_op,
-        "enterprise_role_op": setup_helper._enterprise_role_op,
+        "enterprise_user_op": _auth_users._enterprise_user_op,
+        "enterprise_policy_set": ops_enterprise_policy._enterprise_policy_set,
+        "enterprise_service_account_op": ops_enterprise_secrets._enterprise_service_account_op,
+        "enterprise_role_op": ops_enterprise_policy._enterprise_role_op,
     }
     fn = ops.get(req.get("op"))
     if fn is None:
@@ -341,14 +342,14 @@ def test_all_rw_custom_role_cannot_create_or_promote_an_administrator():
 
 def test_helper_subset_check_refuses_admin_role_for_non_administrator():
     role = _all_rw_role()
-    msg = setup_helper._enterprise_subset_violation(
+    msg = _access_subset._enterprise_subset_violation(
         "enterprise_user_op", {"action": "create", "role": "administrator"}, role)
     assert msg and "administrator" in msg
     u = users.create_user("op", "operator", password=ADMIN_PW)
-    msg = setup_helper._enterprise_subset_violation(
+    msg = _access_subset._enterprise_subset_violation(
         "enterprise_user_op", {"action": "update", "user_id": u["id"], "role": "administrator"}, role)
     assert msg and "administrator" in msg
-    assert setup_helper._enterprise_subset_violation(
+    assert _access_subset._enterprise_subset_violation(
         "enterprise_user_op", {"action": "create", "role": "administrator"}, "administrator") is None
 
 
@@ -582,7 +583,7 @@ def test_cli_enable_local_accounts_break_glass(monkeypatch, emitted):
     pol = policy.load_policy()
     pol["toggles"].update({"multiuser_login": True, "local_accounts": False})
     policy.save_policy(pol)
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     assert cli.main(["enterprise", "enable-local-accounts", "-y"]) == 0
     assert policy.load_policy()["toggles"]["local_accounts"] is True
     assert ("enterprise.policy_changed", {"setting": "local_accounts", "state": "on"}) in _stored_events()
@@ -763,7 +764,7 @@ def test_issuer_switch_never_hands_a_bare_admin_record_to_the_new_idp(pg_role_co
     _set_issuer(source, old_iss)
     boss = _bare_federated_record(source, "sub-1", "boss", role="administrator")    # the only administrator
     # an administrator switches the IdP through the helper (the path every policy change takes)
-    setup_helper._enterprise_policy_set(
+    ops_enterprise_policy._enterprise_policy_set(
         {"oidc": {"issuer_url": new_iss}} if source == "oidc" else {"saml": {"idp_entity_id": new_iss}})
     pol = policy.load_policy()
     assert (pol["oidc"]["issuer_url"] if source == "oidc" else pol["saml"]["idp_entity_id"]) == new_iss
@@ -888,10 +889,10 @@ def test_helper_refuses_non_administrator_acting_on_admin_account():
     role = _all_rw_role()
     boss = users.create_user("boss", "administrator", password=ADMIN_PW)
     for action in ("set_password", "delete", "update"):
-        msg = setup_helper._enterprise_subset_violation(
+        msg = _access_subset._enterprise_subset_violation(
             "enterprise_user_op", {"action": action, "user_id": boss["id"]}, role)
         assert msg and "holding the administrator role" in msg, action
-    msg = setup_helper._enterprise_subset_violation("enterprise_mfa_reset", {"user_id": boss["id"]}, role)
+    msg = _access_subset._enterprise_subset_violation("enterprise_mfa_reset", {"user_id": boss["id"]}, role)
     assert msg and "holding the administrator role" in msg
 
 
@@ -1018,18 +1019,18 @@ def test_helper_refuses_non_administrator_making_or_changing_admin_class_roles()
         {"action": "delete", "id": "sysadm"},
     ]
     for req in subset_cases:
-        assert setup_helper._enterprise_subset_violation("enterprise_role_op", req, role) is None, req
+        assert _access_subset._enterprise_subset_violation("enterprise_role_op", req, role) is None, req
     builtin_cases = [
         {"action": "update", "id": "administrator", "sections": {"spools": "RO"}},
         {"action": "delete", "id": "administrator"},
     ]
     for req in builtin_cases:
-        msg = setup_helper._enterprise_subset_violation("enterprise_role_op", req, role)
+        msg = _access_subset._enterprise_subset_violation("enterprise_role_op", req, role)
         assert msg and "administrator" in msg, req
     for req in subset_cases + builtin_cases:
-        assert setup_helper._enterprise_subset_violation("enterprise_role_op", req, "administrator") is None
+        assert _access_subset._enterprise_subset_violation("enterprise_role_op", req, "administrator") is None
     ok = {"action": "update", "id": "helpers", "sections": {"spools": "RW"}}
-    assert setup_helper._enterprise_subset_violation("enterprise_role_op", ok, role) is None
+    assert _access_subset._enterprise_subset_violation("enterprise_role_op", ok, role) is None
 
 
 
@@ -1093,10 +1094,10 @@ def test_all_rw_role_cannot_create_an_admin_service_account():
     r = c.post("/setup/api/enterprise/service-accounts", headers=ORIGIN, json={"name": "ci", "role": "administrator"})
     assert r.status_code == 403, r.text
     assert service_accounts.list_service_accounts() == []
-    msg = setup_helper._enterprise_subset_violation(
+    msg = _access_subset._enterprise_subset_violation(
         "enterprise_service_account_op", {"action": "create", "role": "administrator"}, "allrw")
     assert msg and "administrator" in msg
-    assert setup_helper._enterprise_subset_violation(
+    assert _access_subset._enterprise_subset_violation(
         "enterprise_service_account_op", {"action": "create", "role": "viewer"}, "allrw") is None
 
 

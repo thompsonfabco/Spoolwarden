@@ -93,7 +93,8 @@ def test_api_hub_mounted_for_viewer_and_never_lists_backup_folder(sm, monkeypatc
     def forbid_listing(*args, **kwargs):
         raise AssertionError("hub_view must never list the root-only backups folder")
 
-    monkeypatch.setattr(backup, "listing", forbid_listing)
+    for mod in (backup, backup.archive):
+        monkeypatch.setattr(mod, "listing", forbid_listing)
     with event_sink.acting({"type": "hub"}):
         event_sink.emit("backup.finished", {"type": "hub"},
                         {"file": "fk.zip", "bytes": "10", "encrypted": "true", "nightly": "true"})

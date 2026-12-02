@@ -1,10 +1,17 @@
 // The Updates section.
-// Loaded after setup.js; everything from the server goes in through textContent, as there.
-"use strict";
+import { h, api, S, boxFor } from "./setup_core.js";
+import { later, fill, readRegion } from "./setup_regions.js";
+import { destroy } from "./setup_form_kit.js";
+import { fmtDate, startJob } from "./setup_tabs.js";
 
+const SW = globalThis.SW;
 let updateCodes = 0;
+let pageHeadHook = () => {};
 
-// the Hub's job that is running now (state.apply), as its title: Update and Roll back wait for it
+export function registerUpdatesHooks({ pageHead }) {
+  if (pageHead) pageHeadHook = pageHead;
+}
+
 const runningJob = () => {
   const a = S && S.apply;
   if (!a || !a.running) return null;
@@ -13,10 +20,8 @@ const runningJob = () => {
   return SW.t("job_title_" + name);
 };
 
-// a row of the Version list: the key, then the value (text, or nodes)
 const versionRow = (key, ...value) => h("div", { class: "kv__row" }, h("dt", { class: "kv__key", textContent: SW.t(key) }), h("dd", { class: "kv__value" }, ...value));
 
-// a command in a code block with Copy, `caption` says where to run it
 function updatesCode(text, caption) {
   const id = "updates-code-" + ++updateCodes;
   return h("figure", { class: "code" },
@@ -25,8 +30,6 @@ function updatesCode(text, caption) {
       h("span", { class: "result", role: "status" }), SW.btn(SW.t("common_copy"), { cls: "btn--ghost", icon: "copy", action: "copy" })));
 }
 
-// Update and Roll back are refused by the Hub (`why`), or wait for the job that is running; the button stays in place, said and
-// described, as a disabled button must be
 function held(button, why, line) {
   const job = runningJob();
   if (job) { SW.disable(button, SW.t("common_wait_for_job", { job_title: job })); return; }
@@ -89,11 +92,11 @@ function readerCard(r, box) {
     box);
 }
 
-function updatesTab() {
+export function updatesTab() {
   const out = h("div");
   const box = boxFor("updates"), back = boxFor("updates:rollback"), rbox = boxFor("updates:reader");
   later(readRegion(out, "updates", () => api("updates"), (u) => {
-    const replaced = (u.installed_text || u.installed) !== u.installed;      // a build from before the signed releases shows its own version text
+    const replaced = (u.installed_text || u.installed) !== u.installed;
     const check = SW.btn(SW.t("updates_check"), { run: () => startJob(box, "check") });
     const refused = refusal(u.newer ? u.update_refused : null);
     const update = u.newer ? SW.btn(SW.t("updates_update", { version: u.latest }), { cls: "btn--primary", run: () => startJob(box, "update", {
@@ -108,12 +111,11 @@ function updatesTab() {
     if (update) held(update, u.update_refused, refused);
     if (roll) held(roll, u.rollback_refused, rollRefused);
     const notesId = SW.uid("updates-notes");
-    if (page.dataset.section === "updates") pageHead(null, h("div", { class: "page-head__actions" }, check, update));      // the section header; not once another section is open
-    fill(out,
-      refused, box,
+    const pageEl = document.querySelector(".page");
+    if (pageEl && pageEl.dataset.section === "updates") pageHeadHook(null, h("div", { class: "page-head__actions" }, check, update));
+    fill(out, refused, box,
       h("div", { class: "updates__cards" },
-        versionCard(u),
-        readerCard(u.reader, rbox),
+        versionCard(u), readerCard(u.reader, rbox),
         u.notes ? h("section", { class: "card updates__notes" },
           h("h2", { id: notesId, textContent: SW.t(u.newer ? "updates_notes_new" : "updates_notes_current", { version: u.latest }) }),
           h("div", { class: "code" }, h("pre", { class: "code__text code__text--log", tabindex: "0", "aria-labelledby": notesId, textContent: u.notes }))) : null,
@@ -121,10 +123,8 @@ function updatesTab() {
           h("p", u.previous ? {} : { class: "muted" }, SW.t(u.previous ? "updates_rollback_text" : "updates_rollback_none", { previous: u.previous })),
           u.previous && u.going_back ? h("div", { class: "banner banner--info banner--inline" }, SW.icon("info", "icon--s"),
             h("p", { class: "banner__text updates__going", textContent: u.going_back })) : null,
-          roll ? h("div", { class: "row" }, roll) : null,
-          rollRefused, back)),
-      h("div", { class: "updates__foot" },
-        h("p", { textContent: SW.t("updates_remove_line") }),
+          roll ? h("div", { class: "row" }, roll) : null, rollRefused, back)),
+      h("div", { class: "updates__foot" }, h("p", { textContent: SW.t("updates_remove_line") }),
         updatesCode(SW.t("updates_remove_command"), SW.t("updates_code_caption"))));
   }));
   return [out];

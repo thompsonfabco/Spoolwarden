@@ -1,26 +1,21 @@
 """tools/e2e/e2e.py's readers of the command line's texts: the new conventions and the old ones (--previous tags)."""
 from __future__ import annotations
 
-import importlib.util
-import sys
+import importlib
 from pathlib import Path
 
 import pytest
 
-E2E_DIR = Path(__file__).resolve().parents[2] / "tools" / "e2e"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
 def e2e(monkeypatch):
-    monkeypatch.syspath_prepend(str(E2E_DIR))
-    spec = importlib.util.spec_from_file_location("e2e_under_test", E2E_DIR / "e2e.py")
-    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ROOT))
     try:
-        spec.loader.exec_module(mod)
+        return importlib.import_module("tools.e2e.fixtures")
     except Exception as e:  # noqa: BLE001 - a Linux-only import on this machine
-        pytest.skip(f"tools/e2e/e2e.py does not load here ({type(e).__name__}: {e})")
-    sys.modules.pop("e2e_under_test", None)
-    return mod
+        pytest.skip(f"tools.e2e.fixtures does not load here ({type(e).__name__}: {e})")
 
 
 def test_reader_token_new_layout(e2e):

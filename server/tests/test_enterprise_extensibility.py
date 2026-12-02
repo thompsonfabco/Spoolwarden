@@ -29,7 +29,7 @@ from filament_kit import config, pairing
 from filament_kit.enterprise.store import drill, health, migrate, render, restore
 from filament_kit.enterprise.store.repos import users as user_repos
 
-STORE_DIR = Path(render.__file__).resolve().parent
+STORE_DIR = Path(render.__file__).resolve().parent.parent
 MANIFEST_PATH = STORE_DIR / "manifest.xml"
 
 WEBAUTHN_MIGRATION_SQL = """

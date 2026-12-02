@@ -1,0 +1,307 @@
+"""Post-restore drill verification helpers (row counts, audit chain, self-check, RLS samples)."""
+from __future__ import annotations
+
+import logging
+
+from .. import migrate, render
+from ..errors import RestorePendingError, RoleCheckError, StoreError
+from ..types import DumpManifest, RestoreResult
+from .models import (
+    _NEVER_WIDER_REDUCIBLE_TABLES,
+    _STEP4_GROWABLE_TABLES,
+    _build_conninfo_for_role,
+    _connect,
+    _connect_with_role,
+    _psycopg,
+    _to_bytes,
+)
+from .pg_dump_restore import _query_dump_metadata, restore_data_tables
+from .steps import _append_owner_security_event
+
+log = logging.getLogger(__name__)
+
+
+def verify_drill_counts(
+    target_conninfo: str,
+    manifest: DumpManifest,
+    result: RestoreResult,
+) -> dict[str, int]:
+    """Compare restored table counts against ``manifest.row_counts``, allowing never-wider removals.
+
+    Returns ``removed_by_never_wider`` mapping table name -> count removed; raises ``StoreError``
+    on any unexpected row count mismatch.
+    """
+    _psycopg_mod, _sql, _ts = _psycopg()
+    spec = render.backup_spec()
+    conn = _connect(target_conninfo, autocommit=True)
+    try:
+        with conn.cursor() as cur:
+            _maj, _ver, _compat, actual_counts, _ch, _pr = _query_dump_metadata(cur, spec)
+    finally:
+        conn.close()
+
+    removed: dict[str, int] = {}
+    loaded = restore_data_tables()
+    for tbl, expected in sorted(manifest.row_counts.items()):
+        if tbl not in loaded:
+            continue        # an older dump's table a restore no longer loads (the migrations seed it)
+        actual = actual_counts.get(tbl)
+        if actual is None:
+            raise StoreError(f"drill count check: table {tbl} missing after restore")
+        if actual == expected:
+            continue
+        if actual < expected:
+            if tbl in _NEVER_WIDER_REDUCIBLE_TABLES or tbl.startswith("identity.credential_"):
+                removed[tbl] = expected - actual
+                continue
+            raise StoreError(f"drill count check: table {tbl} lost rows ({expected} -> {actual})")
+        if tbl in _STEP4_GROWABLE_TABLES or tbl.startswith("identity.credential_"):
+            continue
+        raise StoreError(f"drill count check: table {tbl} gained unexpected rows ({expected} -> {actual})")
+
+    if result.mode == "same_host" and "audit.event" in manifest.row_counts:
+        if actual_counts.get("audit.event", 0) < manifest.row_counts["audit.event"] + 1:
+            raise StoreError("drill count check: audit.restored event not recorded")
+    return removed
+
+
+def verify_drill_audit_chain(target_conninfo: str) -> None:
+    """Verify the security event hash chain in the restored cluster from anchor to head."""
+    conn = _connect(target_conninfo, autocommit=True)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT last_id, chain_id, chain_hash, pruned_below, pruned_anchor_hash "
+                "FROM audit.chain_head WHERE singleton"
+            )
+            head = cur.fetchone()
+            if head is None:
+                raise StoreError("drill audit verify: audit.chain_head row missing")
+            last_id = int(head[0])
+            chain_id = int(head[1])
+            chain_hash = _to_bytes(head[2]) or bytes(32)
+            pruned_below = int(head[3])
+            pruned_anchor = _to_bytes(head[4])
+
+            cur.execute(
+                "SELECT id, at, kind, severity, "
+                "ARRAY[subject_type, subject_id, subject_name], "
+                "ARRAY[actor_type, actor_id, actor_name], "
+                "CASE WHEN condition_key IS NULL THEN NULL ELSE ARRAY[condition_key, condition_state] END, "
+                "undo_of, value_names, value_values, chain_version, prev_hash, hash "
+                "FROM audit.event "
+                "WHERE security AND id > %s "
+                "ORDER BY id ASC",
+                (pruned_below,),
+            )
+            rows = cur.fetchall()
+            if not rows:
+                if chain_id != 0:
+                    raise StoreError("drill audit verify: chain_head references events missing from audit.event")
+                return
+
+            expected_prev = pruned_anchor if pruned_anchor is not None else bytes(32)
+            last_seen_id = 0
+            last_seen_hash = expected_prev
+            for r in rows:
+                ev_id = int(r[0])
+                ver = int(r[10])
+                prev_h = _to_bytes(r[11]) or b""
+                ev_h = _to_bytes(r[12]) or b""
+                if last_seen_id > 0 and prev_h != last_seen_hash:
+                    raise StoreError(f"drill audit verify: broken chain link at event {ev_id}")
+                if ver == 2:
+                    cur.execute(
+                        "SELECT sha256(%s || audit.payload_v2(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s))",
+                        (prev_h, ev_id, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]),
+                    )
+                    calc = _to_bytes(cur.fetchone()[0]) or b""
+                    if calc != ev_h:
+                        raise StoreError(f"drill audit verify: hash mismatch at event {ev_id}")
+                last_seen_id = ev_id
+                last_seen_hash = ev_h
+
+            if last_seen_id != chain_id or last_seen_hash != chain_hash:
+                raise StoreError("drill audit verify: chain_head does not match last security event")
+            if last_id < chain_id:
+                raise StoreError("drill audit verify: chain_head.last_id < chain_id")
+    finally:
+        conn.close()
+
+
+def verify_drill_self_check(target_conninfo: str) -> None:
+    """Run the §7.7 start-up self-check across all 7 login roles against the throwaway DB."""
+    login_roles = (
+        ("owner", "sw_owner"),
+        ("service_r", "sw_service_r"),
+        ("service_w", "sw_service_w"),
+        ("web_r", "sw_web_r"),
+        ("helper_r", "sw_helper_r"),
+        ("helper_w", "sw_helper_w"),
+        ("backup", "sw_backup"),
+    )
+    for proc_key, role_name in login_roles:
+        conn = _connect_with_role(target_conninfo, role_name, autocommit=True)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT current_user, session_user")
+                cu, su = cur.fetchone()
+                if str(cu) != role_name or str(su) != role_name:
+                    raise RoleCheckError(f"role identity mismatch: expected {role_name}, got {cu}/{su}")
+
+                cur.execute(
+                    "SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls "
+                    "FROM pg_catalog.pg_roles WHERE rolname = current_user"
+                )
+                attrs = cur.fetchone()
+                if attrs is None or any(bool(a) for a in attrs):
+                    raise RoleCheckError(f"role {role_name} has forbidden attributes")
+
+                cur.execute("SHOW server_version_num")
+                if int(cur.fetchone()[0]) < 160000:
+                    raise RoleCheckError("server version below PostgreSQL 16")
+
+                cur.execute("SHOW server_encoding")
+                if str(cur.fetchone()[0]).upper() != "UTF8":
+                    raise RoleCheckError("server encoding is not UTF8")
+
+                if proc_key != "owner":
+                    cur.execute(
+                        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c "
+                        "JOIN pg_catalog.pg_roles r ON r.oid = c.relowner WHERE r.rolname = current_user) "
+                        "OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p "
+                        "JOIN pg_catalog.pg_roles r ON r.oid = p.proowner WHERE r.rolname = current_user)"
+                    )
+                    if bool(cur.fetchone()[0]):
+                        raise RoleCheckError(f"runtime role {role_name} owns database objects")
+
+                cur.execute("SELECT EXISTS (SELECT 1 FROM restore_state.restore_pending)")
+                if bool(cur.fetchone()[0]):
+                    raise RestorePendingError("restore_state.restore_pending row still present after restore")
+
+                cur.execute("SELECT version, compatible_from FROM ops.schema_state WHERE singleton")
+                st_row = cur.fetchone()
+                if st_row is None:
+                    raise RoleCheckError("ops.schema_state missing")
+                migrate.check_compatibility(int(st_row[0]), int(st_row[1]))
+        finally:
+            conn.close()
+
+
+def verify_drill_rls_samples(target_conninfo: str) -> int:
+    """Execute 5 sample RLS checks against the restored throwaway database. Returns checks passed (5)."""
+    psycopg, _sql, _ts = _psycopg()
+    passed = 0
+
+    conn = _connect_with_role(target_conninfo, "sw_service_r", autocommit=False)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM v_self.app_user")
+            c1 = int(cur.fetchone()[0])
+            cur.execute("SELECT count(*) FROM v_admin.app_user")
+            c2 = int(cur.fetchone()[0])
+            if c1 != 0 or c2 != 0:
+                raise RoleCheckError(f"RLS sample 1 failed: unauthenticated service_r saw {c1}/{c2} rows")
+            passed += 1
+
+            cur.execute("SELECT version, toggles_on, admins_local_only, active_admin_exists FROM ctx.public_policy()")
+            cur.fetchall()
+            passed += 1
+
+            cur.execute("SAVEPOINT rls_s3")
+            try:
+                cur.execute("SELECT count(*) FROM identity.credential_password")
+            except psycopg.errors.InsufficientPrivilege:
+                cur.execute("ROLLBACK TO SAVEPOINT rls_s3")
+                passed += 1
+            else:
+                raise RoleCheckError("RLS sample 3 failed: sw_service_r read identity.credential_password")
+
+            cur.execute("SELECT ctx.begin_task('siem')")
+            if not bool(cur.fetchone()[0]):
+                raise RoleCheckError("RLS sample 4 failed: ctx.begin_task('siem') refused")
+            cur.execute("SELECT count(*) FROM v_auditor.event WHERE kind = 'audit.restored'")
+            if int(cur.fetchone()[0]) < 1:
+                raise RoleCheckError("RLS sample 4 failed: v_auditor.event missing audit.restored")
+            passed += 1
+        conn.rollback()
+    finally:
+        conn.close()
+
+    conn = _connect_with_role(target_conninfo, "sw_web_r", autocommit=False)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT version, toggles_on, admins_local_only, active_admin_exists FROM ctx.public_policy()")
+            cur.fetchall()
+            cur.execute("SAVEPOINT rls_s5")
+            try:
+                cur.execute("SELECT count(*) FROM auth.session")
+            except psycopg.errors.InsufficientPrivilege:
+                cur.execute("ROLLBACK TO SAVEPOINT rls_s5")
+                passed += 1
+            else:
+                raise RoleCheckError("RLS sample 5 failed: sw_web_r read auth.session directly")
+        conn.rollback()
+    finally:
+        conn.close()
+
+    return passed
+
+
+def record_drill_event(
+    *,
+    ok: bool,
+    duration_s: float,
+    failures_in_a_row: int,
+    removed_by_never_wider: dict[str, int],
+    reason: str,
+    conninfo: str | None = None,
+) -> None:
+    """Append an ``enterprise.db_drill`` security event (or spool if DB unreachable)."""
+    summary_removed = ",".join(f"{k}={v}" for k, v in sorted(removed_by_never_wider.items()))
+    values = {
+        "ok": "true" if ok else "false",
+        "duration_s": f"{duration_s:.2f}",
+        "failures_in_a_row": str(failures_in_a_row),
+        "removed_by_never_wider": summary_removed,
+        "reason": reason[:4000],
+    }
+    severity = "info" if ok else ("high" if failures_in_a_row >= 2 else "warn")
+    try:
+        if conninfo is None:
+            cinfo, _params, _role = _build_conninfo_for_role("owner")
+        else:
+            cinfo = conninfo
+        conn = _connect(cinfo, autocommit=False)
+        try:
+            render.ensure_partitions(conn)
+            with conn.cursor() as cur:
+                _append_owner_security_event(
+                    cur,
+                    kind="enterprise.db_drill",
+                    severity=severity,
+                    subject=("database", "drill", "enterprise"),
+                    actor=("system", "db-maint", "drill"),
+                    values=values,
+                )
+            conn.commit()
+            return
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - fall back to root audit spool if DB unavailable
+        try:
+            from .. import audit_spool
+
+            audit_spool.spool_event(
+                kind="enterprise.db_drill",
+                severity=severity,
+                subject={"type": "database", "id": "drill", "name": "enterprise"},
+                actor={"type": "system", "id": "db-maint", "name": "drill"},
+                data=values,
+                source="root",
+            )
+        except Exception:  # noqa: BLE001
+            log.warning("could not record enterprise.db_drill event", exc_info=True)

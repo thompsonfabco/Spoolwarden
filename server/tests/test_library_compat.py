@@ -8,6 +8,7 @@ import json
 import pytest
 
 from filament_kit import cli, library
+from filament_kit.cli import cmd_catalog_presets, context
 from test_library import served  # noqa: F401  (fixture)
 from test_library_on_request import env, fixture_files, fresh, tar_bytes  # noqa: F401  (fixtures)
 from test_library_signed import URL, release_web
@@ -179,7 +180,7 @@ def test_status_says_how_many(fresh, key, monkeypatch, capsys):  # noqa: F811
     _change(files, p, lambda e: e["fields"].update(a_new_field=["1"]))
     assert _install(key, files).error is None
     capsys.readouterr()
-    cli._library_status_lines()
+    context._library_status_lines()
     assert "1 field left out, which this kit can't read; a newer kit may" in " ".join(capsys.readouterr().out.split())
 
 
@@ -205,7 +206,7 @@ def test_library_update_says_how_many(fresh, key, capsys, monkeypatch):  # noqa:
     web = release_web(key, tar_bytes(_rehash(files)))
     real = library.update
     monkeypatch.setattr(library, "update", lambda url=None, **k: real(URL, opener=web, **k))
-    monkeypatch.setattr(cli, "_request_rebuild", lambda why: None)
+    monkeypatch.setattr(cmd_catalog_presets, "_request_rebuild", lambda why: None)
     capsys.readouterr()
     assert cli.main(["library", "update"]) == 0
     assert SAID in capsys.readouterr().out

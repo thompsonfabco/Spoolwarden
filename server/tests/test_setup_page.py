@@ -19,11 +19,14 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from filament_kit import (api, apply, cli, config, modules, pairing, reader_tokens, setup_code, setup_helper,
+from filament_kit import (api, apply, cli, config, modules, pairing, reader_tokens, setup_code, helper as setup_helper,
                           setup_page)
+import shutil
+from filament_kit.helper import _jobs as helper_jobs, access as helper_access, ops_storage, ops_system, protocol as helper_protocol
 from filament_kit.bridge import registry
 from filament_kit.setup_page import CSS_SECTIONS, SHELL_SCRIPTS
 from filament_kit.spoolman import Spoolman
+from filament_kit.apply import executor as apply_executor
 from test_shared_files import SETUP_CSP, check_files, check_sprite_first
 
 CODE = "12345678"
@@ -58,9 +61,12 @@ def env(tmp_path, monkeypatch):
     cfg["web"] = {**cfg["web"], "lan": ["192.0.2.0/24"]}
     config.save(cfg)
     setup_code.write(CODE)
-    monkeypatch.setattr(cli.shutil, "chown", lambda *a, **k: None)   # no filament-kit group on a test machine
+    monkeypatch.setattr(shutil, "chown", lambda *a, **k: None)   # no filament-kit group on a test machine
     applied = []
-    monkeypatch.setattr(setup_helper, "_start_apply", lambda checked=False: applied.append(True))
+    from filament_kit.helper import server as helper_server
+    stub_apply = lambda checked=False: applied.append(True)
+    for mod in (helper_jobs, helper_server):
+        monkeypatch.setattr(mod, "_start_apply", stub_apply)
     return applied
 
 
@@ -158,7 +164,7 @@ def test_the_base_address_serves_the_hub_page_like_setup(app):
 def test_the_registry_mounts_the_section_routes_and_assets_once(app):
     c = client(app)
     page = c.get("/setup").text
-    scripts = re.findall(r"<script src='/setup/(setup_[^']+|setup\.js)'>", page)
+    scripts = re.findall(r"<script type=\"module\" src='/setup/(setup_[^']+|setup\.js)'>", page)
     assert scripts == list(SHELL_SCRIPTS)
     assert scripts.index("setup_start.js") < scripts.index("setup_overview.js")
     assert scripts.index("setup_printer_live.js") < scripts.index("setup_printers.js")
@@ -205,8 +211,8 @@ def test_shared_files_are_served_and_the_sprite_comes_first(app):
     assert all(c.get(x).status_code == 200 and c.get(x).headers["content-type"].startswith("text/css") for x in sections)
     assert head.index("/setup/shared/theme-init.js") < head.index("/setup/shared/strings.js") < head.index("/setup/shared/tokens.css")
     assert head.index("/setup/shared/strings.js") < head.index("/setup/shared/components.js")   # the shared shell
-    assert re.search(r"<script defer src='/setup/shared/components\.js'>", head)
-    assert re.search(r"components\.js'></script><script defer src='/setup/shared/components-lock\.js'>", head)   # the lock
+    assert re.search(r"<script type=\"module\" src='/setup/shared/components\.js'>", head)
+    assert re.search(r"components\.js'></script><script type=\"module\" src='/setup/shared/components-lock\.js'>", head)   # the lock
     assert re.search(r"<title>[^<]+</title>", head) and "filament-kit setup" not in head   # the Hub name; the script adds the page
     js = c.get("/setup/setup.js").text                                         # /the shared appearance control in the top bar
     assert "spoolwarden.appearance" in js and "SW.segmented" in js and "appearance--menu" in js
@@ -377,7 +383,7 @@ def test_pairing_from_the_page_is_the_clis_pairing(app, caplog, monkeypatch):
 def test_printer_added_by_ip_with_the_serial_from_its_certificate(app, manager, monkeypatch, caplog):
     from filament_kit import setup_page
     caplog.set_level(logging.INFO, logger="filament_kit")
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip: SERIAL)
+    monkeypatch.setattr(setup_page.app, "setup_serial", lambda ip: SERIAL)
     c = client(app)
     r = post(c, "printers", {"ip": "192.0.2.40", "access_code": "12345678", "name": "H2D"})
     assert r.status_code == 200 and r.json()["serial"] == SERIAL and "12345678" not in r.text
@@ -396,7 +402,7 @@ def test_printer_added_by_ip_with_the_serial_from_its_certificate(app, manager, 
 def test_printer_added_under_a_taken_name_gets_a_free_one(app, manager, monkeypatch):
     from filament_kit import setup_page
     serials = iter([SERIAL, "03W00X123456789", SERIAL])
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip: next(serials))
+    monkeypatch.setattr(setup_page.app, "setup_serial", lambda ip: next(serials))
     c = client(app)
     for ip in ("192.0.2.40", "192.0.2.41", "192.0.2.40"):   # the third is the first printer added again
         assert post(c, "printers", {"ip": ip, "access_code": "12345678", "name": "H2D"}).status_code == 200
@@ -409,14 +415,14 @@ def test_printer_typed_serial_is_upper_cased_and_checked_against_the_certificate
 
     def unreachable(ip):
         raise OSError("refused")
-    monkeypatch.setattr(setup_page, "setup_serial", unreachable)
+    monkeypatch.setattr(setup_page.app, "setup_serial", unreachable)
     c = client(app)
     body = {"ip": "192.0.2.40", "access_code": "12345678"}
     r = post(c, "printers", body)
     assert r.status_code == 400 and "type the serial" in r.json()["error"]
     assert post(c, "printers", {**body, "serial": SERIAL.lower()}).status_code == 200
     assert SERIAL in registry.load()
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip: "03W00X123456789")
+    monkeypatch.setattr(setup_page.app, "setup_serial", lambda ip: "03W00X123456789")
     r = post(c, "printers", {**body, "serial": SERIAL})
     assert r.status_code == 400 and "names itself 03W00X123456789" in r.json()["error"]
     assert post(c, "printers", {**body, "ip": "not an address"}).status_code == 400
@@ -450,7 +456,7 @@ class FakeMoonraker:
 def moonraker(monkeypatch):
     FakeMoonraker.made = []
     FakeMoonraker.answer = dict(FakeMoonraker.answer, state="ready")
-    monkeypatch.setattr(setup_page, "Moonraker", FakeMoonraker)
+    monkeypatch.setattr(setup_page.app, "Moonraker", FakeMoonraker)
     return FakeMoonraker
 
 
@@ -512,7 +518,7 @@ def test_klipper_test_asks_moonraker_not_a_tls_handshake(env, helper, manager, m
     from filament_kit.bridge import tlspin
     from filament_kit.bridge.klipper import moonraker as mr
     monkeypatch.setattr(tlspin, "leaf_fp", lambda *a, **k: pytest.fail("a TLS handshake for a Klipper printer"))
-    monkeypatch.setattr(setup_page, "CHECK_GAP", 0)
+    monkeypatch.setattr(setup_page.app, "CHECK_GAP", 0)
     k = _klipper(host="printer.example.com", port=7126, key="MOONRAKER-KEY-EXAMPLE")
     c = client(make(env, helper, manager, add={"klipper"}, drop={"printers"}))
     r = c.post(f"/setup/api/printers/{k.serial}/test", json={}, headers=H)
@@ -616,7 +622,7 @@ def test_apply_output_is_read_from_the_log(app, env, monkeypatch):
 
 
 def test_one_apply_at_a_time(app, env, monkeypatch):
-    monkeypatch.setattr(setup_helper, "_applying", lambda: True)
+    monkeypatch.setattr(helper_jobs, "_applying", lambda: True)
     r = post(client(app), "modules", {"name": "ai_intake", "on": True})
     assert r.status_code == 409 and "ai_intake" not in modules.enabled(config.load()) and not env
 
@@ -677,9 +683,9 @@ def test_helper_unit_files_keep_it_closed():
     svc = (systemd / "filament-kit-setup@.service").read_text(encoding="utf-8")
     assert "StandardInput=socket" in svc and "ProtectSystem=strict" in svc
     assert ("ReadWritePaths=/etc/filament-kit -/var/backups/filament-kit\n" in svc
-            and "-m filament_kit.setup_helper\n" in svc)
+            and "-m filament_kit.helper\n" in svc)
     run = (systemd / "filament-kit-setup-job@.service").read_text(encoding="utf-8")
-    assert "setup_helper job-run %i" in run
+    assert "helper job-run %i" in run
 
 
 # ---------- the setup code: CLI and installer ----------
@@ -691,7 +697,7 @@ def _stdin(monkeypatch, tty):
 
 
 def test_setup_code_cli_prints_it_at_a_terminal_only(env, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     monkeypatch.setattr(pairing, "short_hostname", lambda: "kit")
     _stdin(monkeypatch, True)
     assert cli.main(["setup-code"]) == 0
@@ -703,7 +709,7 @@ def test_setup_code_cli_prints_it_at_a_terminal_only(env, monkeypatch, capsys):
 
 
 def test_setup_code_new_replaces_it(env, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     _stdin(monkeypatch, True)
     assert cli.main(["setup-code", "--new", "--yes"]) == 0
     new = setup_code.read()
@@ -723,9 +729,9 @@ def test_setup_code_storage(env):
 
 @pytest.fixture
 def finish(env, monkeypatch):
-    monkeypatch.setattr(apply, "_https_local_ok", lambda url: True)
-    monkeypatch.setattr(apply.pairing, "short_hostname", lambda: "kit")
-    monkeypatch.setattr(cli, "_qr_text", lambda payload: f"[QR {payload}]")
+    monkeypatch.setattr(apply_executor, "_https_local_ok", lambda url: True)
+    monkeypatch.setattr(apply_executor.pairing, "short_hostname", lambda: "kit")
+    monkeypatch.setattr(cli.cmd_devices, "_qr_text", lambda payload: f"[QR {payload}]")
     monkeypatch.delenv("FK_NO_SYSTEMD")
     return lambda cmd: print("$ " + " ".join(cmd))
 
@@ -750,8 +756,8 @@ def test_server_setup_makes_the_code_once(env, monkeypatch):
     before = setup_code.read()
     setup_code.ensure()
     assert setup_code.read() == before
-    src = (Path(apply.__file__)).read_text(encoding="utf-8")
-    assert "setup_code.ensure()" in src[src.index("def _server_setup"):src.index("def _remote_install")]
+    src = (Path(apply_executor.__file__)).read_text(encoding="utf-8")
+    assert "setup_code.ensure()" in src[src.index("def _server_setup"):src.index("def _make_demo_lock")]
 
 
 def _script_text(path):
@@ -769,7 +775,7 @@ def test_setup_scripts_never_use_innerhtml():
         # (setup_backup.js posts to it by itself, setup_flash.js reads the firmware image from it)
         for target in re.findall(r"fetch\(([^,)]*)", src):
             assert re.match(r"""\s*["`]/setup/api/""", target), (script.name, target)
-    assert re.findall(r"fetch\(([^,)]*)", _script_text(STATIC / "setup.js")) == ['"/setup/api/" + path']
+    assert re.findall(r"fetch\(([^,)]*)", _script_text(STATIC / "setup_core.js")) == ['"/setup/api/" + path']
 
 
 @pytest.mark.skipif(not hasattr(__import__("socket"), "AF_UNIX") or sys.platform == "win32",
@@ -783,9 +789,10 @@ def test_helper_client_over_a_real_socket_like_systemd_accept(env, tmp_path):
     from filament_kit import setup_page
     # the test user is neither root nor filament-kit: one helper as shipped (refused by SO_PEERCRED), one that also
     # accepts this test's uid
-    as_shipped = [sys.executable, "-I", "-m", "filament_kit.setup_helper"]
-    this_uid = [sys.executable, "-I", "-c", "import os, sys; from filament_kit import setup_helper as h; "
-                "h._allowed_uids = lambda: {0, os.getuid()}; sys.exit(h.main([]))"]
+    as_shipped = [sys.executable, "-I", "-m", "filament_kit.helper"]
+    this_uid = [sys.executable, "-I", "-c", "import os, sys; from filament_kit import helper as h; "
+                "from filament_kit.helper import protocol as p; "
+                "p._allowed_uids = lambda: {0, os.getuid()}; sys.exit(h.main([]))"]
 
     def one(cmd, name):
         path = str(tmp_path / name)
@@ -847,7 +854,7 @@ def test_an_apply_counts_as_running_while_its_oneshot_is_activating(monkeypatch,
     def run(cmd, **kw):
         seen.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, stdout=state + "\n", stderr="")
-    monkeypatch.setattr(setup_helper.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     assert setup_helper._applying() is running
     assert ["systemctl", "show", "--property=ActiveState", "--value", setup_helper.UPDATE_UNIT] in seen
 
@@ -922,7 +929,7 @@ def test_r2_global_ceiling_with_doubling_backoff(tmp_path, monkeypatch):
 def test_r2_new_code_clears_the_lockout(env, monkeypatch, capsys):
     for _ in range(setup_code.LOCK_MAX):
         setup_helper.handle({"op": "check", "code": "00000000", "client": "192.0.2.20"})
-    monkeypatch.setattr(cli, "_is_root", lambda: True)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: True)
     _stdin(monkeypatch, True)
     assert cli.main(["setup-code", "--new", "--yes"]) == 0
     new = setup_code.read()
@@ -946,11 +953,11 @@ def test_m_peer_must_be_root_or_the_service_user(env, monkeypatch):
     import socket
     a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     with a, b:
-        monkeypatch.setattr(setup_helper, "_allowed_uids", lambda: {12345})
-        assert setup_helper._peer_ok(b.fileno()) is False
-        monkeypatch.setattr(setup_helper, "_allowed_uids", lambda: {__import__("os").getuid()})
-        assert setup_helper._peer_ok(b.fileno()) is True
-    assert setup_helper._peer_ok(io.BytesIO().fileno() if False else -1) is None
+        monkeypatch.setattr(helper_protocol, "_allowed_uids", lambda: {12345})
+        assert helper_protocol._peer_ok(b.fileno()) is False
+        monkeypatch.setattr(helper_protocol, "_allowed_uids", lambda: {__import__("os").getuid()})
+        assert helper_protocol._peer_ok(b.fileno()) is True
+    assert helper_protocol._peer_ok(io.BytesIO().fileno() if False else -1) is None
 
 
 def test_m_orders_file_must_be_a_json_file_in_the_state_folder(app, env, tmp_path):
@@ -972,9 +979,9 @@ def test_m_plan_check_in_the_helper_does_not_resolve_names(env, monkeypatch):
     cfg = config.load()
     cfg["modules"]["station"] = True
     cfg["station"] = {**cfg["station"], "allow": ["station.example.com"]}
-    assert setup_helper._plan_error(cfg) is None
+    assert ops_system._plan_error(cfg) is None
     cfg["station"]["allow"] = ["bad..name"]
-    assert setup_helper._plan_error(cfg)
+    assert ops_system._plan_error(cfg)
 
 
 def test_m_body_size_is_capped_before_reading(app):
@@ -988,7 +995,7 @@ def test_m_body_size_is_capped_before_reading(app):
 
 
 def test_m_setup_code_refuses_non_root_even_without_systemd(env, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_is_root", lambda: False)
+    monkeypatch.setattr(cli.context, "_is_root", lambda: False)
     assert cli.main(["setup-code"]) == 3
     assert "administrator rights" in capsys.readouterr().err
 
@@ -996,11 +1003,11 @@ def test_m_setup_code_refuses_non_root_even_without_systemd(env, monkeypatch, ca
 @pytest.mark.skipif(sys.platform == "win32", reason="unix sockets")
 def test_m_helper_read_times_out(env, monkeypatch):
     import socket
-    monkeypatch.setattr(setup_helper, "READ_TIMEOUT", 0.3)
+    monkeypatch.setattr(helper_protocol, "READ_TIMEOUT", 0.3)
     a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     with a, b:
         a.sendall(b'{"op": "check"')               # no newline, never finished
-        assert setup_helper._read_request(b.fileno()) is None
+        assert helper_protocol._read_request(b.fileno()) is None
 
 
 # ---------- the web unit as its own user ----------
@@ -1024,7 +1031,7 @@ def test_r2b_web_unit_runs_as_its_own_user_with_only_its_paths():
 
 def test_r2b_apply_makes_the_web_user_without_the_kit_group_before_its_state():
     kinds = [(a.kind, a.arg) for a in apply.plan(_web_cfg())]
-    assert ("user", "filament-kit-web") in kinds          # a plain str: no extra groups (apply._user)
+    assert ("user", "filament-kit-web") in kinds          # a plain str: no extra groups (apply_executor._user)
     i_user, i_state = kinds.index(("user", "filament-kit-web")), kinds.index(("web_state", ""))
     i_setup = [k for k, _ in kinds].index("server_setup")
     assert i_setup < i_user < i_state < kinds.index(("enable", "filament-kit-web.service"))
@@ -1193,10 +1200,10 @@ def test_r2b_the_web_users_uid_is_refused_by_the_helper(env, monkeypatch):
     """The web unit's uid is neither root nor filament-kit: SO_PEERCRED refuses it."""
     import os
     import socket
-    monkeypatch.setattr(setup_helper, "_allowed_uids", lambda: {0, os.getuid() + 1})   # filament-kit is someone else
+    monkeypatch.setattr(helper_protocol, "_allowed_uids", lambda: {0, os.getuid() + 1})   # filament-kit is someone else
     a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     with a, b:
-        assert setup_helper._peer_ok(b.fileno()) is False
+        assert helper_protocol._peer_ok(b.fileno()) is False
 
 
 def test_r2b_allowed_uids_are_root_and_the_kit_never_the_web_user(monkeypatch):
@@ -1204,11 +1211,11 @@ def test_r2b_allowed_uids_are_root_and_the_kit_never_the_web_user(monkeypatch):
     users = {"filament-kit": 990, "filament-kit-web": 991}
     fake = types.SimpleNamespace(getpwnam=lambda n: types.SimpleNamespace(pw_uid=users[n]))
     monkeypatch.setitem(sys.modules, "pwd", fake)
-    assert setup_helper._allowed_uids() == {0, 990}
+    assert helper_protocol._allowed_uids() == {0, 990}
 
 
 def test_r2b_locked_message_names_the_recovery_command():
-    assert "sudo spoolwarden setup-code --new" in setup_helper.LOCKED
+    assert "sudo spoolwarden setup-code --new" in helper_access.LOCKED
 
 
 def test_r2b_global_backoff_decays_after_quiet_hours(tmp_path, monkeypatch):
@@ -1234,7 +1241,7 @@ def test_r2b_web_state_without_the_web_user_stops_the_apply(env, monkeypatch):
     monkeypatch.setitem(sys.modules, "pwd", types.SimpleNamespace(getpwnam=lambda n: (_ for _ in ()).throw(KeyError(n))))
     ex = apply._Exec(lambda cmd: None, Path("."), Path("/"))
     with pytest.raises(apply.ApplyError):
-        apply._web_state(ex)
+        apply_executor._web_state(ex)
 
 
 # ---------- the client address cannot be forged from loopback ----------
@@ -1340,20 +1347,20 @@ def test_a_broken_lockout_file_starts_clean(tmp_path):
 def _resolve(monkeypatch, table):
     """getaddrinfo as the owner's DNS answers it: name -> address; this server's own address is 192.0.2.10."""
     monkeypatch.setattr(pairing, "local_ips", lambda: ["192.0.2.10"])
-    monkeypatch.setattr(setup_page, "_RESOLVED", {})
+    monkeypatch.setattr(setup_page.proxy, "_RESOLVED", {})
 
     def gai(name, port, *a, **kw):
         if name not in table:
             raise socket.gaierror("no such name")
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (table[name], 0))]
-    monkeypatch.setattr(setup_page.socket, "getaddrinfo", gai)
+    monkeypatch.setattr(setup_page.proxy.socket, "getaddrinfo", gai)
 
 
 def test_a_local_dns_alias_of_this_server_is_accepted(app, monkeypatch, tmp_path):
     _resolve(monkeypatch, {"workshop.lan": "192.0.2.10", "kit": "192.0.2.10", "kit.home.example": "192.0.2.10"})
     resolv = tmp_path / "resolv.conf"
     resolv.write_text("nameserver 192.0.2.1\nsearch home.example\n")
-    monkeypatch.setattr(setup_page, "RESOLV_CONF", str(resolv))       # the router's domain, as DHCP hands it out
+    monkeypatch.setattr(setup_page.proxy, "RESOLV_CONF", str(resolv))       # the router's domain, as DHCP hands it out
     for base in ("https://workshop.lan:8710", "https://kit:8710", "https://kit.home.example:8710"):
         assert client(app, base=base).get("/setup").status_code == 200, base
 
@@ -1388,7 +1395,7 @@ def test_a_name_under_the_resolvers_search_domain_is_local(tmp_path, monkeypatch
     that is how a router's default domain is reached without naming any particular one in the code."""
     resolv = tmp_path / "resolv.conf"
     resolv.write_text("nameserver 192.0.2.1\nsearch home.example corp.example\n")
-    monkeypatch.setattr(setup_page, "RESOLV_CONF", str(resolv))
+    monkeypatch.setattr(setup_page.proxy, "RESOLV_CONF", str(resolv))
     assert setup_page.local_name("workshop.home.example") and setup_page.local_name("kit.corp.example")
     assert not setup_page.local_name("workshop.other.example")
     resolv.write_text("domain office.example\n")
@@ -1396,12 +1403,12 @@ def test_a_name_under_the_resolvers_search_domain_is_local(tmp_path, monkeypatch
 
 
 def test_the_names_setting_takes_dns_names_only():
-    assert setup_helper._hosts("Kit.Example.net, workshop.lan kit.example.net.") == \
+    assert ops_storage._hosts("Kit.Example.net, workshop.lan kit.example.net.") == \
         ["kit.example.net", "workshop.lan"]
-    assert setup_helper._hosts([]) == []
+    assert ops_storage._hosts([]) == []
     for bad in (["192.0.2.10"], ["a b"], ["-x.com"], ["x" * 64 + ".com"], [f"h{i}.lan" for i in range(21)], 5):
         with pytest.raises(ValueError):
-            setup_helper._hosts(bad)
+            ops_storage._hosts(bad)
     assert setup_helper.GENERAL["setup.hosts"][1] is None          # saved without a restart: read on every request
 
 

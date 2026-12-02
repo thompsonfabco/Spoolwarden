@@ -25,14 +25,14 @@ import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
-from filament_kit import config, pairing, setup_helper, setup_page
+from filament_kit import config, pairing, helper as setup_helper, setup_page
 from filament_kit.enterprise import oidc_auth, policy, saml_auth, sessions
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.auth.pending import PendingSignIn
 from filament_kit.enterprise.auth.providers import OidcProvider, SamlProvider
 from filament_kit.enterprise.auth.types import ClientContext
 from filament_kit.enterprise.store.repos import sessions as sessions_repo
-from filament_kit.setup_console import enterprise_tab
+from filament_kit.setup_console import enterprise as enterprise_tab
 
 BASE = "https://workshop-hub:8710"
 MFA_CONTEXTS = [
@@ -267,11 +267,11 @@ def test_rc4_federated_pkce_code_keeps_a_given_auth_time(monkeypatch):
 # ---------------------------------------------------------------- RC-4: both browser clients (source; no browser test covers them)
 
 
-@pytest.mark.parametrize("rel", ["setup_static/setup_enterprise.js", "web/static/app.js"])
+@pytest.mark.parametrize("rel", ["setup_static/setup_enterprise_auth.js", "web/static/app-core.js"])
 def test_rc4_clients_ask_for_the_required_aal_and_say_a_short_answer(rel):
     from pathlib import Path
 
-    text = (Path(setup_page.__file__).resolve().parent / rel).read_text(encoding="utf-8")
+    text = (Path(setup_page.__file__).resolve().parents[1] / rel).read_text(encoding="utf-8")
     assert "/login?next=${encodeURIComponent(next)}&reauth=${aal}`" in text
     assert "required_aal) || 1" in text
     assert '"sso_error") !== "step_up_unavailable"' in text

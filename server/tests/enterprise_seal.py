@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from filament_kit import setup_helper
+from filament_kit import helper as setup_helper
 from filament_kit.enterprise import mfa, root_mfa, sessions, users
 from filament_kit.enterprise.auth import helper_client, password_hash
 from filament_kit.enterprise.store import get as get_store
@@ -36,7 +36,8 @@ def fast_scrypt(monkeypatch) -> None:
     monkeypatch.setattr(password_hash, "SCRYPT_LN", 10, raising=False)
     monkeypatch.setattr(password_hash, "SCRYPT_N", 2 ** 10, raising=False)
     monkeypatch.setattr(password_hash, "SCRYPT_MAXMEM", 2 ** 26, raising=False)
-    monkeypatch.setattr(users, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26}, raising=False)
+    from filament_kit.enterprise.users import passwords as users_passwords
+    monkeypatch.setattr(users_passwords, "SCRYPT", {"n": 2 ** 10, "r": 8, "p": 1, "maxmem": 2 ** 26}, raising=False)
 
 
 @contextlib.contextmanager

@@ -20,7 +20,9 @@ import enterprise_seal
 import pytest
 from starlette.datastructures import Headers
 
-from filament_kit import api, config, event_sink, pairing, setup_code, setup_helper, setup_page
+from filament_kit import config, event_sink, pairing, setup_code, helper as setup_helper, setup_page
+from filament_kit.api import create_app, middleware as api
+from filament_kit.api import routes_enterprise as api_ent
 from filament_kit.enterprise import mfa, oidc_auth, policy, saml_auth, secrets_store, sessions, users
 from filament_kit.enterprise.auth import helper_client, signin
 from filament_kit.enterprise.auth.types import ClientContext
@@ -267,9 +269,9 @@ def test_rf011_the_victims_own_saml_response_completes(env):
 
 
 def test_rf011_cookie_nonce_is_dropped_from_every_client_proof():
-    from filament_kit.setup_console import enterprise_tab
+    from filament_kit.setup_console import enterprise as enterprise_tab
 
-    for sanitize in (api._sanitize_proof, enterprise_tab._sanitize_proof):
+    for sanitize in (api_ent._sanitize_proof, enterprise_tab._sanitize_proof):
         assert sanitize({"cookie_nonce": "fk_x", "saml_response": "r"}) == {"saml_response": "r"}
 
 
@@ -513,7 +515,7 @@ def test_rf005_the_hop_counts_only_on_the_approval_sign_in(env, sm, monkeypatch)
 
     for name in ("begin", "begin_identify"):
         monkeypatch.setattr(signin, name, spy(name))
-    c = TestClient(api.create_app(sm=sm), raise_server_exceptions=False, client=("127.0.0.1", 50000))
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False, client=("127.0.0.1", 50000))
     hop = {api.WEB_UNIT_HOP: web, "x-forwarded-for": "10.9.1.1"}
 
     r = c.post("/api/auth/factor/begin", headers=hop,
@@ -534,7 +536,7 @@ def test_rf005_twenty_five_forged_addresses_hit_the_one_address_limit(env, sm):
     users.create_user("opx", "operator", password=OP_PW)
     web = pairing.redeem_code(pairing.issue("web (MCP)", role=pairing.WEB_ROLE).code)
     _set_policy(password={"ip_rate_max": 20})
-    c = TestClient(api.create_app(sm=sm), raise_server_exceptions=False, client=("127.0.0.1", 50000))
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False, client=("127.0.0.1", 50000))
     codes = [c.post("/api/auth/login", headers={api.WEB_UNIT_HOP: web, "x-forwarded-for": f"10.9.{i}.1"},
                     json={"username": "opx", "password": f"wrong-{i}", "client": "api"}).status_code
              for i in range(25)]
@@ -776,7 +778,7 @@ def test_rf038_kit_api_refuses_a_password_only_directory_session_under_a_floor(e
     ldap_user = users.create_user("lena", "operator", source="ldap", issuer="ldap:dir.example.test",
                                   subject="uid=lena,dc=example,dc=test")
     tok, _ = enterprise_seal.mint_test_session(ldap_user, kind="client", auth_method="ldap", amr=("pwd",))
-    c = TestClient(api.create_app(sm=sm), raise_server_exceptions=False)
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     oidc_user = _oidc_user("olga")
     tok2, _ = enterprise_seal.mint_test_session(oidc_user, kind="client", auth_method="oidc", amr=("fed", "mfa"))
     pw_user = _oidc_user("oscar")
@@ -839,7 +841,7 @@ def test_rf008_the_phone_web_app_applies_step_up(tmp_path, monkeypatch, source, 
     from filament_kit import storage
     from filament_kit.enterprise import store as ent_store
     from filament_kit.enterprise.sessions import SESSION_COOKIE
-    from filament_kit.web.intake_app import IntakeApp
+    from filament_kit.web.intake import IntakeApp
 
     for name in ("etc", "state", "opt", "web"):
         (tmp_path / name).mkdir()
@@ -913,7 +915,7 @@ def test_rf038_client_login_hand_off_carries_the_providers_mfa(env, sm):
     from starlette.testclient import TestClient
 
     _set_policy(sessions={"manager_min_aal": 2, "admin_min_aal": 2})
-    c = TestClient(api.create_app(sm=sm), raise_server_exceptions=False)
+    c = TestClient(create_app(sm=sm), raise_server_exceptions=False)
     results = {}
     for name, amr in (("clmfa", ("fed", "mfa")), ("clpw", ("fed", "pwd"))):
         code, verifier = _fed_code(_oidc_user(name), amr=amr)

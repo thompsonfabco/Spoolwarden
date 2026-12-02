@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = ROOT / "server" / "filament_kit" / "security_table.xml"
-HELPER = ROOT / "server" / "filament_kit" / "setup_helper.py"
+HELPER = ROOT / "server" / "filament_kit" / "helper"
 STRINGS = ROOT / "strings" / "en.json"
 BUILD = ROOT / "tokens" / "build_tokens.py"
 
@@ -46,13 +46,19 @@ def rows():
 
 
 def helper_general_keys():
-    block = re.search(r"^GENERAL = \{(.*?)^\}", HELPER.read_text(encoding="utf-8"), re.S | re.M).group(1)
-    return set(re.findall(r'^\s+"([a-z_.]+)":', block, re.M))
+    keys = set()
+    for p in sorted(HELPER.rglob("*.py")):
+        m = re.search(r"^GENERAL = \{(.*?)^\}", p.read_text(encoding="utf-8"), re.S | re.M)
+        if m:
+            keys.update(re.findall(r'^\s+"([a-z_.]+)":', m.group(1), re.M))
+    return keys
 
 
 def helper_ops():
-    block = re.search(r"^OPS = \{(.*?)\}", HELPER.read_text(encoding="utf-8"), re.S | re.M).group(1)
-    return set(re.findall(r'"([a-z_]+)":', block))
+    ops = set()
+    for p in sorted(HELPER.rglob("*.py")):
+        ops.update(re.findall(r'\bOpSpec\(\s*"([a-z_]+)"', p.read_text(encoding="utf-8")))
+    return ops
 
 
 def number(row, name):
@@ -170,8 +176,8 @@ def test_catalogue_keys_of_built_rows_exist():
 
 
 def security_page():
-    page = (ROOT / "server" / "filament_kit" / "setup_static" / "setup_settings.js").read_text(encoding="utf-8")
-    return page[page.index("const secRow"):page.index("// ----- Filament Catalog")]
+    page = (ROOT / "server" / "filament_kit" / "setup_static" / "setup_settings_system.js").read_text(encoding="utf-8")
+    return page[page.index("const secRow"):page.index("function openCustomEntriesDialog")]
 
 
 def page_always_keys():

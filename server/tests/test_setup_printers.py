@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from filament_kit import cli, hostaddr, klipper_cli, modules, release, setup_page
+from filament_kit import secret_input
+from filament_kit.cli import printer_menu
 from filament_kit.bridge import mapping, registry
 from filament_kit.bridge.connection import PrinterOffline
 from filament_kit.bridge.klipper import discovery
@@ -158,7 +160,8 @@ def test_both_ends_of_a_name_can_look_up_a_local_name():
 # ---------- a name stays a name ----------
 def test_a_bambu_printer_added_by_name_keeps_it(both, manager, monkeypatch):
     seen = []
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip: seen.append(ip) or SERIAL)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip: seen.append(ip) or SERIAL)
     r = post(client(both), "printers", {"address": "h2d.local", "access_code": "12345678"})
     assert r.status_code == 200 and seen == ["h2d.local"]
     assert registry.load()[SERIAL].ip == "h2d.local"
@@ -168,7 +171,8 @@ def test_the_guided_bambu_add_requires_a_tls_reply_even_with_a_serial(both, mana
     def no_reply(address):
         raise TimeoutError
 
-    monkeypatch.setattr(setup_page, "setup_serial", no_reply)
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", no_reply)
     c = client(both)
     body = {"address": "192.0.2.40", "access_code": "12345678", "serial": SERIAL}
     r = post(c, "printers", {**body, "require_certificate": True})
@@ -179,7 +183,8 @@ def test_the_guided_bambu_add_requires_a_tls_reply_even_with_a_serial(both, mana
 
 
 def test_a_name_that_doesnt_resolve_is_refused_and_nothing_is_kept(both, monkeypatch):
-    monkeypatch.setattr(setup_page, "setup_serial", lambda ip: pytest.fail("reached out"))
+    for mod in (setup_page, setup_page.app):
+        monkeypatch.setattr(mod, "setup_serial", lambda ip: pytest.fail("reached out"))
     r = post(client(both), "printers", {"address": "nosuch.local", "access_code": "12345678", "serial": SERIAL})
     assert r.status_code == 400 and "nosuch.local" in r.json()["error"] and not registry.load()
 
@@ -224,13 +229,13 @@ def test_a_new_address_with_the_access_code_saves_both_like_the_api(both, manage
 
 def test_the_terminal_menu_takes_a_name_too(env, names, monkeypatch, capsys):
     answers = iter(["b", "h2d.local", "H2D", SERIAL, "H2D"])        # Bambu, address, name, serial, model
-    monkeypatch.setattr(cli, "_ask", lambda q: next(answers))
-    monkeypatch.setattr(cli.secret_input, "ask", lambda q: "12345678")
-    cli._printer_add(None)
+    monkeypatch.setattr(cli.common, "_ask", lambda q: next(answers))
+    monkeypatch.setattr(secret_input, "ask", lambda q: "12345678")
+    printer_menu._printer_add(None)
     assert registry.load()[SERIAL].ip == "h2d.local"
     answers = iter(["b", "nosuch.local", "", "0948ZZ0A0000002", ""])
-    monkeypatch.setattr(cli, "_ask", lambda q: next(answers))
-    cli._printer_add(None)
+    monkeypatch.setattr(cli.common, "_ask", lambda q: next(answers))
+    printer_menu._printer_add(None)
     assert "not added" in capsys.readouterr().err.lower() and "0948ZZ0A0000002" not in registry.load()
 
 
@@ -569,10 +574,11 @@ def test_the_script_keeps_the_page_rules():
 
 
 def test_the_add_form_asks_a_klipper_printer_for_no_access_code():
+    add_text = (STATIC / "setup_printers_add.js").read_text(encoding="utf-8")
     text = (STATIC / "setup_printers.js").read_text(encoding="utf-8")
-    klipper = text.split('family === "klipper" ? ["printers/klipper", {')[1].split("}]")[0]
+    klipper = add_text.split('family === "klipper" ? ["printers/klipper", {')[1].split("}]")[0]
     assert "access_code" not in klipper and "api_key" in klipper
-    assert "klipperOnly = [f.host, f.port, f.api_key]" in text and "access_code" not in text.split("klipperOnly = [")[1].split("]")[0]
+    assert "klipperOnly = [f.host, f.port, f.api_key]" in add_text and "access_code" not in add_text.split("klipperOnly = [")[1].split("]")[0]
     acts = text.split("function actionsOf(p, box)")[1].split("\n}\n")[0]
     klipper_acts = acts.split("else if (klip) {")[1].split("} else {")[0]
     assert "accessCode" not in klipper_acts and "access_code" not in klipper_acts
@@ -592,15 +598,18 @@ def test_a_running_mapping_is_followed_again_after_a_reload(mapped):
     rows = c.get("/setup/api/state", headers={"X-Setup-Code": CODE}).json()["printers"]["list"]
     assert [r["mapping"] for r in rows if r["serial"] == SERIAL] == [True]
     text = (STATIC / "setup_printers.js").read_text(encoding="utf-8")
+    actions_text = (STATIC / "setup_printers_actions.js").read_text(encoding="utf-8")
     assert "if (p.mapping) followMap(p, box);" in text
-    start = text.split("async function startMap(p, box)")[1].split("\n}\n")[0]
+    start = actions_text.split("export async function startMap(p, box)")[1].split("\n}\n")[0]
     assert 'state === "running") followMap(p, box)' in start
 
 
 def test_a_family_with_its_module_off_is_not_rendered():
+    add_text = (STATIC / "setup_printers_add.js").read_text(encoding="utf-8")
     text = (STATIC / "setup_printers.js").read_text(encoding="utf-8")
-    assert "const type = P.bambu && P.klipper ? SW.segmented(" in text      # the type choice only with both on
-    assert "S.printers.klipper ? E(\"div\", \"printers-tools\", scanBlock(), addonBlock()) : null" in text
+    assert "const type = P.bambu && P.klipper ? SW.segmented(" in add_text      # the type choice only with both on
+    assert "S.printers.klipper ? E(\"div\", \"printers-tools\", scanBlock(), addonBlock()) : null" in add_text
+    assert "[printersList, toolCards, familyNote]" in text
 
 
 def test_map_by_loading_filament_on_a_klipper_printer(env, helper, manager, kl):
@@ -625,7 +634,7 @@ def test_map_by_loading_filament_on_klipper_without_its_family_is_refused(both, 
 
 def test_the_printers_tab_uses_the_hubs_live_view_and_the_page_menu():
     text = (STATIC / "setup_printers.js").read_text(encoding="utf-8")
-    assert "window.printerLive(p)" in text
+    assert "globalThis.printerLive(p)" in text
     assert "printers_live_view" not in text and "hubWebMenuItem()" in text
 
 
@@ -722,7 +731,7 @@ def test_the_row_says_when_a_report_would_help(mapped):
     row = next(p for p in client(app).get("/setup/api/state", headers={"X-Setup-Code": CODE}).json()["printers"]["list"]
                if p["serial"] == SERIAL)
     assert row["report_why"]
-    js = (STATIC / "setup_printers.js").read_text(encoding="utf-8")
+    js = (STATIC / "setup_printers.js").read_text(encoding="utf-8") + (STATIC / "setup_printers_actions.js").read_text(encoding="utf-8")
     assert "printers_collect_report" in js and "printers_saved_reports" in js and "function openReports(" in js and "report_why" in js
 
 
@@ -757,7 +766,7 @@ def test_every_action_of_a_printer_row_is_still_in_the_script():
 def test_every_action_of_the_add_scan_and_add_on_cards_is_still_in_the_script():
     """kept what the old cards did: add (Bambu Lab and Klipper), scan with its subnet, Use this printer, the
     commands with Copy, the unavailable text, and the old cards are gone."""
-    text = (STATIC / "setup_printers.js").read_text(encoding="utf-8")
+    text = (STATIC / "setup_printers.js").read_text(encoding="utf-8") + (STATIC / "setup_printers_add.js").read_text(encoding="utf-8")
     for call in ('api(path, { ...body, code: theCode() })', 'api("printers/scan", { subnet: typed, code: theCode() })', 'api("printers/pack", {})',
                  '"printers/klipper"', 'usePrinter(p, boxFor("printer:" + p.serial))', 'action: "copy"', "printers_result_addon_unavailable",
                  "printers_result_scan_soon", "printers_result_scan_running", "printers_result_scan_refused", "printers_add_error_itself",
@@ -783,5 +792,5 @@ def test_the_add_on_refusal_carries_its_reason_and_the_page_reads_that_not_the_t
     monkeypatch.setattr(klipper_cli, "pack_info", bad)
     r = post(client(both), "printers/pack", {}, code=None)
     assert r.status_code == 409 and r.json()["reason"] == "a bad signature"
-    js = (STATIC / "setup_printers.js").read_text(encoding="utf-8")
+    js = (STATIC / "setup_printers_add.js").read_text(encoding="utf-8")
     assert "e.data.reason" in js and "pack command" not in js and "add-on command" not in js

@@ -15,6 +15,7 @@ import pytest
 from filament_kit import apply, config
 from filament_kit.station import speech, voice
 from filament_kit.station import state as st
+from filament_kit.apply import station_sync as apply_station_sync, systemd_units as apply_systemd_units
 
 ONNX, JSON = b"onnx model bytes", b'{"audio": {"sample_rate": 22050}}'
 
@@ -84,7 +85,7 @@ def test_dropin_carries_tts_and_the_voice_path(monkeypatch, tmp_path):
     assert "STATION_TTS=espeak" in text and "voice/en_US-lessac-medium.onnx" in text
     assert config.DEFAULTS["station"]["tts"] == "auto" and config.DEFAULTS["station"]["voice"] is None
     cfg["station"]["voice"] = "nope"
-    with pytest.raises(apply.ModuleError, match="station.voice"):
+    with pytest.raises(apply_systemd_units.ModuleError, match="station.voice"):
         apply.station_dropin(cfg, ["127.0.0.1"])
 
 
@@ -313,7 +314,7 @@ def test_station_voice_step_pins_the_kits_packages_and_opens_the_voice_folder(tm
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.delenv("FK_STATION_TTS", raising=False)
     monkeypatch.setenv("FK_OPT", str(tmp_path / "opt"))
-    monkeypatch.setattr(apply, "_tts_requirements", lambda: ["piper-tts==1.8.0"])
+    monkeypatch.setattr(apply_station_sync, "_tts_requirements", lambda: ["piper-tts==1.8.0"])
     ran, seen = [], {}
 
     def run(cmd):
@@ -331,7 +332,7 @@ def test_station_voice_step_pins_the_kits_packages_and_opens_the_voice_folder(tm
 def test_station_voice_step_says_why_when_the_extra_is_missing(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.delenv("FK_STATION_TTS", raising=False)
-    monkeypatch.setattr(apply, "_tts_requirements", lambda: [])
+    monkeypatch.setattr(apply_station_sync, "_tts_requirements", lambda: [])
     ran = []
     apply.execute([apply.Action("station_voice", voice.DEFAULT)], run=ran.append, root=tmp_path)
     assert ran == [] and "no [station-tts] extra" in capsys.readouterr().out
@@ -369,7 +370,7 @@ def test_a_voice_hash_mismatch_warns_and_apply_still_starts_the_units(tmp_path, 
     monkeypatch.delenv("FK_NO_SYSTEMD", raising=False)
     monkeypatch.delenv("FK_STATION_TTS", raising=False)
     monkeypatch.setenv("FK_OPT", str(tmp_path / "opt"))
-    monkeypatch.setattr(apply, "_tts_requirements", lambda: ["piper-tts==1.8.0"])
+    monkeypatch.setattr(apply_station_sync, "_tts_requirements", lambda: ["piper-tts==1.8.0"])
     served = {MODEL: b"not the pinned model", MODEL + ".json": JSON}  # main moved, a proxy, a cut download
     monkeypatch.setattr(voice.urllib.request, "urlopen", urlopen_serving(served, []))
     ran = []
@@ -380,11 +381,11 @@ def test_a_voice_hash_mismatch_warns_and_apply_still_starts_the_units(tmp_path, 
             if voice.main(cmd[cmd.index("filament_kit.station.voice") + 1:]) != 0:
                 raise subprocess.CalledProcessError(1, cmd)
     acts = [apply.Action("station_voice", voice.DEFAULT), apply.Action("daemon_reload"),
-            apply.Action("enable", apply.STATION_UNIT)]
+            apply.Action("enable", apply_systemd_units.STATION_UNIT)]
     apply.execute(acts, run=run, root=tmp_path / "root")
     out = capsys.readouterr().out
     assert "warning:" in out and "espeak-ng" in out
-    assert ["systemctl", "enable", apply.STATION_UNIT] in ran and ["systemctl", "restart", apply.STATION_UNIT] in ran
+    assert ["systemctl", "enable", apply_systemd_units.STATION_UNIT] in ran and ["systemctl", "restart", apply_systemd_units.STATION_UNIT] in ran
     assert not (tmp_path / "opt" / "resources" / "voice" / MODEL).exists()
     assert not list((tmp_path / "opt" / "resources" / "voice").glob("*.part"))
 
@@ -395,7 +396,7 @@ def test_any_failure_in_the_voice_step_is_a_warning(tmp_path, monkeypatch, capsy
 
     def boom():
         raise OSError("disk full")
-    monkeypatch.setattr(apply, "_tts_requirements", boom)
+    monkeypatch.setattr(apply_station_sync, "_tts_requirements", boom)
     ran = []
     apply.execute([apply.Action("station_voice", voice.DEFAULT), apply.Action("daemon_reload")], run=ran.append,
                   root=tmp_path)

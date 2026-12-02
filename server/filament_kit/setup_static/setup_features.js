@@ -1,6 +1,22 @@
-// The Features section: the setup choice cards, the features collection and applying again; a change is shown in
-// the preview drawer first. Loaded after setup.js; everything from the server goes in through textContent, as there.
-"use strict";
+// The Features section: setup choice cards, features collection, and applying again.
+import { h, api, S, setState, needCode, theCode, say, working, card, boxFor, hubText } from "./setup_core.js";
+import { later } from "./setup_regions.js";
+import { change, asking } from "./setup_form_kit.js";
+import { hubJobs, followApply } from "./setup_tabs.js";
+import { corrWarn } from "./setup_corrections.js";
+
+const SW = globalThis.SW;
+let refreshHook = async () => {};
+let tabNowHook = () => "";
+let renderHook = () => {};
+let sectionsElHook = () => null;
+
+export function registerFeaturesHooks({ refresh, tabNow, render, sectionsEl }) {
+  if (refresh) refreshHook = refresh;
+  if (tabNow) tabNowHook = tabNow;
+  if (render) renderHook = render;
+  if (sectionsEl) sectionsElHook = sectionsEl;
+}
 
 // the setup names in the catalogue, in the order the design, Hub page gives them
 const SETUPS = [["server", "server"], ["all-in-one", "all_in_one"], ["station", "station"]];
@@ -48,7 +64,7 @@ const readerPendingNodes = () => [
 async function checkReaderPending() {
   try {
     const st = await api("state");
-    S = st;
+    setState(st);
     const modOn = Array.isArray(st.modules) && st.modules.some((x) => x.name === READER_FEATURE && x.on);
     if (!modOn || st.reader_install_pending === false) return false;
     if (st.reader_install_pending === true) return true;
@@ -74,8 +90,8 @@ function clearReaderWatch() {
 }
 function watchReaderApply() {
   clearReaderWatch();
-  const watch = readerWatch = { settling: false, left: tabNow() !== "features", track() {
-    if (tabNow() !== "features") watch.left = true;
+  const watch = readerWatch = { settling: false, left: tabNowHook() !== "features", track() {
+    if (tabNowHook() !== "features") watch.left = true;
   } };
   window.addEventListener("hashchange", watch.track);
   const strip = hubJobs().strip;
@@ -99,14 +115,14 @@ function watchReaderApply() {
       window.__swReaderLeftEarly = false;
       return;
     }
-    if (!watch.left && tabNow() === "features") {
+    if (!watch.left && tabNowHook() === "features") {
       window.__swReaderLeftEarly = false;
       window.__swReaderArrived = true;
       SW.toast(SW.t("features_reader_switched_on"));
       location.hash = "#settings/label-reader";
     } else {
       window.__swReaderLeftEarly = true;
-      if (tabNow() === "overview") render();
+      if (tabNowHook() === "overview") renderHook();
     }
   };
   readerStripObs = new MutationObserver(() => { settle(strip.dataset.state); });
@@ -207,7 +223,7 @@ async function previewDrawer(o) {
   }
   const r = await answer;
   drawerOpen = false;
-  if (tabNow() === "features") featuresAddress("");
+  if (tabNowHook() === "features") featuresAddress("");
   return r;
 }
 
@@ -216,13 +232,14 @@ async function featureSaved(opener, turningOnReader = false) {
   if (turningOnReader) watchReaderApply();
   else { clearReaderWatch(); window.__swReaderLeftEarly = false; }
   const row = opener.closest ? opener.closest("[data-key]") : null;
-  await refresh(opener.isConnected ? opener : undefined);
+  await refreshHook(opener.isConnected ? opener : undefined);
   SW.toast(SW.t("common_saved_applying"));
   followApply(true);
   // the button changed its words with the new state, so the focus it had is found again by the row
   const a = document.activeElement;
-  if (row && (!a || a === document.body || a === pageTitle)) {
-    const again = sections.querySelector(`[data-key="${CSS.escape(row.dataset.key)}"] button`);
+  if (row && (!a || a === document.body || a === document.getElementById("pageTitle"))) {
+    const sectionsEl = sectionsElHook() || document.querySelector(".sections");
+    const again = sectionsEl ? sectionsEl.querySelector(`[data-key="${CSS.escape(row.dataset.key)}"] button`) : null;
     if (again) again.focus({ preventScroll: true });
   }
 }
@@ -258,7 +275,7 @@ function commandBlock(caption, text) {
     h("pre", { class: "code__text code__text--log", tabindex: "0", "aria-labelledby": id + "-name", textContent: text }));
 }
 
-function modesCard() {
+export function modesCard() {
   const waiting = applyRunning();
   const on = S.modules.filter((m) => m.on).length;
   const here = (name) => (S.modes.find((m) => m.name === name) || { here: true }).here;
@@ -332,7 +349,7 @@ function featureRow(m, waiting) {
       featureCell("actions", 1, act)));
 }
 
-function modulesCard() {
+export function modulesCard() {
   const waiting = applyRunning();
   const on = S.modules.filter((m) => m.on).length;
   const list = h("div", { class: "coll coll--features", role: "table", "aria-label": SW.t("nav_features") },
@@ -377,12 +394,12 @@ function modulesCard() {
 }
 
 // ----- applying again (the job strip is SW_JOBS', wired in setup_tabs.js) -----
-function applyCard() {
+export function applyCard() {
   const box = boxFor("apply");
   return h("div", { class: "features__apply" }, h("p", { class: "muted", textContent: SW.t("features_apply_note") }),
     h("div", { class: "actions" }, SW.btn(SW.t("features_apply_again"), { cls: "btn--ghost", run: async () => {
       const r = await change(box, "apply", {}, () => say(box, SW.t("features_applying_again"), "info"));
-      if (r) { followApply(true); refresh(); }
+      if (r) { followApply(true); refreshHook(); }
     } })), box);
 }
 

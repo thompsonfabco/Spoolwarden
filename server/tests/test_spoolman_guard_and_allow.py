@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from filament_kit import apply, cli, config, modules, updates
+from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = (ROOT / "install" / "spoolman.sh").read_text(encoding="utf-8")
@@ -130,10 +131,10 @@ def test_uninstalls_last_lines_name_what_really_went():
 
 
 def test_the_step_line_names_the_file_not_its_text(capsys):
-    act = apply.Action("spoolman_allow", apply.spoolman_dropin({}))
-    assert apply._label(act) == f"spoolman_allow {apply.SPOOLMAN_DROPIN}"
+    act = apply.Action("spoolman_allow", apply_systemd_units.spoolman_dropin({}))
+    assert apply_executor._label(act) == f"spoolman_allow {apply_systemd_units.SPOOLMAN_DROPIN}"
     with pytest.raises(apply.ApplyError) as e:
-        apply._fail(act, OSError("disk"))
+        apply_executor._fail(act, OSError("disk"))
     assert "IPAddressDeny" not in str(e.value) and "IPAddressDeny" not in capsys.readouterr().out
 
 
@@ -149,31 +150,31 @@ def test_the_units_description_is_what_the_check_looks_for():
 # ---------- the allow-list ----------
 
 def test_the_default_comes_from_web_lan():
-    assert apply.spoolman_dropin({}) == ("[Service]\nIPAddressDeny=any\n"
+    assert apply_systemd_units.spoolman_dropin({}) == ("[Service]\nIPAddressDeny=any\n"
                                          "IPAddressAllow=localhost 192.168.0.0/16 10.0.0.0/8\n")
 
 
 def test_a_custom_web_lan_carries_over_and_its_own_setting_wins():
-    assert "198.51.100.0/24" in apply.spoolman_dropin({"web": {"lan": ["198.51.100.0/24"]}})
-    d = apply.spoolman_dropin({"web": {"lan": ["198.51.100.0/24"]}, "spoolman": {"allow": ["100.64.0.0/10", "fd7a::/48"]}})
+    assert "198.51.100.0/24" in apply_systemd_units.spoolman_dropin({"web": {"lan": ["198.51.100.0/24"]}})
+    d = apply_systemd_units.spoolman_dropin({"web": {"lan": ["198.51.100.0/24"]}, "spoolman": {"allow": ["100.64.0.0/10", "fd7a::/48"]}})
     assert "IPAddressAllow=localhost 100.64.0.0/10 fd7a::/48\n" in d and "198.51" not in d
 
 
 def test_an_empty_list_means_this_machine_only():
-    assert "IPAddressAllow=localhost\n" in apply.spoolman_dropin({"spoolman": {"allow": []}})
+    assert "IPAddressAllow=localhost\n" in apply_systemd_units.spoolman_dropin({"spoolman": {"allow": []}})
 
 
 @pytest.mark.parametrize("bad,word", [(["nope"], "not a network"), (["0.0.0.0/0"], "every address"), (["::/0"], "every address"),
                                       ("10.0.0.0/8", "must be a list"), (["10.0.0.0/8\nExecStart=/bin/sh"], "not a network")])
 def test_a_bad_list_is_refused_naming_the_setting(bad, word):
     with pytest.raises(modules.ModuleError) as e:
-        apply.spoolman_dropin({"spoolman": {"allow": bad}})
+        apply_systemd_units.spoolman_dropin({"spoolman": {"allow": bad}})
     assert "spoolman.allow" in str(e.value) and word in str(e.value)
 
 
 def test_the_plan_installs_it_only_with_the_module_on():
     on = {"modules": {n: n in {"spoolman"} for n in modules.MODULES}, "spoolman_url": "http://127.0.0.1:7912"}
-    assert [a.arg for a in apply.plan(on) if a.kind == "spoolman_allow"] == [apply.spoolman_dropin(on)]
+    assert [a.arg for a in apply.plan(on) if a.kind == "spoolman_allow"] == [apply_systemd_units.spoolman_dropin(on)]
     off = {"modules": {n: n in {"server"} for n in modules.MODULES}, "spoolman_url": "http://192.0.2.31:7912"}
     assert not any(a.kind == "spoolman_allow" for a in apply.plan(off))
 
@@ -186,11 +187,11 @@ def test_the_dropin_goes_in_before_the_unit_is_started():
 
 
 def test_the_first_time_it_appears_it_says_who_was_cut_off(tmp_path, capsys):
-    act = apply.Action("spoolman_allow", apply.spoolman_dropin({}))
+    act = apply.Action("spoolman_allow", apply_systemd_units.spoolman_dropin({}))
     apply.execute([act], run=lambda cmd: None, resources=ROOT / "install", root=tmp_path)
     out = capsys.readouterr().out
     assert "192.168.0.0/16 10.0.0.0/8" in out and "spoolman.allow" in out and "Tailscale" in out
-    assert (tmp_path / apply.SPOOLMAN_DROPIN.lstrip("/")).read_text() == apply.spoolman_dropin({})
+    assert (tmp_path / apply_systemd_units.SPOOLMAN_DROPIN.lstrip("/")).read_text() == apply_systemd_units.spoolman_dropin({})
     apply.execute([act], run=lambda cmd: None, resources=ROOT / "install", root=tmp_path)
     assert "spoolman.allow" not in capsys.readouterr().out      # an apply after that says nothing
 

@@ -927,6 +927,8 @@ def test_rls_multi_tenant_views_and_step_up_aal(pg_role_conn):
 
 def test_rls_gate_refuses_unmanifested_unforced_or_leaked_partition(pg_role_conn):
     owner = pg_role_conn("sw_owner")
+    from filament_kit.enterprise.store import errors as store_errors
+
     # Clean database passes
     render.check_rls_gate(owner)
 
@@ -934,7 +936,7 @@ def test_rls_gate_refuses_unmanifested_unforced_or_leaked_partition(pg_role_conn
     with owner.transaction():
         with owner.cursor() as cur:
             cur.execute("CREATE TABLE ops._rogue_table (id int PRIMARY KEY)")
-            with pytest.raises(render.RoleCheckError, match="unmanifested"):
+            with pytest.raises(store_errors.RoleCheckError, match="unmanifested"):
                 render.check_rls_gate(owner)
             cur.execute("DROP TABLE ops._rogue_table")
 
@@ -942,7 +944,7 @@ def test_rls_gate_refuses_unmanifested_unforced_or_leaked_partition(pg_role_conn
     with owner.transaction():
         with owner.cursor() as cur:
             cur.execute("ALTER TABLE ops.note NO FORCE ROW LEVEL SECURITY")
-            with pytest.raises(render.RoleCheckError, match="FORCE RLS"):
+            with pytest.raises(store_errors.RoleCheckError, match="FORCE RLS"):
                 render.check_rls_gate(owner)
             cur.execute("ALTER TABLE ops.note FORCE ROW LEVEL SECURITY")
 
@@ -959,7 +961,7 @@ def test_rls_gate_refuses_unmanifested_unforced_or_leaked_partition(pg_role_conn
             assert pols
             for p in pols:
                 cur.execute(sql.SQL("DROP POLICY {} ON ops.note").format(sql.Identifier(p)))
-            with pytest.raises(render.RoleCheckError, match="no RLS policies"):
+            with pytest.raises(store_errors.RoleCheckError, match="no RLS policies"):
                 render.check_rls_gate(owner)
         render.apply_manifest(owner)
         render.check_rls_gate(owner)
@@ -976,7 +978,7 @@ def test_rls_gate_refuses_unmanifested_unforced_or_leaked_partition(pg_role_conn
             cur.execute(
                 sql.SQL("GRANT SELECT ON TABLE audit.{} TO sw_service_r").format(sql.Identifier(part))
             )
-            with pytest.raises(render.RoleCheckError, match="partition"):
+            with pytest.raises(store_errors.RoleCheckError, match="partition"):
                 render.check_rls_gate(owner)
             cur.execute(
                 sql.SQL("REVOKE SELECT ON TABLE audit.{} FROM sw_service_r").format(sql.Identifier(part))

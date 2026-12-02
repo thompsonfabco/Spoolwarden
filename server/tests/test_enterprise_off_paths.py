@@ -14,12 +14,15 @@ import ssl
 import pytest
 
 from filament_kit import __main__ as kit_main
-from filament_kit import apply, config, events, setup_helper
+from filament_kit import apply, config, events, helper as setup_helper
+from filament_kit.events import sink as events_sink
+from filament_kit.helper import tx as helper_tx
 from filament_kit.enterprise import policy
 from filament_kit.enterprise.store import cluster
 from filament_kit.enterprise.store.errors import StoreUnavailable
+from filament_kit.apply import executor as apply_executor, systemd_units as apply_systemd_units
 
-DB_DROPIN = apply.ENTERPRISE_DB_DROPIN.format(unit="filament-kit.service")
+DB_DROPIN = apply_systemd_units.ENTERPRISE_DB_DROPIN.format(unit="filament-kit.service")
 
 
 @pytest.fixture(autouse=True)
@@ -63,10 +66,10 @@ def test_only_the_apply_that_turns_enterprise_off_carries_the_events(dirs, monke
     dropin.parent.mkdir(parents=True)
     dropin.write_text("[Service]\n", encoding="utf-8")          # what the apply that had Enterprise on wrote
     assert "enterprise_db" in {a.kind for a in apply.plan(config.load())}
-    apply._enterprise_db(ex, "off")
+    apply_executor._enterprise_db(ex, "off")
     assert carried == [1] and not dropin.exists()
-    apply._enterprise_db(ex, "off")
-    apply._enterprise_db(ex, "off")
+    apply_executor._enterprise_db(ex, "off")
+    apply_executor._enterprise_db(ex, "off")
     assert carried == [1]
 
 
@@ -80,7 +83,7 @@ def test_a_later_apply_leaves_the_file_stores_ids_and_chain_head_alone(dirs, mon
     before = events.EventStore().last_id()
     ex = _exec(dirs)
     for _ in range(2):
-        apply._enterprise_db(ex, "off")
+        apply_executor._enterprise_db(ex, "off")
     assert events.EventStore().last_id() == before
     assert not list((dirs / "state").rglob("chain-head.xml"))
 
@@ -108,7 +111,7 @@ def test_save_sets_a_damaged_settings_file_aside(dirs):
 def test_a_settings_read_that_fails_keeps_the_events_in_the_store_last_used(dirs, monkeypatch):
     """Before: any error reading the settings sent the event to the file store, outside the audit chain."""
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
-    monkeypatch.setattr(events, "_USE_PG_LAST", [])
+    monkeypatch.setattr(events_sink, "_USE_PG_LAST", [])
     assert events._use_pg() is True
 
     def broken():
@@ -122,7 +125,7 @@ def test_a_process_that_never_read_the_settings_refuses_rather_than_guess(dirs, 
     def broken():
         raise OSError(24, "Too many open files")
     monkeypatch.setattr(config, "load", broken)
-    monkeypatch.setattr(events, "_USE_PG_LAST", [])
+    monkeypatch.setattr(events_sink, "_USE_PG_LAST", [])
     _database_xml()
     with pytest.raises(events.EventError):
         events._use_pg()
@@ -152,8 +155,8 @@ def test_enterprise_ops_without_the_code_are_refused_with_the_module_off(op, dir
     def record(*a, **k):
         opened.append(op)
         raise StoreUnavailable("opened", reason="test")
-    monkeypatch.setattr(setup_helper, "_pg_get_toggles", record)
-    monkeypatch.setattr(setup_helper, "_store", record)
+    monkeypatch.setattr(helper_tx, "_pg_get_toggles", record)
+    monkeypatch.setattr(helper_tx, "_store", record)
     monkeypatch.setattr(store, "get", record)
     reply = setup_helper.handle({"op": op, "client": "loopback"})
     assert reply["ok"] is False and reply["status"] == 409 and reply["error"] == "the Enterprise Feature is off", reply
@@ -182,12 +185,12 @@ def _down(*a, **k):
 def test_the_kit_server_starts_with_the_database_down(dirs, monkeypatch):
     """Before: serve_options let StoreUnavailable from get_toggles out, so main() stopped and the base functions with
     it."""
-    from filament_kit.enterprise.auth import signin
+    from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     monkeypatch.setattr(policy, "get_toggles", _down)
     spooled: list[tuple[bool, str]] = []
-    monkeypatch.setattr(signin, "_spool_store_state", lambda down, reason: spooled.append((down, reason)))
-    monkeypatch.setitem(signin._STORE_STATE, "down", False)
+    monkeypatch.setattr(signin_fd, "_spool_store_state", lambda down, reason: spooled.append((down, reason)))
+    monkeypatch.setitem(signin_fd._STORE_STATE, "down", False)
     etc = config.paths().etc
     opts = kit_main.serve_options(config.load(), etc)
     assert "ssl_cert_reqs" not in opts and opts["port"] == config.load()["port"]
@@ -207,11 +210,11 @@ def test_with_the_database_down_client_certificates_stay_required_where_they_cou
 
 def test_the_kit_server_starts_against_a_real_store_that_cannot_be_reached(dirs, monkeypatch):
     from filament_kit.enterprise import store
-    from filament_kit.enterprise.auth import signin
+    from filament_kit.enterprise.auth.signin import factor_dispatch as signin_fd
     store.reset_for_tests()
     config.save({"placement": {"box_count": 2}, "modules": {"enterprise": True}})
     _database_xml()
-    monkeypatch.setattr(signin, "_spool_store_state", lambda down, reason: None)
+    monkeypatch.setattr(signin_fd, "_spool_store_state", lambda down, reason: None)
     try:
         opts = kit_main.serve_options(config.load(), config.paths().etc)
     finally:
