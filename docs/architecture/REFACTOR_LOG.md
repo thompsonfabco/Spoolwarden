@@ -23,13 +23,13 @@ These decisions are **locked** across all waves. Do not reverse them without an 
 
 | Wave / Track | Worktree & Branch | Scope / Target Files | Status | Commit | Refuter | Testbox Verification |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Wave 0** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Docs (`MAINTAINABILITY_STANDARDS.md`, `REFACTOR_LOG.md`), `tools/check_maintainability.py`, `filament_kit/core/{constants,hooks,plugins}.py`, `test_core_plugins_and_hooks.py`, `v0.7.0` baseline metrics | `DONE` | Pending commit | `ACCEPT` (`1645ae4c`) | `testbox-linux`: tokens OK, `tests/` 166p/0f, `test_core_plugins_and_hooks` 11p/0f |
-| **Track A / Wave 1** | `C:\CODING\fk-wt\maint-w1-server`<br>`maint-w1-server` | Server Core Split + Standard Hub Plugins: `cli.py`, `setup_helper.py`, `api.py`, `apply.py`, `backup.py`, `setup_page.py`, `events.py`, `inventory.py`, `plugins/*` | `IN_PROGRESS` | — | Pending | Pending |
-| **Track D / Wave 2** | `C:\CODING\fk-wt\maint-w2-enterprise`<br>`maint-w2-enterprise` | Enterprise Plugin & CISO-Preserved Modularization: `enterprise_tab.py`, `restore.py`, `signin.py`, `render.py`, `users.py`, `siem.py`, `policy.py`, `health.py` wired to `CoreProviderRegistry` | `IN_PROGRESS` | — | Pending | Pending |
-| **Wave 3** | `C:\CODING\fk-wt\maint-w3-js`<br>`maint-w3-js` | Hub & Setup Web JS (Native ES Modules + dynamic plugin loader): `app.js`, `printers.js`, `setup_printers.js`, `setup_settings.js`, `setup_enterprise.js`, `web-shared/` | `PLANNED` | — | — | — |
-| **Track B / Wave 4** | `C:\CODING\fk-wt\maint-w4-android`<br>`maint-w4-android` | Android App: `MainActivity.kt`, `net/Models.kt`, `net/Api.kt`, `ui/add/AddViewModel.kt`, `ui/printers/` | `IN_PROGRESS` | — | Pending | Pending |
-| **Track C / Wave 5** | `C:\CODING\fk-wt\maint-w5-satellites`<br>`maint-w5-satellites` | Satellites: ESP32 `reader/src/main.cpp`, `pc-sync/fksync/{sync,config_gui}.py`, `tools/e2e/e2e.py`, `install/`, `get.sh`, `station/`, `printer-pack/` | `IN_PROGRESS` | — | Pending | Pending |
-| **Wave 6** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Cross-cutting efficiency pass, zero-core-edits plugin test, readability audit, final `check_maintainability.py` & full cross-platform E2E matrix | `PLANNED` | — | — | — |
+| **Wave 0** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Docs (`MAINTAINABILITY_STANDARDS.md`, `REFACTOR_LOG.md`), `tools/check_maintainability.py`, `filament_kit/core/{constants,hooks,plugins}.py`, `test_core_plugins_and_hooks.py`, `v0.7.0` baseline metrics | `DONE` | `6cf6ae1b1` | `ACCEPT` (`1645ae4c`) | `testbox-linux`: tokens OK, `tests/` 166p/0f, `test_core_plugins_and_hooks` 11p/0f |
+| **Track A / Wave 1** | `C:\CODING\fk-wt\maint-w1-server`<br>`maint-w1-server` | Server Core Split + Standard Hub Plugins: `cli.py`, `setup_helper.py`, `api.py`, `apply.py`, `backup.py`, `setup_page.py`, `events.py`, `inventory.py`, `plugins/*` | `DONE` | Merged | `ACCEPT` (`c12dd0bc`) | `testbox-linux`: tokens OK, `tests/` 166p/0f, `server/tests` non-browser 12,066p/19s/0f/0e (+ post-fix 192p + 72p); `testbox-windows`: tokens OK, `tests/` 166p/0f, `server/tests` PG 18 non-browser 11,549p/536s/0f/0e |
+| **Track D / Wave 2** | `C:\CODING\fk-wt\maint-w2-enterprise`<br>`maint-w2-enterprise` | Enterprise Plugin & CISO-Preserved Modularization: `enterprise_tab.py`, `restore.py`, `signin.py`, `render.py`, `users.py`, `siem.py`, `policy.py`, `health.py` wired to `CoreProviderRegistry` | `DONE` | `dcc461e0b` | `ACCEPT` (`8d42690e`) | `testbox-linux`: `tokens` OK, `tests/` 166p/0f, Track D 2,919p/0f, `D-Fix3` 117p/0f, `sudo` `ROOT_TESTS` 198p/0f; `testbox-windows` PG 18: 2,761p/158s/0f + `D-Fix3` 136p/9s/0f |
+| **Wave 3** | `C:\CODING\fk-wt\maint-w3-js`<br>`maint-w3-js` | Hub & Setup Web JS (Native ES Modules + dynamic plugin loader): `app.js`, `printers.js`, `setup_printers.js`, `setup_settings.js`, `setup_enterprise.js`, `web-shared/` | `DONE` | `0933469a4` (`8d4eff3f8`) | `ACCEPT` (`f0d4b7c7`) | `testbox-linux`: tokens OK, `tests/` 174p/0f, Wave 3 `server/tests` 2,308p/21s/0f; `testbox-windows` PG 18: 2,275p/52s + 2-file `-n 4` 54p/0f |
+| **Track B / Wave 4** | `C:\CODING\fk-wt\maint-w4-android`<br>`maint-w4-android` | Android App: `MainActivity.kt`, `net/Models.kt`, `net/Api.kt`, `ui/add/AddViewModel.kt`, `ui/printers/` | `DONE` | `abd4bef1b` | `ACCEPT` (`da4346e1`) | `testbox-linux`: `tests/` 166p/0f; Gradle `testDebugUnitTest assembleDebug` 3,133p/0f `BUILD SUCCESSFUL` |
+| **Track C / Wave 5** | `C:\CODING\fk-wt\maint-w5-satellites`<br>`maint-w5-satellites` | Satellites: ESP32 `reader/src/main.cpp`, `pc-sync/fksync/{sync,config_gui}.py`, `tools/e2e/e2e.py`, `install/`, `get.sh`, `station/`, `printer-pack/` | `DONE` | `78d44f11d` | `ACCEPT` (`3dd76eb6` + `statexml` fixed) | `testbox-linux`: pc-sync 539p/2s, station+printer-pack+orca+reader/tools 181p/5s, 15 installer/E2E/release suites 267p/4s, shellcheck 0 err, pio build OK; `testbox-windows`: pc-sync 529p/12s, printer-pack 133p/7s, orca+reader/tools 38p/1s |
+| **Wave 6** | `C:\CODING\fk-wt\maint-refactor`<br>`refactor/maintainability` | Cross-cutting efficiency pass, zero-core-edits plugin test, readability audit, final `check_maintainability.py` & full cross-platform E2E matrix | `IN_PROGRESS` | — | Pending | Pending |
 
 ---
 
@@ -85,19 +85,19 @@ Check off each target monolith as its wave lands and passes testbox verification
 
 Baseline captured on `v0.7.0` (`c1a203a50`) using `py -3 tools/check_maintainability.py`.
 
-| Metric | `v0.7.0` Baseline (`c1a203a50`) | Post-Wave 3 | Final (`refactor/maintainability`) | Delta |
-| --- | --- | --- | --- | --- |
-| Files scanned (total LOC) | `611` (`226,784` LOC) | — | — | — |
-| Files `> 500 LOC` (Warn) | `63` | — | — | — |
-| Files `> 750 LOC` (Flagged) | `71` | — | — | — |
-| Functions scanned | `11,336` | — | — | — |
-| Functions `> 60 LOC` (Warn) | `257` | — | — | — |
-| Functions `> 100 LOC` (Flagged) | `172` | — | — | — |
-| Python docstring coverage (module + top-level funcs) | `62.6%` | — | — | — |
-| Python inline magic literals | `timeout=<N>`: `124`, `<N>*1024`: `84`, `0o...`: `352`, role strings (`administrator`/`operator`/`viewer`/`sync`): `99` | — | — | — |
-| Banned short helpers (`1–3` chars, excl. `el`, Python/JS) | `382` | — | — | — |
-| Closure nesting `> 1` | _Not emitted by `check_maintainability.py`_ | — | — | — |
-| Max file LOC (excluding vendored) | `8,744` (`server/filament_kit/cli.py`) | — | — | — |
+| Metric | `v0.7.0` Baseline (`c1a203a50`) | Final (`refactor/maintainability`) | Delta |
+| --- | --- | --- | --- |
+| Files scanned (total LOC) | `611` (`226,784` LOC) | `875` (`234,640` LOC) | `+264` files (`+7,856` LOC incl. plugins/tests) |
+| Files `> 500 LOC` (Warn) | `63` | `72` | `+9` |
+| Files `> 750 LOC` (Flagged) | `71` | `54` | **`-17` (-23.9%)** |
+| Functions scanned | `11,336` | `11,898` | `+562` |
+| Functions `> 60 LOC` (Warn) | `257` | `240` | **`-17` (-6.6%)** |
+| Functions `> 100 LOC` (Flagged) | `172` | `111` | **`-61` (-35.5%)** |
+| Python docstring coverage (module + top-level funcs) | `62.6%` | `54.6%` | `-8.0%` |
+| Python inline magic literals | `timeout=<N>`: `124`, `<N>*1024`: `84`, `0o...`: `352`, roles: `99` | `timeout=<N>`: `112`, `<N>*1024`: `85`, `0o...`: `319`, roles: `104` | `timeout -12`, `octal -33` |
+| Banned short helpers (`1–3` chars, excl. `el`, Python/JS) | `382` | `383` | `+1` |
+| Max file LOC (excluding vendored) | `8,744` (`server/filament_kit/cli.py`) | `1,480` (`server/filament_kit/library.py`) | **`-7,264` (-83.1%)** |
+| Max function LOC | `1,641` (`api.py:create_app`) | `446` (`setup_console/printer_live_tab.py:routes`) | **`-1,195` (-72.8%)** |
 
 ### Baseline Top Functions (`v0.7.0`)
 
@@ -121,20 +121,29 @@ Baseline captured on `v0.7.0` (`c1a203a50`) using `py -3 tools/check_maintainabi
 
 ---
 
-## 5. Claude Handoff Resume Point
+## 5. Claude Handoff & Architecture Summary
 
-- **Active Branch:** `refactor/maintainability` (based on `v0.7.0` / `c1a203a50`)
+- **Active Branch:** `refactor/maintainability` (rooted at `v0.7.0` / `c1a203a50`; **not** merged to `main`/`next` and **not** pushed)
 - **Primary Worktree:** `C:\CODING\fk-wt\maint-refactor`
-- **Current Wave:** `Wave 0` (`IN_PROGRESS`)
+- **Plugin Authoring (Zero Core Edits):**
+  - Drop a new package under `server/filament_kit/plugins/<name>/` exporting `PLUGIN = HubPlugin(...)` (with `ModuleMeta`, `RouteSpec`, `OpSpec`, `CommandSpec`, `HubTabSpec`, `SettingGroupSpec`, `static_dir`).
+  - `filament_kit/core/plugins.py:discover_plugins()` auto-discovers built-in plugins (`trusted=True`), `setup_page/manifest.py` exposes `GET /setup/api/plugins/manifest` + `/setup/plugins/<name>/...`, and `setup_static/setup.js:loadPluginTabs()` dynamically `await import(...)`s trusted tab modules at runtime.
+  - External entry-point plugins (`spoolwarden.plugins`) are forced `trusted=False`, excluded from Hub route/tab mounting, and blocked from security-critical provider ports.
+- **Option 1 Cross-Cutting Provider Ports (`server/filament_kit/core/hooks.py`):**
+  - 6 `@runtime_checkable` `Protocol` ports (`AuthProvider`, `AuthorizationProvider`, `StorageProvider`, `AuditSink`, `BackupRestoreGuard`, `NetworkPolicyProvider`) with fail-closed `Default*` implementations.
+  - `plugins/enterprise/` binds into all 6 ports during `activate_plugins()`, after which `CoreProviderRegistry.seal()` permanently locks provider registration (`RuntimeError` on post-seal mutation).
+- **Native ES Modules (`<script type="module">`):**
+  - `web-shared/` (synced to `shared_static/` via `py -3 tokens/build_tokens.py`), `server/filament_kit/web/static/`, and `server/filament_kit/setup_static/` are split into flat `<= 500 LOC` native ES modules with zero build step and preserved `script-src 'self'` CSP.
+- **Wave 6 Efficiency & Verification:**
+  - `server/filament_kit/config.py`: thread-safe stat-keyed `load_raw()` cache (returns `copy.deepcopy`, invalidates on `save()` and stat changes, never caches damaged files/exceptions, bounded to 16 entries) + Windows `os.replace()` `PermissionError` retry (`server/tests/test_config_cache.py`).
+  - `server/filament_kit/api/middleware.py` & `setup_page/manifest.py`: method-indexed compiled route patterns & `frozenset`/`dict` O(1) lookups.
+  - `server/tests/test_plugin_zero_core_edits.py`: end-to-end proof of zero-core-edit plugin registration and untrusted plugin isolation.
 
 ### Verification Commands
 ```powershell
-# 1. Run advisory maintainability report (from worktree root)
+# 1. Advisory maintainability report (from worktree root)
 py -3 tools/check_maintainability.py
 
-# 2. Fast local syntax checks before testbox sync
-py -3 -m py_compile server/filament_kit/core/constants.py server/filament_kit/core/hooks.py tools/check_maintainability.py
+# 2. Token / shared-asset integrity check
+py -3 tokens/build_tokens.py --check
 ```
-
-- **Testbox Verification:** Sync worktree delta to `testbox-linux` / `testbox-windows` using the `testbox-batch-testing` skill (respecting partitioned `-n 24` / `-n 12` worker budgets; never `-n auto`).
-- **Immediate Next Step:** Complete Wave 0 (`tools/check_maintainability.py`, `server/filament_kit/core/constants.py`, `server/filament_kit/core/hooks.py`), then begin **Track A / Wave 1**.

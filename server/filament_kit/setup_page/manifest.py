@@ -189,6 +189,12 @@ def plugin_hub_routes(
     return routes
 
 
+_ASSET_MEDIA_TYPES = {
+    ".js": "text/javascript",
+    ".css": "text/css",
+}
+
+
 def plugin_static_routes(
     page,
     *,
@@ -221,12 +227,7 @@ def plugin_static_routes(
             target = (_base / rel).resolve()
             if not target.is_relative_to(_base) or not target.is_file():
                 return Response(status_code=404)
-            suffix = target.suffix.lower()
-            media = (
-                "text/javascript" if suffix == ".js"
-                else "text/css" if suffix == ".css"
-                else "application/octet-stream"
-            )
+            media = _ASSET_MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
             return Response(
                 target.read_bytes(),
                 media_type=media,

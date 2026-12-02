@@ -350,15 +350,25 @@ WEB_ROUTES = (
     ("GET", "/api/spools/{id:int}/label.svg"),
     ("POST", "/api/spools/{id}/return"),
 )
-_WEB_MATCH = {(m, re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", re.sub(r"\{\w+:path\}", ".+", r)))) for m, r in WEB_ROUTES}
+def _compile_route_index(routes) -> dict[str, tuple[re.Pattern[str], ...]]:
+    by_method: dict[str, list[re.Pattern[str]]] = {}
+    for method, route in routes:
+        rx = re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", re.sub(r"\{\w+:path\}", ".+", route)))
+        by_method.setdefault(method, []).append(rx)
+    return {method: tuple(patterns) for method, patterns in by_method.items()}
+
+
+_WEB_MATCH = _compile_route_index(WEB_ROUTES)
 ENTERPRISE_WEB_ROUTES = (
     ("POST", "/api/intake/add"),
     ("POST", "/api/spools/{id:int}/link"),
 )
-_ENTERPRISE_WEB_MATCH = {(m, re.compile(re.sub(r"\{\w+(?::int)?\}", "[^/]+", r))) for m, r in ENTERPRISE_WEB_ROUTES}
+_ENTERPRISE_WEB_MATCH = _compile_route_index(ENTERPRISE_WEB_ROUTES)
 HOME_WEB_ROUTES = (("PATCH", "/api/voice"), ("POST", "/api/voice/test"), ("PATCH", "/api/alerts"))
+_HOME_WEB_ROUTE_SET = frozenset(HOME_WEB_ROUTES)
 WEB_ONLY_PREFIX = "/api/profiles/web/"
 WEB_ONLY_PATHS = ("/api/events/web", "/api/readers/web/seen", "/api/auth/approver")
+_WEB_ONLY_PATH_SET = frozenset(WEB_ONLY_PATHS)
 
 VIEWER_ROUTES = (
     ("GET", "/api/info"),
@@ -382,10 +392,10 @@ VIEWER_ROUTES = (
 
 
 def _compile_route_patterns(routes):
-    return {(m, re.compile(re.sub(r"\{\w+\}", "[^/]+", re.sub(r"\{\w+:path\}", ".+", r)))) for m, r in routes}
+    return _compile_route_index(routes)
 
 
-_VIEWER_MATCH = _compile_route_patterns(VIEWER_ROUTES)
+_VIEWER_MATCH = _compile_route_index(VIEWER_ROUTES)
 HA_CONTROL_ROUTES = frozenset(VIEWER_ROUTES) | {
     ("POST", "/api/printers/{id}/command"),
     ("POST", "/api/printers/{id}/slots/{label}/load"),
@@ -393,7 +403,7 @@ HA_CONTROL_ROUTES = frozenset(VIEWER_ROUTES) | {
     ("POST", "/api/printers/{id}/slots/{label}/unload"),
     ("POST", "/api/printers/{id}/slots/{label}/clear"),
 }
-_HA_CONTROL_MATCH = _compile_route_patterns(HA_CONTROL_ROUTES)
+_HA_CONTROL_MATCH = _compile_route_index(HA_CONTROL_ROUTES)
 
 
 def _current_checks() -> list[dict]:
@@ -455,29 +465,29 @@ def _enterprise_on() -> bool:
 
 
 def _web_may(method: str, path: str) -> bool:
-    return any(m == method and rx.fullmatch(path) for m, rx in _WEB_MATCH)
+    return any(rx.fullmatch(path) for rx in _WEB_MATCH.get(method, ()))
 
 
 def _enterprise_web_may(method: str, path: str) -> bool:
-    return (
-        any(m == method and rx.fullmatch(path) for m, rx in _ENTERPRISE_WEB_MATCH)
-        and "enterprise" in modules.enabled(config.load())
-    )
+    patterns = _ENTERPRISE_WEB_MATCH.get(method)
+    return bool(patterns and any(rx.fullmatch(path) for rx in patterns) and "enterprise" in modules.enabled(config.load()))
 
 
 def _home_web_may(method: str, path: str) -> bool:
-    return (method, path) in HOME_WEB_ROUTES
+    return (method, path) in _HOME_WEB_ROUTE_SET
 
 
 def _viewer_may(method: str, path: str) -> bool:
-    return any(m == method and rx.fullmatch(path) for m, rx in _VIEWER_MATCH)
+    return any(rx.fullmatch(path) for rx in _VIEWER_MATCH.get(method, ()))
 
 
 def _ha_control_may(method: str, path: str) -> bool:
-    return any(m == method and rx.fullmatch(path) for m, rx in _HA_CONTROL_MATCH)
+    return any(rx.fullmatch(path) for rx in _HA_CONTROL_MATCH.get(method, ()))
 
 
 _PRINTER_WRITE = re.compile(r"/api/printers(?:/[^/]+)?")
+_PRINTER_POST_PATHS = frozenset({"/api/printers", "/api/printers/test"})
+_PRINTER_WRITE_METHODS = frozenset({"PATCH", "DELETE"})
 PUBLIC_PRINTER_CHANGES_OFF = (
     'Printer changes from the public address are off. Turn on "Allow printer changes from '
     'the public address" on the setup page (Settings, General), or use the page on the home network.'
@@ -486,8 +496,8 @@ PUBLIC_PRINTER_CHANGES_OFF = (
 
 def _printer_write(method: str, path: str) -> bool:
     return (
-        (method == "POST" and path in ("/api/printers", "/api/printers/test"))
-        or (method in ("PATCH", "DELETE") and path != "/api/printers" and bool(_PRINTER_WRITE.fullmatch(path)))
+        (method == "POST" and path in _PRINTER_POST_PATHS)
+        or (method in _PRINTER_WRITE_METHODS and path != "/api/printers" and bool(_PRINTER_WRITE.fullmatch(path)))
     )
 
 
@@ -626,7 +636,7 @@ def _verify_service_account_token(token: str, client_ip: str) -> tuple[dict | No
     return sa, principal
 
 
-_LEGACY_KINDS = ("legacy", "ha")
+_LEGACY_KINDS = frozenset({"legacy", "ha"})
 
 
 def _device_kind(device: str | None, scope: str | None) -> str:
@@ -893,7 +903,7 @@ async def _check_device_scope(request: Request, device: str, scope: str, path: s
         and not await run_in_threadpool(_web_printer_changes_ok, device)
     ):
         return _err(403, "public_printer_changes_off", PUBLIC_PRINTER_CHANGES_OFF)
-    if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS):
+    if scope != "web" and (path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET):
         return _err(403, "forbidden", "this route is for the web unit only")
     return None
 
@@ -909,6 +919,9 @@ async def _check_custom_authz(caller: dict | None, *, denied_status: int | None 
         status = denied_status if denied_status is not None else (403 if caller else 401)
         return _err(status, reason, reason)
     return None
+
+
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 async def _handle_device_auth(request: Request, fn, device: str, scope: str, path: str):
@@ -942,7 +955,7 @@ async def _handle_device_auth(request: Request, fn, device: str, scope: str, pat
         request.state.principal = dev_principal
     request.state.device = device
     actor = {"type": "device", "id": device}
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
+    if request.method not in _SAFE_METHODS:
         actor["name"] = functools.partial(_actor_name, actor, device)
     with event_sink.acting(actor):
         return await fn(request)
@@ -967,7 +980,7 @@ async def _handle_service_account_auth(request: Request, fn, raw_tok: str, path:
         denied_ip = await run_in_threadpool(_admin_allowlist_denied_global, request)
         if denied_ip is not None:
             return denied_ip
-    if path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS:
+    if path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET:
         return _err(403, "forbidden", "this route is for the web unit only")
     request.state.rbac_caller = sa_user
     request.state.principal = sa_principal
@@ -1016,7 +1029,7 @@ async def _handle_user_auth(request: Request, fn, raw_tok: str, path: str):
         if code == "mfa_enroll_required":
             return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, status_code=403)
         return JSONResponse({"error": code, code: True}, status_code=403)
-    if path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS:
+    if path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET:
         return _err(403, "forbidden", "this route is for the web unit only")
     actor = {"type": "user", "id": user["id"], "name": user["username"]}
     request.state.rbac_caller = user
@@ -1064,7 +1077,7 @@ async def _handle_provider_auth(request: Request, fn, caller: dict, path: str):
         if code == "mfa_enroll_required":
             return JSONResponse({"error": "mfa_enroll_required", "mfa_enroll_required": True}, status_code=403)
         return JSONResponse({"error": code, code: True}, status_code=403)
-    if ctype != "device" and (path.startswith(WEB_ONLY_PREFIX) or path in WEB_ONLY_PATHS):
+    if ctype != "device" and (path.startswith(WEB_ONLY_PREFIX) or path in _WEB_ONLY_PATH_SET):
         return _err(403, "forbidden", "this route is for the web unit only")
     actor = {"type": ctype, "id": cid, "name": caller.get("username") or caller.get("name") or cid}
     request.state.rbac_caller = caller
