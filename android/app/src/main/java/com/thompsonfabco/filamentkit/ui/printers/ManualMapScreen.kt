@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
@@ -26,7 +25,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.thompsonfabco.filamentkit.R
+import com.thompsonfabco.filamentkit.net.ManualMapState
 import com.thompsonfabco.filamentkit.net.ManualPosition
+import com.thompsonfabco.filamentkit.net.ManualStep
 import com.thompsonfabco.filamentkit.ui.components.NoticeCard
 import com.thompsonfabco.filamentkit.ui.components.NoticeKind
 import com.thompsonfabco.filamentkit.ui.components.SwAction
@@ -65,95 +66,128 @@ fun ManualMapScreen(viewModel: ManualMapViewModel, printerName: String?, onBack:
         HubNotices(unauthorized = s.unauthorized, mismatch = s.mismatch != null, onPairAgain = onPairAgain)
         val m = s.map
         if (m == null) {
-            if (s.busy) {
-                SwProgress(null)
-                Text(stringResource(R.string.printer_mbl_starting), style = MaterialTheme.typography.bodyMedium)
-            }
-            s.problem?.let {
-                NoticeCard(
-                    NoticeKind.Bad, problemText(it),
-                    actions = listOf(SwAction(stringResource(R.string.common_try_again), viewModel::retry)),
-                )
-            }
+            ManualMapStarting(s, viewModel::retry)
             return@Column
         }
         val step = m.step
-        if (m.open && step != null) {
-            Text(step.say, style = MaterialTheme.typography.titleMedium)
-            val seen = step.seen
-            when {
-                s.byHand -> {
-                    Text(stringResource(R.string.printer_mbl_which_slot), style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(space.s2), verticalArrangement = Arrangement.spacedBy(space.s2)) {
-                        m.choices.forEachIndexed { i, c ->
-                            SwButton(c.label, { viewModel.pickByHand(i) }, enabled = !s.busy)
-                        }
-                    }
-                    Text(
-                        stringResource(R.string.printer_mbl_by_hand_note), color = SpoolwardenTheme.colors.muted,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                seen != null && seen.settled && step.ask != null -> {
-                    Text(step.ask, style = MaterialTheme.typography.bodyLarge)
-                    if (m.dualNozzle && !seen.nozzleReported) {
-                        Text(stringResource(R.string.printer_mbl_which_nozzle), style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(space.s2)) {
-                            listOf("left" to R.string.printers_load_nozzle_left, "right" to R.string.printers_load_nozzle_right)
-                                .forEach { (n, label) ->
-                                    FilterChip(
-                                        modifier = Modifier.heightIn(min = SpoolwardenTheme.sizes.row), selected = s.nozzle == n, onClick = { viewModel.chooseNozzle(n) },
-                                        label = { Text(stringResource(label)) }, shape = SpoolwardenTheme.shapes.rS,
-                                    )
-                                }
-                        }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(space.s2), verticalArrangement = Arrangement.spacedBy(space.s2)) {
-                        SwButton(stringResource(R.string.common_yes), viewModel::yes, kind = SwButtonKind.Main, enabled = s.canAnswer, busy = s.busy && !s.pickingOther)
-                        SwButton(stringResource(R.string.printer_mbl_no_other), viewModel::openOther, enabled = s.canAnswer, busy = s.busy && s.pickingOther)
-                    }
-                    if (m.dualNozzle && !seen.nozzleReported && s.nozzle == null) {
-                        Text(
-                            stringResource(R.string.printer_mbl_which_nozzle),
-                            color = SpoolwardenTheme.colors.muted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                seen != null -> {
-                    SwProgress(null)
-                    Text(stringResource(R.string.printer_mbl_settling), style = MaterialTheme.typography.bodyMedium)
-                }
-                else -> {
-                    SwProgress(null)
-                    Text(stringResource(R.string.printer_mbl_waiting), style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(space.s2)) {
-                SwButton(
-                    stringResource(R.string.printer_mbl_skip, step.position.label), viewModel::skip,
-                    kind = SwButtonKind.Quiet, enabled = !s.busy,
-                )
-                SwButton(stringResource(R.string.common_stop), viewModel::askStop, kind = SwButtonKind.Quiet, enabled = !s.busy)
-            }
-        }
+        if (m.open && step != null) ManualMapActiveStep(m, step, s, viewModel)
         if (s.lost) NoticeCard(NoticeKind.Info, stringResource(R.string.printer_mbl_lost))
         s.problem?.let { NoticeCard(NoticeKind.Bad, problemText(it)) }
-        if (!m.open) {
-            Text(m.summary, style = MaterialTheme.typography.bodyLarge)
-            if (m.offerReport) {
-                Text(stringResource(R.string.printers_load_offer), style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(space.s2)) {
-                    SwButton(stringResource(R.string.printer_mbl_share_yes), { viewModel.offer(true) }, enabled = !s.busy)
-                    SwButton(stringResource(R.string.printers_load_offer_no), { viewModel.offer(false) }, kind = SwButtonKind.Quiet, enabled = !s.busy)
-                }
-            }
-            s.note?.let { NoticeCard(NoticeKind.Info, it) }
-        }
+        if (!m.open) ManualMapSummary(m, s, viewModel::offer)
         PositionsPanel(m.positions, m.open)
         if (!m.open) SwButton(stringResource(R.string.status_done), onBack, Modifier.fillMaxWidth(), kind = SwButtonKind.Main)
     }
 
+    ManualMapDialogs(s, printerName, viewModel)
+}
+
+@Composable
+private fun ManualMapStarting(s: ManualUiState, onRetry: () -> Unit) {
+    if (s.busy) {
+        SwProgress(null)
+        Text(stringResource(R.string.printer_mbl_starting), style = MaterialTheme.typography.bodyMedium)
+    }
+    s.problem?.let {
+        NoticeCard(
+            NoticeKind.Bad, problemText(it),
+            actions = listOf(SwAction(stringResource(R.string.common_try_again), onRetry)),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ManualMapActiveStep(m: ManualMapState, step: ManualStep, s: ManualUiState, viewModel: ManualMapViewModel) {
+    val space = SpoolwardenTheme.space
+    Text(step.say, style = MaterialTheme.typography.titleMedium)
+    val seen = step.seen
+    when {
+        s.byHand -> ManualMapByHandChoices(m, s.busy, viewModel::pickByHand)
+        seen != null && seen.settled && step.ask != null -> ManualMapSettledQuestion(m, step.ask, seen.nozzleReported, s, viewModel)
+        seen != null -> {
+            SwProgress(null)
+            Text(stringResource(R.string.printer_mbl_settling), style = MaterialTheme.typography.bodyMedium)
+        }
+        else -> {
+            SwProgress(null)
+            Text(stringResource(R.string.printer_mbl_waiting), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(space.s2)) {
+        SwButton(
+            stringResource(R.string.printer_mbl_skip, step.position.label), viewModel::skip,
+            kind = SwButtonKind.Quiet, enabled = !s.busy,
+        )
+        SwButton(stringResource(R.string.common_stop), viewModel::askStop, kind = SwButtonKind.Quiet, enabled = !s.busy)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ManualMapByHandChoices(m: ManualMapState, busy: Boolean, onPick: (Int) -> Unit) {
+    val space = SpoolwardenTheme.space
+    Text(stringResource(R.string.printer_mbl_which_slot), style = MaterialTheme.typography.bodyMedium)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(space.s2), verticalArrangement = Arrangement.spacedBy(space.s2)) {
+        m.choices.forEachIndexed { i, c -> SwButton(c.label, { onPick(i) }, enabled = !busy) }
+    }
+    Text(
+        stringResource(R.string.printer_mbl_by_hand_note), color = SpoolwardenTheme.colors.muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ManualMapSettledQuestion(
+    m: ManualMapState,
+    ask: String,
+    nozzleReported: Boolean,
+    s: ManualUiState,
+    viewModel: ManualMapViewModel,
+) {
+    val space = SpoolwardenTheme.space
+    Text(ask, style = MaterialTheme.typography.bodyLarge)
+    if (m.dualNozzle && !nozzleReported) {
+        Text(stringResource(R.string.printer_mbl_which_nozzle), style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(space.s2)) {
+            listOf("left" to R.string.printers_load_nozzle_left, "right" to R.string.printers_load_nozzle_right)
+                .forEach { (n, label) ->
+                    FilterChip(
+                        modifier = Modifier.heightIn(min = SpoolwardenTheme.sizes.row), selected = s.nozzle == n, onClick = { viewModel.chooseNozzle(n) },
+                        label = { Text(stringResource(label)) }, shape = SpoolwardenTheme.shapes.rS,
+                    )
+                }
+        }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(space.s2), verticalArrangement = Arrangement.spacedBy(space.s2)) {
+        SwButton(stringResource(R.string.common_yes), viewModel::yes, kind = SwButtonKind.Main, enabled = s.canAnswer, busy = s.busy && !s.pickingOther)
+        SwButton(stringResource(R.string.printer_mbl_no_other), viewModel::openOther, enabled = s.canAnswer, busy = s.busy && s.pickingOther)
+    }
+    if (m.dualNozzle && !nozzleReported && s.nozzle == null) {
+        Text(
+            stringResource(R.string.printer_mbl_which_nozzle),
+            color = SpoolwardenTheme.colors.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun ManualMapSummary(m: ManualMapState, s: ManualUiState, onOffer: (Boolean) -> Unit) {
+    val space = SpoolwardenTheme.space
+    Text(m.summary, style = MaterialTheme.typography.bodyLarge)
+    if (m.offerReport) {
+        Text(stringResource(R.string.printers_load_offer), style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(space.s2)) {
+            SwButton(stringResource(R.string.printer_mbl_share_yes), { onOffer(true) }, enabled = !s.busy)
+            SwButton(stringResource(R.string.printers_load_offer_no), { onOffer(false) }, kind = SwButtonKind.Quiet, enabled = !s.busy)
+        }
+    }
+    s.note?.let { NoticeCard(NoticeKind.Info, it) }
+}
+
+@Composable
+private fun ManualMapDialogs(s: ManualUiState, printerName: String?, viewModel: ManualMapViewModel) {
     if (s.pickingOther) {
         val current = s.map?.step?.position?.id
         SwDialog(

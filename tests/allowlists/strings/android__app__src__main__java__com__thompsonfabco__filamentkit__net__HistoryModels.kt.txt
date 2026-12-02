@@ -1,0 +1,51 @@
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | $t:${} | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | actor | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | already_undone | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | at | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | changed_since | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | changes | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | checks | wire key, route or header of phase 3 (EV7a), not a text; found by the widened scan (request 0238)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | color_hex | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | created_at | wire name or value of the Hub's reply, matched as given; not a text
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | detected | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | event | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | events | not text: a route, JSON field, storage key or log value of the alerts feature (EA8)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | filament_id | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | from | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | grams | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | group | wire key, route or header of phase 3 (EV7a), not a text; found by the widened scan (request 0238)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | id | wire key, route or header of phase 3 (EV7a), not a text; found by the widened scan (request 0238)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | key | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | kind | wire key, route or header of phase 3 (EV7a), not a text; found by the widened scan (request 0238)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | month | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | months | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | name | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | no_answer | wire name or value of the Hub's reply, matched as given; not a text
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | no_photo | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | none | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | not_undoable | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | note | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | now | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | ok | wire key, route or header of phase 3 (EV7a), not a text; found by the widened scan (request 0238)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | orphaned_by_undo | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | photo_bytes | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | possible | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | prints | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | since | not text: a route, JSON field, storage key or log value of the alerts feature (EA8)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | spool_id | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | spool_ids | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | subject | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | text | wire key, route or header of phase 3 (EV7a), not a text; found by the widened scan (request 0238)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | thumbnail_b64 | wire name or value of the Hub's reply, matched as given; not a text
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | title | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | to | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | too_old | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | top_material | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | type | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | undo | literal outside ui/ found when the scan was widened (request 0238): a route, key, log tag or text; texts move to the catalogue in the app's screen steps
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | undo_of | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | undo_to | today's literal in the app; moves to the string catalogue when its screen is rebuilt (S4.3)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | undone | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | unfinished_prints | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | until | not text: a route, JSON field or wire value of history and data (HD9)
+android/app/src/main/java/com/thompsonfabco/filamentkit/net/HistoryModels.kt | why_not | not text: a route, JSON field or wire value of history and data (HD9)

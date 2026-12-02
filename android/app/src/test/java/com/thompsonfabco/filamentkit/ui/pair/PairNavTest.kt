@@ -24,7 +24,7 @@ import com.thompsonfabco.filamentkit.nav.PrintersRoute
 import com.thompsonfabco.filamentkit.nav.SettingsGraph
 import com.thompsonfabco.filamentkit.nav.SettingsHubRoute
 import com.thompsonfabco.filamentkit.nav.SettingsRoute
-import com.thompsonfabco.filamentkit.leaveSettingsForPairing
+import com.thompsonfabco.filamentkit.ui.app.leaveSettingsForPairing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
