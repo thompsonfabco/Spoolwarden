@@ -576,27 +576,110 @@ def test_install_save_rejects_bad_set_value(tmp_path):
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")
 def test_install_unknown_module_name_is_caught_before_packages(tmp_path):
+    import os
     import subprocess
+    import sys
     import zipfile
+    from filament_kit import modules
+
     whl = tmp_path / "filament_kit-0.whl"
+    pkg_root = ROOT / "server" / "filament_kit"
     with zipfile.ZipFile(whl, "w") as z:
-        z.writestr("filament_kit/modules.py", (ROOT / "server" / "filament_kit" / "modules.py").read_text("utf-8"))
+        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+        for plugin_py in sorted((pkg_root / "plugins").glob("*/plugin.py")):
+            z.writestr(f"filament_kit/plugins/{plugin_py.parent.name}/plugin.py", plugin_py.read_text("utf-8"))
     part = _install_part("# --modules names are checked now", "FIRST_INSTALL=1")
     f = tmp_path / "early.sh"
-    f.write_text(f'MODE=custom\nWHEEL="{str(whl).replace(chr(92), "/")}"\nCUSTOM="$1"\n' + part + 'echo passed\n',
-                 newline="\n")
-    import os
-    import sys
-    venv, env = _stub_venv(tmp_path)                 # its bin/python runs the test interpreter
+    f.write_text('MODE=custom\nWHEEL="$1"\nCUSTOM="$2"\n' + part + 'echo passed\n', newline="\n")
     shim = tmp_path / "shim"
     shim.mkdir()
     exe = sys.executable.replace(chr(92), "/")
     (shim / "python3").write_text(f'#!/bin/sh\nexec "{exe}" "$@"\n', newline="\n")
+    (shim / "python3").chmod(0o755)
     env = dict(os.environ, PATH=str(shim).replace(chr(92), "/") + os.pathsep + os.environ["PATH"])
-    ok = subprocess.run([_bash(), str(f), ",spoolman,server"], capture_output=True, text=True, timeout=30, env=env)
-    bad = subprocess.run([_bash(), str(f), ",server,bogus"], capture_output=True, text=True, timeout=30, env=env)
+
+    whl_arg = str(whl).replace(chr(92), "/")
+    expected = {
+        "printers", "klipper", "presets", "backup", "library", "station", "enterprise",
+        "spoolman", "server", "web", "ai_intake", "local_intake", "remote", "orders", "updates",
+    }
+    assert expected <= set(modules.MODULES)
+    all_mods = "," + ",".join(modules.MODULES)
+    ok = subprocess.run([_bash(), str(f), whl_arg, all_mods], capture_output=True, text=True, timeout=30, env=env)
+    bad = subprocess.run([_bash(), str(f), whl_arg, ",server,bogus"], capture_output=True, text=True, timeout=30, env=env)
     assert ok.returncode == 0 and "passed" in ok.stdout, ok.stderr
     assert bad.returncode != 0 and "unknown feature bogus" in bad.stderr and "passed" not in bad.stdout
+
+    padded = subprocess.run([_bash(), str(f), whl_arg, ", server , printers "], capture_output=True, text=True, timeout=30, env=env)
+    assert padded.returncode == 0 and "passed" in padded.stdout, padded.stderr
+    for empty_arg in ("   ", ",,"):
+        empty = subprocess.run([_bash(), str(f), whl_arg, empty_arg], capture_output=True, text=True, timeout=30, env=env)
+        assert empty.returncode != 0 and "Traceback" not in empty.stderr and "passed" not in empty.stdout
+
+    minimal_whl = tmp_path / "filament_kit-minimal-0.whl"
+    with zipfile.ZipFile(minimal_whl, "w") as z:
+        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+    min_arg = str(minimal_whl).replace(chr(92), "/")
+    min_ok = subprocess.run([_bash(), str(f), min_arg, ",spoolman,server"], capture_output=True, text=True, timeout=30, env=env)
+    min_bad = subprocess.run([_bash(), str(f), min_arg, ",server,bogus"], capture_output=True, text=True, timeout=30, env=env)
+    assert min_ok.returncode == 0 and "passed" in min_ok.stdout, min_ok.stderr
+    assert min_bad.returncode != 0 and "unknown feature bogus" in min_bad.stderr and "passed" not in min_bad.stdout
+
+    synth_whl = tmp_path / "filament_kit-synth-0.whl"
+    with zipfile.ZipFile(synth_whl, "w") as z:
+        z.writestr("filament_kit/modules.py", (pkg_root / "modules.py").read_text("utf-8"))
+        z.writestr("filament_kit/plugins/__init__.py", 'META = ModuleMeta(name="not_a_plugin")\n')
+        z.writestr("filament_kit/plugins/alpha1.py", 'META = ModuleMeta("alpha1", label="Alpha 1")\n')
+        z.writestr("filament_kit/plugins/beta_two/__init__.py", 'META = plugins.ModuleMeta(name="beta_two")\n')
+        z.writestr("filament_kit/plugins/broken/plugin.py", b"\xff\xfe\x00invalid utf-8")
+        z.writestr("filament_kit/plugins/bad_syntax/plugin.py", "def broken(:\n")
+    synth_arg = str(synth_whl).replace(chr(92), "/")
+    synth_ok = subprocess.run([_bash(), str(f), synth_arg, ",alpha1,beta_two"], capture_output=True, text=True, timeout=30, env=env)
+    assert synth_ok.returncode == 0 and "passed" in synth_ok.stdout, synth_ok.stderr
+    not_plugin = subprocess.run([_bash(), str(f), synth_arg, ",not_a_plugin"], capture_output=True, text=True, timeout=30, env=env)
+    assert not_plugin.returncode != 0 and "unknown feature not_a_plugin" in not_plugin.stderr and "passed" not in not_plugin.stdout
+
+    corrupt_whl = tmp_path / "filament_kit-corrupt-0.whl"
+    corrupt_whl.write_bytes(b"not a valid zip file")
+    corrupt_arg = str(corrupt_whl).replace(chr(92), "/")
+    corrupt = subprocess.run([_bash(), str(f), corrupt_arg, ",server"], capture_output=True, text=True, timeout=30, env=env)
+    assert corrupt.returncode != 0 and "Traceback" not in corrupt.stderr and "passed" not in corrupt.stdout
+
+    crc_whl = tmp_path / "filament_kit-crc-0.whl"
+    with zipfile.ZipFile(crc_whl, "w", compression=zipfile.ZIP_STORED) as z:
+        z.writestr("filament_kit/modules.py", b'_m("server")\n# CRC_TARGET_PAYLOAD_12345')
+    crc_whl.write_bytes(crc_whl.read_bytes().replace(b"CRC_TARGET_PAYLOAD_12345", b"CRC_TARGET_PAYLOAD_99999"))
+    crc_bad = subprocess.run([_bash(), str(f), str(crc_whl).replace(chr(92), "/"), ",server"],
+                             capture_output=True, text=True, timeout=30, env=env)
+    assert crc_bad.returncode != 0 and "Traceback" not in crc_bad.stderr and "error:" in crc_bad.stderr and "passed" not in crc_bad.stdout
+
+    missing_whl = tmp_path / "filament_kit-missing-0.whl"
+    with zipfile.ZipFile(missing_whl, "w") as z:
+        z.writestr("filament_kit/plugins/alpha1.py", 'META = ModuleMeta("alpha1")\n')
+    missing = subprocess.run([_bash(), str(f), str(missing_whl).replace(chr(92), "/"), ",alpha1"],
+                             capture_output=True, text=True, timeout=30, env=env)
+    assert missing.returncode != 0 and "Traceback" not in missing.stderr and "error:" in missing.stderr and "passed" not in missing.stdout
+
+    huge_whl = tmp_path / "filament_kit-huge-0.whl"
+    with zipfile.ZipFile(huge_whl, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("filament_kit/modules.py", b'_m("server")\n' + b"#" * (1024 * 1024))
+    huge = subprocess.run([_bash(), str(f), str(huge_whl).replace(chr(92), "/"), ",server"],
+                          capture_output=True, text=True, timeout=30, env=env)
+    assert huge.returncode != 0 and "Traceback" not in huge.stderr and "error:" in huge.stderr and "passed" not in huge.stdout
+
+    poison_dir = tmp_path / "poison"
+    poison_dir.mkdir()
+    (poison_dir / "zipfile.py").write_text('raise RuntimeError("hijacked")\n', newline="\n")
+    poison_env = dict(env, PYTHONPATH=str(poison_dir))
+    isolated = subprocess.run([_bash(), str(f), whl_arg, ",server"],
+                              capture_output=True, text=True, timeout=30, env=poison_env, cwd=poison_dir)
+    assert isolated.returncode == 0 and "passed" in isolated.stdout, isolated.stderr
+
+    empty_cli = subprocess.run([_bash(), str(f), whl_arg, ""], capture_output=True, text=True, timeout=30, env=env)
+    assert empty_cli.returncode != 0 and "Traceback" not in empty_cli.stderr and "error: no features selected" in empty_cli.stderr and "passed" not in empty_cli.stdout
+    for mod_flag in (("--modules", ""), ("--modules=",)):
+        both = _install_sh("--mode", "station", *mod_flag)
+        assert both.returncode != 0 and "use --mode or --modules, not both" in both.stderr
 
 
 @pytest.mark.skipif(not _bash(), reason="needs bash")

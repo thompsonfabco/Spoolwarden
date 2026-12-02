@@ -53,6 +53,7 @@ add_set() {
 
 MODE=""
 CUSTOM=""
+CUSTOM_SET=0
 SETS=""
 SERVER_ADDR=""
 RESTORE=""
@@ -66,8 +67,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --mode) [ $# -ge 2 ] || usage; MODE="$2"; shift 2 ;;
         --mode=*) MODE="${1#--mode=}"; shift ;;
-        --modules) [ $# -ge 2 ] || usage; CUSTOM="$2"; shift 2 ;;
-        --modules=*) CUSTOM="${1#--modules=}"; shift ;;
+        --modules) [ $# -ge 2 ] || usage; CUSTOM="$2"; CUSTOM_SET=1; shift 2 ;;
+        --modules=*) CUSTOM="${1#--modules=}"; CUSTOM_SET=1; shift ;;
         --set) [ $# -ge 2 ] || usage; add_set "$2"; shift 2 ;;
         --set=*) add_set "${1#--set=}"; shift ;;
         --server) [ $# -ge 2 ] || usage; SERVER_ADDR="$2"; shift 2 ;;
@@ -99,7 +100,7 @@ case "$MODE" in
     "" | server | station | all-in-one) ;;
     *) die "unknown mode '$MODE' (use server, station or all-in-one; to choose single features use --modules a,b,c)" ;;
 esac
-if [ -n "$CUSTOM" ]; then
+if [ "$CUSTOM_SET" -eq 1 ]; then
     [ -z "$MODE" ] || die "use --mode or --modules, not both"
     MODE=custom                # internal: reached only through --modules or the installer's menu
     CUSTOM=",$CUSTOM"          # names are checked and what they need is added just before the address check
@@ -183,14 +184,58 @@ if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
 fi
 
 # --modules names are checked now, before any package or venv work, against the module registry inside the
-# wheel (a wheel is a zip file; the names are the _m("name", ...) entries of filament_kit/modules.py).
-if [ "$MODE" = custom ] && [ -n "$CUSTOM" ]; then
-    python3 - "$WHEEL" "$CUSTOM" <<'PYEOF' || exit 1
-import re, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as z:
-    text = z.read("filament_kit/modules.py").decode("utf-8")
-known = re.findall(r'_m[(]"([a-z_]+)"', text)
-bad = [n for n in sys.argv[2].split(",") if n and n not in known]
+# wheel (a wheel is a zip file; the names come from filament_kit/modules.py and filament_kit/plugins/).
+if [ "$MODE" = custom ]; then
+    python3 -I - "$WHEEL" "$CUSTOM" <<'PYEOF' || exit 1
+import ast, re, sys, zipfile, zlib
+
+def _read_bounded(z, name, limit=1024 * 1024):
+    with z.open(name) as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name} exceeds {limit} bytes")
+    return data.decode("utf-8")
+
+try:
+    zctx = zipfile.ZipFile(sys.argv[1])
+except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as e:
+    sys.exit(f"error: cannot read wheel: {e}")
+
+with zctx as z:
+    try:
+        text = _read_bounded(z, "filament_kit/modules.py")
+    except (KeyError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError, ValueError, UnicodeDecodeError, zlib.error, EOFError) as e:
+        sys.exit(f"error: invalid wheel ({e})")
+    known = list(dict.fromkeys(re.findall(r'_m\(\s*[\'"]([a-z0-9_]+)[\'"]', text)))
+    for info in sorted(z.namelist()):
+        if info == "filament_kit/plugins/__init__.py" or not re.fullmatch(r"filament_kit/plugins/([a-z0-9_]+)(?:/(?:plugin|__init__))?\.py", info):
+            continue
+        try:
+            tree = ast.parse(_read_bounded(z, info), filename=info)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                fn = node.func
+                if not ((isinstance(fn, ast.Name) and fn.id == "ModuleMeta")
+                        or (isinstance(fn, ast.Attribute) and fn.attr == "ModuleMeta")):
+                    continue
+                val = None
+                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    val = node.args[0].value
+                else:
+                    for kw in node.keywords:
+                        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            val = kw.value.value
+                            break
+                if val and re.fullmatch(r"[a-z0-9_]+", val) and val not in known:
+                    known.append(val)
+        except (KeyError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError, ValueError, UnicodeDecodeError, SyntaxError, RecursionError, zlib.error, EOFError):
+            continue
+
+req = [n.strip() for n in sys.argv[2].split(",") if n.strip()]
+if not req:
+    sys.exit("error: no features selected\nfix: use feature names from: %s" % ", ".join(known))
+bad = [n for n in req if n not in known]
 if bad:
     sys.exit("error: unknown feature %s\nfix: use feature names from: %s" % (", ".join(bad), ", ".join(known)))
 PYEOF
