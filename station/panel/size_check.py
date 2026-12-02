@@ -11,15 +11,19 @@ import struct
 import sys
 
 DEFAULT_MAX_PERCENT = 95.0
+PARTITION_ENTRY_SIZE = 32
+PARTITION_MAGIC = 0x50AA
+PART_TYPE_APP = 0x00
+APP_SUBTYPES = (0x00, 0x10)  # factory or ota_0
 
 
 def app_slot_size(table: bytes) -> int:
     """Size of the first app partition in an ESP-IDF binary partition table (32-byte entries, magic 0x50AA)."""
-    for i in range(0, len(table) - 31, 32):
+    for i in range(0, len(table) - (PARTITION_ENTRY_SIZE - 1), PARTITION_ENTRY_SIZE):
         magic, ptype, subtype, _offset, size = struct.unpack_from("<HBBII", table, i)
-        if magic != 0x50AA:
+        if magic != PARTITION_MAGIC:
             break  # the MD5 entry (0xEBEB) or the 0xFF padding ends the entries
-        if ptype == 0 and (subtype == 0x00 or subtype == 0x10):  # app: factory or ota_0
+        if ptype == PART_TYPE_APP and subtype in APP_SUBTYPES:
             return size
     raise ValueError("no app partition in the partition table")
 

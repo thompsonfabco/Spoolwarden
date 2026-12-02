@@ -1,0 +1,137 @@
+"""Declarative slicer adapter registry and path/format helpers for fksync."""
+
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import installer, zips
+from .studio import OrcaFolders
+
+BAMBU = installer.BAMBU
+ORCA = installer.ORCA
+PRUSA = "PrusaSlicer"
+
+ORCA_UNSUPPORTED = (
+    "the server does not take Orca Slicer presets (update Spoolwarden on the Hub); "
+    "only Bambu Studio is synced"
+)
+ORCA_NO_TARGET = (
+    "the server makes no Orca Slicer presets (no Orca printers are set up there); only Bambu Studio "
+    "is synced"
+)
+
+
+@dataclass(frozen=True)
+class SlicerAdapter:
+    """Declarative specification of a supported slicer's preset layout and server keys."""
+
+    key: str
+    app_name: str
+    tree_name: str
+    live_kind: str
+    system_kind: str
+    live_subpath: tuple[str, ...]
+    preset_format: str
+    server_live_hash_key: str
+    server_system_hash_key: str
+    server_target_key: str | None = None
+    supports_secondaries: bool = False
+    supports_system_fingerprint: bool = False
+
+
+SLICER_ADAPTERS: dict[str, SlicerAdapter] = {
+    "bambu": SlicerAdapter(
+        key="bambu",
+        app_name=BAMBU,
+        tree_name="base",
+        live_kind="live",
+        system_kind="system",
+        live_subpath=("base",),
+        preset_format="json",
+        server_live_hash_key="live_hash",
+        server_system_hash_key="system_hash",
+        server_target_key=None,
+        supports_secondaries=True,
+        supports_system_fingerprint=False,
+    ),
+    "orca": SlicerAdapter(
+        key="orca",
+        app_name=ORCA,
+        tree_name="orca",
+        live_kind="orca_live",
+        system_kind="orca_system",
+        live_subpath=(),
+        preset_format="json",
+        server_live_hash_key="orca_live_hash",
+        server_system_hash_key="orca_system_hash",
+        server_target_key="orca_target",
+        supports_secondaries=False,
+        supports_system_fingerprint=True,
+    ),
+    "prusa": SlicerAdapter(
+        key="prusa",
+        app_name=PRUSA,
+        tree_name="prusa",
+        live_kind="prusa_live",
+        system_kind="prusa_system",
+        live_subpath=("filament",),
+        preset_format="ini",
+        server_live_hash_key="prusa_live_hash",
+        server_system_hash_key="prusa_system_hash",
+        server_target_key="prusa_target",
+        supports_secondaries=False,
+        supports_system_fingerprint=False,
+    ),
+}
+
+LABELS: dict[str, str] = {
+    "live": "live presets",
+    "system": "Bambu Studio system presets",
+    "orca_live": "Orca Slicer live presets",
+    "orca_system": "Orca Slicer system presets",
+    "prusa_live": "PrusaSlicer live presets",
+    "prusa_system": "PrusaSlicer system presets",
+}
+
+
+def get_adapter(key: str) -> SlicerAdapter:
+    """Return the registered SlicerAdapter for `key`."""
+    return SLICER_ADAPTERS[key]
+
+
+def live_preset_dir(adapter: SlicerAdapter, user_filament: Path) -> Path:
+    """Return the live preset directory for `adapter` under `user_filament`."""
+    return user_filament.joinpath(*adapter.live_subpath) if adapter.live_subpath else user_filament
+
+
+def backup_preset_dir(adapter: SlicerAdapter, backup_root: Path) -> Path:
+    """Return the backup preset directory for `adapter` under `backup_root`."""
+    return backup_root.joinpath(*adapter.live_subpath) if adapter.live_subpath else backup_root
+
+
+def snapshot_preset_dir(adapter: SlicerAdapter, installed_root: Path) -> Path:
+    """Return the installed snapshot directory for `adapter`."""
+    return installed_root / adapter.tree_name
+
+
+def orca_system_fingerprint(orca: OrcaFolders) -> str:
+    """Stat fingerprint of every file `zips.orca_system(orca)` reads: `(rel_path, mtime_ns, size)`."""
+    h = hashlib.sha256()
+    entries: list[tuple[str, Path]] = [
+        (f"BBL/filament/{rel}", p)
+        for rel, p in zips.preset_files(orca.system_bbl)
+        if rel.casefold().endswith(".json")
+    ]
+    if orca.library_opc is not None:
+        entries.append((f"{zips.LIBRARY_INDEX}:{orca.library_opc.name}", orca.library_opc))
+    for rel, path in sorted(entries, key=lambda t: t[0]):
+        st = path.stat()
+        h.update(f"{rel}\0{st.st_mtime_ns}\0{st.st_size}\n".encode("utf-8"))
+    return h.hexdigest()
+
+
+def format_apps(has_bambu: bool, orca_on: bool) -> str:
+    """Format the active slicer app names for log and status messages."""
+    if not has_bambu:
+        return ORCA
+    return f"{BAMBU} / {ORCA}" if orca_on else BAMBU

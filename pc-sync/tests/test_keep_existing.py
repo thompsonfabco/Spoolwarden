@@ -8,7 +8,7 @@ import pytest
 
 import orca_fixture
 import studio_fixture
-from fksync import installer, studio
+from fksync import installer, studio, sync, sync_io
 from fksync.store import AppDirs
 
 A, B = "Acme PLA @BBL H2D", "Acme PLA @BBL H2D 0.6 nozzle"
@@ -259,7 +259,7 @@ def test_owed_report_keeps_what_was_written(senv):
     c.fail["installed"] = sync.ApiError(500, "boom", "down")
     with pytest.raises(sync.ApiError):
         sync.run_once(c, folders, dirs, running=lambda: False, now=T0)
-    assert sync.load_state(dirs)["report_written"] == {"base": ["New PLA @BBL H2D"]}
+    assert sync_io.load_state(dirs)["report_written"] == {"base": ["New PLA @BBL H2D"]}
     c.fail.clear()
     sync.run_once(c, folders, dirs, running=lambda: False, now=T0 + 60)
     assert c.written[-1] == {"base": ["New PLA @BBL H2D"]}
@@ -400,6 +400,6 @@ def test_report_owed_from_before_the_upgrade_sends_no_written(senv):
     folders, dirs = senv
     live = treehash.tree_hash(folders.user_filament)
     c = FakeClient(_synced_state(folders, build={"stamp": STAMP, "live_hash": live}, installed={"stamp": STAMP}))
-    sync._save_state(dirs, {"report": STAMP, "report_trees": ["base"]})
+    sync_io.save_state(dirs, {"report": STAMP, "report_trees": ["base"]})
     sync.run_once(c, folders, dirs, running=lambda: False, now=T0)
     assert c.written == [None]

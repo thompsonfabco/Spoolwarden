@@ -24,10 +24,16 @@ MOONRAKER = "http://localhost:7125"
 SAFE = re.compile(r"[^A-Za-z0-9 .,:()+/_-]")     # what a gcode message may hold (no quote, ; # * { } or newline)
 LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
                    "logs", "fk_spool_check.log")   # <printer_data>/config/filament-kit/scripts/this -> <printer_data>/logs
+HTTP_TIMEOUT_S = 3
+POST_TIMEOUT_S = 120
+CANCEL_TRIES = 3
+CANCEL_WAIT_S = 5.0
+DEFAULT_SAFE_LIMIT = 200
+PRINT_SAFE_LIMIT = 400
 
 
 def get_json(url):
-    with urllib.request.urlopen(url, timeout=3) as resp:
+    with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as resp:
         return json.load(resp)
 
 
@@ -46,7 +52,7 @@ def same(sliced, loaded):
     return a == b or a in b or b in a
 
 
-def safe(text, limit=200):
+def safe(text, limit=DEFAULT_SAFE_LIMIT):
     """`text` with every character a gcode message may not hold turned into '_' (and at most `limit` long)."""
     return SAFE.sub("_", str(text or ""))[:limit]
 
@@ -59,7 +65,7 @@ def log(msg):
         pass
 
 
-def post_json(path, body, timeout=120):
+def post_json(path, body, timeout=POST_TIMEOUT_S):
     req = urllib.request.Request(MOONRAKER + path, data=json.dumps(body).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -73,7 +79,7 @@ def start_cancel(msg):
                      start_new_session=True)
 
 
-def cancel(msg, tries=3, wait=5.0):
+def cancel(msg, tries=CANCEL_TRIES, wait=CANCEL_WAIT_S):
     """Post the message, then cancel through Moonraker; every reply is checked, failures are logged."""
     try:
         post_json("/printer/gcode/script", {"script": '_FK_SPOOL_MISMATCH MSG="{}"'.format(safe(msg))})
@@ -130,7 +136,7 @@ def main(argv=None):
         return 0
     msg = "Spool mismatch ({}) - sliced for {} {}, loaded {}".format(
         ", ".join(problems), sliced_vendor, sliced_type, loaded)
-    print("!! " + safe(msg, 400))
+    print("!! " + safe(msg, PRINT_SAFE_LIMIT))
     if mode == "cancel":
         print("!! Cancelling the print (spool check mode cancel)")
         start_cancel(msg)

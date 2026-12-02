@@ -8,7 +8,7 @@ import pytest
 
 import orca_fixture
 import studio_fixture
-from fksync import client, installer, statexml, store, studio, sync, zips
+from fksync import client, installer, statexml, store, studio, sync, sync_io, zips
 from fksync.store import AppDirs
 from fksync.treehash import tree_hash
 from test_sync import INFO, PRESET, STAMP, T0, FakeClient
@@ -377,14 +377,14 @@ def test_unchanged_second_run_skips_orca_system_pack_and_secondary_state_rewrite
         return real_orca_system(*a, **kw)
 
     saved_dirs = []
-    real_save_state = sync._save_state
+    real_save_state = sync_io.save_state
 
     def tracking_save_state(d, st):
         saved_dirs.append(d.base)
         return real_save_state(d, st)
 
     monkeypatch.setattr(zips, "orca_system", counting_orca_system)
-    monkeypatch.setattr(sync, "_save_state", tracking_save_state)
+    monkeypatch.setattr(sync_io, "save_state", tracking_save_state)
 
     out1 = sync.run_once(c, folders, dirs, running=lambda: False, now=T0,
                          orca=orca, orca_running=lambda: False, others=[sec])
